@@ -123,14 +123,12 @@ async def dispatch_project_command(
         raise OptionalBusinessError("forbidden", "command does not accept user input")
     supplied = dict(command.payload) if payload is None else payload
     validate_command_document(command.input_schema, supplied, "input_schema")
-    from src.host.operations.agent_package.runtime import guest_operation, run_agent_command
-    from src.host.operations.business_guest.runtime import (
-        guest_operation as business_guest_operation,
-        run_business_command,
-    )
+    from src.host.operations.guest_lookup import agent_guest, business_guest
 
-    business = business_guest_operation(package.plugin_id, command)
-    if operation := guest_operation(package.plugin_id, command):
+    business = business_guest(package.plugin_id, command)
+    if operation := agent_guest(package.plugin_id, command):
+        from src.host.operations.agent_package.runtime import run_agent_command
+
         if application is None or application.scope != scope:
             raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
         from src.host.operations.remote_application_commands import forward_command
@@ -152,6 +150,7 @@ async def dispatch_project_command(
     elif business:
         if application is None or application.scope != scope:
             raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
+        from src.host.operations.business_guest.runtime import run_business_command
         from src.host.operations.remote_application_commands import forward_command
 
         origin = getattr(application.request.app.state, "package_application_runtime_origin", None)

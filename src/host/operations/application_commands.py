@@ -40,7 +40,7 @@ class PackageOperationContext:
         command: str,
         supplied_payload: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        from src.host.operations.business_guest.runtime import runs_outside_process
+        from src.host.operations.guest_lookup import runs_outside_process
 
         if resolver := getattr(
             self.request.app.state, "resolve_package_application_operation", None
