@@ -12,9 +12,12 @@ if TYPE_CHECKING:
         PackageOperationContext,
         Progress,
     )
+    from src.host.operations.tenant_commands import TenantPackageContext
 
 
-async def raw_account_parts(ctx: "PackageOperationContext", full_history: bool) -> dict[str, Any]:
+async def raw_account_parts(
+    ctx: "PackageOperationContext | TenantPackageContext", full_history: bool
+) -> dict[str, Any]:
     async with billing_application_authority_context_v2(
         request=ctx.request, current_user=ctx.user, db=ctx.db, tenant_id=ctx.scope.tenant_id
     ) as authority:
@@ -31,7 +34,9 @@ async def raw_account_parts(ctx: "PackageOperationContext", full_history: bool) 
         return {"account": account, "invoices": invoices, "role": role}
 
 
-async def raw_change_plan(ctx: "PackageOperationContext", plan: dict[str, Any]) -> dict[str, Any]:
+async def raw_change_plan(
+    ctx: "PackageOperationContext | TenantPackageContext", plan: dict[str, Any]
+) -> dict[str, Any]:
     async with billing_application_authority_context_v2(
         request=ctx.request, current_user=ctx.user, db=ctx.db, tenant_id=ctx.scope.tenant_id
     ) as authority:

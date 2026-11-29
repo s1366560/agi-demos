@@ -51,6 +51,7 @@ async def test_independent_billing_approval_before_first_project(
             "ui.slot",
             "app.billing.account.read",
             "app.billing.plan.write",
+            "tools.execute",
         }
         approved = {
             **body,

@@ -111,6 +111,7 @@ def invoice_releases(tmp_path_factory):
         ".dockerignore",
         "workers/invoice_terms.json",
         "plans.json",
+        "contributions.json",
     ):
         shutil.copyfile(ROOT / name, folder / name)
     worker = folder / "workers/invoice_worker.py"

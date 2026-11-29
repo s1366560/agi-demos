@@ -118,7 +118,12 @@ def build_release(
                 "tool": "quote",
                 "permissions": permissions,
                 "payload": {"plan": plan},
-                "input_schema": {"type": "object"},
+                "input_schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {"plan": {"const": plan}},
+                    "required": ["plan"],
+                },
                 "output_schema": {"type": "object"},
             }
             for plan in plans
