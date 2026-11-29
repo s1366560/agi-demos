@@ -217,6 +217,7 @@ export function routeRank(
   pattern: string,
   path: string,
   scope: PageScope,
+  options?: { bindMissingProject?: boolean },
 ): string | null {
   const template = segments(pattern),
     actual = segments(path);
@@ -233,8 +234,11 @@ export function routeRank(
         name === "projectId" ||
         name === "project_id";
       // A tenant page has no project binding, so a project route cannot match it.
+      // Navigation may name the project in a declared route when the current page has none.
       const unbound = scopeBound
-        ? required == null || required !== value
+        ? required == null
+          ? !(options?.bindMissingProject && (name === "projectId" || name === "project_id"))
+          : required !== value
         : required != null && required !== value;
       if (unbound) return null;
       rank += "0";

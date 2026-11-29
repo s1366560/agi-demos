@@ -2979,7 +2979,7 @@
   "login": {
     "demo": {
       "admin": "Admin",
-      "adminAria": "Admin Aria",
+      "adminAria": "使用管理员演示凭据",
       "title": "Title",
       "user": "User",
       "userAria": "User Aria"
