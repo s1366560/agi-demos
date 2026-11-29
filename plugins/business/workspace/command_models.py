@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from plugins.business.guest_runtime.binding import CommandScope
 from src.infrastructure.i18n import gettext as _
 
 _SCOPED = frozenset(
@@ -186,7 +187,7 @@ class RosterPage(BaseModel):
     limit: int = Field(ge=1, le=100)
 
 
-def directory_card(card: Card, scope: object) -> dict[str, Any]:
+def directory_card(card: Card, scope: CommandScope) -> dict[str, Any]:
     tenant, project = scope.tenant_id, scope.project_id
     if (card.tenant_id, card.project_id) != (tenant, project):
         raise HTTPException(403, _("Workspace directory scope mismatch"))

@@ -11,26 +11,35 @@ from contextlib import asynccontextmanager
 from typing import Protocol
 
 import httpx
+from starlette.types import ASGIApp
 
 from src.host.operations.agent_package.admission import admit
 
 
 class _User(Protocol):
-    id: object
+    @property
+    def id(self) -> object: ...
 
 
 class _Scope(Protocol):
-    tenant_id: str
+    @property
+    def tenant_id(self) -> str: ...
 
 
 class _Request(Protocol):
-    app: object
+    @property
+    def app(self) -> ASGIApp: ...
 
 
 class AdmittedCall(Protocol):
-    user: _User
-    scope: _Scope
-    request: _Request
+    @property
+    def user(self) -> _User: ...
+
+    @property
+    def scope(self) -> _Scope: ...
+
+    @property
+    def request(self) -> _Request: ...
 
 
 @asynccontextmanager

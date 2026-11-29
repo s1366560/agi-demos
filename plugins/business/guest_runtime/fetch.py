@@ -21,7 +21,7 @@ async def exchange(
     return int(result["status"]), result.get("body")
 
 
-def object_body(status: int, body: object, failure: str) -> dict[str, object]:
+def object_body(status: int, body: object, failure: str) -> dict[str, Any]:
     if status >= 400:
         raise HTTPException(status, failure)
     if not isinstance(body, dict):

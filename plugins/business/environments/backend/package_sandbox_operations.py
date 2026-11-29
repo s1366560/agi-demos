@@ -103,16 +103,16 @@ async def _request(
 
         if origin:
             # A remote sandbox authority is a host capability. The caller bearer stays here.
-            client_cm = httpx.AsyncClient(
+            async with httpx.AsyncClient(
                 base_url=str(origin),
                 trust_env=False,
                 follow_redirects=False,
                 timeout=60,
-            )
+            ) as client:
+                response = await client.request(method, path, json=body)
         else:
-            client_cm = admitted_client(ctx)
-        async with client_cm as client:
-            response = await client.request(method, path, json=body)
+            async with admitted_client(ctx) as client:
+                response = await client.request(method, path, json=body)
     except httpx.HTTPError as exc:
         raise OptionalBusinessError("runtime_unavailable", "Sandbox authority unavailable") from exc
     if response.status_code == 404 and absent_ok:

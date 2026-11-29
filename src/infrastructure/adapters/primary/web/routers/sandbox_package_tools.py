@@ -169,8 +169,8 @@ async def call_sandbox_package_tool(
     )
 
     async def check_access() -> None:
-        credential = await get_api_key_from_header(request.headers.get("authorization"))
-        current_key = await verify_api_key_dependency(credential, service.db)
+        credential = await get_api_key_from_header(request)
+        current_key = await verify_api_key_dependency(request, credential, service.db)
         if not current_key or current_key.user_id != user.id:
             raise HTTPException(403, _("Project package execution is unavailable"))
         await service.db.refresh(user)

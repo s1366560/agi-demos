@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from plugins.business.environments.backend.package_sandbox_operations import _Capability
 from urllib.parse import quote
 
 from fastapi import HTTPException
 from pydantic import ValidationError
 
 from plugins.business.environments.guest.sandbox import project_metrics, project_sandbox
-from plugins.business.guest_runtime.binding import current
+from plugins.business.guest_runtime.binding import CommandContext, current
 from plugins.business.guest_runtime.fetch import exchange, object_body
 from src.infrastructure.i18n import gettext as _
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
@@ -38,7 +41,7 @@ async def _exchange(
     return document if isinstance(document, dict) or document is None else None
 
 
-async def _capability(ctx: object) -> object:
+async def _capability(ctx: CommandContext) -> _Capability:
     from plugins.business.environments.backend.package_sandbox_operations import _Capabilities
 
     try:
@@ -47,11 +50,16 @@ async def _capability(ctx: object) -> object:
         raise OptionalBusinessError("runtime_unavailable", "Invalid terminal capability") from exc
 
 
-async def read_sandbox(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_sandbox(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.environments.backend.package_sandbox_operations import _Read
 
     query = _Read.model_validate(payload)
-    tenant, project = ctx.scope.tenant_id, ctx.scope.project_id
+    tenant = ctx.scope.tenant_id
+    project = ctx.scope.project_id
+    if not project:
+        raise OptionalBusinessError("forbidden", "A project is required")
     if query.metrics_for:
         sandbox = project_sandbox(tenant, project, await _exchange("GET", "", absent_ok=True))
         if not sandbox or sandbox["sandbox_id"] != query.metrics_for:
@@ -68,22 +76,25 @@ async def read_sandbox(ctx: object, payload: dict[str, Any], _progress: object) 
 
 
 async def prepare_sandbox(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.package_sandbox_operations import _Prepare
 
     data = _Prepare.model_validate(payload)
+    project = ctx.scope.project_id
+    if not project:
+        raise OptionalBusinessError("forbidden", "A project is required")
     return {
         "sandbox": project_sandbox(
             ctx.scope.tenant_id,
-            ctx.scope.project_id,
+            project,
             await _exchange("POST", "", data.model_dump()),
         )
     }
 
 
 async def restart_sandbox(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     del ctx
     from plugins.business.environments.backend.package_sandbox_operations import _Input
@@ -96,7 +107,7 @@ async def restart_sandbox(
 
 
 async def terminate_sandbox(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     del ctx
     from plugins.business.environments.backend.package_sandbox_operations import _Input
@@ -109,7 +120,7 @@ async def terminate_sandbox(
 
 
 async def authorize_terminal(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.package_sandbox_operations import (
         _Grant,
@@ -148,7 +159,7 @@ async def authorize_terminal(
 
 
 async def _pool(
-    ctx: object,
+    ctx: CommandContext,
     method: str,
     path: str,
     *,
@@ -166,7 +177,9 @@ async def _pool(
     return object_body(status, payload, _("Runtime pool operation failed"))
 
 
-async def read_pool(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_pool(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.environments.backend.pool_operations import Read
 
     query = Read.model_validate(payload)
@@ -176,7 +189,9 @@ async def read_pool(ctx: object, payload: dict[str, Any], _progress: object) -> 
     )
 
 
-async def control_pool(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def control_pool(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.environments.backend.pool_operations import Control
 
     command = Control.model_validate(payload)
@@ -189,7 +204,9 @@ async def control_pool(ctx: object, payload: dict[str, Any], _progress: object) 
     return await _pool(ctx, "POST", f"{path}/{command.action}")
 
 
-async def set_tier(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def set_tier(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.environments.backend.pool_operations import Tier
 
     command = Tier.model_validate(payload)
@@ -206,7 +223,9 @@ def _cluster_item(row: dict[str, Any], tenant: str) -> dict[str, Any]:
     return item
 
 
-async def write_cluster(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def write_cluster(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from typing import Annotated
 
     from pydantic import Field, TypeAdapter
@@ -224,7 +243,9 @@ async def write_cluster(ctx: object, payload: dict[str, Any], _progress: object)
     return {"item": _cluster_item(raw["row"], ctx.scope.tenant_id)}
 
 
-async def delete_cluster(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def delete_cluster(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.environments.command_models import _Key
 
     key = _Key.model_validate(payload)
@@ -232,7 +253,7 @@ async def delete_cluster(ctx: object, payload: dict[str, Any], _progress: object
     return {}
 
 
-async def _channel(ctx: object, payload: dict[str, Any], kind: str) -> dict[str, Any]:
+async def _channel(ctx: CommandContext, payload: dict[str, Any], kind: str) -> dict[str, Any]:
     del ctx
     from plugins.business.environments.backend.interaction_channel import _ACTION
 
@@ -246,18 +267,20 @@ async def _channel(ctx: object, payload: dict[str, Any], kind: str) -> dict[str,
 
 
 async def project_terminal(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     return await _channel(ctx, payload, "terminal")
 
 
 async def project_desktop(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     return await _channel(ctx, payload, "desktop")
 
 
-async def list_pools(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def list_pools(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.environments.command_models import _Cluster
 
     _Cluster.model_validate(payload)
@@ -265,7 +288,9 @@ async def list_pools(ctx: object, payload: dict[str, Any], _progress: object) ->
     return {"items": raw["items"]}
 
 
-async def create_pool(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def create_pool(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.environments.command_models import _CreatePool
 
@@ -274,7 +299,9 @@ async def create_pool(ctx: object, payload: dict[str, Any], _progress: object) -
     return {"item": raw["item"]}
 
 
-async def issue_token(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def issue_token(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.environments.command_models import _IssueToken
 
@@ -292,7 +319,9 @@ def _deploy_row(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def read_deploys(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_deploys(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.environments.command_models import DeployRead as Read
 
@@ -305,7 +334,9 @@ async def read_deploys(ctx: object, payload: dict[str, Any], _progress: object) 
     return _deploy_row(raw["record"])
 
 
-async def change_deploy(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def change_deploy(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.environments.command_models import DeployChange as Change
 
@@ -314,7 +345,9 @@ async def change_deploy(ctx: object, payload: dict[str, Any], _progress: object)
     return _deploy_row(raw["record"])
 
 
-async def read_templates(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_templates(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.environments.command_models import TemplateRead
 
@@ -323,7 +356,7 @@ async def read_templates(ctx: object, payload: dict[str, Any], _progress: object
 
 
 async def change_template(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     del ctx
     from plugins.business.environments.command_models import TemplateChange
@@ -336,7 +369,7 @@ async def change_template(
 
 
 async def create_instance(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     from src.application.schemas.instance_schemas import InstanceCreate
 
@@ -374,7 +407,9 @@ def _inventory_item(row: dict[str, Any], tenant: str, kind: str) -> dict[str, An
     return {key: row[key] for key in fields if key in row and row[key] is not None}
 
 
-async def inventory(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def inventory(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.environments.command_models import InventoryQuery
 
     query = InventoryQuery.model_validate(payload)

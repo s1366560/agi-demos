@@ -6,26 +6,18 @@ Unit tests and direct operation calls use the same projection as the child proce
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any, Protocol
+from typing import Any
+
+import httpx
 
 from plugins.business.guest_runtime.binding import CommandError, Progress, bind, bound, reset
-from src.host.operations.admitted_loopback import admitted_client
+from src.host.operations.admitted_loopback import AdmittedCall, admitted_client
 from src.host.operations.business_guest.data_plane import invoke_data
-
-
-class _Scope(Protocol):
-    tenant_id: str
-
-
-class _Call(Protocol):
-    scope: _Scope
-    user: object
-
 
 Handler = Callable[..., Awaitable[dict[str, Any]]]
 
 
-def _decode(response: object) -> object:
+def _decode(response: httpx.Response) -> object:
     if not response.content:
         return None
     try:
@@ -35,7 +27,7 @@ def _decode(response: object) -> object:
 
 
 class LoopbackPort:
-    def __init__(self, ctx: _Call) -> None:
+    def __init__(self, ctx: AdmittedCall) -> None:
         self.ctx = ctx
         user = getattr(ctx, "user", None)
         self.user_id = "" if user is None else str(getattr(user, "id", ""))
@@ -73,7 +65,7 @@ class LoopbackPort:
 
 
 async def call_in_guest(
-    ctx: object,
+    ctx: AdmittedCall,
     handler: Handler,
     payload: dict[str, Any],
     progress: Progress | None,

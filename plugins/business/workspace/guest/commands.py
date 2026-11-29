@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from plugins.business.guest_runtime.binding import current
+from plugins.business.guest_runtime.binding import CommandContext, Progress, current
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 from plugins.business.guest_runtime.fetch import exchange, object_body
 from src.infrastructure.i18n import gettext as _
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
@@ -54,14 +57,14 @@ class _Authority(BaseModel):
     revision: int = Field(ge=0)
 
 
-def _scope(ctx: object) -> tuple[str, str]:
+def _scope(ctx: CommandContext) -> tuple[str, str]:
     tenant, project = ctx.scope.tenant_id, ctx.scope.project_id
     if not tenant or not project:
         raise HTTPException(403, _("Project membership is required"))
     return str(tenant), str(project)
 
 
-async def _core(ctx: object, **params: object) -> dict[str, Any]:
+async def _core(ctx: CommandContext, **params: object) -> dict[str, Any]:
     del ctx
     return await current().data("workspace.core", params)
 
@@ -77,7 +80,9 @@ def _public_detail(
     return detail.model_dump(exclude={"tenant_id", "project_id"})
 
 
-async def read_overview(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_overview(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     tenant, project = _scope(ctx)
     if payload:
         raise HTTPException(422, _("Project overview does not accept parameters"))
@@ -136,7 +141,9 @@ class DirectoryQuery(BaseModel):
     cards: bool = False
 
 
-async def read_directory(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_directory(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     tenant, project = _scope(ctx)
     try:
         if "summary_for" in payload:
@@ -162,7 +169,7 @@ async def read_directory(ctx: object, payload: dict[str, Any], _progress: object
     return {"rows": [row.model_dump(exclude={"tenant_id", "project_id"}) for row in rows]}
 
 
-async def _summary(ctx: object, workspace: str) -> dict[str, Any]:
+async def _summary(ctx: CommandContext, workspace: str) -> dict[str, Any]:
     await read_workspace(ctx, {"workspace_id": workspace}, None)
 
     async def read(child: str) -> object:
@@ -223,7 +230,9 @@ async def _summary(ctx: object, workspace: str) -> dict[str, Any]:
     }
 
 
-async def read_workspace(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_workspace(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.workspace.command_models import WorkspaceRead
 
     tenant, project = _scope(ctx)
@@ -254,7 +263,7 @@ async def read_workspace(ctx: object, payload: dict[str, Any], _progress: object
 
 
 async def create_workspace(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     from plugins.business.workspace.command_models import CreateWorkspace
 
@@ -273,7 +282,7 @@ async def create_workspace(
 
 
 async def update_workspace(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     from plugins.business.workspace.command_models import UpdateWorkspace
 
@@ -308,11 +317,14 @@ def _finish_detail(
     return _public_detail(raw["body"], tenant, project, workspace)
 
 
-def collaboration_handler(topic: str, *, write: bool) -> object:
-    async def handler(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+def collaboration_handler(topic: str, *, write: bool) -> Callable[..., Awaitable[dict[str, Any]]]:
+    async def handler(
+        ctx: CommandContext, payload: dict[str, Any], _progress: object
+    ) -> dict[str, Any]:
         from plugins.business.workspace.backend.collaboration import (
             Change,
             CollectionRequest,
+            Topic,
             _mutation,
         )
 
@@ -327,7 +339,7 @@ def collaboration_handler(topic: str, *, write: bool) -> object:
                 else CollectionRequest.model_validate(payload)
             )
             if isinstance(args, Change):
-                method, data = _mutation(topic, args)
+                method, data = _mutation(cast("Topic", topic), args)
                 if args.id:
                     path += (args.id,)
         except (ValidationError, ValueError) as exc:
@@ -373,7 +385,9 @@ def _surface_headers(headers: dict[str, str]) -> dict[str, str]:
     return {key: value for key, value in headers.items() if key.lower() in _HEADER_KEYS}
 
 
-async def _surface_call(ctx: object, args: object, change: object) -> dict[str, Any]:
+async def _surface_call(
+    ctx: CommandContext, args: SurfaceQuery, change: SurfaceChange | None
+) -> dict[str, Any]:
     from plugins.business.workspace.command_models import _ROOT, _SCOPED, _WRITES
 
     permitted = _WRITES[change.method] if change else _SCOPED | _ROOT
@@ -432,7 +446,9 @@ async def _surface_call(ctx: object, args: object, change: object) -> dict[str, 
     }
 
 
-async def _download(ctx: object, workspace: str, file_id: str, progress: object) -> dict[str, Any]:
+async def _download(
+    ctx: CommandContext, workspace: str, file_id: str, progress: Progress | None
+) -> dict[str, Any]:
     if progress is None:
         raise HTTPException(422, _("File download requires a stream"))
 
@@ -455,7 +471,9 @@ class SurfaceQuery(BaseModel):
     query: dict[str, str] = Field(default_factory=dict, max_length=12)
 
 
-async def read_surface(ctx: object, payload: dict[str, Any], progress: object) -> dict[str, Any]:
+async def read_surface(
+    ctx: CommandContext, payload: dict[str, Any], progress: Progress | None
+) -> dict[str, Any]:
     query = SurfaceQuery.model_validate(payload)
     if query.resource == "blackboard/files/:id/download" and len(query.ids) == 1:
         return await _download(ctx, query.workspace_id, query.ids[0], progress)
@@ -471,7 +489,9 @@ class SurfaceChange(SurfaceQuery):
     revision: int = Field(ge=0)
 
 
-async def change_surface(ctx: object, payload: dict[str, Any], progress: object) -> dict[str, Any]:
+async def change_surface(
+    ctx: CommandContext, payload: dict[str, Any], progress: object
+) -> dict[str, Any]:
     del progress
     change = SurfaceChange.model_validate(payload)
     if change.method == "POST" and change.resource.startswith("file-transfer/") and not change.ids:
@@ -489,7 +509,7 @@ async def change_surface(ctx: object, payload: dict[str, Any], progress: object)
 
 
 async def _projection(
-    ctx: object, workspace: str, resource: str, query: dict[str, str]
+    ctx: CommandContext, workspace: str, resource: str, query: dict[str, str]
 ) -> dict[str, Any]:
     await read_workspace(ctx, {"workspace_id": workspace}, None)
     tenant, project = _scope(ctx)
@@ -538,7 +558,9 @@ async def _projection(
     return {"data": document, "status": 200, "headers": {}}
 
 
-async def read_chat(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_chat(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.workspace.backend.group_chat import Read
 
     args = Read.model_validate(payload)
@@ -568,7 +590,9 @@ async def read_chat(ctx: object, payload: dict[str, Any], _progress: object) -> 
     return {"members": members, "agents": agents}
 
 
-async def send_chat(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def send_chat(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.workspace.backend.group_chat import Send
 
     args = Send.model_validate(payload)
