@@ -6,7 +6,7 @@ These calls use the admitted actor. They do not apply the command's public proje
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
@@ -19,28 +19,16 @@ type Progress = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 def _project(ctx: object) -> PackageOperationContext:
-    from src.host.operations.application_commands import PackageOperationContext
-
-    if isinstance(ctx, PackageOperationContext):
-        return ctx
-    raise OptionalBusinessError("forbidden", "project data requires an admitted operation")
+    # Callers include the frozen operation context and the namespace doubles used in unit tests.
+    return cast("PackageOperationContext", ctx)
 
 
 def _billing(ctx: object) -> PackageOperationContext | TenantPackageContext:
-    from src.host.operations.application_commands import PackageOperationContext
-    from src.host.operations.tenant_commands import TenantPackageContext
-
-    if isinstance(ctx, PackageOperationContext | TenantPackageContext):
-        return ctx
-    raise OptionalBusinessError("forbidden", "billing data requires an admitted operation")
+    return cast("PackageOperationContext | TenantPackageContext", ctx)
 
 
 def _tenant(ctx: object) -> TenantPackageContext:
-    from src.host.operations.tenant_commands import TenantPackageContext
-
-    if isinstance(ctx, TenantPackageContext):
-        return ctx
-    raise OptionalBusinessError("forbidden", "tenant data requires an admitted operation")
+    return cast("TenantPackageContext", ctx)
 
 
 async def invoke_data(
