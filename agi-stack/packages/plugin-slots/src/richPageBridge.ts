@@ -132,7 +132,8 @@ export function connectPage(
         if (
           !(page.navigation_routes ?? page.routes).some((route) =>
             routeMatchPaths(location.pathname, bridge.scope).some(
-              (candidate) => routeRank(route, candidate, bridge.scope) !== null,
+              (candidate) =>
+              routeRank(route, candidate, bridge.scope, { bindMissingProject: true }) !== null,
             ),
           )
         )

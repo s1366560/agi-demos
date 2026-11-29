@@ -8,21 +8,21 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from plugins.business.guest_runtime.binding import current
+from plugins.business.guest_runtime.binding import CommandContext, current
 from plugins.business.guest_runtime.fetch import exchange, object_body
 from src.infrastructure.i18n import gettext as _
 
 _EXCERPT = 320
 
 
-def _require_project(ctx: object) -> tuple[str, str]:
+def _require_project(ctx: CommandContext) -> tuple[str, str]:
     tenant, project = ctx.scope.tenant_id, ctx.scope.project_id
     if not tenant or not project:
         raise HTTPException(403, _("Project membership is required"))
     return str(tenant), str(project)
 
 
-async def search(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def search(ctx: CommandContext, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
     from plugins.business.knowledge.backend.project_search import Search
 
     request = Search.model_validate(payload)
@@ -38,9 +38,9 @@ async def search(ctx: object, payload: dict[str, Any], _progress: object) -> dic
     return object_body(status, body, _("Failed to search the project"))
 
 
-async def _graph(ctx: object, query: object, subgraph: bool) -> dict[str, Any]:
+async def _graph(ctx: CommandContext, fields: dict[str, Any], subgraph: bool) -> dict[str, Any]:
     tenant, project = _require_project(ctx)
-    data = {**query.model_dump(), "tenant_id": tenant, "project_id": project}
+    data = {**fields, "tenant_id": tenant, "project_id": project}
     if subgraph:
         status, body = await exchange("POST", "/api/v1/graph/memory/graph/subgraph", body=data)
     else:
@@ -48,48 +48,56 @@ async def _graph(ctx: object, query: object, subgraph: bool) -> dict[str, Any]:
     return object_body(status, body, _("Failed to read the project graph"))
 
 
-async def read_graph(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_graph(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.knowledge.backend.graph_queries import GraphRead
 
-    return await _graph(ctx, GraphRead.model_validate(payload), False)
+    return await _graph(ctx, GraphRead.model_validate(payload).model_dump(), False)
 
 
-async def read_subgraph(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_subgraph(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.knowledge.backend.graph_queries import SubgraphRead
 
-    return await _graph(ctx, SubgraphRead.model_validate(payload), True)
+    return await _graph(ctx, SubgraphRead.model_validate(payload).model_dump(), True)
 
 
-async def _entities(ctx: object, path: str, query: object) -> dict[str, Any]:
+async def _entities(ctx: CommandContext, path: str, fields: dict[str, Any]) -> dict[str, Any]:
     tenant, project = _require_project(ctx)
-    params = {
-        **query.model_dump(exclude_none=True, exclude={"entity_id"}),
-        "project_id": project,
-        "tenant_id": tenant,
-    }
+    params = {**fields, "project_id": project, "tenant_id": tenant}
     status, body = await exchange("GET", "/api/v1/graph/entities/" + path, query=params)
     return object_body(status, body, _("Failed to read the project graph"))
 
 
-async def list_entities(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def list_entities(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.knowledge.backend.entity_queries import _Entities
 
-    return await _entities(ctx, "", _Entities.model_validate(payload))
+    return await _entities(ctx, "", _Entities.model_validate(payload).model_dump(exclude_none=True))
 
 
-async def entity_types(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def entity_types(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.knowledge.backend.entity_queries import _Query
 
-    return await _entities(ctx, "types", _Query.model_validate(payload))
+    return await _entities(ctx, "types", _Query.model_validate(payload).model_dump(exclude_none=True))
 
 
 async def entity_relationships(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     from plugins.business.knowledge.backend.entity_queries import _Relationships
 
     query = _Relationships.model_validate(payload)
-    return await _entities(ctx, f"{query.entity_id}/relationships", query)
+    return await _entities(
+        ctx,
+        f"{query.entity_id}/relationships",
+        query.model_dump(exclude_none=True, exclude={"entity_id"}),
+    )
 
 
 def _excerpt(row: dict[str, Any]) -> dict[str, Any]:
@@ -102,7 +110,7 @@ def _excerpt(row: dict[str, Any]) -> dict[str, Any]:
 
 
 async def list_project_memories(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     tenant, project = _require_project(ctx)
     if payload == {"draft": True}:
@@ -131,7 +139,7 @@ async def list_project_memories(
 
 
 async def _workbench(
-    ctx: object, payload: dict[str, Any], tenant: str, project: str
+    ctx: CommandContext, payload: dict[str, Any], tenant: str, project: str
 ) -> dict[str, Any]:
     del ctx
     params: dict[str, Any] = {"project_id": project}
@@ -158,7 +166,9 @@ async def _workbench(
     return page
 
 
-async def save_memory(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def save_memory(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     if set(payload) == {"draft"}:
         from plugins.business.knowledge.backend.memory_drafts import Draft
 
@@ -204,7 +214,9 @@ async def save_memory(ctx: object, payload: dict[str, Any], _progress: object) -
     return saved
 
 
-async def delete_memory(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def delete_memory(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.knowledge.backend.memory_maintenance import DeleteMemory
 
     args = DeleteMemory.model_validate(payload)
@@ -225,7 +237,9 @@ async def delete_memory(ctx: object, payload: dict[str, Any], _progress: object)
     return {"memoryId": args.id, "deleted": True}
 
 
-async def reindex_memory(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def reindex_memory(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.knowledge.backend.package_memory_editor import MemorySelection
 
     args = MemorySelection.model_validate(payload)
@@ -239,7 +253,7 @@ async def reindex_memory(ctx: object, payload: dict[str, Any], _progress: object
 
 
 async def read_index_task(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     from plugins.business.knowledge.backend.package_memory_editor import MemorySelection
 
@@ -252,7 +266,7 @@ async def read_index_task(
 
 
 async def optimize_content(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     from plugins.business.knowledge.backend.memory_maintenance import OptimizeContent
 

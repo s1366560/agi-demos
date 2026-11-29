@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from plugins.business.guest_runtime.binding import (
     RPC_LINE_LIMIT,
@@ -123,6 +124,25 @@ def _error(code: str, message: str) -> None:
     _write({"type": "result", "ok": False, "code": code, "message": message})
 
 
+def _failure(exc: Exception) -> tuple[str, str]:
+    if isinstance(exc, CommandError | OptionalBusinessError):
+        return exc.code, str(exc)
+    if isinstance(exc, HTTPException):
+        code = {
+            400: "invalid_input",
+            401: "forbidden",
+            403: "forbidden",
+            404: "page_not_found",
+            409: "conflict",
+            422: "invalid_input",
+        }.get(exc.status_code, "runtime_unavailable")
+        detail = exc.detail if isinstance(exc.detail, str) else "invalid command input"
+        return code, detail
+    if isinstance(exc, ValidationError):
+        return "invalid_input", "invalid command input"
+    return "runtime_unavailable", str(exc)
+
+
 async def _run(
     start: dict[str, Any], operations: dict[str, Handler], reader: asyncio.StreamReader
 ) -> None:
@@ -161,17 +181,8 @@ async def _run(
 
     try:
         output = await handler(ctx, start.get("payload") or {}, publish)
-    except CommandError as exc:
-        _error(exc.code, str(exc))
-    except OptionalBusinessError as exc:
-        _error(exc.code, str(exc))
-    except HTTPException as exc:
-        code = {401: "forbidden", 403: "forbidden", 404: "page_not_found", 409: "conflict"}.get(
-            exc.status_code, "runtime_unavailable"
-        )
-        _error(code, str(exc.detail))
     except Exception as exc:
-        _error("runtime_unavailable", str(exc))
+        _error(*_failure(exc))
     else:
         _write({"type": "result", "ok": True, "output": output})
     finally:

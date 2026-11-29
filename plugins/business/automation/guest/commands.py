@@ -2,29 +2,37 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import HTTPException
 
-from plugins.business.guest_runtime.binding import current
+from plugins.business.guest_runtime.binding import CommandContext, current
 from src.infrastructure.i18n import gettext as _
 
 _RUN_FIELDS = ("receipt_id", "run_id", "job_id", "job_revision", "status", "duplicate")
 
 
-def _scope(ctx: object) -> None:
+class _Validator(Protocol):
+    def model_validate(self, value: object) -> object: ...
+
+
+def _scope(ctx: CommandContext) -> None:
     if not ctx.scope.project_id or not ctx.scope.tenant_id:
         raise HTTPException(422, _("Expected a project playbook request"))
 
 
-async def read_playbooks(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_playbooks(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     if payload:
         raise HTTPException(422, _("Expected a project playbook request"))
     _scope(ctx)
     return await current().data("automation.playbooks", {})
 
 
-async def read_verdicts(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_verdicts(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     if payload:
         raise HTTPException(422, _("Expected a project playbook request"))
     _scope(ctx)
@@ -37,7 +45,9 @@ async def read_verdicts(ctx: object, payload: dict[str, Any], _progress: object)
     }
 
 
-async def schedules(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def schedules(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.automation.schedule_models import PageQuery
 
     PageQuery.model_validate(payload)
@@ -47,7 +57,9 @@ async def schedules(ctx: object, payload: dict[str, Any], _progress: object) -> 
     return _without_secrets(document)
 
 
-async def save_schedule(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def save_schedule(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     from plugins.business.automation.schedule_models import ScheduleEdit
 
     ScheduleEdit.model_validate(payload)
@@ -55,7 +67,9 @@ async def save_schedule(ctx: object, payload: dict[str, Any], _progress: object)
     return _without_secrets(document)
 
 
-async def run_schedule(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def run_schedule(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.automation.schedule_models import RunRevision
 
@@ -66,7 +80,7 @@ async def run_schedule(ctx: object, payload: dict[str, Any], _progress: object) 
 
 
 async def delete_schedule(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     del ctx
     from plugins.business.automation.schedule_models import Revision
@@ -90,26 +104,36 @@ def _without_secrets(document: dict[str, Any]) -> dict[str, Any]:
     return walked if isinstance(walked, dict) else {}
 
 
-async def list_patterns(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def list_patterns(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.automation.pattern_models import ListPatterns
 
     ListPatterns.model_validate(payload)
     raw = await current().data("automation.patterns.list", payload)
-    return raw["document"]
+    document = raw["document"]
+    if not isinstance(document, dict):
+        raise HTTPException(502, _("Pattern list is unavailable"))
+    return document
 
 
-async def delete_pattern(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def delete_pattern(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.automation.pattern_models import DeletePattern
 
     query = DeletePattern.model_validate(payload)
     raw = await current().data("automation.patterns.delete", {"pattern_id": query.pattern_id})
-    return raw["document"]
+    document = raw["document"]
+    if not isinstance(document, dict):
+        raise HTTPException(502, _("Pattern deletion is unavailable"))
+    return document
 
 
 async def schedule_conversations(
-    ctx: object, payload: dict[str, Any], _progress: object
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     del ctx
     if payload:
@@ -123,49 +147,61 @@ async def schedule_conversations(
     }
 
 
-async def _tenant(name: str, payload: dict[str, Any], model: object) -> dict[str, Any]:
+async def _tenant(name: str, payload: dict[str, Any], model: _Validator | None) -> dict[str, Any]:
     if model is not None:
         model.model_validate(payload)
     raw = await current().data(name, payload)
     return _without_secrets(raw["document"])
 
 
-async def read_events(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def read_events(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.automation.tenant_models import _Events
 
     return await _tenant("automation.events.read", payload, _Events)
 
 
-async def event_types(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def event_types(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.automation.tenant_models import _Input
 
     return await _tenant("automation.events.types", payload, _Input)
 
 
-async def list_hooks(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def list_hooks(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.automation.tenant_models import _Input
 
     return await _tenant("automation.webhooks.read", payload, _Input)
 
 
-async def create_hook(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def create_hook(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.automation.tenant_models import _Create
 
     return await _tenant("automation.webhooks.create", payload, _Create)
 
 
-async def update_hook(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def update_hook(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.automation.tenant_models import _Update
 
     return await _tenant("automation.webhooks.update", payload, _Update)
 
 
-async def delete_hook(ctx: object, payload: dict[str, Any], _progress: object) -> dict[str, Any]:
+async def delete_hook(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
     del ctx
     from plugins.business.automation.tenant_models import _Key
 

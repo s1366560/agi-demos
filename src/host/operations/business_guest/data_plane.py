@@ -6,12 +6,41 @@ These calls use the admitted actor. They do not apply the command's public proje
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
+if TYPE_CHECKING:
+    from src.host.operations.application_commands import PackageOperationContext
+    from src.host.operations.tenant_commands import TenantPackageContext
+
 type Progress = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+def _project(ctx: object) -> PackageOperationContext:
+    from src.host.operations.application_commands import PackageOperationContext
+
+    if isinstance(ctx, PackageOperationContext):
+        return ctx
+    raise OptionalBusinessError("forbidden", "project data requires an admitted operation")
+
+
+def _billing(ctx: object) -> PackageOperationContext | TenantPackageContext:
+    from src.host.operations.application_commands import PackageOperationContext
+    from src.host.operations.tenant_commands import TenantPackageContext
+
+    if isinstance(ctx, PackageOperationContext | TenantPackageContext):
+        return ctx
+    raise OptionalBusinessError("forbidden", "billing data requires an admitted operation")
+
+
+def _tenant(ctx: object) -> TenantPackageContext:
+    from src.host.operations.tenant_commands import TenantPackageContext
+
+    if isinstance(ctx, TenantPackageContext):
+        return ctx
+    raise OptionalBusinessError("forbidden", "tenant data requires an admitted operation")
 
 
 async def invoke_data(
@@ -26,7 +55,7 @@ async def invoke_data(
 async def _core(ctx: object, params: dict[str, Any], _progress: Progress | None) -> dict[str, Any]:
     from plugins.business.workspace.backend.workspace_directory_export import core_document
 
-    return await core_document(ctx, params)
+    return await core_document(_project(ctx), params)
 
 
 async def _file_chunks(
@@ -34,7 +63,7 @@ async def _file_chunks(
 ) -> dict[str, Any]:
     from plugins.business.workspace.backend.board_file_transfer import raw_file_chunks
 
-    return await raw_file_chunks(ctx, params["workspace"], params["file_id"], progress)
+    return await raw_file_chunks(_project(ctx), params["workspace"], params["file_id"], progress)
 
 
 async def _file_upload(
@@ -43,7 +72,7 @@ async def _file_upload(
     from plugins.business.workspace.backend.board_file_transfer import upload
 
     return await upload(
-        ctx,
+        _project(ctx),
         params["workspace"],
         params["operation"],
         UUID(params["request_id"]),
@@ -57,7 +86,7 @@ async def _memory_rows(
 ) -> dict[str, Any]:
     from plugins.business.knowledge.backend.project_memory_operation import raw_memory_rows
 
-    return await raw_memory_rows(ctx, params)
+    return await raw_memory_rows(_project(ctx), params)
 
 
 async def _memory_record(
@@ -65,7 +94,7 @@ async def _memory_record(
 ) -> dict[str, Any]:
     from plugins.business.knowledge.backend.package_memory_editor import raw_memory_record
 
-    return await raw_memory_record(ctx, params["id"])
+    return await raw_memory_record(_project(ctx), params["id"])
 
 
 async def _memory_exists(
@@ -73,7 +102,7 @@ async def _memory_exists(
 ) -> dict[str, Any]:
     from plugins.business.knowledge.backend.package_memory_editor import _require_memory
 
-    await _require_memory(ctx, params["id"])
+    await _require_memory(_project(ctx), params["id"])
     return {"found": True}
 
 
@@ -82,7 +111,7 @@ async def _memory_commands(
 ) -> dict[str, Any]:
     from plugins.business.knowledge.backend.memory_workbench import _legacy_commands
 
-    return {"commands": await _legacy_commands(ctx, params["rows"])}
+    return {"commands": await _legacy_commands(_project(ctx), params["rows"])}
 
 
 async def _draft_read(
@@ -90,7 +119,7 @@ async def _draft_read(
 ) -> dict[str, Any]:
     from plugins.business.knowledge.backend.memory_drafts import read_draft
 
-    return await read_draft(ctx)
+    return await read_draft(_project(ctx))
 
 
 async def _draft_write(
@@ -98,7 +127,7 @@ async def _draft_write(
 ) -> dict[str, Any]:
     from plugins.business.knowledge.backend.memory_drafts import write_draft_document
 
-    await write_draft_document(ctx, params["document"])
+    await write_draft_document(_project(ctx), params["document"])
     return {"saved": True}
 
 
@@ -107,7 +136,7 @@ async def _task_visible(
 ) -> dict[str, Any]:
     from plugins.business.knowledge.backend.memory_maintenance import task_is_visible
 
-    await task_is_visible(ctx, params["id"])
+    await task_is_visible(_project(ctx), params["id"])
     return {"id": params["id"]}
 
 
@@ -116,7 +145,7 @@ async def _verdicts(
 ) -> dict[str, Any]:
     from plugins.business.automation.backend.playbook_operation import raw_verdicts
 
-    return await raw_verdicts(ctx)
+    return await raw_verdicts(_project(ctx))
 
 
 async def _playbooks(
@@ -124,7 +153,7 @@ async def _playbooks(
 ) -> dict[str, Any]:
     from plugins.business.automation.backend.playbook_operation import raw_playbooks
 
-    return await raw_playbooks(ctx)
+    return await raw_playbooks(_project(ctx))
 
 
 async def _schedules(
@@ -132,7 +161,7 @@ async def _schedules(
 ) -> dict[str, Any]:
     from plugins.business.automation.backend.schedule_operations import raw_schedules
 
-    return await raw_schedules(ctx, params)
+    return await raw_schedules(_project(ctx), params)
 
 
 async def _save_schedule(
@@ -140,7 +169,7 @@ async def _save_schedule(
 ) -> dict[str, Any]:
     from plugins.business.automation.backend.schedule_operations import raw_save_schedule
 
-    return await raw_save_schedule(ctx, params)
+    return await raw_save_schedule(_project(ctx), params)
 
 
 async def _run_schedule(
@@ -148,7 +177,7 @@ async def _run_schedule(
 ) -> dict[str, Any]:
     from plugins.business.automation.backend.schedule_operations import raw_run_schedule
 
-    return await raw_run_schedule(ctx, params)
+    return await raw_run_schedule(_project(ctx), params)
 
 
 async def _delete_schedule(
@@ -156,7 +185,7 @@ async def _delete_schedule(
 ) -> dict[str, Any]:
     from plugins.business.automation.backend.schedule_operations import raw_delete_schedule
 
-    return await raw_delete_schedule(ctx, params)
+    return await raw_delete_schedule(_project(ctx), params)
 
 
 async def _conversations(
@@ -166,7 +195,7 @@ async def _conversations(
         raw_schedule_conversations,
     )
 
-    return await raw_schedule_conversations(ctx)
+    return await raw_schedule_conversations(_project(ctx))
 
 
 async def _patterns_list(
@@ -174,7 +203,7 @@ async def _patterns_list(
 ) -> dict[str, Any]:
     from plugins.business.automation.backend.pattern_operations import raw_list_patterns
 
-    return await raw_list_patterns(ctx, params)
+    return await raw_list_patterns(_tenant(ctx), params)
 
 
 async def _patterns_delete(
@@ -182,13 +211,13 @@ async def _patterns_delete(
 ) -> dict[str, Any]:
     from plugins.business.automation.backend.pattern_operations import raw_delete_pattern
 
-    return await raw_delete_pattern(ctx, params["pattern_id"])
+    return await raw_delete_pattern(_tenant(ctx), params["pattern_id"])
 
 
 async def _tenant_document(module_name: str, ctx: object, params: dict[str, Any]) -> dict[str, Any]:
     from plugins.business.automation.backend import tenant_automation_operations as ops
 
-    document = await getattr(ops, module_name)(ctx, params)
+    document = await getattr(ops, module_name)(_tenant(ctx), params)
     return {"document": document}
 
 
@@ -235,11 +264,11 @@ async def _sandbox(
     suffix = str(params["suffix"])
     body = params.get("body")
     if body is None and not params.get("absent_ok"):
-        document = await _request(ctx, method, suffix)
+        document = await _request(_project(ctx), method, suffix)
     elif params.get("absent_ok"):
-        document = await _request(ctx, method, suffix, body, absent_ok=True)
+        document = await _request(_project(ctx), method, suffix, body, absent_ok=True)
     else:
-        document = await _request(ctx, method, suffix, body)
+        document = await _request(_project(ctx), method, suffix, body)
     return {"document": document}
 
 
@@ -248,7 +277,7 @@ async def _terminal(
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.interaction_channel import open_run_terminal
 
-    return await open_run_terminal(ctx, params["session_id"], params["resume_token"])
+    return await open_run_terminal(_project(ctx), params["session_id"], params["resume_token"])
 
 
 async def _channel(
@@ -256,7 +285,7 @@ async def _channel(
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.interaction_channel import _exchange
 
-    return await _exchange(ctx, params["payload"], params["kind"])
+    return await _exchange(_project(ctx), params["payload"], params["kind"])
 
 
 async def _write_cluster(
@@ -264,7 +293,7 @@ async def _write_cluster(
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.cluster_operations import raw_write_cluster
 
-    return await raw_write_cluster(ctx, params)
+    return await raw_write_cluster(_tenant(ctx), params)
 
 
 async def _delete_cluster(
@@ -272,7 +301,7 @@ async def _delete_cluster(
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.cluster_operations import raw_delete_cluster
 
-    return await raw_delete_cluster(ctx, params["id"])
+    return await raw_delete_cluster(_tenant(ctx), params["id"])
 
 
 async def _runner_list(
@@ -280,7 +309,7 @@ async def _runner_list(
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.cluster_runner_operations import raw_list_pools
 
-    return await raw_list_pools(ctx, params)
+    return await raw_list_pools(_tenant(ctx), params)
 
 
 async def _runner_create(
@@ -288,7 +317,7 @@ async def _runner_create(
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.cluster_runner_operations import raw_create_pool
 
-    return await raw_create_pool(ctx, params)
+    return await raw_create_pool(_tenant(ctx), params)
 
 
 async def _runner_token(
@@ -296,7 +325,7 @@ async def _runner_token(
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.cluster_runner_operations import raw_issue_token
 
-    return await raw_issue_token(ctx, params)
+    return await raw_issue_token(_tenant(ctx), params)
 
 
 async def _deploys_read(
@@ -304,7 +333,7 @@ async def _deploys_read(
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.deploy_operations import raw_read_deploys
 
-    return await raw_read_deploys(ctx, params)
+    return await raw_read_deploys(_tenant(ctx), params)
 
 
 async def _deploys_write(
@@ -312,7 +341,7 @@ async def _deploys_write(
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.deploy_operations import raw_change_deploy
 
-    return await raw_change_deploy(ctx, params)
+    return await raw_change_deploy(_tenant(ctx), params)
 
 
 async def _templates_read(
@@ -322,7 +351,7 @@ async def _templates_read(
         raw_read_templates,
     )
 
-    return await raw_read_templates(ctx, params)
+    return await raw_read_templates(_tenant(ctx), params)
 
 
 async def _templates_write(
@@ -332,7 +361,7 @@ async def _templates_write(
         raw_change_template,
     )
 
-    return await raw_change_template(ctx, params)
+    return await raw_change_template(_tenant(ctx), params)
 
 
 async def _instance_access(
@@ -342,7 +371,7 @@ async def _instance_access(
         raw_instance_access,
     )
 
-    return await raw_instance_access(ctx)
+    return await raw_instance_access(_tenant(ctx))
 
 
 async def _instance_cluster(
@@ -350,7 +379,7 @@ async def _instance_cluster(
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.instance_template_operations import raw_cluster_owned
 
-    return await raw_cluster_owned(ctx, params["id"])
+    return await raw_cluster_owned(_tenant(ctx), params["id"])
 
 
 async def _instance_create(
@@ -360,7 +389,7 @@ async def _instance_create(
         raw_create_instance,
     )
 
-    return await raw_create_instance(ctx, params)
+    return await raw_create_instance(_tenant(ctx), params)
 
 
 async def _inventory(
@@ -368,7 +397,7 @@ async def _inventory(
 ) -> dict[str, Any]:
     from plugins.business.environments.backend.inventory_operations import raw_inventory
 
-    return await raw_inventory(ctx, params)
+    return await raw_inventory(_tenant(ctx), params)
 
 
 async def _account(
@@ -376,13 +405,13 @@ async def _account(
 ) -> dict[str, Any]:
     from plugins.business.billing.backend.account_operations import raw_account_parts
 
-    return await raw_account_parts(ctx, bool(params.get("full_history")))
+    return await raw_account_parts(_billing(ctx), bool(params.get("full_history")))
 
 
 async def _plan(ctx: object, params: dict[str, Any], _progress: Progress | None) -> dict[str, Any]:
     from plugins.business.billing.backend.account_operations import raw_change_plan
 
-    return await raw_change_plan(ctx, params)
+    return await raw_change_plan(_billing(ctx), params)
 
 
 _DATA = {

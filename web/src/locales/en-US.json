@@ -2910,7 +2910,7 @@
     "loading": "Loading",
     "logout": "Logout",
     "next": "Next",
-    "noTenant": "No Tenant",
+    "noTenant": "No tenant selected",
     "pageContent": "Page Content",
     "pagination": {
       "page_info": "Page info"
@@ -2970,11 +2970,11 @@
   },
   "login": {
     "demo": {
-      "admin": "Admin",
-      "adminAria": "Admin Aria",
-      "title": "Title",
-      "user": "User",
-      "userAria": "User Aria"
+      "admin": "Administrator",
+      "adminAria": "Use admin demo credentials",
+      "title": "Demo Account (Click to fill)",
+      "user": "Regular User",
+      "userAria": "Use user demo credentials"
     },
     "email": "Email",
     "errors": {

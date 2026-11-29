@@ -63,8 +63,8 @@ async def raw_inventory(ctx: "TenantPackageContext", payload: dict[str, Any]) ->
             ctx.request, ctx.user, tenant, ctx.db
         ) as authority:
             if query.id:
-                row = await instances.get_instance(query.id, authority)
-                return {"kind": "instance", "item": row.model_dump(mode="json")}
+                instance = await instances.get_instance(query.id, authority)
+                return {"kind": "instance", "item": instance.model_dump(mode="json")}
             result = await instances.list_instances(query.page, query.page_size, authority)
             return {
                 "kind": "instance",
@@ -78,8 +78,8 @@ async def raw_inventory(ctx: "TenantPackageContext", payload: dict[str, Any]) ->
             health = await clusters.get_cluster_health(query.id, cluster_authority)
             return {"health": health.model_dump(mode="json")}
         if query.id:
-            row = await clusters.get_cluster(query.id, cluster_authority)
-            return {"kind": "cluster", "item": row.model_dump(mode="json")}
+            cluster = await clusters.get_cluster(query.id, cluster_authority)
+            return {"kind": "cluster", "item": cluster.model_dump(mode="json")}
         rows = await clusters.list_clusters(query.page, query.page_size, cluster_authority)
         return {
             "kind": "cluster",

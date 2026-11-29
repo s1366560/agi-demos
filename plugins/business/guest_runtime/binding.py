@@ -21,6 +21,19 @@ class CommandError(OptionalBusinessError):
     pass
 
 
+class CommandScope(Protocol):
+    @property
+    def tenant_id(self) -> str: ...
+
+    @property
+    def project_id(self) -> str | None: ...
+
+
+class CommandContext(Protocol):
+    @property
+    def scope(self) -> CommandScope: ...
+
+
 class CommandPort(Protocol):
     user_id: str
     tenant_id: str

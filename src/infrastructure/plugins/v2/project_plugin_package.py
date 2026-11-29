@@ -333,8 +333,18 @@ def _check_contributions(contribution: "ContributionDocument", entrypoint: str) 
         c.host_operation is None and c.tool not in names for c in contribution.commands
     ):
         raise OptionalBusinessError("invalid_package", "commands must bind one declared tool")
+    host_shims = {
+        command.tool
+        for command in contribution.commands
+        if any(permission.startswith("app.") for permission in command.permissions)
+    }
     for tool in contribution.tools:
-        if tool.abi != entrypoint or "tools.execute" not in tool.permissions:
+        if "tools.execute" not in tool.permissions:
+            raise OptionalBusinessError(
+                "invalid_package", "tool ABI differs from the signed module"
+            )
+        host_shim = entrypoint == "mcp.stdio" and tool.abi == "invoke" and tool.name in host_shims
+        if tool.abi != entrypoint and not host_shim:
             raise OptionalBusinessError(
                 "invalid_package", "tool ABI differs from the signed module"
             )
