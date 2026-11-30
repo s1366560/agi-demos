@@ -29,6 +29,10 @@ describe('signed slot documents', () => {
     );
     expect(document).toContain('Save note');
     expect(document).toContain("script-src 'nonce-nonce-1'");
+    expect(document).toContain("default-src 'none'");
+    expect(document).toContain("connect-src 'none'");
+    expect(document).toContain('img-src data:');
+    expect(document).toContain('font-src data:');
     expect(
       await createVerifiedSignedSlotDocumentV2(
         {

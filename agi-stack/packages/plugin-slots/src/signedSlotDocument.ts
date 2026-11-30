@@ -36,7 +36,7 @@ export async function createVerifiedSignedSlotDocumentV2(
       }
     )
     .join('');
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'"><style nonce="${nonce}">body{font:14px system-ui;color-scheme:light dark}section{margin-block:1em}textarea{display:block;width:95%;margin:.5em 0;font:13px monospace}button{padding:.4em .7em}</style></head><body><h1>${escapeText(parsed.title)}</h1><nav>${actions}</nav><script nonce="${nonce}">document.querySelectorAll('section').forEach(section=>{
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'none'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none'"><style nonce="${nonce}">body{font:14px system-ui;color-scheme:light dark}section{margin-block:1em}textarea{display:block;width:95%;margin:.5em 0;font:13px monospace}button{padding:.4em .7em}</style></head><body><h1>${escapeText(parsed.title)}</h1><nav>${actions}</nav><script nonce="${nonce}">document.querySelectorAll('section').forEach(section=>{
     const field=section.querySelector('textarea');
     const button=section.querySelector('button');
     field?.addEventListener('input',()=>field.setCustomValidity(''));
