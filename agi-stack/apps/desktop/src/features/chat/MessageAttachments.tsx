@@ -1,7 +1,7 @@
 import { useI18n } from '../../i18n';
 import type { AgentTimelineItem } from '../../types';
 import { timelineMessageAttachments } from './messageAttachmentModel';
-import { MessageFileList } from '@business/agent/ui/desktop/chat/MessageFileList';
+import { MessageFileList } from './MessageFileList';
 export function MessageAttachments({ item }: { item: AgentTimelineItem }) {
   const { t } = useI18n();
   return (

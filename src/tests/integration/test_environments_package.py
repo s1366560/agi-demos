@@ -181,7 +181,13 @@ async def test_environment_worker_through_project_http(http, environment_release
     )
     degraded = await client.post(package + "/commands", headers=headers, json=terminal)
     assert degraded.status_code == 503
-    assert "canonical_run_authority_unavailable" in degraded.json()["detail"]
+    detail = degraded.json()["detail"]
+    # The package kernel fail-closes before the guest can see sandbox authority.
+    # The full host still runs that guest and reports the missing run authority.
+    if getattr(app.state, "package_kernel_requires_application_runtime", False):
+        assert "application runtime is not configured" in detail
+    else:
+        assert "canonical_run_authority_unavailable" in detail
     denied = await client.post(
         package + "/commands", headers={"Authorization": f"Bearer {keys['viewer']}"}, json=terminal
     )

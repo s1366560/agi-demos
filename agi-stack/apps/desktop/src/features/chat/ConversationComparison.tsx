@@ -9,8 +9,8 @@ import {
   conversationComparisonCandidates,
   conversationComparisonMessages,
   conversationComparisonRequestMatches,
-} from '@business/agent/ui/desktop/chat/conversationComparisonModel';
-import type { ConversationComparisonMessage } from '@business/agent/ui/desktop/chat/conversationComparisonModel';
+} from './conversationComparisonModel';
+import type { ConversationComparisonMessage } from './conversationComparisonModel';
 
 export type ConversationComparisonClient = {
   listConversations: NonNullable<ComposerCatalogClient['listConversations']>;

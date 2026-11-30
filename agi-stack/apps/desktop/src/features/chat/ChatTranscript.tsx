@@ -1,5 +1,5 @@
-import { SessionWelcome } from '@business/agent/ui/desktop/chat/SessionWelcome';
-import { TranscriptMessageFrame } from '@business/agent/ui/desktop/chat/TranscriptMessageFrame';
+import { SessionWelcome } from './SessionWelcome';
+import { TranscriptMessageFrame } from './TranscriptMessageFrame';
 import type { StructuredImagePreviewClientV2 } from '../../plugins/desktopStructuredImagePreviewAuthorityModuleV2';
 import { workspaceImagePreviewClient } from './structuredImagePreviewOwnerModel';
 import { isValidElement, memo, useMemo } from 'react';

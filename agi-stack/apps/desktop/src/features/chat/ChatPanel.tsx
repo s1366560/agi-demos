@@ -1,4 +1,4 @@
-import { ChatDraftInput } from '@business/agent/ui/desktop/chat/ChatDraftInput';
+import { ChatDraftInput } from './ChatDraftInput';
 import { useDesktopRendererAuthorityV2 } from '../../plugins/desktopRendererAuthorityStateV2';
 import { ConversationToolbarItem } from './ConversationToolbar';
 import { ExecutionTargetBadge } from '../session/ExecutionTargetBadge';
@@ -172,18 +172,18 @@ import {
 import {
   latestAgentSuggestions,
   timelineItemsForDisplay,
-} from '@business/agent/ui/desktop/chat/chatTimelineModel';
+} from './chatTimelineModel';
 import { TaskChecklist } from './TaskChecklist';
 import { todoChecklistFromTimeline } from './todoChecklistModel';
-import { isConversationExportItem } from '@business/agent/ui/desktop/chat/conversationExportModel';
+import { isConversationExportItem } from './conversationExportModel';
 import {
   conversationComparisonAvailable,
   conversationComparisonScope,
-} from '@business/agent/ui/desktop/chat/conversationComparisonModel';
+} from './conversationComparisonModel';
 import {
   computeTimelineTurns,
   timelineTurnForMember,
-} from '@business/agent/ui/desktop/chat/timelineTurnCollapseModel';
+} from './timelineTurnCollapseModel';
 import { useComposerFileDrop } from './useComposerFileDrop';
 import { useComposerFileUpload } from './useComposerFileUpload';
 import { useTimelineTurnCollapse } from './useTimelineTurnCollapse';

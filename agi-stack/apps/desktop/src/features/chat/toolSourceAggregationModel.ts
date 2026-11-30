@@ -3,7 +3,7 @@ import {
   pairToolCallItems,
   toolCallPresentationKind,
   type ToolCallPair,
-} from '@business/agent/ui/desktop/chat/chatTimelineModel';
+} from './chatTimelineModel';
 
 export type AggregatedToolSource = {
   id: string;
