@@ -1,4 +1,4 @@
-import {ClarificationForm} from '@business/agent/ui/desktop/chat/ClarificationForm';
+import {ClarificationForm} from './ClarificationForm';
 import { useEffect, useState } from 'react';
 import {
   CheckCircledIcon,

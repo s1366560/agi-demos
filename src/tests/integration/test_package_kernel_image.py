@@ -152,6 +152,13 @@ def replicas(request, publisher, billing, tmp_path):
                     "SECRET_KEY": deployment_key,
                     "ENVIRONMENT": "production" if standalone else "development",
                     "PACKAGE_KERNEL_DATABASE_MODE": "standalone" if standalone else "shared",
+                    # A production kernel refuses to boot until this origin is set.
+                    # These pages run wasm on the kernel; the origin is not dialed.
+                    **(
+                        {"PACKAGE_APPLICATION_RUNTIME_URL": "http://127.0.0.1:9"}
+                        if standalone
+                        else {}
+                    ),
                     "PLUGIN_MARKETPLACE_TRUSTED_KEY_FILES": json.dumps(
                         ["/run/qa/publisher.pem", "/run/qa/billing.pem"]
                         if label == "-one"
