@@ -123,6 +123,7 @@ AGENT_TOOLS: dict[str, str] = {
 
 def catalog_operation(plugin_id: str, tool: str, host_operation: str | None) -> str | None:
     """Return the guest operation when the plugin tree itself is not on this image."""
+    table: dict[str, str] | None
     if plugin_id == "memstack-agent":
         table = AGENT_TOOLS
     else:
