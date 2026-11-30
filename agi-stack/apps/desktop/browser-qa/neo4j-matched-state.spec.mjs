@@ -612,12 +612,7 @@ async function exerciseWeb(
     );
     const startIndex = tracker.recordCount();
     await page.goto(`${baseURL}${path}`, { waitUntil: "domcontentloaded" });
-    if (kind === "communities") {
-      await expect(page.getByTestId("communities-list-root")).toBeVisible();
-      await expect(page.getByText(fixture.communities.names[0]).first()).toBeVisible();
-    } else {
-      await assertSignedKnowledgeSurface(page, kind, fixture);
-    }
+    await assertSignedKnowledgeSurface(page, kind, fixture);
     records[kind] = await tracker.waitFor(kind, startIndex);
     assertNetworkRecord(records[kind], kind, scope, fixture[kind]);
     await page.screenshot({
@@ -630,6 +625,11 @@ async function exerciseWeb(
 
 async function assertSignedKnowledgeSurface(host, kind, fixture) {
   const page = host.frameLocator('iframe[data-page-ready="true"]').frameLocator("iframe");
+  if (kind === "communities") {
+    await expect(page.getByTestId("communities-list-root")).toBeVisible();
+    await expect(page.getByText(fixture.communities.names[0]).first()).toBeVisible();
+    return;
+  }
   if (kind === "entities") {
     await expect(page.getByTestId("entities-header")).toBeVisible();
     for (const name of FIXTURE_NAMES)
@@ -665,13 +665,7 @@ async function exerciseDesktop(page, tracker, evidenceRoot, scope, fixture) {
       },
       canonicalPath(scope, suffix),
     );
-    if (kind === "communities") {
-      const stage = page.locator(`.desktop-production-route-stage[data-route-id="project-project-communities"]`);
-      await expect(stage).toBeVisible();
-      await expect(stage.getByText(fixture.communities.names[0]).first()).toBeVisible();
-    } else {
-      await assertSignedKnowledgeSurface(page, kind, fixture);
-    }
+    await assertSignedKnowledgeSurface(page, kind, fixture);
     records[kind] = await tracker.waitFor(kind, startIndex);
     assertNetworkRecord(records[kind], kind, scope, fixture[kind]);
     await page.screenshot({
@@ -797,11 +791,10 @@ function knowledgeResponseKind(response) {
 function knowledgeKind(method, path, command) {
   if (method === "POST" && path === "/api/v1/platform-plugins/v2/optional-business/memstack-knowledge/commands") {
     if (command === "list-entities") return "entities";
+    if (command === "list-communities") return "communities";
     if (command === "read-graph") return "graph";
     if (command === "search-project") return "search";
   }
-  if (method === "GET" && path === "/api/v1/graph/communities/")
-    return "communities";
   return null;
 }
 

@@ -7,7 +7,6 @@ import { SchemaLayout } from '../../layouts/SchemaLayout';
 import {
   ProjectOverview,
   MemoryGraph,
-  CommunitiesList,
   EnhancedSearch,
   Maintenance,
   SchemaOverview,
@@ -81,13 +80,9 @@ export function createProjectRouteElementsV2(): ReactNode {
           element={<ProjectPackageMarketRedirect />}
         />
         <Route
-          handle={{ pluginFeature: 'project-communities' }}
+          handle={{ pluginFeature: 'project-communities', signedPage: true }}
           path="communities"
-          element={
-            <Suspense fallback={<PageLoader />}>
-              <CommunitiesList />
-            </Suspense>
-          }
+          element={<ProjectPackageMarketRedirect />}
         />
         <Route
           handle={{ pluginFeature: 'project-search' }}

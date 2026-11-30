@@ -22,6 +22,7 @@ await buildPackagePages({
     'desktop-memory-editor': 'MemoriesPage.tsx',
     'memory-detail': 'MemoriesPage.tsx',
     entities: 'EntitiesPage.tsx',
+    communities: 'CommunitiesPage.tsx',
   },
   plugins: [
     {

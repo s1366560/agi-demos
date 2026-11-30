@@ -79,12 +79,36 @@ async def list_entities(
     return await _entities(ctx, "", _Entities.model_validate(payload).model_dump(exclude_none=True))
 
 
+async def list_communities(
+    ctx: CommandContext, payload: dict[str, Any], _progress: object
+) -> dict[str, Any]:
+    from plugins.business.knowledge.backend.community_queries import CommunitiesQuery
+
+    tenant, project = _require_project(ctx)
+    query = CommunitiesQuery.model_validate(payload)
+    params = {**query.model_dump(exclude_none=True), "tenant_id": tenant, "project_id": project}
+    status, body = await exchange("GET", "/api/v1/graph/communities/", query=params)
+    document = object_body(status, body, _("Failed to list communities"))
+    communities = document.get("communities")
+    if not isinstance(communities, list):
+        raise HTTPException(502, _("Failed to list communities"))
+    total = document.get("total")
+    return {
+        "communities": communities,
+        "total": total if type(total) is int else len(communities),
+        "limit": query.limit,
+        "offset": query.offset,
+    }
+
+
 async def entity_types(
     ctx: CommandContext, payload: dict[str, Any], _progress: object
 ) -> dict[str, Any]:
     from plugins.business.knowledge.backend.entity_queries import _Query
 
-    return await _entities(ctx, "types", _Query.model_validate(payload).model_dump(exclude_none=True))
+    return await _entities(
+        ctx, "types", _Query.model_validate(payload).model_dump(exclude_none=True)
+    )
 
 
 async def entity_relationships(
@@ -286,6 +310,7 @@ OPERATIONS = {
     "app.knowledge.memories.read": list_project_memories,
     "app.knowledge.memories.write": save_memory,
     "app.knowledge.entities.list": list_entities,
+    "app.knowledge.communities.list": list_communities,
     "app.knowledge.entities.types": entity_types,
     "app.knowledge.entities.relationships": entity_relationships,
     "app.knowledge.memories.delete": delete_memory,
