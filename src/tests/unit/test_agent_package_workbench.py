@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from plugins.business.agent.backend import attachment_parts, workbench
+from plugins.business.agent.guest.binding import CommandError
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
 pytestmark = pytest.mark.unit
@@ -94,7 +95,7 @@ async def test_rejects_invalid_part_coordinates_before_buffering(number, offset,
         content=content,
     )
     redis = AsyncMock()
-    with pytest.raises(OptionalBusinessError, match="Unexpected attachment chunk"):
+    with pytest.raises((OptionalBusinessError, CommandError), match="Unexpected attachment chunk"):
         await attachment_parts.store_chunk(ctx, SimpleNamespace(size_bytes=3), step, redis, "key")
     redis.hexists.assert_not_awaited()
 
@@ -116,24 +117,34 @@ def test_history_projects_only_public_attachment_metadata():
 
 async def test_answers_an_environment_variable_request_with_its_values(monkeypatch):
     """The original workbench answers with plain values on the authenticated channel."""
+    from plugins.business.agent.guest.binding import bind, reset
+
     ctx = context()
-    ctx.db.scalar.return_value = SimpleNamespace(user_id="owner", request_metadata={})
     monkeypatch.setattr(workbench, "_own_conversation", AsyncMock())
     canonical = AsyncMock(return_value={"success": True, "authority_revision": 4})
     monkeypatch.setattr(workbench, "_canonical", canonical)
 
-    result = await workbench.respond(
-        ctx,
-        {
-            "conversation_id": "chat",
-            "request_id": "env",
-            "hitl_type": "env_var",
-            "expected_revision": 3,
-            "idempotency_key": "key-1",
-            "response_data": {"values": {"GITHUB_TOKEN": "fixture"}},
-        },
-        None,
-    )
+    class _Visible:
+        async def hitl(self, conversation_id: str, request_id: str) -> dict[str, str]:
+            assert (conversation_id, request_id) == ("chat", "env")
+            return {"id": "env"}
+
+    token = bind(_Visible())  # type: ignore[arg-type]
+    try:
+        result = await workbench.respond(
+            ctx,
+            {
+                "conversation_id": "chat",
+                "request_id": "env",
+                "hitl_type": "env_var",
+                "expected_revision": 3,
+                "idempotency_key": "key-1",
+                "response_data": {"values": {"GITHUB_TOKEN": "fixture"}},
+            },
+            None,
+        )
+    finally:
+        reset(token)
 
     assert result == {"success": True, "authority_revision": 4}
     canonical.assert_awaited_once_with(

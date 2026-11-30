@@ -56,9 +56,18 @@ def admit_package(
     signed_permissions = declared_bundle_permissions_v2(raw)
     package = _verify_package(raw, keys, signed_permissions, binding)
     source = package.contribution
+    from memstack_plugin_sdk.contract import is_application_capability
+
     commands = tuple(command for command in source.commands if command.scope != "tenant")
     pages = tuple(page for page in source.pages if page.scope == "project")
-    project = replace(source, commands=commands, pages=pages)
+    tenant_tools = {
+        command.tool for command in source.commands if command.scope == "tenant" and command.tool
+    }
+    project_tools = {command.tool for command in commands if command.tool}
+    tools = tuple(
+        tool for tool in source.tools if tool.name not in tenant_tools or tool.name in project_tools
+    )
+    project = replace(source, commands=commands, pages=pages, tools=tools)
     exclusively_tenant = frozenset(
         permission
         for command in source.commands
@@ -67,9 +76,9 @@ def admit_package(
     ) - declared_permissions(project)
     # Device permissions belong to the nested signed target, even if a tenant command
     # also names one. Only application operation names may be scoped out at this boundary.
-    removable = exclusively_tenant & {
-        command.host_operation for command in source.commands if command.host_operation
-    }
+    removable = frozenset(
+        permission for permission in exclusively_tenant if is_application_capability(permission)
+    )
     missing = signed_permissions - removable - approved
     if missing:
         raise BundleArchiveV2Error(
@@ -156,6 +165,7 @@ def _verify_package(
         worker=worker,
         services=services,
         contribution=contribution,
+        release_tools=contribution.tools,
         ui_files=files,
         approved_permissions=granted,
         quotas=_quotas(plugin.quotas, entry.quotas, worker=worker is not None),
@@ -243,9 +253,14 @@ def _package_grants(
     contribution: "ContributionDocument",
     device_permissions: frozenset[str] = frozenset(),
 ) -> frozenset[str]:
-    from memstack_plugin_sdk.contract import PERMISSIONS
+    from memstack_plugin_sdk.contract import PERMISSIONS, is_application_capability
 
     named = {command.host_operation for command in contribution.commands if command.host_operation}
+    named.update(
+        permission
+        for permission in declared_permissions(contribution)
+        if is_application_capability(permission)
+    )
     named.update(device_permissions)
     if not set(plugin.permissions) <= PERMISSIONS | named:
         raise OptionalBusinessError("invalid_package", "unsupported package permission")
@@ -318,12 +333,25 @@ def _check_contributions(contribution: "ContributionDocument", entrypoint: str) 
         c.host_operation is None and c.tool not in names for c in contribution.commands
     ):
         raise OptionalBusinessError("invalid_package", "commands must bind one declared tool")
+    host_shims = {
+        command.tool
+        for command in contribution.commands
+        if any(permission.startswith("app.") for permission in command.permissions)
+    }
     for tool in contribution.tools:
-        if tool.abi != entrypoint or "tools.execute" not in tool.permissions:
+        if "tools.execute" not in tool.permissions:
+            raise OptionalBusinessError(
+                "invalid_package", "tool ABI differs from the signed module"
+            )
+        host_shim = entrypoint == "mcp.stdio" and tool.abi == "invoke" and tool.name in host_shims
+        if tool.abi != entrypoint and not host_shim:
             raise OptionalBusinessError(
                 "invalid_package", "tool ABI differs from the signed module"
             )
         for schema in (tool.input_schema, tool.output_schema):
+            _check_schema(schema)
+    for command in contribution.commands:
+        for schema in (command.input_schema, command.output_schema):
             _check_schema(schema)
 
 

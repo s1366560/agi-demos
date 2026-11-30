@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import {
   pageSearch,
+  routeMatchPaths,
   splitPageLocation,
 } from "../../plugin-slots/src/pageLocation";
 import { connectPage } from "../../plugin-slots/src/richPageBridge";
@@ -793,10 +794,12 @@ function ScopedPackagePages(props: RichPackagePagesProps) {
     : items;
   for (const item of navigable) {
     for (const route of item.page.routes) {
-      const rank = routeRank(route, pathname, scope);
-      if (rank !== null && (bestRank === null || rank > bestRank)) {
-        selected = item;
-        bestRank = rank;
+      for (const candidate of routeMatchPaths(pathname, scope)) {
+        const rank = routeRank(route, candidate, scope);
+        if (rank !== null && (bestRank === null || rank > bestRank)) {
+          selected = item;
+          bestRank = rank;
+        }
       }
     }
   }
@@ -808,8 +811,10 @@ function ScopedPackagePages(props: RichPackagePagesProps) {
     if (destination !== undefined) {
       const { pathname, search, hash } = splitPageLocation(destination);
       if (
-        !targetPage.page.routes.some(
-          (route) => routeRank(route, pathname, scope) !== null,
+        !targetPage.page.routes.some((route) =>
+          routeMatchPaths(pathname, scope).some(
+            (candidate) => routeRank(route, candidate, scope) !== null,
+          ),
         )
       )
         throw new Error("page_navigation_denied");

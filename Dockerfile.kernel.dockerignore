@@ -40,9 +40,9 @@
 !src/infrastructure/adapters/secondary/cache/**
 !src/infrastructure/adapters/secondary/persistence/*model*.py
 !src/infrastructure/adapters/secondary/persistence/database.py
+!src/infrastructure/adapters/secondary/persistence/relational_store.py
 !src/infrastructure/adapters/secondary/persistence/package_kernel_database.py
 !src/infrastructure/adapters/secondary/persistence/plugin_scope_columns_v2.py
-!src/infrastructure/adapters/secondary/persistence/relational_store.py
 !src/infrastructure/adapters/secondary/persistence/project_plugin_installation.py
 !src/infrastructure/adapters/secondary/persistence/tenant_plugin_installation.py
 !src/infrastructure/adapters/secondary/persistence/platform_plugin_governance_repository.py
@@ -83,6 +83,7 @@
 !src/infrastructure/plugins/v2/runtime*.py
 !src/infrastructure/plugins/v2/scope.py
 !src/infrastructure/plugins/v2/scan_evidence_v2.py
+!src/infrastructure/plugins/v2/command_schema.py
 !src/infrastructure/plugins/v2/signed_optional_business_v2.py
 !src/infrastructure/plugins/v2/verified_execution_artifacts.py
 src/tests

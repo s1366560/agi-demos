@@ -155,6 +155,18 @@ def test_wrong_runtime_target_owner_and_builtin_identity_are_rejected(verified):
         admit(verified, manifests=[replace(manifest, modules=(module,))])
 
 
+def test_external_frontend_module_cannot_run_in_the_host_renderer(verified):
+    manifest = verified.manifest.manifests[0]
+    module = replace(manifest.modules[0], targets=(DataPlaneTargetV2.DESKTOP_RENDERER,))
+    with pytest.raises(RuntimeV2Error, match="only Python"):
+        admit(
+            verified,
+            target=DataPlaneTargetV2.DESKTOP_RENDERER,
+            target_catalog=generated_target_catalog_v2(DataPlaneTargetV2.DESKTOP_RENDERER),
+            manifests=[replace(manifest, modules=(module,))],
+        )
+
+
 @pytest.mark.parametrize(
     "target",
     [

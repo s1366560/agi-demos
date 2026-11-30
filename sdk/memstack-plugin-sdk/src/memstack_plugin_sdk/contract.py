@@ -97,6 +97,8 @@ class CommandContribution:
     host_operation: str | None = None
     tool: str
     payload: dict[str, Any]
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any]
     permissions: frozenset[str]
 
 
@@ -176,7 +178,13 @@ def parse_contribution(payload: dict[str, Any]) -> ContributionDocument:
         declared |= storage.permissions
     for command in commands:
         declared |= command.permissions
-    named = {command.host_operation for command in commands if command.host_operation}
+    # Application capabilities stay named permissions after a command leaves host_operation.
+    named = {
+        permission
+        for permission in declared
+        if is_application_capability(permission)
+        or permission in {command.host_operation for command in commands if command.host_operation}
+    }
     unknown = sorted(declared - PERMISSIONS - named)
     if unknown:
         raise ContractError("permission_unknown", f"unknown permissions: {', '.join(unknown)}")
@@ -335,6 +343,10 @@ def _command(value: object) -> CommandContribution:
         raise ContractError("command", "command id or tool is invalid")
     if not isinstance(payload, dict):
         raise ContractError("command", "command payload must be an object")
+    input_schema = value.get("input_schema")
+    output_schema = value.get("output_schema")
+    if not isinstance(input_schema, dict) or not isinstance(output_schema, dict):
+        raise ContractError("command_schema", "command schemas must be objects")
     scope = value.get("scope", "shared")
     if scope not in ("project", "tenant", "shared"):
         raise ContractError("command", "unknown command installation scope")
@@ -348,6 +360,8 @@ def _command(value: object) -> CommandContribution:
         host_operation=operation,
         tool=tool,
         payload=payload,
+        input_schema=input_schema,
+        output_schema=output_schema,
         permissions=_permissions(value.get("permissions")),
     )
 

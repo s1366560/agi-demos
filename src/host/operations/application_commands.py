@@ -40,6 +40,8 @@ class PackageOperationContext:
         command: str,
         supplied_payload: dict[str, Any] | None,
     ) -> dict[str, Any]:
+        from src.host.operations.guest_lookup import runs_outside_process
+
         if resolver := getattr(
             self.request.app.state, "resolve_package_application_operation", None
         ):
@@ -52,6 +54,11 @@ class PackageOperationContext:
         if name in operations:
             with application_actor_scope(self.user.id, self.scope.tenant_id):
                 return await operations[name](self, payload, progress)
+        # An unregistered business capability stays in the guest process.
+        if runs_outside_process(name):
+            raise OptionalBusinessError(
+                "runtime_unavailable", "Application capability runs outside the host process"
+            )
         if origin := getattr(self.request.app.state, "package_application_runtime_origin", None):
             return await forward_command(
                 origin,

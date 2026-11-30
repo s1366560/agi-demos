@@ -40,6 +40,51 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "billing.tenant-account",
+      "abi": "invoke",
+      "description": "Run the signed tenant-account command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.billing.account.read"
+      ]
+    },
+    {
+      "name": "billing.change-plan",
+      "abi": "invoke",
+      "description": "Run the signed change-plan command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.billing.plan.write"
+      ]
+    },
+    {
+      "name": "billing.billing-details",
+      "abi": "invoke",
+      "description": "Run the signed billing-details command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.billing.account.read"
+      ]
     }
   ],
   "commands": [
@@ -51,6 +96,21 @@
       ],
       "payload": {
         "plan": "free"
+      },
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "plan": {
+            "const": "free"
+          }
+        },
+        "required": [
+          "plan"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
       }
     },
     {
@@ -61,6 +121,21 @@
       ],
       "payload": {
         "plan": "pro"
+      },
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "plan": {
+            "const": "pro"
+          }
+        },
+        "required": [
+          "plan"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
       }
     },
     {
@@ -71,36 +146,80 @@
       ],
       "payload": {
         "plan": "enterprise"
+      },
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "plan": {
+            "const": "enterprise"
+          }
+        },
+        "required": [
+          "plan"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
       }
     },
     {
       "id": "tenant-account",
-      "host_operation": "app.billing.account.read",
       "payload": {},
-      "permissions": [
-        "app.billing.account.read"
-      ],
-      "accepts_input": false
-    },
-    {
-      "id": "change-plan",
-      "host_operation": "app.billing.plan.write",
-      "payload": {},
-      "permissions": [
-        "app.billing.plan.write"
-      ],
-      "accepts_input": true
-    },
-    {
-      "id": "billing-details",
-      "host_operation": "app.billing.account.read",
-      "payload": {
-        "full_history": true
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
       },
       "permissions": [
         "app.billing.account.read"
       ],
-      "accepts_input": false
+      "accepts_input": false,
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "billing.tenant-account"
+    },
+    {
+      "id": "change-plan",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "app.billing.plan.write"
+      ],
+      "accepts_input": true,
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "billing.change-plan"
+    },
+    {
+      "id": "billing-details",
+      "payload": {
+        "full_history": true
+      },
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "full_history": {
+            "const": true
+          }
+        },
+        "required": [
+          "full_history"
+        ]
+      },
+      "permissions": [
+        "app.billing.account.read"
+      ],
+      "accepts_input": false,
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "billing.billing-details"
     }
   ],
   "ui": [

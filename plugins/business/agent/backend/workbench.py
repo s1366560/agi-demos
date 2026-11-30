@@ -1,59 +1,56 @@
-"""Conversation-bound capabilities used by the original chat workbench."""
+"""Transcript projection for the signed workbench. Rows are filtered in the guest."""
+
+from __future__ import annotations
 
 import base64
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 from pydantic import Field
-from sqlalchemy import select
 
-from src.infrastructure.adapters.secondary.persistence.models import HITLRequest
-from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
-
-from .attachment_parts import FileInput, decode, metadata, multipart, storage
-from .chat_operations import (
+from plugins.business.agent.backend.attachment_parts import AttachmentUpload, Identifier
+from plugins.business.agent.backend.chat_operations import (
     ConversationInput,
     History,
-    Identifier,
     Turn,
     _canonical,
     _canonical_http,
     _Input,
     _own_conversation,
     _turn,
-    canonical_bytes,
 )
-
-if TYPE_CHECKING:
-    from src.host.operations.application_commands import PackageOperationContext, Progress
+from plugins.business.agent.guest.binding import (
+    CommandContext,
+    CommandError,
+    Progress,
+    bound,
+    current,
+)
 
 
 class Answer(ConversationInput):
-    request_id: Identifier
+    request_id: Identifier = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
     hitl_type: Literal["clarification", "decision", "permission", "a2ui_action", "env_var"]
     expected_revision: int = Field(ge=1)
-    idempotency_key: Identifier
+    idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
     response_data: dict[str, Any]
 
 
+async def _visible_request(
+    _ctx: CommandContext, conversation_id: str, request_id: str
+) -> dict[str, Any] | None:
+    if not bound():
+        return None
+    return await current().hitl(conversation_id, request_id)
+
+
 async def respond(
-    ctx: "PackageOperationContext", payload: dict[str, Any], progress: "Progress | None"
+    ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
 ) -> dict[str, Any]:
     answer = Answer.model_validate(payload)
     await _own_conversation(ctx, answer.conversation_id)
-    record = await ctx.db.scalar(
-        select(HITLRequest).where(
-            HITLRequest.id == answer.request_id,
-            HITLRequest.conversation_id == answer.conversation_id,
-            HITLRequest.tenant_id == ctx.scope.tenant_id,
-            HITLRequest.project_id == ctx.scope.project_id,
-        )
-    )
-    if (
-        record is None
-        or record.user_id not in (None, ctx.user.id)
-        or (record.request_metadata or {}).get("native_binding")
-    ):
-        raise OptionalBusinessError("forbidden", "Request unavailable to this package")
+    visible = await _visible_request(ctx, answer.conversation_id, answer.request_id)
+    if visible is None:
+        raise CommandError("forbidden", "Request unavailable to this package")
     body = answer.model_dump(exclude={"conversation_id"})
     result = await _canonical(ctx, "POST", "hitl/respond", body={**body, "contract_version": 2})
     return {key: result[key] for key in ("success", "authority_revision") if key in result}
@@ -62,10 +59,9 @@ async def respond(
 class TimelineReview(History):
     view: Literal["workbench", "attachments", "artifact"] = "workbench"
     # The file of the `artifact` view, as the timeline names it.
-    artifact_id: Identifier | None = None
+    artifact_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
 
 
-# A step is placed among the messages of its turn, so every row keeps its position.
 ROW_KEYS = ("id", "type", "timestamp", "eventTimeUs", "eventCounter")
 TOOL_KEYS = (
     "execution_id",
@@ -87,13 +83,9 @@ PERMISSION_KEYS = (
     "riskLevel",
     "answered",
     "granted",
-    # A request allowed by policy is not shown as a decision in the transcript.
     "autoApproved",
     "auto_approved",
 )
-# What the transcript cards read from a human-in-the-loop request and from its
-# answer. An answer names the variables it provided; their values are not part of
-# a transcript.
 CARD_KEYS = {
     "permission_asked": (*PERMISSION_KEYS, "expiresAt", "createdAt"),
     "permission_requested": (*PERMISSION_KEYS, "expiresAt", "createdAt"),
@@ -139,8 +131,8 @@ CARD_KEYS = {
     "env_var_provided": ("requestId", "toolName", "variableNames"),
 }
 ERROR_KEYS = ("message", "code")
-# What the card of a file the agent produced reads. Its address is signed by the
-# storage and runs out; the card asks the `artifact` view for a new one.
+# What the card of a file the agent produced reads. Its address is signed again
+# by the artifact view; the card asks that view for a new one.
 ARTIFACT_KEYS = (
     "artifactId",
     "filename",
@@ -152,12 +144,10 @@ ARTIFACT_KEYS = (
     "sourceTool",
     "error",
 )
-# A picture is shown inside the page, which reaches no storage of its own. Larger
-# files are opened by their address.
+# A picture is shown inside the page. Larger files are opened by their address.
 PREVIEW_IMAGE_BYTES = 1_048_576
 # A document comes as the text it holds, to be read and edited on the canvas.
 PREVIEW_TEXT_BYTES = 524_288
-# Types that hold something other than text a page can show as it is.
 BINARY_TYPES = frozenset(
     {
         "application/pdf",
@@ -172,11 +162,8 @@ BINARY_TYPES = frozenset(
         "application/sqlite3",
     }
 )
-# What the canvas reads from the metadata of a block: the language of a file, and
-# the surface and the request of an A2UI block.
+# What the canvas reads from a block: the language of a file, and an A2UI surface.
 BLOCK_METADATA_KEYS = ("language", "mime_type", "surface_id", "hitl_request_id")
-# What the memory steps of a transcript read. A recalled memory is shown with its
-# text, score, source and category; the rest of the retrieval record stays.
 RECALLED_KEYS = ("content", "score", "source", "category")
 MEMORY_KEYS = {
     "memory_recalled": ("memories", "count", "searchMs"),
@@ -203,7 +190,6 @@ def timeline_attachments(rows: list[dict[str, Any]]) -> dict[str, list[dict[str,
 
 
 def transcript_event(row: dict[str, Any]) -> dict[str, Any]:
-    """What a transcript reads from a timeline row, placed where it happened."""
     kind = row.get("type")
     if kind == "canvas_updated":
         block: dict[str, Any] = row.get("block") or {}
@@ -237,14 +223,10 @@ def transcript_event(row: dict[str, Any]) -> dict[str, Any]:
     elif kind in MEMORY_KEYS:
         keys = MEMORY_KEYS[kind]
     else:
-        # Not drawn. It still ends the group of tool steps before it, as in the
-        # original transcript, so it keeps its place and nothing else.
         keys = ()
     projected = {key: row[key] for key in (*ROW_KEYS, *keys) if key in row}
     if kind == "act":
-        # The transcript tells an argument draft of a call from its execution by
-        # this one field; the rest of the metadata stays on the server.
-        source: object = (row.get("metadata") or {}).get("sourceEventType")
+        source = (row.get("metadata") or {}).get("sourceEventType")
         if isinstance(source, str):
             projected["metadata"] = {"sourceEventType": source}
     if isinstance(projected.get("memories"), list):
@@ -256,22 +238,28 @@ def transcript_event(row: dict[str, Any]) -> dict[str, Any]:
     return projected
 
 
-async def artifact(
-    ctx: "PackageOperationContext", conversation_id: str, artifact_id: str
-) -> dict[str, Any]:
-    """A file the agent produced in a conversation, as the page can show it.
+async def canonical_bytes(_ctx: CommandContext, path: str) -> tuple[str, bytes]:
+    """Bytes the application serves at a path, with their type."""
+    payload = await current().http_bytes(path)
+    encoded = payload.get("content_base64")
+    content_type = payload.get("content_type")
+    return (
+        content_type if isinstance(content_type, str) else "",
+        base64.b64decode(encoded if isinstance(encoded, str) else ""),
+    )
 
-    The application is asked in the caller's own name, and names the conversation
-    the file belongs to. The address of the file is signed anew; a small picture
-    and the text of a document come as the page can show them.
+
+async def artifact(ctx: CommandContext, conversation_id: str, artifact_id: str) -> dict[str, Any]:
+    """A file the agent produced, as the page can show it.
+
+    The address is signed again. A small picture and the text of a document come
+    with it; the page decides what to make of the type and the bytes.
     """
     base = f"/api/v1/artifacts/{artifact_id}"
     row = await _canonical_http(ctx, "GET", base)
-    if (
-        row.get("conversation_id") != conversation_id
-        or row.get("project_id") != ctx.scope.project_id
-    ):
-        raise OptionalBusinessError("forbidden", "Artifact unavailable for this conversation")
+    project_id = getattr(getattr(ctx, "scope", None), "project_id", None)
+    if row.get("conversation_id") != conversation_id or row.get("project_id") != project_id:
+        raise CommandError("forbidden", "Artifact unavailable for this conversation")
     result: dict[str, Any] = {"id": artifact_id, "status": row.get("status")}
     if row.get("status") != "ready":
         return result
@@ -293,20 +281,19 @@ async def artifact(
         and not mime.startswith("application/vnd.openxmlformats")
     ):
         content_type, content = await canonical_bytes(ctx, base + "/content/bytes")
-        # The page decides what to make of the type and the bytes; text is read as text.
         result["mime_type"] = content_type or mime
         result["content"] = content.decode("utf-8", errors="replace")
     return result
 
 
 async def interactions(
-    ctx: "PackageOperationContext", payload: dict[str, Any], progress: "Progress | None"
+    ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
 ) -> dict[str, Any]:
     data = TimelineReview.model_validate(payload)
     await _own_conversation(ctx, data.conversation_id)
     if data.view == "artifact":
         if data.artifact_id is None:
-            raise OptionalBusinessError("page_request_invalid", "No file was named")
+            raise CommandError("page_request_invalid", "No file was named")
         return {"artifact": await artifact(ctx, data.conversation_id, data.artifact_id)}
     base = f"conversations/{data.conversation_id}"
     query = data.model_dump(exclude={"conversation_id", "view"}, exclude_none=True)
@@ -368,8 +355,8 @@ class CanvasFiles(_Input):
     path: str | None = Field(default=None, min_length=1, max_length=1024)
 
 
-# What the file browser of the canvas asks the project sandbox: to name the files of
-# its workspace, and to read one of them. The tools are fixed here; the page names none.
+# The file browser asks the project sandbox to name its workspace, or to read one file.
+# The tools are fixed here; the page names none.
 SANDBOX_LISTING: dict[str, Any] = {
     "tool_name": "glob",
     "arguments": {"pattern": "**/*", "path": "/workspace", "max_results": 500},
@@ -389,9 +376,9 @@ def inside_workspace(path: str) -> bool:
 
 
 async def canvas_files(
-    ctx: "PackageOperationContext", payload: dict[str, Any], progress: "Progress | None"
+    ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
 ) -> dict[str, Any]:
-    """What the file browser of the canvas reads: the files of the project sandbox, one of them, or the files the agent produced."""
+    """Files of the project sandbox, one of them, or files the agent produced."""
     data = CanvasFiles.model_validate(payload)
     if data.view == "artifacts":
         result = await _canonical_http(ctx, "GET", "/api/v1/artifacts", query={"limit": 500})
@@ -416,7 +403,7 @@ async def canvas_files(
         }
     if data.view == "read":
         if data.path is None or not inside_workspace(data.path):
-            raise OptionalBusinessError("page_request_invalid", "Not a file of the workspace")
+            raise CommandError("page_request_invalid", "Not a file of the workspace")
         request: dict[str, Any] = {
             "tool_name": "read",
             "arguments": {
@@ -435,65 +422,33 @@ async def canvas_files(
         for item in result.get("content") or []
         if isinstance(item, dict) and isinstance(item.get("text"), str)
     )
-    # What the sandbox answered is the page's to show, an error included.
     return {"content": text, "is_error": result.get("is_error") is True}
 
 
-class AttachmentUpload(FileInput):
-    content: str = Field(max_length=61440)
-
-
 async def upload(
-    ctx: "PackageOperationContext", payload: dict[str, Any], progress: "Progress | None"
+    _ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
 ) -> dict[str, Any]:
-    if "action" in payload:
-        return await multipart(ctx, payload)
-    data = AttachmentUpload.model_validate(payload)
-    await _own_conversation(ctx, data.conversation_id)
-    item = await storage(
-        ctx,
-        "simple",
-        data={
-            "conversation_id": data.conversation_id,
-            "project_id": ctx.scope.project_id,
-            "purpose": "llm_context",
-        },
-        files={"file": (data.filename, decode(data.content), data.mime_type)},
-    )
-    return metadata(item)
+    if "action" not in payload:
+        AttachmentUpload.model_validate(payload)
+    return await current().attachment(payload)
 
 
 class AttachedTurn(Turn):
-    attachment_ids: list[Identifier] = Field(min_length=1, max_length=10)
+    attachment_ids: list[str] = Field(min_length=1, max_length=10)
 
 
 async def attached_turn(
-    ctx: "PackageOperationContext", payload: dict[str, Any], progress: "Progress | None"
+    ctx: CommandContext, payload: dict[str, Any], progress: Progress | None
 ) -> dict[str, Any]:
-    from src.infrastructure.adapters.secondary.persistence.attachment_model import AttachmentModel
-
     data = AttachedTurn.model_validate(payload)
     await _own_conversation(ctx, data.conversation_id)
-    records = await ctx.db.scalars(
-        select(AttachmentModel).where(
-            AttachmentModel.id.in_(data.attachment_ids),
-            AttachmentModel.conversation_id == data.conversation_id,
-            AttachmentModel.tenant_id == ctx.scope.tenant_id,
-            AttachmentModel.project_id == ctx.scope.project_id,
-            AttachmentModel.status.in_(("uploaded", "processing", "ready")),
-        )
+    files = (
+        await current().attachment_files(data.conversation_id, list(data.attachment_ids))
+        if bound()
+        else {}
     )
-    files = {
-        row.id: {
-            "id": row.id,
-            "filename": row.filename,
-            "mime_type": row.mime_type,
-            "size_bytes": row.size_bytes,
-        }
-        for row in records
-    }
     if set(files) != set(data.attachment_ids):
-        raise OptionalBusinessError("forbidden", "Attachment unavailable for this conversation")
+        raise CommandError("forbidden", "Attachment unavailable for this conversation")
     return await _turn(
         ctx,
         Turn.model_validate(data.model_dump(exclude={"attachment_ids"})),
@@ -502,10 +457,4 @@ async def attached_turn(
     )
 
 
-WORKBENCH_OPERATIONS = {
-    "app.agent.canvas.files": canvas_files,
-    "app.agent.interactions": interactions,
-    "app.agent.respond": respond,
-    "app.agent.attachments": upload,
-    "app.agent.attachments.turn": attached_turn,
-}
+WORKBENCH_OPERATIONS: dict[str, Any] = {}

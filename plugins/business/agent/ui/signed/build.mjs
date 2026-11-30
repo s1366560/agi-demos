@@ -10,14 +10,9 @@ import { buildPackagePages } from "../../../../../sdk/memstack-plugin-sdk/buildP
 const localRequire = createRequire(import.meta.url);
 const directory = fileURLToPath(new URL(".", import.meta.url));
 const webRoot = join(directory, '../../../../../web/src');
-// An isolated document doesn't inherit Ant's control sizes or the shell's
-// light/dark tokens. Compile the same definitions into the signed Web page.
-const webStyles = postcss.parse(await readFile(join(webRoot, 'index.css'), 'utf8'));
-const sharedStyles = webStyles.nodes.filter(node =>
-  (node.type === 'atrule' && node.name === 'theme') ||
-  (node.type === 'rule' && (/^(:root|\.dark|body|\.dark body|html.dark)$/.test(node.selector) ||
-    node.selector.includes('.ant-btn') || node.selector.endsWith('.chat-search-highlight') || node.selector.startsWith('.memstack-prose')))
-).map(node => node.toString()).join('\n');
+// Theme bytes live in the signed package. The host injects light/dark and language
+// when it creates the iframe; this build does not read the host stylesheet.
+const packageChrome = await readFile(join(directory, "packageChrome.css"), "utf8");
 await buildPackagePages({
   root: fileURLToPath(new URL("../../", import.meta.url)),
   sourceDirectory: "ui/signed",
@@ -90,7 +85,7 @@ await buildPackagePages({
           async ({ path }) => {
             const result = await postcss([
               tailwind({ base: directory, optimize: true }),
-            ]).process((await readFile(path, 'utf8')) + (path.endsWith('webChat.css') ? '\n' + sharedStyles : ''), { from: path });
+            ]).process((await readFile(path, 'utf8')) + (path.endsWith('webChat.css') ? '\n' + packageChrome : ''), { from: path });
             return { contents: result.css, loader: "css" };
           },
         );

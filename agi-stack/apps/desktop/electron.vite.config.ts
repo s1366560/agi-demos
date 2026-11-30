@@ -1,5 +1,9 @@
 import { richPageFramePlugin } from '../../packages/plugin-slots/viteRichPageFrame.mjs';
-import { compatibilityProfile, fullDesktopProfile, legacyRendererEntry } from './scripts/legacyRendererProfile';
+import {
+  compatibilityProfile,
+  fullDesktopProfile,
+  legacyRendererEntry,
+} from './scripts/legacyRendererProfile';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'electron-vite';
 import { dirname, resolve } from 'node:path';
@@ -74,13 +78,12 @@ export default defineConfig(({ command }) => ({
       rendererRootHotReload(desktopRoot),
       react(),
       richPageFramePlugin(),
-      ...(fullDesktopProfile ? [legacyRendererEntry] : []),
+      legacyRendererEntry,
     ],
     resolve: {
       dedupe: ['@xterm/addon-fit', '@xterm/addon-web-links', '@xterm/xterm', 'react', 'react-dom', '@radix-ui/themes', '@radix-ui/react-icons'],
       alias: {
         '@desktop': resolve(desktopRoot, 'src'),
-        ...(fullDesktopProfile ? {'@business': resolve(desktopRoot, '../../../plugins/business')} : {}),
         '@agistack/plugin-runtime': resolve(
           desktopRoot,
           '../../packages/plugin-runtime/src/index.ts',

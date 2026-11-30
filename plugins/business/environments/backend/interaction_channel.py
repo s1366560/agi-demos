@@ -138,9 +138,12 @@ async def _socket(
             "",
         )
     )
+    from src.host.operations.sandbox_proxy_ticket import issue_sandbox_proxy_ticket
+
+    ticket = issue_sandbox_proxy_ticket(ctx.request.app, str(ctx.user.id))
     return await connect(
         url,
-        additional_headers={"Authorization": ctx.request.headers.get("Authorization", "")},
+        additional_headers={"Authorization": f"Bearer {ticket}"},
         subprotocols=protocols,
         proxy=None,
         open_timeout=10,
@@ -240,12 +243,18 @@ async def _exchange(
 
 
 async def project_terminal(
-    ctx: "PackageOperationContext", payload: dict[str, Any], _progress: "Progress | None"
+    ctx: "PackageOperationContext", payload: dict[str, Any], progress: "Progress | None"
 ) -> dict[str, Any]:
-    return await _exchange(ctx, payload, "terminal")
+    from plugins.business.environments.guest.commands import project_terminal as shaped
+    from src.host.operations.business_guest.loopback import call_in_guest
+
+    return await call_in_guest(ctx, shaped, payload, progress)
 
 
 async def project_desktop(
-    ctx: "PackageOperationContext", payload: dict[str, Any], _progress: "Progress | None"
+    ctx: "PackageOperationContext", payload: dict[str, Any], progress: "Progress | None"
 ) -> dict[str, Any]:
-    return await _exchange(ctx, payload, "desktop")
+    from plugins.business.environments.guest.commands import project_desktop as shaped
+    from src.host.operations.business_guest.loopback import call_in_guest
+
+    return await call_in_guest(ctx, shaped, payload, progress)

@@ -7,11 +7,8 @@ import postcss from 'postcss';
 import { buildPackagePages } from '../../../../../sdk/memstack-plugin-sdk/buildPages.mjs';
 
 const directory = fileURLToPath(new URL('.', import.meta.url));
-// Bundle the original Web design tokens with the signed page. Host styles do not
-// cross the iframe boundary, and importing the whole shell would include its layout.
-const webStyles = postcss.parse(await readFile(resolve(directory, '../../../../../web/src/index.css'), 'utf8'));
-const webTheme = webStyles.nodes.find((node) => node.type === 'atrule' && node.name === 'theme');
-if (!webTheme) throw new Error('The original Web theme is missing');
+// Theme tokens are bytes in this package. The host injects appearance at runtime.
+const packageTheme = await readFile(resolve(directory, 'packageTheme.css'), 'utf8');
 
 await buildPackagePages({
   root: fileURLToPath(new URL('../../', import.meta.url)),
@@ -64,7 +61,6 @@ await buildPackagePages({
             '../../../../../agi-stack/apps/desktop/src/api/desktopApiError.ts',
           '@desktop/features/project-knowledge/CloudMemoryRouteContext': '../../../../../agi-stack/apps/desktop/src/features/project-knowledge/CloudMemoryRouteContext.tsx',
           '@desktop/features/project-knowledge/projectGraphMemoryReader': '../../../../../agi-stack/apps/desktop/src/features/project-knowledge/projectGraphMemoryReader.ts',
-          '@business/knowledge/ui/desktop/project-knowledge/cloudMemoryUiAuthority': '../desktop/project-knowledge/cloudMemoryUiAuthority.ts',
           '@desktop/i18n': '../../../../../agi-stack/apps/desktop/src/i18nContext.ts',
         };
         build.onResolve({ filter: /^(@business|@desktop|@)\// }, ({ path }) =>
@@ -82,7 +78,7 @@ await buildPackagePages({
         build.onLoad({ filter: /(entities|memories|graph-web|search-page)\.css$/ }, async ({ path }) => {
           const stylesheet = await readFile(path, 'utf8');
           const result = await postcss([tailwind({ base: directory, optimize: true })]).process(
-            path.endsWith('search-page.css') ? stylesheet + '\n' + webTheme.toString() : stylesheet,
+            path.endsWith('search-page.css') ? stylesheet + '\n' + packageTheme : stylesheet,
             { from: path },
           );
           return { contents: result.css, loader: 'css' };

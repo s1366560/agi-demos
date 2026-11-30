@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.configuration.config import get_settings
 from src.host.operations.project_package_audit import identify_signed_operation
+from src.infrastructure.plugins.v2.command_schema import validate_command_document
 from src.infrastructure.plugins.v2.oci_mcp_services import worker_host_callback
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import (
     OptionalBusinessError,
@@ -44,7 +45,13 @@ async def _open_worker(
         wall_time_ms=package.quotas["wall_time_ms"],
         max_output_bytes=package.quotas["max_output_bytes"],
     ) as worker:
-        await worker.prepare(package.contribution.tools)
+        # Project admission hides tenant-only tools from invocation, but the
+        # worker still advertises every tool in the signed release.
+        await worker.prepare(
+            package.release_tools
+            if package.release_tools is not None
+            else package.contribution.tools
+        )
         yield worker
 
 
@@ -114,25 +121,76 @@ async def dispatch_project_command(
         raise OptionalBusinessError("forbidden", "command is unavailable for this installation")
     if payload is not None and not command.accepts_input:
         raise OptionalBusinessError("forbidden", "command does not accept user input")
-    if command.host_operation:
+    supplied = dict(command.payload) if payload is None else payload
+    validate_command_document(command.input_schema, supplied, "input_schema")
+    from src.host.operations.guest_lookup import agent_guest, business_guest
+
+    business = business_guest(package.plugin_id, command)
+    if operation := agent_guest(package.plugin_id, command):
+        from src.host.operations.agent_package.runtime import run_agent_command
+
         if application is None or application.scope != scope:
             raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
-        return await application.invoke(
+        from src.host.operations.remote_application_commands import forward_command
+
+        origin = getattr(application.request.app.state, "package_application_runtime_origin", None)
+        result = (
+            await forward_command(
+                origin,
+                application,
+                plugin=package.plugin_id,
+                digest=package.digest,
+                command=command_id,
+                payload=payload,
+                progress=on_progress,
+            )
+            if origin
+            else await run_agent_command(application, operation, supplied, on_progress)
+        )
+    elif business:
+        if application is None or application.scope != scope:
+            raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
+        from src.host.operations.business_guest.runtime import run_business_command
+        from src.host.operations.remote_application_commands import forward_command
+
+        origin = getattr(application.request.app.state, "package_application_runtime_origin", None)
+        result = (
+            await forward_command(
+                origin,
+                application,
+                plugin=package.plugin_id,
+                digest=package.digest,
+                command=command_id,
+                payload=payload,
+                progress=on_progress,
+            )
+            if origin
+            else await run_business_command(
+                application, package.plugin_id, business, supplied, on_progress
+            )
+        )
+    elif command.host_operation:
+        if application is None or application.scope != scope:
+            raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
+        result = await application.invoke(
             command.host_operation,
-            dict(command.payload) if payload is None else payload,
+            supplied,
             on_progress,
             plugin=package.plugin_id,
             digest=package.digest,
             command=command_id,
             supplied_payload=payload,
         )
-    return await invoke_project_tool(
-        package,
-        scope,
-        command.tool,
-        dict(command.payload) if payload is None else payload,
-        on_progress,
-    )
+    else:
+        result = await invoke_project_tool(
+            package,
+            scope,
+            command.tool,
+            supplied,
+            on_progress,
+        )
+    validate_command_document(command.output_schema, result, "output_schema")
+    return result
 
 
 def project_page(package: SignedPackageBytesV2, target: str) -> dict[str, Any]:

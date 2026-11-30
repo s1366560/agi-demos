@@ -504,6 +504,10 @@ Check the `/api/v1/tenant/config` endpoint for your current limits.
     from src.infrastructure.adapters.primary.web.routers import auth
 
     app.include_router(auth.router, prefix="/api/v1")
+    # The signed page host lists projects through the same picker as the package kernel.
+    from src.host.identity.project_package_scope import router as project_package_scope_router
+
+    app.include_router(project_package_scope_router)
 
     # One stable catch-all route resolves the generation pinned by middleware.
     # Legacy registrations remain after it as an unreachable rollback surface

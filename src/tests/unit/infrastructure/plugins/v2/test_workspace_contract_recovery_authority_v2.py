@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import src.infrastructure.adapters.secondary.persistence.database as persistence_runtime
 import src.infrastructure.plugins.v2.agent_event_query_services as event_query_services
 from src.infrastructure.agent.workspace.contract_agent_runtime import (
     recover_workspace_contract_payload,

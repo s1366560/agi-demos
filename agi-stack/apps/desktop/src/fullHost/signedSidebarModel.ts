@@ -1,4 +1,8 @@
-import { scopedPageLocation, splitPageLocation } from '../../../../packages/plugin-slots/src/pageLocation';
+import {
+  routeMatchPaths,
+  scopedPageLocation,
+  splitPageLocation,
+} from '../../../../packages/plugin-slots/src/pageLocation';
 import type { SidebarBindings } from '../../../../packages/plugin-slots/src/sidebar';
 import type { AgentConversation, WorkspaceSummary } from '../types';
 
@@ -32,6 +36,34 @@ export type ConversationSource = {
 };
 
 const UNBOUND = '';
+
+export type SignedSidebarLoadPhase = 'ready' | 'wait' | 'blocked';
+export type SignedSidebarRetryTarget = 'scope-switch' | 'catalog';
+
+/**
+ * A failed workspace switch stays blocked until that request is posted again.
+ * Reloading the session tree leaves the phase blocked.
+ */
+export function signedSidebarRetryTarget(switchFailed: boolean): SignedSidebarRetryTarget {
+  return switchFailed ? 'scope-switch' : 'catalog';
+}
+
+/**
+ * Hold the session tree while the saved workspace is catching up to the URL,
+ * or while the page catalog for that project is still loading. Fetching early
+ * asks the cloud broker for the new project and it rejects the old scope.
+ */
+export function signedSidebarLoadPhase(input: {
+  project: string | null;
+  scopeBlocked: boolean;
+  pagesLoading: boolean;
+  switchFailed: boolean;
+}): SignedSidebarLoadPhase {
+  if (!input.project) return 'ready';
+  if (input.switchFailed) return 'blocked';
+  if (input.scopeBlocked || input.pagesLoading) return 'wait';
+  return 'ready';
+}
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
@@ -120,8 +152,8 @@ export function findSidebarOwner<T extends SidebarHostPage>(
   slot: 'rows' | 'groups',
   address: string,
 ): T | null {
-  if (!project) return null;
   const { pathname } = splitPageLocation(address);
+  const scope = { tenantId: tenant, projectId: project };
   const eligible = entries.filter((entry) => {
     const binding = entry.page.sidebar?.[slot];
     return (
@@ -135,11 +167,12 @@ export function findSidebarOwner<T extends SidebarHostPage>(
   return (
     eligible.find((entry) =>
       entry.page.routes.some((route) =>
-        routeMatches(route, pathname, { tenantId: tenant, projectId: project }),
+        routeMatchPaths(pathname, scope).some((candidate) =>
+          routeMatches(route, candidate, scope),
+        ),
       ),
     ) ??
-    eligible[0] ??
-    null
+    (project ? eligible[0] ?? null : null)
   );
 }
 

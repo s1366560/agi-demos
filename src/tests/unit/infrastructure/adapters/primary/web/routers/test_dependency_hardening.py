@@ -53,6 +53,7 @@ async def test_verify_api_key_dependency_sanitizes_service_value_error(
 
     with pytest.raises(HTTPException) as exc_info:
         await auth_dependencies.verify_api_key_dependency(
+            SimpleNamespace(),
             api_key="ms_sk_secret",
             db=SimpleNamespace(),
         )
