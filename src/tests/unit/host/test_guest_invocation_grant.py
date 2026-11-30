@@ -144,3 +144,28 @@ async def test_release_update_or_permission_revoke_stops_later_capabilities(
     with pytest.raises(OptionalBusinessError, match="no longer valid") as revoked:
         await bridge.data("knowledge.memory.record", {"id": "memory"})
     assert revoked.value.code == "forbidden"
+
+
+async def test_collaboration_backend_uses_the_registered_guest_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugins.business.workspace.backend.collaboration import WORKSPACE_COLLABORATION_OPERATIONS
+    from plugins.business.workspace.guest.commands import collaboration_handler
+    from src.host.operations.business_guest.grant import identify_guest_handler
+
+    seen: list[tuple[str, str]] = []
+
+    async def spy(
+        _ctx: object, handler: object, _payload: object, _progress: object
+    ) -> dict[str, bool]:
+        seen.append(identify_guest_handler(handler))
+        return {"ok": True}
+
+    monkeypatch.setattr("src.host.operations.business_guest.loopback.call_in_guest", spy)
+    for name, operation in WORKSPACE_COLLABORATION_OPERATIONS.items():
+        topic, verb = name.removeprefix("app.workspace.").split(".")
+        fresh = collaboration_handler(topic, write=verb == "write")
+        with pytest.raises(OptionalBusinessError, match="unknown guest command"):
+            identify_guest_handler(fresh)
+        assert await operation(None, {}, None) == {"ok": True}  # type: ignore[arg-type]
+        assert seen[-1] == ("memstack-workspace", name)
