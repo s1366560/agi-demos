@@ -5,7 +5,7 @@ import {
   readCollapsedTimelineTurnIds,
   writeCollapsedTimelineTurnIds,
   type TimelineTurnCollapseScope,
-} from '@business/agent/ui/desktop/chat/timelineTurnCollapseModel';
+} from './timelineTurnCollapseModel';
 
 type CollapseSnapshot = {
   storageKey: string;

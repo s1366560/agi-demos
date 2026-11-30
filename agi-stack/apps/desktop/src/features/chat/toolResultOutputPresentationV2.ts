@@ -6,7 +6,7 @@ import {
 import {
   detectPayloadLanguage,
   type ToolCallPresentationKind,
-} from "@business/agent/ui/desktop/chat/chatTimelineModel";
+} from "./chatTimelineModel";
 import { computerUseResultPresentationV2 } from "./computerUseResultPresentationV2";
 import { projectToolResultPresentationV2 } from "./toolResultPresentationV2";
 
