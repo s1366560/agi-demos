@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager
 from typing import Any
 
 from sqlalchemy import BigInteger, bindparam, delete, func, select
@@ -20,6 +20,7 @@ from src.host.packages.release_pin import (
     AgentPackagePin as AgentPackagePin,
 )
 from src.host.packages.rich_pages import check_page_routes
+from src.host.runtime.guest_commands import admit_guest_command
 from src.host.runtime.package_call import admit_package_call
 from src.infrastructure.adapters.secondary.persistence.models import (
     AgentRunAuthorityModel,
@@ -696,7 +697,11 @@ class ProjectPluginInstallationService:
             if pins
             else None
         )
-        admission = admit_package_call(self.scope, package) if occupy_slot else nullcontext()
+        admission = (
+            admit_package_call(self.scope, package)
+            if occupy_slot
+            else admit_guest_command(self.actor_id or "", self.scope.project_id)
+        )
         with admission, bind_worker_services(services):
             # Keep both admissions until a cancelled worker or bounded Wasm invocation drains.
             if package.worker is None or package.contribution.storage is None:
