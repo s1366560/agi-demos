@@ -21,8 +21,11 @@ type Progress = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 class _Command(Protocol):
-    tool: str
-    host_operation: str | None
+    @property
+    def tool(self) -> str: ...
+
+    @property
+    def host_operation(self) -> str | None: ...
 
 
 _ROOT = Path(__file__).resolve().parents[4]

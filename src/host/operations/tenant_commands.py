@@ -30,6 +30,54 @@ class TenantPackageContext:
     scope: "TenantBindingV2"
 
 
+async def _run_tenant_guest(
+    ctx: TenantPackageContext,
+    pkg: "SignedPackageBytesV2",
+    command_id: str,
+    operation: str | None,
+    business: str | None,
+    inputs: dict[str, Any],
+    payload: dict[str, Any] | None,
+) -> dict[str, Any]:
+    origin = getattr(ctx.request.app.state, "package_application_runtime_origin", None)
+    if origin:
+        return await forward_command(
+            origin,
+            ctx,
+            plugin=pkg.plugin_id,
+            digest=pkg.digest,
+            command=command_id,
+            payload=payload,
+            progress=None,
+        )
+    if business:
+        from src.host.operations.business_guest.admission import live_witness
+        from src.host.operations.business_guest.grant import issue_grant
+        from src.host.operations.business_guest.runtime import run_business_command
+
+        grant = issue_grant(
+            plugin_id=pkg.plugin_id,
+            release_digest=pkg.digest,
+            command_id=command_id,
+            operation=business,
+            approved_permissions=frozenset(pkg.approved_permissions),
+        )
+        return await run_business_command(
+            ctx,
+            pkg.plugin_id,
+            business,
+            inputs,
+            None,
+            grant=grant,
+            witness=live_witness(ctx, pkg.plugin_id),
+        )
+    from src.host.operations.agent_package.runtime import run_agent_command
+
+    if operation is None:
+        raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
+    return await run_agent_command(ctx, operation, inputs, None)
+
+
 async def tenant_command(
     ctx: TenantPackageContext,
     pkg: "SignedPackageBytesV2",
@@ -52,41 +100,11 @@ async def tenant_command(
         from src.host.operations.guest_lookup import agent_guest, business_guest
 
         business = business_guest(pkg.plugin_id, c)
-        if operation := agent_guest(pkg.plugin_id, c):
-            from src.host.operations.agent_package.runtime import run_agent_command
-
+        operation = agent_guest(pkg.plugin_id, c)
+        if operation or business:
             audit.executor = "application"
-            origin = getattr(ctx.request.app.state, "package_application_runtime_origin", None)
-            result = (
-                await forward_command(
-                    origin,
-                    ctx,
-                    plugin=pkg.plugin_id,
-                    digest=pkg.digest,
-                    command=command_id,
-                    payload=payload,
-                    progress=None,
-                )
-                if origin
-                else await run_agent_command(ctx, operation, inputs, None)
-            )
-        elif business:
-            from src.host.operations.business_guest.runtime import run_business_command
-
-            audit.executor = "application"
-            origin = getattr(ctx.request.app.state, "package_application_runtime_origin", None)
-            result = (
-                await forward_command(
-                    origin,
-                    ctx,
-                    plugin=pkg.plugin_id,
-                    digest=pkg.digest,
-                    command=command_id,
-                    payload=payload,
-                    progress=None,
-                )
-                if origin
-                else await run_business_command(ctx, pkg.plugin_id, business, inputs, None)
+            result = await _run_tenant_guest(
+                ctx, pkg, command_id, operation, business, inputs, payload
             )
         elif c.host_operation:
             if resolver := getattr(

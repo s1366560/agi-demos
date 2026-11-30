@@ -156,6 +156,66 @@ async def test_guest_process_returns_a_page_larger_than_the_default_pipe_limit()
     assert result["items"][0]["excerpt"] == "x" * 320
 
 
+async def test_missing_plugin_tree_forwards_without_importing_the_guest_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+    from types import SimpleNamespace
+
+    from src.infrastructure.plugins.v2.project_package_execution import dispatch_project_command
+    from src.infrastructure.plugins.v2.signed_optional_business_v2 import ScopeBindingV2
+
+    monkeypatch.setattr("src.host.operations.guest_lookup._plugins_shipped", lambda: False)
+    real_import = builtins.__import__
+
+    def blocked(name: str, *args: object, **kwargs: object) -> object:
+        if name == "src.host.operations.business_guest.runtime":
+            raise AssertionError("guest runtime imported on an image without plugins")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", blocked)
+    forwarded: list[tuple[str, str]] = []
+
+    async def fake_forward(origin: str, ctx: object, **kwargs: object) -> dict[str, list[object]]:
+        del ctx
+        forwarded.append((origin, str(kwargs["command"])))
+        return {"items": []}
+
+    scope = ScopeBindingV2(tenant_id="t", project_id="p")
+    command = SimpleNamespace(
+        command_id="list-memories",
+        permissions=frozenset({"app.knowledge.memories.read"}),
+        accepts_input=True,
+        payload={},
+        input_schema={"type": "object"},
+        output_schema={"type": "object"},
+        tool="knowledge.list-memories",
+        host_operation=None,
+    )
+    package = SimpleNamespace(
+        plugin_id="memstack-knowledge",
+        digest="sha256:" + "c" * 64,
+        approved_permissions=frozenset({"app.knowledge.memories.read"}),
+        contribution=SimpleNamespace(commands=(command,)),
+    )
+    application = SimpleNamespace(
+        request=SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(package_application_runtime_origin="http://127.0.0.1:9")
+            ),
+            headers={},
+        ),
+        scope=scope,
+    )
+    import src.host.operations.remote_application_commands as remote
+
+    monkeypatch.setattr(remote, "forward_command", fake_forward)
+    assert await dispatch_project_command(
+        package, scope, "list-memories", {}, application=application
+    ) == {"items": []}
+    assert forwarded == [("http://127.0.0.1:9", "list-memories")]
+
+
 async def test_standalone_kernel_forwards_business_commands_without_a_local_guest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -347,7 +407,9 @@ async def main() -> None:
 asyncio.run(main())
 assert "src.infrastructure.adapters.secondary.persistence.database" not in sys.modules
 """
-    completed = subprocess.run([sys.executable, "-c", script], check=False, capture_output=True, text=True)
+    completed = subprocess.run(
+        [sys.executable, "-c", script], check=False, capture_output=True, text=True
+    )
     assert completed.returncode == 0, completed.stderr
 
 

@@ -13,6 +13,16 @@ import httpx
 from plugins.business.guest_runtime.binding import CommandError, Progress, bind, bound, reset
 from src.host.operations.admitted_loopback import AdmittedCall, admitted_client
 from src.host.operations.business_guest.data_plane import invoke_data
+from src.host.operations.business_guest.grant import (
+    GrantWitness,
+    GuestInvocationGrant,
+    ensure_current,
+    ensure_data,
+    ensure_http,
+    identify_guest_handler,
+    issue_grant,
+    snapshot_witness,
+)
 
 Handler = Callable[..., Awaitable[dict[str, Any]]]
 
@@ -27,8 +37,12 @@ def _decode(response: httpx.Response) -> object:
 
 
 class LoopbackPort:
-    def __init__(self, ctx: AdmittedCall) -> None:
+    def __init__(
+        self, ctx: AdmittedCall, grant: GuestInvocationGrant, witness: GrantWitness
+    ) -> None:
         self.ctx = ctx
+        self.grant = grant
+        self.witness = witness
         user = getattr(ctx, "user", None)
         self.user_id = "" if user is None else str(getattr(user, "id", ""))
         self.tenant_id = str(ctx.scope.tenant_id)
@@ -47,6 +61,8 @@ class LoopbackPort:
         query: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        await ensure_current(self.grant, self.witness)
+        ensure_http(self.grant, method, path, headers)
         async with admitted_client(self.ctx) as client:
             response = await client.request(method, path, json=body, params=query, headers=headers)
         return {
@@ -61,7 +77,9 @@ class LoopbackPort:
         params: dict[str, Any],
         progress: Progress | None = None,
     ) -> dict[str, Any]:
-        return await invoke_data(self.ctx, name, params, progress)
+        await ensure_current(self.grant, self.witness)
+        ensure_data(self.grant, name)
+        return await invoke_data(self.ctx, self.grant.plugin_id, name, params, progress)
 
 
 async def call_in_guest(
@@ -72,7 +90,15 @@ async def call_in_guest(
 ) -> dict[str, Any]:
     if bound():
         return await handler(ctx, payload, progress)
-    token = bind(LoopbackPort(ctx))
+    plugin_id, operation = identify_guest_handler(handler)
+    grant = issue_grant(
+        plugin_id=plugin_id,
+        release_digest="in-process",
+        command_id=operation,
+        operation=operation,
+        approved_permissions=frozenset({operation}),
+    )
+    token = bind(LoopbackPort(ctx, grant, snapshot_witness(grant)))
     try:
         return await handler(ctx, payload, progress)
     finally:
