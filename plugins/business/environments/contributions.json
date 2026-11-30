@@ -1,5 +1,17 @@
 {
-  "schema": "memstack.plugin.contributions/1",
+  "schema": "memstack.plugin.contributions/2",
+  "generation": 1,
+  "scope": {
+    "kind": "shared"
+  },
+  "events": {
+    "emits": [],
+    "handles": []
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false
+  },
   "tools": [
     {
       "name": "cluster_health",
@@ -452,7 +464,10 @@
       "accepts_input": true,
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "patch-text",
@@ -470,7 +485,10 @@
       "accepts_input": true,
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "sandbox-status",
@@ -485,7 +503,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.sandbox-status"
+      "tool": "environments.sandbox-status",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.sandbox.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "prepare-sandbox",
@@ -500,7 +523,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.prepare-sandbox"
+      "tool": "environments.prepare-sandbox",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.sandbox.prepare"
+      ],
+      "kind": "guest"
     },
     {
       "id": "authorize-run-terminal",
@@ -515,7 +543,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.authorize-run-terminal"
+      "tool": "environments.authorize-run-terminal",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.terminal.authorize"
+      ],
+      "kind": "guest"
     },
     {
       "id": "environment-inventory",
@@ -530,7 +563,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.environment-inventory"
+      "tool": "environments.environment-inventory",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.inventory.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "write-cluster",
@@ -545,7 +583,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.write-cluster"
+      "tool": "environments.write-cluster",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.clusters.write"
+      ],
+      "kind": "guest"
     },
     {
       "id": "delete-cluster",
@@ -560,7 +603,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.delete-cluster"
+      "tool": "environments.delete-cluster",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.clusters.delete"
+      ],
+      "kind": "guest"
     },
     {
       "id": "restart-sandbox",
@@ -576,7 +624,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.restart-sandbox"
+      "tool": "environments.restart-sandbox",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.sandbox.restart"
+      ],
+      "kind": "guest"
     },
     {
       "id": "terminate-sandbox",
@@ -592,7 +645,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.terminate-sandbox"
+      "tool": "environments.terminate-sandbox",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.sandbox.terminate"
+      ],
+      "kind": "guest"
     },
     {
       "id": "project-terminal",
@@ -607,7 +665,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.project-terminal"
+      "tool": "environments.project-terminal",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.terminal.interact"
+      ],
+      "kind": "guest"
     },
     {
       "id": "project-desktop",
@@ -622,7 +685,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.project-desktop"
+      "tool": "environments.project-desktop",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.desktop.interact"
+      ],
+      "kind": "guest"
     },
     {
       "id": "list-runner-pools",
@@ -637,7 +705,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.list-runner-pools"
+      "tool": "environments.list-runner-pools",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.runners.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "create-runner-pool",
@@ -652,7 +725,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.create-runner-pool"
+      "tool": "environments.create-runner-pool",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.runners.create"
+      ],
+      "kind": "guest"
     },
     {
       "id": "register-runner",
@@ -667,7 +745,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.register-runner"
+      "tool": "environments.register-runner",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.runners.register"
+      ],
+      "kind": "guest"
     },
     {
       "id": "read-deploys",
@@ -682,7 +765,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.read-deploys"
+      "tool": "environments.read-deploys",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.deploys.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "change-deploy",
@@ -697,7 +785,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.change-deploy"
+      "tool": "environments.change-deploy",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.deploys.write"
+      ],
+      "kind": "guest"
     },
     {
       "id": "read-instance-templates",
@@ -712,7 +805,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.read-instance-templates"
+      "tool": "environments.read-instance-templates",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.templates.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "change-instance-template",
@@ -727,7 +825,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.change-instance-template"
+      "tool": "environments.change-instance-template",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.templates.write"
+      ],
+      "kind": "guest"
     },
     {
       "id": "create-runtime-instance",
@@ -742,7 +845,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.create-runtime-instance"
+      "tool": "environments.create-runtime-instance",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.instances.create"
+      ],
+      "kind": "guest"
     },
     {
       "id": "read-runtime-pool",
@@ -757,7 +865,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.read-runtime-pool"
+      "tool": "environments.read-runtime-pool",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.pool.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "control-runtime-pool",
@@ -772,7 +885,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.control-runtime-pool"
+      "tool": "environments.control-runtime-pool",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.pool.control"
+      ],
+      "kind": "guest"
     },
     {
       "id": "set-runtime-pool-tier",
@@ -787,7 +905,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "environments.set-runtime-pool-tier"
+      "tool": "environments.set-runtime-pool-tier",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.environments.pool.tier"
+      ],
+      "kind": "guest"
     }
   ],
   "ui": [

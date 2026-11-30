@@ -329,6 +329,27 @@ def _check_host_contract(
         raise OptionalBusinessError("invalid_package", str(exc)) from exc
 
 
+def _check_command_powers(contribution: "ContributionDocument") -> None:
+    """The host verifies declared powers. A package cannot add one."""
+
+    from memstack_plugin_sdk.contract import CONTRIBUTION_SCHEMA_V2
+
+    if contribution.schema_id != CONTRIBUTION_SCHEMA_V2:
+        return
+    from src.host.operations.guest_catalog import host_capabilities
+
+    allowed = host_capabilities()
+    for command in contribution.commands:
+        if command.host_operation or command.kind not in {"tool", "guest"}:
+            raise OptionalBusinessError("invalid_package", "command kind is not admitted")
+        unknown = command.host_capabilities - allowed
+        if unknown:
+            raise OptionalBusinessError(
+                "invalid_package",
+                "package cannot grant itself host capabilities: " + ", ".join(sorted(unknown)),
+            )
+
+
 def _check_contributions(contribution: "ContributionDocument", entrypoint: str) -> None:
     if contribution.storage and contribution.storage.schema_version > SUPPORTED_SCHEMA_VERSION:
         raise OptionalBusinessError("invalid_package", "unsupported namespace storage schema")
@@ -341,18 +362,15 @@ def _check_contributions(contribution: "ContributionDocument", entrypoint: str) 
         c.host_operation is None and c.tool not in names for c in contribution.commands
     ):
         raise OptionalBusinessError("invalid_package", "commands must bind one declared tool")
-    host_shims = {
-        command.tool
-        for command in contribution.commands
-        if any(permission.startswith("app.") for permission in command.permissions)
-    }
+    _check_command_powers(contribution)
     for tool in contribution.tools:
+        if tool.abi == "shell" or tool.name == "shell":
+            raise OptionalBusinessError("invalid_package", "shell tools are not admitted")
         if "tools.execute" not in tool.permissions:
             raise OptionalBusinessError(
                 "invalid_package", "tool ABI differs from the signed module"
             )
-        host_shim = entrypoint == "mcp.stdio" and tool.abi == "invoke" and tool.name in host_shims
-        if tool.abi != entrypoint and not host_shim:
+        if tool.abi != entrypoint:
             raise OptionalBusinessError(
                 "invalid_package", "tool ABI differs from the signed module"
             )

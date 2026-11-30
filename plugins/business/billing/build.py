@@ -115,8 +115,11 @@ def build_release(
         commands: list[dict[str, object]] = [
             {
                 "id": f"quote-{plan}",
+                "kind": "tool",
+                "scope": "shared",
                 "tool": "quote",
                 "permissions": permissions,
+                "host_capabilities": [],
                 "payload": {"plan": plan},
                 "input_schema": {
                     "type": "object",
@@ -133,7 +136,10 @@ def build_release(
                 [
                     {
                         "id": "list-invoices",
+                        "kind": "tool",
+                        "scope": "shared",
                         "tool": "invoice.list",
+                        "host_capabilities": [],
                         "payload": {"limit": 16},
                         "input_schema": {"type": "object"},
                         "output_schema": {"type": "object"},
@@ -141,7 +147,10 @@ def build_release(
                     },
                     {
                         "id": "create-invoice",
+                        "kind": "tool",
+                        "scope": "shared",
                         "tool": "invoice.create",
+                        "host_capabilities": [],
                         "payload": {},
                         "accepts_input": True,
                         "input_schema": {"type": "object"},
@@ -190,7 +199,14 @@ def build_release(
                 plugin_id = PLAN_PLUGIN
                 services["provides"] = [PLAN_SERVICE]
                 quote["permissions"] = ["tools.execute", "services.provide"]
-                contribution = {"schema": contribution["schema"], "tools": [quote]}
+                contribution = {
+                    "schema": contribution["schema"],
+                    "generation": contribution["generation"],
+                    "scope": contribution["scope"],
+                    "events": contribution["events"],
+                    "config_schema": contribution["config_schema"],
+                    "tools": [quote],
+                }
         (root / "contributions.json").write_text(json.dumps(contribution))
         config = root / "package.json"
         config.write_text(

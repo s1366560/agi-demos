@@ -1,5 +1,17 @@
 {
-  "schema": "memstack.plugin.contributions/1",
+  "schema": "memstack.plugin.contributions/2",
+  "generation": 1,
+  "scope": {
+    "kind": "shared"
+  },
+  "events": {
+    "emits": [],
+    "handles": []
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false
+  },
   "tools": [
     {
       "name": "export_csv",
@@ -308,7 +320,10 @@
       "accepts_input": true,
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "list-directory",
@@ -323,7 +338,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.list-directory"
+      "tool": "workspace.list-directory",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.directory.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "read-workspace",
@@ -338,7 +358,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.read-workspace"
+      "tool": "workspace.read-workspace",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.detail.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "create-workspace",
@@ -353,7 +378,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.create-workspace"
+      "tool": "workspace.create-workspace",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.create"
+      ],
+      "kind": "guest"
     },
     {
       "id": "update-workspace",
@@ -368,7 +398,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.update-workspace"
+      "tool": "workspace.update-workspace",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.settings.update"
+      ],
+      "kind": "guest"
     },
     {
       "id": "list-members",
@@ -383,7 +418,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.list-members"
+      "tool": "workspace.list-members",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.members.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "change-members",
@@ -398,7 +438,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.change-members"
+      "tool": "workspace.change-members",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.members.write"
+      ],
+      "kind": "guest"
     },
     {
       "id": "list-posts",
@@ -413,7 +458,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.list-posts"
+      "tool": "workspace.list-posts",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.posts.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "change-posts",
@@ -428,7 +478,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.change-posts"
+      "tool": "workspace.change-posts",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.posts.write"
+      ],
+      "kind": "guest"
     },
     {
       "id": "list-tasks",
@@ -443,7 +498,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.list-tasks"
+      "tool": "workspace.list-tasks",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.tasks.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "change-tasks",
@@ -458,7 +518,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.change-tasks"
+      "tool": "workspace.change-tasks",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.tasks.write"
+      ],
+      "kind": "guest"
     },
     {
       "id": "blackboard-read",
@@ -473,7 +538,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.blackboard-read"
+      "tool": "workspace.blackboard-read",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.blackboard.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "blackboard-change",
@@ -488,7 +558,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.blackboard-change"
+      "tool": "workspace.blackboard-change",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.blackboard.write"
+      ],
+      "kind": "guest"
     },
     {
       "id": "read-project-overview",
@@ -504,7 +579,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.read-project-overview"
+      "tool": "workspace.read-project-overview",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.overview.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "read-group-chat",
@@ -519,7 +599,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.read-group-chat"
+      "tool": "workspace.read-group-chat",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.chat.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "send-group-message",
@@ -534,7 +619,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "workspace.send-group-message"
+      "tool": "workspace.send-group-message",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.workspace.chat.send"
+      ],
+      "kind": "guest"
     }
   ],
   "ui": [

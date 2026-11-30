@@ -1,5 +1,17 @@
 {
-  "schema": "memstack.plugin.contributions/1",
+  "schema": "memstack.plugin.contributions/2",
+  "generation": 1,
+  "scope": {
+    "kind": "shared"
+  },
+  "events": {
+    "emits": [],
+    "handles": []
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false
+  },
   "subagents": [
     {
       "id": "skill-format-reviewer",
@@ -706,7 +718,10 @@
       "accepts_input": true,
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "chat-list",
@@ -721,7 +736,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-list"
+      "tool": "agent.chat-list",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.list"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-create",
@@ -736,7 +756,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-create"
+      "tool": "agent.chat-create",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.create"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-history",
@@ -751,7 +776,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-history"
+      "tool": "agent.chat-history",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.history"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-turn",
@@ -766,7 +796,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-turn"
+      "tool": "agent.chat-turn",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.turn"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-follow",
@@ -781,7 +816,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-follow"
+      "tool": "agent.chat-follow",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.follow"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-cancel",
@@ -796,7 +836,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-cancel"
+      "tool": "agent.chat-cancel",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.cancel"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-rename",
@@ -811,7 +856,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-rename"
+      "tool": "agent.chat-rename",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.rename"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-interactions",
@@ -826,7 +876,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-interactions"
+      "tool": "agent.chat-interactions",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.interactions"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-respond",
@@ -841,7 +896,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-respond"
+      "tool": "agent.chat-respond",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.respond"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-upload",
@@ -856,7 +916,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-upload"
+      "tool": "agent.chat-upload",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.attachments"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-attached-turn",
@@ -871,7 +936,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-attached-turn"
+      "tool": "agent.chat-attached-turn",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.attachments.turn"
+      ],
+      "kind": "guest"
     },
     {
       "id": "activity-list",
@@ -886,7 +956,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.activity-list"
+      "tool": "agent.activity-list",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.activity.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "activity-mark",
@@ -901,7 +976,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.activity-mark"
+      "tool": "agent.activity-mark",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.activity.receipts"
+      ],
+      "kind": "guest"
     },
     {
       "id": "review-latest",
@@ -916,7 +996,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.review-latest"
+      "tool": "agent.review-latest",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.review.latest"
+      ],
+      "kind": "guest"
     },
     {
       "id": "review-details",
@@ -931,7 +1016,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.review-details"
+      "tool": "agent.review-details",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.review.details"
+      ],
+      "kind": "guest"
     },
     {
       "id": "dashboard-read",
@@ -947,7 +1037,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.dashboard-read"
+      "tool": "agent.dashboard-read",
+      "host_capabilities": [
+        "app.agent.dashboard.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "dashboard-trace",
@@ -963,7 +1057,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.dashboard-trace"
+      "tool": "agent.dashboard-trace",
+      "host_capabilities": [
+        "app.agent.dashboard.trace"
+      ],
+      "kind": "guest"
     },
     {
       "id": "dashboard-configure",
@@ -979,7 +1077,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.dashboard-configure"
+      "tool": "agent.dashboard-configure",
+      "host_capabilities": [
+        "app.agent.dashboard.configure"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-composer-read",
@@ -995,7 +1097,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-composer-read"
+      "tool": "agent.chat-composer-read",
+      "host_capabilities": [
+        "app.agent.composer.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-composer-save",
@@ -1011,7 +1117,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-composer-save"
+      "tool": "agent.chat-composer-save",
+      "host_capabilities": [
+        "app.agent.composer.save"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-models",
@@ -1027,7 +1137,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-models"
+      "tool": "agent.chat-models",
+      "host_capabilities": [
+        "app.agent.composer.models"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-project-context",
@@ -1043,7 +1157,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-project-context"
+      "tool": "agent.chat-project-context",
+      "host_capabilities": [
+        "app.agent.composer.context"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-save-template",
@@ -1059,7 +1177,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-save-template"
+      "tool": "agent.chat-save-template",
+      "host_capabilities": [
+        "app.agent.templates.save"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-canvas-files",
@@ -1075,7 +1197,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-canvas-files"
+      "tool": "agent.chat-canvas-files",
+      "host_capabilities": [
+        "app.agent.canvas.files"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-welcome",
@@ -1091,7 +1217,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-welcome"
+      "tool": "agent.chat-welcome",
+      "host_capabilities": [
+        "app.agent.composer.welcome"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-lifecycle-control",
@@ -1107,7 +1237,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-lifecycle-control"
+      "tool": "agent.chat-lifecycle-control",
+      "host_capabilities": [
+        "app.agent.lifecycle.control"
+      ],
+      "kind": "guest"
     },
     {
       "id": "chat-voice-authorize",
@@ -1123,7 +1257,11 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "agent.chat-voice-authorize"
+      "tool": "agent.chat-voice-authorize",
+      "host_capabilities": [
+        "app.agent.voice.authorize"
+      ],
+      "kind": "guest"
     },
     {
       "id": "tenant-session-list",
@@ -1139,7 +1277,11 @@
       "scope": "tenant",
       "output_schema": {
         "type": "object"
-      }
+      },
+      "host_capabilities": [
+        "app.agent.list"
+      ],
+      "kind": "guest"
     },
     {
       "id": "tenant-session-create",
@@ -1155,7 +1297,11 @@
       "scope": "tenant",
       "output_schema": {
         "type": "object"
-      }
+      },
+      "host_capabilities": [
+        "app.agent.create"
+      ],
+      "kind": "guest"
     },
     {
       "id": "tenant-session-open",
@@ -1171,7 +1317,11 @@
       "scope": "tenant",
       "output_schema": {
         "type": "object"
-      }
+      },
+      "host_capabilities": [
+        "app.agent.history"
+      ],
+      "kind": "guest"
     }
   ],
   "ui": [

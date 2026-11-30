@@ -5,12 +5,34 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
 
 from .rich_pages import RichPage, parse_rich_pages
 
 CONTRIBUTION_SCHEMA = "memstack.plugin.contributions/1"
+CONTRIBUTION_SCHEMA_V2 = "memstack.plugin.contributions/2"
+_MANIFEST_SCHEMA = (
+    Path(__file__).resolve().parents[4] / "shared/schemas/plugins/contributions.schema.json"
+)
+_V2_SECTIONS = {
+    "schema",
+    "generation",
+    "scope",
+    "events",
+    "config_schema",
+    "tools",
+    "skills",
+    "subagents",
+    "commands",
+    "ui",
+    "storage",
+    "pages",
+}
 UNIMPLEMENTED_EXECUTORS = frozenset({"channels", "llm_providers", "workflows", "mcp"})
 SLOT_UI_SCHEMA = "memstack.slot-ui/1"
 INVOKE_INPUT_OFFSET = 0
@@ -100,6 +122,8 @@ class CommandContribution:
     input_schema: dict[str, Any]
     output_schema: dict[str, Any]
     permissions: frozenset[str]
+    kind: str = "tool"
+    host_capabilities: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -117,6 +141,15 @@ class ContributionDocument:
     storage: StorageContribution | None
     subagents: tuple[SubAgentContribution, ...] = ()
     pages: tuple[RichPage, ...] = ()
+    schema_id: str = CONTRIBUTION_SCHEMA
+    generation: int = 0
+    scope_kind: str = "shared"
+    scope_tenant_id: str | None = None
+    scope_project_id: str | None = None
+    scope_session_id: str | None = None
+    event_emits: tuple[str, ...] = ()
+    event_handles: tuple[str, ...] = ()
+    config_schema: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -133,10 +166,49 @@ class ScanEvidence:
     report_digest: str | None = None
 
 
+_VALIDATOR: Draft202012Validator | None = None
+
+
+def _manifest_validator() -> Draft202012Validator:
+    global _VALIDATOR
+    if _VALIDATOR is not None:
+        return _VALIDATOR
+    try:
+        schema = json.loads(_MANIFEST_SCHEMA.read_text(encoding="utf-8"))
+        _VALIDATOR = Draft202012Validator(schema)
+    except (OSError, json.JSONDecodeError, SchemaError) as error:
+        raise ContractError(
+            "contribution_schema", "contribution manifest schema is unavailable"
+        ) from error
+    return _VALIDATOR
+
+
+def _validate_manifest_v2(payload: dict[str, Any]) -> None:
+    errors = sorted(_manifest_validator().iter_errors(payload), key=lambda item: list(item.path))
+    if errors:
+        raise ContractError("contribution_schema", errors[0].message)
+
+
+def _event_names(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    names: list[str] = []
+    for item in value:
+        if isinstance(item, dict) and isinstance(item.get("event"), str):
+            names.append(item["event"])
+    return tuple(names)
+
+
 def parse_contribution(
     payload: dict[str, Any], *, allow_missing_schemas: bool = False
 ) -> ContributionDocument:
-    if payload.get("schema") != CONTRIBUTION_SCHEMA:
+    schema_id = payload.get("schema")
+    if schema_id == CONTRIBUTION_SCHEMA_V2:
+        _validate_manifest_v2(payload)
+        strict = True
+    elif schema_id == CONTRIBUTION_SCHEMA:
+        strict = False
+    else:
         raise ContractError("contribution_schema", "unsupported contribution schema")
     missing = sorted(set(payload) & UNIMPLEMENTED_EXECUTORS)
     if missing:
@@ -144,16 +216,18 @@ def parse_contribution(
             "executor_unavailable",
             f"profile rejected unimplemented executors: {', '.join(missing)}",
         )
-    unknown_sections = payload.keys() - {
-        "schema",
-        "tools",
-        "skills",
-        "subagents",
-        "commands",
-        "ui",
-        "storage",
-        "pages",
-    }
+    known_sections = (
+        _V2_SECTIONS
+        if strict
+        else _V2_SECTIONS
+        - {
+            "generation",
+            "scope",
+            "events",
+            "config_schema",
+        }
+    )
+    unknown_sections = payload.keys() - known_sections
     if unknown_sections:
         raise ContractError(
             "contribution_unknown",
@@ -172,7 +246,7 @@ def parse_contribution(
     ):
         raise ContractError("subagent", "duplicate SubAgent id or undeclared package tool")
     commands = tuple(
-        _command(item, allow_missing_schemas=allow_missing_schemas)
+        _command(item, allow_missing_schemas=allow_missing_schemas, strict=strict)
         for item in _list(payload.get("commands", []))
     )
     ui = tuple(_ui(item) for item in _list(payload.get("ui", [])))
@@ -213,7 +287,38 @@ def parse_contribution(
         commands=commands,
         ui=ui,
         storage=storage,
+        **_manifest_fields(payload, strict=strict, schema_id=str(schema_id)),
     )
+
+
+def _optional_identifier(scope: dict[str, Any], key: str) -> str | None:
+    value = scope.get(key)
+    return value if isinstance(value, str) else None
+
+
+def _manifest_fields(
+    payload: dict[str, Any], *, strict: bool, schema_id: str
+) -> dict[str, Any]:
+    scope_payload = payload.get("scope") if strict else None
+    scope = scope_payload if isinstance(scope_payload, dict) else {}
+    if strict and not scope:
+        raise ContractError("contribution_schema", "package scope is required")
+    events_payload = payload.get("events")
+    events = events_payload if isinstance(events_payload, dict) else {}
+    config_payload = payload.get("config_schema") if strict else {}
+    if strict and not isinstance(config_payload, dict):
+        raise ContractError("contribution_schema", "config schema is required")
+    return {
+        "schema_id": schema_id,
+        "generation": int(payload["generation"]) if strict else 0,
+        "scope_kind": str(scope.get("kind", "shared")),
+        "scope_tenant_id": _optional_identifier(scope, "tenant_id"),
+        "scope_project_id": _optional_identifier(scope, "project_id"),
+        "scope_session_id": _optional_identifier(scope, "session_id"),
+        "event_emits": _event_names(events.get("emits")),
+        "event_handles": _event_names(events.get("handles")),
+        "config_schema": config_payload if isinstance(config_payload, dict) else {},
+    }
 
 
 def parse_slot_ui(payload: dict[str, Any]) -> SlotUiDocument:
@@ -306,6 +411,8 @@ def _tool(value: object, *, allow_missing_schemas: bool = False) -> ToolContribu
         raise ContractError("tool", "tool contribution must be an object")
     name = value.get("name")
     abi = value.get("abi")
+    if name == "shell" or abi == "shell":
+        raise ContractError("tool", "shell tools are not admitted")
     if not isinstance(name, str) or not name or abi not in {"invoke", "score", "mcp.stdio"}:
         raise ContractError("tool", "tool name or abi is invalid")
     input_schema = _schema_object(
@@ -343,10 +450,14 @@ def _tool(value: object, *, allow_missing_schemas: bool = False) -> ToolContribu
     )
 
 
-def _command(value: object, *, allow_missing_schemas: bool = False) -> CommandContribution:
+def _command(
+    value: object, *, allow_missing_schemas: bool = False, strict: bool = False
+) -> CommandContribution:
     if not isinstance(value, dict):
         raise ContractError("command", "command contribution must be an object")
     command_id = value.get("id")
+    if strict and ("host_operation" in value or value.get("kind") in {"shell", "host_shim"}):
+        raise ContractError("command", "shell tools and host shims are not commands")
     operation = value.get("host_operation")
     permissions = _permissions(value.get("permissions"))
     if "host_operation" in value and (
@@ -385,17 +496,46 @@ def _command(value: object, *, allow_missing_schemas: bool = False) -> CommandCo
     accepts_input = value.get("accepts_input", False)
     if not isinstance(accepts_input, bool):
         raise ContractError("command", "accepts_input must be boolean")
+    if strict and (not input_schema or not output_schema):
+        raise ContractError("command_schema", "command schemas must be non-empty")
+    capabilities = _host_capabilities(value.get("host_capabilities"), permissions, strict=strict)
+    kind = value.get("kind")
+    if strict:
+        if kind not in {"tool", "guest"}:
+            raise ContractError("command", "command kind is invalid")
+        if (kind == "guest") != bool(capabilities):
+            raise ContractError("command", "guest commands require host capabilities")
+    else:
+        kind = "guest" if capabilities else "tool"
     return CommandContribution(
         scope=scope,
         accepts_input=accepts_input,
         command_id=command_id,
-        host_operation=operation,
+        host_operation=operation if isinstance(operation, str) else None,
         tool=tool,
         payload=payload,
         input_schema=input_schema,
         output_schema=output_schema,
-        permissions=_permissions(value.get("permissions")),
+        permissions=permissions,
+        kind=str(kind),
+        host_capabilities=capabilities,
     )
+
+
+def _host_capabilities(
+    value: object, permissions: frozenset[str], *, strict: bool
+) -> frozenset[str]:
+    declared = frozenset(
+        permission for permission in permissions if is_application_capability(permission)
+    )
+    if not strict:
+        return declared
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ContractError("command", "host capabilities must be a string list")
+    capabilities = frozenset(value)
+    if capabilities != declared:
+        raise ContractError("command", "host capabilities must match the signed app permissions")
+    return capabilities
 
 
 def _skill(value: object) -> SkillContribution:
