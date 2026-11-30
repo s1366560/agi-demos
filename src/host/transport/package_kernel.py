@@ -69,6 +69,12 @@ class _IdentityResources:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    from src.host.runtime.production_contract import (
+        assert_backend_contract,
+        require_kernel_application_runtime,
+    )
+
+    assert_backend_contract()
     configure_project_package_audit()
     settings = get_settings()
     if settings.environment == "production" and (
@@ -76,6 +82,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         or settings.secret_key == Settings.model_fields["secret_key"].default
     ):
         raise RuntimeError("Configure the deployment SECRET_KEY before starting the package kernel")
+    require_kernel_application_runtime(settings)
     configure_plugin_trust_v2(
         app,
         key_files=settings.plugin_marketplace_trusted_key_files,
@@ -137,6 +144,7 @@ def create_app() -> FastAPI:
         app.include_router(journal_router, prefix="/api/v1/agent")
         app.include_router(local_runs_router, prefix="/api/v1/agent")
     app.state.standalone_run_authority = True
+    app.state.package_kernel_requires_application_runtime = True
     app.add_middleware(LocaleMiddleware)
     app.add_middleware(
         CORSMiddleware,

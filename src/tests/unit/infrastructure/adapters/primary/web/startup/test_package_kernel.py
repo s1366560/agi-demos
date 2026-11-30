@@ -33,6 +33,31 @@ async def test_production_kernel_requires_deployment_secret_before_database_star
     start.assert_not_awaited()
 
 
+async def test_production_kernel_refuses_to_start_without_an_application_runtime(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+
+    from src.configuration.config import get_settings
+    from src.host.transport import package_kernel
+
+    settings = get_settings().model_copy(
+        update={
+            "environment": "production",
+            "package_kernel_database_mode": "shared",
+            "secret_key": "production-secret-that-is-not-the-development-default",
+            "package_application_runtime_url": None,
+        }
+    )
+    monkeypatch.setattr(package_kernel, "get_settings", lambda: settings)
+    start = AsyncMock(side_effect=AssertionError("database startup was reached"))
+    monkeypatch.setattr(package_kernel, "initialize_database", start)
+    with pytest.raises(RuntimeError, match="PACKAGE_APPLICATION_RUNTIME_URL"):
+        async with package_kernel._lifespan(FastAPI()):
+            pytest.fail("production kernel started without an application runtime")
+    start.assert_not_awaited()
+
+
 def test_kernel_bootstrap_without_any_builtin_package() -> None:
     script = textwrap.dedent(
         """
