@@ -34,6 +34,7 @@ _NAMESPACES = (
     "/api/v1/tenants/{tenant_id}/projects/{project_id}/pool/",
     "/api/v1/skills/",
     "/api/v1/artifacts",
+    "/api/v1/subagents/",
 )
 
 

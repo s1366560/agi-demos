@@ -5,7 +5,7 @@
  * Handles IndexedDB persistence, LRU cache eviction, and beforeunload flushing.
  */
 
-import { saveConversationState } from '../../../../../../../../../../../../../web/src/utils/conversationDB';
+import { saveConversationState } from '@memstack/plugin-sdk/page';
 
 import type { ConversationState } from '@memstack/plugin-sdk/page';
 

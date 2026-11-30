@@ -181,3 +181,39 @@ export type {
   PermissionResponseData,
 } from './types/hitl.unified';
 export type { UnknownError } from './types/common';
+export {
+  DEFAULT_GENERAL_AGENT_ID,
+  callDefinitions,
+  chatSocket,
+  controlSubagent,
+  readPlan,
+  readSandboxBytes,
+} from './ports';
+export type { PageCallOptions } from './ports';
+export { PageChatSocket } from './chat/pageChatSocket';
+export type { PageChatSocketOptions } from './chat/pageChatSocket';
+export type { ServerMessage, WebSocketStatus } from './chat/messages';
+export { parseLifecycleStateData, parseSandboxStateData } from './chat/messageParsers';
+export { routeSubagentLifecycleMessage, routeToHandler } from './chat/messageRouter';
+export {
+  deleteConversationState,
+  loadConversationState,
+  saveConversationState,
+} from './conversationDB';
+export { tabSync } from './tabSync';
+export type { TabSyncMessage } from './tabSync';
+export { appendSSEEventToTimeline } from './sseEventAdapter';
+export { isCanvasPreviewable } from './preview';
+export type { AgentTimelineItem } from './timeline/timelineTypes';
+export {
+  timelineToolResultFailed,
+  timelineToolResultStatus,
+} from './timeline/toolResultStatus';
+export type { ToolResultStatus } from './timeline/toolResultStatus';
+export { exactToolResults, sameTimelineExecution } from './timeline/timelineExecutionIdentity';
+export { userMessageForDisplay } from './timeline/messageDisplayModel';
+export {
+  assistantDisplayDuplicateItems,
+  foldAssistantExecutionDuplicatesForDisplay,
+} from './timeline/assistantDuplicateDisplayModel';
+export { foldHitlResponseTimelineItems } from './timeline/hitlResponseEventModel';

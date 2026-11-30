@@ -28,7 +28,7 @@ import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 
-import { DEFAULT_GENERAL_AGENT_ID } from '../../../../../../../../../../../../../web/src/constants/agent';
+import { DEFAULT_GENERAL_AGENT_ID } from '@memstack/plugin-sdk/page';
 import { agentService } from '../../../../../../../../chatContextAuthority';
 
 import type {

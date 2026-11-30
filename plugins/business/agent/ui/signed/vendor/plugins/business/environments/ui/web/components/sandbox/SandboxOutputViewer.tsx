@@ -25,9 +25,26 @@ import {
 
 import { formatTimeOnly } from '../../../../../../../../signedDate';
 
-import { ArtifactRenderer } from '../../../../../../../../../../../../../web/src/components/artifact/index';
-
 import type { Artifact } from '@memstack/plugin-sdk/page';
+
+function ArtifactPreview({
+  artifact,
+  onExpand,
+}: {
+  artifact: Artifact;
+  onExpand?: ((artifact: Artifact) => void) | undefined;
+}) {
+  const label = artifact.filename || artifact.id;
+  return (
+    <button type="button" className="text-left" onClick={() => onExpand?.(artifact)}>
+      {artifact.mimeType.startsWith('image/') && artifact.url ? (
+        <img src={artifact.url} alt={label} className="max-h-[120px] w-full object-contain" />
+      ) : (
+        <span className="text-xs">{label}</span>
+      )}
+    </button>
+  );
+}
 import type { CollapseProps } from 'antd';
 
 const { Text } = Typography;
@@ -263,13 +280,7 @@ function ToolExecutionCard({
             style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}
           >
             {execution.artifacts.map((artifact) => (
-              <ArtifactRenderer
-                key={artifact.id}
-                artifact={artifact}
-                compact
-                maxHeight={120}
-                onExpand={onArtifactExpand}
-              />
+              <ArtifactPreview key={artifact.id} artifact={artifact} onExpand={onArtifactExpand} />
             ))}
           </div>
         </div>

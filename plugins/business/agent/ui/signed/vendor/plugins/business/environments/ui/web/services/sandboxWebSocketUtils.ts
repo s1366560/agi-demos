@@ -6,9 +6,6 @@
  */
 
 import { logger } from '@memstack/plugin-sdk/page';
-import { getAuthToken } from '../../../../../../../../../../../../web/src/utils/tokenResolver';
-
-import { createWebSocketAuthProtocols } from '../../../../../../../../../../../../web/src/services/client/urlUtils';
 
 /**
  * WebSocket service types
@@ -155,8 +152,8 @@ export function buildProjectTerminalWebSocketUrl(projectId: string, sessionId?: 
   return url.toString();
 }
 
-export function buildDesktopWebSocketProtocols(token = getAuthToken()): string[] {
-  return token ? ['binary', ...createWebSocketAuthProtocols(token)] : ['binary'];
+export function buildDesktopWebSocketProtocols(token?: string): string[] {
+  return token ? ['binary', token] : ['binary'];
 }
 
 /**

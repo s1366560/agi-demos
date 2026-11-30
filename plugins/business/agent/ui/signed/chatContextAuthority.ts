@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { controlSubagent } from '@memstack/plugin-sdk/page';
 import { invoke } from './reviewAuthority';
 
 interface ContextSnapshot {
@@ -11,11 +12,51 @@ interface ContextSnapshot {
   summary_tokens?: number;
 }
 
-const unavailable = () => Promise.reject(new Error('page_capability_unavailable'));
-
 export const agentService = {
-  killSubAgent: unavailable,
-  steerSubAgent: unavailable,
+  killSubAgent: async (
+    conversationId: string,
+    subagentId: string,
+    options: { expectedRunRevision: number },
+  ) => {
+    try {
+      const receipt = (await controlSubagent({
+        action: 'kill_run',
+        conversation_id: conversationId,
+        run_id: subagentId,
+        expected_control_revision: options.expectedRunRevision,
+        idempotency_key: crypto.randomUUID(),
+      })) as { accepted?: boolean };
+      return { accepted: receipt.accepted === true, reason_code: undefined as string | undefined };
+    } catch (error) {
+      return {
+        accepted: false,
+        reason_code: error instanceof Error ? error.message : 'control_command_rejected',
+      };
+    }
+  },
+  steerSubAgent: async (
+    conversationId: string,
+    subagentId: string,
+    instruction: string,
+    options: { expectedRunRevision: number },
+  ) => {
+    try {
+      const receipt = (await controlSubagent({
+        action: 'steer',
+        conversation_id: conversationId,
+        run_id: subagentId,
+        instruction,
+        expected_control_revision: options.expectedRunRevision,
+        idempotency_key: crypto.randomUUID(),
+      })) as { accepted?: boolean };
+      return { accepted: receipt.accepted === true, reason_code: undefined as string | undefined };
+    } catch (error) {
+      return {
+        accepted: false,
+        reason_code: error instanceof Error ? error.message : 'control_command_rejected',
+      };
+    }
+  },
   // The comparison view reads conversations the way the canonical history lists them.
   getConversationMessages: async (conversation_id: string, _project: string, limit: number) => {
     const page = await invoke<{

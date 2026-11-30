@@ -700,6 +700,81 @@
         "tools.execute",
         "app.agent.history"
       ]
+    },
+    {
+      "name": "agent.chat-socket",
+      "abi": "mcp.stdio",
+      "description": "Stream and address the signed chat socket for this project.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.chat.socket"
+      ]
+    },
+    {
+      "name": "agent.subagent-control",
+      "abi": "mcp.stdio",
+      "description": "Control subagents admitted for this tenant and project.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.subagent.control"
+      ]
+    },
+    {
+      "name": "agent.sandbox-bytes",
+      "abi": "mcp.stdio",
+      "description": "Read sandbox bytes and project sandbox state for the admitted project.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.sandbox.bytes"
+      ]
+    },
+    {
+      "name": "agent.plan-read",
+      "abi": "mcp.stdio",
+      "description": "Read the plan mode and tasks of a conversation in this project.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.plan.read"
+      ]
+    },
+    {
+      "name": "agent.definitions",
+      "abi": "mcp.stdio",
+      "description": "Read and update agent definitions for the admitted tenant.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.definitions"
+      ]
     }
   ],
   "commands": [
@@ -1322,6 +1397,106 @@
         "app.agent.history"
       ],
       "kind": "guest"
+    },
+    {
+      "id": "chat-socket",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.chat.socket"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-socket",
+      "scope": "project",
+      "host_capabilities": [
+        "app.agent.chat.socket"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "subagent-control",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.subagent.control"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.subagent-control",
+      "scope": "project",
+      "host_capabilities": [
+        "app.agent.subagent.control"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "sandbox-bytes",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.sandbox.bytes"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.sandbox-bytes",
+      "scope": "project",
+      "host_capabilities": [
+        "app.agent.sandbox.bytes"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "plan-read",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.plan.read"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.plan-read",
+      "scope": "project",
+      "host_capabilities": [
+        "app.agent.plan.read"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "definitions",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.definitions"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.definitions",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.definitions"
+      ],
+      "kind": "guest"
     }
   ],
   "ui": [
@@ -1374,7 +1549,7 @@
       ],
       "entry": {
         "path": "ui/chat-web.js",
-        "digest": "sha256:133dc0eb5c2e152d39249949d461ec8151b270dbe4aa1fb4db5b90535a1956b2"
+        "digest": "sha256:ac9ba0cd9dc02e6ac12b2ae10fd881fe2c2171570dafd09333ced34ed151c32e"
       },
       "commands": [
         "chat-list",
@@ -1400,7 +1575,12 @@
         "chat-canvas-files",
         "chat-welcome",
         "chat-lifecycle-control",
-        "chat-voice-authorize"
+        "chat-voice-authorize",
+        "chat-socket",
+        "subagent-control",
+        "sandbox-bytes",
+        "plan-read",
+        "definitions"
       ],
       "device_tools": [
         "local_chat"
@@ -1520,7 +1700,7 @@
       "workbench": true,
       "entry": {
         "path": "ui/web-dashboard.js",
-        "digest": "sha256:5e651bbcb668ebd782e1ac92d5f82e3e01930fbebc8431e85f572171ad90c427"
+        "digest": "sha256:61ba7e8381d5ec0078cc6bc9b22ac7657584bc56624e001588d1d2b589d3190f"
       },
       "style": {
         "path": "ui/web-dashboard.css",

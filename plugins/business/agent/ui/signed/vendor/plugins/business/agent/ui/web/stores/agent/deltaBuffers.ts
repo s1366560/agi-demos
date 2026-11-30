@@ -9,7 +9,7 @@
  * `updateConversationState` call instead of one per event.
  */
 
-import { appendSSEEventToTimeline } from '../../../../../../../../../../../../../web/src/utils/sseEventAdapter';
+import { appendSSEEventToTimeline } from '@memstack/plugin-sdk/page';
 import { coalesceToolCallDrafts } from '@memstack/plugin-sdk/page';
 
 import type { AgentEvent, ActDeltaEventData } from '@memstack/plugin-sdk/page';
