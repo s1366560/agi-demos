@@ -124,6 +124,7 @@ def _http(error: Exception) -> HTTPException:
             return HTTPException(429, _("Package concurrency limit reached"))
         status = {
             "invalid_input": 422,
+            "input_schema": 422,
             "runtime_unavailable": 503,
             "page_not_found": 404,
             "npm_not_found": 404,

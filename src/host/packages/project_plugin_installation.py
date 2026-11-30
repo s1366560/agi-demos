@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from sqlalchemy import BigInteger, bindparam, delete, func, select
@@ -592,10 +592,15 @@ class ProjectPluginInstallationService:
                     raise OptionalBusinessError("conflict", "invalid admitted release")
                 pin, package = admitted, await self.pinned_package(admitted)
             audit.release(package)
-            if application_command and any(
-                c.command_id == application_command and c.host_operation
-                for c in package.contribution.commands
-            ):
+            selected = next(
+                (
+                    c
+                    for c in package.contribution.commands
+                    if application_command and c.command_id == application_command
+                ),
+                None,
+            )
+            if selected is not None and selected.host_operation:
                 if check_access:
                     await check_access()
                 token = ACTIVE_APPLICATION_PIN.set(pin)
@@ -607,11 +612,17 @@ class ProjectPluginInstallationService:
                     await check_access()
                 await self.pinned_package(pin)
                 return result
+            occupy_slot = True
+            if selected is not None:
+                from src.host.operations.guest_lookup import skips_release_slot
+
+                occupy_slot = not skips_release_slot(package.plugin_id, selected)
             return await self.run_guest(
                 package,
                 lambda: operation(package),
                 recheck=lambda: self.pinned_package(pin),
                 check_access=check_access,
+                occupy_slot=occupy_slot,
             )
 
     async def _acquire_guest_slot(
@@ -654,8 +665,10 @@ class ProjectPluginInstallationService:
         wait_for_slot: bool = False,
         run_pins: tuple[AgentPackagePin, ...] | None = None,
         check_access: Callable[[], Awaitable[None]] | None = None,
+        occupy_slot: bool = True,
     ) -> T:
-        await self._acquire_guest_slot(package, wait_for_slot, recheck, check_access)
+        if occupy_slot:
+            await self._acquire_guest_slot(package, wait_for_slot, recheck, check_access)
         pins = await self.resolve_service_pins(package, run_pins)
         tools = {service.alias: service.tool for service in package.services.requires}
 
@@ -683,7 +696,8 @@ class ProjectPluginInstallationService:
             if pins
             else None
         )
-        with admit_package_call(self.scope, package), bind_worker_services(services):
+        admission = admit_package_call(self.scope, package) if occupy_slot else nullcontext()
+        with admission, bind_worker_services(services):
             # Keep both admissions until a cancelled worker or bounded Wasm invocation drains.
             if package.worker is None or package.contribution.storage is None:
                 return await checked_operation()

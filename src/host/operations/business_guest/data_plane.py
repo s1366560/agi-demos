@@ -32,12 +32,20 @@ def _tenant(ctx: object) -> TenantPackageContext:
 
 
 async def invoke_data(
-    ctx: object, name: str, params: dict[str, Any], progress: Progress | None
+    ctx: object,
+    plugin_id: str,
+    name: str,
+    params: dict[str, Any],
+    progress: Progress | None,
 ) -> dict[str, Any]:
-    handler = _DATA.get(name)
+    handler = _DATA.get((plugin_id, name))
     if handler is None:
-        raise OptionalBusinessError("forbidden", "unknown host data")
+        raise OptionalBusinessError("forbidden", "data capability is not granted")
     return await handler(ctx, params, progress)
+
+
+def data_registered(plugin_id: str, name: str) -> bool:
+    return (plugin_id, name) in _DATA
 
 
 async def _core(ctx: object, params: dict[str, Any], _progress: Progress | None) -> dict[str, Any]:
@@ -402,48 +410,76 @@ async def _plan(ctx: object, params: dict[str, Any], _progress: Progress | None)
     return await raw_change_plan(_billing(ctx), params)
 
 
+def _owned(
+    plugin_id: str, handlers: dict[str, Callable[..., Awaitable[dict[str, Any]]]]
+) -> dict[tuple[str, str], Callable[..., Awaitable[dict[str, Any]]]]:
+    return {(plugin_id, name): handler for name, handler in handlers.items()}
+
+
 _DATA = {
-    "workspace.core": _core,
-    "workspace.file.chunks": _file_chunks,
-    "workspace.file.upload": _file_upload,
-    "knowledge.memories.rows": _memory_rows,
-    "knowledge.memory.record": _memory_record,
-    "knowledge.memory.exists": _memory_exists,
-    "knowledge.memory.commands": _memory_commands,
-    "knowledge.draft.read": _draft_read,
-    "knowledge.draft.write": _draft_write,
-    "knowledge.task.visible": _task_visible,
-    "automation.verdicts": _verdicts,
-    "automation.playbooks": _playbooks,
-    "automation.schedules.query": _schedules,
-    "automation.schedules.save": _save_schedule,
-    "automation.schedules.run": _run_schedule,
-    "automation.schedules.delete": _delete_schedule,
-    "automation.conversations.list": _conversations,
-    "automation.patterns.list": _patterns_list,
-    "automation.patterns.delete": _patterns_delete,
-    "automation.events.read": _events,
-    "automation.events.types": _event_types,
-    "automation.webhooks.read": _hooks,
-    "automation.webhooks.create": _create_hook,
-    "automation.webhooks.update": _update_hook,
-    "automation.webhooks.delete": _delete_hook,
-    "environments.sandbox.exchange": _sandbox,
-    "environments.terminal.open": _terminal,
-    "environments.channel": _channel,
-    "environments.clusters.write": _write_cluster,
-    "environments.clusters.delete": _delete_cluster,
-    "environments.runners.list": _runner_list,
-    "environments.runners.create": _runner_create,
-    "environments.runners.token": _runner_token,
-    "environments.deploys.read": _deploys_read,
-    "environments.deploys.write": _deploys_write,
-    "environments.templates.read": _templates_read,
-    "environments.templates.write": _templates_write,
-    "environments.instances.access": _instance_access,
-    "environments.instances.cluster": _instance_cluster,
-    "environments.instances.create": _instance_create,
-    "environments.inventory.read": _inventory,
-    "billing.account.parts": _account,
-    "billing.plan.apply": _plan,
+    **_owned(
+        "memstack-workspace",
+        {
+            "workspace.core": _core,
+            "workspace.file.chunks": _file_chunks,
+            "workspace.file.upload": _file_upload,
+        },
+    ),
+    **_owned(
+        "memstack-knowledge",
+        {
+            "knowledge.memories.rows": _memory_rows,
+            "knowledge.memory.record": _memory_record,
+            "knowledge.memory.exists": _memory_exists,
+            "knowledge.memory.commands": _memory_commands,
+            "knowledge.draft.read": _draft_read,
+            "knowledge.draft.write": _draft_write,
+            "knowledge.task.visible": _task_visible,
+        },
+    ),
+    **_owned(
+        "memstack-automation",
+        {
+            "automation.verdicts": _verdicts,
+            "automation.playbooks": _playbooks,
+            "automation.schedules.query": _schedules,
+            "automation.schedules.save": _save_schedule,
+            "automation.schedules.run": _run_schedule,
+            "automation.schedules.delete": _delete_schedule,
+            "automation.conversations.list": _conversations,
+            "automation.patterns.list": _patterns_list,
+            "automation.patterns.delete": _patterns_delete,
+            "automation.events.read": _events,
+            "automation.events.types": _event_types,
+            "automation.webhooks.read": _hooks,
+            "automation.webhooks.create": _create_hook,
+            "automation.webhooks.update": _update_hook,
+            "automation.webhooks.delete": _delete_hook,
+        },
+    ),
+    **_owned(
+        "memstack-environments",
+        {
+            "environments.sandbox.exchange": _sandbox,
+            "environments.terminal.open": _terminal,
+            "environments.channel": _channel,
+            "environments.clusters.write": _write_cluster,
+            "environments.clusters.delete": _delete_cluster,
+            "environments.runners.list": _runner_list,
+            "environments.runners.create": _runner_create,
+            "environments.runners.token": _runner_token,
+            "environments.deploys.read": _deploys_read,
+            "environments.deploys.write": _deploys_write,
+            "environments.templates.read": _templates_read,
+            "environments.templates.write": _templates_write,
+            "environments.instances.access": _instance_access,
+            "environments.instances.cluster": _instance_cluster,
+            "environments.instances.create": _instance_create,
+            "environments.inventory.read": _inventory,
+        },
+    ),
+    **_owned(
+        "memstack-billing",
+        {"billing.account.parts": _account, "billing.plan.apply": _plan},
+    ),
 }

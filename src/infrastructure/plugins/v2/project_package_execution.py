@@ -107,6 +107,57 @@ async def invoke_project_tool(
         )
 
 
+async def _run_signed_guest(
+    application: "PackageOperationContext",
+    package: SignedPackageBytesV2,
+    command_id: str,
+    operation: str | None,
+    business: str | None,
+    supplied: dict[str, Any],
+    payload: dict[str, Any] | None,
+    on_progress: Progress | None,
+) -> dict[str, Any]:
+    origin = getattr(application.request.app.state, "package_application_runtime_origin", None)
+    if origin:
+        from src.host.operations.remote_application_commands import forward_command
+
+        return await forward_command(
+            origin,
+            application,
+            plugin=package.plugin_id,
+            digest=package.digest,
+            command=command_id,
+            payload=payload,
+            progress=on_progress,
+        )
+    if business:
+        from src.host.operations.business_guest.admission import live_witness
+        from src.host.operations.business_guest.grant import issue_grant
+        from src.host.operations.business_guest.runtime import run_business_command
+
+        grant = issue_grant(
+            plugin_id=package.plugin_id,
+            release_digest=package.digest,
+            command_id=command_id,
+            operation=business,
+            approved_permissions=frozenset(package.approved_permissions),
+        )
+        return await run_business_command(
+            application,
+            package.plugin_id,
+            business,
+            supplied,
+            on_progress,
+            grant=grant,
+            witness=live_witness(application, package.plugin_id),
+        )
+    from src.host.operations.agent_package.runtime import run_agent_command
+
+    if operation is None:
+        raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
+    return await run_agent_command(application, operation, supplied, on_progress)
+
+
 async def dispatch_project_command(
     package: SignedPackageBytesV2,
     scope: ScopeBindingV2,
@@ -126,48 +177,19 @@ async def dispatch_project_command(
     from src.host.operations.guest_lookup import agent_guest, business_guest
 
     business = business_guest(package.plugin_id, command)
-    if operation := agent_guest(package.plugin_id, command):
-        from src.host.operations.agent_package.runtime import run_agent_command
-
+    operation = agent_guest(package.plugin_id, command)
+    if operation or business:
         if application is None or application.scope != scope:
             raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
-        from src.host.operations.remote_application_commands import forward_command
-
-        origin = getattr(application.request.app.state, "package_application_runtime_origin", None)
-        result = (
-            await forward_command(
-                origin,
-                application,
-                plugin=package.plugin_id,
-                digest=package.digest,
-                command=command_id,
-                payload=payload,
-                progress=on_progress,
-            )
-            if origin
-            else await run_agent_command(application, operation, supplied, on_progress)
-        )
-    elif business:
-        if application is None or application.scope != scope:
-            raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
-        from src.host.operations.business_guest.runtime import run_business_command
-        from src.host.operations.remote_application_commands import forward_command
-
-        origin = getattr(application.request.app.state, "package_application_runtime_origin", None)
-        result = (
-            await forward_command(
-                origin,
-                application,
-                plugin=package.plugin_id,
-                digest=package.digest,
-                command=command_id,
-                payload=payload,
-                progress=on_progress,
-            )
-            if origin
-            else await run_business_command(
-                application, package.plugin_id, business, supplied, on_progress
-            )
+        result = await _run_signed_guest(
+            application,
+            package,
+            command_id,
+            operation,
+            business,
+            supplied,
+            payload,
+            on_progress,
         )
     elif command.host_operation:
         if application is None or application.scope != scope:

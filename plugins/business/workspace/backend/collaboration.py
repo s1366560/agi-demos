@@ -87,15 +87,15 @@ def _mutation(
 
 
 def _operation(topic: Topic, *, write: bool) -> Callable[..., Awaitable[dict[str, Any]]]:
+    operation = f"app.workspace.{topic}.{'write' if write else 'read'}"
+
     async def invoke(
         ctx: "PackageOperationContext", payload: dict[str, Any], _progress: "Progress | None"
     ) -> dict[str, Any]:
-        from plugins.business.workspace.guest.commands import collaboration_handler
+        from plugins.business.workspace.guest.commands import OPERATIONS
         from src.host.operations.business_guest.loopback import call_in_guest
 
-        return await call_in_guest(
-            ctx, collaboration_handler(topic, write=write), payload, _progress
-        )
+        return await call_in_guest(ctx, OPERATIONS[operation], payload, _progress)
 
     return invoke
 

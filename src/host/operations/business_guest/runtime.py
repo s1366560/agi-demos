@@ -21,6 +21,12 @@ from plugins.business.workspace.guest.dispatch import TOOLS as WORKSPACE_TOOLS
 from src.host.operations.application_commands import PackageOperationContext
 from src.host.operations.business_guest.bridge import HostBridge
 from src.host.operations.business_guest.capabilities import CAPABILITIES
+from src.host.operations.business_guest.grant import (
+    GrantWitness,
+    GuestInvocationGrant,
+    issue_grant,
+    snapshot_witness,
+)
 from src.host.operations.tenant_commands import TenantPackageContext
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
@@ -44,8 +50,11 @@ _MODULES = {
 
 
 class _Command(Protocol):
-    tool: str
-    host_operation: str | None
+    @property
+    def tool(self) -> str: ...
+
+    @property
+    def host_operation(self) -> str | None: ...
 
 
 def guest_operation(plugin_id: str, command: _Command) -> str | None:
@@ -168,11 +177,24 @@ async def run_business_command(
     operation: str,
     payload: dict[str, Any],
     on_progress: Progress | None,
+    *,
+    grant: GuestInvocationGrant | None = None,
+    witness: GrantWitness | None = None,
 ) -> dict[str, Any]:
     module = _MODULES.get(plugin_id)
     if module is None or operation not in CAPABILITIES:
         raise OptionalBusinessError("forbidden", "unknown business command")
-    bridge = HostBridge(application)
+    if grant is None:
+        grant = issue_grant(
+            plugin_id=plugin_id,
+            release_digest="unscoped",
+            command_id=operation,
+            operation=operation,
+            approved_permissions=frozenset({operation}),
+        )
+    if witness is None:
+        witness = snapshot_witness(grant)
+    bridge = HostBridge(application, grant, witness)
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
