@@ -10,14 +10,18 @@ from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBu
 
 GUEST_COMMANDS_PER_USER_PROJECT = 16
 
-_inflight: dict[tuple[str, str], int] = {}
+_inflight: dict[tuple[str, str, str], int] = {}
 _lock = Lock()
 
 
 @contextmanager
-def admit_guest_command(user_id: str, project_id: str) -> Iterator[None]:
-    """Allow at most 16 guest commands for one authenticated user in one project."""
-    key = (user_id, project_id)
+def admit_guest_command(user_id: str, scope_id: str, *, kind: str = "project") -> Iterator[None]:
+    """Allow at most 16 guest commands for one authenticated user in one scope.
+
+    Project and tenant commands keep separate counters. Neither counter is the
+    per-release publish slot.
+    """
+    key = (kind, user_id, scope_id)
     with _lock:
         current = _inflight.get(key, 0)
         if current >= GUEST_COMMANDS_PER_USER_PROJECT:

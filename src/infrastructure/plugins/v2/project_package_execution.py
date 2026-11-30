@@ -117,7 +117,9 @@ async def _run_signed_guest(
     payload: dict[str, Any] | None,
     on_progress: Progress | None,
 ) -> dict[str, Any]:
-    origin = getattr(application.request.app.state, "package_application_runtime_origin", None)
+    from src.host.operations.application_runtime import configured_application_runtime
+
+    origin = configured_application_runtime(application.request)
     if origin:
         from src.host.operations.remote_application_commands import forward_command
 

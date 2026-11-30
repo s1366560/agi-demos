@@ -323,9 +323,12 @@ fn malformed_descriptor_and_zip_traversal_are_rejected() {
 #[test]
 fn verifies_the_signed_package_host_abi_before_native_admission() {
     for (minimum, maximum, expected) in [
-        ("2.0.0", "2.0.1", None),
+        ("2.0.0", "3.0.0", None),
+        ("2.1.0", "3.0.0", None),
         ("1.9.0", "2.10.0", None),
-        ("2.0.1", "3.0.0", Some("incompatible_host_abi")),
+        ("2.0.0", "2.1.0", Some("incompatible_host_abi")),
+        ("2.0.0", "2.0.1", Some("incompatible_host_abi")),
+        ("3.0.0", "4.0.0", Some("incompatible_host_abi")),
         ("1.0.0", "2.0.0", Some("incompatible_host_abi")),
         ("2.0.0", "2.0.0", Some("invalid_host_abi")),
         ("2.0.00", "3.0.0", Some("invalid_host_abi")),

@@ -50,6 +50,18 @@ def _held(user: str, project: str, count: int) -> Iterator[None]:
             item.__exit__(None, None, None)
 
 
+@contextmanager
+def _held_kind(user: str, scope_id: str, count: int) -> Iterator[None]:
+    entered = [admit_guest_command(user, scope_id, kind="tenant") for _ in range(count)]
+    for item in entered:
+        item.__enter__()
+    try:
+        yield
+    finally:
+        for item in reversed(entered):
+            item.__exit__(None, None, None)
+
+
 async def test_seventeenth_guest_command_returns_too_many_requests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -89,3 +101,65 @@ async def test_seventeenth_guest_command_returns_too_many_requests(
         recheck=service.resolve_service_pins,
         occupy_slot=False,
     ) == {"ok": True}
+
+
+async def test_seventeenth_tenant_command_returns_too_many_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import HTTPException
+
+    from src.host.transport import tenant_packages
+
+    user = SimpleNamespace(id="tenant-user", is_active=True)
+    body = tenant_packages.Command(
+        tenant_id="tenant-1",
+        expected_digest="sha256:" + "a" * 64,
+        command_id="read-account",
+        payload=None,
+    )
+    ran = 0
+
+    async def allow(*_args: object, **_kwargs: object) -> dict[str, bool]:
+        return {"can_execute": True}
+
+    class Packages:
+        def __init__(self) -> None:
+            from src.infrastructure.plugins.v2.signed_optional_business_v2 import TenantBindingV2
+
+            self.scope = TenantBindingV2(tenant_id="tenant-1")  # type: ignore[call-arg]
+
+        async def active(self, *_args: object, **_kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace()
+
+    async def command(*_args: object, **_kwargs: object) -> dict[str, bool]:
+        nonlocal ran
+        ran += 1
+        return {"ok": True}
+
+    monkeypatch.setattr(tenant_packages, "access", allow)
+    monkeypatch.setattr(tenant_packages, "service", lambda *_args, **_kwargs: Packages())
+    monkeypatch.setattr(tenant_packages, "tenant_command", command)
+
+    with _held(user.id, "tenant-1", GUEST_COMMANDS_PER_USER_PROJECT):
+        assert await tenant_packages.commands(
+            "memstack-billing",
+            body,
+            SimpleNamespace(),  # type: ignore[arg-type]
+            user,  # type: ignore[arg-type]
+            SimpleNamespace(),  # type: ignore[arg-type]
+        ) == {"ok": True}
+    assert ran == 1
+
+    with (
+        _held_kind(user.id, "tenant-1", GUEST_COMMANDS_PER_USER_PROJECT),
+        pytest.raises(HTTPException) as denied,
+    ):
+        await tenant_packages.commands(
+            "memstack-billing",
+            body,
+            SimpleNamespace(),  # type: ignore[arg-type]
+            user,  # type: ignore[arg-type]
+            SimpleNamespace(),  # type: ignore[arg-type]
+        )
+    assert denied.value.status_code == 429
+    assert ran == 1

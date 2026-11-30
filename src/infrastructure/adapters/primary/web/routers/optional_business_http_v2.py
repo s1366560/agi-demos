@@ -465,16 +465,19 @@ async def _package_stream(
     service = _service(request, db, body.tenant_id, body.project_id, actor_id=current_user.id)
     scope = _binding(body.tenant_id, body.project_id)
     try:
-        pin, _package = await service.pin_active_release(plugin_id, body.expected_digest)
+        pin, package = await service.pin_active_release(plugin_id, body.expected_digest)
     except (ValueError, OptionalBusinessError) as error:
         raise _http(error) from error
+    from src.host.runtime.admission_ticket import issue_admission_ticket
+
+    ticket = issue_admission_ticket(user_id=service.actor_id or "", pin=pin)
 
     async def events() -> AsyncGenerator[bytes, None]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=16)
 
         async def authorize_delivery() -> None:
             await _authorize_execution(db, current_user, body.tenant_id, body.project_id)
-            await service.pinned_package(pin)
+            await service.present_admission(ticket)
 
         async def progress(data: dict[str, Any]) -> None:
             await authorize_delivery()
@@ -484,8 +487,8 @@ async def _package_stream(
             try:
                 result = await service.call_active(
                     plugin_id,
-                    lambda package: _stream_operation(
-                        package,
+                    lambda admitted: _stream_operation(
+                        admitted,
                         scope,
                         body,
                         progress,
@@ -499,9 +502,8 @@ async def _package_stream(
                     else "tool",
                     expected_digest=pin.digest,
                     admitted=pin,
-                    check_access=lambda: _authorize_execution(
-                        db, current_user, body.tenant_id, body.project_id
-                    ),
+                    admitted_package=package,
+                    check_access=authorize_delivery,
                 )
                 await authorize_delivery()
             except (ValueError, OptionalBusinessError) as error:

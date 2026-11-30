@@ -28,6 +28,11 @@ def _plugins_shipped() -> bool:
     return importlib.util.find_spec("plugins") is not None
 
 
+def in_process_guest_available() -> bool:
+    """The full image can run a guest. The kernel image cannot."""
+    return _plugins_shipped()
+
+
 class _Command(Protocol):
     @property
     def tool(self) -> str: ...

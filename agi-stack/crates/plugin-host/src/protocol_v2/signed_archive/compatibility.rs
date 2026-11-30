@@ -2,8 +2,9 @@
 use super::{reject, BundleArchiveV2Error};
 use serde::Deserialize;
 
-const HOST_ABI: [u32; 3] = [2, 0, 0];
-const LEGACY_V2_ABI: [u32; 3] = [2, 0, 0];
+const HOST_ABI: [u32; 3] = [2, 1, 0];
+const LEGACY_V2_FLOOR: [u32; 3] = [2, 0, 0];
+const LEGACY_V2_CEILING: [u32; 3] = [3, 0, 0];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +39,7 @@ fn version(raw: &str) -> Result<[u32; 3], BundleArchiveV2Error> {
 
 pub(super) fn require_compatible(descriptor: Option<&[u8]>) -> Result<(), BundleArchiveV2Error> {
     let supported = match descriptor {
-        None => HOST_ABI == LEGACY_V2_ABI,
+        None => (LEGACY_V2_FLOOR..LEGACY_V2_CEILING).contains(&HOST_ABI),
         Some(raw) => {
             if raw.len() > 1024 {
                 return Err(invalid());

@@ -5,11 +5,14 @@ import re
 
 import rfc8785
 
-HOST_ABI = (2, 0, 0)
+HOST_ABI = (2, 1, 0)
 LEGACY_V2_ABI = (2, 0, 0)
+LEGACY_V2_CEILING = (3, 0, 0)
+# Command and tool schemas became required objects at this ABI. Older ranges still load.
+SCHEMA_OBJECT_ABI = (2, 1, 0)
 DESCRIPTOR = "compatibility.json"
 SCHEMA = "memstack.host-compatibility/1"
-DEFAULT_RANGE = {"min_inclusive": "2.0.0", "max_exclusive": "3.0.0"}
+DEFAULT_RANGE = {"min_inclusive": "2.1.0", "max_exclusive": "3.0.0"}
 
 
 def _version(value: object) -> tuple[int, int, int]:
@@ -50,10 +53,29 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return fields
 
 
+def missing_schemas_allowed(descriptor: bytes | None) -> bool:
+    """Archives signed before schemas were required still verify on this host."""
+    if descriptor is None:
+        return True
+    if len(descriptor) > 1024:
+        return False
+    try:
+        value = json.loads(descriptor.decode("utf-8"), object_pairs_hook=_unique_object)
+    except (UnicodeError, json.JSONDecodeError, RecursionError, ValueError):
+        return False
+    if not isinstance(value, dict) or value.pop("schema", None) != SCHEMA:
+        return False
+    try:
+        lower, _upper = _range(value)
+    except ValueError:
+        return False
+    return lower < SCHEMA_OBJECT_ABI
+
+
 def require_compatible(descriptor: bytes | None, host_abi: tuple[int, int, int] = HOST_ABI) -> None:
     if descriptor is None:
-        if host_abi != LEGACY_V2_ABI:
-            raise ValueError("package requires the legacy host ABI 2.0.0")
+        if not LEGACY_V2_ABI <= host_abi < LEGACY_V2_CEILING:
+            raise ValueError("package requires a legacy host ABI in [2.0.0, 3.0.0)")
         return
     if len(descriptor) > 1024:
         raise ValueError("host ABI descriptor exceeds 1024 bytes")

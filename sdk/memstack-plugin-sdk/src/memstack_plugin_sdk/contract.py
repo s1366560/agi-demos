@@ -133,7 +133,9 @@ class ScanEvidence:
     report_digest: str | None = None
 
 
-def parse_contribution(payload: dict[str, Any]) -> ContributionDocument:
+def parse_contribution(
+    payload: dict[str, Any], *, allow_missing_schemas: bool = False
+) -> ContributionDocument:
     if payload.get("schema") != CONTRIBUTION_SCHEMA:
         raise ContractError("contribution_schema", "unsupported contribution schema")
     missing = sorted(set(payload) & UNIMPLEMENTED_EXECUTORS)
@@ -157,7 +159,10 @@ def parse_contribution(payload: dict[str, Any]) -> ContributionDocument:
             "contribution_unknown",
             f"unsupported contribution fields: {', '.join(sorted(unknown_sections))}",
         )
-    tools = tuple(_tool(item) for item in _list(payload.get("tools", [])))
+    tools = tuple(
+        _tool(item, allow_missing_schemas=allow_missing_schemas)
+        for item in _list(payload.get("tools", []))
+    )
     skills = tuple(_skill(item) for item in _list(payload.get("skills", [])))
     subagents = tuple(_subagent(item) for item in _list(payload.get("subagents", [])))
     identifiers = {agent.agent_id for agent in subagents}
@@ -166,7 +171,10 @@ def parse_contribution(payload: dict[str, Any]) -> ContributionDocument:
         not set(agent.tools) <= package_tools for agent in subagents
     ):
         raise ContractError("subagent", "duplicate SubAgent id or undeclared package tool")
-    commands = tuple(_command(item) for item in _list(payload.get("commands", [])))
+    commands = tuple(
+        _command(item, allow_missing_schemas=allow_missing_schemas)
+        for item in _list(payload.get("commands", []))
+    )
     ui = tuple(_ui(item) for item in _list(payload.get("ui", [])))
     storage_payload = payload.get("storage")
     storage = None if storage_payload is None else _storage(storage_payload)
@@ -285,17 +293,33 @@ def _permissions(value: object) -> frozenset[str]:
     return frozenset(value)
 
 
-def _tool(value: object) -> ToolContribution:
+def _schema_object(value: object, *, legacy: bool, code: str, message: str) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if legacy and value is None:
+        return {}
+    raise ContractError(code, message)
+
+
+def _tool(value: object, *, allow_missing_schemas: bool = False) -> ToolContribution:
     if not isinstance(value, dict):
         raise ContractError("tool", "tool contribution must be an object")
     name = value.get("name")
     abi = value.get("abi")
     if not isinstance(name, str) or not name or abi not in {"invoke", "score", "mcp.stdio"}:
         raise ContractError("tool", "tool name or abi is invalid")
-    input_schema = value.get("input_schema")
-    output_schema = value.get("output_schema")
-    if not isinstance(input_schema, dict) or not isinstance(output_schema, dict):
-        raise ContractError("tool_schema", "tool schemas must be objects")
+    input_schema = _schema_object(
+        value.get("input_schema"),
+        legacy=allow_missing_schemas,
+        code="tool_schema",
+        message="tool schemas must be objects",
+    )
+    output_schema = _schema_object(
+        value.get("output_schema"),
+        legacy=allow_missing_schemas,
+        code="tool_schema",
+        message="tool schemas must be objects",
+    )
     description = value.get("description", "")
     if not isinstance(description, str) or len(description) > 4096:
         raise ContractError("tool", "tool description must be a string of at most 4096 characters")
@@ -319,7 +343,7 @@ def _tool(value: object) -> ToolContribution:
     )
 
 
-def _command(value: object) -> CommandContribution:
+def _command(value: object, *, allow_missing_schemas: bool = False) -> CommandContribution:
     if not isinstance(value, dict):
         raise ContractError("command", "command contribution must be an object")
     command_id = value.get("id")
@@ -343,10 +367,18 @@ def _command(value: object) -> CommandContribution:
         raise ContractError("command", "command id or tool is invalid")
     if not isinstance(payload, dict):
         raise ContractError("command", "command payload must be an object")
-    input_schema = value.get("input_schema")
-    output_schema = value.get("output_schema")
-    if not isinstance(input_schema, dict) or not isinstance(output_schema, dict):
-        raise ContractError("command_schema", "command schemas must be objects")
+    input_schema = _schema_object(
+        value.get("input_schema"),
+        legacy=allow_missing_schemas,
+        code="command_schema",
+        message="command schemas must be objects",
+    )
+    output_schema = _schema_object(
+        value.get("output_schema"),
+        legacy=allow_missing_schemas,
+        code="command_schema",
+        message="command schemas must be objects",
+    )
     scope = value.get("scope", "shared")
     if scope not in ("project", "tenant", "shared"):
         raise ContractError("command", "unknown command installation scope")

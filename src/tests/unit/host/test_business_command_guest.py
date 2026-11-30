@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -232,6 +233,91 @@ async def test_missing_plugin_tree_forwards_without_importing_the_guest_runtime(
         package, scope, "list-memories", {}, application=application
     ) == {"items": []}
     assert forwarded == [("http://127.0.0.1:9", "list-memories")]
+
+
+def _memory_command() -> tuple[object, object]:
+    from types import SimpleNamespace
+
+    command = SimpleNamespace(
+        command_id="list-memories",
+        permissions=frozenset({"app.knowledge.memories.read"}),
+        accepts_input=True,
+        payload={},
+        input_schema={"type": "object"},
+        output_schema={"type": "object"},
+        tool="knowledge.list-memories",
+        host_operation=None,
+    )
+    package = SimpleNamespace(
+        plugin_id="memstack-knowledge",
+        digest="sha256:" + "c" * 64,
+        approved_permissions=frozenset({"app.knowledge.memories.read"}),
+        contribution=SimpleNamespace(commands=(command,)),
+    )
+    return command, package
+
+
+async def test_kernel_image_without_application_runtime_does_not_import_the_guest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+
+    from src.infrastructure.adapters.primary.web.routers.optional_business_http_v2 import _http
+    from src.infrastructure.plugins.v2.project_package_execution import dispatch_project_command
+    from src.infrastructure.plugins.v2.signed_optional_business_v2 import (
+        OptionalBusinessError,
+        ScopeBindingV2,
+    )
+
+    monkeypatch.setattr("src.host.operations.guest_lookup._plugins_shipped", lambda: False)
+    real_import = builtins.__import__
+
+    def blocked(name: str, *args: object, **kwargs: object) -> object:
+        if name == "src.host.operations.business_guest.runtime":
+            raise AssertionError("guest runtime imported on an image without plugins")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", blocked)
+    _command, package = _memory_command()
+    scope = ScopeBindingV2(tenant_id="t", project_id="p")
+    application = SimpleNamespace(
+        request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()), headers={}),
+        scope=scope,
+    )
+    with pytest.raises(
+        OptionalBusinessError, match="application runtime is not configured"
+    ) as denied:
+        await dispatch_project_command(package, scope, "list-memories", {}, application=application)  # type: ignore[arg-type]
+    assert denied.value.code == "runtime_unavailable"
+    assert _http(denied.value).status_code == 503
+
+
+async def test_kernel_does_not_run_an_in_process_guest_when_the_runtime_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.infrastructure.plugins.v2.project_package_execution import dispatch_project_command
+    from src.infrastructure.plugins.v2.signed_optional_business_v2 import (
+        OptionalBusinessError,
+        ScopeBindingV2,
+    )
+
+    async def local(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("in-process package context ran the guest")
+
+    monkeypatch.setattr("src.host.operations.business_guest.runtime.run_business_command", local)
+    _command, package = _memory_command()
+    scope = ScopeBindingV2(tenant_id="t", project_id="p")
+    application = SimpleNamespace(
+        request=SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(package_kernel_requires_application_runtime=True)
+            ),
+            headers={},
+        ),
+        scope=scope,
+    )
+    with pytest.raises(OptionalBusinessError, match="application runtime is not configured"):
+        await dispatch_project_command(package, scope, "list-memories", {}, application=application)  # type: ignore[arg-type]
 
 
 async def test_standalone_kernel_forwards_business_commands_without_a_local_guest(

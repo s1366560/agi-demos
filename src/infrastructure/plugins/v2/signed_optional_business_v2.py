@@ -515,9 +515,11 @@ class SignedOptionalBusinessRuntimeV2:
         )
 
 
-def load_contribution_v2(payload: dict[str, Any]) -> ContributionDocument:
+def load_contribution_v2(
+    payload: dict[str, Any], *, allow_missing_schemas: bool = False
+) -> ContributionDocument:
     try:
-        return parse_contribution(payload)
+        return parse_contribution(payload, allow_missing_schemas=allow_missing_schemas)
     except ContractError as exc:
         raise OptionalBusinessError(exc.code, str(exc)) from exc
 

@@ -13,13 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.domain.model.plugins.chat_adapter_scope import chat_adapter_pin
 from src.host.operations.project_package_audit import PackageAudit, project_operation
 from src.host.packages.project_installation_view import installation_view, market_installation
-from src.host.packages.release_governance import check_catalog_release
+from src.host.packages.release_governance import check_catalog_governance, check_catalog_release
 from src.host.packages.release_pin import (
     ACTIVE_APPLICATION_PIN,
     AGENT_PACKAGE_PINS,
     AgentPackagePin as AgentPackagePin,
 )
 from src.host.packages.rich_pages import check_page_routes
+from src.host.runtime.admission_ticket import AdmissionTicket, open_admitted_release
 from src.host.runtime.guest_commands import admit_guest_command
 from src.host.runtime.package_call import admit_package_call
 from src.infrastructure.adapters.secondary.persistence.models import (
@@ -465,6 +466,32 @@ class ProjectPluginInstallationService:
             raise OptionalBusinessError("conflict", "pinned package release changed")
         return package
 
+    async def present_admission(self, ticket: AdmissionTicket) -> None:
+        """Confirm an already-admitted release is still current, without re-reading its archive."""
+        if ticket.user_id != (self.actor_id or ""):
+            raise OptionalBusinessError("forbidden", "admission ticket is for another caller")
+        if (ticket.tenant_id, ticket.project_id) != (self.scope.tenant_id, self.scope.project_id):
+            raise OptionalBusinessError("forbidden", "admission ticket is outside this project")
+        state = await self._state(ticket.plugin_id)
+        if (
+            not state
+            or not state.enabled
+            or not state.active
+            or state.authorization_epoch != ticket.authorization_epoch
+        ):
+            raise OptionalBusinessError("not_enabled", "package run authorization has ended")
+        recorded = await self.db.scalar(
+            select(Release.digest).where(
+                Release.project_id == self.scope.project_id,
+                Release.tenant_id == self.scope.tenant_id,
+                Release.plugin_id == ticket.plugin_id,
+                Release.version == ticket.version,
+            )
+        )
+        if recorded != ticket.digest:
+            raise OptionalBusinessError("conflict", "pinned package release changed")
+        await check_catalog_governance(self.db, ticket.plugin_id, ticket.version)
+
     async def resolve_service_pins(
         self, package: SignedPackageBytesV2, run_pins: tuple[AgentPackagePin, ...] | None = None
     ) -> dict[str, AgentPackagePin]:
@@ -582,16 +609,14 @@ class ProjectPluginInstallationService:
         operation_kind: str = "call",
         expected_digest: str | None = None,
         admitted: AgentPackagePin | None = None,
+        admitted_package: SignedPackageBytesV2 | None = None,
         application_command: str | None = None,
         check_access: Callable[[], Awaitable[None]] | None = None,
     ) -> T:
         with self._audit(operation_kind) as audit:
-            if admitted is None:
-                pin, package = await self.pin_active_release(plugin, expected_digest, audit)
-            else:
-                if (plugin, expected_digest) != (admitted.plugin_id, admitted.digest):
-                    raise OptionalBusinessError("conflict", "invalid admitted release")
-                pin, package = admitted, await self.pinned_package(admitted)
+            pin, package = await open_admitted_release(
+                self, plugin, expected_digest, admitted, admitted_package, audit
+            )
             audit.release(package)
             selected = next(
                 (
@@ -611,17 +636,26 @@ class ProjectPluginInstallationService:
                     ACTIVE_APPLICATION_PIN.reset(token)
                 if check_access:
                     await check_access()
-                await self.pinned_package(pin)
+                if admitted_package is None:
+                    await self.pinned_package(pin)
                 return result
             occupy_slot = True
             if selected is not None:
                 from src.host.operations.guest_lookup import skips_release_slot
 
                 occupy_slot = not skips_release_slot(package.plugin_id, selected)
+
+            async def recheck() -> SignedPackageBytesV2:
+                if admitted_package is None:
+                    return await self.pinned_package(pin)
+                if check_access is not None:
+                    await check_access()
+                return package
+
             return await self.run_guest(
                 package,
                 lambda: operation(package),
-                recheck=lambda: self.pinned_package(pin),
+                recheck=recheck,
                 check_access=check_access,
                 occupy_slot=occupy_slot,
             )

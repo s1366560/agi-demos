@@ -15,6 +15,7 @@ from src.host.packages.project_installation_view import market_installation
 from src.host.packages.project_market import View, market_catalog, market_detail
 from src.host.packages.rich_pages import rich_page_resource
 from src.host.packages.tenant_installation import TenantPackageService
+from src.host.runtime.guest_commands import admit_guest_command
 from src.host.transport.project_marketplace import Actor, Db, ScopeId
 from src.infrastructure.adapters.primary.web.routers.optional_business_http_v2 import (
     _http,
@@ -279,12 +280,13 @@ async def commands(
     try:
         packages = service(request, db, body.tenant_id, current_user)
         pkg = await packages.active(plugin_id, body.expected_digest)
-        return await tenant_command(
-            TenantPackageContext(request, db, current_user, packages.scope),
-            pkg,
-            body.command_id,
-            body.payload,
-        )
+        with admit_guest_command(str(current_user.id), body.tenant_id, kind="tenant"):
+            return await tenant_command(
+                TenantPackageContext(request, db, current_user, packages.scope),
+                pkg,
+                body.command_id,
+                body.payload,
+            )
     except errors as exc:
         raise _http(exc) from exc
 

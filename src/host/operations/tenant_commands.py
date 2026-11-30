@@ -39,7 +39,9 @@ async def _run_tenant_guest(
     inputs: dict[str, Any],
     payload: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    origin = getattr(ctx.request.app.state, "package_application_runtime_origin", None)
+    from src.host.operations.application_runtime import configured_application_runtime
+
+    origin = configured_application_runtime(ctx.request)
     if origin:
         return await forward_command(
             origin,
