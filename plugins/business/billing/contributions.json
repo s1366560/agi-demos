@@ -1,5 +1,17 @@
 {
-  "schema": "memstack.plugin.contributions/1",
+  "schema": "memstack.plugin.contributions/2",
+  "generation": 1,
+  "scope": {
+    "kind": "shared"
+  },
+  "events": {
+    "emits": [],
+    "handles": []
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false
+  },
   "tools": [
     {
       "name": "quote",
@@ -111,7 +123,10 @@
       },
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "quote-pro",
@@ -136,7 +151,10 @@
       },
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "quote-enterprise",
@@ -161,7 +179,10 @@
       },
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "tenant-account",
@@ -178,7 +199,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "billing.tenant-account"
+      "tool": "billing.tenant-account",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.billing.account.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "change-plan",
@@ -193,7 +219,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "billing.change-plan"
+      "tool": "billing.change-plan",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.billing.plan.write"
+      ],
+      "kind": "guest"
     },
     {
       "id": "billing-details",
@@ -219,7 +250,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "billing.billing-details"
+      "tool": "billing.billing-details",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.billing.account.read"
+      ],
+      "kind": "guest"
     }
   ],
   "ui": [

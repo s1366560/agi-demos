@@ -68,8 +68,17 @@ describe('PluginSlotHost', () => {
     expect(frame.getAttribute('srcdoc')).toContain("connect-src 'none'");
     expect(post.mock.calls[0]![1]).toBe('*');
     expect(post.mock.calls[0]![0]).not.toHaveProperty('payload');
+    expect(port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'slot:hello',
+        protocol: 2,
+        versions: [2],
+        mountId: 'settings_page',
+        generationId: 'g1',
+      })
+    );
     receive(port, { ...identity, instanceNonce: 'stale' }, { type: 'slot:ready' });
-    expect(port.postMessage).not.toHaveBeenCalled();
+    expect(port.postMessage).toHaveBeenCalledTimes(1);
     receive(port, identity, { type: 'slot:ready' });
     expect(frame).toHaveAttribute('data-ready', 'true');
     expect(port.postMessage).toHaveBeenCalledWith(

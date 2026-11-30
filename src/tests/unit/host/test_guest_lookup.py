@@ -1,7 +1,6 @@
 """Guest classification stays off the wasm path when business packages are absent."""
 
 import builtins
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -37,12 +36,10 @@ def test_missing_plugin_tree_still_identifies_guest_commands(
     )
 
 
-def test_broken_guest_module_is_not_treated_as_a_missing_tree(
+def test_classification_does_not_import_business_packages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("src.host.operations.guest_lookup._plugins_shipped", lambda: True)
     real_import = builtins.__import__
-    runtime = sys.modules.pop("src.host.operations.business_guest.runtime", None)
 
     def blocked(
         name: str,
@@ -51,20 +48,16 @@ def test_broken_guest_module_is_not_treated_as_a_missing_tree(
         fromlist: tuple[str, ...] = (),
         level: int = 0,
     ) -> object:
-        if name == "src.host.operations.business_guest.runtime":
-            raise ModuleNotFoundError(
-                "No module named 'plugins.business.billing.guest.dispatch'",
-                name="plugins.business.billing.guest.dispatch",
-            )
+        if name == "plugins.business" or name.startswith("plugins.business."):
+            raise AssertionError(name)
         return real_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", blocked)
-    try:
-        with pytest.raises(ModuleNotFoundError, match="plugins.business"):
-            business_guest("memstack-billing", _command("billing.tenant-account"))
-    finally:
-        if runtime is not None:
-            sys.modules["src.host.operations.business_guest.runtime"] = runtime
+    assert (
+        business_guest("memstack-billing", _command("billing.tenant-account"))
+        == "app.billing.account.read"
+    )
+    assert agent_guest("memstack-agent", _command("agent.chat-follow")) == "app.agent.follow"
 
 
 def test_host_catalog_matches_the_guest_dispatch_tables() -> None:

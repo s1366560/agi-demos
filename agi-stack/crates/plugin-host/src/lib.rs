@@ -42,6 +42,7 @@
 //! (On `wasm32-unknown-unknown`, rhai's transitive `getrandom` uses the `wasm_js`
 //! backend — see `.cargo/config.toml`; native targets use the OS RNG.)
 
+pub mod contributions;
 pub mod control_plane;
 pub mod host;
 pub mod manifest;

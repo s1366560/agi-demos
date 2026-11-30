@@ -7,10 +7,7 @@ It cannot approve a route or write the host does not already recognize, and
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
-from functools import lru_cache
-from importlib.resources import files
 from typing import Any
 
 from src.host.operations.business_guest.grant import CommandChannel, HttpRule
@@ -104,10 +101,10 @@ def channels_from_document(document: Mapping[str, Any]) -> dict[str, CommandChan
     return channels
 
 
-@lru_cache(maxsize=1)
 def agent_channels() -> dict[str, CommandChannel]:
-    payload = files("plugins.business.agent.guest").joinpath("channels.json").read_text()
-    document = json.loads(payload)
+    from src.host.operations.guest_binding import require_guest_binding
+
+    document = require_guest_binding().agent_channel_document()
     if not isinstance(document, dict):
         raise OptionalBusinessError("invalid_package", "agent channel declaration is invalid")
     return channels_from_document(document)

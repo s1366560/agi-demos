@@ -1,5 +1,17 @@
 {
-  "schema": "memstack.plugin.contributions/1",
+  "schema": "memstack.plugin.contributions/2",
+  "generation": 1,
+  "scope": {
+    "kind": "shared"
+  },
+  "events": {
+    "emits": [],
+    "handles": []
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false
+  },
   "tools": [
     {
       "name": "project_graph",
@@ -398,7 +410,10 @@
       "accepts_input": true,
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "list-memories",
@@ -413,7 +428,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.list-memories"
+      "tool": "knowledge.list-memories",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.memories.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "read-memory",
@@ -428,7 +448,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.read-memory"
+      "tool": "knowledge.read-memory",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.memories.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "save-memory",
@@ -443,7 +468,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.save-memory"
+      "tool": "knowledge.save-memory",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.memories.write"
+      ],
+      "kind": "guest"
     },
     {
       "id": "list-entities",
@@ -458,7 +488,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.list-entities"
+      "tool": "knowledge.list-entities",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.entities.list"
+      ],
+      "kind": "guest"
     },
     {
       "id": "list-communities",
@@ -473,7 +508,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.list-communities"
+      "tool": "knowledge.list-communities",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.communities.list"
+      ],
+      "kind": "guest"
     },
     {
       "id": "entity-types",
@@ -488,7 +528,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.entity-types"
+      "tool": "knowledge.entity-types",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.entities.types"
+      ],
+      "kind": "guest"
     },
     {
       "id": "entity-relationships",
@@ -503,7 +548,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.entity-relationships"
+      "tool": "knowledge.entity-relationships",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.entities.relationships"
+      ],
+      "kind": "guest"
     },
     {
       "id": "delete-memory",
@@ -518,7 +568,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.delete-memory"
+      "tool": "knowledge.delete-memory",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.memories.delete"
+      ],
+      "kind": "guest"
     },
     {
       "id": "reindex-memory",
@@ -533,7 +588,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.reindex-memory"
+      "tool": "knowledge.reindex-memory",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.memories.reindex"
+      ],
+      "kind": "guest"
     },
     {
       "id": "index-status",
@@ -548,7 +608,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.index-status"
+      "tool": "knowledge.index-status",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.memories.index_status"
+      ],
+      "kind": "guest"
     },
     {
       "id": "optimize-content",
@@ -563,7 +628,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.optimize-content"
+      "tool": "knowledge.optimize-content",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.memories.optimize"
+      ],
+      "kind": "guest"
     },
     {
       "id": "read-graph",
@@ -578,7 +648,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.read-graph"
+      "tool": "knowledge.read-graph",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.graph.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "read-subgraph",
@@ -593,7 +668,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.read-subgraph"
+      "tool": "knowledge.read-subgraph",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.graph.subgraph"
+      ],
+      "kind": "guest"
     },
     {
       "id": "search-project",
@@ -608,7 +688,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "knowledge.search-project"
+      "tool": "knowledge.search-project",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.knowledge.search"
+      ],
+      "kind": "guest"
     }
   ],
   "ui": [

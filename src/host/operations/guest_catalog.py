@@ -121,6 +121,18 @@ AGENT_TOOLS: dict[str, str] = {
 }
 
 
+def host_capabilities() -> frozenset[str]:
+    """Closed set of host powers a signed command may name.
+
+    A package cannot extend this set. Installation approval is still required
+    before a named power is granted.
+    """
+
+    names = {operation for table in BUSINESS_TOOLS.values() for operation in table.values()}
+    names.update(AGENT_TOOLS.values())
+    return frozenset(names)
+
+
 def catalog_operation(plugin_id: str, tool: str, host_operation: str | None) -> str | None:
     """Return the guest operation when the plugin tree itself is not on this image."""
     table: dict[str, str] | None

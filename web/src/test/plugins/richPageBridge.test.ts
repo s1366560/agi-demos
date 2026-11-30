@@ -51,6 +51,19 @@ describe('connectPage appearance', () => {
     delete document.documentElement.dataset.theme;
   });
 
+  it('declares protocol versions, capabilities, and mount identity before the page runs', () => {
+    const { posted, disconnect } = connectedPort(signedPage(false));
+    expect(posted[0]).toEqual({
+      type: 'hello',
+      protocol: 'memstack.page.handshake/1',
+      versions: [1],
+      capabilities: ['scope', 'invoke', 'appearance', 'navigate'],
+      mountId: 'page',
+      generation: `sha256:${'a'.repeat(64)}`,
+    });
+    disconnect();
+  });
+
   it('mirrors the workbench theme and language onto pages that are not workbench surfaces', () => {
     document.documentElement.classList.add('dark');
     const { posted, disconnect } = connectedPort(signedPage(false));

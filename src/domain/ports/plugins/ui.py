@@ -3,18 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
 
+from .generated_ui_slots import UiSlotKind
 
-class UiSlotKind(str, Enum):
-    """Bounded surfaces a frontend plugin may contribute."""
-
-    NAV_ITEM = "nav_item"
-    SETTINGS_PAGE = "settings_page"
-    CONVERSATION_RENDERER = "conversation_renderer"
-    TOOL_RESULT_RENDERER = "tool_result_renderer"
-    COMPOSER_ACTION = "composer_action"
-    MCP_CANVAS = "mcp_canvas"
+__all__ = ["UiSlotDefinition", "UiSlotKind"]
 
 
 @dataclass(frozen=True)

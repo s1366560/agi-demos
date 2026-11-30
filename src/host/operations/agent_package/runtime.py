@@ -10,8 +10,6 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from plugins.business.agent.guest.binding import RPC_LINE_LIMIT
-from plugins.business.agent.guest.dispatch import TOOLS
 from src.host.operations.agent_package.bridge import HostBridge
 from src.host.operations.application_commands import PackageOperationContext
 from src.host.operations.business_guest.grant import (
@@ -19,6 +17,7 @@ from src.host.operations.business_guest.grant import (
     GuestInvocationGrant,
     snapshot_witness,
 )
+from src.host.operations.guest_catalog import AGENT_TOOLS
 from src.host.operations.tenant_commands import TenantPackageContext
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
@@ -34,15 +33,16 @@ class _Command(Protocol):
 
 
 _ROOT = Path(__file__).resolve().parents[4]
-_KNOWN = set(TOOLS.values()) | set(TOOLS)
+RPC_LINE_LIMIT = 32 * 1024 * 1024
+_KNOWN = set(AGENT_TOOLS.values()) | set(AGENT_TOOLS)
 
 
 def guest_operation(plugin_id: str, command: _Command) -> str | None:
     """Return the agent operation when this command must leave the host process."""
     if plugin_id != "memstack-agent":
         return None
-    if command.tool in TOOLS:
-        return TOOLS[command.tool]
+    if command.tool in AGENT_TOOLS:
+        return AGENT_TOOLS[command.tool]
     operation = command.host_operation
     if operation is not None and operation in _KNOWN and operation.startswith("app.agent."):
         return operation
@@ -52,7 +52,7 @@ def guest_operation(plugin_id: str, command: _Command) -> str | None:
 def is_guest_tool(name: str) -> bool:
     from src.host.operations.business_guest.runtime import is_business_guest_tool
 
-    return name in TOOLS or is_business_guest_tool(name)
+    return name in AGENT_TOOLS or is_business_guest_tool(name)
 
 
 async def run_agent_command(

@@ -1,5 +1,17 @@
 {
-  "schema": "memstack.plugin.contributions/1",
+  "schema": "memstack.plugin.contributions/2",
+  "generation": 1,
+  "scope": {
+    "kind": "shared"
+  },
+  "events": {
+    "emits": [],
+    "handles": []
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false
+  },
   "tools": [
     {
       "name": "next_scheduled_run",
@@ -632,7 +644,10 @@
       "accepts_input": true,
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "run-workflow",
@@ -649,7 +664,10 @@
       "accepts_input": true,
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "list-playbooks",
@@ -665,7 +683,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.list-playbooks"
+      "tool": "automation.list-playbooks",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.playbooks.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "list-schedules",
@@ -680,7 +703,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.list-schedules"
+      "tool": "automation.list-schedules",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.schedules.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "save-schedule",
@@ -695,7 +723,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.save-schedule"
+      "tool": "automation.save-schedule",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.schedules.write"
+      ],
+      "kind": "guest"
     },
     {
       "id": "run-schedule",
@@ -710,7 +743,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.run-schedule"
+      "tool": "automation.run-schedule",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.schedules.run"
+      ],
+      "kind": "guest"
     },
     {
       "id": "save-workflow",
@@ -727,7 +765,10 @@
       "accepts_input": true,
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "list-workflows",
@@ -743,7 +784,10 @@
       "accepts_input": true,
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "execute-workflow",
@@ -759,7 +803,10 @@
       "accepts_input": true,
       "output_schema": {
         "type": "object"
-      }
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
     },
     {
       "id": "delete-schedule",
@@ -774,7 +821,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.delete-schedule"
+      "tool": "automation.delete-schedule",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.schedules.delete"
+      ],
+      "kind": "guest"
     },
     {
       "id": "list-patterns",
@@ -789,7 +841,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.list-patterns"
+      "tool": "automation.list-patterns",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.patterns.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "delete-pattern",
@@ -804,7 +861,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.delete-pattern"
+      "tool": "automation.delete-pattern",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.patterns.delete"
+      ],
+      "kind": "guest"
     },
     {
       "id": "list-verdicts",
@@ -820,7 +882,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.list-verdicts"
+      "tool": "automation.list-verdicts",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.verdicts.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "read-events",
@@ -835,7 +902,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.read-events"
+      "tool": "automation.read-events",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.events.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "event-types",
@@ -850,7 +922,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.event-types"
+      "tool": "automation.event-types",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.events.types"
+      ],
+      "kind": "guest"
     },
     {
       "id": "list-webhooks",
@@ -865,7 +942,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.list-webhooks"
+      "tool": "automation.list-webhooks",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.webhooks.read"
+      ],
+      "kind": "guest"
     },
     {
       "id": "create-webhook",
@@ -880,7 +962,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.create-webhook"
+      "tool": "automation.create-webhook",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.webhooks.create"
+      ],
+      "kind": "guest"
     },
     {
       "id": "update-webhook",
@@ -895,7 +982,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.update-webhook"
+      "tool": "automation.update-webhook",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.webhooks.update"
+      ],
+      "kind": "guest"
     },
     {
       "id": "delete-webhook",
@@ -910,7 +1002,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.delete-webhook"
+      "tool": "automation.delete-webhook",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.webhooks.delete"
+      ],
+      "kind": "guest"
     },
     {
       "id": "schedule-conversations",
@@ -925,7 +1022,12 @@
       "output_schema": {
         "type": "object"
       },
-      "tool": "automation.schedule-conversations"
+      "tool": "automation.schedule-conversations",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.automation.conversations.read"
+      ],
+      "kind": "guest"
     }
   ],
   "ui": [

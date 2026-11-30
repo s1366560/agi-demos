@@ -4,7 +4,24 @@
   const calls = new Map();
   const contexts = new Set();
   let ready = false;
+  let handshake = null;
   const queued = [];
+  const PAGE_PROTOCOL = "memstack.page.handshake/1";
+  function capabilityAllowed(name) {
+    if (!handshake) return true;
+    return (
+      handshake.protocol === PAGE_PROTOCOL &&
+      Array.isArray(handshake.versions) &&
+      handshake.versions.includes(1) &&
+      Array.isArray(handshake.capabilities) &&
+      handshake.capabilities.includes(name)
+    );
+  }
+  function requestIf(capability, method, fields, options) {
+    if (!capabilityAllowed(capability))
+      return Promise.reject(new Error("page_capability_unavailable"));
+    return request(method, fields, options);
+  }
   function send(message) {
     if (ready) channel.port1.postMessage(message);
     else queued.push(message);
@@ -81,6 +98,10 @@
     });
   }
   channel.port1.onmessage = ({ data }) => {
+    if (data?.type === "hello" && data.protocol === PAGE_PROTOCOL) {
+      handshake = data;
+      return;
+    }
     if (data?.type === "ready" && !ready) {
       ready = true;
       for (const message of queued.splice(0))
@@ -167,14 +188,21 @@
   const persist = area(stored, true);
   for (const [name, object] of [["localStorage", persist], ["sessionStorage", area(new Map(), false)]])
     Object.defineProperty(window, name, { configurable: true, enumerable: true, get: () => object });
-  const scope = () => request("scope");
+  const scope = () => requestIf("scope", "scope");
   Object.defineProperty(window, "memstack", {
     value: Object.freeze({
       scope,
       getContext: scope,
-      reviewDevice: () => request("reviewDevice"),
-      voice: (mode, conversation, options) => request("voice", { mode, conversation }, options),
-      muteVoice: (handle, muted) => request("muteVoice", { handle, muted }),
+      get handshake() {
+        return handshake;
+      },
+      hasCapability(name) {
+        return capabilityAllowed(name);
+      },
+      reviewDevice: () => requestIf("review-device", "reviewDevice"),
+      voice: (mode, conversation, options) =>
+        requestIf("voice", "voice", { mode, conversation }, options),
+      muteVoice: (handle, muted) => requestIf("voice", "muteVoice", { handle, muted }),
       anchorSlot(name, element, search = "", onError) {
         let active = true, scheduled = 0, previous = "";
         const update = () => {
@@ -185,7 +213,7 @@
           const signature = rect.join(",");
           if (signature === previous) return;
           previous = signature;
-          request("anchorSlot", { name, search, rect }).catch(error => {
+          requestIf("anchor-slot", "anchorSlot", { name, search, rect }).catch(error => {
             if (active) onError?.(error.message);
           });
         };
@@ -201,17 +229,18 @@
           cancelAnimationFrame(scheduled);
           removeEventListener("scroll", schedule, true);
           removeEventListener("resize", schedule);
-          request("anchorSlot", { name, rect: null }).catch(() => {});
+          requestIf("anchor-slot", "anchorSlot", { name, rect: null }).catch(() => {});
         };
       },
       assetUrl(path) {
         if (!Object.hasOwn(resources, path)) throw new Error("page_resource_unavailable");
         return resources[path];
       },
-      openPage: (pluginId, pageId, destination) => request("openPage", { pluginId, pageId, destination }),
-      openUrl: (url) => request("openUrl", { url }),
+      openPage: (pluginId, pageId, destination) =>
+        requestIf("open-page", "openPage", { pluginId, pageId, destination }),
+      openUrl: (url) => requestIf("open-url", "openUrl", { url }),
       navigate: (path, options) =>
-        request("navigate", {
+        requestIf("navigate", "navigate", {
           path,
           replace: options?.replace === true,
           keepMounted: options?.keepMounted === true,
@@ -221,7 +250,8 @@
         return () => contexts.delete(listener);
       },
       invoke: (name, payload, options = {}) =>
-        request(
+        requestIf(
+          "invoke",
           "invoke",
           {
             name,
@@ -230,12 +260,14 @@
           },
           options,
         ),
-      exportCsv: (name, payload, options = {}) => request("exportCsv", { name, payload }, options),
+      exportCsv: (name, payload, options = {}) =>
+        requestIf("save-csv", "exportCsv", { name, payload }, options),
       saveFile: (name, content, mimeType, options = {}) =>
-        request("saveFile", { name, content, mimeType }, options),
-      printPdf: (name, html, options = {}) => request("printPdf", { name, html }, options),
+        requestIf("save-file", "saveFile", { name, content, mimeType }, options),
+      printPdf: (name, html, options = {}) =>
+        requestIf("print-pdf", "printPdf", { name, html }, options),
       device: (name, payload = {}, options = {}) =>
-        request("device", { name, payload }, options),
+        requestIf("device", "device", { name, payload }, options),
     }),
   });
   parent.postMessage("memstack.page.guest", "*", [channel.port2]);
