@@ -26,7 +26,7 @@ export function createPluginSlotDocumentV2(
   const mediaUrls = [];
   const revokeMedia = () => { for (const url of mediaUrls.splice(0)) URL.revokeObjectURL(url); };
   window.addEventListener('unload', revokeMedia, {once: true});
-  const same = m => m && m.source === 'memstack-plugin-slot' && m.slotId === identity.slotId && m.instanceNonce === identity.instanceNonce && m.generationId === identity.generationId;
+  const same = m => m && m.source === 'memstack-plugin-slot' && m.slotId === identity.slotId && m.mountId === identity.mountId && m.instanceNonce === identity.instanceNonce && m.generationId === identity.generationId;
   const send = payload => { if (port && !disposed) port.postMessage({ source: 'memstack-plugin-slot', ...identity, ...payload }); };
   const button = (label, action, disabled = false) => {
     const node = document.createElement('button'); node.type = 'button'; node.textContent = label;
@@ -84,8 +84,15 @@ export function createPluginSlotDocumentV2(
   window.addEventListener('message', event => {
     if (disposed || port || event.source !== parent || !same(event.data) || event.data.type !== 'slot:connect' || event.ports.length !== 1) return;
     port = event.ports[0];
+    let protocolOk = false;
     port.onmessage = event => {
       if (!same(event.data) || disposed) return;
+      if (event.data.type === 'slot:hello') {
+        protocolOk = event.data.protocol === 2 && Array.isArray(event.data.versions) && event.data.versions.includes(2);
+        if (!protocolOk) root.replaceChildren();
+        return;
+      }
+      if (!protocolOk) return;
       try {
         if (event.data.type === 'slot:init') render(event.data.payload);
         else if (event.data.type === 'slot:dispose') { disposed = true; revokeMedia(); root.replaceChildren(); port.close(); }

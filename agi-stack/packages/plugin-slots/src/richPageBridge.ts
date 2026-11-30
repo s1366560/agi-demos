@@ -3,6 +3,9 @@ import { pageSearch, routeMatchPaths, splitPageLocation } from "./pageLocation";
 import { PAGE_STORAGE_KEY, type PageStorage } from "./pageStorage";
 import { routeRank } from "./richPage";
 
+export const PAGE_HANDSHAKE_PROTOCOL = "memstack.page.handshake/1";
+export const PAGE_HANDSHAKE_VERSION = 1;
+
 type Operation = (
   name: string,
   payload: Record<string, unknown> | undefined,
@@ -52,6 +55,21 @@ export interface PageBridge {
   saveCsv?(text: string, signal: AbortSignal): Promise<void>;
   invoke: Operation;
   device?: Operation | undefined;
+}
+
+function hostCapabilities(page: RichPage, bridge: PageBridge): string[] {
+  const capabilities = ["scope", "invoke", "appearance", "navigate"];
+  if (page.anchored_slots && bridge.anchorSlot) capabilities.push("anchor-slot");
+  if (bridge.voice && page.voice_authorization) capabilities.push("voice");
+  if (bridge.storage) capabilities.push("storage");
+  if (bridge.openUrl) capabilities.push("open-url");
+  if (bridge.saveFile) capabilities.push("save-file");
+  if (bridge.printPdf) capabilities.push("print-pdf");
+  if (bridge.device) capabilities.push("device");
+  if (bridge.reviewDevice) capabilities.push("review-device");
+  if (bridge.openPage) capabilities.push("open-page");
+  if (bridge.saveCsv) capabilities.push("save-csv");
+  return capabilities;
 }
 
 export function connectPage(
@@ -403,6 +421,14 @@ export function connectPage(
     else if (event.data?.type === "page.failed") bridge.status(false);
     else void handle(event.data);
   };
+  port.postMessage({
+    type: "hello",
+    protocol: PAGE_HANDSHAKE_PROTOCOL,
+    versions: [PAGE_HANDSHAKE_VERSION],
+    capabilities: hostCapabilities(page, bridge),
+    mountId: page.id,
+    generation: page.release_digest,
+  });
   port.postMessage({ type: "ready" });
   const stopContext = bridge.contextChanged?.(() => {
     if (!closed) port.postMessage({ type: "context", value: context() });

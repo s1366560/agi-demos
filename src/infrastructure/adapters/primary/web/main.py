@@ -123,6 +123,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, None]:
     # Startup
     logger.info("Starting MemStack (Hexagonal) application...")
 
+    from src.infrastructure.plugins.v2.guest_runtime_bind import bind_packaged_guest_runtime
+
+    bind_packaged_guest_runtime()
+
     from .startup.plugin_trust_v2 import configure_plugin_trust_v2
     from .startup.scoped_profile_runtime_v2 import (
         initialize_scoped_profile_runtime_v2,

@@ -6,6 +6,7 @@ export const SLOT_PORT_MESSAGE_SOURCE_V2 = SLOT_MESSAGE_SOURCE;
 
 export interface SlotBridgeIdentityV2 {
   readonly slotId: string;
+  readonly mountId: string;
   readonly instanceNonce: string;
   readonly generationId: string;
 }
@@ -13,6 +14,12 @@ export interface SlotBridgeIdentityV2 {
 export type SlotPortPayloadV2 =
   | { readonly type: 'slot:ready' }
   | { readonly type: 'slot:connect' }
+  | {
+      readonly type: 'slot:hello';
+      readonly protocol: 2;
+      readonly versions: readonly number[];
+      readonly capabilities: readonly string[];
+    }
   | { readonly type: 'slot:init'; readonly payload: unknown }
   | { readonly type: 'slot:dispose' }
   | { readonly type: 'slot:resize'; readonly height: number }
@@ -37,6 +44,7 @@ export function matchesSlotBridgeIdentityV2(
 ): boolean {
   return (
     value.slotId === expected.slotId &&
+    value.mountId === expected.mountId &&
     value.instanceNonce === expected.instanceNonce &&
     value.generationId === expected.generationId
   );
@@ -53,6 +61,8 @@ export function decodeSlotPortMessageV2(
     row.source !== SLOT_PORT_MESSAGE_SOURCE_V2 ||
     typeof row.slotId !== 'string' ||
     !row.slotId ||
+    typeof row.mountId !== 'string' ||
+    !row.mountId ||
     typeof row.instanceNonce !== 'string' ||
     !row.instanceNonce ||
     typeof row.generationId !== 'string' ||
@@ -61,6 +71,7 @@ export function decodeSlotPortMessageV2(
     return null;
   const identity = {
     slotId: row.slotId,
+    mountId: row.mountId,
     instanceNonce: row.instanceNonce,
     generationId: row.generationId,
   };
@@ -69,6 +80,25 @@ export function decodeSlotPortMessageV2(
     case 'slot:connect':
     case 'slot:dispose':
       return encodeSlotPortMessageV2(identity, { type: row.type });
+    case 'slot:hello': {
+      const versions = row.versions;
+      const capabilities = row.capabilities;
+      if (
+        row.protocol !== 2 ||
+        !Array.isArray(versions) ||
+        versions.length === 0 ||
+        versions.some((version) => typeof version !== 'number' || !Number.isInteger(version)) ||
+        !Array.isArray(capabilities) ||
+        capabilities.some((capability) => typeof capability !== 'string' || !capability)
+      )
+        return null;
+      return encodeSlotPortMessageV2(identity, {
+        type: 'slot:hello',
+        protocol: 2,
+        versions,
+        capabilities,
+      });
+    }
     case 'slot:init':
       return encodeSlotPortMessageV2(identity, {
         type: row.type,

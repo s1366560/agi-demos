@@ -51,10 +51,15 @@ export function PluginSlotHost({
   const [height, setHeight] = useState(32);
   const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
   const identity = useMemo(
-    () => ({ slotId: slot.id, instanceNonce: crypto.randomUUID(), generationId }),
+    () => ({
+      slotId: slot.id,
+      mountId: slot.slot,
+      instanceNonce: crypto.randomUUID(),
+      generationId,
+    }),
     // Replacing a resource or retrying retires the previous port, even for the same slot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [slot.id, slot.moduleRef, generationId, attempt]
+    [slot.id, slot.slot, slot.moduleRef, generationId, attempt]
   );
   const document = useMemo(
     () => createPluginSlotDocumentV2(slot.moduleRef, identity),
@@ -128,6 +133,14 @@ export function PluginSlotHost({
       fail('slot_message_invalid');
     };
     port.start();
+    port.postMessage(
+      encodeSlotPortMessageV2(identity, {
+        type: 'slot:hello',
+        protocol: 2,
+        versions: [2],
+        capabilities: ['slot:init', 'slot:action', 'slot:resize'],
+      })
+    );
     timerRef.current = setTimeout(() => {
       fail('slot_handshake_timeout');
     }, 4000);

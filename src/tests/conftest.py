@@ -1091,8 +1091,10 @@ def pytest_configure(config: pytest.Config) -> None:
     del config
     _compile_gettext_catalogs()
     from src.infrastructure.i18n.translator import clear_translation_cache
+    from src.infrastructure.plugins.v2.guest_runtime_bind import bind_packaged_guest_runtime
 
     clear_translation_cache()
+    bind_packaged_guest_runtime()
 
 
 def _bounded_pytest_phase(item: pytest.Item, phase: str) -> object:

@@ -6,6 +6,7 @@
   "description": "In-repo TypeScript contract for signed optional-business plugins. Not published.",
   "exports": {
     ".": "./src/index.ts",
+    "./page": "./src/page/index.ts",
     "./build-pages": "./buildPages.mjs"
   },
   "scripts": {

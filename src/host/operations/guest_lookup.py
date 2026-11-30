@@ -44,31 +44,21 @@ class _Command(Protocol):
 def business_guest(plugin_id: str, command: _Command) -> str | None:
     if plugin_id not in _BUSINESS_PLUGINS:
         return None
-    if not _plugins_shipped():
-        return catalog_operation(plugin_id, command.tool, command.host_operation)
-    from src.host.operations.business_guest.runtime import guest_operation
-
-    return guest_operation(plugin_id, command)
+    return catalog_operation(plugin_id, command.tool, command.host_operation)
 
 
 def agent_guest(plugin_id: str, command: _Command) -> str | None:
     if plugin_id != "memstack-agent":
         return None
-    if not _plugins_shipped():
-        return catalog_operation(plugin_id, command.tool, command.host_operation)
-    from src.host.operations.agent_package.runtime import guest_operation
-
-    return guest_operation(plugin_id, command)
+    return catalog_operation(plugin_id, command.tool, command.host_operation)
 
 
 def runs_outside_process(name: str) -> bool:
     if not _plugins_shipped():
         return False
-    from src.host.operations.business_guest.runtime import (
-        runs_outside_process as outside,
-    )
+    from src.host.operations.guest_catalog import BUSINESS_TOOLS
 
-    return outside(name)
+    return any(name in table.values() for table in BUSINESS_TOOLS.values())
 
 
 def skips_release_slot(plugin_id: str, command: _Command) -> bool:

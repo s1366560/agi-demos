@@ -12,33 +12,22 @@ from typing import Any, Protocol
 
 from fastapi import HTTPException
 
-from plugins.business.automation.guest.dispatch import TOOLS as AUTOMATION_TOOLS
-from plugins.business.billing.guest.dispatch import TOOLS as BILLING_TOOLS
-from plugins.business.environments.guest.dispatch import TOOLS as ENVIRONMENT_TOOLS
-from plugins.business.guest_runtime.binding import RPC_LINE_LIMIT
-from plugins.business.knowledge.guest.dispatch import TOOLS as KNOWLEDGE_TOOLS
-from plugins.business.workspace.guest.dispatch import TOOLS as WORKSPACE_TOOLS
 from src.host.operations.application_commands import PackageOperationContext
 from src.host.operations.business_guest.bridge import HostBridge
-from src.host.operations.business_guest.capabilities import CAPABILITIES
 from src.host.operations.business_guest.grant import (
     GrantWitness,
     GuestInvocationGrant,
     snapshot_witness,
 )
+from src.host.operations.guest_binding import require_guest_binding
+from src.host.operations.guest_catalog import BUSINESS_TOOLS
 from src.host.operations.tenant_commands import TenantPackageContext
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
 type Progress = Callable[[dict[str, Any]], Awaitable[None]]
 
 _ROOT = Path(__file__).resolve().parents[4]
-_TOOLS = {
-    "memstack-workspace": WORKSPACE_TOOLS,
-    "memstack-knowledge": KNOWLEDGE_TOOLS,
-    "memstack-automation": AUTOMATION_TOOLS,
-    "memstack-environments": ENVIRONMENT_TOOLS,
-    "memstack-billing": BILLING_TOOLS,
-}
+RPC_LINE_LIMIT = 32 * 1024 * 1024
 _MODULES = {
     "memstack-workspace": "plugins.business.workspace.guest.stdio",
     "memstack-knowledge": "plugins.business.knowledge.guest.stdio",
@@ -58,23 +47,23 @@ class _Command(Protocol):
 
 def guest_operation(plugin_id: str, command: _Command) -> str | None:
     """Return the operation when this command must leave the host process."""
-    table = _TOOLS.get(plugin_id)
+    table = BUSINESS_TOOLS.get(plugin_id)
     if table is None:
         return None
     if command.tool in table:
         return table[command.tool]
     operation = command.host_operation
-    if operation is not None and operation in CAPABILITIES and operation in set(table.values()):
+    if operation is not None and operation in set(table.values()):
         return operation
     return None
 
 
 def is_business_guest_tool(name: str) -> bool:
-    return any(name in table for table in _TOOLS.values())
+    return any(name in table for table in BUSINESS_TOOLS.values())
 
 
 def runs_outside_process(name: str) -> bool:
-    return name in CAPABILITIES
+    return any(name in table.values() for table in BUSINESS_TOOLS.values())
 
 
 def subprocess_env() -> dict[str, str]:
@@ -181,7 +170,7 @@ async def run_business_command(
     witness: GrantWitness | None = None,
 ) -> dict[str, Any]:
     module = _MODULES.get(plugin_id)
-    if module is None or operation not in CAPABILITIES:
+    if module is None or operation not in require_guest_binding().capabilities:
         raise OptionalBusinessError("forbidden", "unknown business command")
     if grant is None:
         raise OptionalBusinessError("forbidden", "guest grant is required")
