@@ -152,10 +152,26 @@ async def _run_signed_guest(
             witness=live_witness(application, package.plugin_id),
         )
     from src.host.operations.agent_package.runtime import run_agent_command
+    from src.host.operations.business_guest.admission import live_witness
+    from src.host.operations.business_guest.grant import issue_grant
 
     if operation is None:
         raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
-    return await run_agent_command(application, operation, supplied, on_progress)
+    grant = issue_grant(
+        plugin_id=package.plugin_id,
+        release_digest=package.digest,
+        command_id=command_id,
+        operation=operation,
+        approved_permissions=frozenset(package.approved_permissions),
+    )
+    return await run_agent_command(
+        application,
+        operation,
+        supplied,
+        on_progress,
+        grant=grant,
+        witness=live_witness(application, package.plugin_id),
+    )
 
 
 async def dispatch_project_command(

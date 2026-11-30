@@ -58,6 +58,18 @@ def _application():  # type: ignore[no-untyped-def]
     )
 
 
+def _grant(plugin: str, operation: str):  # type: ignore[no-untyped-def]
+    from src.host.operations.business_guest.grant import issue_grant
+
+    return issue_grant(
+        plugin_id=plugin,
+        release_digest="sha256:" + "a" * 64,
+        command_id=operation,
+        operation=operation,
+        approved_permissions=frozenset({operation}),
+    )
+
+
 async def test_guest_process_reads_a_directory_without_a_bearer_or_database_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -100,7 +112,12 @@ async def test_guest_process_reads_a_directory_without_a_bearer_or_database_url(
     )
     try:
         result = await run_business_command(
-            _application(), "memstack-workspace", "app.workspace.directory.read", {}, None
+            _application(),
+            "memstack-workspace",
+            "app.workspace.directory.read",
+            {},
+            None,
+            grant=_grant("memstack-workspace", "app.workspace.directory.read"),
         )
     finally:
         bridge_module.HostBridge.data = original  # type: ignore[method-assign]
@@ -148,6 +165,7 @@ async def test_guest_process_returns_a_page_larger_than_the_default_pipe_limit()
             "app.knowledge.memories.read",
             {"search": "guest"},
             None,
+            grant=_grant("memstack-knowledge", "app.knowledge.memories.read"),
         )
     finally:
         bridge_module.HostBridge.data = original  # type: ignore[method-assign]
@@ -365,6 +383,7 @@ async def test_guest_forwards_capability_progress_to_the_caller() -> None:
                 "ids": ["file"],
             },
             publish,
+            grant=_grant("memstack-workspace", "app.workspace.blackboard.read"),
         )
     finally:
         bridge_module.HostBridge.data = original  # type: ignore[method-assign]

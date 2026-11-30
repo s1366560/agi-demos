@@ -7,9 +7,20 @@ import pytest
 
 from plugins.business.agent.guest.dispatch import TOOLS
 from src.host.operations.agent_package.runtime import run_agent_command
+from src.host.operations.business_guest.grant import issue_grant
 
 pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[4]
+
+
+def _grant():  # type: ignore[no-untyped-def]
+    return issue_grant(
+        plugin_id="memstack-agent",
+        release_digest="sha256:" + "a" * 64,
+        command_id="chat-list",
+        operation="app.agent.list",
+        approved_permissions=frozenset({"app.agent.list"}),
+    )
 
 
 def test_agent_contributions_have_no_host_operation() -> None:
@@ -64,7 +75,7 @@ async def test_guest_process_lists_conversations_without_the_parent_pid() -> Non
     bridge_module.HostBridge.http = http  # type: ignore[method-assign]
     bridge_module.HostBridge.local_ids = local_ids  # type: ignore[method-assign]
     try:
-        result = await run_agent_command(Application(), "app.agent.list", {}, None)
+        result = await run_agent_command(Application(), "app.agent.list", {}, None, grant=_grant())
     finally:
         bridge_module.HostBridge.http = original_http  # type: ignore[method-assign]
         bridge_module.HostBridge.local_ids = original_local  # type: ignore[method-assign]
@@ -106,7 +117,7 @@ async def test_guest_process_returns_a_transcript_larger_than_the_default_pipe_l
     bridge_module.HostBridge.http = http  # type: ignore[method-assign]
     bridge_module.HostBridge.local_ids = local_ids  # type: ignore[method-assign]
     try:
-        result = await run_agent_command(Application(), "app.agent.list", {}, None)
+        result = await run_agent_command(Application(), "app.agent.list", {}, None, grant=_grant())
     finally:
         bridge_module.HostBridge.http = original_http  # type: ignore[method-assign]
         bridge_module.HostBridge.local_ids = original_local  # type: ignore[method-assign]
