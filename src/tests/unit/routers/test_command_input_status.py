@@ -15,3 +15,9 @@ def test_input_schema_failures_are_unprocessable() -> None:
     assert denied.status_code == 422
     assert invalid.status_code == 422
     assert forbidden.status_code == 403
+
+
+def test_output_schema_failures_are_server_errors() -> None:
+    denied = _http(OptionalBusinessError("output_schema", "command returned an unexpected field"))
+    assert 500 <= denied.status_code < 600
+    assert denied.status_code != 422

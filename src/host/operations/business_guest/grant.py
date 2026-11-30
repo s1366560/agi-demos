@@ -40,6 +40,7 @@ class CommandChannel:
     plugin_id: str
     data: frozenset[str]
     http: tuple[HttpRule, ...] = ()
+    writes: frozenset[str] = frozenset()
 
 
 def _channel(
@@ -288,6 +289,20 @@ class GuestInvocationGrant:
     approved_permissions: frozenset[str]
     allowed_data: frozenset[str]
     allowed_http_routes: tuple[HttpRule, ...]
+    allowed_writes: frozenset[str]
+
+
+def _declared_channel(plugin_id: str, operation: str) -> CommandChannel | None:
+    channel = CHANNELS.get(operation)
+    if channel is not None:
+        return channel
+    # Agent routes travel with the package declaration. The host still checks them
+    # against the permissions approved for this installation.
+    if plugin_id != "memstack-agent":
+        return None
+    from src.host.operations.agent_package.channels import channel_for
+
+    return channel_for(operation)
 
 
 def issue_grant(
@@ -298,7 +313,7 @@ def issue_grant(
     operation: str,
     approved_permissions: frozenset[str],
 ) -> GuestInvocationGrant:
-    channel = CHANNELS.get(operation)
+    channel = _declared_channel(plugin_id, operation)
     if channel is None or channel.plugin_id != plugin_id or operation not in approved_permissions:
         raise OptionalBusinessError("forbidden", "command is not granted to this guest")
     return GuestInvocationGrant(
@@ -309,6 +324,7 @@ def issue_grant(
         approved_permissions=frozenset(approved_permissions),
         allowed_data=channel.data,
         allowed_http_routes=channel.http,
+        allowed_writes=channel.writes,
     )
 
 
@@ -330,6 +346,19 @@ def ensure_data(grant: GuestInvocationGrant, name: str) -> None:
         raise OptionalBusinessError("forbidden", "data capability is not granted")
 
 
+def ensure_write(grant: GuestInvocationGrant, name: str) -> None:
+    if name not in grant.allowed_writes:
+        raise OptionalBusinessError("forbidden", "write capability is not granted")
+
+
+_SCOPE_PARAMS = {
+    "project_id": "project",
+    "project": "project",
+    "tenant_id": "tenant",
+    "tenant": "tenant",
+}
+
+
 def _parts(path: str) -> tuple[str, ...] | None:
     if not path.startswith("/") or "?" in path or "\\" in path or "//" in path:
         return None
@@ -339,13 +368,26 @@ def _parts(path: str) -> tuple[str, ...] | None:
     return parts
 
 
-def _matches(template: str, path: str) -> bool:
+def _matches(
+    template: str,
+    path: str,
+    *,
+    tenant_id: str | None,
+    project_id: str | None,
+) -> bool:
     expected = _parts(template)
     actual = _parts(path)
     if expected is None or actual is None or len(expected) != len(actual):
         return False
+    bound = {"project": project_id, "tenant": tenant_id}
     for wanted, found in zip(expected, actual, strict=True):
-        if wanted.startswith("{") and wanted.endswith("}"):
+        if wanted.startswith("{") and wanted.endswith("}") and len(wanted) > 2:
+            kind = _SCOPE_PARAMS.get(wanted[1:-1])
+            if kind is not None:
+                admitted = bound[kind]
+                if not admitted or found != admitted:
+                    return False
+                continue
             if found == "":
                 return False
             continue
@@ -359,6 +401,9 @@ def ensure_http(
     method: object,
     path: object,
     headers: object,
+    *,
+    tenant_id: str | None = None,
+    project_id: str | None = None,
 ) -> None:
     if not isinstance(method, str) or not isinstance(path, str):
         raise OptionalBusinessError("forbidden", "http route is not granted")
@@ -370,7 +415,11 @@ def ensure_http(
         raise OptionalBusinessError("forbidden", "http route is not granted")
     verb = method.upper()
     for rule in grant.allowed_http_routes:
-        if rule.method == verb and _matches(rule.template, path) and supplied <= rule.headers:
+        if (
+            rule.method == verb
+            and _matches(rule.template, path, tenant_id=tenant_id, project_id=project_id)
+            and supplied <= rule.headers
+        ):
             return
     raise OptionalBusinessError("forbidden", "http route is not granted")
 

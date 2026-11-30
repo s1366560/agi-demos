@@ -125,6 +125,7 @@ def _http(error: Exception) -> HTTPException:
         status = {
             "invalid_input": 422,
             "input_schema": 422,
+            "output_schema": 500,
             "runtime_unavailable": 503,
             "page_not_found": 404,
             "npm_not_found": 404,

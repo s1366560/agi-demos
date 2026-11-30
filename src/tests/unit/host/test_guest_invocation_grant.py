@@ -124,6 +124,35 @@ async def test_undeclared_http_path_method_and_header_are_rejected(
     ] == {"ok": True}
 
 
+async def test_project_path_parameter_is_bound_to_the_admitted_project() -> None:
+    from src.host.operations.business_guest.grant import ensure_http
+
+    grant = issue_grant(
+        plugin_id="memstack-workspace",
+        release_digest=_DIGEST,
+        command_id="overview",
+        operation="app.workspace.overview.read",
+        approved_permissions=frozenset({"app.workspace.overview.read"}),
+    )
+    ensure_http(
+        grant,
+        "GET",
+        "/api/v1/projects/project",
+        None,
+        tenant_id="tenant",
+        project_id="project",
+    )
+    with pytest.raises(OptionalBusinessError, match="not granted"):
+        ensure_http(
+            grant,
+            "GET",
+            "/api/v1/projects/other",
+            None,
+            tenant_id="tenant",
+            project_id="project",
+        )
+
+
 async def test_release_update_or_permission_revoke_stops_later_capabilities(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

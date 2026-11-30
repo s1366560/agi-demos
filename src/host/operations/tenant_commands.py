@@ -72,10 +72,21 @@ async def _run_tenant_guest(
             witness=live_witness(ctx, pkg.plugin_id),
         )
     from src.host.operations.agent_package.runtime import run_agent_command
+    from src.host.operations.business_guest.admission import live_witness
+    from src.host.operations.business_guest.grant import issue_grant
 
     if operation is None:
         raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
-    return await run_agent_command(ctx, operation, inputs, None)
+    grant = issue_grant(
+        plugin_id=pkg.plugin_id,
+        release_digest=pkg.digest,
+        command_id=command_id,
+        operation=operation,
+        approved_permissions=frozenset(pkg.approved_permissions),
+    )
+    return await run_agent_command(
+        ctx, operation, inputs, None, grant=grant, witness=live_witness(ctx, pkg.plugin_id)
+    )
 
 
 async def tenant_command(

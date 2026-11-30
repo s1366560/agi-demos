@@ -3,7 +3,7 @@ import {
   downloadConversationMarkdown,
   timelineToHtml,
   timelineToMarkdown,
-} from '../../../../../web/src/utils/exportConversation';
+} from './conversationDocument';
 import type { InteractionEvent } from './useInteractions';
 import type { Chat } from './useChat';
 

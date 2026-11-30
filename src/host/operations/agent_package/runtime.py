@@ -14,6 +14,11 @@ from plugins.business.agent.guest.binding import RPC_LINE_LIMIT
 from plugins.business.agent.guest.dispatch import TOOLS
 from src.host.operations.agent_package.bridge import HostBridge
 from src.host.operations.application_commands import PackageOperationContext
+from src.host.operations.business_guest.grant import (
+    GrantWitness,
+    GuestInvocationGrant,
+    snapshot_witness,
+)
 from src.host.operations.tenant_commands import TenantPackageContext
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
@@ -55,8 +60,15 @@ async def run_agent_command(
     operation: str,
     payload: dict[str, Any],
     on_progress: Progress | None,
+    *,
+    grant: GuestInvocationGrant | None = None,
+    witness: GrantWitness | None = None,
 ) -> dict[str, Any]:
-    bridge = HostBridge(application)
+    if grant is None:
+        raise OptionalBusinessError("forbidden", "guest grant is required")
+    if witness is None:
+        witness = snapshot_witness(grant)
+    bridge = HostBridge(application, grant, witness)
     env = {
         "PATH": os.environ.get("PATH", ""),
         "PYTHONPATH": os.pathsep.join(
@@ -138,6 +150,7 @@ async def _serve(  # noqa: C901, PLR0912, PLR0915
                 body=params.get("body"),
                 query=params.get("query"),
                 absolute=bool(params.get("absolute")),
+                headers=params.get("headers"),
             )
         elif method == "own":
             await bridge.own(params["conversation_id"])

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { TimelineEvent } from '../../../../../web/src/types/agent';
-import { replayCanvasEventsFromTimeline } from '../web/stores/agent/canvasReplay';
+import { replayCanvasEventsFromTimeline } from './vendor/plugins/business/agent/ui/web/stores/agent/canvasReplay';
 import type { InteractionEvent } from './useInteractions';
 
 /**

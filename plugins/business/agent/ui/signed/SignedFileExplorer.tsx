@@ -20,14 +20,14 @@ import {
 } from 'lucide-react';
 import type { Artifact } from '../../../../../web/src/types/agent';
 import type { RichPageContext } from '../../../../../sdk/memstack-plugin-sdk/src/pageRuntime';
-import { useCanvasStore } from '../../../../../web/src/stores/canvasStore';
+import { useCanvasStore } from './canvasStore';
 import {
   buildArtifactFileTree,
   buildSandboxFileTree,
   parseSandboxGlobPaths,
   type CanvasFileNode,
   type CanvasFileSource,
-} from '../web/canvas/canvasFileTreeModel';
+} from './vendor/plugins/business/agent/ui/web/canvas/canvasFileTreeModel';
 import { invoke } from './reviewAuthority';
 
 // The files the page opens as text, as the file browser of the original workbench

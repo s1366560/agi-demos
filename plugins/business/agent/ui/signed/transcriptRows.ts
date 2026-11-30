@@ -1,7 +1,7 @@
-import type { TimelineEvent } from "@/types/agent";
+import type { TimelineEvent } from "../../../../../web/src/types/agent";
 
-import { coalesceToolCallDrafts } from "@/utils/toolCallTimeline";
-import { normalizeExecutionSummary } from "@/utils/executionSummary";
+import { coalesceToolCallDrafts } from "../../../../../web/src/utils/toolCallTimeline";
+import { normalizeExecutionSummary } from "../../../../../web/src/utils/executionSummary";
 import {
   filterAutomaticPermissionEvents,
   mergeHITLResponseEvents,

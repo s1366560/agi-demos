@@ -1,5 +1,5 @@
 @import 'tailwindcss' source(none);
-@source './WebChatPage.tsx';
+@source './*.tsx';
 @source './ChatExecutionPlacement.tsx';
 @source '../web/chat';
 @source '../web/canvas';
@@ -42,20 +42,25 @@ body,
 /* A folded turn and the pinned messages above the transcript. */
 @source '../web/transcript/message/TurnPlaceholderRow.tsx';
 @source '../web/transcript/message/PinnedMessages.tsx';
-@source '../../../../../web/src/components/agent/results/MultiSourceResultsCard.tsx';
+@source './vendor/web/src/components/agent/results/MultiSourceResultsCard.tsx';
 @source '../../../../../web/src/components/agent/chat/AgentSection.tsx';
 @source './WebChatTranscript.tsx';
 @source './ChatTranscriptView.tsx';
 @source './Web*.tsx';
 @source '../../../../../web/src/components/agent/chat/OnboardingTour.tsx';
 @source '../../../../../web/src/components/agent/chat/{ChatSearch,ProjectContextCard,TrendingEntities,RecentSkills,ShortcutOverlay}.tsx';
-@source '../../../../../web/src/components/agent/{EmptyState,SplitPaneLayout,TaskList}.tsx';
+@source './vendor/web/src/components/agent/EmptyState.tsx';
+@source './vendor/plugins/business/agent/ui/web/chat/EmptyState.tsx';
+@source './vendor/web/src/components/agent/SplitPaneLayout.tsx';
+@source '../../../../../web/src/components/agent/TaskList.tsx';
 @source '../../../../../web/src/components/layout/Resizer.tsx';
 @source '../../../../../web/src/components/execution-target/*.tsx';
 .chat-history-viewport { height: 100%; }
 .chat-history-viewport > div { min-height: 100%; }
 
-@source '../../../../../web/src/components/agent/context/ContextStatusIndicator.tsx';
+@source './vendor/web/src/components/agent/context/ContextStatusIndicator.tsx';
+@source './vendor/web/src/components/agent/context/ContextDetailPanel.tsx';
+@source './vendor/web/src/components/agent/comparison/ConversationCompareView.tsx';
 
 @source '../../../../../web/src/components/agent/chat/MessageActionBar.tsx';
 /* The dialog that keeps an answer as a prompt template. */
@@ -68,7 +73,7 @@ html :where(h1, h2, h3, h4, h5, h6) {
   line-height: revert-layer;
 }
 
-@source '../../../../../web/src/components/agent/SlashCommandDropdown.tsx';
+@source './vendor/web/src/components/agent/SlashCommandDropdown.tsx';
 
 
 /* Keep the draft editable when a native side panel leaves less than 10rem. */

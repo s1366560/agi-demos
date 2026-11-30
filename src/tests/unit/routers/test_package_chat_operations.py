@@ -81,9 +81,17 @@ async def test_turn_stream_dispatches_fixed_cloud_operation_and_projects_own_eve
 async def test_chat_operations_reject_cross_project_before_calling_handler(db_session):
     from plugins.business.agent.guest.binding import bind, reset
     from src.host.operations.agent_package.bridge import HostBridge
+    from src.host.operations.business_guest.grant import issue_grant, snapshot_witness
 
     ctx = context(FastAPI(), db_session)
-    token = bind(HostBridge(ctx))
+    grant = issue_grant(
+        plugin_id="memstack-agent",
+        release_digest="sha256:" + "a" * 64,
+        command_id="chat-list",
+        operation="app.agent.list",
+        approved_permissions=frozenset({"app.agent.list", "app.agent.history"}),
+    )
+    token = bind(HostBridge(ctx, grant, snapshot_witness(grant)))
     try:
         await _reject_cross_project(ctx)
     finally:

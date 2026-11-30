@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
 from urllib.parse import urlencode
 
@@ -16,6 +16,13 @@ from sqlalchemy import select
 from src.host.operations.agent_package.admission import admit
 from src.host.operations.agent_package.turn_stream import actor_control, stream_follow, stream_turn
 from src.host.operations.application_commands import PackageOperationContext
+from src.host.operations.business_guest.grant import (
+    GrantWitness,
+    GuestInvocationGrant,
+    ensure_current,
+    ensure_http,
+    ensure_write,
+)
 from src.host.operations.tenant_commands import TenantPackageContext
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
@@ -23,11 +30,38 @@ type Progress = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 class HostBridge:
-    def __init__(self, ctx: PackageOperationContext | TenantPackageContext) -> None:
+    def __init__(
+        self,
+        ctx: PackageOperationContext | TenantPackageContext,
+        grant: GuestInvocationGrant,
+        witness: GrantWitness,
+    ) -> None:
         self.ctx = ctx
+        self.grant = grant
+        self.witness = witness
         self.user_id = str(ctx.user.id)
         self.tenant_id = ctx.scope.tenant_id
         self.project_id = getattr(ctx.scope, "project_id", None)
+
+    async def _current(self) -> None:
+        await ensure_current(self.grant, self.witness)
+
+    def _scope(self) -> tuple[str | None, str | None]:
+        tenant = self.tenant_id if isinstance(self.tenant_id, str) else None
+        project = self.project_id if isinstance(self.project_id, str) else None
+        return tenant, project
+
+    def _absolute_path(self, path: str, *, project_route: bool, absolute: bool) -> str:
+        if not isinstance(path, str) or not path:
+            raise OptionalBusinessError("forbidden", "http route is not granted")
+        if absolute:
+            return path
+        if project_route:
+            project = self.project_id if isinstance(self.project_id, str) else None
+            if not project:
+                raise OptionalBusinessError("forbidden", "http route is not granted")
+            return f"/api/v1/projects/{project}/{path}"
+        return "/api/v1/agent/" + path
 
     async def http(
         self,
@@ -38,14 +72,13 @@ class HostBridge:
         body: dict[str, Any] | None = None,
         query: dict[str, Any] | None = None,
         absolute: bool = False,
+        headers: object = None,
     ) -> dict[str, Any]:
-        if absolute:
-            return await self._call(method, path, body=body, query=query)
-        if project_route:
-            base = f"/api/v1/projects/{self.project_id}/"
-        else:
-            base = "/api/v1/agent/"
-        return await self._call(method, base + path, body=body, query=query)
+        await self._current()
+        resolved = self._absolute_path(path, project_route=project_route, absolute=absolute)
+        tenant, project = self._scope()
+        ensure_http(self.grant, method, resolved, headers, tenant_id=tenant, project_id=project)
+        return await self._call(method, resolved, body=body, query=query, headers=headers)
 
     async def _call(
         self,
@@ -55,10 +88,9 @@ class HostBridge:
         body: dict[str, Any] | None = None,
         query: dict[str, Any] | None = None,
         data: dict[str, Any] | None = None,
+        headers: object = None,
     ) -> dict[str, Any]:
-        params = dict(query or {})
-        if self.project_id and "project_id" not in params:
-            params["project_id"] = self.project_id
+        params = self._scoped_query(query)
         status, payload = await invoke_admitted_route(
             self.ctx.request.app,
             user_id=self.user_id,
@@ -68,6 +100,7 @@ class HostBridge:
             query=params,
             body=body,
             form=data,
+            headers=headers,
         )
         if status >= 400:
             code = {403: "forbidden", 401: "forbidden", 404: "page_not_found", 409: "conflict"}.get(
@@ -78,7 +111,19 @@ class HostBridge:
             raise OptionalBusinessError("runtime_unavailable", "Invalid Agent authority response")
         return payload
 
+    def _scoped_query(self, query: dict[str, Any] | None) -> dict[str, Any]:
+        params = dict(query or {})
+        tenant, project = self._scope()
+        if "project_id" in params and project is not None and str(params["project_id"]) != project:
+            raise OptionalBusinessError("forbidden", "http route is not granted")
+        if "tenant_id" in params and tenant is not None and str(params["tenant_id"]) != tenant:
+            raise OptionalBusinessError("forbidden", "http route is not granted")
+        if project and "project_id" not in params:
+            params["project_id"] = project
+        return params
+
     async def own(self, conversation_id: str) -> None:
+        await self._current()
         from src.infrastructure.adapters.secondary.persistence.models import Conversation
 
         if not self.project_id:
@@ -95,6 +140,7 @@ class HostBridge:
             raise OptionalBusinessError("forbidden", "conversation unavailable for this project")
 
     async def local_ids(self, ids: list[str]) -> list[str]:
+        await self._current()
         from src.infrastructure.adapters.secondary.persistence.models import Conversation
 
         if not ids or not self.project_id:
@@ -111,6 +157,7 @@ class HostBridge:
         return list(rows)
 
     async def meta(self, conversation_id: str) -> dict[str, Any] | None:
+        await self._current()
         from src.infrastructure.adapters.secondary.persistence.models import Conversation
 
         value = await self.ctx.db.scalar(
@@ -119,6 +166,7 @@ class HostBridge:
         return value if isinstance(value, dict) else None
 
     async def placements(self, ids: list[str]) -> dict[str, str]:
+        await self._current()
         from src.infrastructure.adapters.secondary.persistence.sql_agent_run_authority import (
             latest_execution_placements,
         )
@@ -134,6 +182,7 @@ class HostBridge:
         return {key: row.execution_target for key, row in rows.items()}
 
     async def run_cloud(self, run_id: str, conversation_id: str) -> bool:
+        await self._current()
         from src.infrastructure.adapters.secondary.persistence.models import AgentRunAuthorityModel
 
         if not self.project_id:
@@ -150,6 +199,7 @@ class HostBridge:
         return run is not None
 
     async def run_conversation(self, run_id: str) -> str | None:
+        await self._current()
         from src.infrastructure.adapters.secondary.persistence.models import AgentRunAuthorityModel
 
         if not self.project_id:
@@ -164,6 +214,7 @@ class HostBridge:
         return conversation if isinstance(conversation, str) else None
 
     async def run_fields(self, run_id: str, conversation_id: str) -> dict[str, Any]:
+        await self._current()
         from src.infrastructure.adapters.secondary.persistence.models import AgentRunAuthorityModel
 
         run = await self.ctx.db.scalar(
@@ -184,6 +235,9 @@ class HostBridge:
         }
 
     async def device(self, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await self._current()
+        if op == "create":
+            ensure_write(self.grant, "device.create")
         from src.host.operations.application_commands import PackageOperationContext
         from src.host.operations.device_conversations import create_owned, local_history
 
@@ -195,6 +249,8 @@ class HostBridge:
         raise OptionalBusinessError("forbidden", "unsupported device operation")
 
     async def stream(self, message: dict[str, Any], progress: Progress | None) -> dict[str, Any]:
+        await self._current()
+        ensure_write(self.grant, "stream")
         if not self.project_id:
             raise OptionalBusinessError("forbidden", "project scope required")
         return await stream_turn(
@@ -207,6 +263,7 @@ class HostBridge:
         )
 
     async def follow(self, request: dict[str, Any], progress: Progress | None) -> dict[str, Any]:
+        await self._current()
         if not self.project_id:
             raise OptionalBusinessError("forbidden", "project scope required")
         return await stream_follow(
@@ -225,6 +282,9 @@ class HostBridge:
         )
 
     async def http_bytes(self, path: str) -> dict[str, Any]:
+        await self._current()
+        tenant, project = self._scope()
+        ensure_http(self.grant, "GET", path, None, tenant_id=tenant, project_id=project)
         status, content_type, body = await _invoke_admitted(
             self.ctx.request.app,
             user_id=self.user_id,
@@ -244,6 +304,8 @@ class HostBridge:
         }
 
     async def actor(self, action: str) -> str:
+        await self._current()
+        ensure_write(self.grant, "actor")
         if not self.project_id:
             raise OptionalBusinessError("forbidden", "project scope required")
         return await actor_control(
@@ -255,6 +317,8 @@ class HostBridge:
         )
 
     async def voice(self, conversation_id: str) -> dict[str, str]:
+        await self._current()
+        ensure_write(self.grant, "voice")
         from src.host.operations.package_voice_lease import voice_ticket
         from src.host.operations.voice_scope import voice_conversation_tenant
 
@@ -285,6 +349,9 @@ class HostBridge:
         }
 
     async def welcome(self, complete: bool | None) -> dict[str, Any]:
+        await self._current()
+        if complete is not None:
+            ensure_write(self.grant, "welcome")
         from src.infrastructure.adapters.secondary.persistence.models import User
 
         field = "memstack_agent_web_onboarding_complete"
@@ -305,6 +372,7 @@ class HostBridge:
         return {"complete": True}
 
     async def model_routes(self) -> dict[str, Any]:
+        await self._current()
         from src.host.operations.agent_package.model_routes import routes_for
         from src.infrastructure.persistence.tenant_model_roster import tenant_chat_providers
 
@@ -313,6 +381,7 @@ class HostBridge:
         return {"default_model": default, "models": routes}
 
     async def lifecycle_snapshot(self) -> dict[str, Any]:
+        await self._current()
         from src.infrastructure.agent.actor.lifecycle_snapshot import project_lifecycle_snapshot
 
         if not self.project_id:
@@ -320,6 +389,7 @@ class HostBridge:
         return await project_lifecycle_snapshot(self.tenant_id, self.project_id)
 
     async def templates(self, limit: int) -> list[dict[str, Any]]:
+        await self._current()
         from src.infrastructure.adapters.primary.web.routers.agent.templates import list_templates
 
         if not self.project_id:
@@ -340,6 +410,7 @@ class HostBridge:
         ]
 
     async def hitl(self, conversation_id: str, request_id: str) -> dict[str, Any] | None:
+        await self._current()
         from src.infrastructure.adapters.secondary.persistence.models import HITLRequest
 
         if not self.project_id:
@@ -363,6 +434,7 @@ class HostBridge:
     async def attachment_files(
         self, conversation_id: str, ids: list[str]
     ) -> dict[str, dict[str, Any]]:
+        await self._current()
         from src.infrastructure.adapters.secondary.persistence.attachment_model import (
             AttachmentModel,
         )
@@ -389,16 +461,24 @@ class HostBridge:
         }
 
     async def attachment(self, payload: dict[str, Any]) -> dict[str, Any]:
+        await self._current()
+        ensure_write(self.grant, "attachment")
         from src.host.operations.agent_package.attachments import perform
 
         return await perform(self, payload)
 
     async def dashboard(self, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await self._current()
+        if op == "configure":
+            ensure_write(self.grant, "dashboard.configure")
         from src.host.operations.agent_package.dashboard import perform
 
         return await perform(self, op, payload)
 
     async def tenant_sessions(self, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await self._current()
+        if op == "create":
+            ensure_write(self.grant, "tenant_sessions.create")
         from src.host.operations.agent_package.tenant_sessions import perform
 
         return await perform(self, op, payload)
@@ -414,6 +494,7 @@ async def invoke_admitted_route(
     query: dict[str, Any] | None = None,
     body: dict[str, Any] | None = None,
     form: dict[str, Any] | None = None,
+    headers: object = None,
 ) -> tuple[int, Any]:
     status, _content_type, text = await _invoke_admitted(
         app,
@@ -424,6 +505,7 @@ async def invoke_admitted_route(
         query=query,
         body=body,
         form=form,
+        headers=headers,
     )
     if not text:
         return status, {}
@@ -436,6 +518,25 @@ async def invoke_admitted_route(
     return status, decoded
 
 
+def _request_bytes(
+    body: dict[str, Any] | None,
+    form: dict[str, Any] | None,
+    headers: object,
+) -> tuple[bytes, list[tuple[bytes, bytes]]]:
+    raw = b""
+    wire_headers: list[tuple[bytes, bytes]] = []
+    if body is not None:
+        raw = json.dumps(body).encode()
+        wire_headers.append((b"content-type", b"application/json"))
+    elif form is not None:
+        raw = urlencode(form).encode()
+        wire_headers.append((b"content-type", b"application/x-www-form-urlencoded"))
+    if isinstance(headers, Mapping):
+        for key, value in headers.items():
+            wire_headers.append((str(key).lower().encode("latin-1"), str(value).encode("latin-1")))
+    return raw, wire_headers
+
+
 async def _invoke_admitted(
     app: Callable[..., Awaitable[None]],
     *,
@@ -446,15 +547,9 @@ async def _invoke_admitted(
     query: dict[str, Any] | None = None,
     body: dict[str, Any] | None = None,
     form: dict[str, Any] | None = None,
+    headers: object = None,
 ) -> tuple[int, str, bytes]:
-    raw = b""
-    headers: list[tuple[bytes, bytes]] = []
-    if body is not None:
-        raw = json.dumps(body).encode()
-        headers.append((b"content-type", b"application/json"))
-    elif form is not None:
-        raw = urlencode(form).encode()
-        headers.append((b"content-type", b"application/x-www-form-urlencoded"))
+    raw, wire_headers = _request_bytes(body, form, headers)
     scope = {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.3"},
@@ -466,7 +561,7 @@ async def _invoke_admitted(
         "query_string": urlencode(
             {key: value for key, value in (query or {}).items() if value is not None}
         ).encode(),
-        "headers": headers,
+        "headers": wire_headers,
         "client": ("127.0.0.1", 0),
         "server": ("localhost", 80),
         "app": app,

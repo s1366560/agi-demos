@@ -1224,7 +1224,7 @@
       ],
       "entry": {
         "path": "ui/chat-web.js",
-        "digest": "sha256:72d1803bb1426506a23289fde23a665eef7b166c652aca2cbf7e760f1c06ee23"
+        "digest": "sha256:e3b2e019079e20660688bdd615b797ee752e9c698c7d541c6a77494fe5bb2c07"
       },
       "commands": [
         "chat-list",
@@ -1257,7 +1257,7 @@
       ],
       "style": {
         "path": "ui/chat-web.css",
-        "digest": "sha256:cbaee2d52fe5b554aae2e70b10ab2e0e8640a11e301c72907786b9e68fdee645"
+        "digest": "sha256:1fb2208bb5ec2fd6d871fc314934da2dc549020d0bed6c5359f1b769a795a79f"
       },
       "workbench": true,
       "sidebar": {
@@ -1370,11 +1370,11 @@
       "workbench": true,
       "entry": {
         "path": "ui/web-dashboard.js",
-        "digest": "sha256:660e7e54395f2a3a8275e44f49ac67f080f80e09357e4c0edfec59764ce2212b"
+        "digest": "sha256:bebe2e3fdd5db8e257a3ff3c24d1156b272bf610baed35bb07d3c582492da429"
       },
       "style": {
         "path": "ui/web-dashboard.css",
-        "digest": "sha256:a32c89968de9f123aa740afea2c3acd6b0eaf82cf5f1d80077f9fd07cd680f9e"
+        "digest": "sha256:11e0dcf114153fd18ccff9e2fb8554bd1f134ee6e69bd168ca6d1be1d31b2c1a"
       }
     }
   ]

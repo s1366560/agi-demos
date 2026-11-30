@@ -24,7 +24,6 @@ from src.host.operations.business_guest.capabilities import CAPABILITIES
 from src.host.operations.business_guest.grant import (
     GrantWitness,
     GuestInvocationGrant,
-    issue_grant,
     snapshot_witness,
 )
 from src.host.operations.tenant_commands import TenantPackageContext
@@ -185,13 +184,7 @@ async def run_business_command(
     if module is None or operation not in CAPABILITIES:
         raise OptionalBusinessError("forbidden", "unknown business command")
     if grant is None:
-        grant = issue_grant(
-            plugin_id=plugin_id,
-            release_digest="unscoped",
-            command_id=operation,
-            operation=operation,
-            approved_permissions=frozenset({operation}),
-        )
+        raise OptionalBusinessError("forbidden", "guest grant is required")
     if witness is None:
         witness = snapshot_witness(grant)
     bridge = HostBridge(application, grant, witness)
