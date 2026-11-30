@@ -8,7 +8,6 @@ from typing import Any, cast
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import src.infrastructure.adapters.secondary.persistence.database as persistence_runtime
 import src.infrastructure.agent.workspace.contract_agent_runtime as contract_agent_runtime
 from src.infrastructure.agent.workspace.contract_agent_runtime import (
     workspace_contract_agent_turn_authority_v2,
