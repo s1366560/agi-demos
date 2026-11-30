@@ -73,6 +73,43 @@ def _manifest(**overrides: object) -> dict[str, object]:
     return document
 
 
+def test_v2_parser_loads_the_schema_from_the_sdk_package() -> None:
+    from importlib.resources import files
+
+    packaged = (
+        files("memstack_plugin_sdk")
+        .joinpath("contributions.schema.json")
+        .read_text(encoding="utf-8")
+    )
+    assert packaged == SCHEMA.read_text(encoding="utf-8")
+    source = (ROOT / "sdk/memstack-plugin-sdk/src/memstack_plugin_sdk/contract.py").read_text(
+        encoding="utf-8"
+    )
+    assert "parents[4]" not in source
+    parsed = _parse(_manifest())
+    assert parsed.schema_id == _schema_v2()
+
+
+def test_billing_worker_keeps_guest_tools_on_the_stdio_abi() -> None:
+    from plugins.business.billing.build import _apply_worker_tools
+    from plugins.business.billing.workers.invoice_contract import contribution
+
+    document = {
+        "tools": [
+            {"name": "quote", "abi": "invoke"},
+            {"name": "billing.tenant-account", "abi": "invoke"},
+            {"name": "billing.change-plan", "abi": "invoke"},
+        ],
+        "storage": None,
+    }
+    _apply_worker_tools(document, {"pro": 1}, contribution)
+    by_name = {tool["name"]: tool["abi"] for tool in document["tools"]}
+    assert by_name["quote"] == "mcp.stdio"
+    assert by_name["billing.tenant-account"] == "mcp.stdio"
+    assert by_name["billing.change-plan"] == "mcp.stdio"
+    assert all(abi == "mcp.stdio" for abi in by_name.values())
+
+
 def test_generated_contribution_types_match_the_schema() -> None:
     from scripts.generate_contribution_manifest import main
 

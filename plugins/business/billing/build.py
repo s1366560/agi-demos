@@ -77,7 +77,13 @@ def _apply_worker_tools(
 ) -> None:
     worker_release = worker_contribution(plans)
     worker_names = {tool["name"] for tool in worker_release["tools"]}
-    host_tools = [tool for tool in contribution["tools"] if tool["name"] not in worker_names]
+    # Guest command shims stay in the manifest, but the worker module's entrypoint
+    # is mcp.stdio. Admission rejects an invoke ABI on that module.
+    host_tools = [
+        {**tool, "abi": "mcp.stdio"}
+        for tool in contribution["tools"]
+        if tool["name"] not in worker_names
+    ]
     contribution["tools"] = [*worker_release["tools"], *host_tools]
     contribution["storage"] = worker_release["storage"]
 

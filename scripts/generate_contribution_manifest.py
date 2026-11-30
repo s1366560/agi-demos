@@ -7,13 +7,17 @@ import hashlib
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = ROOT / "shared/schemas/plugins/contributions.schema.json"
-PYTHON_PATH = (
-    ROOT / "sdk/memstack-plugin-sdk/src/memstack_plugin_sdk/generated_contributions.py"
+PACKAGED_SCHEMA_PATH = (
+    ROOT / "sdk/memstack-plugin-sdk/src/memstack_plugin_sdk/contributions.schema.json"
 )
+PYTHON_PATH = ROOT / "sdk/memstack-plugin-sdk/src/memstack_plugin_sdk/generated_contributions.py"
 PYTHON_SLOTS_PATH = ROOT / "src/domain/ports/plugins/generated_ui_slots.py"
 TYPESCRIPT_PATH = ROOT / "sdk/memstack-plugin-sdk/src/generatedContributions.ts"
 TYPESCRIPT_SLOTS_PATH = ROOT / "agi-stack/packages/plugin-slots/src/generatedSlotKind.ts"
@@ -60,22 +64,30 @@ def _mapping(defn: dict[str, Any]) -> bool:
     return defn.get("type") == "object" and "properties" not in defn
 
 
+def _referenced_type(
+    defn: dict[str, Any],
+    defs: dict[str, Any],
+    render: Callable[[dict[str, Any], dict[str, Any]], str],
+) -> str | None:
+    if "$ref" not in defn:
+        return None
+    name = _ref_name(defn["$ref"])
+    target = defs[name]
+    if _enum_values(target) is not None or "properties" in target:
+        return name
+    return str(render(target, defs))
+
+
 def _python_type(defn: dict[str, Any], defs: dict[str, Any]) -> str:
-    if "$ref" in defn:
-        name = _ref_name(defn["$ref"])
-        target = defs[name]
-        if _enum_values(target) is not None or "properties" in target:
-            return name
-        return _python_type(target, defs)
+    referenced = _referenced_type(defn, defs, _python_type)
+    if referenced is not None:
+        return referenced
     if "const" in defn:
         return f'Literal["{defn["const"]}"]'
     kind = defn.get("type")
-    if kind == "string":
-        return "str"
-    if kind == "integer":
-        return "int"
-    if kind == "boolean":
-        return "bool"
+    scalars = {"string": "str", "integer": "int", "boolean": "bool"}
+    if kind in scalars:
+        return scalars[kind]
     if kind == "array":
         return f"tuple[{_python_type(defn['items'], defs)}, ...]"
     if kind == "object" and _mapping(defn):
@@ -84,21 +96,15 @@ def _python_type(defn: dict[str, Any], defs: dict[str, Any]) -> str:
 
 
 def _ts_type(defn: dict[str, Any], defs: dict[str, Any]) -> str:
-    if "$ref" in defn:
-        name = _ref_name(defn["$ref"])
-        target = defs[name]
-        if _enum_values(target) is not None or "properties" in target:
-            return name
-        return _ts_type(target, defs)
+    referenced = _referenced_type(defn, defs, _ts_type)
+    if referenced is not None:
+        return referenced
     if "const" in defn:
         return json.dumps(defn["const"])
     kind = defn.get("type")
-    if kind == "string":
-        return "string"
-    if kind == "integer":
-        return "number"
-    if kind == "boolean":
-        return "boolean"
+    scalars = {"string": "string", "integer": "number", "boolean": "boolean"}
+    if kind in scalars:
+        return scalars[kind]
     if kind == "array":
         return f"readonly {_ts_type(defn['items'], defs)}[]"
     if kind == "object" and _mapping(defn):
@@ -107,21 +113,15 @@ def _ts_type(defn: dict[str, Any], defs: dict[str, Any]) -> str:
 
 
 def _rust_type(defn: dict[str, Any], defs: dict[str, Any]) -> str:
-    if "$ref" in defn:
-        name = _ref_name(defn["$ref"])
-        target = defs[name]
-        if _enum_values(target) is not None or "properties" in target:
-            return name
-        return _rust_type(target, defs)
+    referenced = _referenced_type(defn, defs, _rust_type)
+    if referenced is not None:
+        return referenced
     if "const" in defn:
         return "String"
     kind = defn.get("type")
-    if kind == "string":
-        return "String"
-    if kind == "integer":
-        return "i64"
-    if kind == "boolean":
-        return "bool"
+    scalars = {"string": "String", "integer": "i64", "boolean": "bool"}
+    if kind in scalars:
+        return scalars[kind]
     if kind == "array":
         return f"Vec<{_rust_type(defn['items'], defs)}>"
     if kind == "object" and _mapping(defn):
@@ -273,9 +273,7 @@ def _rust(schema: dict[str, Any], digest: str) -> str:
         for field, field_schema in defn["properties"].items():
             typed = _rust_type(field_schema, defs)
             if field not in required:
-                lines.append(
-                    '    #[serde(default, skip_serializing_if = "Option::is_none")]'
-                )
+                lines.append('    #[serde(default, skip_serializing_if = "Option::is_none")]')
                 typed = f"Option<{typed}>"
             lines.append(f"    pub {field}: {typed},")
         lines.append("}")
@@ -286,7 +284,11 @@ def _rust(schema: dict[str, Any], digest: str) -> str:
 def render() -> dict[Path, str]:
     schema = _schema()
     digest = _digest(schema)
+    packaged = SCHEMA_PATH.read_text(encoding="utf-8")
+    if not packaged.endswith("\n"):
+        packaged += "\n"
     return {
+        PACKAGED_SCHEMA_PATH: packaged,
         PYTHON_PATH: _python(schema, digest),
         PYTHON_SLOTS_PATH: _python_slots(schema, digest),
         TYPESCRIPT_PATH: _typescript(schema, digest),

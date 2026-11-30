@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from importlib.resources import files
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -16,9 +16,6 @@ from .rich_pages import RichPage, parse_rich_pages
 
 CONTRIBUTION_SCHEMA = "memstack.plugin.contributions/1"
 CONTRIBUTION_SCHEMA_V2 = "memstack.plugin.contributions/2"
-_MANIFEST_SCHEMA = (
-    Path(__file__).resolve().parents[4] / "shared/schemas/plugins/contributions.schema.json"
-)
 _V2_SECTIONS = {
     "schema",
     "generation",
@@ -174,7 +171,11 @@ def _manifest_validator() -> Draft202012Validator:
     if _VALIDATOR is not None:
         return _VALIDATOR
     try:
-        schema = json.loads(_MANIFEST_SCHEMA.read_text(encoding="utf-8"))
+        schema = json.loads(
+            files("memstack_plugin_sdk")
+            .joinpath("contributions.schema.json")
+            .read_text(encoding="utf-8")
+        )
         _VALIDATOR = Draft202012Validator(schema)
     except (OSError, json.JSONDecodeError, SchemaError) as error:
         raise ContractError(
@@ -296,9 +297,7 @@ def _optional_identifier(scope: dict[str, Any], key: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _manifest_fields(
-    payload: dict[str, Any], *, strict: bool, schema_id: str
-) -> dict[str, Any]:
+def _manifest_fields(payload: dict[str, Any], *, strict: bool, schema_id: str) -> dict[str, Any]:
     scope_payload = payload.get("scope") if strict else None
     scope = scope_payload if isinstance(scope_payload, dict) else {}
     if strict and not scope:

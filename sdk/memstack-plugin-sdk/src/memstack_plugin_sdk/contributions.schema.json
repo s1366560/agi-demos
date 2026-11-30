@@ -1,0 +1,251 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memstack.ai/schemas/plugins/contributions.schema.json",
+  "title": "ContributionManifest",
+  "$ref": "#/$defs/ContributionManifest",
+  "$defs": {
+    "ScopeKind": {
+      "type": "string",
+      "enum": ["root", "tenant", "project", "session", "shared"],
+      "description": "V2 scope kinds plus shared, for a package that is not bound to one scope."
+    },
+    "Scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/ScopeKind" },
+        "tenant_id": { "type": "string" },
+        "project_id": { "type": "string" },
+        "session_id": { "type": "string" }
+      }
+    },
+    "EventMode": {
+      "type": "string",
+      "enum": ["emit", "serial", "bail", "waterfall"]
+    },
+    "FreeObject": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "NonEmptyObject": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": true
+    },
+    "EventContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event", "mode", "payload_schema", "result_schema"],
+      "properties": {
+        "event": { "type": "string", "minLength": 1 },
+        "mode": { "$ref": "#/$defs/EventMode" },
+        "payload_schema": { "$ref": "#/$defs/NonEmptyObject" },
+        "result_schema": { "$ref": "#/$defs/NonEmptyObject" }
+      }
+    },
+    "Events": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["emits", "handles"],
+      "properties": {
+        "emits": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/EventContract" }
+        },
+        "handles": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/EventContract" }
+        }
+      }
+    },
+    "CommandKind": {
+      "type": "string",
+      "enum": ["tool", "guest"],
+      "description": "Shell tools and host_shim are not command kinds."
+    },
+    "CommandScope": {
+      "type": "string",
+      "enum": ["project", "tenant", "shared"]
+    },
+    "HostCapability": {
+      "type": "string",
+      "pattern": "^app(?:\\.[a-z][a-z0-9_]{0,31}){2,6}$"
+    },
+    "ToolAbi": {
+      "type": "string",
+      "enum": ["invoke", "score", "mcp.stdio"]
+    },
+    "Tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "abi", "permissions", "input_schema", "output_schema"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "abi": { "$ref": "#/$defs/ToolAbi" },
+        "description": { "type": "string" },
+        "permissions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "input_schema": { "$ref": "#/$defs/NonEmptyObject" },
+        "output_schema": { "$ref": "#/$defs/NonEmptyObject" },
+        "service_aliases": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "Command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "scope",
+        "tool",
+        "permissions",
+        "host_capabilities",
+        "payload",
+        "input_schema",
+        "output_schema"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "$ref": "#/$defs/CommandKind" },
+        "scope": { "$ref": "#/$defs/CommandScope" },
+        "tool": { "type": "string", "minLength": 1 },
+        "accepts_input": { "type": "boolean" },
+        "permissions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "host_capabilities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/HostCapability" }
+        },
+        "payload": { "$ref": "#/$defs/FreeObject" },
+        "input_schema": { "$ref": "#/$defs/NonEmptyObject" },
+        "output_schema": { "$ref": "#/$defs/NonEmptyObject" }
+      }
+    },
+    "Skill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "instructions", "permissions"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "instructions": { "type": "string", "minLength": 1 },
+        "permissions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "SubAgent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "description", "instructions", "tools", "permissions"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "instructions": { "type": "string" },
+        "tools": { "type": "array", "items": { "type": "string" } },
+        "permissions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "UiContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "path", "digest", "targets", "permissions"],
+      "properties": {
+        "slot": { "type": "string" },
+        "path": { "type": "string" },
+        "digest": { "type": "string" },
+        "targets": { "type": "array", "items": { "type": "string" } },
+        "permissions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "Storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "permissions"],
+      "properties": {
+        "schema_version": { "type": "integer", "minimum": 0 },
+        "permissions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "UiSlotKind": {
+      "type": "string",
+      "description": "Slot kinds that have a host mount. Kinds without a mount are not part of the protocol.",
+      "enum": [
+        "nav_item",
+        "settings_page",
+        "conversation_renderer",
+        "conversation_surface",
+        "tool_result_renderer",
+        "session_workspace_surface",
+        "workspace_collaboration_surface",
+        "new_thread_composer_surface",
+        "my_work_queue_surface",
+        "activity_inbox_surface",
+        "authenticated_shell_surface",
+        "keyboard_shortcuts_surface",
+        "status_bar_surface",
+        "titlebar_surface",
+        "sidebar_surface",
+        "right_sidebar_surface",
+        "new_task_flow_surface",
+        "command_palette_surface",
+        "workspace_create_surface",
+        "workspace_settings_surface",
+        "workbench_tab_bar_surface",
+        "settings_window_surface",
+        "session_canvas_surface",
+        "workbench_surface",
+        "work_panel"
+      ]
+    },
+    "ContributionManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "generation", "scope", "events", "config_schema"],
+      "properties": {
+        "schema": { "type": "string", "const": "memstack.plugin.contributions/2" },
+        "generation": { "type": "integer", "minimum": 0 },
+        "scope": { "$ref": "#/$defs/Scope" },
+        "events": { "$ref": "#/$defs/Events" },
+        "config_schema": { "$ref": "#/$defs/NonEmptyObject" },
+        "tools": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Tool" }
+        },
+        "skills": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Skill" }
+        },
+        "subagents": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SubAgent" }
+        },
+        "commands": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Command" }
+        },
+        "ui": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/UiContribution" }
+        },
+        "storage": { "$ref": "#/$defs/Storage" },
+        "pages": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/FreeObject" }
+        }
+      }
+    }
+  }
+}
