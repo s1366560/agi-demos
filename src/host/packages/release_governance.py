@@ -9,6 +9,33 @@ from src.infrastructure.adapters.secondary.persistence.models import PlatformPlu
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
 
+def _reject_catalog_state(revoked: bool, scan_status: str) -> None:
+    if revoked:
+        raise OptionalBusinessError("revoked", "this package version has been revoked")
+    if scan_status == "failed":
+        raise OptionalBusinessError("scan_failed", "this package version failed its security scan")
+
+
+async def check_catalog_governance(db: AsyncSession, plugin: str, version: str) -> None:
+    """Reject a withdrawn marketplace release without reading its archive."""
+    governance = (
+        await db.execute(
+            select(
+                PlatformPluginPackageModel.revoked,
+                PlatformPluginPackageModel.security_scan_status,
+            )
+            .where(
+                PlatformPluginPackageModel.plugin_id == plugin,
+                PlatformPluginPackageModel.version == version,
+            )
+            .execution_options(populate_existing=True)
+        )
+    ).one_or_none()
+    if governance is None:
+        return
+    _reject_catalog_state(bool(governance.revoked), str(governance.security_scan_status))
+
+
 async def check_catalog_release(
     db: AsyncSession, plugin: str, version: str, archive: bytes
 ) -> None:
@@ -28,9 +55,6 @@ async def check_catalog_release(
     ).one_or_none()
     if governance is None:
         return
-    if governance.revoked:
-        raise OptionalBusinessError("revoked", "this package version has been revoked")
-    if governance.security_scan_status == "failed":
-        raise OptionalBusinessError("scan_failed", "this package version failed its security scan")
+    _reject_catalog_state(bool(governance.revoked), str(governance.security_scan_status))
     if hashlib.sha256(archive).hexdigest() != governance.artifact_digest:
         raise OptionalBusinessError("conflict", "release bytes differ from the marketplace version")

@@ -476,6 +476,7 @@ async def _package_stream(
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=16)
 
         async def authorize_delivery() -> None:
+            await _authorize_execution(db, current_user, body.tenant_id, body.project_id)
             await service.present_admission(ticket)
 
         async def progress(data: dict[str, Any]) -> None:

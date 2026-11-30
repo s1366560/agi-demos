@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.domain.model.plugins.chat_adapter_scope import chat_adapter_pin
 from src.host.operations.project_package_audit import PackageAudit, project_operation
 from src.host.packages.project_installation_view import installation_view, market_installation
-from src.host.packages.release_governance import check_catalog_release
+from src.host.packages.release_governance import check_catalog_governance, check_catalog_release
 from src.host.packages.release_pin import (
     ACTIVE_APPLICATION_PIN,
     AGENT_PACKAGE_PINS,
@@ -476,7 +476,7 @@ class ProjectPluginInstallationService:
         if (
             not state
             or not state.enabled
-            or state.active != ticket.version
+            or not state.active
             or state.authorization_epoch != ticket.authorization_epoch
         ):
             raise OptionalBusinessError("not_enabled", "package run authorization has ended")
@@ -490,6 +490,7 @@ class ProjectPluginInstallationService:
         )
         if recorded != ticket.digest:
             raise OptionalBusinessError("conflict", "pinned package release changed")
+        await check_catalog_governance(self.db, ticket.plugin_id, ticket.version)
 
     async def resolve_service_pins(
         self, package: SignedPackageBytesV2, run_pins: tuple[AgentPackagePin, ...] | None = None

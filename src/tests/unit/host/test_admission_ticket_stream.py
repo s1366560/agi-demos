@@ -113,7 +113,7 @@ async def test_stream_frames_present_the_admitted_ticket_without_reverification(
         SimpleNamespace(),  # type: ignore[arg-type]
     )
     frames = [chunk async for chunk in response.body_iterator]
-    assert calls == {"auth": 1, "present": 3, "verify": 0}
+    assert calls == {"auth": 4, "present": 3, "verify": 0}
     assert b'"type": "progress"' in frames[0]
     assert b'"type": "result"' in frames[-1]
 
@@ -146,24 +146,64 @@ async def test_present_admission_rejects_a_revoked_epoch_without_opening_the_arc
     assert denied.value.code == "not_enabled"
 
 
-async def test_present_admission_accepts_the_recorded_digest() -> None:
+class _Governance:
+    def __init__(self, revoked: bool = False, scan: str = "passed") -> None:
+        self.revoked = revoked
+        self.security_scan_status = scan
+
+    def one_or_none(self) -> "_Governance | None":
+        return self
+
+
+def _service(active: str, *, revoked: bool = False, scan: str = "passed") -> object:
     from src.host.packages.project_plugin_installation import ProjectPluginInstallationService
 
     scope = ScopeBindingV2(tenant_id="tenant", project_id="project")
     service = ProjectPluginInstallationService(SimpleNamespace(), scope, (), actor_id="user-1")  # type: ignore[arg-type]
-    ticket = issue_admission_ticket(user_id="user-1", pin=_pin())
     statements: list[object] = []
 
     async def state(_plugin: str) -> SimpleNamespace:
-        return SimpleNamespace(enabled=True, active=ticket.version, authorization_epoch=4)
+        return SimpleNamespace(enabled=True, active=active, authorization_epoch=4)
 
     async def scalar(statement: object) -> str:
         statements.append(statement)
-        return ticket.digest
+        return DIGEST
+
+    async def execute(_statement: object) -> _Governance:
+        return _Governance(revoked, scan)
+
+    async def opened(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("ticket presentation opened the archive")
 
     service._state = state  # type: ignore[method-assign]
-    service.db = SimpleNamespace(scalar=scalar)  # type: ignore[assignment]
-    await service.present_admission(ticket)
-    compiled = str(statements[0])
+    service._verified = opened  # type: ignore[method-assign]
+    service.db = SimpleNamespace(scalar=scalar, execute=execute)  # type: ignore[assignment]
+    service.statements = statements  # type: ignore[attr-defined]
+    return service
+
+
+async def test_present_admission_accepts_the_recorded_digest() -> None:
+    service = _service("1.4.1")
+    await service.present_admission(issue_admission_ticket(user_id="user-1", pin=_pin()))  # type: ignore[attr-defined]
+    compiled = str(service.statements[0])  # type: ignore[attr-defined]
     assert "digest" in compiled
     assert "archive" not in compiled
+
+
+async def test_present_admission_keeps_the_pinned_release_across_an_upgrade() -> None:
+    service = _service("2.0.0")
+    await service.present_admission(issue_admission_ticket(user_id="user-1", pin=_pin()))  # type: ignore[attr-defined]
+
+
+async def test_present_admission_rejects_a_marketplace_revocation_without_the_archive() -> None:
+    service = _service("1.4.1", revoked=True)
+    with pytest.raises(OptionalBusinessError, match="revoked") as denied:
+        await service.present_admission(issue_admission_ticket(user_id="user-1", pin=_pin()))  # type: ignore[attr-defined]
+    assert denied.value.code == "revoked"
+
+
+async def test_present_admission_rejects_a_failed_security_scan() -> None:
+    service = _service("1.4.1", scan="failed")
+    with pytest.raises(OptionalBusinessError, match="security scan") as denied:
+        await service.present_admission(issue_admission_ticket(user_id="user-1", pin=_pin()))  # type: ignore[attr-defined]
+    assert denied.value.code == "scan_failed"
