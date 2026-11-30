@@ -95,8 +95,7 @@ function load(name) {
   return module.exports;
 }
 const { DesktopRightSidebar } = load('DesktopRightSidebar');
-const { useWorkPanels } = load('useWorkPanels');
-const { EMPTY_WORK_PANEL } = load('workPanelState');
+const { reduceWorkPanel, EMPTY_WORK_PANEL } = load('workPanelState');
 const baseOptions = ['plan', 'checks', 'changes'].map((id) => ({
   id, labelKey: id, available: true, group: 'work',
 }));
@@ -121,9 +120,22 @@ async function mount(width = 1440) {
   shell.append(host);
   const root = createRoot(host);
   function Harness() {
-    current = useWorkPanels();
-    current.scopeRef.current = 'session';
-    const state = current.sessions.session ?? EMPTY_WORK_PANEL;
+    const [state, dispatch] = React.useReducer(reduceWorkPanel, EMPTY_WORK_PANEL);
+    current = {
+      open(tab) {
+        dispatch({ type: 'open', tab });
+      },
+      dispatch,
+      hide() {
+        dispatch({ type: 'hide' });
+      },
+      restoreFocus() {
+        document.querySelector('[data-work-panel-toggle]')?.focus();
+      },
+      get state() {
+        return state;
+      },
+    };
     return state.open ? React.createElement(DesktopRightSidebar, {
       state, canvas: { kind: 'available', input: { state: { options } } },
       viewModel: {}, runActionPending: null, onRunAction() {},

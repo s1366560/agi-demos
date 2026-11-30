@@ -186,7 +186,11 @@ for (const [label, change] of [
 test('large valid upload still obeys the observed project scope', async () => {
   const deps = dependencies('project-other');
   await assert.rejects(executeVaultBoundCloudRequest(request(400000), deps), /scope/);
-  assert.equal(deps.calls.length, 1);
+  assert.equal(deps.calls[0].path, '/api/v1/workspace-context');
+  assert.equal(
+    deps.calls.some((call) => call.path.endsWith('/sandbox/execute')),
+    false,
+  );
 });
 test('ordinary sandbox requests retain the 512 KiB budget', async () => {
   const input = request(1);

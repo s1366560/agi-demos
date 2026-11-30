@@ -281,7 +281,32 @@ export function authorizeFullDesktopHostEndpoint(
   const segments = target.pathname.split('/');
   if (segments[1] !== 'api' || segments[2] !== 'v1') return null;
   if (request.form !== undefined) return null;
-  if (request.response !== undefined) return authorizeHostAuditExport(request, target, segments);
+  if (request.response !== undefined) {
+    const audit = authorizeHostAuditExport(request, target, segments);
+    if (audit) return audit;
+    // The desktop sandbox surface still downloads isolated files. The binary
+    // response is admitted only for that exact host path.
+    if (
+      request.response.kind === 'binary' &&
+      request.method === 'GET' &&
+      request.body === undefined &&
+      request.mutation === undefined &&
+      authorizeSandboxEndpoint(request, target, segments)
+    ) {
+      return endpoint('project', null, requiredIdentifier(segments[4]), null);
+    }
+    return null;
+  }
+  const trace = authorizeCloudSubagentTraceEndpoint(request, target);
+  if (trace) return trace;
+  const taskSession = authorizeHostTaskSessionCapability(request, target, segments);
+  if (taskSession) return taskSession;
+  const sandbox = authorizeHostSandbox(request, target, segments);
+  if (sandbox) return sandbox;
+  const conversation = authorizeHostConversation(request, target, segments);
+  if (conversation) return conversation;
+  const runInputs = authorizeHostRunInputs(request, target, segments);
+  if (runInputs) return runInputs;
   if (
     request.mutation !== undefined &&
     request.mutation !== null &&
@@ -301,13 +326,79 @@ export function authorizeFullDesktopHostEndpoint(
   if (marketplace) return marketplace;
   const desktopIdentity = authorizeDesktopIdentityMutation(request, target, segments);
   if (desktopIdentity) return desktopIdentity;
-  const projects = authorizeTenantProjectCohort(request, target, segments);
-  if (projects) return projects;
+  const tenantProjects = authorizeTenantProjectCohort(request, target, segments);
+  if (tenantProjects) return tenantProjects;
   const membership = authorizeHostProjectMembership(request, target);
   if (membership) return membership;
   const resource = segments[5];
   if (resource !== undefined && HOST_TENANT_BUSINESS_RESOURCES.has(resource)) return null;
   return authorizeTenantResource(request, target, segments);
+}
+
+function authorizeHostSandbox(
+  request: EndpointRequest,
+  target: URL,
+  segments: readonly string[],
+): CloudProductEndpoint | null {
+  if (segments[3] !== 'projects' || segments[5] !== 'sandbox') return null;
+  if (!authorizeSandboxEndpoint(request, target, segments)) return null;
+  return endpoint('project', null, requiredIdentifier(segments[4]), null);
+}
+
+function authorizeHostConversation(
+  request: EndpointRequest,
+  target: URL,
+  segments: readonly string[],
+): CloudProductEndpoint | null {
+  if (segments[3] !== 'agent' || segments[4] !== 'conversations') return null;
+  return authorizeConversationEndpoint(request, target, segments);
+}
+
+function authorizeHostRunInputs(
+  request: EndpointRequest,
+  target: URL,
+  segments: readonly string[],
+): CloudProductEndpoint | null {
+  if (
+    request.method !== 'GET' ||
+    request.body !== undefined ||
+    request.mutation !== undefined ||
+    !noQuery(target) ||
+    segments.length !== 7 ||
+    segments[3] !== 'agent' ||
+    segments[4] !== 'runs' ||
+    segments[6] !== 'inputs'
+  ) {
+    return null;
+  }
+  requiredIdentifier(segments[5]);
+  return endpoint('project', null, null, null);
+}
+
+function authorizeHostTaskSessionCapability(
+  request: EndpointRequest,
+  target: URL,
+  segments: readonly string[],
+): CloudProductEndpoint | null {
+  if (
+    request.method !== 'GET' ||
+    request.body !== undefined ||
+    request.mutation !== undefined ||
+    !noQuery(target) ||
+    segments.length !== 9 ||
+    segments[3] !== 'tenants' ||
+    segments[5] !== 'projects' ||
+    segments[7] !== 'task-sessions' ||
+    segments[8] !== 'capabilities'
+  ) {
+    return null;
+  }
+  return endpoint(
+    'project',
+    requiredIdentifier(segments[4]),
+    requiredIdentifier(segments[6]),
+    null,
+  );
 }
 
 function authorizeHostAuditExport(
@@ -2379,7 +2470,7 @@ function authorizeSandboxEndpoint(
   if (
     segments.length === 8 &&
     segments[6] === 'files' &&
-    segments[7] === 'content' &&
+    (segments[7] === 'content' || segments[7] === 'download') &&
     request.method === 'GET'
   ) {
     return allowedQueryKeys(

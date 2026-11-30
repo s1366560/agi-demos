@@ -1,16 +1,15 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { createTenantProvidersHttpClientV2Fixture } from './tenantProvidersOperationsV2Fixture.mjs';
+import { loadHostModule } from './transpileHostModule.mjs';
 const require = createRequire(import.meta.url);
 const root = '/tmp/agistack-desktop-test-dist';
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { I18nProvider } = require(`${root}/src/i18n.js`);
-const { ProviderModelsPanel } = require(`${root}/src/features/settings/ProviderModelsPanel.js`);
-const { createDesktopNativeKnowledgeInputsClientV2 } = require(
-  `${root}/src/plugins/desktopNativeKnowledgeInputsClientV2.js`,
-);
+const { ProviderModelsPanel } = loadHostModule('features/settings/ProviderModelsPanel.tsx');
 const runtime = {
   apiBaseUrl: 'http://127.0.0.1:43117',
   deviceAuthorizationBaseUrl: '',
@@ -96,61 +95,11 @@ test('embedding declaration rejects unlisted and malformed model IDs before tran
   }
 });
 
-test('actual typed provider catalog projection supplies explicit configuration to native inputs adapter', async () => {
-  const previous = globalThis.fetch;
-  const nativeScope = {
-    tenant_id: 'tenant-1',
-    project_id: 'project-1',
-    context_revision: 7,
-    profile_id: 'profile',
-    generation: 1,
-    digest: 'digest',
-  };
-  const scope = { authority: 'local', tenantId: 'tenant-1', projectId: 'project-1' };
-  const requests = [];
-  globalThis.fetch = async (url, init) => {
-    requests.push({ path: new URL(url).pathname, body: init.body ? JSON.parse(init.body) : null });
-    // Exact native producer shape: role comes from saved provider configuration.
-    return json(
-      new URL(url).pathname.endsWith('/models/discover')
-        ? {
-            provider_id: provider.id,
-            provider_type: provider.provider_type,
-            availability: 'available',
-            source: 'provider-api+explicit-configuration',
-            models: { chat: ['opaque-a', 'opaque-b'], embedding: ['opaque-b'], rerank: [] },
-          }
-        : [provider],
-    );
-  };
-  try {
-    const client = createDesktopNativeKnowledgeInputsClientV2(runtime, {
-      processing: { query: async () => ({ scope: nativeScope }) },
-      providers: createTenantProvidersHttpClientV2Fixture(runtime),
-      workspaces: {
-        listWorkspacesForProject: async () => {
-          throw Error('unrelated workspace lookup');
-        },
-      },
-      isCurrent: () => true,
-    });
-    const inputs = await client.load(scope, {
-      operation: 'configure_embedding',
-      expectedScope: nativeScope,
-    });
-    assert.deepEqual(inputs.embeddingModels.items, [
-      {
-        providerId: provider.id,
-        providerName: provider.name,
-        providerRevision: 3,
-        modelId: 'opaque-b',
-      },
-    ]);
-    assert.deepEqual(requests[1].body, { expected_revision: 3 });
-    assert.equal(inputs.workspaces.availability, 'unavailable');
-  } finally {
-    globalThis.fetch = previous;
-  }
+test('native knowledge inputs stay out of the desktop host catalog', () => {
+  assert.equal(
+    existsSync(new URL('../src/plugins/desktopNativeKnowledgeInputsClientV2.ts', import.meta.url)),
+    false,
+  );
 });
 
 test('native provider editor exposes an explicit enabled-model selector; readonly and cloud stay bounded', () => {

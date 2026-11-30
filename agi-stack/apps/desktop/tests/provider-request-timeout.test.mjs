@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { createTenantProvidersHttpClientV2Fixture } from './tenantProvidersOperationsV2Fixture.mjs';
+import { loadHostModule } from './transpileHostModule.mjs';
 
 const require = createRequire(import.meta.url);
 const root = '/tmp/agistack-desktop-test-dist';
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { I18nProvider } = require(`${root}/src/i18n.js`);
-const { ProviderRequestTimeoutField } = require(
-  `${root}/src/features/settings/ProviderRequestTimeoutField.js`,
+const { ProviderRequestTimeoutField } = loadHostModule(
+  'features/settings/ProviderRequestTimeoutField.tsx',
 );
 const {
   providerDraftFromProvider,

@@ -142,12 +142,13 @@ async def test_workbench_resume_uses_unbound_order_and_stable_ids(monkeypatch) -
     )
     monkeypatch.setattr(chat, "_canonical", queries)
     ctx = object()
-    page = await chat._conversation_page(ctx, chat.WorkbenchList(workbench=True))
+    page, has_more, cursor = await chat._conversation_page(ctx, chat.WorkbenchList(workbench=True))
     assert [row["id"] for row in page] == ["u", "v", "w", "z"]
     assert page[0]["title"] == "unbound original"
+    assert has_more is False and cursor is None
     assert [call.kwargs["query"] for call in queries.await_args_list] == [
-        {"unbound_only": "true", "limit": 10},
-        {"group_by_workspace": "true", "limit": 10},
+        {"unbound_only": "true", "limit": 10, "offset": 0},
+        {"group_by_workspace": "true", "limit": 10, "offset": 0},
     ]
 
 
@@ -161,7 +162,7 @@ async def test_workbench_resume_uses_unbound_order_and_stable_ids(monkeypatch) -
         ),
         (
             {"workbench": True, "limit": 20},
-            [{"unbound_only": "true", "limit": 20}, {"group_by_workspace": "true", "limit": 20}],
+            [{"unbound_only": "true", "limit": 20, "offset": 0}, {"group_by_workspace": "true", "limit": 20, "offset": 0}],
         ),
     ],
 )
@@ -170,7 +171,11 @@ async def test_sidebar_and_filtered_list_keep_their_scope(monkeypatch, options, 
 
     fetch = AsyncMock(return_value={"items": []})
     monkeypatch.setattr(chat, "_canonical", fetch)
-    assert await chat._conversation_page(object(), chat.WorkbenchList(**options)) == []
+    assert await chat._conversation_page(object(), chat.WorkbenchList(**options)) == (
+        [],
+        False,
+        None,
+    )
     assert [call.kwargs["query"] for call in fetch.await_args_list] == queries
 
 

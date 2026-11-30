@@ -91,12 +91,8 @@ test('Mermaid presentation is localized and constrained to the message width', (
   assert.match(stylesSource, /\.mermaid-block-canvas svg[\s\S]*max-width:\s*100%/);
 });
 
-test('Mermaid QA exercises valid, invalid, malicious, and ordinary code through MarkdownContent', () => {
-  assert.match(qaSource, /<MarkdownContent/);
-  assert.match(qaSource, /Valid diagram/);
-  assert.match(qaSource, /Invalid diagram/);
-  assert.match(qaSource, /Malicious diagram/);
-  assert.match(qaSource, /Ordinary code/);
-  assert.match(qaSource, /data-testid="mermaid-sanitizer-result"/);
+test('host chrome keeps Mermaid sanitizer styles and does not ship the removed QA page', () => {
   assert.match(packageSource, /"mermaid":\s*"\^11\.12\.2"/);
+  assert.equal(existsSync(new URL('../src/qa/MermaidRenderingQa.tsx', import.meta.url)), false);
+  assert.match(transcriptSource, /MarkdownContent/);
 });

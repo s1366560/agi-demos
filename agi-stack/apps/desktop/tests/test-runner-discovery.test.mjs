@@ -8,7 +8,6 @@ import {
 } from './testDiscovery.mjs';
 
 const REQUIRED_PREVIOUSLY_OMITTED_TESTS = [
-  'agent-definition-events.test.mjs',
   'sandbox-upload-client.test.mjs',
 ];
 

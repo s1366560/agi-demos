@@ -64,7 +64,6 @@ test("Cloud probe publishes only actions backed by successful scoped GET authori
   });
   assert.deepEqual(actions(snapshot, "bootstrap-and-scope"), [
     "restore-session",
-    "load-system-features",
     "load-tenants",
     "resolve-conversation",
   ]);
@@ -81,33 +80,25 @@ test("Cloud probe publishes only actions backed by successful scoped GET authori
   assert.deepEqual(actions(snapshot, "hitl-and-a2ui"), ["render-surface"]);
   assert.deepEqual(actions(snapshot, "roster-and-subagents"), [
     "list-participants",
-    "list-subagents",
   ]);
-  assert.deepEqual(actions(snapshot, "work-review"), [
-    "list-my-work",
-    "read-activity",
-    "view-run-summary",
-    "view-run-changes",
-    "view-usage",
-    "view-cost",
-  ]);
-  assert.deepEqual(actions(snapshot, "content-and-export"), [
-    "list-attachments",
-    "list-artifacts",
-  ]);
+  assert.deepEqual(actions(snapshot, "work-review"), []);
+  assert.deepEqual(actions(snapshot, "content-and-export"), []);
   assert.deepEqual(actions(snapshot, "local-runtime"), [
     "open-terminal",
     "connect-terminal",
     "open-remote-desktop",
   ]);
-  for (const observation of Object.values(snapshot.journeys)) {
-    assert.equal(observation.availability, "degraded");
-    assert.match(
-      observation.reasonCode,
-      /^agent_workspace_journey_.+_partial$/u,
-    );
+  for (const [journeyId, observation] of Object.entries(snapshot.journeys)) {
+    const listed = actions(snapshot, journeyId);
+    if (listed.length === 0) {
+      assert.equal(observation.availability, "unavailable");
+      assert.match(observation.reasonCode, /_empty$/u);
+    } else {
+      assert.equal(observation.availability, "degraded");
+      assert.match(observation.reasonCode, /_partial$/u);
+    }
   }
-  assert.ok(calls.length >= 18);
+  assert.ok(calls.length >= 8);
   for (const call of calls) {
     assert.equal(call.init.method, "GET");
     assert.equal(call.init.credentials, "omit");
@@ -138,23 +129,19 @@ test("Cloud probe publishes only actions backed by successful scoped GET authori
   for (const legacy of ['/active-run', '/latest-run', '/pending', '/participants']) {
     assert.equal(calls.some((call) => new URL(call.input).pathname.endsWith(legacy)), false);
   }
-  assert.equal(
-    requestUrl(calls, "/api/v1/attachments").searchParams.get(
-      "conversation_id",
-    ),
-    "conversation-1",
-  );
-  assert.equal(
-    requestUrl(calls, "/api/v1/artifacts").searchParams.get("project_id"),
-    "project-1",
-  );
-  assert.equal(
-    requestUrl(calls, "/api/v1/artifacts").searchParams.get("limit"),
-    "100",
-  );
-  const cloudChanges = requestUrl(calls, "/api/v1/agent/runs/run-1/changes");
-  assert.equal(cloudChanges.searchParams.get("expected_revision"), "4");
-  assert.equal(cloudChanges.searchParams.get("scope"), "run");
+  for (const legacy of [
+    "/api/v1/attachments",
+    "/api/v1/artifacts",
+    "/api/v1/system/features",
+    "/api/v1/agent/runs/run-1/summary",
+    "/api/v1/agent/runs/run-1/changes",
+  ]) {
+    assert.equal(
+      calls.some((call) => new URL(call.input).pathname === legacy),
+      false,
+      legacy,
+    );
+  }
 });
 
 test("Local probe uses launch authority and preserves structured runtime unavailability", async () => {
@@ -269,7 +256,7 @@ test("empty authorities remain limited and never manufacture mutation reachabili
   ]);
   assert.deepEqual(actions(snapshot, "stream-and-run-control"), []);
   assert.deepEqual(actions(snapshot, "hitl-and-a2ui"), []);
-  assert.deepEqual(actions(snapshot, "content-and-export"), ["list-artifacts"]);
+  assert.deepEqual(actions(snapshot, "content-and-export"), []);
   assert.equal(
     snapshot.journeys["stream-and-run-control"].reasonCode,
     "agent_workspace_journey_stream_and_run_control_empty",
@@ -288,7 +275,7 @@ test("empty authorities remain limited and never manufacture mutation reachabili
   );
   assert.equal(
     snapshot.journeys["content-and-export"].availability,
-    "degraded",
+    "unavailable",
   );
   const allActions = Object.values(snapshot.journeys).flatMap(
     (observation) => observation.observedActions,
@@ -936,7 +923,7 @@ test('full cloud journey reaches fixture backend through vault policy and scoped
   assert.ok(actions(snapshot,'conversation-lifecycle').includes('get-conversation'));
   assert.ok(actions(snapshot,'stream-and-run-control').includes('get-active-run'));
   assert.ok(actions(snapshot,'hitl-and-a2ui').includes('render-surface'));
-  assert.ok(actions(snapshot,'content-and-export').includes('list-attachments'));
+  assert.equal(actions(snapshot,'content-and-export').includes('list-attachments'), false);
   const projectCatalog=calls.find(call=>new URL(call.input).pathname==='/api/v1/projects/');
   assert.equal(new URL(projectCatalog.input).searchParams.get('tenant_id'),'tenant-1');
 });

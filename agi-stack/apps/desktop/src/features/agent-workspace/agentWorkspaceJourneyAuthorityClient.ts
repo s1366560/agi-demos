@@ -107,16 +107,6 @@ export function createAgentWorkspaceJourneyAuthorityClient(
           );
         }
 
-        if (runtimeConfig.mode === "cloud") {
-          const features = await optionalRequest(
-            request,
-            "/api/v1/system/features",
-            signal,
-          );
-          if (Array.isArray(features)) {
-            actions["bootstrap-and-scope"].push("load-system-features");
-          }
-        }
         const tenants = await optionalRequest(
           request,
           runtimeConfig.mode === "local" ? "/api/v1/tenants" : "/api/v1/tenants/?page=1&page_size=100",
@@ -167,21 +157,23 @@ export function createAgentWorkspaceJourneyAuthorityClient(
           );
         }
 
-        await probeProjectJourneys(
-          request,
-          runtimeConfig.mode,
-          projectId,
-          actions,
-          signal,
-        );
-        await probeContentJourneys(
-          request,
-          runtimeConfig.mode,
-          projectId,
-          conversation,
-          actions,
-          signal,
-        );
+        if (runtimeConfig.mode !== "cloud") {
+          await probeProjectJourneys(
+            request,
+            runtimeConfig.mode,
+            projectId,
+            actions,
+            signal,
+          );
+          await probeContentJourneys(
+            request,
+            runtimeConfig.mode,
+            projectId,
+            conversation,
+            actions,
+            signal,
+          );
+        }
         await probeRuntimeJourney(
           request,
           runtimeConfig.mode,
@@ -373,42 +365,27 @@ async function probeConversationJourneys(
   ) {
     actions["hitl-and-a2ui"].push("render-surface");
   }
-  const subagents = await optionalRequest(
-    request,
-    `/api/v1/subagents/?tenant_id=${encodeURIComponent(scope.tenantId)}`,
-    signal,
-  );
-  if (hasArrayField(subagents, mode === "local" ? "items" : "subagents")) {
-    actions["roster-and-subagents"].push("list-subagents");
-  }
-  if (run) {
-    if (mode === "cloud") {
-      const summary = await optionalRequest(
-        request,
-        `/api/v1/agent/runs/${encodeURIComponent(run.id)}/summary`,
-        signal,
-      );
-      if (validSummary(summary, run.id, scope, conversation.id)) {
-        actions["work-review"].push(
-          "view-run-summary",
-          "view-usage",
-          "view-cost",
-        );
-      }
+  if (mode !== "cloud") {
+    const subagents = await optionalRequest(
+      request,
+      `/api/v1/subagents/?tenant_id=${encodeURIComponent(scope.tenantId)}`,
+      signal,
+    );
+    if (hasArrayField(subagents, "items")) {
+      actions["roster-and-subagents"].push("list-subagents");
     }
-    if (mode === "local" || run.revision > 0) {
-      const changeParameters = new URLSearchParams({
-        expected_revision: String(run.revision),
-      });
-      if (mode === "cloud") changeParameters.set("scope", "run");
-      const changes = await optionalRequest(
-        request,
-        `/api/v1/agent/runs/${encodeURIComponent(run.id)}/changes?${changeParameters.toString()}`,
-        signal,
-      );
-      if (validChanges(changes, run.id, conversation.id)) {
-        actions["work-review"].push("view-run-changes");
-      }
+  }
+  if (run && mode !== "cloud") {
+    const changeParameters = new URLSearchParams({
+      expected_revision: String(run.revision),
+    });
+    const changes = await optionalRequest(
+      request,
+      `/api/v1/agent/runs/${encodeURIComponent(run.id)}/changes?${changeParameters.toString()}`,
+      signal,
+    );
+    if (validChanges(changes, run.id, conversation.id)) {
+      actions["work-review"].push("view-run-changes");
     }
   }
 }

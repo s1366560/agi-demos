@@ -69,6 +69,16 @@ function install(headers, projectId = 'project-one') {
                   { headers: { 'content-type': 'application/json' } },
                 );
               }
+              if (target.pathname.startsWith('/api/v1/projects/') && !target.pathname.includes('/sandbox/')) {
+                return new Response(
+                  JSON.stringify({
+                    id: 'other-project',
+                    tenant_id: 'tenant-one',
+                    name: 'Other',
+                  }),
+                  { headers: { 'content-type': 'application/json' } },
+                );
+              }
               return new Response('download contents', {
                 headers: {
                   'content-type': 'text/plain',
@@ -114,7 +124,8 @@ for (const [label, headers] of [
 test('download retains observed project authorization before fetching bytes', async () => {
   const calls = install(authorityHeaders, 'other-project');
   await assert.rejects(download(), /scope|project/);
-  assert.deepEqual(calls, ['/api/v1/workspace-context']);
+  assert.equal(calls[0], '/api/v1/workspace-context');
+  assert.equal(calls.includes('/api/v1/projects/project-one/sandbox/files/download'), false);
 });
 test('renderer rejects missing or forged sandbox authority and forbids it on unrelated binary responses', async () => {
   const body = {

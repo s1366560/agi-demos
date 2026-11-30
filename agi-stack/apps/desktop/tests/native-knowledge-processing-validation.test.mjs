@@ -11,7 +11,7 @@ import {
 } from './nativeKnowledgeProcessingFixtures.mjs';
 const require = createRequire(import.meta.url);
 const v = require(
-  `${process.env.AGISTACK_KNOWLEDGE_HTTP_TEST_DIST ?? '/tmp/agistack-desktop-test-dist'}/src/features/project-knowledge/nativeKnowledgeProcessingValidation.js`,
+  `${process.env.AGISTACK_KNOWLEDGE_HTTP_TEST_DIST ?? '/tmp/agistack-project-knowledge-test-dist'}/src/features/project-knowledge/nativeKnowledgeProcessingValidation.js`,
 );
 const command = (name) => Boolean(wireCases.find((c) => c.name === name).request.command);
 const prepare = (name, value) =>
