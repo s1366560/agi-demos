@@ -123,18 +123,15 @@ test('shared Markdown routes target fences through the card without disturbing e
   assert.match(stylesSource, /\.canonical-story-toggle:focus-visible/);
 });
 
-test('deterministic QA covers valid, invalid, ordinary YAML, themes, and narrow width', () => {
-  const qaSource = readOptionalSource('qa/CanonicalStoryRenderingQa.tsx');
-  const qaHtml = readFileSync(
-    new URL('../qa/canonical-story-rendering.html', import.meta.url),
-    'utf8',
+test('host chrome keeps canonical story styles and does not ship the removed QA page', () => {
+  assert.equal(
+    existsSync(new URL('../src/qa/CanonicalStoryRenderingQa.tsx', import.meta.url)),
+    false,
   );
-
-  assert.match(qaSource, /Valid story/);
-  assert.match(qaSource, /Invalid explicit/);
-  assert.match(qaSource, /Ordinary YAML/);
-  assert.match(qaSource, /Toggle theme/);
-  assert.match(qaSource, /Toggle narrow/);
-  assert.match(qaSource, /data-testid="canonical-story-qa-scenario"/);
-  assert.match(qaHtml, /CanonicalStoryRenderingQa\.tsx/);
+  assert.equal(
+    readFileSync(new URL('../src/packageHost/main.tsx', import.meta.url), 'utf8').includes(
+      'CanonicalStoryRenderingQa',
+    ),
+    false,
+  );
 });

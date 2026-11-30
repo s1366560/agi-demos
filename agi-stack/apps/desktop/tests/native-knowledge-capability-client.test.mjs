@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { config, projectScope, nativeScope, json } from './nativeKnowledgeProcessingFixtures.mjs';
 const require = createRequire(import.meta.url);
 const root =
-  process.env.AGISTACK_KNOWLEDGE_CAPABILITY_TEST_DIST ?? '/tmp/agistack-desktop-test-dist';
+  process.env.AGISTACK_KNOWLEDGE_CAPABILITY_TEST_DIST ?? '/tmp/agistack-project-knowledge-test-dist';
 const { loadNativeKnowledgeCapability: load } = require(
   `${root}/src/features/project-knowledge/nativeKnowledgeCapabilityClient.js`,
 );

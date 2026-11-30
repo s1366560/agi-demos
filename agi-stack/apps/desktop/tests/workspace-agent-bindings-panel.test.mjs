@@ -10,16 +10,17 @@ const dialogSource = await readFile(
   new URL('../src/features/workspace/WorkspaceSettingsDialog.tsx', import.meta.url),
   'utf8',
 );
-const appSource = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
+const settingsSurfaceSource = await readFile(
+  new URL('../src/plugins/DesktopWorkspaceSettingsSurfaceV2.tsx', import.meta.url),
+  'utf8',
+);
 
 test('workspace settings owns a separate authoritative Agent-binding panel', () => {
   assert.match(dialogSource, /<WorkspaceAgentBindingsPanel/);
   assert.match(dialogSource, /agents=\{agents\}/);
   assert.match(dialogSource, /members=\{members\}/);
-  assert.match(appSource, /agents:\s*dataset\.workspaceAgents/);
-  assert.match(appSource, /onLoadAgentDefinitions:\s*loadWorkspaceAgentDefinitionsFromDialog/);
-  assert.match(appSource, /onBindAgent:\s*bindWorkspaceAgentFromDialog/);
-  assert.match(appSource, /onUnbindAgent:\s*unbindWorkspaceAgentFromDialog/);
+  assert.match(settingsSurfaceSource, /<WorkspaceSettingsDialog \{\.\.\.input\} \/>/u);
+  assert.doesNotMatch(settingsSurfaceSource, /from '\.\.\/App'/u);
 });
 
 test('workspace Agent controls preserve authority, binding identity, confirmation, and feedback', () => {

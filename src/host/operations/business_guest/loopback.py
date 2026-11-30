@@ -62,7 +62,14 @@ class LoopbackPort:
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         await ensure_current(self.grant, self.witness)
-        ensure_http(self.grant, method, path, headers)
+        ensure_http(
+            self.grant,
+            method,
+            path,
+            headers,
+            tenant_id=self.tenant_id if isinstance(self.tenant_id, str) else None,
+            project_id=self.project_id if isinstance(self.project_id, str) else None,
+        )
         async with admitted_client(self.ctx) as client:
             response = await client.request(method, path, json=body, params=query, headers=headers)
         return {

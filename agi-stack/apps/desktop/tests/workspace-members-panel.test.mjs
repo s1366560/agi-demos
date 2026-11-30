@@ -10,17 +10,17 @@ const dialogSource = await readFile(
   new URL('../src/features/workspace/WorkspaceSettingsDialog.tsx', import.meta.url),
   'utf8',
 );
-const appSource = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
+const settingsSurfaceSource = await readFile(
+  new URL('../src/plugins/DesktopWorkspaceSettingsSurfaceV2.tsx', import.meta.url),
+  'utf8',
+);
 
 test('workspace settings owns a separate authoritative member-management panel', () => {
   assert.match(dialogSource, /<WorkspaceMembersPanel/);
   assert.match(dialogSource, /members=\{members\}/);
   assert.match(dialogSource, /actorUserId=\{actorUserId\}/);
-  assert.match(appSource, /members:\s*dataset\.workspaceMembers/);
-  assert.match(appSource, /actorUserId:\s*auth\.user\?\.user_id \?\? ''/);
-  assert.match(appSource, /onAddMember:\s*addWorkspaceMemberFromDialog/);
-  assert.match(appSource, /onUpdateMemberRole:\s*updateWorkspaceMemberRoleFromDialog/);
-  assert.match(appSource, /onRemoveMember:\s*removeWorkspaceMemberFromDialog/);
+  assert.match(settingsSurfaceSource, /<WorkspaceSettingsDialog \{\.\.\.input\} \/>/u);
+  assert.doesNotMatch(settingsSurfaceSource, /from '\.\.\/App'/u);
 });
 
 test('workspace member controls preserve scope, user-id routing, confirmation, and feedback', () => {

@@ -155,7 +155,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [plugins-a, plugins-b, plugins-c, plugins-d, plugins-e, plugins-f, plugins-g, plugins-h, plugins-i, plugins-j, plugins-k, plugins-l, plugins-m, plugins-n, plugins-o, plugins-p, adapters-a, adapters-b, agent, rest-a, rest-b, rest-c, rest-d]
+        shard: [plugins-a, plugins-b, plugins-c, plugins-d, plugins-e, plugins-f, plugins-g, plugins-h, plugins-i, plugins-j, plugins-k, plugins-l, plugins-m, plugins-n, plugins-o, plugins-p, adapters-a, adapters-b, agent, rest-a, rest-b, rest-c, rest-d, rest-e, rest-f]
     env:
       UV_DEFAULT_INDEX: https://mirrors.aliyun.com/pypi/simple
       PYTHONUNBUFFERED: "1"
@@ -274,8 +274,10 @@ jobs:
         run: |
           set -euo pipefail
           # Interleave files so one directory's slow cases do not land in one shard.
-          # Local --durations: adapters 11m, plugins 12m, agent 2m. Rest was still
-          # in the router files at 70% after 23m, so it is cut four ways.
+          # Local --durations: adapters 11m, plugins 12m, agent 2m. Rest-d still
+          # held the marketplace recovery cases and finished in about 11 minutes
+          # without coverage, which overruns the 20 minute step once coverage is on.
+          # Six rest shards keep every unit file and leave room for that overhead.
           shard_files() {
             local part="$1" parts="$2"
             shift 2
@@ -303,7 +305,7 @@ jobs:
             agent)
               args=(src/tests/unit/infrastructure/agent)
               ;;
-            rest-a|rest-b|rest-c|rest-d)
+            rest-a|rest-b|rest-c|rest-d|rest-e|rest-f)
               mapfile -t files < <(find src/tests/unit -name 'test_*.py' \
                 -not -path '*/infrastructure/plugins/*' \
                 -not -path '*/infrastructure/adapters/*' \
@@ -328,10 +330,12 @@ jobs:
             plugins-p) shard_files 14 15 "${files[@]}" ;;
             adapters-a) shard_files 0 2 "${files[@]}" ;;
             adapters-b) shard_files 1 2 "${files[@]}" ;;
-            rest-a) shard_files 0 4 "${files[@]}" ;;
-            rest-b) shard_files 1 4 "${files[@]}" ;;
-            rest-c) shard_files 2 4 "${files[@]}" ;;
-            rest-d) shard_files 3 4 "${files[@]}" ;;
+            rest-a) shard_files 0 6 "${files[@]}" ;;
+            rest-b) shard_files 1 6 "${files[@]}" ;;
+            rest-c) shard_files 2 6 "${files[@]}" ;;
+            rest-d) shard_files 3 6 "${files[@]}" ;;
+            rest-e) shard_files 4 6 "${files[@]}" ;;
+            rest-f) shard_files 5 6 "${files[@]}" ;;
           esac
           mkdir -p shard-logs
           pytest_log="shard-logs/${{ matrix.shard }}-pytest.log"

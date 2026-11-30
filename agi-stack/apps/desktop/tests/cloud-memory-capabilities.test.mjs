@@ -4,7 +4,7 @@ import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const { parseCloudMemoryCapabilities } = require(
-  (process.env.CLOUD_MEMORY_CLIENT_DIST ?? '/tmp/agistack-desktop-test-dist') +
+  (process.env.CLOUD_MEMORY_CLIENT_DIST ?? '/tmp/agistack-project-knowledge-test-dist') +
     '/src/features/project-knowledge/cloudMemoryCapabilities.js',
 );
 const scope = { authority: 'cloud', tenantId: 'tenant', projectId: 'project' };

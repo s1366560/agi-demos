@@ -6,12 +6,12 @@ import { config as baseConfig, json } from './nativeKnowledgeProcessingFixtures.
 
 const require = createRequire(import.meta.url);
 const root =
-  process.env.AGISTACK_KNOWLEDGE_CAPABILITY_TEST_DIST ?? '/tmp/agistack-desktop-test-dist';
+  process.env.AGISTACK_KNOWLEDGE_CAPABILITY_TEST_DIST ?? '/tmp/agistack-project-knowledge-test-dist';
 const { loadProjectKnowledgeCapabilities } = require(
   `${root}/src/features/project-knowledge/projectKnowledgeCapabilityAuthority.js`,
 );
 const { parseDesktopCapabilitySnapshot, desktopCapability } = require(
-  `${root}/src/features/runtime/capabilitySnapshot.js`,
+  '/tmp/agistack-desktop-test-dist/src/features/runtime/capabilitySnapshot.js',
 );
 // Captured from the canonical Electron local acceptance host on 2026-09-08.
 const fixture = JSON.parse(

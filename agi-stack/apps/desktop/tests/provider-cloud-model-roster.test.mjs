@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { createTenantProvidersHttpClientV2Fixture } from './tenantProvidersOperationsV2Fixture.mjs';
+import { loadHostModule } from './transpileHostModule.mjs';
 
 const require = createRequire(import.meta.url);
 const dist = '/tmp/agistack-desktop-test-dist/src';
@@ -15,11 +16,8 @@ const {
   providerMutationForActiveState,
   providerMutationFromDraft,
 } = require(`${dist}/features/settings/providerManagementModel.js`);
-const { normalizeProviderCatalogV2 } = require(
-  `${dist}/plugins/desktopTenantProvidersResponseContractV2.js`
-);
-const { normalizeManagedLlmProviderV2 } = require(
-  `${dist}/plugins/desktopTenantProvidersResponseContractV2.js`
+const { normalizeProviderCatalogV2, normalizeManagedLlmProviderV2 } = loadHostModule(
+  'plugins/desktopTenantProvidersResponseContractV2.ts',
 );
 const { workspaceRuntimeModelOptions } = require(
   `${dist}/features/settings/workspaceRuntimeProviderModel.js`
@@ -27,7 +25,7 @@ const { workspaceRuntimeModelOptions } = require(
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { I18nProvider } = require(`${dist}/i18n.js`);
-const { ProviderModelsPanel } = require(`${dist}/features/settings/ProviderModelsPanel.js`);
+const { ProviderModelsPanel } = loadHostModule('features/settings/ProviderModelsPanel.tsx');
 const repo = fileURLToPath(new URL('../../../..', import.meta.url));
 // Exercise the actual Python response builder and validator, not a mirrored TS-only payload.
 const fixture = JSON.parse(
