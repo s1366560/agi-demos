@@ -230,6 +230,21 @@
       ]
     },
     {
+      "name": "knowledge.list-communities",
+      "abi": "mcp.stdio",
+      "description": "Run the signed list-communities command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.knowledge.communities.list"
+      ]
+    },
+    {
       "name": "knowledge.entity-types",
       "abi": "mcp.stdio",
       "description": "Run the signed entity-types command outside the host process.",
@@ -444,6 +459,21 @@
         "type": "object"
       },
       "tool": "knowledge.list-entities"
+    },
+    {
+      "id": "list-communities",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "app.knowledge.communities.list"
+      ],
+      "accepts_input": true,
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "knowledge.list-communities"
     },
     {
       "id": "entity-types",
@@ -790,6 +820,31 @@
       "style": {
         "path": "ui/entities.css",
         "digest": "sha256:df041cb2ba6b9db5ed3fc210718e75391bf0f68c3967b95ca5931f0130cb2dc9"
+      },
+      "workbench": true
+    },
+    {
+      "id": "communities",
+      "title": "Communities",
+      "routes": [
+        "/communities",
+        "/project/:projectId/communities",
+        "/tenant/:tenantId/project/:projectId/communities"
+      ],
+      "targets": [
+        "web",
+        "desktop-renderer"
+      ],
+      "commands": [
+        "list-communities"
+      ],
+      "query_params": [
+        "limit",
+        "offset"
+      ],
+      "entry": {
+        "path": "ui/communities.js",
+        "digest": "sha256:f80b3a9c77e32cd033b8437e66b7665e0ca4b227c8948c8cf50bca607bb8d71d"
       },
       "workbench": true
     },

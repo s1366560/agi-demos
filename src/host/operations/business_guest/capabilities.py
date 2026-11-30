@@ -34,6 +34,7 @@ from plugins.business.environments.backend.interaction_channel import (
 from plugins.business.environments.backend.inventory_operations import inventory
 from plugins.business.environments.backend.package_sandbox_operations import SANDBOX_OPERATIONS
 from plugins.business.environments.backend.pool_operations import control, read, set_tier
+from plugins.business.knowledge.backend.community_queries import COMMUNITY_OPERATIONS
 from plugins.business.knowledge.backend.entity_queries import ENTITY_OPERATIONS
 from plugins.business.knowledge.backend.graph_queries import read_graph, read_subgraph
 from plugins.business.knowledge.backend.memory_maintenance import (
@@ -68,6 +69,7 @@ CAPABILITIES: dict[str, Any] = {
     "app.workspace.directory.read": read_directory_operation,
     "app.workspace.detail.read": read_workspace_operation,
     **ENTITY_OPERATIONS,
+    **COMMUNITY_OPERATIONS,
     "app.knowledge.search": search,
     "app.knowledge.graph.read": read_graph,
     "app.knowledge.graph.subgraph": read_subgraph,

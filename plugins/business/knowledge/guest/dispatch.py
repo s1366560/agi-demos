@@ -11,6 +11,7 @@ TOOLS = {
     "knowledge.read-memory": "app.knowledge.memories.read",
     "knowledge.save-memory": "app.knowledge.memories.write",
     "knowledge.list-entities": "app.knowledge.entities.list",
+    "knowledge.list-communities": "app.knowledge.communities.list",
     "knowledge.entity-types": "app.knowledge.entities.types",
     "knowledge.entity-relationships": "app.knowledge.entities.relationships",
     "knowledge.delete-memory": "app.knowledge.memories.delete",
