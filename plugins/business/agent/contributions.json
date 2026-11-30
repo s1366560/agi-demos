@@ -1257,7 +1257,7 @@
       ],
       "style": {
         "path": "ui/chat-web.css",
-        "digest": "sha256:301475d25d7be8501232311d8d1845bfeb9c5ca7cb0c9f4d3df8b8846917c605"
+        "digest": "sha256:1fb2208bb5ec2fd6d871fc314934da2dc549020d0bed6c5359f1b769a795a79f"
       },
       "workbench": true,
       "sidebar": {
