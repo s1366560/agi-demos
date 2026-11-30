@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { message, Popconfirm } from 'antd';
 import { StopCircle, RotateCcw, Send, X } from 'lucide-react';
 
-import { agentService } from '@/services/agentService';
+import { agentService } from '../../../signed/chatContextAuthority';
 
 interface SubAgentActionsProps {
   subagentId: string;

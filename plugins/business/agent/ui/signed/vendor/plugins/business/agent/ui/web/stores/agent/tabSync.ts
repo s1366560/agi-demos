@@ -5,7 +5,7 @@
  * Subscribes to BroadcastChannel messages to keep state consistent across tabs.
  */
 
-import { logger } from '../../../../../../../../../../../../../web/src/utils/logger';
+import { logger } from '@memstack/plugin-sdk/page';
 import { tabSync, type TabSyncMessage } from '../../../../../../../../../../../../../web/src/utils/tabSync';
 
 import { useConversationsStore } from './conversationsStore';

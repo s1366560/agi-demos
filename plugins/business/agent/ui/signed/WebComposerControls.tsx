@@ -1,14 +1,14 @@
-import type { CommandInfo, SkillResponse, SlashItem } from '../../../../../web/src/types/agent';
+import type { CommandInfo, SkillResponse, SlashItem } from '@memstack/plugin-sdk/page';
 import { usePageVoiceControls } from './WebVoiceControls';
 import {readChatCatalog} from './chatCatalog';
 import { LlmOverrideView } from '../web/chat/LlmOverrideView';
-import type { LLMConfigOverrides } from '../../../../../web/src/types/memory';
+import type { LLMConfigOverrides } from '@memstack/plugin-sdk/page';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BookOpen, ListChecks, Paperclip, Terminal, Zap } from 'lucide-react';
 
 import type { RichPageContext } from '../../../../../sdk/memstack-plugin-sdk/src/pageRuntime';
-import type { PromptTemplateData } from '../../../../../web/src/services/templateService';
+import type { PromptTemplateData } from '@memstack/plugin-sdk/page';
 import { AttachmentChip } from '../web/chat/AttachmentChip';
 import { ComposerPlusMenuView, type MenuEntry } from '../web/chat/ComposerPlusMenuView';
 import { ModelSwitchView } from '../web/chat/ModelSwitchView';

@@ -9,7 +9,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { Tooltip } from 'antd';
-import type { LayoutMode } from '@/stores/layoutMode';
+import type { LayoutMode } from '../../signed/layoutMode';
 
 const ALL_MODES: Array<{
   key: LayoutMode;

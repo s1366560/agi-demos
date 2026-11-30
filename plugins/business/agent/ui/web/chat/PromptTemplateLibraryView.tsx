@@ -26,9 +26,9 @@ import {
   Loader2,
 } from "lucide-react";
 
-import type { PromptTemplateData } from "@/services/templateService";
+import type { PromptTemplateData } from "@memstack/plugin-sdk/page";
 
-import { VariableInputModal } from "../../../../../../web/src/components/agent/chat/VariableInputModal";
+import { VariableInputModal } from "../../signed/views/VariableInputModal";
 
 export interface PromptTemplate {
   id: string;

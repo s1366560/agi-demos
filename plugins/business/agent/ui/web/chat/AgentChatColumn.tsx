@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { GripHorizontal } from 'lucide-react';
-import { Resizer } from '@/components/layout/Resizer';
+import { Resizer } from '../../../../../../sdk/memstack-plugin-sdk/ui/Resizer';
 
 interface ChatColumnProps {
   header?: ReactNode;

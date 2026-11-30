@@ -3,19 +3,21 @@ import type {
   TenantAgentConfig,
   UpdateTenantAgentConfigRequest,
   HookCatalogEntry,
-} from '../../../../../web/src/types/agent';
+} from '@memstack/plugin-sdk/page';
 import type {
   TraceChainDTO,
   TenantSubAgentRunListDTO,
   TenantActiveRunCountDTO,
-} from '../../../../../web/src/types/multiAgent';
-import type { SystemInfoResponse } from '../../../../../web/src/services/systemService';
+} from '@memstack/plugin-sdk/page';
+import type { SystemInfoResponse } from '@memstack/plugin-sdk/page';
 
 export const read = <T>(view: string, signal?: AbortSignal) =>
   invoke<T>('dashboard-read', { view }, { signal });
+export type { SystemInfoResponse, TenantAgentConfig, UpdateTenantAgentConfigRequest, HookCatalogEntry };
 export const traceAPI = {
-  listTenantRuns: () => read<TenantSubAgentRunListDTO>('runs'),
-  getTenantActiveRunCount: () => read<TenantActiveRunCountDTO>('active'),
+  listTenantRuns: (_tenantId?: string, _options?: { limit?: number }) =>
+    read<TenantSubAgentRunListDTO>('runs'),
+  getTenantActiveRunCount: (_tenantId?: string) => read<TenantActiveRunCountDTO>('active'),
   getTraceChain: (conversation_id: string, trace_id: string, signal?: AbortSignal) =>
     invoke<TraceChainDTO>('dashboard-trace', { conversation_id, trace_id }, { signal }),
 };

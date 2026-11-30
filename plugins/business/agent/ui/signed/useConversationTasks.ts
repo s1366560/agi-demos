@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import type { AgentTask } from "../../../../../web/src/types/agent";
+import type { AgentTask } from "@memstack/plugin-sdk/page";
 import { invoke } from "./reviewAuthority";
 
 /**

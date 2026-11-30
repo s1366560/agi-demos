@@ -4,7 +4,7 @@ import type { PendingRequest } from "./useInteractions";
 import { useTranslation } from "react-i18next";
 import { InlineHITLCard } from "../web/hitl/InlineHITLCard";
 import { toEnvVarData } from "../web/transcript/messageBubble/inlineEvents";
-import type { TimelineEvent } from "../../../../../web/src/types/agent";
+import type { TimelineEvent } from "@memstack/plugin-sdk/page";
 import { A2UISurfaceRenderer } from "../web/canvas/A2UISurfaceRenderer";
 import { ToolResultDisplay } from "../web/chat/ToolResultDisplay";
 import {

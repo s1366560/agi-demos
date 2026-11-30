@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { ConfigProvider, Modal, theme } from 'antd';
-import { darkTheme, lightTheme } from '../../../../../web/src/theme/antdTheme';
+import { darkTheme, lightTheme } from '@memstack/plugin-sdk/page';
 import { useHostAppearance } from './useHostAppearance';
 import zhCN from 'antd/es/locale/zh_CN';
 import enUS from 'antd/es/locale/en_US';

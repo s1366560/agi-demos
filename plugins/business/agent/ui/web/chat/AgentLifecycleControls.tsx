@@ -1,6 +1,6 @@
 import { Loader2, PauseCircle, Play, RefreshCw, Square } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { LazyPopconfirm, LazyTooltip } from '@/components/ui/lazyAntd';
+import { LazyPopconfirm, LazyTooltip } from '../../signed/chatAnt';
 
 export type ActorAction = 'pause' | 'resume' | 'stop' | 'restart';
 

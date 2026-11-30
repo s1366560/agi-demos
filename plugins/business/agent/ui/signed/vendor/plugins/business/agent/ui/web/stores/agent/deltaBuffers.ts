@@ -10,10 +10,10 @@
  */
 
 import { appendSSEEventToTimeline } from '../../../../../../../../../../../../../web/src/utils/sseEventAdapter';
-import { coalesceToolCallDrafts } from '../../../../../../../../../../../../../web/src/utils/toolCallTimeline';
+import { coalesceToolCallDrafts } from '@memstack/plugin-sdk/page';
 
-import type { AgentEvent, ActDeltaEventData } from '../../../../../../../../../../../../../web/src/types/agent';
-import type { ConversationState } from '../../../../../../../../../../../../../web/src/types/conversationState';
+import type { AgentEvent, ActDeltaEventData } from '@memstack/plugin-sdk/page';
+import type { ConversationState } from '@memstack/plugin-sdk/page';
 
 /**
  * Token delta batching configuration

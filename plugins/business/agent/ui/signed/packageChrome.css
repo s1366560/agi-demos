@@ -1,7 +1,7 @@
-/* Package-owned chrome. Host appearance is injected at runtime; these bytes are not scraped from web/src/index.css. */
+/* Package-owned chrome. Host appearance is injected at runtime. */
 @theme {
   /* ========================================================================
-     * COLOR PALETTE  (source of truth: web/src/theme/tokens.ts)
+     * COLOR PALETTE  (source of truth: the page SDK theme tokens)
      * Primary: monochrome — #f2f2f2 (dark) / #262626 (light, AA on white).
      * Brand shim: `blue-*` utilities are remapped to the gray scale so the
      * legacy ~2000 `blue-*` call sites render the brand color without edits.

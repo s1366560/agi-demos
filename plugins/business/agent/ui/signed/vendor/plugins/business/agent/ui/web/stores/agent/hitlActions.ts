@@ -1,4 +1,4 @@
-import { getWebOperationAvailabilityV2 } from '../../../../../../../../../../../../../web/src/plugins/webOperationAdmissionV2';
+import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
 /**
  * HITL (Human-In-The-Loop) response actions extracted from agentV3.ts.
  *
@@ -22,8 +22,8 @@ import { useTimelineStore } from '../../../../../../../../../web/stores/agent/ti
 
 import type { DeltaBufferState } from './deltaBuffers';
 import type { AgentV3State } from './types';
-import type { AgentStreamHandler, TimelineEvent, Message } from '../../../../../../../../../../../../../web/src/types/agent';
-import type { ConversationState } from '../../../../../../../../../../../../../web/src/types/conversationState';
+import type { AgentStreamHandler, TimelineEvent, Message } from '@memstack/plugin-sdk/page';
+import type { ConversationState } from '@memstack/plugin-sdk/page';
 import type { StoreApi } from 'zustand';
 
 /**

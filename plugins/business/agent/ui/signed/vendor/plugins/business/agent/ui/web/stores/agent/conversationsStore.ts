@@ -1,4 +1,4 @@
-import { getWebOperationAvailabilityV2 } from '../../../../../../../../../../../../../web/src/plugins/webOperationAdmissionV2';
+import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
 /**
  * Conversations Store - Split from monolithic agent store.
  *
@@ -35,7 +35,7 @@ import type {
   Conversation,
   ConversationStatus,
   CreateConversationRequest,
-} from '../../../../../../../../../../../../../web/src/types/agent';
+} from '@memstack/plugin-sdk/page';
 
 /**
  * Conversations Store State

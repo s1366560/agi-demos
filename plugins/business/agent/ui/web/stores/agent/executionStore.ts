@@ -26,7 +26,7 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 
 /* eslint-disable @typescript-eslint/no-deprecated -- WorkPlan remains for legacy execution events. */
-import type { WorkPlan, TimelineStep, ToolExecution, ToolCall } from '@/types/agent';
+import type { WorkPlan, TimelineStep, ToolExecution, ToolCall } from '@memstack/plugin-sdk/page';
 
 /**
  * Step status type

@@ -8,8 +8,8 @@
 
 import { useTranslation } from 'react-i18next';
 
-import { formatDateTime, formatDistanceToNow, formatTimeOnly } from '@/utils/date';
-import { getOptionDescriptionText, getOptionLabelText } from '@/utils/hitlOptionDisplay';
+import { formatDateTime, formatDistanceToNow, formatTimeOnly } from '@memstack/plugin-sdk/page';
+import { getOptionDescriptionText, getOptionLabelText } from '../../hitl/hitlOptionDisplay';
 
 /**
  * TimeBadge - Natural time display component with semantic time element

@@ -1,7 +1,7 @@
-import type { TimelineEvent } from "../../../../../web/src/types/agent";
+import type { TimelineEvent } from "@memstack/plugin-sdk/page";
 
-import { coalesceToolCallDrafts } from "../../../../../web/src/utils/toolCallTimeline";
-import { normalizeExecutionSummary } from "../../../../../web/src/utils/executionSummary";
+import { coalesceToolCallDrafts } from "@memstack/plugin-sdk/page";
+import { normalizeExecutionSummary } from "@memstack/plugin-sdk/page";
 import {
   filterAutomaticPermissionEvents,
   mergeHITLResponseEvents,

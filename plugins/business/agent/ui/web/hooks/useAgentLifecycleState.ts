@@ -1,7 +1,7 @@
 import {
   getWebOperationAvailabilityV2,
   subscribeWebOperationAvailabilityV2,
-} from '@/plugins/webOperationAdmissionV2';
+} from '@memstack/plugin-sdk/page';
 /**
  * React hook for subscribing to Agent lifecycle state changes via WebSocket.
  *
@@ -31,11 +31,22 @@ import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import { useTranslation } from 'react-i18next';
 
-import { useAuthStore } from '@/stores/auth';
+import type { LifecycleStateData, LifecycleStatus } from '@memstack/plugin-sdk/page';
 
-import { agentService } from '@/services/agentService';
-
-import type { LifecycleStateData, LifecycleStatus } from '@/types/agent';
+// A signed page does not open the host websocket or read the host session.
+const token: string | null = null;
+const agentService = {
+  connectSession: (): Promise<never> => Promise.reject(new Error('page_lifecycle_unavailable')),
+  assertSession: (_operation: never): void => undefined,
+  isConnected: (): boolean => false,
+  subscribeLifecycleState: (
+    _projectId: string,
+    _tenantId: string,
+    _onState: (state: LifecycleStateData) => void,
+    _operation: never,
+  ): (() => void) => () => undefined,
+  onStatusChange: (_listener: (status: string) => void): (() => void) => () => undefined,
+};
 
 // Global lock to prevent duplicate subscriptions in React StrictMode
 const globalSubscriptionLock = new WeakMap<object, Map<string, symbol>>();

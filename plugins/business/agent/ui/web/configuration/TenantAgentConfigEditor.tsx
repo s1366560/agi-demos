@@ -15,10 +15,10 @@ import {
   message,
 } from 'antd';
 
-import { agentConfigService, TenantAgentConfigError } from '@business/agent/ui/web/services/agentConfigService';
-import { systemService, type SystemInfoResponse } from '@/services/systemService';
+import { agentConfigService, TenantAgentConfigError } from '../services/agentConfigService';
+import { systemService, type SystemInfoResponse } from '../../signed/dashboardAuthority';
 
-import { LoadingOverlay } from '@/components/common/Spinner';
+import { LoadingOverlay } from '../../../../../../sdk/memstack-plugin-sdk/ui/Spinner';
 
 import {
   buildRuntimeHooks,
@@ -40,7 +40,7 @@ import type {
   RuntimeHookConfig,
   TenantAgentConfig,
   UpdateTenantAgentConfigRequest,
-} from '@/types/agent';
+} from '@memstack/plugin-sdk/page';
 
 const { TextArea } = Input;
 const { Text } = Typography;

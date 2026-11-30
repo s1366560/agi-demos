@@ -18,11 +18,11 @@ import { useMemo } from 'react';
 import { useAgentState, useActiveToolCalls } from '../stores/agent/executionStore';
 import { useIsStreaming } from '../stores/agent/streamingStore';
 import { useTimelineCount } from '../stores/agent/timelineStore';
-import { useSandboxStore } from '@business/environments/ui/web/stores/sandbox';
+import { useSandboxStore } from '../../signed/vendor/plugins/business/environments/ui/web/stores/sandbox';
 
 import { useAgentLifecycleState } from './useAgentLifecycleState';
 
-import type { LifecycleStateData } from '@/types/agent';
+import type { LifecycleStateData } from '@memstack/plugin-sdk/page';
 
 /**
  * Project Agent Lifecycle State (matches LifecycleState with 'uninitialized' added)

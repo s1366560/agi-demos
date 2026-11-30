@@ -2,13 +2,23 @@ import type {
   ActivityReadState,
   ProjectMyWorkResponse,
   UpdateActivityReadStateRequest,
-} from '../../../../../web/src/services/projectWorkService';
+} from '@memstack/plugin-sdk/page';
 import type {
   ChangeSnapshot,
   GetChangesOptions,
-} from '../../../../../web/src/services/runReviewService';
-import type { RunSummary } from '../../../../../web/src/services/projectWorkService';
+} from '@memstack/plugin-sdk/page';
+import type { ChangeScope, RunSummary } from '@memstack/plugin-sdk/page';
 import type { RichPageCallOptions } from '../../../../../sdk/memstack-plugin-sdk/src/pageRuntime';
+
+export type {
+  ActivityReadState,
+  ChangeScope,
+  ChangeSnapshot,
+  GetChangesOptions,
+  ProjectMyWorkResponse,
+  RunSummary,
+  UpdateActivityReadStateRequest,
+};
 
 export function invoke<T>(
   command: string,

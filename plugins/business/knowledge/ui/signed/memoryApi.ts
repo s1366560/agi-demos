@@ -1,5 +1,5 @@
 import type {} from '../../../../../sdk/memstack-plugin-sdk/src/pageRuntime';
-import type { MemoryListResponse, Memory, MemoryUpdate } from '../../../../../web/src/types/memory';
+import type { MemoryListResponse, Memory, MemoryUpdate } from '@memstack/plugin-sdk/page';
 
 const host = window.memstack;
 let previous: string | undefined;

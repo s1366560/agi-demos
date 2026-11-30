@@ -1,7 +1,7 @@
 import {
   getWebOperationAvailabilityV2,
   subscribeWebOperationAvailabilityV2,
-} from '../../../../../../../../../../../../web/src/plugins/webOperationAdmissionV2';
+} from '@memstack/plugin-sdk/page';
 
 interface TerminalScope {
   activeProjectId: string | null;

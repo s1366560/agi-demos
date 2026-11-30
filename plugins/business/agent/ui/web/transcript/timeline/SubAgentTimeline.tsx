@@ -36,7 +36,7 @@ import {
   Info,
 } from 'lucide-react';
 
-import { useAgentV3Store } from '@business/agent/ui/web/stores/agentV3';
+import { useAgentV3Store } from '../../../signed/vendor/plugins/business/agent/ui/web/stores/agentV3';
 import {
   SUBAGENT_SESSION_SPAWNED_FALLBACK,
   SUBAGENT_UNKNOWN_ERROR_FALLBACK,
@@ -55,7 +55,7 @@ import {
   ERROR_PATTERNS,
 } from './subagentUtils';
 
-import type { TimelineEvent } from '@/types/agent';
+import type { TimelineEvent } from '@memstack/plugin-sdk/page';
 
 export interface SubAgentGroup {
   kind: 'subagent';

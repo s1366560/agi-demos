@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SessionContextRail } from '../desktop/chat/SessionContextRail';
-import { I18nProvider } from '../../../../../agi-stack/apps/desktop/src/i18n';
 import type { RunProjection } from './SelectedRunReview';
 
 function duration(run: RunProjection) {
@@ -23,7 +22,6 @@ export function DesktopRunContext({ run }: { run: RunProjection }) {
         {title}
       </button>
       {open && (
-        <I18nProvider>
           <SessionContextRail
             viewModel={{
               status: run.status,
@@ -41,7 +39,6 @@ export function DesktopRunContext({ run }: { run: RunProjection }) {
               error: run.error || null,
             }}
           />
-        </I18nProvider>
       )}
     </>
   );

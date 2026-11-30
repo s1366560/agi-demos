@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { mountTranscriptViewport } from "../../../../../agi-stack/packages/plugin-slots/src/ui/transcriptViewport";
+import { mountTranscriptViewport } from "./transcriptViewport";
 import type { Chat } from "./useChat";
 import type { TranscriptRow } from "./transcriptRows";
 

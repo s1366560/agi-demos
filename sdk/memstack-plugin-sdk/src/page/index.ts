@@ -83,3 +83,101 @@ export function invoke(
 export function getContext(): Promise<unknown> {
   return callCapability('scope', () => runtime().getContext());
 }
+
+export type {
+  RichPageCallOptions,
+  RichPageContext,
+  RichPageFileContent,
+  RichPageNavigateOptions,
+  RichPageRuntime,
+} from '../pageRuntime';
+
+export {
+  formatDateOnly,
+  formatDateTime,
+  formatDateTimeFull,
+  formatCallDuration,
+  formatDistanceToNow,
+  formatDistanceToNowCN,
+  formatDuration,
+  formatDurationVerbose,
+  formatRelativeTime,
+  formatTimeOnly,
+} from './dates';
+export { logger } from './logger';
+export {
+  getWebOperationAvailabilityV2,
+  runWebOperationV2,
+  subscribeWebOperationAvailabilityV2,
+  WebOperationCleanupErrorV2,
+} from './operation';
+export type { PageOperationGeneration, WebOperationContextV2 } from './operation';
+export { onTenantScopeRetired, retireTenantScope } from './scope';
+export { colors, darkTheme, lightTheme } from './theme/antdTheme';
+export type { ThemeConfig } from './theme/antdTheme';
+export { coalesceToolCallDrafts, getPersistedToolStatus } from './toolCallTimeline';
+export { normalizeExecutionSummary } from './executionSummary';
+export type {
+  ACPConfigValue,
+  ACPConfigValueType,
+  ACPRunnerPool,
+  ACPRunnerTokenResponse,
+  ACPTransport,
+  TenantExternalACPAgent,
+  UpsertACPRunnerPoolRequest,
+} from './types/acp';
+export { ACP_SECRET_UNCHANGED_SENTINEL } from './types/acp';
+export type {
+  ActivityReadReceipt,
+  ActivityReadState,
+  ActiveAgentRun,
+  ActiveModelCapabilities,
+  ChangeFile,
+  ChangeHunk,
+  ChangeLine,
+  ChangeScope,
+  ChangeSnapshot,
+  ChangeSnapshotStatus,
+  GetChangesOptions,
+  ProjectMyWorkResponse,
+  ProjectStats,
+  ProjectWorkGroup,
+  ProjectWorkItem,
+  ProjectWorkStatus,
+  PromptTemplateData,
+  RecentSkill,
+  RunInputAllowedAction,
+  RunInputDelivery,
+  RunSummary,
+  SessionDetailViewModel,
+  SessionStage,
+  SystemInfoResponse,
+  TaskSseEvent,
+  TaskStreamHandlers,
+  TemplateVariable,
+  TrendingEntity,
+  UpdateActivityReadStateRequest,
+} from './viewModels';
+
+export type * from './types/agent';
+export type { LLMConfigOverrides, Memory, MemoryListResponse, MemoryUpdate } from './types/memory';
+export {
+  MAX_CONCURRENT_STREAMING_CONVERSATIONS,
+  createDefaultConversationState,
+  getHITLSummaryFromState,
+} from './types/conversationState';
+export type {
+  ConversationState,
+  CostTrackingState,
+  HITLSummary,
+} from './types/conversationState';
+export type {
+  ClarificationResponseData,
+  DecisionResponseData,
+  EnvVarRequestData,
+  EnvVarResponseData,
+  HITLResponseData,
+  HITLType,
+  PermissionResponseData,
+} from './types/hitl.unified';
+export type { UnknownError } from './types/common';

@@ -1,11 +1,13 @@
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import tailwind from '@tailwindcss/postcss';
 import postcss from 'postcss';
 import { fileURLToPath } from 'node:url';
 import { buildPackagePages } from '../../../../../sdk/memstack-plugin-sdk/buildPages.mjs';
 
 const local = (name) => fileURLToPath(new URL(name, import.meta.url));
+const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
 await buildPackagePages({
   root: local('../../'),
   sourceDirectory: 'ui/signed',
@@ -21,43 +23,12 @@ await buildPackagePages({
       name: 'cluster-runtime',
       setup(build) {
         const require = createRequire(import.meta.url);
+        build.onResolve({ filter: /^@memstack\/plugin-sdk\/page$/ }, () => ({
+          path: join(repoRoot, 'sdk/memstack-plugin-sdk/src/page/index.ts'),
+        }));
         build.onResolve(
           { filter: /^(react|react-dom|react-i18next|i18next)(\/.*)?$/ },
           ({ path }) => ({ path: require.resolve(path) }),
-        );
-        build.onResolve({ filter: /^@\/vendor\/kasmvnc\// }, ({ path }) => ({
-          path: local('../../../../../web/src/' + path.slice(2)),
-        }));
-        const aliases = {
-          '../services/poolService': './signedPoolService.ts',
-          '@/utils/logger': '../../../../../web/src/utils/logger.ts',
-          '@/components/common/StatusTag': '../../../../../web/src/components/common/StatusTag.tsx',
-          '@desktop/api/client': '../../../../../agi-stack/apps/desktop/src/api/desktopApiError.ts',
-          '@/stores/project': './instanceWizardScope.ts',
-          '@/stores/tenant': './instanceWizardScope.ts',
-          '@business/workspace/ui/web/stores/workspace': './instanceWizardScope.ts',
-          '@/utils/date': '../../../../../sdk/memstack-plugin-sdk/ui/localDate.ts',
-          '@/utils/confirmAction': '../../../../../sdk/memstack-plugin-sdk/ui/confirmAction.ts',
-          '@/components/ui/lazyAntd': '../../../../../web/src/components/ui/lazyAntd.tsx',
-          '@/components/common/SkeletonLoader':
-            '../../../../../web/src/components/common/SkeletonLoader.tsx',
-          '@/hooks/useUnsavedChangesWarning':
-            '../../../../../web/src/hooks/useUnsavedChangesWarning.ts',
-          '../services/deployService': './deploymentService.ts',
-          './deployProgressStream': './deploymentService.ts',
-          '../services/instanceTemplateService': './templateService.ts',
-          '../stores/geneMarket': './instanceWizardScope.ts',
-          '../stores/instance': './instanceWizardScope.ts',
-
-          '@/plugins/webOperationAdmissionV2': './operationScope.ts',
-          '@/utils/tokenResolver': './isolatedTransport.ts',
-          '@/services/client/urlUtils': './isolatedTransport.ts',
-          '@business/environments/ui/web/services/sandboxWebSocketUtils': './isolatedTransport.ts',
-          '@/hooks/useThemeColor': './themeColors.ts',
-          '@/components/common/Spinner': '../../../../../web/src/components/common/Spinner.tsx',
-        };
-        build.onResolve({ filter: /^(?:@(?:business|desktop)?\/|\.\.?\/)/ }, ({ path }) =>
-          aliases[path] ? { path: local(aliases[path]) } : undefined,
         );
         build.initialOptions.define = {
           ...build.initialOptions.define,
@@ -75,12 +46,6 @@ await buildPackagePages({
             return { contents: result.css, loader: 'css' };
           },
         );
-        build.onResolve({ filter: /^@desktop\/i18n$/ }, () => ({
-          path: local('./desktopI18n.tsx'),
-        }));
-        build.onResolve({ filter: /^\.\.\/services\/clusterService$/ }, () => ({
-          path: local('./clusterService.ts'),
-        }));
       },
     },
   ],

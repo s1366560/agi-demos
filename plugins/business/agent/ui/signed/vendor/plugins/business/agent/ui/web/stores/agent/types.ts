@@ -5,9 +5,9 @@
  */
 
 import type { FileMetadata } from '../../../../../environments/ui/web/services/sandboxUploadService';
-import type { ActEventData, AgentEvent, Conversation, ObserveEventData } from '../../../../../../../../../../../../../web/src/types/agent';
-import type { ConversationState, HITLSummary } from '../../../../../../../../../../../../../web/src/types/conversationState';
-import type { LLMConfigOverrides } from '../../../../../../../../../../../../../web/src/types/memory';
+import type { ActEventData, AgentEvent, Conversation, ObserveEventData } from '@memstack/plugin-sdk/page';
+import type { ConversationState, HITLSummary } from '@memstack/plugin-sdk/page';
+import type { LLMConfigOverrides } from '@memstack/plugin-sdk/page';
 
 /**
  * Additional handlers that can be injected into sendMessage

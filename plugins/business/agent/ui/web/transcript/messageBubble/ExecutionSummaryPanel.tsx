@@ -7,8 +7,8 @@ import type React from 'react';
 
 import { useTranslation } from 'react-i18next';
 
-import { useLocaleNumberFormat } from '@/i18n/formatters';
-import { normalizeExecutionSummary } from '@/utils/executionSummary';
+import { useLocaleNumberFormat } from '../../../../../../../sdk/memstack-plugin-sdk/ui/formatters';
+import { normalizeExecutionSummary } from '@memstack/plugin-sdk/page';
 
 const COUNT_FORMATTER_FALLBACK = new Intl.NumberFormat('en-US');
 const SUMMARY_PILL_CLASSES =

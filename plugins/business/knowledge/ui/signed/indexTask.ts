@@ -1,4 +1,4 @@
-import type { TaskStreamHandlers } from '../../../../../web/src/services/taskStream';
+import type { TaskStreamHandlers } from '@memstack/plugin-sdk/page';
 
 export function subscribeToTaskEvents(id: string, handlers: TaskStreamHandlers) {
   const controller = new AbortController();
@@ -29,4 +29,55 @@ export function subscribeToTaskEvents(id: string, handlers: TaskStreamHandlers) 
     controller.abort();
     clearTimeout(timer);
   };
+}
+
+export interface IndexedTaskStatus {
+  task_id: string;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  progress: number;
+  message: string;
+  result?: unknown;
+  error?: string;
+}
+
+function taskStatus(id: string, raw: string, fallback: IndexedTaskStatus['status']): IndexedTaskStatus {
+  const data = JSON.parse(raw) as {
+    id?: string;
+    status?: string;
+    progress?: number;
+    message?: string;
+    result?: unknown;
+    error?: string;
+  };
+  const status = (data.status ?? fallback).toLowerCase();
+  const normalized: IndexedTaskStatus['status'] =
+    status === 'completed' || status === 'failed' || status === 'running' || status === 'pending'
+      ? status
+      : fallback;
+  return {
+    task_id: data.id ?? id,
+    status: normalized,
+    progress: typeof data.progress === 'number' ? data.progress : fallback === 'completed' ? 100 : 0,
+    message: data.message ?? fallback,
+    result: data.result,
+    error: data.error,
+  };
+}
+
+/** The shape memory detail used when the host pushed task events. The page polls instead. */
+export function subscribeToTask(
+  taskId: string,
+  callbacks: {
+    onProgress?: (task: IndexedTaskStatus) => void;
+    onCompleted?: (task: IndexedTaskStatus) => void;
+    onFailed?: (task: IndexedTaskStatus) => void;
+    onError?: (error: Error) => void;
+  },
+): () => void {
+  return subscribeToTaskEvents(taskId, {
+    onProgress: (event) => callbacks.onProgress?.(taskStatus(taskId, event.data, 'running')),
+    onCompleted: (event) => callbacks.onCompleted?.(taskStatus(taskId, event.data, 'completed')),
+    onFailed: (event) => callbacks.onFailed?.(taskStatus(taskId, event.data, 'failed')),
+    onError: callbacks.onError,
+  });
 }

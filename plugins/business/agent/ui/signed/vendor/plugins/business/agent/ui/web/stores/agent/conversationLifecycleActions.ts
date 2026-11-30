@@ -1,4 +1,4 @@
-import { getWebOperationAvailabilityV2 } from '../../../../../../../../../../../../../web/src/plugins/webOperationAdmissionV2';
+import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
 /**
  * Conversation lifecycle actions extracted from agentV3.ts.
  *
@@ -7,9 +7,9 @@ import { getWebOperationAvailabilityV2 } from '../../../../../../../../../../../
  */
 
 import { agentService } from '../../../../../../../../chatContextAuthority';
-import { createDefaultConversationState } from '../../../../../../../../../../../../../web/src/types/conversationState';
+import { createDefaultConversationState } from '@memstack/plugin-sdk/page';
 import { deleteConversationState } from '../../../../../../../../../../../../../web/src/utils/conversationDB';
-import { logger } from '../../../../../../../../../../../../../web/src/utils/logger';
+import { logger } from '@memstack/plugin-sdk/page';
 import { tabSync } from '../../../../../../../../../../../../../web/src/utils/tabSync';
 
 import { useConversationsStore } from './conversationsStore';
@@ -21,7 +21,7 @@ import { useStreamingStore } from '../../../../../../../../../web/stores/agent/s
 import { useTimelineStore } from '../../../../../../../../../web/stores/agent/timelineStore';
 
 import type { AgentV3State, LoadConversationsOptions } from './types';
-import type { ConversationState } from '../../../../../../../../../../../../../web/src/types/conversationState';
+import type { ConversationState } from '@memstack/plugin-sdk/page';
 import type { StoreApi } from 'zustand';
 
 function isAbortSignal(

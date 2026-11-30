@@ -9,7 +9,7 @@ import { useHostAppearance } from './useHostAppearance';
 import i18n from './boardLocale';
 import en from '../web/locales/en-US.json';
 import zh from '../web/locales/zh-CN.json';
-import { darkTheme, lightTheme } from '../../../../../web/src/theme/antdTheme';
+import { darkTheme, lightTheme } from '@memstack/plugin-sdk/page';
 import './blackboard.css';
 
 async function mount() {

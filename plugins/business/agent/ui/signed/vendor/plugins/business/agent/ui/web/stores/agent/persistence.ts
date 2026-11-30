@@ -7,7 +7,7 @@
 
 import { saveConversationState } from '../../../../../../../../../../../../../web/src/utils/conversationDB';
 
-import type { ConversationState } from '../../../../../../../../../../../../../web/src/types/conversationState';
+import type { ConversationState } from '@memstack/plugin-sdk/page';
 
 /**
  * Maximum number of conversation states to keep in memory.

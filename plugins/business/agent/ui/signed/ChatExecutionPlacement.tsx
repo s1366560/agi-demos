@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { WebComposerExecutionPlacement } from '../../../../../web/src/components/execution-target/WebComposerExecutionPlacement';
+import { WebComposerExecutionPlacement } from './views/WebComposerExecutionPlacement';
 import {
   publicDirectoryLabel,
   webComposerPlacement,
-} from '../../../../../web/src/components/execution-target/webExecutionPlacement';
+} from './views/webExecutionPlacement';
 import type { Chat } from './useChat';
 
 export function ChatExecutionPlacement({ chat }: { chat: Chat }) {

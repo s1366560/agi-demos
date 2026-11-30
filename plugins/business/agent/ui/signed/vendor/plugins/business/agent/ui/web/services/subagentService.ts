@@ -15,7 +15,7 @@ import type {
   SubAgentTemplatesResponse,
   SubAgentStatsResponse,
   SubAgentMatchResponse,
-} from '../../../../../../../../../../../../web/src/types/agent';
+} from '@memstack/plugin-sdk/page';
 
 // Use centralized HTTP client
 const api = httpClient;

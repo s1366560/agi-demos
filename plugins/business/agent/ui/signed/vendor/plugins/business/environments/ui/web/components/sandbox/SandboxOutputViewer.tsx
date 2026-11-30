@@ -27,7 +27,7 @@ import { formatTimeOnly } from '../../../../../../../../signedDate';
 
 import { ArtifactRenderer } from '../../../../../../../../../../../../../web/src/components/artifact/index';
 
-import type { Artifact } from '../../../../../../../../../../../../../web/src/types/agent';
+import type { Artifact } from '@memstack/plugin-sdk/page';
 import type { CollapseProps } from 'antd';
 
 const { Text } = Typography;

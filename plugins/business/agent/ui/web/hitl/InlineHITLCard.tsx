@@ -51,7 +51,7 @@ import type {
   DecisionAskedEventData,
   EnvVarRequestedEventData,
   PermissionAskedEventData,
-} from "@/types/agent";
+} from "@memstack/plugin-sdk/page";
 import type {
   HITLType,
   HITLResponseData,
@@ -59,7 +59,7 @@ import type {
   DecisionResponseData,
   EnvVarResponseData,
   PermissionResponseData,
-} from "@/types/hitl.unified";
+} from "@memstack/plugin-sdk/page";
 
 // =============================================================================
 // Types

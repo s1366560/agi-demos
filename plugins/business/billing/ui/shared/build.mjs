@@ -14,7 +14,7 @@ await buildPackagePages({
   plugins: [{
     name: 'billing-original-views',
     setup(build) {
-      build.initialOptions.alias = { react: fileURLToPath(new URL('./node_modules/react', import.meta.url)), 'react-dom': fileURLToPath(new URL('./node_modules/react-dom', import.meta.url)), '@desktop': fileURLToPath(new URL('../../../../../agi-stack/apps/desktop/src', import.meta.url)) };
+      build.initialOptions.alias = { react: fileURLToPath(new URL('./node_modules/react', import.meta.url)), 'react-dom': fileURLToPath(new URL('./node_modules/react-dom', import.meta.url)) };
       build.onLoad({ filter: /webBilling\.css$/ }, async ({ path }) => {
         const css = await postcss([tailwind({ base: dirname(path), optimize: true })])
           .process(await readFile(path, 'utf8'), { from: path });

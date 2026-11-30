@@ -1,5 +1,5 @@
-import { onTenantScopeRetired } from '../../../../../../../../../../../../web/src/core/tenantScopeLifecycle';
-import { getWebOperationAvailabilityV2 } from '../../../../../../../../../../../../web/src/plugins/webOperationAdmissionV2';
+import { onTenantScopeRetired } from '@memstack/plugin-sdk/page';
+import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
 /**
  * Sandbox Store - State management for sandbox terminal and tool execution
  *
@@ -20,14 +20,14 @@ import {
   buildProjectDesktopProxyPath,
   buildProjectTerminalWebSocketUrl,
 } from '../services/sandboxWebSocketUtils';
-import { logger } from '../../../../../../../../../../../../web/src/utils/logger';
+import { logger } from '@memstack/plugin-sdk/page';
 
 import { useCanvasStore } from '../../../../../../../canvasStore';
 import { beginSandboxTerminalRequestV2, terminalRequestRetired } from './sandboxTerminalRequestV2';
-import { useLayoutModeStore } from '../../../../../../../../../../../../web/src/stores/layoutMode';
+import { useLayoutModeStore } from '../../../../../../../layoutMode';
 
 import type { ToolExecution } from '../components/sandbox/SandboxOutputViewer';
-import type { Artifact, DesktopStatus, TerminalStatus } from '../../../../../../../../../../../../web/src/types/agent';
+import type { Artifact, DesktopStatus, TerminalStatus } from '@memstack/plugin-sdk/page';
 
 // Sandbox tools that should trigger panel opening
 export const SANDBOX_TOOLS = ['read', 'write', 'edit', 'glob', 'grep', 'bash'] as const;

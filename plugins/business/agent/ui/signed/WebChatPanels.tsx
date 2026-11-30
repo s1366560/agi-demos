@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, Download, Pin, PinOff, Plus, Redo2, Sparkles, Undo2, X } from 'lucide-react';
-import { TaskList } from '../../../../../web/src/components/agent/TaskList';
-import type { AgentTask } from '../../../../../web/src/types/agent';
+import { TaskList } from './views/TaskList';
+import type { AgentTask } from '@memstack/plugin-sdk/page';
 import { useCanvasStore } from './canvasStore';
 import type { RichPageContext } from '../../../../../sdk/memstack-plugin-sdk/src/pageRuntime';
 import {

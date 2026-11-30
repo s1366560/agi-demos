@@ -7,7 +7,7 @@ import { MemoryCapturedStep } from "../web/transcript/timeline/MemoryRecalledSte
 import type {
   MemoryCapturedTimelineEvent,
   MemoryRecalledTimelineEvent,
-} from "../../../../../web/src/types/agent";
+} from "@memstack/plugin-sdk/page";
 import {
   InlineEvent,
   Thought,

@@ -242,11 +242,26 @@ def test_page_sdk_is_the_only_new_host_surface() -> None:
     assert "memstack.page.handshake/1" in bridge
     assert "mountId" in bridge and "generation" in bridge
     assert PAGE_HOST_IMPORT.search(sdk) is None
+    for path in (ROOT / "sdk/memstack-plugin-sdk/src/page").rglob("*"):
+        if path.is_file():
+            assert PAGE_HOST_IMPORT.search(path.read_text(encoding="utf-8")) is None, path
+    # Emitted page bundles are one line of third-party code. `@/` inside a regex
+    # character class is not a module specifier. Source is what the gate scans.
+    emitted = (
+        ROOT / "plugins/business/agent/ui/chat-web.js",
+        ROOT / "plugins/business/workspace/ui/blackboard-web.js",
+    )
+    specifier = re.compile(
+        r"""(?:from|import)\s+['\"][^'\"]*(?:web/src|agi-stack/|@/|@business/|@desktop)"""
+    )
+    for path in emitted:
+        assert specifier.search(path.read_text(encoding="utf-8", errors="replace")) is None
     found = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "plugins/business").rglob("*")
         if path.suffix in {".ts", ".tsx", ".mjs", ".js"}
         and "node_modules" not in path.parts
+        and path.name not in {"chat-web.js", "blackboard-web.js"}
         and PAGE_HOST_IMPORT.search(path.read_text(encoding="utf-8", errors="replace"))
     }
     baseline = {

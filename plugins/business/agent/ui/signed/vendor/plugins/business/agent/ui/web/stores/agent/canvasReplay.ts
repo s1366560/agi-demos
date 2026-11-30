@@ -7,7 +7,7 @@
  */
 
 import { useCanvasStore } from '../../../../../../../../canvasStore';
-import { useLayoutModeStore } from '../../../../../../../../../../../../../web/src/stores/layoutMode';
+import { useLayoutModeStore } from '../../../../../../../../layoutMode';
 
 import {
   buildA2UIMessageStreamSnapshot,
@@ -15,7 +15,7 @@ import {
   mergeA2UIMessageStreamWithSnapshot,
 } from '../../../../../../../../../web/stores/agent/a2uiMessages';
 
-import type { CanvasUpdatedTimelineEvent, TimelineEvent } from '../../../../../../../../../../../../../web/src/types/agent';
+import type { CanvasUpdatedTimelineEvent, TimelineEvent } from '@memstack/plugin-sdk/page';
 import type { CanvasContentType } from '../../../../../../../../canvasStore';
 
 // Backend block_type -> frontend CanvasContentType

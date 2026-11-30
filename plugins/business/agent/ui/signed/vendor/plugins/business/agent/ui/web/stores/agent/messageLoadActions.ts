@@ -1,4 +1,4 @@
-import { getWebOperationAvailabilityV2 } from '../../../../../../../../../../../../../web/src/plugins/webOperationAdmissionV2';
+import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
 /**
  * Message loading actions extracted from agentV3.ts.
  *
@@ -12,10 +12,10 @@ import { httpClient } from '../../../../../../../../../../../../../web/src/servi
 import {
   type ConversationState,
   createDefaultConversationState,
-} from '../../../../../../../../../../../../../web/src/types/conversationState';
+} from '@memstack/plugin-sdk/page';
 import { loadConversationState, saveConversationState } from '../../../../../../../../../../../../../web/src/utils/conversationDB';
-import { logger } from '../../../../../../../../../../../../../web/src/utils/logger';
-import { coalesceToolCallDrafts } from '../../../../../../../../../../../../../web/src/utils/toolCallTimeline';
+import { logger } from '@memstack/plugin-sdk/page';
+import { coalesceToolCallDrafts } from '@memstack/plugin-sdk/page';
 import { useContextStore } from '../../../../../../../web/src/stores/contextStore';
 
 import { replayCanvasEventsFromTimeline } from './canvasReplay';
@@ -43,7 +43,7 @@ import type {
   Message,
   SubscribeOptions,
   TimelineEvent,
-} from '../../../../../../../../../../../../../web/src/types/agent';
+} from '@memstack/plugin-sdk/page';
 import type { StoreApi } from 'zustand';
 
 export interface MessageLoadActionDeps {

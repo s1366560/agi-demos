@@ -1,4 +1,4 @@
-import type { Artifact } from '../../../../../../../../../../../../web/src/types/agent';
+import type { Artifact } from '@memstack/plugin-sdk/page';
 
 export type CanvasFileSource = 'sandbox' | 'artifacts';
 export type CanvasFileNodeKind = 'directory' | 'file';
