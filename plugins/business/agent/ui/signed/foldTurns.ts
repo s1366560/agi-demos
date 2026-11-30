@@ -4,7 +4,7 @@ import {
   computeTurns,
   isTurnPlaceholder,
 } from "../web/transcript/message/turnFolding";
-import type { TimelineEvent } from "@/types/agent";
+import type { TimelineEvent } from "../../../../../web/src/types/agent";
 
 import type { TranscriptRow } from "./transcriptRows";
 

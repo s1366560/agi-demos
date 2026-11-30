@@ -9,7 +9,16 @@ import { buildPackagePages } from "../../../../../sdk/memstack-plugin-sdk/buildP
 
 const localRequire = createRequire(import.meta.url);
 const directory = fileURLToPath(new URL(".", import.meta.url));
-const webRoot = join(directory, '../../../../../web/src');
+const repoRoot = join(directory, "../../../../../");
+const webRoot = join(repoRoot, "web/src");
+const vendorRoot = join(directory, "vendor");
+
+// Deleted host modules that the chat page still needs live under vendor/.
+function preferRepoFile(repoRelative) {
+  return [join(vendorRoot, repoRelative), join(repoRoot, repoRelative)].find((path) =>
+    existsSync(path),
+  );
+}
 // Theme bytes live in the signed package. The host injects light/dark and language
 // when it creates the iframe; this build does not read the host stylesheet.
 const packageChrome = await readFile(join(directory, "packageChrome.css"), "utf8");
@@ -34,7 +43,8 @@ await buildPackagePages({
         build.onResolve({filter: /^@\/utils\/date$/}, () => ({path: join(directory, "signedDate.ts")}));
         // The canvas keeps its tabs and the layout in the stores of the Web workbench,
         // which the page reads through the same modules.
-        build.onResolve({filter: /^@\/stores\/(?:canvasStore|layoutMode)$/}, ({path}) => ({path: join(webRoot, path.slice(2)) + ".ts"}));
+        build.onResolve({filter: /^@\/stores\/canvasStore$/}, () => ({path: join(directory, "canvasStore.ts")}));
+        build.onResolve({filter: /^@\/stores\/layoutMode$/}, () => ({path: join(webRoot, "stores/layoutMode.ts")}));
         build.onResolve({filter: /^@\/utils\/a2uiDataModel$/}, () => ({path: join(directory, '../web/canvas/a2uiDataModel.ts')}));
         // The original transcript pieces enter the page through these host modules.
         // Only their pure parts are bundled: opening an MCP app needs the shell canvas,
@@ -44,12 +54,16 @@ await buildPackagePages({
         build.onResolve({filter: /^@\/components\/agent\/InlineHITLCard$/}, () => ({path: join(directory, '../web/hitl/InlineHITLCard.tsx')}));
         build.onResolve({filter: /^\.\/useMCPAppOpen$/}, () => ({path: join(directory, 'noMCPAppOpen.ts')}));
         build.onResolve({filter: /^@\/utils\/hitlOptionDisplay$/}, () => ({path: join(directory, '../web/hitl/hitlOptionDisplay.ts')}));
-        build.onResolve({filter: /^@\/(?:utils\/(?:toolCallTimeline|executionSummary)|i18n\/formatters|components\/agent\/results\/MultiSourceResultsCard|components\/agent\/chat\/AgentSection)$/}, ({path}) => ({
-          path: join(webRoot, path.slice(2) + (path.startsWith('@/components/') ? '.tsx' : '.ts')),
-        }));
+        build.onResolve({filter: /^@\/(?:utils\/(?:toolCallTimeline|executionSummary)|i18n\/formatters|components\/agent\/results\/MultiSourceResultsCard|components\/agent\/chat\/AgentSection)$/}, ({path}) => {
+          const suffix = path.slice(2) + (path.startsWith("@/components/") ? ".tsx" : ".ts");
+          return {path: preferRepoFile(join("web/src", suffix))};
+        });
         build.onResolve({filter: /^(?:@desktop\/|@\/components\/agent\/multiAgent\/)/}, ({path}) => {
-          const file = path.startsWith("@desktop/") ? join(directory, "../../../../../agi-stack/apps/desktop/src", path.slice(9)) : join(directory, "../../../../../web/src", path.slice(2));
-          return {path: [file, file + ".ts", file + ".tsx"].find(existsSync)};
+          const repoRelative = path.startsWith("@desktop/")
+            ? join("agi-stack/apps/desktop/src", path.slice(9))
+            : join("web/src", path.slice(2));
+          const file = preferRepoFile(repoRelative) ?? join(repoRoot, repoRelative);
+          return {path: [file, file + ".ts", file + ".tsx"].find((candidate) => existsSync(candidate))};
         });
         build.onResolve({ filter: /^(?:@\/services\/commandService|@business\/agent\/ui\/web\/services\/skillService)$/ }, () => ({path: join(directory, 'chatCatalog.ts')}));
         build.onResolve({ filter: /^@\/services\/projectStatsService$/ }, () => ({path: join(directory, 'chatProjectContext.ts')}));

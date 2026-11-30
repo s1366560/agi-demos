@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { invoke } from './reviewAuthority';
-import type { agentService as canonicalService } from '../../../../../web/src/services/agentService';
+import type { agentService as canonicalService } from './vendor/web/src/services/agentService';
 export const agentService = {
   // The comparison view reads conversations the way the canonical history lists them.
   getConversationMessages: async (conversation_id: string, _project: string, limit: number) => {
