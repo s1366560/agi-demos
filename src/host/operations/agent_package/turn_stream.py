@@ -14,8 +14,9 @@ from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBu
 type Progress = Callable[[dict[str, Any]], Awaitable[None]]
 
 
-def project_message(event: dict[str, Any], run_id: str) -> dict[str, Any] | None:
-    if event.get("run_id") != run_id:
+def project_message(event: dict[str, Any], run_id: str | None) -> dict[str, Any] | None:
+    # A subscription follows the conversation. A turn this page started stays on its run.
+    if run_id is not None and event.get("run_id") != run_id:
         return None
     kind, data = event.get("type"), event.get("data", {})
     if kind == "text_delta" and isinstance(data.get("delta"), str):
@@ -52,9 +53,7 @@ async def _actor_socket(
     outgoing: asyncio.Queue[Any] = asyncio.Queue(maxsize=16)
     incoming.put_nowait({"type": "websocket.connect"})
     with admit(user_id, tenant_id):
-        pending = cast(
-            Coroutine[Any, Any, None], app(scope, incoming.get, outgoing.put)
-        )
+        pending = cast(Coroutine[Any, Any, None], app(scope, incoming.get, outgoing.put))
         socket: asyncio.Task[None] = asyncio.create_task(pending)
         try:
             yield socket, incoming, outgoing
@@ -64,14 +63,26 @@ async def _actor_socket(
                 await asyncio.wait_for(socket, 3)
 
 
-async def _next_event(socket: asyncio.Task[None], outgoing: asyncio.Queue[Any]) -> dict[str, Any]:
+class StreamIdle(OptionalBusinessError):
+    """Nothing came for a while. The socket is still open."""
+
+
+async def _next_event(
+    socket: asyncio.Task[None],
+    outgoing: asyncio.Queue[Any],
+    idle: float = 300,
+    *,
+    distinct_idle: bool = False,
+) -> dict[str, Any]:
     while True:
         reading = asyncio.create_task(outgoing.get())
         try:
             ready, _ = await asyncio.wait(
-                {socket, reading}, timeout=300, return_when=asyncio.FIRST_COMPLETED
+                {socket, reading}, timeout=idle, return_when=asyncio.FIRST_COMPLETED
             )
             if reading not in ready:
+                if distinct_idle and socket not in ready:
+                    raise StreamIdle("stream_idle", "Agent stream timed out")
                 raise OptionalBusinessError(
                     "runtime_unavailable", "Agent stream closed or timed out"
                 )
@@ -143,7 +154,12 @@ async def stream_turn(
 
 
 async def actor_control(
-    app: Callable[..., Awaitable[None]], *, user_id: str, tenant_id: str, project_id: str, action: str
+    app: Callable[..., Awaitable[None]],
+    *,
+    user_id: str,
+    tenant_id: str,
+    project_id: str,
+    action: str,
 ) -> str:
     if action not in {"stop_agent", "restart_agent"}:
         raise OptionalBusinessError("forbidden", "Unsupported actor action")
@@ -168,3 +184,64 @@ async def actor_control(
                 if not isinstance(status, str) or status not in ("restarted", "stopping"):
                     raise OptionalBusinessError("apply_failed", "Unexpected actor response")
                 return status
+
+
+# A turn can wait minutes inside one tool. Past that, whether it still runs is read again.
+FOLLOW_IDLE_SECONDS = 60.0
+FOLLOW_FIRST_IDLE_SECONDS = 5.0
+
+
+async def stream_follow(
+    app: Callable[..., Awaitable[None]],
+    *,
+    user_id: str,
+    tenant_id: str,
+    project_id: str,
+    conversation_id: str,
+    from_time_us: int,
+    from_counter: int,
+    run_id: str,
+    revision: object,
+    progress: Progress | None,
+    first_idle: float = FOLLOW_FIRST_IDLE_SECONDS,
+    idle_after: float = FOLLOW_IDLE_SECONDS,
+) -> dict[str, Any]:
+    """Subscribe to the conversation the way the workbench does when a turn is already running."""
+    del project_id
+    async with _actor_socket(app, user_id, tenant_id) as (socket, incoming, outgoing):
+        idle = idle_after
+        while True:
+            event = await _next_event(socket, outgoing, idle, distinct_idle=True)
+            kind = event.get("type")
+            if kind == "connected":
+                if event.get("data", {}).get("user_id") != user_id:
+                    raise OptionalBusinessError("forbidden", "Agent socket identity mismatch")
+                incoming.put_nowait(
+                    {
+                        "type": "websocket.receive",
+                        "text": json.dumps(
+                            {
+                                "type": "subscribe",
+                                "conversation_id": conversation_id,
+                                "from_time_us": from_time_us,
+                                "from_counter": from_counter,
+                            }
+                        ),
+                    }
+                )
+                if progress:
+                    await progress({"type": "accepted", "run_id": run_id, "revision": revision})
+                idle = first_idle
+                continue
+            idle = idle_after
+            if event.get("conversation_id") != conversation_id:
+                continue
+            if kind == "error":
+                raise OptionalBusinessError("apply_failed", "Cloud Agent failed this turn")
+            projected = project_message(event, None)
+            if projected is None:
+                continue
+            if projected["type"] == "complete":
+                return {"status": "complete", "run_id": run_id}
+            if progress:
+                await progress(projected)

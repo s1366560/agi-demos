@@ -107,6 +107,12 @@ class RpcPort:
     async def stream(self, message: dict[str, Any], progress: Progress | None) -> dict[str, Any]:
         return await self._call("stream", {"message": message}, progress)
 
+    async def follow(self, request: dict[str, Any], progress: Progress | None) -> dict[str, Any]:
+        return await self._call("follow", {"request": request}, progress)
+
+    async def http_bytes(self, path: str) -> dict[str, Any]:
+        return await self._call("http_bytes", {"path": path})
+
     async def actor(self, action: str) -> str:
         return str(await self._call("actor", {"action": action}))
 

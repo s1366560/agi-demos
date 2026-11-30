@@ -5,6 +5,7 @@ Routes run as the admitted actor. The caller's bearer token is not copied.
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
@@ -13,7 +14,7 @@ from urllib.parse import urlencode
 from sqlalchemy import select
 
 from src.host.operations.agent_package.admission import admit
-from src.host.operations.agent_package.turn_stream import actor_control, stream_turn
+from src.host.operations.agent_package.turn_stream import actor_control, stream_follow, stream_turn
 from src.host.operations.application_commands import PackageOperationContext
 from src.host.operations.tenant_commands import TenantPackageContext
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
@@ -205,6 +206,43 @@ class HostBridge:
             progress=progress,
         )
 
+    async def follow(self, request: dict[str, Any], progress: Progress | None) -> dict[str, Any]:
+        if not self.project_id:
+            raise OptionalBusinessError("forbidden", "project scope required")
+        return await stream_follow(
+            self.ctx.request.app,
+            user_id=self.user_id,
+            tenant_id=self.tenant_id,
+            project_id=self.project_id,
+            conversation_id=str(request["conversation_id"]),
+            from_time_us=int(request["from_time_us"]),
+            from_counter=int(request.get("from_counter") or 0),
+            run_id=str(request["run_id"]),
+            revision=request.get("revision"),
+            progress=progress,
+            first_idle=float(request.get("first_idle_seconds") or 5),
+            idle_after=float(request.get("idle_seconds") or 60),
+        )
+
+    async def http_bytes(self, path: str) -> dict[str, Any]:
+        status, content_type, body = await _invoke_admitted(
+            self.ctx.request.app,
+            user_id=self.user_id,
+            tenant_id=self.tenant_id,
+            method="GET",
+            path=path,
+            query={"project_id": self.project_id} if self.project_id else None,
+        )
+        if status >= 400:
+            code = {403: "forbidden", 401: "forbidden", 404: "page_not_found", 409: "conflict"}.get(
+                status, "runtime_unavailable"
+            )
+            raise OptionalBusinessError(code, f"Agent authority returned HTTP {status}")
+        return {
+            "content_type": content_type.split(";")[0],
+            "content_base64": base64.b64encode(body).decode("ascii"),
+        }
+
     async def actor(self, action: str) -> str:
         if not self.project_id:
             raise OptionalBusinessError("forbidden", "project scope required")
@@ -377,6 +415,38 @@ async def invoke_admitted_route(
     body: dict[str, Any] | None = None,
     form: dict[str, Any] | None = None,
 ) -> tuple[int, Any]:
+    status, _content_type, text = await _invoke_admitted(
+        app,
+        user_id=user_id,
+        tenant_id=tenant_id,
+        method=method,
+        path=path,
+        query=query,
+        body=body,
+        form=form,
+    )
+    if not text:
+        return status, {}
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise OptionalBusinessError(
+            "runtime_unavailable", "Invalid Agent authority response"
+        ) from exc
+    return status, decoded
+
+
+async def _invoke_admitted(
+    app: Callable[..., Awaitable[None]],
+    *,
+    user_id: str,
+    tenant_id: str,
+    method: str,
+    path: str,
+    query: dict[str, Any] | None = None,
+    body: dict[str, Any] | None = None,
+    form: dict[str, Any] | None = None,
+) -> tuple[int, str, bytes]:
     raw = b""
     headers: list[tuple[bytes, bytes]] = []
     if body is not None:
@@ -418,19 +488,14 @@ async def invoke_admitted_route(
     with admit(user_id, tenant_id):
         await app(scope, receive, send)
     status = 500
+    content_type = ""
     chunks: list[bytes] = []
     for message in messages:
         if message["type"] == "http.response.start":
             status = int(message["status"])
+            for key, value in message.get("headers") or []:
+                if key.lower() == b"content-type":
+                    content_type = value.decode("latin-1")
         elif message["type"] == "http.response.body":
             chunks.append(message.get("body") or b"")
-    text = b"".join(chunks)
-    if not text:
-        return status, {}
-    try:
-        decoded = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise OptionalBusinessError(
-            "runtime_unavailable", "Invalid Agent authority response"
-        ) from exc
-    return status, decoded
+    return status, content_type, b"".join(chunks)

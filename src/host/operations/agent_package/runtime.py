@@ -160,6 +160,15 @@ async def _serve(  # noqa: C901, PLR0912, PLR0915
                     await on_progress(frame)
 
             output = await bridge.stream(params.get("message") or {}, forward)
+        elif method == "follow":
+
+            async def forward_follow(frame: dict[str, Any]) -> None:
+                if on_progress is not None:
+                    await on_progress(frame)
+
+            output = await bridge.follow(params.get("request") or {}, forward_follow)
+        elif method == "http_bytes":
+            output = await bridge.http_bytes(params["path"])
         elif method == "actor":
             output = await bridge.actor(params["action"])
         elif method == "voice":

@@ -300,6 +300,21 @@
       ]
     },
     {
+      "name": "agent.chat-follow",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-follow command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.follow"
+      ]
+    },
+    {
       "name": "agent.chat-cancel",
       "abi": "mcp.stdio",
       "description": "Run the signed chat-cancel command outside the host process.",
@@ -555,6 +570,36 @@
       ]
     },
     {
+      "name": "agent.chat-save-template",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-save-template command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.templates.save"
+      ]
+    },
+    {
+      "name": "agent.chat-canvas-files",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-canvas-files command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.canvas.files"
+      ]
+    },
+    {
       "name": "agent.chat-welcome",
       "abi": "mcp.stdio",
       "description": "Run the signed chat-welcome command outside the host process.",
@@ -722,6 +767,21 @@
         "type": "object"
       },
       "tool": "agent.chat-turn"
+    },
+    {
+      "id": "chat-follow",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.follow"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-follow"
     },
     {
       "id": "chat-cancel",
@@ -986,6 +1046,38 @@
       "tool": "agent.chat-project-context"
     },
     {
+      "id": "chat-save-template",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.templates.save"
+      ],
+      "scope": "project",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-save-template"
+    },
+    {
+      "id": "chat-canvas-files",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.canvas.files"
+      ],
+      "scope": "project",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-canvas-files"
+    },
+    {
       "id": "chat-welcome",
       "payload": {},
       "input_schema": {
@@ -1132,13 +1224,14 @@
       ],
       "entry": {
         "path": "ui/chat-web.js",
-        "digest": "sha256:c3fb6ab62ac41dd06de5577c3f73d9942ddab2bf404c7e7903d63125fc71f56c"
+        "digest": "sha256:72d1803bb1426506a23289fde23a665eef7b166c652aca2cbf7e760f1c06ee23"
       },
       "commands": [
         "chat-list",
         "chat-create",
         "chat-history",
         "chat-turn",
+        "chat-follow",
         "chat-cancel",
         "chat-rename",
         "chat-interactions",
@@ -1153,6 +1246,8 @@
         "chat-composer-save",
         "chat-models",
         "chat-project-context",
+        "chat-save-template",
+        "chat-canvas-files",
         "chat-welcome",
         "chat-lifecycle-control",
         "chat-voice-authorize"
@@ -1162,12 +1257,15 @@
       ],
       "style": {
         "path": "ui/chat-web.css",
-        "digest": "sha256:76751fae9078406635e580e473438f16a492f5de4365fbfeed196d429baa0f14"
+        "digest": "sha256:cbaee2d52fe5b554aae2e70b10ab2e0e8640a11e301c72907786b9e68fdee645"
       },
       "workbench": true,
       "sidebar": {
         "rows": {
           "command": "chat-list",
+          "inputs": {
+            "cursor": "cursor"
+          },
           "collection": "items",
           "fields": {
             "id": "id",
@@ -1272,7 +1370,7 @@
       "workbench": true,
       "entry": {
         "path": "ui/web-dashboard.js",
-        "digest": "sha256:09374c1f134fe5ebdab5bce569cbaee11a7a1a23f02659d6e8efaa93e60faccc"
+        "digest": "sha256:660e7e54395f2a3a8275e44f49ac67f080f80e09357e4c0edfec59764ce2212b"
       },
       "style": {
         "path": "ui/web-dashboard.css",

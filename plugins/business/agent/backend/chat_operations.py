@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+import base64
+import binascii
+import json
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -13,6 +16,7 @@ from plugins.business.agent.guest.binding import (
     bound,
     current,
 )
+from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
 type Identifier = str
 
@@ -42,11 +46,19 @@ class Cancel(ConversationInput):
     expected_revision: int = Field(ge=1)
 
 
+class Follow(ConversationInput):
+    # Events at or before this position were read by the page already.
+    from_time_us: int = Field(ge=0)
+    from_counter: int = Field(default=0, ge=0)
+
+
 class WorkbenchList(_Input):
     workbench: bool = False
     limit: int | None = Field(default=None, ge=1, le=100)
     workspace_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
     conversation_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_:-]{1,128}$")
+    # Where the previous page ended, as that page returned it.
+    cursor: str | None = Field(default=None, max_length=1024)
 
 
 def _project_of(ctx: CommandContext) -> str:
@@ -116,39 +128,105 @@ def _conversation(row: dict[str, Any]) -> dict[str, Any]:
     return {key: row[key] for key in ("id", "title", "execution_target")}
 
 
-async def _conversation_page(_ctx: CommandContext, filters: WorkbenchList) -> list[dict[str, Any]]:
+# Where the two lists of the workbench stand: the offset of each, and whether each
+# still has rows to read.
+type Position = tuple[int, int, bool, bool]
+
+
+_START: Position = (0, 0, True, True)
+
+
+def _position(cursor: str | None) -> Position:
+    if not cursor:
+        return _START
+    try:
+        data = json.loads(base64.urlsafe_b64decode(cursor.encode("ascii")))
+        offsets, more = data["o"], data["m"]
+        position: Position = (int(offsets[0]), int(offsets[1]), bool(more[0]), bool(more[1]))
+    except (ValueError, KeyError, IndexError, TypeError, UnicodeEncodeError, binascii.Error):
+        return _START
+    return position if min(position[:2]) >= 0 else _START
+
+
+def _cursor(position: Position) -> str:
+    offsets, more = position[:2], position[2:]
+    encoded = json.dumps({"o": offsets, "m": more}).encode()
+    return base64.urlsafe_b64encode(encoded).decode("ascii")
+
+
+def _next_offset(page: dict[str, Any], offset: int) -> int:
+    """Where the next page of a list starts, as the original workbench reads it."""
+    declared = page.get("next_offset")
+    if isinstance(declared, int):
+        return declared
+    start = page.get("offset")
+    return (start if isinstance(start, int) else offset) + len(page["items"])
+
+
+def _rows(items: object) -> list[dict[str, Any]]:
+    if not isinstance(items, list) or any(not isinstance(row, dict) for row in items):
+        raise CommandError("runtime_unavailable", "Invalid conversation list")
+    return cast("list[dict[str, Any]]", items)
+
+
+async def _conversation_page(
+    _ctx: CommandContext, filters: WorkbenchList
+) -> tuple[list[dict[str, Any]], bool, str | None]:
+    """The rows of one page, whether more follow, and where the next page starts."""
     query: dict[str, str | int] = {}
     if filters.limit is not None:
         query["limit"] = filters.limit
     if filters.workspace_id:
         query["workspace_id"] = filters.workspace_id
+    unbound_at, grouped_at, unbound_more, grouped_more = _position(filters.cursor)
     if not filters.workbench or filters.workspace_id:
+        if filters.cursor:
+            query["offset"] = unbound_at
         result = await _canonical(_ctx, "GET", "conversations", query=query)
-        items = result["items"]
-        if not isinstance(items, list) or any(not isinstance(row, dict) for row in items):
-            raise CommandError("runtime_unavailable", "Invalid conversation list")
-        return items
-    query["limit"] = filters.limit or 10
-    unbound = await _canonical(
-        _ctx, "GET", "conversations", query={**query, "unbound_only": "true"}
-    )
-    grouped = await _canonical(
-        _ctx, "GET", "conversations", query={**query, "group_by_workspace": "true"}
-    )
-    items = list(unbound["items"])
+        items = _rows(result["items"])
+        more = result.get("has_more") is True
+        cursor = _cursor((_next_offset(result, unbound_at), 0, more, False)) if more else None
+        return items, more, cursor
+
+    # The Web workbench reads unbound conversations first and grouped ones after.
+    # Each list is paged on its own, and grouped rows skip ids already shown.
+    limit = filters.limit or 10
+    unbound = grouped = None
+    if unbound_more:
+        unbound = await _canonical(
+            _ctx,
+            "GET",
+            "conversations",
+            query={**query, "limit": limit, "offset": unbound_at, "unbound_only": "true"},
+        )
+    if grouped_more:
+        grouped = await _canonical(
+            _ctx,
+            "GET",
+            "conversations",
+            query={**query, "limit": limit, "offset": grouped_at, "group_by_workspace": "true"},
+        )
+    items = [*_rows(unbound["items"])] if unbound else []
     seen = {row["id"] for row in items}
-    for row in grouped["items"]:
+    for row in _rows(grouped["items"]) if grouped else []:
         if row["id"] not in seen:
             seen.add(row["id"])
             items.append(row)
-    return items
+    position: Position = (
+        _next_offset(unbound, unbound_at) if unbound else unbound_at,
+        _next_offset(grouped, grouped_at) if grouped else grouped_at,
+        unbound is not None and unbound.get("has_more") is True,
+        grouped is not None and grouped.get("has_more") is True,
+    )
+    more = position[2] or position[3]
+    return items, more, _cursor(position) if more else None
 
 
 async def list_conversations(
     ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
 ) -> dict[str, Any]:
     filters = WorkbenchList.model_validate(payload)
-    page = await _conversation_page(ctx, filters)
+    page, has_more, cursor = await _conversation_page(ctx, filters)
     if filters.conversation_id and all(row["id"] != filters.conversation_id for row in page):
         await _own_conversation(ctx, filters.conversation_id)
         selected = await _canonical(ctx, "GET", f"conversations/{filters.conversation_id}")
@@ -183,16 +261,23 @@ async def list_conversations(
                     if isinstance(metadata.get("workspace_role"), str)
                     else {}
                 ),
+                **(
+                    {"message_count": row["message_count"]}
+                    if isinstance(row.get("message_count"), int)
+                    else {}
+                ),
             }
         )
     local_ids = set(await current().local_ids([row["id"] for row in items])) if bound() else set()
     for row in items:
         if row["id"] in local_ids:
             row["execution_target"] = "local"
-    return {"items": items}
+    return {"items": items, "has_more": has_more, "cursor": cursor}
 
 
-async def create(_ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None) -> dict[str, Any]:
+async def create(
+    _ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
+) -> dict[str, Any]:
     from plugins.business.agent.guest.models import DeviceConversationCreate
 
     data = DeviceConversationCreate.model_validate(payload)
@@ -217,7 +302,9 @@ async def create(_ctx: CommandContext, payload: dict[str, Any], _progress: Progr
     )
 
 
-async def rename(ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None) -> dict[str, Any]:
+async def rename(
+    ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
+) -> dict[str, Any]:
     from plugins.business.agent.guest.models import ConversationRename
 
     data = ConversationRename.model_validate(payload)
@@ -270,7 +357,9 @@ def usage_summary(row: dict[str, Any]) -> dict[str, Any]:
     return {"summary": usage} if usage else {}
 
 
-async def history(ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None) -> dict[str, Any]:
+async def history(
+    ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
+) -> dict[str, Any]:
     data = History.model_validate(payload)
     await _own_conversation(ctx, data.conversation_id)
     preferred = await current().meta(data.conversation_id) if bound() else None
@@ -320,7 +409,9 @@ async def history(ctx: CommandContext, payload: dict[str, Any], _progress: Progr
     }
 
 
-async def turn(ctx: CommandContext, payload: dict[str, Any], progress: Progress | None) -> dict[str, Any]:
+async def turn(
+    ctx: CommandContext, payload: dict[str, Any], progress: Progress | None
+) -> dict[str, Any]:
     return await _turn(ctx, Turn.model_validate(payload), progress)
 
 
@@ -349,9 +440,7 @@ async def _turn(
     return await stream_turn(ctx, message, progress)
 
 
-async def latest_execution_placements(
-    _ctx: CommandContext, conversation_id: str
-) -> dict[str, str]:
+async def latest_execution_placements(_ctx: CommandContext, conversation_id: str) -> dict[str, str]:
     if not bound():
         return {}
     return await current().placements([conversation_id])
@@ -364,7 +453,9 @@ async def stream_turn(
     return await current().stream(message, progress)
 
 
-async def cancel(ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None) -> dict[str, Any]:
+async def cancel(
+    ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
+) -> dict[str, Any]:
     data = Cancel.model_validate(payload)
     await _own_conversation(ctx, data.conversation_id)
     if bound() and not await current().run_cloud(data.run_id, data.conversation_id):
@@ -378,4 +469,39 @@ async def cancel(ctx: CommandContext, payload: dict[str, Any], _progress: Progre
     return {"status": result["status"]}
 
 
-AGENT_OPERATIONS: dict[str, Any] = {}
+async def follow(
+    ctx: CommandContext, payload: dict[str, Any], progress: Progress | None
+) -> dict[str, Any]:
+    """Follow the turn running in a conversation, as the workbench does when it is opened."""
+    from plugins.business.agent.backend import chat_stream
+
+    data = Follow.model_validate(payload)
+    await _own_conversation(ctx, data.conversation_id)
+    followed: dict[str, Any] | None = None
+    while True:
+        active = (await _canonical(ctx, "GET", f"conversations/{data.conversation_id}/active-run"))[
+            "active_run"
+        ]
+        if not isinstance(active, dict) or not active.get("id"):
+            if followed:
+                return {"status": "complete", "run_id": followed["id"]}
+            return {"status": "idle"}
+        followed = active
+        try:
+            if bound():
+                return await current().follow(
+                    {
+                        "conversation_id": data.conversation_id,
+                        "from_time_us": data.from_time_us,
+                        "from_counter": data.from_counter,
+                        "run_id": active["id"],
+                        "revision": active.get("revision"),
+                        "first_idle_seconds": chat_stream.FOLLOW_FIRST_IDLE_SECONDS,
+                        "idle_seconds": chat_stream.FOLLOW_IDLE_SECONDS,
+                    },
+                    progress,
+                )
+            return await chat_stream.stream_follow(cast("Any", ctx), data, active, progress)
+        except OptionalBusinessError as exc:
+            if exc.code != "stream_idle":
+                raise
