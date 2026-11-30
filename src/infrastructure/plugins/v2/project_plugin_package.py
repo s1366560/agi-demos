@@ -93,7 +93,11 @@ def admit_package(
 def _verify_package(
     raw: bytes, keys: tuple[str, ...], approved: frozenset[str], binding: TenantBindingV2 | None
 ) -> SignedPackageBytesV2:
-    from memstack_plugin_sdk.compatibility import DESCRIPTOR, require_compatible
+    from memstack_plugin_sdk.compatibility import (
+        DESCRIPTOR,
+        missing_schemas_allowed,
+        require_compatible,
+    )
     from memstack_plugin_sdk.rich_pages import validate_device_tools
 
     archive = parse_bundle_archive_v2(
@@ -123,11 +127,15 @@ def _verify_package(
     if kind not in ({"kind": "business"}, {"kind": "adapter"}):
         raise OptionalBusinessError("invalid_package", "invalid release kind")
     targets, device_tool, device_permissions = _device_target(artifacts, plugin, keys, approved)
-    require_compatible(artifacts.get(DESCRIPTOR))
+    descriptor = artifacts.get(DESCRIPTOR)
+    require_compatible(descriptor)
     wasm, worker = _executable(archive, plugin, module, artifacts, binding)
     if "contributions.json" not in artifacts:
         raise OptionalBusinessError("invalid_package", "missing signed contribution document")
-    contribution = load_contribution_v2(json.loads(artifacts["contributions.json"]))
+    contribution = load_contribution_v2(
+        json.loads(artifacts["contributions.json"]),
+        allow_missing_schemas=missing_schemas_allowed(descriptor),
+    )
     # The executor uses an offline registry. Validate schemas before staging a release.
     services = _check_host_contract(plugin, module, contribution)
     _check_contributions(contribution, module.entrypoint)

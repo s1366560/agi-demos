@@ -81,7 +81,7 @@ def test_independent_publisher_builds_reproducible_signed_release(tmp_path, targ
     )
     assert json.loads(verified.artifacts[compatibility.artifact_id]) == {
         "schema": "memstack.host-compatibility/1",
-        "min_inclusive": "2.0.0",
+        "min_inclusive": "2.1.0",
         "max_exclusive": "3.0.0",
     }
     manifest = verified.manifest.manifests[0]
@@ -184,12 +184,17 @@ def test_invalid_abi_ranges_cannot_be_signed(lower, upper):
         build_compatibility({"min_inclusive": lower, "max_exclusive": upper})
 
 
-def test_legacy_packages_only_bind_fixed_v2_host_abi():
-    from memstack_plugin_sdk.compatibility import require_compatible
+def test_legacy_packages_load_through_the_v2_host_line():
+    from memstack_plugin_sdk.compatibility import HOST_ABI, require_compatible
 
+    assert HOST_ABI == (2, 1, 0)
     require_compatible(None)
+    require_compatible(None, (2, 0, 0))
+    require_compatible(None, (2, 1, 0))
     with pytest.raises(ValueError, match="legacy host ABI"):
-        require_compatible(None, (2, 1, 0))
+        require_compatible(None, (3, 0, 0))
+    with pytest.raises(ValueError, match="legacy host ABI"):
+        require_compatible(None, (1, 9, 0))
     with pytest.raises(ValueError, match="duplicate host ABI"):
         require_compatible(
             b'{"schema":"memstack.host-compatibility/1","min_inclusive":"1.0.0","min_inclusive":"2.0.0","max_exclusive":"3.0.0"}'
@@ -307,7 +312,6 @@ def test_multi_target_release_uses_one_signed_identity(tmp_path):
     for required in route_grants:
         with pytest.raises(ValueError, match="lacks approval"):
             admit_package(routed, (key,), approved - {required}, None)
-
 
 
 def test_rich_release_binds_page_to_same_signed_device_tool(tmp_path):

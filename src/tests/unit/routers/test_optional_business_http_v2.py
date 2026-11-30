@@ -186,6 +186,7 @@ def publisher(tmp_path):
             "archive_base64": base64.b64encode(raw).decode(),
         }, digest
 
+    release.signer = signer  # type: ignore[attr-defined]
     return public, release
 
 
@@ -573,7 +574,12 @@ async def test_official_billing_settings_page_and_action_use_same_signed_release
     assert (await client.post(base + "/enable", json=scope, headers=headers)).status_code == 200
     projection = (await client.get(base, params=scope, headers=headers)).json()
     assert projection["has_web_ui"] and projection["has_desktop_ui"]
-    assert projection["commands"] == ["quote-pro", "tenant-account", "change-plan", "billing-details"]
+    assert projection["commands"] == [
+        "quote-pro",
+        "tenant-account",
+        "change-plan",
+        "billing-details",
+    ]
     pinned = {**scope, "expected_digest": preview["digest"]}
     for target in ["web", "desktop-renderer"]:
         view = (
@@ -715,12 +721,12 @@ async def test_cloud_rejects_incompatible_signed_release_before_replacing_curren
     headers = {"Authorization": f"Bearer {tokens['owner']}"}
     base = "/api/v1/platform-plugins/v2/optional-business"
     scope = {"tenant_id": "t", "project_id": "p"}
-    install, _ = publisher[1](compatibility={"min_inclusive": "2.0.0", "max_exclusive": "2.0.1"})
+    install, _ = publisher[1](compatibility={"min_inclusive": "2.1.0", "max_exclusive": "3.0.0"})
     assert (await client.post(f"{base}/install", json=install, headers=headers)).status_code == 200
     assert (
         await client.post(f"{base}/sample.notes/enable", json=scope, headers=headers)
     ).status_code == 200
-    for minimum, maximum in [("2.0.1", "3.0.0"), ("1.0.0", "2.0.0")]:
+    for minimum, maximum in [("2.0.0", "2.1.0"), ("3.0.0", "4.0.0"), ("1.0.0", "2.0.0")]:
         newer, _ = publisher[1](
             "2.0.0", compatibility={"min_inclusive": minimum, "max_exclusive": maximum}
         )
@@ -796,3 +802,73 @@ def test_cloud_admits_a_genuine_legacy_signed_release_without_host_abi(publisher
         legacy.getvalue(), (public,), frozenset(body["approved_permissions"]), None
     )
     assert accepted.digest == digest
+
+
+def _strip_command_schemas(raw: bytes, signer: Ed25519PrivateKey) -> bytes:
+    from dataclasses import replace
+
+    import rfc8785
+
+    from src.domain.model.plugins.artifact_attestation_v2 import artifact_digest_v2
+    from src.infrastructure.plugins.v2.layer_composer import bundle_manifest_digest_v2
+    from src.infrastructure.plugins.v2.protocol import parse_bundle_manifest_v2
+
+    files: dict[str, bytes] = {}
+    with ZipFile(BytesIO(raw)) as archive:
+        for name in archive.namelist():
+            files[name] = archive.read(name)
+    document = json.loads(files["contributions.json"])
+    for command in document["commands"]:
+        command.pop("input_schema", None)
+        command.pop("output_schema", None)
+    files["contributions.json"] = rfc8785.dumps(document)
+    descriptor = json.loads(files.pop("bundle.json"))
+    parsed = parse_bundle_manifest_v2(descriptor)
+    updated = []
+    for artifact, declared in zip(parsed.artifacts, descriptor["artifacts"], strict=True):
+        if artifact.path == "contributions.json":
+            content = files["contributions.json"]
+            declared["digest"] = artifact_digest_v2(content)
+            declared["size_bytes"] = len(content)
+            artifact = replace(
+                artifact, digest=declared["digest"], size_bytes=declared["size_bytes"]
+            )
+        updated.append(artifact)
+    digest = bundle_manifest_digest_v2(replace(parsed, artifacts=tuple(updated)))
+    descriptor["digest"] = digest
+    descriptor["signature"] = base64.b64encode(signer.sign(digest.encode())).decode()
+    rebuilt = BytesIO()
+    with ZipFile(rebuilt, "w") as archive:
+        archive.writestr("bundle.json", json.dumps(descriptor))
+        for path, content in files.items():
+            archive.writestr(path, content)
+    return rebuilt.getvalue()
+
+
+def test_previous_signed_range_still_verifies_without_command_schemas(publisher):
+    from src.infrastructure.plugins.v2.project_plugin_package import admit_package
+
+    body, _ = publisher[1](
+        "1.4.1", compatibility={"min_inclusive": "2.0.0", "max_exclusive": "3.0.0"}
+    )
+    permissions = frozenset(body["approved_permissions"])
+    intact = admit_package(
+        base64.b64decode(body["archive_base64"]), (publisher[0],), permissions, None
+    )
+    assert intact.version == "1.4.1"
+    assert intact.contribution.commands[0].input_schema == {"type": "object"}
+    legacy = _strip_command_schemas(base64.b64decode(body["archive_base64"]), publisher[1].signer)
+    package = admit_package(legacy, (publisher[0],), permissions, None)
+    command = package.contribution.commands[0]
+    assert package.digest != intact.digest
+    assert command.input_schema == {} and command.output_schema == {}
+
+
+def test_current_abi_rejects_a_signed_archive_that_omits_command_schemas(publisher):
+    from src.infrastructure.plugins.v2.project_plugin_package import admit_package
+    from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
+
+    body, _ = publisher[1]("2.1.0")
+    legacy = _strip_command_schemas(base64.b64decode(body["archive_base64"]), publisher[1].signer)
+    with pytest.raises(OptionalBusinessError, match="command schemas must be objects"):
+        admit_package(legacy, (publisher[0],), frozenset(body["approved_permissions"]), None)
