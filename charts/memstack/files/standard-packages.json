@@ -40,6 +40,7 @@
       "app.knowledge.memories.read",
       "app.knowledge.memories.write",
       "app.knowledge.entities.list",
+      "app.knowledge.communities.list",
       "app.knowledge.entities.types",
       "app.knowledge.entities.relationships",
       "app.knowledge.memories.delete",
