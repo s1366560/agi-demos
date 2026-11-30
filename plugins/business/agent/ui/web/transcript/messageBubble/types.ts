@@ -10,7 +10,7 @@ import type {
   ObserveEvent,
   ArtifactCreatedEvent,
   ArtifactReference,
-} from '@/types/agent';
+} from '@memstack/plugin-sdk/page';
 
 // Re-export commonly used types
 export type { TimelineEvent, ActEvent, ObserveEvent, ArtifactCreatedEvent };

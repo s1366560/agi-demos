@@ -1,5 +1,5 @@
-import type { EnvVarRequestedEventData } from "@/types/agent";
-import type { EnvVarRequestData } from "@/types/hitl.unified";
+import type { EnvVarRequestedEventData } from "@memstack/plugin-sdk/page";
+import type { EnvVarRequestData } from "@memstack/plugin-sdk/page";
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
   amp: "&",

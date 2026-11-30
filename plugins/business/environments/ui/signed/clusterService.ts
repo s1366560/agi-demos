@@ -10,7 +10,7 @@ import type {
   ACPRunnerPool,
   ACPRunnerTokenResponse,
   UpsertACPRunnerPoolRequest,
-} from '../../../../../web/src/types/acp';
+} from '@memstack/plugin-sdk/page';
 
 interface ClusterRow extends Omit<ClusterResponse, 'credentials_encrypted' | 'provider_config'> {
   provider_config?: Record<string, unknown>;

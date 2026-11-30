@@ -8,8 +8,8 @@
 import {
   createDefaultConversationState,
   type ConversationState,
-} from '../../../../../../../../../../../../../web/src/types/conversationState';
-import { getHITLSummaryFromState } from '../../../../../../../../../../../../../web/src/types/conversationState';
+} from '@memstack/plugin-sdk/page';
+import { getHITLSummaryFromState } from '@memstack/plugin-sdk/page';
 import { saveConversationState } from '../../../../../../../../../../../../../web/src/utils/conversationDB';
 import { useContextStore } from '../../../../../../../web/src/stores/contextStore';
 

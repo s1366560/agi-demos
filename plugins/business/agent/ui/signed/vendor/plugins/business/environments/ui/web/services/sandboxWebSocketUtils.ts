@@ -5,7 +5,7 @@
  * supporting both development and production environments.
  */
 
-import { logger } from '../../../../../../../../../../../../web/src/utils/logger';
+import { logger } from '@memstack/plugin-sdk/page';
 import { getAuthToken } from '../../../../../../../../../../../../web/src/utils/tokenResolver';
 
 import { createWebSocketAuthProtocols } from '../../../../../../../../../../../../web/src/services/client/urlUtils';

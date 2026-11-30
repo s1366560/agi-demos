@@ -1,4 +1,4 @@
-import { onTenantScopeRetired } from '../../../../../../../../../../../../web/src/core/tenantScopeLifecycle';
+import { onTenantScopeRetired } from '@memstack/plugin-sdk/page';
 import { retireTenantAgent } from './retireTenantAgent';
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
@@ -8,7 +8,7 @@ import {
   createDefaultConversationState,
   getHITLSummaryFromState,
   HITLSummary,
-} from '../../../../../../../../../../../../web/src/types/conversationState';
+} from '@memstack/plugin-sdk/page';
 
 import { createActiveConversationActions } from './agent/activeConversationActions';
 import { createConversationLifecycleActions } from './agent/conversationLifecycleActions';
@@ -25,7 +25,7 @@ import { initTabSync, registerAgentV3Store } from './agent/tabSync';
 import { useTimelineStore } from '../../../../../../../../web/stores/agent/timelineStore';
 import { updateHITLEventInTimeline, timelineToMessages } from '../../../../../../../../web/stores/agent/timelineUtils';
 import { useCanvasStore } from '../../../../../../../canvasStore';
-import { useLayoutModeStore } from '../../../../../../../../../../../../web/src/stores/layoutMode';
+import { useLayoutModeStore } from '../../../../../../../layoutMode';
 
 // Extracted factory modules
 

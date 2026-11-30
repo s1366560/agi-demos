@@ -12,8 +12,8 @@ import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronUp, Lightbulb } from "lucide-react";
 
 import { MessageTime } from "../../chat/MessageTime";
-import { MESSAGE_MAX_WIDTH_CLASSES } from "@/components/agent/styles";
-import { InlineHITLCard } from "@/components/agent/InlineHITLCard";
+import { MESSAGE_MAX_WIDTH_CLASSES } from "../../chat/styles";
+import { InlineHITLCard } from "../../hitl/InlineHITLCard";
 
 import type { ThoughtProps } from "./types";
 import type {
@@ -24,7 +24,7 @@ import type {
   PermissionAskedTimelineEvent,
   PermissionRequestedTimelineEvent,
   TimelineEvent,
-} from "@/types/agent";
+} from "@memstack/plugin-sdk/page";
 
 // HITL Adapters - Convert TimelineEvent to SSE format for InlineHITLCard
 

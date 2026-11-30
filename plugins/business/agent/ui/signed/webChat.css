@@ -11,8 +11,9 @@
 @theme {
   --breakpoint-xl: 64rem;
 }
-@source '../../../../../web/src/components/agent/activity';
-@source '../../../../../web/src/components/agent/review';
+@source './views/ProjectActivityInbox.tsx';
+@source './views/projectActivityModel.ts';
+@source './views/RunReviewDrawer.tsx';
 html,
 body,
 #root {
@@ -42,30 +43,35 @@ body,
 /* A folded turn and the pinned messages above the transcript. */
 @source '../web/transcript/message/TurnPlaceholderRow.tsx';
 @source '../web/transcript/message/PinnedMessages.tsx';
-@source './vendor/web/src/components/agent/results/MultiSourceResultsCard.tsx';
-@source '../../../../../web/src/components/agent/chat/AgentSection.tsx';
+@source './bundled/components/agent/results/MultiSourceResultsCard.tsx';
+@source './views/AgentSection.tsx';
 @source './WebChatTranscript.tsx';
 @source './ChatTranscriptView.tsx';
 @source './Web*.tsx';
-@source '../../../../../web/src/components/agent/chat/OnboardingTour.tsx';
-@source '../../../../../web/src/components/agent/chat/{ChatSearch,ProjectContextCard,TrendingEntities,RecentSkills,ShortcutOverlay}.tsx';
-@source './vendor/web/src/components/agent/EmptyState.tsx';
+@source './views/OnboardingTour.tsx';
+@source './views/ChatSearch.tsx';
+@source './views/ProjectContextCard.tsx';
+@source './views/TrendingEntities.tsx';
+@source './views/RecentSkills.tsx';
+@source './views/ShortcutOverlay.tsx';
+@source './bundled/components/agent/EmptyState.tsx';
 @source './vendor/plugins/business/agent/ui/web/chat/EmptyState.tsx';
-@source './vendor/web/src/components/agent/SplitPaneLayout.tsx';
-@source '../../../../../web/src/components/agent/TaskList.tsx';
-@source '../../../../../web/src/components/layout/Resizer.tsx';
-@source '../../../../../web/src/components/execution-target/*.tsx';
+@source './bundled/components/agent/SplitPaneLayout.tsx';
+@source './views/TaskList.tsx';
+@source '../../../../../sdk/memstack-plugin-sdk/ui/Resizer.tsx';
+@source './views/ExecutionTargetBadge.tsx';
+@source './views/WebComposerExecutionPlacement.tsx';
 .chat-history-viewport { height: 100%; }
 .chat-history-viewport > div { min-height: 100%; }
 
-@source './vendor/web/src/components/agent/context/ContextStatusIndicator.tsx';
-@source './vendor/web/src/components/agent/context/ContextDetailPanel.tsx';
-@source './vendor/web/src/components/agent/comparison/ConversationCompareView.tsx';
+@source './bundled/components/agent/context/ContextStatusIndicator.tsx';
+@source './bundled/components/agent/context/ContextDetailPanel.tsx';
+@source './bundled/components/agent/comparison/ConversationCompareView.tsx';
 
-@source '../../../../../web/src/components/agent/chat/MessageActionBar.tsx';
+@source './views/MessageActionBar.tsx';
 /* The dialog that keeps an answer as a prompt template. */
-@source '../../../../../web/src/components/agent/chat/SaveTemplateModal.tsx';
-@source '../../../../../web/src/components/common/AppModal.tsx';
+@source './views/SaveTemplateModal.tsx';
+@source '../../../../../sdk/memstack-plugin-sdk/ui/AppModal.tsx';
 /* The workbench SDK supplies an unlayered heading reset for generic pages.
    Let this page's original Tailwind heading utilities determine size and leading. */
 html :where(h1, h2, h3, h4, h5, h6) {
@@ -73,7 +79,7 @@ html :where(h1, h2, h3, h4, h5, h6) {
   line-height: revert-layer;
 }
 
-@source './vendor/web/src/components/agent/SlashCommandDropdown.tsx';
+@source './bundled/components/agent/SlashCommandDropdown.tsx';
 
 
 /* Keep the draft editable when a native side panel leaves less than 10rem. */

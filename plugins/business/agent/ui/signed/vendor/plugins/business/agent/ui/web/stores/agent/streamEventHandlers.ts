@@ -1,4 +1,4 @@
-import type { WebOperationContextV2 } from '../../../../../../../../../../../../../web/src/plugins/webOperationAdmissionV2';
+import type { WebOperationContextV2 } from '@memstack/plugin-sdk/page';
 import { clearTimelineBuffer } from './deltaBuffers';
 /**
  * Stream event handler factory for SSE events in agent conversations.
@@ -8,9 +8,9 @@ import { clearTimelineBuffer } from './deltaBuffers';
  */
 
 import { httpClient } from '../../../../../../../../../../../../../web/src/services/client/httpClient';
-import { normalizeExecutionSummary } from '../../../../../../../../../../../../../web/src/utils/executionSummary';
+import { normalizeExecutionSummary } from '@memstack/plugin-sdk/page';
 import { isCanvasPreviewable } from '../../../../../../../../../../../../../web/src/utils/filePreview';
-import { logger } from '../../../../../../../../../../../../../web/src/utils/logger';
+import { logger } from '@memstack/plugin-sdk/page';
 import { appendSSEEventToTimeline } from '../../../../../../../../../../../../../web/src/utils/sseEventAdapter';
 import { tabSync } from '../../../../../../../../../../../../../web/src/utils/tabSync';
 import { useAgentDefinitionStore } from '../agentDefinitions';
@@ -19,7 +19,7 @@ import { useCanvasStore } from '../../../../../../../../canvasStore';
 import { useContextStore } from '../../../../../../../web/src/stores/contextStore';
 import { useGraphStore } from '../../../../../knowledge/ui/web/stores/graphStore';
 import { useUnifiedHITLStore } from '../../../../../../../../../../../../../web/src/stores/hitlStore.unified';
-import { useLayoutModeStore } from '../../../../../../../../../../../../../web/src/stores/layoutMode';
+import { useLayoutModeStore } from '../../../../../../../../layoutMode';
 
 import {
   buildA2UIMessageStreamSnapshot,
@@ -73,9 +73,9 @@ import type {
   GraphNodeFailedEventData,
   GraphNodeSkippedEventData,
   GraphHandoffEventData,
-} from '../../../../../../../../../../../../../web/src/types/agent';
-import type { ConversationState, CostTrackingState } from '../../../../../../../../../../../../../web/src/types/conversationState';
-import type { AgentNode } from '../../../../../../../../../../../../../web/src/types/multiAgent';
+} from '@memstack/plugin-sdk/page';
+import type { ConversationState, CostTrackingState } from '@memstack/plugin-sdk/page';
+import type { AgentNode } from '@memstack/plugin-sdk/page';
 
 const pendingA2UIRequestIds = new Map<string, string>();
 
@@ -559,7 +559,7 @@ export function createStreamEventHandlers(
       });
       const { updateConversationState } = get();
       updateConversationState(handlerConversationId, {
-        tasks: data.tasks as import('../../../../../../../../../../../../../web/src/types/agent').AgentTask[],
+        tasks: data.tasks as import('@memstack/plugin-sdk/page').AgentTask[],
       });
     },
 
@@ -580,11 +580,11 @@ export function createStreamEventHandlers(
       });
       const { getConversationState, updateConversationState } = get();
       const state = getConversationState(handlerConversationId);
-      const tasks = state.tasks.map((t: import('../../../../../../../../../../../../../web/src/types/agent').AgentTask) =>
+      const tasks = state.tasks.map((t: import('@memstack/plugin-sdk/page').AgentTask) =>
         t.id === data.task_id
           ? {
               ...t,
-              status: data.status as import('../../../../../../../../../../../../../web/src/types/agent').TaskStatus,
+              status: data.status as import('@memstack/plugin-sdk/page').TaskStatus,
               ...(data.content ? { content: data.content } : {}),
             }
           : t

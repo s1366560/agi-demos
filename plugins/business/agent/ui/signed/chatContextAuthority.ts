@@ -1,7 +1,21 @@
 import { useSyncExternalStore } from 'react';
 import { invoke } from './reviewAuthority';
-import type { agentService as canonicalService } from './vendor/web/src/services/agentService';
+
+interface ContextSnapshot {
+  compression_level: string;
+  from_cache?: boolean;
+  messages_in_summary?: number;
+  has_summary?: boolean;
+  messages_covered_up_to?: number | null;
+  summary_schema_version?: number | null;
+  summary_tokens?: number;
+}
+
+const unavailable = () => Promise.reject(new Error('page_capability_unavailable'));
+
 export const agentService = {
+  killSubAgent: unavailable,
+  steerSubAgent: unavailable,
   // The comparison view reads conversations the way the canonical history lists them.
   getConversationMessages: async (conversation_id: string, _project: string, limit: number) => {
     const page = await invoke<{
@@ -23,7 +37,7 @@ export const agentService = {
     };
   },
   getContextStatus: (conversation_id: string) =>
-    invoke<Awaited<ReturnType<typeof canonicalService.getContextStatus>>>('chat-project-context', {
+    invoke<ContextSnapshot>('chat-project-context', {
       view: 'context-window',
       conversation_id,
     }),

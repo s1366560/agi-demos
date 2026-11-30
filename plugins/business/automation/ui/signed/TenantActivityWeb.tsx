@@ -5,7 +5,7 @@ import { createInstance } from 'i18next';
 import { createRoot } from 'react-dom/client';
 import { I18nextProvider } from 'react-i18next';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { darkTheme, lightTheme } from '../../../../../web/src/theme/antdTheme';
+import { darkTheme, lightTheme } from '@memstack/plugin-sdk/page';
 import { Events } from '../web/tenant/Events';
 import { Webhooks } from '../web/tenant/Webhooks';
 import en from '../web/locales/en-US.json';

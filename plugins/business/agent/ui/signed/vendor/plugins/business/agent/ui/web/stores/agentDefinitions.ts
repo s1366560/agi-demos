@@ -12,12 +12,12 @@ import { useShallow } from 'zustand/react/shallow';
 import { definitionsService } from '../services/agent/definitionsService';
 
 import type { DefinitionListParams } from '../services/agent/definitionsService';
-import type { UnknownError } from '../../../../../../../../../../../../web/src/types/common';
+import type { UnknownError } from '@memstack/plugin-sdk/page';
 import type {
   AgentDefinition,
   CreateDefinitionRequest,
   UpdateDefinitionRequest,
-} from '../../../../../../../../../../../../web/src/types/multiAgent';
+} from '@memstack/plugin-sdk/page';
 
 /**
  * Helper function to extract error message from unknown error

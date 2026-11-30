@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ProjectActivityInbox } from '../../../../../web/src/components/agent/activity/ProjectActivityInbox';
+import { ProjectActivityInbox } from './views/ProjectActivityInbox';
 import { projectWorkService } from './reviewAuthority';
 import type { RichPageContext } from '../../../../../sdk/memstack-plugin-sdk/src/pageRuntime';
 

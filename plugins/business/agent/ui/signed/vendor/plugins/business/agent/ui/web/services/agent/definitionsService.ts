@@ -5,7 +5,7 @@ import type {
   CreateDefinitionRequest,
   UpdateDefinitionRequest,
   DeleteDefinitionResponse,
-} from '../../../../../../../../../../../../../web/src/types/multiAgent';
+} from '@memstack/plugin-sdk/page';
 
 const api = httpClient;
 

@@ -12,11 +12,11 @@
  * Events now come via WebSocket: subscribe_sandbox message type
  */
 
-import { logger } from '../../../../../../../../../../../../web/src/utils/logger';
+import { logger } from '@memstack/plugin-sdk/page';
 
 import { agentService } from '../../../../../../../chatContextAuthority';
 
-import type { SandboxStateData } from '../../../../../../../../../../../../web/src/types/agent';
+import type { SandboxStateData } from '@memstack/plugin-sdk/page';
 
 /**
  * Sandbox event types from backend

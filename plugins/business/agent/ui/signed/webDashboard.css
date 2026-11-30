@@ -1,7 +1,9 @@
 @import 'tailwindcss' source(none);
 @source '../web/tenant/TenantAgentDashboardContent.tsx';
 @source '../web/configuration';
-@source '../../../../../web/src/components/agent/multiAgent';
+@source './views/TraceChainView.tsx';
+@source './views/TraceTimeline.tsx';
+@source './views/traceFormat.tsx';
 @custom-variant dark (&:where(.dark, .dark *));
 html,
 body,

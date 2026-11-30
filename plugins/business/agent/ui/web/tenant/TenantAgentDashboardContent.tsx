@@ -16,15 +16,15 @@ import {
   X,
 } from 'lucide-react';
 
-import { TraceChainView } from '@/components/agent/multiAgent/TraceChainView';
-import { TraceTimeline } from '@/components/agent/multiAgent/TraceTimeline';
+import { TraceChainView } from '../../signed/views/TraceChainView';
+import { TraceTimeline } from '../../signed/views/TraceTimeline';
 import { TenantAgentConfigEditor } from '../configuration/TenantAgentConfigEditor';
 import { TenantAgentConfigView } from '../configuration/TenantAgentConfigView';
 import { agentConfigService } from '../services/agentConfigService';
-import { traceAPI } from '@/services/traceService';
-import { formatTimeOnly } from '@/utils/date';
+import { traceAPI } from '../../signed/dashboardAuthority';
+import { formatTimeOnly } from '@memstack/plugin-sdk/page';
 
-import type { SubAgentRunDTO, TraceChainDTO, UntracedRunDetailsDTO } from '@/types/multiAgent';
+import type { SubAgentRunDTO, TraceChainDTO, UntracedRunDetailsDTO } from '@memstack/plugin-sdk/page';
 import type { TFunction } from 'i18next';
 import type { LucideIcon } from 'lucide-react';
 

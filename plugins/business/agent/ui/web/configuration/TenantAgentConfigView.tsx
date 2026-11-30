@@ -5,12 +5,12 @@ import { useTranslation } from 'react-i18next';
 
 import { Edit, RefreshCw } from 'lucide-react';
 
-import { agentConfigService, TenantAgentConfigError } from '@business/agent/ui/web/services/agentConfigService';
-import { systemService, type SystemInfoResponse } from '@/services/systemService';
+import { agentConfigService, TenantAgentConfigError } from '../services/agentConfigService';
+import { systemService, type SystemInfoResponse } from '../../signed/dashboardAuthority';
 
-import { formatDateTime } from '@/utils/date';
+import { formatDateTime } from '@memstack/plugin-sdk/page';
 
-import type { TenantAgentConfig } from '@/types/agent';
+import type { TenantAgentConfig } from '@memstack/plugin-sdk/page';
 
 interface TenantAgentConfigViewProps {
   tenantId: string;

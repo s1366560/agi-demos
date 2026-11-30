@@ -1,6 +1,6 @@
 import type { FC } from 'react';
 import { Clock } from 'lucide-react';
-import { formatDateTime, formatTimeOnly } from '@/utils/date';
+import { formatDateTime, formatTimeOnly } from '@memstack/plugin-sdk/page';
 
 export const MessageTime: FC<{
   timestamp?: number | undefined;

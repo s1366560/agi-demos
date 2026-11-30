@@ -15,12 +15,12 @@ import {
   Check,
 } from 'lucide-react';
 
-import { AgentSection } from '@/components/agent/chat/AgentSection';
-import { getPersistedToolStatus } from '@/utils/toolCallTimeline';
+import { AgentSection } from '../../../signed/views/AgentSection';
+import { getPersistedToolStatus } from '@memstack/plugin-sdk/page';
 
 import { TimeBadge } from './shared';
 
-import type { ActEvent, ObserveEvent } from '@/types/agent';
+import type { ActEvent, ObserveEvent } from '@memstack/plugin-sdk/page';
 
 interface StatusBadgeProps {
   status: 'running' | 'success' | 'error' | 'cancelled';

@@ -13,7 +13,7 @@ import type {
   ToolsListResponse,
   PendingHITLResponse,
   ListConversationsRequestOptions,
-} from '../../../../../../../../../../../../../web/src/types/agent';
+} from '@memstack/plugin-sdk/page';
 
 const api = httpClient;
 

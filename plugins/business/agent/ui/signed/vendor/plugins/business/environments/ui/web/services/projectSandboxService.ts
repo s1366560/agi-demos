@@ -11,7 +11,7 @@
  * @packageDocumentation
  */
 
-import { logger } from '../../../../../../../../../../../../web/src/utils/logger';
+import { logger } from '@memstack/plugin-sdk/page';
 
 import { httpClient, type HttpRequestConfig } from '../../../../../../../../../../../../web/src/services/client/httpClient';
 import {

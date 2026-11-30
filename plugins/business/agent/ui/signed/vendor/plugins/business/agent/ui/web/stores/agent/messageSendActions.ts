@@ -1,4 +1,4 @@
-import { getWebOperationAvailabilityV2 } from '../../../../../../../../../../../../../web/src/plugins/webOperationAdmissionV2';
+import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
 /**
  * Message sending actions extracted from agentV3.ts.
  *
@@ -15,7 +15,7 @@ import {
   type ConversationState,
   createDefaultConversationState,
   MAX_CONCURRENT_STREAMING_CONVERSATIONS,
-} from '../../../../../../../../../../../../../web/src/types/conversationState';
+} from '@memstack/plugin-sdk/page';
 
 import { useConversationsStore } from './conversationsStore';
 import {
@@ -38,7 +38,7 @@ import { timelineToMessages } from '../../../../../../../../../web/stores/agent/
 
 import type { StreamHandlerDeps } from './streamEventHandlers';
 import type { AdditionalAgentHandlers, AgentV3State } from './types';
-import type { AgentStreamHandler, Message, UserMessageEvent } from '../../../../../../../../../../../../../web/src/types/agent';
+import type { AgentStreamHandler, Message, UserMessageEvent } from '@memstack/plugin-sdk/page';
 import type { StoreApi } from 'zustand';
 
 function getPreferredLanguage(): 'en-US' | 'zh-CN' {

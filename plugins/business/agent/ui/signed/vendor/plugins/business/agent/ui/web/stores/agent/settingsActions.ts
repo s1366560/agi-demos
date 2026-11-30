@@ -1,4 +1,4 @@
-import { getWebOperationAvailabilityV2 } from '../../../../../../../../../../../../../web/src/plugins/webOperationAdmissionV2';
+import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
 /**
  * Settings-related actions extracted from agentV3.ts.
  *
@@ -11,8 +11,8 @@ import { useAgentHITLStore } from './hitlStore';
 import { useStreamingStore } from '../../../../../../../../../web/stores/agent/streamingStore';
 
 import type { AgentV3State } from './types';
-import type { ConversationState } from '../../../../../../../../../../../../../web/src/types/conversationState';
-import type { LLMConfigOverrides } from '../../../../../../../../../../../../../web/src/types/memory';
+import type { ConversationState } from '@memstack/plugin-sdk/page';
+import type { LLMConfigOverrides } from '@memstack/plugin-sdk/page';
 import type { StoreApi } from 'zustand';
 
 export interface SettingsActionDeps {

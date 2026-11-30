@@ -1,4 +1,4 @@
-import { applyA2UIDataModelUpdate } from '@/utils/a2uiDataModel';
+import { applyA2UIDataModelUpdate } from '../../canvas/a2uiDataModel';
 
 import {
   normalizeA2UIComponents,

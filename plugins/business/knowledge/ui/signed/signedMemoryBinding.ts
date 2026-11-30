@@ -1,4 +1,3 @@
-import type { CloudMemoryRouteBinding } from '../../../../../agi-stack/apps/desktop/src/features/project-knowledge/CloudMemoryRouteContext';
 import { parseCloudMemoryCapabilities } from '../desktop/project-knowledge/cloudMemoryCapabilities';
 import { parseMemoryV2 } from '../desktop/project-knowledge/cloudMemoryProjection';
 import type {
@@ -19,7 +18,7 @@ interface DirectoryResponse {
 
 export async function signedMemoryBinding(
   host: RichPageRuntime, context: RichPageContext, scope: ProjectKnowledgeScope,
-): Promise<CloudMemoryRouteBinding> {
+) {
   const list = (page: number, signal?: AbortSignal) =>
     host.invoke('list-memories', { page, page_size: 50 }, { signal }) as Promise<DirectoryResponse>;
   let first: DirectoryResponse | undefined = await list(1);

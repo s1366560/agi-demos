@@ -18,7 +18,7 @@ import {
   PanelLeftOpen,
   RefreshCw,
 } from 'lucide-react';
-import type { Artifact } from '../../../../../web/src/types/agent';
+import type { Artifact } from '@memstack/plugin-sdk/page';
 import type { RichPageContext } from '../../../../../sdk/memstack-plugin-sdk/src/pageRuntime';
 import { useCanvasStore } from './canvasStore';
 import {
