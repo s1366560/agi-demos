@@ -639,7 +639,7 @@ PR #51 已经落地的东西（按分支文档与文件核对）：
 - 内核：`docs/architecture/platform-plugin-kernel.md`、`docs/architecture/plugin-capability-inventory.md`、`docs/architecture/plugin-capability-matrix.md`
 - 运行时：`src/infrastructure/plugins/v2/runtime.py`、`runtime_context.py`、`runtime_contracts.py`、`reconciler.py`、`boundary.py`
 - 组合：`config/plugin-profiles/memstack-default.v2.yaml`、`config/plugin-profiles/memstack-production-target-hosts.v2.yaml`、`src/infrastructure/plugins/v2/layer_composer.py`
-- 第二阶段：PR #51 `codex/shared-plugin-runtimes` @ `7b041d825`；`docs/architecture/independent-business-packages.md`、`plugins/README.md`
+- 第二阶段：PR #51 `codex/shared-plugin-runtimes` @ `7b041d825`；`docs/architecture/independent-business-packages.md`、`plugins/README.md`（均在 PR #51 分支）
 - 市场与信任：`docs/plugin-marketplace.md`、`docs/local-signed-wasm-plugins-v2.md`、`docs/plugin-instance-management-v2.md`
 - 规模复算：`config/plugin-manifests-v2/*.v2.json` 共 6 个 manifest、391 个模块（Python 277 / desktop-renderer 100 / rust-server 5 / desktop-sidecar 4 / web 5）；`memstack-default.v2.yaml` 283 个条目、4,252 行；`memstack-production-target-hosts.v2.yaml` 295 个条目；`builtin_*_http_routes.py` 68 个路由模块；`processor.py` 5,904 行。
 
