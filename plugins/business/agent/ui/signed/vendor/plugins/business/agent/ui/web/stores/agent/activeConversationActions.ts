@@ -10,8 +10,8 @@ import {
   type ConversationState,
 } from '@memstack/plugin-sdk/page';
 import { getHITLSummaryFromState } from '@memstack/plugin-sdk/page';
-import { saveConversationState } from '../../../../../../../../../../../../../web/src/utils/conversationDB';
-import { useContextStore } from '../../../../../../../web/src/stores/contextStore';
+import { saveConversationState } from '@memstack/plugin-sdk/page';
+import { useContextStore } from '../../../../../../../../../../bundled/stores/contextStore';
 
 import { replayCanvasEventsFromTimeline } from './canvasReplay';
 import { useConversationsStore } from './conversationsStore';

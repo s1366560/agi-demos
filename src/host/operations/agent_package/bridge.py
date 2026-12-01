@@ -281,7 +281,7 @@ class HostBridge:
             idle_after=float(request.get("idle_seconds") or 60),
         )
 
-    async def http_bytes(self, path: str) -> dict[str, Any]:
+    async def http_bytes(self, path: str, query: dict[str, Any] | None = None) -> dict[str, Any]:
         await self._current()
         tenant, project = self._scope()
         ensure_http(self.grant, "GET", path, None, tenant_id=tenant, project_id=project)
@@ -291,7 +291,7 @@ class HostBridge:
             tenant_id=self.tenant_id,
             method="GET",
             path=path,
-            query={"project_id": self.project_id} if self.project_id else None,
+            query=self._scoped_query(query),
         )
         if status >= 400:
             code = {403: "forbidden", 401: "forbidden", 404: "page_not_found", 409: "conflict"}.get(

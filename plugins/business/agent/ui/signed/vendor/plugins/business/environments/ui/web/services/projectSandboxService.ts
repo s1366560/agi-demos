@@ -13,7 +13,9 @@
 
 import { logger } from '@memstack/plugin-sdk/page';
 
-import { httpClient, type HttpRequestConfig } from '../../../../../../../../../../../../web/src/services/client/httpClient';
+import { readSandboxBytes } from '@memstack/plugin-sdk/page';
+
+type HttpRequestConfig = { operation?: unknown; signal?: AbortSignal };
 import {
   buildDesktopWebSocketUrl,
   buildProjectDesktopProxyPath,
@@ -423,7 +425,9 @@ export interface ProjectSandboxService {
  * - Logging for debugging
  */
 class ProjectSandboxServiceImpl implements ProjectSandboxService {
-  private readonly api = httpClient;
+  private command<T>(action: string, payload: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+    return readSandboxBytes({ action, ...payload }, signal ? { signal } : undefined) as Promise<T>;
+  }
   private static readonly SANDBOX_STATUS_CACHE_TTL_MS = 3000;
 
   /**
@@ -558,12 +562,10 @@ class ProjectSandboxServiceImpl implements ProjectSandboxService {
   ): Promise<ProjectSandbox | null> {
     logger.debug(`[ProjectSandboxService] Getting sandbox for project: ${projectId}`);
     try {
-      const requestConfig = signal ? { signal } : undefined;
-      const response = await this.api.get<ProjectSandbox>(
-        `/projects/${projectId}/sandbox`,
-        requestConfig
-      );
-      return response;
+      void projectId;
+      const response = await this.command<ProjectSandbox | { sandbox: null }>('status', {}, signal);
+      if (response && 'sandbox' in response && response.sandbox === null) return null;
+      return response as ProjectSandbox;
     } catch (error: unknown) {
       const typedError = error as { status?: number | undefined; statusCode?: number | undefined };
       if (typedError.status === 404 || typedError.statusCode === 404) {
@@ -610,30 +612,24 @@ class ProjectSandboxServiceImpl implements ProjectSandboxService {
     projectId: string,
     request: EnsureSandboxRequest
   ): Promise<ProjectSandbox> {
-    const response = await this.api.post<ProjectSandbox>(
-      `/projects/${projectId}/sandbox`,
-      {
-        profile: request.profile,
-        auto_create: request.auto_create ?? true,
-      },
-      {
-        timeout: 60000, // 60 seconds for sandbox creation
-      }
-    );
+    void projectId;
+    const response = await this.command<ProjectSandbox>('ensure', {
+      body: { profile: request.profile, auto_create: request.auto_create ?? true },
+    });
     return response;
   }
 
   async healthCheck(projectId: string): Promise<HealthCheckResponse> {
     logger.debug(`[ProjectSandboxService] Health check for project: ${projectId}`);
-    const response = await this.api.get<HealthCheckResponse>(
-      `/projects/${projectId}/sandbox/health`
-    );
+    void projectId;
+    const response = await this.command<HealthCheckResponse>('health');
     return response;
   }
 
   async getStats(projectId: string): Promise<SandboxStats> {
     logger.debug(`[ProjectSandboxService] Getting sandbox stats for project: ${projectId}`);
-    const response = await this.api.get<SandboxStats>(`/projects/${projectId}/sandbox/stats`);
+    void projectId;
+    const response = await this.command<SandboxStats>('stats');
     return response;
   }
 
@@ -641,24 +637,21 @@ class ProjectSandboxServiceImpl implements ProjectSandboxService {
     logger.debug(
       `[ProjectSandboxService] Executing tool ${request.tool_name} for project: ${projectId}`
     );
-    const timeoutMs = (request.timeout ?? 30) * 1000 + 10000; // tool timeout + 10s buffer
-    const response = await this.api.post<ExecuteToolResponse>(
-      `/projects/${projectId}/sandbox/execute`,
-      {
+    void projectId;
+    const response = await this.command<ExecuteToolResponse>('execute', {
+      body: {
         tool_name: request.tool_name,
         arguments: request.arguments,
         timeout: request.timeout ?? 30,
       },
-      { timeout: timeoutMs }
-    );
+    });
     return response;
   }
 
   async restartSandbox(projectId: string): Promise<SandboxActionResponse> {
     logger.debug(`[ProjectSandboxService] Restarting sandbox for project: ${projectId}`);
-    const response = await this.api.post<SandboxActionResponse>(
-      `/projects/${projectId}/sandbox/restart`
-    );
+    void projectId;
+    const response = await this.command<SandboxActionResponse>('restart');
     if (response.sandbox) {
       this.sandboxStatusCache.set(projectId, { value: response.sandbox, fetchedAt: Date.now() });
     } else {
@@ -669,14 +662,16 @@ class ProjectSandboxServiceImpl implements ProjectSandboxService {
 
   async terminateSandbox(projectId: string): Promise<SandboxActionResponse> {
     logger.debug(`[ProjectSandboxService] Terminating sandbox for project: ${projectId}`);
-    const response = await this.api.delete<SandboxActionResponse>(`/projects/${projectId}/sandbox`);
+    void projectId;
+    const response = await this.command<SandboxActionResponse>('terminate');
     this.sandboxStatusCache.set(projectId, { value: null, fetchedAt: Date.now() });
     return response;
   }
 
   async syncSandboxStatus(projectId: string): Promise<ProjectSandbox> {
     logger.debug(`[ProjectSandboxService] Syncing sandbox status for project: ${projectId}`);
-    const response = await this.api.get<ProjectSandbox>(`/projects/${projectId}/sandbox/sync`);
+    void projectId;
+    const response = await this.command<ProjectSandbox>('sync');
     this.sandboxStatusCache.set(projectId, { value: response, fetchedAt: Date.now() });
     return response;
   }
@@ -685,16 +680,14 @@ class ProjectSandboxServiceImpl implements ProjectSandboxService {
     projectId: string,
     options?: Pick<HttpRequestConfig, 'operation' | 'signal'>
   ): Promise<void> {
-    await this.api.post(`/projects/${projectId}/sandbox/proxy-auth-cookie`, {}, options);
+    void projectId;
+    await this.command('proxy-auth', {}, options?.signal);
   }
 
   async startDesktop(projectId: string, resolution = '1920x1080'): Promise<DesktopStatus> {
     logger.debug(`[ProjectSandboxService] Starting desktop for project: ${projectId}`);
-    const response = await this.api.post<DesktopApiResponse>(
-      `/projects/${projectId}/sandbox/desktop?resolution=${encodeURIComponent(resolution)}`,
-      undefined,
-      { timeout: 30000 } // 30 seconds for desktop service startup
-    );
+    void projectId;
+    const response = await this.command<DesktopApiResponse>('desktop-start', { resolution });
 
     // KasmVNC serves its own web client; proxy through API server.
     // Browser iframe and WebSocket requests authenticate with a scoped HttpOnly cookie.
@@ -720,16 +713,14 @@ class ProjectSandboxServiceImpl implements ProjectSandboxService {
 
   async stopDesktop(projectId: string): Promise<void> {
     logger.debug(`[ProjectSandboxService] Stopping desktop for project: ${projectId}`);
-    await this.api.delete(`/projects/${projectId}/sandbox/desktop`);
+    void projectId;
+    await this.command('desktop-stop');
   }
 
   async startTerminal(projectId: string): Promise<TerminalStatus> {
     logger.debug(`[ProjectSandboxService] Starting terminal for project: ${projectId}`);
-    const response = await this.api.post<TerminalApiResponse>(
-      `/projects/${projectId}/sandbox/terminal`,
-      undefined,
-      { timeout: 30000 } // 30 seconds for terminal service startup
-    );
+    void projectId;
+    const response = await this.command<TerminalApiResponse>('terminal-start');
 
     const isRunning = response.success ?? response.running ?? false;
     const wsUrl = isRunning
@@ -747,7 +738,8 @@ class ProjectSandboxServiceImpl implements ProjectSandboxService {
 
   async stopTerminal(projectId: string): Promise<void> {
     logger.debug(`[ProjectSandboxService] Stopping terminal for project: ${projectId}`);
-    await this.api.delete(`/projects/${projectId}/sandbox/terminal`);
+    void projectId;
+    await this.command('terminal-stop');
   }
 
   async registerHttpService(
@@ -757,25 +749,23 @@ class ProjectSandboxServiceImpl implements ProjectSandboxService {
     logger.debug(
       `[ProjectSandboxService] Registering HTTP service ${request.name} for project: ${projectId}`
     );
-    const response = await this.api.post<HttpServiceInfo>(
-      `/projects/${projectId}/sandbox/http-services`,
-      request
-    );
+    void projectId;
+    const response = await this.command<HttpServiceInfo>('http-register', { body: { ...request } });
     return response;
   }
 
   async listHttpServices(projectId: string): Promise<ListHttpServicesResponse> {
     logger.debug(`[ProjectSandboxService] Listing HTTP services for project: ${projectId}`);
-    return this.api.get<ListHttpServicesResponse>(`/projects/${projectId}/sandbox/http-services`);
+    void projectId;
+    return this.command<ListHttpServicesResponse>('http-list');
   }
 
   async stopHttpService(projectId: string, serviceId: string): Promise<HttpServiceActionResponse> {
     logger.debug(
       `[ProjectSandboxService] Stopping HTTP service ${serviceId} for project: ${projectId}`
     );
-    return this.api.delete<HttpServiceActionResponse>(
-      `/projects/${projectId}/sandbox/http-services/${encodeURIComponent(serviceId)}`
-    );
+    void projectId;
+    return this.command<HttpServiceActionResponse>('http-stop', { service_id: serviceId });
   }
 
   async createHttpServicePreviewSession(
@@ -785,19 +775,16 @@ class ProjectSandboxServiceImpl implements ProjectSandboxService {
     logger.debug(
       `[ProjectSandboxService] Creating preview session for HTTP service ${serviceId} in project: ${projectId}`
     );
-    return this.api.post<HttpServicePreviewSessionResponse>(
-      `/projects/${projectId}/sandbox/http-services/${encodeURIComponent(serviceId)}/preview-session`,
-      {}
-    );
+    void projectId;
+    return this.command<HttpServicePreviewSessionResponse>('http-preview', { service_id: serviceId });
   }
 
   async listProjectSandboxes(
     options: ListProjectSandboxesOptions = {}
   ): Promise<ListProjectSandboxesResponse> {
     logger.debug('[ProjectSandboxService] Listing project sandboxes for current tenant');
-    return this.api.get<ListProjectSandboxesResponse>('/projects/sandboxes', {
-      params: options,
-    });
+    void options;
+    return this.command<ListProjectSandboxesResponse>('list-sandboxes');
   }
 }
 

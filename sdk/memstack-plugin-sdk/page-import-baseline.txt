@@ -1,21 +1,2 @@
-# Host HTTP, websocket, and desktop timeline clients still inside the agent package.
-# They need command ports (chat socket, subagent control, sandbox bytes, plan reads)
-# before they can drop the host modules. The set must not grow.
-plugins/business/agent/ui/signed/bundled/services/agentService.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/desktop/chat/chatTimelineModel.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/services/agent/definitionsService.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/services/agent/restApi.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/services/subagentService.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/stores/agent/activeConversationActions.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/stores/agent/conversationLifecycleActions.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/stores/agent/conversationsStore.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/stores/agent/deltaBuffers.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/stores/agent/hitlActions.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/stores/agent/messageLoadActions.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/stores/agent/messageSendActions.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/stores/agent/persistence.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/stores/agent/streamEventHandlers.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/agent/ui/web/stores/agent/tabSync.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/environments/ui/web/components/sandbox/SandboxOutputViewer.tsx
-plugins/business/agent/ui/signed/vendor/plugins/business/environments/ui/web/services/projectSandboxService.ts
-plugins/business/agent/ui/signed/vendor/plugins/business/environments/ui/web/services/sandboxWebSocketUtils.ts
+# Signed business pages talk to the host through @memstack/plugin-sdk/page.
+# This set is empty. A new host import under plugins/business fails the gate.

@@ -6,7 +6,7 @@
  */
 
 import { logger } from '@memstack/plugin-sdk/page';
-import { tabSync, type TabSyncMessage } from '../../../../../../../../../../../../../web/src/utils/tabSync';
+import { tabSync, type TabSyncMessage } from '@memstack/plugin-sdk/page';
 
 import { useConversationsStore } from './conversationsStore';
 

@@ -7,18 +7,20 @@ import { clearTimelineBuffer } from './deltaBuffers';
  * This module creates the AgentStreamHandler used by sendMessage.
  */
 
-import { httpClient } from '../../../../../../../../../../../../../web/src/services/client/httpClient';
-import { normalizeExecutionSummary } from '@memstack/plugin-sdk/page';
-import { isCanvasPreviewable } from '../../../../../../../../../../../../../web/src/utils/filePreview';
-import { logger } from '@memstack/plugin-sdk/page';
-import { appendSSEEventToTimeline } from '../../../../../../../../../../../../../web/src/utils/sseEventAdapter';
-import { tabSync } from '../../../../../../../../../../../../../web/src/utils/tabSync';
+import {
+  appendSSEEventToTimeline,
+  isCanvasPreviewable,
+  logger,
+  normalizeExecutionSummary,
+  readPlan,
+  tabSync,
+} from '@memstack/plugin-sdk/page';
 import { useAgentDefinitionStore } from '../agentDefinitions';
-import { useBackgroundStore } from '../../../../../../../web/src/stores/backgroundStore';
+import { useBackgroundStore } from '../../../../../../../../../../bundled/stores/backgroundStore';
 import { useCanvasStore } from '../../../../../../../../canvasStore';
-import { useContextStore } from '../../../../../../../web/src/stores/contextStore';
+import { useContextStore } from '../../../../../../../../../../bundled/stores/contextStore';
 import { useGraphStore } from '../../../../../knowledge/ui/web/stores/graphStore';
-import { useUnifiedHITLStore } from '../../../../../../../../../../../../../web/src/stores/hitlStore.unified';
+import { useUnifiedHITLStore } from './pageHitlStore';
 import { useLayoutModeStore } from '../../../../../../../../layoutMode';
 
 import {
@@ -1910,7 +1912,7 @@ export function createStreamEventHandlers(
 
       // Cache HTML by URI for timeline "Open App" lookup
       if (resourceUri && htmlContent) {
-        void import('../../../../../../../../../../../../../web/src/stores/mcpAppStore').then(({ useMCPAppStore }) => {
+        void import('./pageMcpAppStore').then(({ useMCPAppStore }) => {
           useMCPAppStore.getState().cacheHtmlByUri(resourceUri, htmlContent);
         });
       }
@@ -1965,7 +1967,7 @@ export function createStreamEventHandlers(
       // must avoid the sync path also opening a tab with a different tabKey,
       // which would create a duplicate.
       if (appId) {
-        void import('../../../../../../../../../../../../../web/src/stores/mcpAppStore').then(({ useMCPAppStore }) => {
+        void import('./pageMcpAppStore').then(({ useMCPAppStore }) => {
           const store = useMCPAppStore.getState();
           store.invalidateResource(appId);
 
@@ -2026,7 +2028,7 @@ export function createStreamEventHandlers(
       const data = event.data as unknown as MCPAppRegisteredEventData;
       if (!data.app_id) return;
       // Dynamically import to avoid circular deps
-      void import('../../../../../../../../../../../../../web/src/stores/mcpAppStore').then(({ useMCPAppStore }) => {
+      void import('./pageMcpAppStore').then(({ useMCPAppStore }) => {
         const store = useMCPAppStore.getState();
         // Invalidate cached resource so re-registration picks up new HTML
         store.invalidateResource(data.app_id);
@@ -2575,10 +2577,10 @@ export function createStreamEventHandlers(
           interface TaskResponse {
             tasks?: unknown[];
           }
-          const res = await httpClient.get<TaskResponse>(
-            `/agent/plan/tasks/${handlerConversationId}`,
-            operation ? { operation, signal: operation.signal } : undefined
-          );
+          const res = (await readPlan(
+            { conversation_id: handlerConversationId, view: 'tasks' },
+            operation ? { signal: operation.signal } : undefined,
+          )) as TaskResponse;
           if (!active()) return;
           if (Array.isArray(res.tasks) && res.tasks.length > 0) {
             const { updateConversationState } = get();

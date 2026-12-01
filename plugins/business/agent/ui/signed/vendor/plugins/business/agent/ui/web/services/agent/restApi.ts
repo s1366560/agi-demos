@@ -1,5 +1,4 @@
-import { ApiError } from '../../../../../../../../../../../../../web/src/services/client/ApiError';
-import { httpClient } from '../../../../../../../../../../../../../web/src/services/client/httpClient';
+import { chatSocket } from '@memstack/plugin-sdk/page';
 
 import type {
   Conversation,
@@ -15,7 +14,19 @@ import type {
   ListConversationsRequestOptions,
 } from '@memstack/plugin-sdk/page';
 
-const api = httpClient;
+function call<T>(
+  action: 'read' | 'mutate',
+  op: string,
+  payload: Record<string, unknown> = {},
+  signal?: AbortSignal,
+): Promise<T> {
+  return chatSocket({ action, op, ...payload }, signal ? { signal } : undefined) as Promise<T>;
+}
+
+function missing(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes('404') || message.includes('page_not_found');
+}
 
 export interface ExecutionRecoveryInfo {
   can_recover: boolean;
@@ -49,7 +60,7 @@ export const restApi = {
   async createConversation(
     request: CreateConversationRequest
   ): Promise<CreateConversationResponse> {
-    return await api.post<CreateConversationResponse>('/agent/conversations', request);
+    return call('mutate', 'create', { body: { ...request } });
   },
 
   async listConversations(
@@ -80,21 +91,16 @@ export const restApi = {
     if (options?.executionTarget) {
       params.execution_target = options.executionTarget;
     }
-    return await api.get<PaginatedConversationsResponse>('/agent/conversations', {
-      params,
-      ...(signal ? { signal } : {}),
-    });
+    const { project_id: _project, ...query } = params;
+    return call('read', 'conversations', { query }, signal);
   },
 
   async getConversation(conversationId: string, projectId: string): Promise<Conversation | null> {
+    void projectId;
     try {
-      return await api.get<Conversation>(`/agent/conversations/${conversationId}`, {
-        params: { project_id: projectId },
-      });
+      return await call('read', 'conversation', { conversation_id: conversationId });
     } catch (error) {
-      if (error instanceof ApiError && error.statusCode === 404) {
-        return null;
-      }
+      if (missing(error)) return null;
       throw error;
     }
   },
@@ -103,18 +109,13 @@ export const restApi = {
     conversationId: string,
     projectId: string
   ): Promise<ConversationContextSnapshot> {
-    return await api.get<ConversationContextSnapshot>(
-      `/agent/conversations/${conversationId}/context-status`,
-      {
-        params: { project_id: projectId },
-      }
-    );
+    void projectId;
+    return call('read', 'context-status', { conversation_id: conversationId });
   },
 
   async deleteConversation(conversationId: string, projectId: string): Promise<void> {
-    await api.delete(`/agent/conversations/${conversationId}`, {
-      params: { project_id: projectId },
-    });
+    void projectId;
+    await call('mutate', 'delete', { conversation_id: conversationId });
   },
 
   async updateConversationTitle(
@@ -122,11 +123,8 @@ export const restApi = {
     projectId: string,
     title: string
   ): Promise<Conversation> {
-    return await api.patch<Conversation>(
-      `/agent/conversations/${conversationId}/title`,
-      { title },
-      { params: { project_id: projectId } }
-    );
+    void projectId;
+    return call('mutate', 'title', { conversation_id: conversationId, body: { title } });
   },
 
   async updateConversationConfig(
@@ -139,9 +137,8 @@ export const restApi = {
       llm_overrides?: Record<string, unknown> | null;
     }
   ): Promise<Conversation> {
-    return await api.patch<Conversation>(`/agent/conversations/${conversationId}/config`, config, {
-      params: { project_id: projectId },
-    });
+    void projectId;
+    return call('mutate', 'config', { conversation_id: conversationId, body: config });
   },
 
   async updateConversationMode(
@@ -153,41 +150,35 @@ export const restApi = {
       linked_workspace_task_id?: string | null;
     }
   ): Promise<Conversation> {
-    return await api.patch<Conversation>(`/agent/conversations/${conversationId}/mode`, payload, {
-      params: { project_id: projectId },
-    });
+    void projectId;
+    return call('mutate', 'mode', { conversation_id: conversationId, body: payload });
   },
 
   async generateConversationTitle(
     conversationId: string,
     projectId: string
   ): Promise<Conversation> {
-    return await api.post<Conversation>(
-      `/agent/conversations/${conversationId}/generate-title`,
-      {},
-      { params: { project_id: projectId } }
-    );
+    void projectId;
+    return call('mutate', 'generate-title', { conversation_id: conversationId, body: {} });
   },
 
   async generateConversationSummary(
     conversationId: string,
     projectId: string
   ): Promise<Conversation> {
-    return await api.post<Conversation>(
-      `/agent/conversations/${conversationId}/summary`,
-      {},
-      { params: { project_id: projectId } }
-    );
+    void projectId;
+    return call('mutate', 'summary', { conversation_id: conversationId, body: {} });
   },
 
   async requestToolUndo(
     conversationId: string,
     executionId: string
   ): Promise<{ status: string; message_id: string; tool_name: string }> {
-    return await api.post<{ status: string; message_id: string; tool_name: string }>(
-      `/agent/conversations/${conversationId}/tools/${executionId}/undo`,
-      {}
-    );
+    return call('mutate', 'undo', {
+      conversation_id: conversationId,
+      execution_id: executionId,
+      body: {},
+    });
   },
 
   async getConversationMessages(
@@ -199,19 +190,17 @@ export const restApi = {
     beforeTimeUs?: number,
     beforeCounter?: number
   ): Promise<ConversationMessagesResponse> {
-    const params: Record<string, string | number> = {
-      project_id: projectId,
-      limit,
-    };
-    if (fromTimeUs !== undefined) params.from_time_us = fromTimeUs;
-    if (fromCounter !== undefined) params.from_counter = fromCounter;
-    if (beforeTimeUs !== undefined) params.before_time_us = beforeTimeUs;
-    if (beforeCounter !== undefined) params.before_counter = beforeCounter;
+    void projectId;
+    const query: Record<string, string | number> = { limit };
+    if (fromTimeUs !== undefined) query.from_time_us = fromTimeUs;
+    if (fromCounter !== undefined) query.from_counter = fromCounter;
+    if (beforeTimeUs !== undefined) query.before_time_us = beforeTimeUs;
+    if (beforeCounter !== undefined) query.before_counter = beforeCounter;
 
-    const response = await api.get<ConversationMessagesResponse>(
-      `/agent/conversations/${conversationId}/messages`,
-      { params }
-    );
+    const response = await call<ConversationMessagesResponse>('read', 'messages', {
+      conversation_id: conversationId,
+      query,
+    });
 
     return {
       ...response,
@@ -224,20 +213,17 @@ export const restApi = {
   },
 
   async listTools(): Promise<ToolsListResponse> {
-    return await api.get<ToolsListResponse>('/agent/tools');
+    return call('read', 'tools');
   },
 
   async getPendingHITLRequests(
     conversationId: string,
     requestType?: 'clarification' | 'decision' | 'env_var'
   ): Promise<PendingHITLResponse> {
-    const params = new URLSearchParams();
-    if (requestType) {
-      params.append('request_type', requestType);
-    }
-    const queryString = params.toString();
-    const url = `/agent/hitl/conversations/${conversationId}/pending${queryString ? `?${queryString}` : ''}`;
-    return await api.get<PendingHITLResponse>(url);
+    return call('read', 'hitl-pending', {
+      conversation_id: conversationId,
+      ...(requestType ? { query: { request_type: requestType } } : {}),
+    });
   },
 
   async getExecutionHistory(
@@ -247,27 +233,19 @@ export const restApi = {
     statusFilter?: string,
     toolFilter?: string
   ): Promise<ExecutionHistoryResponse> {
-    const params: Record<string, string | number> = {
-      project_id: projectId,
-      limit,
-    };
-    if (statusFilter) params.status = statusFilter;
-    if (toolFilter) params.tool = toolFilter;
-
-    return await api.get<ExecutionHistoryResponse>(
-      `/agent/conversations/${conversationId}/execution`,
-      { params }
-    );
+    void projectId;
+    const query: Record<string, string | number> = { limit };
+    if (statusFilter) query.status = statusFilter;
+    if (toolFilter) query.tool = toolFilter;
+    return call('read', 'execution', { conversation_id: conversationId, query });
   },
 
   async getExecutionStats(
     conversationId: string,
     projectId: string
   ): Promise<ExecutionStatsResponse> {
-    return await api.get<ExecutionStatsResponse>(
-      `/agent/conversations/${conversationId}/execution/stats`,
-      { params: { project_id: projectId } }
-    );
+    void projectId;
+    return call('read', 'execution-stats', { conversation_id: conversationId });
   },
 
   async getToolExecutions(
@@ -276,16 +254,10 @@ export const restApi = {
     messageId?: string,
     limit = 50
   ): Promise<ToolExecutionsResponse> {
-    const params: Record<string, string | number> = {
-      project_id: projectId,
-      limit,
-    };
-    if (messageId) params.message_id = messageId;
-
-    return await api.get<ToolExecutionsResponse>(
-      `/agent/conversations/${conversationId}/tool-executions`,
-      { params }
-    );
+    void projectId;
+    const query: Record<string, string | number> = { limit };
+    if (messageId) query.message_id = messageId;
+    return call('read', 'tool-executions', { conversation_id: conversationId, query });
   },
 
   async getConversationEvents(
@@ -297,16 +269,10 @@ export const restApi = {
     events: Array<Record<string, unknown>>;
     has_more: boolean;
   }> {
-    const params: Record<string, string | number> = { limit };
-    if (beforeTimeUs !== undefined) params.before_time_us = beforeTimeUs;
-    if (beforeCounter !== undefined) params.before_counter = beforeCounter;
-
-    return await api.get<{
-      events: Array<Record<string, unknown>>;
-      has_more: boolean;
-    }>(`/agent/conversations/${conversationId}/events`, {
-      params,
-    });
+    const query: Record<string, string | number> = { limit };
+    if (beforeTimeUs !== undefined) query.before_time_us = beforeTimeUs;
+    if (beforeCounter !== undefined) query.before_counter = beforeCounter;
+    return call('read', 'events', { conversation_id: conversationId, query });
   },
 
   async getExecutionStatus(
@@ -315,41 +281,29 @@ export const restApi = {
     sinceTimeUs?: number,
     sinceCounter?: number
   ): Promise<ExecutionStatusApiResponse> {
-    const params: Record<string, string | number | boolean> = {
+    const query: Record<string, string | number | boolean> = {
       include_recovery: checkRecovery,
     };
-    if (sinceTimeUs !== undefined) params.from_time_us = sinceTimeUs;
-    if (sinceCounter !== undefined) params.from_counter = sinceCounter;
-
-    return await api.get<ExecutionStatusApiResponse>(
-      `/agent/conversations/${conversationId}/execution-status`,
-      {
-        params,
-      }
-    );
+    if (sinceTimeUs !== undefined) query.from_time_us = sinceTimeUs;
+    if (sinceCounter !== undefined) query.from_counter = sinceCounter;
+    return call('read', 'execution-status', { conversation_id: conversationId, query });
   },
 
   async respondToEnvVarHttp(requestId: string, values: Record<string, string>): Promise<void> {
-    await api.post<{ status: string }>('/agent/hitl/respond', {
-      request_id: requestId,
-      hitl_type: 'env_var',
-      response_data: { values },
+    await call('mutate', 'hitl-respond', {
+      body: { request_id: requestId, hitl_type: 'env_var', response_data: { values } },
     });
   },
 
   async respondToClarificationHttp(requestId: string, answer: string): Promise<void> {
-    await api.post<{ status: string }>('/agent/hitl/respond', {
-      request_id: requestId,
-      hitl_type: 'clarification',
-      response_data: { answer },
+    await call('mutate', 'hitl-respond', {
+      body: { request_id: requestId, hitl_type: 'clarification', response_data: { answer } },
     });
   },
 
   async respondToDecisionHttp(requestId: string, decision: string | string[]): Promise<void> {
-    await api.post<{ status: string }>('/agent/hitl/respond', {
-      request_id: requestId,
-      hitl_type: 'decision',
-      response_data: { decision },
+    await call('mutate', 'hitl-respond', {
+      body: { request_id: requestId, hitl_type: 'decision', response_data: { decision } },
     });
   },
 
@@ -358,11 +312,13 @@ export const restApi = {
     granted: boolean,
     approvalMode?: 'auto_edit' | 'full_access'
   ): Promise<void> {
-    await api.post<{ status: string }>('/agent/hitl/respond', {
-      request_id: requestId,
-      hitl_type: 'permission',
-      response_data: { granted, action: granted ? 'allow' : 'deny', scope: 'once' },
-      ...(granted && approvalMode ? { approval_mode: approvalMode } : {}),
+    await call('mutate', 'hitl-respond', {
+      body: {
+        request_id: requestId,
+        hitl_type: 'permission',
+        response_data: { granted, action: granted ? 'allow' : 'deny', scope: 'once' },
+        ...(granted && approvalMode ? { approval_mode: approvalMode } : {}),
+      },
     });
   },
 
@@ -372,13 +328,15 @@ export const restApi = {
     sourceComponentId: string,
     context: Record<string, unknown>
   ): Promise<void> {
-    await api.post<{ status: string }>('/agent/hitl/respond', {
-      request_id: requestId,
-      hitl_type: 'a2ui_action',
-      response_data: {
-        action_name: actionName,
-        source_component_id: sourceComponentId,
-        context,
+    await call('mutate', 'hitl-respond', {
+      body: {
+        request_id: requestId,
+        hitl_type: 'a2ui_action',
+        response_data: {
+          action_name: actionName,
+          source_component_id: sourceComponentId,
+          context,
+        },
       },
     });
   },

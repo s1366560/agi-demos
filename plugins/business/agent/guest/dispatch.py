@@ -12,6 +12,7 @@ from plugins.business.agent.backend import (
     composer_context,
     dashboard_operations,
     lifecycle_control,
+    page_ports,
     workbench,
 )
 from plugins.business.agent.guest.binding import CommandContext, CommandError, Progress
@@ -46,6 +47,11 @@ OPERATIONS: dict[str, Handler] = {
     "app.agent.composer.welcome": composer.welcome,
     "app.agent.lifecycle.control": lifecycle_control.control,
     "app.agent.voice.authorize": composer.authorize_voice,
+    "app.agent.chat.socket": page_ports.chat_socket,
+    "app.agent.subagent.control": page_ports.control_subagent,
+    "app.agent.sandbox.bytes": page_ports.sandbox_bytes,
+    "app.agent.plan.read": page_ports.read_plan,
+    "app.agent.definitions": page_ports.definitions,
     "app.agent.tenant.list": chat.list_conversations,  # replaced below
 }
 
@@ -113,6 +119,11 @@ TOOLS = {
     "agent.chat-welcome": "app.agent.composer.welcome",
     "agent.chat-lifecycle-control": "app.agent.lifecycle.control",
     "agent.chat-voice-authorize": "app.agent.voice.authorize",
+    "agent.chat-socket": "app.agent.chat.socket",
+    "agent.subagent-control": "app.agent.subagent.control",
+    "agent.sandbox-bytes": "app.agent.sandbox.bytes",
+    "agent.plan-read": "app.agent.plan.read",
+    "agent.definitions": "app.agent.definitions",
     "agent.tenant-session-list": "app.agent.tenant.list",
     "agent.tenant-session-create": "app.agent.tenant.create",
     "agent.tenant-session-open": "app.agent.tenant.open",

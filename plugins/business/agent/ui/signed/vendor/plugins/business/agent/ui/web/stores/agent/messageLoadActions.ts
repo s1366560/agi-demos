@@ -8,15 +8,16 @@ import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
  */
 
 import { agentService } from '../../../../../../../../chatContextAuthority';
-import { httpClient } from '../../../../../../../../../../../../../web/src/services/client/httpClient';
 import {
   type ConversationState,
   createDefaultConversationState,
+  loadConversationState,
+  readPlan,
+  saveConversationState,
 } from '@memstack/plugin-sdk/page';
-import { loadConversationState, saveConversationState } from '../../../../../../../../../../../../../web/src/utils/conversationDB';
 import { logger } from '@memstack/plugin-sdk/page';
 import { coalesceToolCallDrafts } from '@memstack/plugin-sdk/page';
-import { useContextStore } from '../../../../../../../web/src/stores/contextStore';
+import { useContextStore } from '../../../../../../../../../../bundled/stores/contextStore';
 
 import { replayCanvasEventsFromTimeline } from './canvasReplay';
 import {
@@ -186,18 +187,19 @@ export function createMessageLoadActions(deps: MessageLoadActionDeps) {
           }),
           // Fetch plan mode status from API
           (async () => {
-            const { planService } = await import('../../../../../../../../../../../../../web/src/services/planService');
             if (!isStillActive()) return null;
-            return planService.getMode(conversationId);
+            return readPlan({ conversation_id: conversationId, view: 'mode' }) as Promise<{
+              mode?: string;
+            }>;
           })().catch((_err: unknown) => {
             logger.debug(`[AgentV3] getMode failed:`, _err);
             return null;
           }),
           // Fetch tasks for conversation
           (async () => {
-            const res = await httpClient.get<{ tasks?: AgentTask[] }>(
-              `/agent/plan/tasks/${conversationId}`
-            );
+            const res = (await readPlan({ conversation_id: conversationId, view: 'tasks' })) as {
+              tasks?: AgentTask[];
+            };
             return res;
           })().catch((_err: unknown) => {
             logger.debug(`[AgentV3] fetchTasks failed:`, _err);

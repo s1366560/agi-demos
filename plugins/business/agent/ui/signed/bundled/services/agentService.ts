@@ -16,13 +16,17 @@ import type { WebOperationContextV2 } from '@memstack/plugin-sdk/page';
 
 import { logger } from '@memstack/plugin-sdk/page';
 
-import { parseLifecycleStateData, parseSandboxStateData } from '../../../../../../../web/src/services/agent/messageParsers';
-import { routeToHandler, routeSubagentLifecycleMessage } from '../../../../../../../web/src/services/agent/messageRouter';
+import {
+  PageChatSocket,
+  parseLifecycleStateData,
+  parseSandboxStateData,
+  routeSubagentLifecycleMessage,
+  routeToHandler,
+} from '@memstack/plugin-sdk/page';
 import { restApi } from '../../vendor/plugins/business/agent/ui/web/services/agent/restApi';
-import { WebSocketConnection } from '../../../../../../../web/src/services/agent/wsConnection';
 
 import type { ExecutionStatusApiResponse } from '../../vendor/plugins/business/agent/ui/web/services/agent/restApi';
-import type { ServerMessage, WebSocketStatus } from '../../../../../../../web/src/services/agent/types';
+import type { ServerMessage, WebSocketStatus } from '@memstack/plugin-sdk/page';
 import type {
   AgentEventType,
   AgentService,
@@ -135,7 +139,7 @@ function bindStreamHandlerV2(
 
 class AgentServiceImpl implements AgentService {
   private sessionId: string = generateSessionId();
-  private wsConnection: WebSocketConnection;
+  private wsConnection: PageChatSocket;
 
   // Handler maps by conversation_id
   private handlers: Map<string, AgentStreamHandler> = new Map();
@@ -189,8 +193,7 @@ class AgentServiceImpl implements AgentService {
   > = new Map();
 
   constructor() {
-    this.wsConnection = new WebSocketConnection({
-      sessionId: this.sessionId,
+    this.wsConnection = new PageChatSocket({
       onMessage: (msg) => {
         this.handleMessage(msg);
       },
@@ -1159,7 +1162,7 @@ if (import.meta.hot) {
 
 // Export type for convenience
 export type { AgentService };
-export type { WebSocketStatus, ServerMessage } from '../../../../../../../web/src/services/agent/types';
+export type { WebSocketStatus, ServerMessage } from '@memstack/plugin-sdk/page';
 
 const releaseScopeCleanup = onTenantScopeRetired(() => agentService.disconnect());
 if (import.meta.hot) import.meta.hot.dispose(releaseScopeCleanup);

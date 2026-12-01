@@ -8,9 +8,8 @@ import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
 
 import { v4 as uuidv4 } from 'uuid';
 
-import i18n from '../../../../../../../../../../../../../web/src/i18n/config';
 import { agentService } from '../../../../../../../../chatContextAuthority';
-import { runInputService } from '../../../../../../../../../../../../../web/src/services/runInputService';
+import { chatSocket } from '@memstack/plugin-sdk/page';
 import {
   type ConversationState,
   createDefaultConversationState,
@@ -42,7 +41,7 @@ import type { AgentStreamHandler, Message, UserMessageEvent } from '@memstack/pl
 import type { StoreApi } from 'zustand';
 
 function getPreferredLanguage(): 'en-US' | 'zh-CN' {
-  const language = i18n.resolvedLanguage || i18n.language;
+  const language = document.documentElement.lang || 'en';
   return language === 'zh-CN' || language === 'zh' ? 'zh-CN' : 'en-US';
 }
 
@@ -369,9 +368,20 @@ export function createMessageSendActions(deps: MessageSendActionDeps) {
       if (!stillOwned()) return;
 
       try {
-        const run = await runInputService.getActiveRun(targetConvId);
-        if (!stillOwned() || !run) return;
-        await runInputService.cancel(run.run_id, run.run_revision);
+        const active = (await chatSocket({
+          action: 'read',
+          op: 'active-run',
+          conversation_id: targetConvId,
+        })) as { active_run?: { id?: string; revision?: number } | null };
+        const run = active.active_run;
+        if (!stillOwned() || !run?.id || typeof run.revision !== 'number') return;
+        await chatSocket({
+          action: 'mutate',
+          op: 'cancel-run',
+          conversation_id: targetConvId,
+          run_id: run.id,
+          body: { expected_revision: run.revision },
+        });
         // Acceptance only requests cancellation. Terminal stream events own
         // the state transition and final deltas must remain available to them.
       } catch (error) {

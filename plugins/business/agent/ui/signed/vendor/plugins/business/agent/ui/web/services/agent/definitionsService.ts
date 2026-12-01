@@ -1,4 +1,4 @@
-import { httpClient } from '../../../../../../../../../../../../../web/src/services/client/httpClient';
+import { callDefinitions } from '@memstack/plugin-sdk/page';
 
 import type {
   AgentDefinition,
@@ -7,7 +7,21 @@ import type {
   DeleteDefinitionResponse,
 } from '@memstack/plugin-sdk/page';
 
-const api = httpClient;
+function call<T>(
+  action: string,
+  query?: DefinitionListParams,
+  definitionId?: string,
+  body?: CreateDefinitionRequest | UpdateDefinitionRequest,
+  enabled?: boolean,
+): Promise<T> {
+  return callDefinitions({
+    action,
+    ...(query ? { query } : {}),
+    ...(definitionId ? { definition_id: definitionId } : {}),
+    ...(body ? { body } : {}),
+    ...(enabled === undefined ? {} : { enabled }),
+  }) as Promise<T>;
+}
 
 export interface DefinitionListParams {
   project_id?: string | undefined;
@@ -55,30 +69,27 @@ function normalizeDefinitionListResponse(
 
 export const definitionsService = {
   list: async (params: DefinitionListParams = {}): Promise<AgentDefinition[]> => {
-    const response = await api.get<RawDefinitionListResponse>('/agent/definitions', { params });
+    const response = await call<RawDefinitionListResponse>('list', params);
     return normalizeDefinitionListResponse(response, params).definitions;
   },
 
   listPage: async (params: DefinitionListParams = {}): Promise<DefinitionListResponse> => {
     const queryParams = { ...params, include_total: true };
-    const response = await api.get<RawDefinitionListResponse>('/agent/definitions', {
-      params: queryParams,
-    });
+    const response = await call<RawDefinitionListResponse>('list', queryParams);
     return normalizeDefinitionListResponse(response, queryParams);
   },
 
-  getById: async (
-    id: string,
-    options: TenantScopedOptions = {}
-  ): Promise<AgentDefinition> => {
-    return await api.get<AgentDefinition>(`/agent/definitions/${id}`, tenantConfig(options));
+  getById: async (id: string, options: TenantScopedOptions = {}): Promise<AgentDefinition> => {
+    void options;
+    return call('get', undefined, id);
   },
 
   create: async (
     data: CreateDefinitionRequest,
     options: TenantScopedOptions = {}
   ): Promise<AgentDefinition> => {
-    return await api.post<AgentDefinition>('/agent/definitions', data, tenantConfig(options));
+    void options;
+    return call('create', undefined, undefined, data);
   },
 
   update: async (
@@ -86,21 +97,13 @@ export const definitionsService = {
     data: UpdateDefinitionRequest,
     options: TenantScopedOptions = {}
   ): Promise<AgentDefinition> => {
-    return await api.put<AgentDefinition>(
-      `/agent/definitions/${id}`,
-      data,
-      tenantConfig(options)
-    );
+    void options;
+    return call('update', undefined, id, data);
   },
 
-  delete: async (
-    id: string,
-    options: TenantScopedOptions = {}
-  ): Promise<DeleteDefinitionResponse> => {
-    return await api.delete<DeleteDefinitionResponse>(
-      `/agent/definitions/${id}`,
-      tenantConfig(options)
-    );
+  delete: async (id: string, options: TenantScopedOptions = {}): Promise<DeleteDefinitionResponse> => {
+    void options;
+    return call('delete', undefined, id);
   },
 
   setEnabled: async (
@@ -108,10 +111,7 @@ export const definitionsService = {
     enabled: boolean,
     options: TenantScopedOptions = {}
   ): Promise<AgentDefinition> => {
-    return await api.patch<AgentDefinition>(
-      `/agent/definitions/${id}/enabled`,
-      { enabled },
-      tenantConfig(options)
-    );
+    void options;
+    return call('enable', undefined, id, undefined, enabled);
   },
 };

@@ -8,7 +8,7 @@ import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
  */
 
 import { agentService } from '../../../../../../../../chatContextAuthority';
-import { tabSync } from '../../../../../../../../../../../../../web/src/utils/tabSync';
+import { tabSync } from '@memstack/plugin-sdk/page';
 
 import {
   queueTimelineEvent as queueTimelineEventRaw,

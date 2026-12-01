@@ -8,9 +8,9 @@ import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
 
 import { agentService } from '../../../../../../../../chatContextAuthority';
 import { createDefaultConversationState } from '@memstack/plugin-sdk/page';
-import { deleteConversationState } from '../../../../../../../../../../../../../web/src/utils/conversationDB';
+import { deleteConversationState } from '@memstack/plugin-sdk/page';
 import { logger } from '@memstack/plugin-sdk/page';
-import { tabSync } from '../../../../../../../../../../../../../web/src/utils/tabSync';
+import { tabSync } from '@memstack/plugin-sdk/page';
 
 import { useConversationsStore } from './conversationsStore';
 import { clearDeltaBuffers, deleteDeltaBuffer } from './deltaBuffers';

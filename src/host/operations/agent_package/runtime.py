@@ -184,7 +184,7 @@ async def _serve(  # noqa: C901, PLR0912, PLR0915
 
             output = await bridge.follow(params.get("request") or {}, forward_follow)
         elif method == "http_bytes":
-            output = await bridge.http_bytes(params["path"])
+            output = await bridge.http_bytes(params["path"], query=params.get("query") or None)
         elif method == "actor":
             output = await bridge.actor(params["action"])
         elif method == "voice":

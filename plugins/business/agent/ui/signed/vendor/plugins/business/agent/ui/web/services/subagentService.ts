@@ -5,7 +5,7 @@
  * template-based creation, and statistics retrieval.
  */
 
-import { httpClient } from '../../../../../../../../../../../../web/src/services/client/httpClient';
+import { controlSubagent } from '@memstack/plugin-sdk/page';
 
 import type {
   SubAgentResponse,
@@ -17,8 +17,9 @@ import type {
   SubAgentMatchResponse,
 } from '@memstack/plugin-sdk/page';
 
-// Use centralized HTTP client
-const api = httpClient;
+function call<T>(payload: Record<string, unknown>): Promise<T> {
+  return controlSubagent(payload) as Promise<T>;
+}
 
 interface TenantScopedOptions {
   tenant_id?: string | null | undefined;
@@ -70,28 +71,18 @@ export interface FilesystemSubAgentListResponse {
 }
 
 export const subagentAPI = {
-  /**
-   * List all SubAgents (merged: DB + filesystem by default)
-   */
   list: async (params: SubAgentListParams = {}): Promise<SubAgentsListResponse> => {
-    const { skip, offset, ...rest } = params;
-    const queryParams = {
-      ...rest,
-      offset: offset ?? skip,
-    };
-    return await api.get<SubAgentsListResponse>('/subagents/', { params: queryParams });
+    const { skip, offset, tenant_id: _tenant, ...rest } = params;
+    return call({ action: 'list', query: { ...rest, offset: offset ?? skip } });
   },
 
   /**
    * List filesystem-only SubAgents
    */
   listFilesystem: async (
-    options: TenantScopedOptions = {}
+    _options: TenantScopedOptions = {}
   ): Promise<FilesystemSubAgentListResponse> => {
-    return await api.get<FilesystemSubAgentListResponse>(
-      '/subagents/filesystem',
-      tenantConfig(options)
-    );
+    return call({ action: 'filesystem' });
   },
 
   /**
@@ -99,18 +90,10 @@ export const subagentAPI = {
    */
   importFilesystem: async (
     name: string,
-    projectId?: string,
-    options: TenantScopedOptions = {}
+    _projectId?: string,
+    _options: TenantScopedOptions = {}
   ): Promise<SubAgentResponse> => {
-    const params = {
-      ...(projectId ? { project_id: projectId } : {}),
-      ...tenantParams(options),
-    };
-    return await api.post<SubAgentResponse>(
-      `/subagents/filesystem/${encodeURIComponent(name)}/import`,
-      null,
-      requestConfig(params)
-    );
+    return call({ action: 'import', name });
   },
 
   /**
@@ -120,14 +103,16 @@ export const subagentAPI = {
     data: SubAgentCreate,
     options: TenantScopedOptions = {}
   ): Promise<SubAgentResponse> => {
-    return await api.post<SubAgentResponse>('/subagents/', data, tenantConfig(options));
+    void options;
+    return call({ action: 'create', body: data });
   },
 
   /**
    * Get a SubAgent by ID
    */
   get: async (subagentId: string, options: TenantScopedOptions = {}): Promise<SubAgentResponse> => {
-    return await api.get<SubAgentResponse>(`/subagents/${subagentId}`, tenantConfig(options));
+    void options;
+    return call({ action: 'get', subagent_id: subagentId });
   },
 
   /**
@@ -138,14 +123,16 @@ export const subagentAPI = {
     data: SubAgentUpdate,
     options: TenantScopedOptions = {}
   ): Promise<SubAgentResponse> => {
-    return await api.put<SubAgentResponse>(`/subagents/${subagentId}`, data, tenantConfig(options));
+    void options;
+    return call({ action: 'update', subagent_id: subagentId, body: data });
   },
 
   /**
    * Delete a SubAgent
    */
   delete: async (subagentId: string, options: TenantScopedOptions = {}): Promise<void> => {
-    await api.delete(`/subagents/${subagentId}`, tenantConfig(options));
+    void options;
+    await call({ action: 'delete', subagent_id: subagentId });
   },
 
   /**
@@ -156,9 +143,8 @@ export const subagentAPI = {
     enabled: boolean,
     options: TenantScopedOptions = {}
   ): Promise<SubAgentResponse> => {
-    return await api.patch<SubAgentResponse>(`/subagents/${subagentId}/enable`, null, {
-      params: { enabled, ...tenantParams(options) },
-    });
+    void options;
+    return call({ action: 'enable', subagent_id: subagentId, enabled });
   },
 
   /**
@@ -168,20 +154,16 @@ export const subagentAPI = {
     subagentId: string,
     options: TenantScopedOptions = {}
   ): Promise<SubAgentStatsResponse> => {
-    return await api.get<SubAgentStatsResponse>(
-      `/subagents/${subagentId}/stats`,
-      tenantConfig(options)
-    );
+    void options;
+    return call({ action: 'stats', subagent_id: subagentId });
   },
 
   /**
    * List available SubAgent templates
    */
   listTemplates: async (options: TenantScopedOptions = {}): Promise<SubAgentTemplatesResponse> => {
-    return await api.get<SubAgentTemplatesResponse>(
-      '/subagents/templates/list',
-      tenantConfig(options)
-    );
+    void options;
+    return call({ action: 'templates' });
   },
 
   /**
@@ -191,11 +173,8 @@ export const subagentAPI = {
     templateId: string,
     options: TenantScopedOptions = {}
   ): Promise<SubAgentResponse> => {
-    const config = tenantConfig(options);
-    const path = `/subagents/templates/${templateId}/install`;
-    return config
-      ? await api.post<SubAgentResponse>(path, undefined, config)
-      : await api.post<SubAgentResponse>(path);
+    void options;
+    return call({ action: 'install', template_id: templateId });
   },
 
   /**
@@ -205,13 +184,8 @@ export const subagentAPI = {
     taskDescription: string,
     options: TenantScopedOptions = {}
   ): Promise<SubAgentMatchResponse> => {
-    return await api.post<SubAgentMatchResponse>(
-      '/subagents/match',
-      {
-        task_description: taskDescription,
-      },
-      tenantConfig(options)
-    );
+    void options;
+    return call({ action: 'match', body: { task_description: taskDescription } });
   },
 
   /**
@@ -228,9 +202,11 @@ export const subagentAPI = {
     cancel_requested?: boolean;
     message: string;
   }> => {
-    return await api.post(`/agent/subagent/${executionId}/cancel`, {
+    return call({
+      action: 'cancel',
+      execution_id: executionId,
       conversation_id: conversationId,
-      reason: reason,
+      reason,
     });
   },
 };

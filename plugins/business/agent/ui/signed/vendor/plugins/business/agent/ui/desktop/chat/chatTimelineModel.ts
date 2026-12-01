@@ -1,11 +1,17 @@
-import { timelineToolResultFailed, timelineToolResultStatus, type ToolResultStatus } from '../../../../../../../../../../../../agi-stack/apps/desktop/src/features/chat/toolResultStatus';
-import { exactToolResults, sameTimelineExecution } from '../../../../../../../../../../../../agi-stack/apps/desktop/src/features/chat/timelineExecutionIdentity';
-import { userMessageForDisplay } from '../../../../../../../../../../../../agi-stack/apps/desktop/src/features/chat/messageDisplayModel';
-import type { AgentTimelineItem } from '../../../../../../../../../../../../agi-stack/apps/desktop/src/types';
-import { foldAssistantExecutionDuplicatesForDisplay } from '../../../../../../../../../../../../agi-stack/apps/desktop/src/features/chat/assistantDuplicateDisplayModel';
-import { foldHitlResponseTimelineItems } from '../../../../../../../../../../../../agi-stack/apps/desktop/src/features/chat/hitlResponseEventModel';
+import {
+  assistantDisplayDuplicateItems,
+  exactToolResults,
+  foldAssistantExecutionDuplicatesForDisplay,
+  foldHitlResponseTimelineItems,
+  sameTimelineExecution,
+  timelineToolResultFailed,
+  timelineToolResultStatus,
+  userMessageForDisplay,
+} from '@memstack/plugin-sdk/page';
 
-export { assistantDisplayDuplicateItems } from '../../../../../../../../../../../../agi-stack/apps/desktop/src/features/chat/assistantDuplicateDisplayModel';
+import type { AgentTimelineItem, ToolResultStatus } from '@memstack/plugin-sdk/page';
+
+export { assistantDisplayDuplicateItems };
 
 // Pure presentation logic for the agent conversation timeline. Kept free of
 // React/JSX so the node:test harness can compile and exercise it directly
