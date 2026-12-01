@@ -25,7 +25,9 @@ surfaces, but it cannot replace their enforcement.
 
 ## 2. Write the module
 
-A V2 module exports an `apply` callable with this shape:
+A Python V2 module exports an `apply` callable with this shape. Rust, sidecar, and renderer
+targets use the same manifest contract with target-specific entrypoints; see their package
+READMEs for the native entrypoint form.
 
 ```python
 from collections.abc import Mapping
@@ -40,7 +42,8 @@ def apply_example_v2(context: ContextV2, config: Mapping[str, Any]) -> None:
     context.provide("service:example.capability", ExampleCapability(), label="example")
 ```
 
-Rules that the runtime and the contract gate enforce:
+Rules for module authors. The runtime and contract gate enforce the contract, provider, and
+lifecycle rules; the cross-package import rule is review-enforced until an import gate lands.
 
 - Registrations are effects. Use `context.provide`, `context.require`, `context.on`, and the
   documented `ContextV2` extension points; return or register a disposer for everything.

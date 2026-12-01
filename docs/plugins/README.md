@@ -42,6 +42,13 @@ The manifest is the author input. The catalog and graphs are generated from mani
 `scripts/generate_plugin_protocol_v2.py`. The documentation generator reads those generated
 artifacts, so a manifest change must be followed by protocol regeneration and `make plugin-docs`.
 
+## Coverage
+
+The checked-in catalog covers the builtin composition and its six packages. Installed signed
+packages, tenant/project overlays, and per-instance renderer selections are resolved dynamically
+and are not represented here. Use the project plugin list/API and the signed package manifest for
+those.
+
 ## Scope and trust
 
 The catalog is documentation, not permission. A module listed here still has to pass the
