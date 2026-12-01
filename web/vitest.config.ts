@@ -37,6 +37,10 @@ export default defineConfig({
         __dirname,
         '../agi-stack/packages/plugin-runtime/src/index.ts'
       ),
+      '@memstack/plugin-sdk/page': path.resolve(
+        __dirname,
+        '../sdk/memstack-plugin-sdk/src/page/index.ts'
+      ),
     },
   },
   server: { fs: { allow: [path.resolve(__dirname, '..')] } },

@@ -117,10 +117,8 @@ for _logger_name in _litellm_loggers:
 logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncGenerator[Any, None]:
-    """Application lifespan manager - handles startup and shutdown."""
-    # Startup
+async def _start_application_runtime(app: FastAPI) -> None:
+    """Initialize process-scoped runtimes and publish the plugin host."""
     logger.info("Starting MemStack (Hexagonal) application...")
 
     from src.infrastructure.plugins.v2.guest_runtime_bind import bind_packaged_guest_runtime
@@ -251,6 +249,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, None]:
     except BaseException:
         await _shutdown_application_plugins_v2(app)
         raise
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[Any, None]:
+    """Application lifespan manager - handles startup and shutdown."""
+    await _start_application_runtime(app)
 
     # Workspace autonomy and WTP fan-in are owned by Avernet Workspace Core.
     app.state.workspace_supervisor = None
