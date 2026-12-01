@@ -1,0 +1,51 @@
+{
+  "schema_version": 2,
+  "plugin_id": "example-plugin",
+  "version": "0.1.0",
+  "runtime": "python-trusted",
+  "trust": "builtin",
+  "modules": [
+    {
+      "module_ref": "builtin://example-plugin/example-module",
+      "entrypoint": "example_plugin.module:apply_example_v2",
+      "artifact": {
+        "digest": "sha256:<generated>",
+        "source": "repo+python://example_plugin/module.py"
+      },
+      "targets": [
+        "python"
+      ],
+      "contract": {
+        "services": {
+          "provides": [
+            {
+              "service": "service:example.capability",
+              "version": "1.0.0"
+            }
+          ],
+          "requires": []
+        },
+        "events": {
+          "emits": [],
+          "handles": []
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "enabled"
+          ]
+        }
+      },
+      "contract_digest": "sha256:<generated>"
+    }
+  ],
+  "permissions": [],
+  "quotas": {}
+}

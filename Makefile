@@ -26,7 +26,7 @@
 .PHONY: reranker-build reranker-up reranker-down reranker-restart reranker-logs reranker-status reranker-test
 .PHONY: sandbox-build sandbox-run sandbox-stop sandbox-restart sandbox-status sandbox-logs sandbox-shell sandbox-clean sandbox-reset sandbox-test
 .PHONY: ray-up ray-up-dev ray-down ray-reload agent-actor-up
-.PHONY: plugin-build-all plugin-v2-contract-gate
+.PHONY: plugin-build-all plugin-v2-contract-gate plugin-docs plugin-docs-check
 .PHONY: desktop desktop-bundle desktop-bundle-smoke desktop-electron-frontend run-desktop run-desktop-electron
 .PHONY: helm-build-images helm-lint helm-package helm-install-dev helm-test-dev helm-verify-dev helm-uninstall-dev
 
@@ -115,6 +115,8 @@ help: ## Show this help message
 	@echo "  guard-refresh-select - Check wrapped execute(select(...)) usage"
 	@echo "  plugin-build-all - Validate protocol-v2 plugin artifacts"
 	@echo "  plugin-v2-contract-gate - Verify generated V2 catalogs and contract completeness"
+	@echo "  plugin-docs       - Generate developer-facing plugin catalog docs"
+	@echo "  plugin-docs-check - Verify generated plugin docs are current"
 	@echo "  plugin-bundle-upgrade - Sync ROOT builtin bundle reference (runs during dev)"
 	@echo ""
 	@echo " Disk maintenance:"
@@ -185,6 +187,8 @@ help-full: ## Show all available commands
 	@echo "  test-coverage    - Tests with coverage"
 	@echo "  plugin-build-all - Validate protocol-v2 plugin artifacts"
 	@echo "  plugin-v2-contract-gate - Verify generated V2 catalogs and contract completeness"
+	@echo "  plugin-docs       - Generate developer-facing plugin catalog docs"
+	@echo "  plugin-docs-check - Verify generated plugin docs are current"
 	@echo ""
 	@echo " Code Quality:"
 	@echo "  format           - Format all code"
@@ -607,6 +611,16 @@ plugin-v2-contract-gate: ## Verify generated V2 catalogs and contract completene
 	fi
 	uv run python scripts/check_plugin_contract_completeness_v2.py
 	@echo " Protocol-v2 plugin contracts verified"
+
+plugin-docs: ## Generate developer-facing plugin catalog docs
+	@echo " Generating plugin developer docs..."
+	uv run python scripts/generate_plugin_docs_v2.py
+	@echo " Plugin developer docs generated"
+
+plugin-docs-check: ## Verify generated plugin developer docs are current
+	@echo " Checking plugin developer docs..."
+	uv run python scripts/generate_plugin_docs_v2.py --check
+	@echo " Plugin developer docs verified"
 
 generate-event-types: ## Generate TypeScript event types from Python
 	@echo " Generating TypeScript event types..."
