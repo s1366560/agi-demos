@@ -37,13 +37,13 @@ from src.infrastructure.agent.workspace.wtp_publisher_runtime import (
     WorkspaceWtpPublisherProtocolV2,
     bind_workspace_wtp_publisher_v2,
 )
-
-from .runtime import (
+from src.infrastructure.plugins.v2.runtime import (
     ContextV2,
     PluginDefinitionV2,
     RuntimeV2Error,
     generated_contract_digest_v2,
 )
+
 from .tool_set import ToolContributionDisposerV2, ToolSetCatalogProtocolV2, ToolSetV2
 
 AGENT_ORCHESTRATION_TOOLS_MODULE_V2 = "builtin://memstack/agent/tool/orchestration"

@@ -11,9 +11,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import plugins.business.agent.engine.react.react_agent as react_agent_module
+from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
 from plugins.business.agent.engine.react.react_agent import ReActAgent
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
-from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
 _EMPTY_TOOL_SET = ToolSetV2(tools=MappingProxyType({}), definitions=())
 

@@ -184,7 +184,7 @@ def test_other_planes_ignore_python_only_module_without_external_definition(veri
 
 
 def test_preloaded_definition_cannot_replace_verified_wasm_execution(verified):
-    from src.infrastructure.plugins.v2.tool_set import builtin_tool_set_definition_v2
+    from plugins.business.agent.backend.builtin.tool_set import builtin_tool_set_definition_v2
 
     module = verified.manifest.manifests[0].modules[0]
     substituted = replace(

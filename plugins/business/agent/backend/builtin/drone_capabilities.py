@@ -20,17 +20,19 @@ from src.infrastructure.adapters.secondary.persistence.database import async_ses
 from src.infrastructure.agent.tools.define import ToolInfo, tool_define
 from src.infrastructure.agent.tools.result import ToolResult
 from src.infrastructure.agent.workspace_plan.pipeline import DRONE_PROVIDER
-
-from .agent_capabilities import AgentCapabilityCatalogProtocolV2
-from .cicd_pipeline_repository_services import (
+from src.infrastructure.plugins.v2.cicd_pipeline_repository_services import (
     CicdPipelineRepositoryProviderProtocolV2,
 )
-from .packaged_skill import build_packaged_skill_v2
-from .plugin_config_operation_authority_v2 import (
+from src.infrastructure.plugins.v2.packaged_skill import build_packaged_skill_v2
+from src.infrastructure.plugins.v2.plugin_config_operation_authority_v2 import (
     plugin_config_child_operation_authority_v2,
 )
-from .plugin_config_services import PluginConfigApplicationResolverProtocolV2
-from .runtime import ContextV2, RuntimeV2Error
+from src.infrastructure.plugins.v2.plugin_config_services import (
+    PluginConfigApplicationResolverProtocolV2,
+)
+from src.infrastructure.plugins.v2.runtime import ContextV2, RuntimeV2Error
+
+from .agent_capabilities import AgentCapabilityCatalogProtocolV2
 from .tool_set import ToolSetCatalogProtocolV2, ToolSetV2
 
 if TYPE_CHECKING:
@@ -143,7 +145,7 @@ async def cicd_run_pipeline_tool(
     """Run a repository CI/CD pipeline from a normal chat turn."""
 
     try:
-        from .boundary import current_operation_context_v2
+        from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
         parent_operation = current_operation_context_v2()
         async with async_session_factory() as session:

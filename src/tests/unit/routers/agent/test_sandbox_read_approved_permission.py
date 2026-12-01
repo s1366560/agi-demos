@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from plugins.business.agent.backend.builtin.tool_set import ToolSetCatalogV2, ToolSetV2
 from src.application.services.agent import runtime_model_route
 from src.application.services.approved_run_tool_permission_v2 import (
     prepare_approved_run_guard_v2,
@@ -22,7 +23,6 @@ from src.infrastructure.plugins.v2.boundary import (
     pin_operation_context_v2,
 )
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
-from src.infrastructure.plugins.v2.tool_set import ToolSetCatalogV2, ToolSetV2
 from src.tests.unit.infrastructure.plugins.v2.test_wasm_tool_runtime import (  # noqa: F401
     staged,
     verified,

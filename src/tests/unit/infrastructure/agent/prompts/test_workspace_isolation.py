@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
 from plugins.business.agent.engine.react.react_agent_prompt_mixin import PromptMixin
 from plugins.business.agent.engine.react.react_agent_tool_policy import (
     filter_non_workspace_conversation_tools,
@@ -27,7 +28,6 @@ from src.infrastructure.agent.prompts.manager import (
 from src.infrastructure.agent.workspace.runtime_role_contract import (
     is_workspace_conversation,
 )
-from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
 
 class _Tool:

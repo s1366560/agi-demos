@@ -2609,7 +2609,7 @@ async def _merge_generation_catalog_skills_for_worker(
     if not project_id or not str(project_id).strip():
         return
     try:
-        from src.infrastructure.plugins.v2.agent_capabilities import (
+        from plugins.business.agent.backend.builtin.agent_capabilities import (
             AGENT_CAPABILITY_RESOLVER_SERVICE_V2,
             AgentCapabilityResolverProtocolV2,
         )

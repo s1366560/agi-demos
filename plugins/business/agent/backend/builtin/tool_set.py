@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Protocol, cast, runtime_checkable
 
-from .runtime import (
+from src.infrastructure.plugins.v2.runtime import (
     ContextV2,
     OperationContextV2,
     PluginDefinitionV2,
@@ -261,7 +261,7 @@ def bind_prepared_tool_provider_v2(
 ) -> PreparedToolProviderV2:
     """Bind one immutable Worker-prepared tool snapshot to an operation."""
     if operation is None:
-        from .boundary import current_operation_context_v2
+        from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
         operation = current_operation_context_v2()
     try:
@@ -289,7 +289,7 @@ def bind_operation_tool_set_catalog_v2(
 ) -> ToolSetContributionCatalogProtocolV2:
     """Bind one disposable contribution catalog to the current operation."""
     if operation is None:
-        from .boundary import current_operation_context_v2
+        from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
         operation = current_operation_context_v2()
     try:

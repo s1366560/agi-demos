@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from plugins.business.agent.backend.builtin.tool_set import TOOL_SET_CATALOG_SERVICE_V2
 from src.domain.model.plugins.generated_v2 import DataPlaneTargetV2, ScopeKindV2
 from src.infrastructure.plugins.v2.agent_tool_capability_projection import (
     project_agent_tool_capabilities_v2,
@@ -16,7 +17,6 @@ from src.infrastructure.plugins.v2.channel_adapters import (
 )
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_context import FiberPhaseV2
-from src.infrastructure.plugins.v2.tool_set import TOOL_SET_CATALOG_SERVICE_V2
 
 pytestmark = pytest.mark.unit
 

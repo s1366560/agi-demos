@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.mcp.skill_mcp_manager import SkillMCPManager
-from src.infrastructure.plugins.v2.agent_skill_mcp_service import (
+from plugins.business.agent.backend.builtin.agent_skill_mcp_service import (
     SKILL_MCP_MANAGER_MODULE_V2,
     SKILL_MCP_MANAGER_SERVICE_V2,
 )
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.agent.mcp.skill_mcp_manager import SkillMCPManager
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
 from src.infrastructure.plugins.v2.composer import ProfileDocumentV2

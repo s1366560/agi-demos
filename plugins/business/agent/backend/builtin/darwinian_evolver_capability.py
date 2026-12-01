@@ -8,10 +8,10 @@ from types import MappingProxyType
 from typing import Any
 
 from src.domain.model.agent.skill import Skill
+from src.infrastructure.plugins.v2.packaged_skill import build_packaged_skill_v2
+from src.infrastructure.plugins.v2.runtime import ContextV2, RuntimeV2Error
 
 from .agent_capabilities import AgentCapabilityCatalogProtocolV2
-from .packaged_skill import build_packaged_skill_v2
-from .runtime import ContextV2, RuntimeV2Error
 
 DARWINIAN_EVOLVER_SKILL_MODULE_V2 = "builtin://memstack/agent/skill/darwinian-evolver"
 DARWINIAN_EVOLVER_DEFAULTS_SERVICE_V2 = "service:darwinian-evolver-defaults"
@@ -54,8 +54,7 @@ def _apply_darwinian_evolver_skill_contribution_v2(  # pyright: ignore[reportUnu
     source_id = config.get("source_id")
     if source_id != _DARWINIAN_EVOLVER_SOURCE_V2:
         raise ValueError(
-            "Darwinian Evolver contribution requires source_id "
-            "builtin-darwinian-evolver-skill"
+            "Darwinian Evolver contribution requires source_id builtin-darwinian-evolver-skill"
         )
     catalog = context.require("catalog")
     if not isinstance(catalog, AgentCapabilityCatalogProtocolV2):
@@ -63,12 +62,8 @@ def _apply_darwinian_evolver_skill_contribution_v2(  # pyright: ignore[reportUnu
             "invalid_service_implementation",
             "Darwinian Evolver received an invalid capability catalog",
         )
-    contribution_config = {
-        key: value for key, value in config.items() if key != "source_id"
-    }
-    defaults = MappingProxyType(
-        {**_DARWINIAN_EVOLVER_DEFAULTS_V2, **contribution_config}
-    )
+    contribution_config = {key: value for key, value in config.items() if key != "source_id"}
+    defaults = MappingProxyType({**_DARWINIAN_EVOLVER_DEFAULTS_V2, **contribution_config})
     _ = context.provide(
         DARWINIAN_EVOLVER_DEFAULTS_SERVICE_V2,
         defaults,

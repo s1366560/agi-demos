@@ -8,14 +8,16 @@ from typing import Any, cast
 
 from src.infrastructure.agent.core.tool_converter import convert_tools
 from src.infrastructure.agent.tools.skill_sync import bind_skill_sync_repository_authority_v2
-
-from .runtime import (
+from src.infrastructure.plugins.v2.runtime import (
     ContextV2,
     PluginDefinitionV2,
     RuntimeV2Error,
     generated_contract_digest_v2,
 )
-from .skill_repository_services import SkillRepositoryApplicationResolverProtocolV2
+from src.infrastructure.plugins.v2.skill_repository_services import (
+    SkillRepositoryApplicationResolverProtocolV2,
+)
+
 from .tool_set import (
     PreparedToolProviderV2,
     ToolContributionDisposerV2,

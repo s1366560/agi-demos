@@ -6,16 +6,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_capabilities import (
+    AGENT_CAPABILITY_RESOLVER_SERVICE_V2,
+    AgentCapabilitySetV2,
+)
 from src.domain.model.agent.skill import Skill, SkillStatus
 from src.infrastructure.agent.state import agent_worker_state
 from src.infrastructure.agent.tools.context import ToolContext
 from src.infrastructure.agent.tools.skill_loader import (
     make_skill_loader_tool,
     skill_availability_for_tool,
-)
-from src.infrastructure.plugins.v2.agent_capabilities import (
-    AGENT_CAPABILITY_RESOLVER_SERVICE_V2,
-    AgentCapabilitySetV2,
 )
 
 

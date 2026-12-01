@@ -5,6 +5,10 @@ from dataclasses import replace
 
 import pytest
 
+from plugins.business.agent.backend.builtin.tool_set import (
+    TOOL_SET_CATALOG_SERVICE_V2,
+    TOOL_SET_MODULE_V2,
+)
 from src.infrastructure.plugins.v2.builtin_modules import (
     RUNTIME_BOUNDARY_MODULE_V2,
     builtin_runtime_definitions_v2,
@@ -14,7 +18,6 @@ from src.infrastructure.plugins.v2.production_bundle import production_bundle_so
 from src.infrastructure.plugins.v2.protocol import build_profile_snapshot_v2, control_envelope_v2
 from src.infrastructure.plugins.v2.scoped_boundary import pin_scoped_agent_turn_operation_v2
 from src.infrastructure.plugins.v2.scoped_runtime_registry import ScopedRuntimeRegistryV2
-from src.infrastructure.plugins.v2.tool_set import TOOL_SET_CATALOG_SERVICE_V2, TOOL_SET_MODULE_V2
 from src.infrastructure.plugins.v2.wasm_tool_runtime import prepare_wasm_operation_tools_v2
 from src.tests.unit.infrastructure.plugins.v2.test_external_wasm_admission import (
     verified,  # noqa: F401

@@ -12,6 +12,17 @@ from typing import Any
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_capabilities import (
+    SUBAGENT_CONTRIBUTION_MODULE_V2,
+)
+from plugins.business.agent.backend.builtin.agent_skill_mcp_service import (
+    SKILL_MCP_MANAGER_SERVICE_V2,
+)
+from plugins.business.agent.backend.builtin.tool_set import (
+    PreparedToolProviderV2,
+    ToolSetCatalogV2,
+    bind_operation_tool_set_catalog_v2,
+)
 from plugins.business.agent.engine.processor.factory import ProcessorFactory
 from plugins.business.agent.engine.processor.processor import ProcessorConfig
 from plugins.business.agent.engine.processor.run_context import RunContext
@@ -56,7 +67,6 @@ from src.infrastructure.agent.tools.todo_tools import make_todo_tools
 from src.infrastructure.agent.tools.web_scrape import web_scrape_tool
 from src.infrastructure.agent.tools.web_search import make_web_search_tool
 from src.infrastructure.plugins.v2 import session_event_log_store as store_module
-from src.infrastructure.plugins.v2.agent_capabilities import SUBAGENT_CONTRIBUTION_MODULE_V2
 from src.infrastructure.plugins.v2.agent_operation_tool_contributions import (
     OPERATION_SUBAGENT_TOOL_SOURCE_V2,
     activate_skill_mcp_operation_tools_v2,
@@ -65,9 +75,6 @@ from src.infrastructure.plugins.v2.agent_operation_tool_contributions import (
 )
 from src.infrastructure.plugins.v2.agent_runtime_dispatcher import (
     AGENT_RUNTIME_DISPATCHER_SERVICE_V2,
-)
-from src.infrastructure.plugins.v2.agent_skill_mcp_service import (
-    SKILL_MCP_MANAGER_SERVICE_V2,
 )
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_METADATA_SERVICE_V2,
@@ -84,11 +91,6 @@ from src.infrastructure.plugins.v2.session_event_log import (
     SessionEventCursorV2,
     SessionEventLogServiceV2,
     SessionEventRecordV2,
-)
-from src.infrastructure.plugins.v2.tool_set import (
-    PreparedToolProviderV2,
-    ToolSetCatalogV2,
-    bind_operation_tool_set_catalog_v2,
 )
 
 _ROOT = Path(__file__).resolve().parents[4]

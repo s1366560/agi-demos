@@ -6,9 +6,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from plugins.business.agent.backend.builtin.tool_set import ToolSetV2, restrict_tool_set_v2
 from src.domain.model.plugins.runtime import PluginGenerationDescriptorV2
 from src.infrastructure.plugins.v2.runtime import FiberPhaseV2, RuntimeV2Error
-from src.infrastructure.plugins.v2.tool_set import ToolSetV2, restrict_tool_set_v2
 
 
 class _ToolSetOwnerOperationV2(Protocol):

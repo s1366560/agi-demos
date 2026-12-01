@@ -42,9 +42,9 @@ from src.infrastructure.plugins.v2.signed_optional_business_v2 import (
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from plugins.business.agent.backend.builtin.tool_set import ToolSetContributionCatalogProtocolV2
     from src.infrastructure.plugins.v2.runtime import OperationContextV2
     from src.infrastructure.plugins.v2.signed_optional_business_v2 import SignedPackageBytesV2
-    from src.infrastructure.plugins.v2.tool_set import ToolSetContributionCatalogProtocolV2
 
 logger = logging.getLogger(__name__)
 

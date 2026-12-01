@@ -20,6 +20,11 @@ from dataclasses import asdict, dataclass
 from types import MappingProxyType
 from typing import Protocol
 
+from plugins.business.agent.backend.builtin.tool_set import (
+    TOOL_SET_CATALOG_SERVICE_V2,
+    ToolSetContributionCatalogProtocolV2,
+    ToolSetV2,
+)
 from plugins.business.agent.engine.processor import ToolDefinition
 from src.domain.model.plugins.generated_v2 import (
     BundleReferenceV2,
@@ -40,7 +45,6 @@ from src.infrastructure.plugins.wasm_host import (
 
 from .agent_operation_tool_contributions import lease_operation_tool_definitions_v2
 from .runtime import ContextV2, FiberPhaseV2, OperationContextV2, PluginDefinitionV2, RuntimeV2Error
-from .tool_set import TOOL_SET_CATALOG_SERVICE_V2, ToolSetContributionCatalogProtocolV2, ToolSetV2
 
 OPERATION_WASM_TOOL_SETS_SERVICE_V2 = "service:operation.wasm-tool-sets"
 _EMPTY_TOOLS = ToolSetV2(tools=MappingProxyType({}), definitions=())

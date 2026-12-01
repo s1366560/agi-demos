@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
 from plugins.business.agent.engine.processor import ProcessorConfig, ToolDefinition
 from plugins.business.agent.engine.react.react_agent_composition_mixin import CompositionMixin
 from plugins.business.agent.engine.react.react_agent_prompt_mixin import PromptMixin
@@ -26,7 +27,6 @@ from src.infrastructure.agent.routing import ExecutionPath, RoutingDecision
 from src.infrastructure.plugins.v2.agent_runtime_dispatcher import (
     PinnedAgentRuntimeDispatcherV2,
 )
-from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
 
 async def _execute_tool() -> str:

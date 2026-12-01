@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     import asyncio
     from collections.abc import Callable, Coroutine, Mapping, Sequence
 
+    from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
     from plugins.business.agent.engine.processor import ToolDefinition
     from src.domain.model.agent.agent_definition import Agent
     from src.domain.model.agent.subagent import SubAgent
@@ -42,7 +43,6 @@ if TYPE_CHECKING:
         InheritedToolSetV2,
         SubAgentToolSetBindingV2,
     )
-    from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
     from .react_agent_profile import AgentRuntimeProfile
 
