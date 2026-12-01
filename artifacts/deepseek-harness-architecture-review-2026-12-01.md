@@ -66,7 +66,7 @@
 
 - 6 个 V2 manifest，共 391 个模块：Python 277、desktop-renderer 100、rust-server 5、desktop-sidecar 4、web 5。
 - 默认 profile 283 个条目、4,252 行；生产目标 profile 295 个条目。
-- 68 个 `builtin_*_http_routes.py` 路由模块，约 104 条 `RouteDefinitionV2`；启动时 71 条必需路由行缺失即失败。
+- 68 个 `builtin_*_http_routes.py` 路由模块，约 104 条 `RouteDefinitionV2`；启动时 71 个必需路由行 ID 缺失即失败。
 - 核心 Agent `processor.py` 5,904 行；`react_agent.py` 764 行。
 - PR #51：162 个提交、3,992 个文件、`+231,532 / -508,032`，六个业务包 + 适配器 + 最小宿主 `src/host`（上轮口径 68 个文件）。
 
@@ -420,6 +420,7 @@ PR #51 已经落地的东西（按分支文档与文件核对）：
 - 增加 `memstack-plugin-template` 与 `docs/plugins/authoring.md`：从模板到本地签名安装的最小路径；包含 Python、WASM/OCI、页面三种形态。
 - 规定每个发布包 README 必须包含：用途、公开契约、配置、模型可见行为、已知限制、升级/回退/迁移边界；CI 做结构检查。
 - `make plugin-docs` 生成 + 幂等检查；目录与生成物不一致即失败。
+- 这些目录是作者文档，不是新的验收证据清单；门禁只检查“生成物是否与声明一致”，不要求人工维护对照表，也不替代可执行测试。
 
 **验收**：
 
