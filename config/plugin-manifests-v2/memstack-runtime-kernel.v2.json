@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:d26e2c70ba85a090d8c5dfc13bf90cd5372e66667361c45a672684b8801d5e54",
+        "digest": "sha256:19f88ee4184a4abc165c54038bbdfb04e4642d871df727b6732e86902070cd2f",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -15163,6 +15163,94 @@
       "artifact": {
         "digest": "sha256:1a6ba87f15c323325130373d305e97dafe2025b7f7aa75f99206bfa7fc722557",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_cloud_knowledge_sync_http_routes.py"
+      }
+    },
+    {
+      "module_ref": "builtin://memstack/persistence/agent-pool-read-provider",
+      "entrypoint": "src.infrastructure.plugins.v2.agent_pool_read_provider:_apply_agent_pool_read_provider_v2",
+      "targets": [
+        "python"
+      ],
+      "contract": {
+        "services": {
+          "provides": [
+            {
+              "service": "service:persistence.agent-pool-read-provider",
+              "version": "1.0.0"
+            }
+          ],
+          "requires": []
+        },
+        "events": {
+          "emits": [],
+          "handles": []
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy"
+          ],
+          "properties": {
+            "strategy": {
+              "const": "operation-scoped",
+              "type": "string"
+            }
+          }
+        }
+      },
+      "contract_digest": "sha256:c674493118af784af0de982282b3e2102a746175a58843786a8487dc5c0b5574",
+      "artifact": {
+        "digest": "sha256:0f26f1717e86f47b67686007f8cffaeb339226095aecad6d7cc260246b461189",
+        "source": "repo+python://src/infrastructure/plugins/v2/agent_pool_read_provider.py"
+      }
+    },
+    {
+      "module_ref": "builtin://memstack/application/agent-pool-read-services",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_pool_application:_apply_agent_pool_application_v2",
+      "targets": [
+        "python"
+      ],
+      "contract": {
+        "services": {
+          "provides": [
+            {
+              "service": "service:application.agent-pool-read-services",
+              "version": "1.0.0"
+            }
+          ],
+          "requires": [
+            {
+              "alias": "provider",
+              "service": "service:persistence.agent-pool-read-provider",
+              "version": "1.0.0"
+            }
+          ]
+        },
+        "events": {
+          "emits": [],
+          "handles": []
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy"
+          ],
+          "properties": {
+            "strategy": {
+              "const": "operation-scoped-provider",
+              "type": "string"
+            }
+          }
+        }
+      },
+      "contract_digest": "sha256:e11bc67f001a8195dd9bb32bcb4888c2e847f97ce1c51d9847556a922b9f7b0e",
+      "artifact": {
+        "digest": "sha256:5c9e51cc36bf424faa8446b991b92778eb73fb3177218f6d688da701563a40c4",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_pool_application.py"
       }
     }
   ],

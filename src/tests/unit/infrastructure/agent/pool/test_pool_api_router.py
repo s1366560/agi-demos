@@ -1,15 +1,78 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI, HTTPException, status
 from httpx import ASGITransport, AsyncClient
 
+from plugins.business.agent.backend.builtin.agent_pool_application import (
+    AgentPoolApplicationServicesV2,
+    AgentPoolReadApplicationV2,
+)
+from src.infrastructure.adapters.primary.web.agent_pool_application_authority_v2 import (
+    AgentPoolApplicationAuthorityV2,
+    agent_pool_application_authority_dependency_v2,
+)
 from src.infrastructure.adapters.primary.web.dependencies import get_current_user
 from src.infrastructure.adapters.secondary.persistence.database import get_db
 from src.infrastructure.agent.pool.api import router
+from src.infrastructure.agent.pool.types import PoolStats
+from src.infrastructure.plugins.v2.agent_pool_read_provider import (
+    AgentPoolAvailabilitySnapshotV2,
+    AgentPoolInstanceSnapshotV2,
+    AgentPoolStatsSnapshotV2,
+    agent_pool_instance_snapshot_v2,
+    agent_pool_stats_snapshot_v2,
+)
+
+
+class _StubReadProvider:
+    """Request-owned read provider over one in-memory manager double."""
+
+    def __init__(self, manager: Any, *, enabled: bool = False) -> None:
+        self._manager = manager
+        self._enabled = enabled
+
+    async def availability(self) -> AgentPoolAvailabilitySnapshotV2:
+        return AgentPoolAvailabilitySnapshotV2(
+            available=self._manager is not None,
+            enabled=self._enabled,
+        )
+
+    async def instances(self) -> tuple[AgentPoolInstanceSnapshotV2, ...]:
+        if self._manager is None:
+            return ()
+        return tuple(
+            agent_pool_instance_snapshot_v2(instance_key, instance)
+            for instance_key, instance in self._manager._instances.items()
+        )
+
+    async def instance(self, instance_key: str) -> AgentPoolInstanceSnapshotV2 | None:
+        if self._manager is None:
+            return None
+        instance = self._manager._instances.get(instance_key)
+        if instance is None:
+            return None
+        return agent_pool_instance_snapshot_v2(instance_key, instance)
+
+    async def stats(self) -> AgentPoolStatsSnapshotV2:
+        if self._manager is None:
+            return agent_pool_stats_snapshot_v2(PoolStats())
+        return agent_pool_stats_snapshot_v2(self._manager.get_stats())
+
+
+def _authority(manager: Any = None, *, enabled: bool = False) -> AgentPoolApplicationAuthorityV2:
+    return AgentPoolApplicationAuthorityV2(
+        operation=SimpleNamespace(),
+        services=AgentPoolApplicationServicesV2(
+            read=AgentPoolReadApplicationV2(
+                provider=_StubReadProvider(manager, enabled=enabled),
+            )
+        ),
+    )
 
 
 class _FailingInstance:
@@ -38,6 +101,7 @@ def _instance(tenant_id: str, project_id: str, agent_mode: str = "chat") -> Simp
 def _pool_test_app() -> FastAPI:
     app = FastAPI()
     app.include_router(router.create_pool_router())
+    app.dependency_overrides[agent_pool_application_authority_dependency_v2] = lambda: _authority()
     return app
 
 
@@ -164,12 +228,12 @@ async def test_tenant_scope_filters_before_total_and_pagination() -> None:
     )
 
     response = await router._list_instances(
-        manager=manager,
         resolved_scope=resolved_scope,
         tier=None,
         status=None,
         page=1,
         page_size=1,
+        application=_authority(manager),
     )
 
     assert response.total == 1
@@ -198,9 +262,11 @@ async def test_tenant_status_and_metrics_do_not_disclose_global_capacity(monkeyp
         "src.configuration.config.get_settings",
         lambda: SimpleNamespace(agent_pool_enabled=True),
     )
-    monkeypatch.setattr(router, "_get_pool_manager_optional", AsyncMock(return_value=manager))
 
-    pool_status = await router._get_pool_status(resolved_scope=resolved_scope)
+    pool_status = await router._get_pool_status(
+        resolved_scope=resolved_scope,
+        application=_authority(manager),
+    )
     metrics = await router._get_metrics_json(
         manager=manager,
         resolved_scope=resolved_scope,
@@ -226,8 +292,8 @@ async def test_tenant_scope_hides_cross_tenant_instance_detail() -> None:
     with pytest.raises(HTTPException) as exc_info:
         await router._get_instance(
             "misleading-tenant-a-key",
-            manager=manager,
             resolved_scope=resolved_scope,
+            application=_authority(manager),
         )
 
     assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
@@ -319,8 +385,8 @@ async def test_get_instance_sanitizes_missing_instance_key() -> None:
     with pytest.raises(HTTPException) as exc_info:
         await router._get_instance(
             "tenant:project:secret-instance",
-            manager=manager,
             resolved_scope=resolved_scope,
+            application=_authority(manager),
         )
 
     assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
@@ -393,6 +459,9 @@ def _tenant_scoped_app(monkeypatch, current_user, *, tenant_exists: bool = True)
         classify_project=AsyncMock(return_value=SimpleNamespace(value="hot")),
     )
     app.dependency_overrides[router._get_pool_manager] = lambda: manager
+    app.dependency_overrides[agent_pool_application_authority_dependency_v2] = lambda: _authority(
+        manager
+    )
     monkeypatch.setattr(router, "has_global_admin_access", AsyncMock(return_value=False))
     tenant_access = AsyncMock()
     monkeypatch.setattr(router, "require_tenant_access", tenant_access)
