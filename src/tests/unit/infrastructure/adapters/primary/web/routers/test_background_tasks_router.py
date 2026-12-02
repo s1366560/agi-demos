@@ -4,11 +4,13 @@ from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
 
+from plugins.business.agent.backend.builtin.background_task_application import (
+    BackgroundTaskPageV2,
+)
 from src.infrastructure.adapters.primary.web.routers import (
     background_tasks as router_mod,
     tasks as tasks_router_mod,
 )
-from src.infrastructure.plugins.v2.background_task_services import BackgroundTaskPageV2
 
 
 def _user(user_id: str, *, is_superuser: bool = False) -> Any:
