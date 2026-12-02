@@ -233,7 +233,7 @@ class ProcessorFactory:
 
 def _default_loop_resolver() -> AgentLoopResolverLike:
     """Resolve the required agent-loop service from the pinned v2 operation."""
-    from src.infrastructure.plugins.v2.agent_loop import AGENT_LOOP_RESOLVER_SERVICE_V2
+    from plugins.business.agent.backend.builtin.agent_loop import AGENT_LOOP_RESOLVER_SERVICE_V2
     from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
     operation = current_operation_context_v2()

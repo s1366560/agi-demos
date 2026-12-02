@@ -8,15 +8,15 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from plugins.business.agent.engine.processor.factory import ProcessorFactory, _default_loop_resolver
-from src.domain.model.agent.subagent import AgentModel, SubAgent
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.plugins.v2.agent_loop import (
+from plugins.business.agent.backend.builtin.agent_loop import (
     AGENT_LOOP_RESOLVER_SERVICE_V2,
     AgentLoopRunContextV2,
     BuiltinAgentLoopResolverV2,
     validate_loop_implementation,
 )
+from plugins.business.agent.engine.processor.factory import ProcessorFactory, _default_loop_resolver
+from src.domain.model.agent.subagent import AgentModel, SubAgent
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.plugins.v2.agent_runtime_dispatcher import (
     AGENT_RUNTIME_DISPATCHER_SERVICE_V2,
 )

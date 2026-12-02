@@ -11,6 +11,9 @@ from typing import Any
 from fastapi import FastAPI
 from starlette.types import Scope
 
+from plugins.business.agent.backend.builtin.agent_lifecycle_notifier import (
+    AgentLifecycleConnectionManagerV2,
+)
 from plugins.business.environments.backend.sandbox.sandbox_runtime import SandboxRuntimeFactoryV2
 from src.application.services.marketplace_receipt_recovery_v2 import MarketplaceReceiptRecoveryV2
 from src.domain.model.plugins.generated_v2 import (
@@ -27,9 +30,6 @@ from src.infrastructure.adapters.secondary.persistence.platform_plugin_deadline_
 )
 from src.infrastructure.adapters.secondary.persistence.platform_plugin_publication_v2 import (
     PlatformPluginPublicationPolicyV2,
-)
-from src.infrastructure.plugins.v2.agent_lifecycle_notifier import (
-    AgentLifecycleConnectionManagerV2,
 )
 from src.infrastructure.plugins.v2.agent_pool_profile import (
     agent_pool_profile_matches_v2,

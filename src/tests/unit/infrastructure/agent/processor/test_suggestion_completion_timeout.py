@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_loop import BuiltinAgentLoopResolverV2
 from plugins.business.agent.engine.processor import (
     ProcessorConfig,
     ProcessorResult,
@@ -13,7 +14,6 @@ from plugins.business.agent.engine.processor import (
     goal_evaluator,
 )
 from plugins.business.agent.engine.processor.goal_evaluator import GoalEvaluator
-from src.infrastructure.plugins.v2.agent_loop import BuiltinAgentLoopResolverV2
 
 
 @pytest.mark.unit

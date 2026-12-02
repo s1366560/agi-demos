@@ -6,8 +6,14 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from src.infrastructure.plugins.v2.runtime import (
+    ContextV2,
+    PluginDefinitionV2,
+    RuntimeV2Error,
+    generated_contract_digest_v2,
+)
+
 from .agent_lifecycle_notifier import AgentLifecycleNotifierProtocolV2
-from .runtime import ContextV2, PluginDefinitionV2, RuntimeV2Error, generated_contract_digest_v2
 
 AGENT_LOOP_MODULE_V2 = "builtin://memstack/agent/loop"
 AGENT_LOOP_RESOLVER_SERVICE_V2 = "service:agent-loop-resolver"

@@ -14,9 +14,8 @@ from src.infrastructure.agent.orchestration.orchestrator import (
     SpawnExecutionRequest,
 )
 from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
-
-from .redis_runtime import RedisRuntimeServiceV2
-from .runtime import (
+from src.infrastructure.plugins.v2.redis_runtime import RedisRuntimeServiceV2
+from src.infrastructure.plugins.v2.runtime import (
     ContextV2,
     EffectResultV2,
     PluginDefinitionV2,

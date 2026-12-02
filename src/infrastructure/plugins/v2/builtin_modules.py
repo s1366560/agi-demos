@@ -34,11 +34,23 @@ from plugins.business.agent.backend.builtin.agent_definition import (
 from plugins.business.agent.backend.builtin.agent_hitl_tools import (
     builtin_agent_hitl_tool_contribution_definition_v2,
 )
+from plugins.business.agent.backend.builtin.agent_lifecycle_notifier import (
+    AgentLifecycleConnectionManagerV2,
+    agent_lifecycle_notifier_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_lifecycle_runtime import (
+    agent_lifecycle_definitions_v2,
+)
+from plugins.business.agent.backend.builtin.agent_loop import builtin_agent_loop_definition_v2
 from plugins.business.agent.backend.builtin.agent_memory_tools import (
     builtin_agent_memory_tool_contribution_definition_v2,
 )
 from plugins.business.agent.backend.builtin.agent_model_awareness_tools import (
     builtin_agent_model_awareness_tool_contribution_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_orchestration_runtime import (
+    AgentOrchestratorFactoryV2,
+    agent_orchestration_runtime_definition_v2,
 )
 from plugins.business.agent.backend.builtin.agent_orchestration_tools import (
     builtin_agent_orchestration_tool_contribution_definition_v2,
@@ -62,11 +74,16 @@ from plugins.business.agent.backend.builtin.agent_system_api_tool import (
 from plugins.business.agent.backend.builtin.agent_task_session_tools import (
     builtin_agent_task_session_tool_contribution_definitions_v2,
 )
+from plugins.business.agent.backend.builtin.sisyphus_runtime import sisyphus_runtime_definitions_v2
 from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
     SubAgentRunRegistryFactoryV2,
     subagent_run_registry_definition_v2,
 )
+from plugins.business.agent.backend.builtin.system_prompt import builtin_system_prompt_definition_v2
 from plugins.business.agent.backend.builtin.tool_set import builtin_tool_set_definition_v2
+from plugins.business.agent.backend.builtin.workspace_runtime import (
+    workspace_runtime_definitions_v2,
+)
 from plugins.business.automation.backend.workflow_pattern_services import (
     workflow_pattern_service_definitions_v2,
 )
@@ -93,17 +110,7 @@ from .agent_event_query_services import agent_event_query_service_definitions_v2
 from .agent_execution_query_services import agent_execution_query_service_definitions_v2
 from .agent_execution_resume_services import agent_execution_resume_definition_v2
 from .agent_graph_management_services import agent_graph_management_definitions_v2
-from .agent_lifecycle_notifier import (
-    AgentLifecycleConnectionManagerV2,
-    agent_lifecycle_notifier_definition_v2,
-)
-from .agent_lifecycle_runtime import agent_lifecycle_definitions_v2
-from .agent_loop import builtin_agent_loop_definition_v2
 from .agent_message_history_services import agent_message_history_service_definitions_v2
-from .agent_orchestration_runtime import (
-    AgentOrchestratorFactoryV2,
-    agent_orchestration_runtime_definition_v2,
-)
 from .agent_recovery_stream_services import agent_recovery_stream_service_definitions_v2
 from .agent_runtime_dispatcher import (
     AGENT_RUNTIME_DISPATCHER_SERVICE_V2,
@@ -168,7 +175,6 @@ from .search_services import search_service_definition_v2
 from .selection_judge import builtin_plugin_selection_judge_definition_v2
 from .session_event_log import builtin_session_event_log_definition_v2
 from .shares_services import shares_service_definitions_v2
-from .sisyphus_runtime import sisyphus_runtime_definitions_v2
 from .skill_evolution_repository_services import (
     skill_evolution_repository_service_definitions_v2,
 )
@@ -181,7 +187,6 @@ from .subagent_template_management_services import (
     subagent_template_management_definitions_v2,
 )
 from .support_ticket_services import support_ticket_service_definitions_v2
-from .system_prompt import builtin_system_prompt_definition_v2
 from .task_log_services import task_log_service_definitions_v2
 from .telemetry_runtime import TelemetryRuntimeManagerV2, telemetry_runtime_definition_v2
 from .tenant_agent_config_services import tenant_agent_config_service_definitions_v2
@@ -198,7 +203,6 @@ from .workspace_core_runtime import (
 )
 from .workspace_pipeline import builtin_workspace_drone_pipeline_provider_definition_v2
 from .workspace_prompt_context_services import workspace_prompt_context_definition_v2
-from .workspace_runtime import workspace_runtime_definitions_v2
 from .workspace_wtp_publisher import workspace_wtp_publisher_definition_v2
 
 if TYPE_CHECKING:

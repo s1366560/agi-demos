@@ -6,13 +6,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.infrastructure.agent.orchestration.orchestrator import AgentOrchestrator
-from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
-from src.infrastructure.plugins.v2.agent_orchestration_runtime import (
+from plugins.business.agent.backend.builtin.agent_orchestration_runtime import (
     AgentOrchestrationRuntimeV2,
     AgentOrchestratorResourceV2,
     create_agent_orchestrator_resource_v2,
 )
+from src.infrastructure.agent.orchestration.orchestrator import AgentOrchestrator
+from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 
 pytestmark = pytest.mark.unit

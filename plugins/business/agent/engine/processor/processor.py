@@ -67,11 +67,11 @@ from src.infrastructure.plugins.marketplace_hooks import MarketplaceHookError
 from src.infrastructure.plugins.v2.session_event_log import MODEL_MESSAGE_COMMITTED_EVENT_V2
 
 if TYPE_CHECKING:
+    from plugins.business.agent.backend.builtin.agent_loop import AgentLoopSelectionV2
     from src.application.services.artifact_service import ArtifactService
     from src.infrastructure.agent.commands.interceptor import CommandInterceptor
     from src.infrastructure.agent.commands.types import CommandResult
     from src.infrastructure.agent.tools.pipeline import ToolPipeline
-    from src.infrastructure.plugins.v2.agent_loop import AgentLoopSelectionV2
 
 from plugins.business.agent.engine.processor.model_step_control_v2 import (
     ModelStepInterruptedV2,
@@ -637,12 +637,12 @@ class SessionProcessor:
         instructions = [*self._session_instructions, *self._response_instructions]
         if not instructions:
             return None
-        from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
-        from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
-        from src.infrastructure.plugins.v2.system_prompt import (
+        from plugins.business.agent.backend.builtin.system_prompt import (
             SYSTEM_PROMPT_SECTIONS_SERVICE_V2,
             SystemPromptSectionsProtocolV2,
         )
+        from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
+        from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 
         operation = current_operation_context_v2()
         provider = operation.require(SYSTEM_PROMPT_SECTIONS_SERVICE_V2)
@@ -2270,7 +2270,7 @@ class SessionProcessor:
         be an async iterator of events, an awaitable resolving to one, or a
         single event/value.
         """
-        from src.infrastructure.plugins.v2.agent_loop import (
+        from plugins.business.agent.backend.builtin.agent_loop import (
             AgentLoopRunContextV2,
             validate_loop_implementation,
         )

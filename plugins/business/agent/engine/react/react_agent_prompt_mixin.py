@@ -45,11 +45,11 @@ async def _build_system_prompt_from_runtime_v2(
     subagent: object | None,
 ) -> str:
     """Build the prompt through the required provider in the pinned v2 operation."""
-    from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
-    from src.infrastructure.plugins.v2.system_prompt import (
+    from plugins.business.agent.backend.builtin.system_prompt import (
         SYSTEM_PROMPT_BUILDER_SERVICE_V2,
         SystemPromptBuilderProtocolV2,
     )
+    from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
     operation = current_operation_context_v2()
     builder = operation.require(SYSTEM_PROMPT_BUILDER_SERVICE_V2)

@@ -9,13 +9,16 @@ from src.infrastructure.agent.workspace.runtime_role_contract import (
     WORKSPACE_ROLE_WORKER,
     WORKSPACE_SESSION_ROLE_KEY,
 )
-
-from .agent_events import (
+from src.infrastructure.plugins.v2.agent_events import (
     AGENT_BEFORE_REQUEST_EVENT_V2,
     AGENT_SESSION_START_EVENT_V2,
     TOOLS_AFTER_EXECUTE_EVENT_V2,
 )
-from .runtime import ContextV2, PluginDefinitionV2, generated_contract_digest_v2
+from src.infrastructure.plugins.v2.runtime import (
+    ContextV2,
+    PluginDefinitionV2,
+    generated_contract_digest_v2,
+)
 
 WORKSPACE_SESSION_START_MODULE_V2: Final[str] = "builtin://memstack/agent/workspace/session-start"
 WORKSPACE_BEFORE_REQUEST_MODULE_V2: Final[str] = "builtin://memstack/agent/workspace/before-request"

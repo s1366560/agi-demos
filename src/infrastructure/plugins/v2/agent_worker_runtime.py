@@ -11,6 +11,11 @@ from weakref import WeakValueDictionary
 
 import redis.asyncio as redis
 
+from plugins.business.agent.backend.builtin.agent_orchestration_runtime import (
+    AgentOrchestrationRuntimeProtocolV2,
+    AgentSessionTurnExecutorV2,
+    AgentSpawnExecutorV2,
+)
 from plugins.business.environments.backend.sandbox.sandbox_runtime import SandboxRuntimeServiceV2
 from src.configuration.config import get_settings
 from src.domain.ports.services.graph_store_port import GraphStorePort
@@ -20,11 +25,6 @@ from src.infrastructure.agent.canvas.manager import CanvasManager
 from src.infrastructure.agent.orchestration.orchestrator import AgentOrchestrator
 from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
 
-from .agent_orchestration_runtime import (
-    AgentOrchestrationRuntimeProtocolV2,
-    AgentSessionTurnExecutorV2,
-    AgentSpawnExecutorV2,
-)
 from .graph_runtime import (
     GraphRuntimeFactoryV2,
     GraphRuntimeLeaseV2,

@@ -7,7 +7,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, cast, runtime_checkable
 
-from .runtime import ContextV2, PluginDefinitionV2, generated_contract_digest_v2
+from src.infrastructure.plugins.v2.runtime import (
+    ContextV2,
+    PluginDefinitionV2,
+    generated_contract_digest_v2,
+)
 
 SYSTEM_PROMPT_MODULE_V2 = "builtin://memstack/agent/system-prompt"
 SYSTEM_PROMPT_BUILDER_SERVICE_V2 = "service:system-prompt-builder"

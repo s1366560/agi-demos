@@ -11,6 +11,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_orchestration_runtime import (
+    AGENT_ORCHESTRATION_RUNTIME_MODULE_V2,
+    AgentOrchestrationRuntimeProtocolV2,
+    AgentOrchestratorResourceV2,
+)
 from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
     SUBAGENT_RUN_REGISTRY_MODULE_V2,
 )
@@ -27,11 +32,6 @@ from src.infrastructure.agent.orchestration.orchestrator import AgentOrchestrato
 from src.infrastructure.agent.state import agent_worker_state
 from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
 from src.infrastructure.plugins.v2 import agent_worker_runtime
-from src.infrastructure.plugins.v2.agent_orchestration_runtime import (
-    AGENT_ORCHESTRATION_RUNTIME_MODULE_V2,
-    AgentOrchestrationRuntimeProtocolV2,
-    AgentOrchestratorResourceV2,
-)
 from src.infrastructure.plugins.v2.agent_worker_runtime import (
     AGENT_OPERATION_ORCHESTRATOR_SERVICE_V2,
     AGENT_WORKER_RUNTIME_MODULE_V2,
