@@ -876,6 +876,66 @@
         "tools.execute",
         "app.agent.definitions"
       ]
+    },
+    {
+      "name": "agent.reflection-playbooks",
+      "abi": "mcp.stdio",
+      "description": "Run the signed reflection-playbooks command outside the host process.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.reflection.playbooks"
+      ]
+    },
+    {
+      "name": "agent.reflection-verdicts",
+      "abi": "mcp.stdio",
+      "description": "Run the signed reflection-verdicts command outside the host process.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.reflection.verdicts"
+      ]
     }
   ],
   "commands": [
@@ -1603,6 +1663,76 @@
         "app.agent.definitions"
       ],
       "kind": "guest"
+    },
+    {
+      "id": "reflection-playbooks",
+      "payload": {},
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "app.agent.reflection.playbooks"
+      ],
+      "host_capabilities": [
+        "app.agent.reflection.playbooks"
+      ],
+      "accepts_input": true,
+      "kind": "guest",
+      "scope": "project",
+      "tool": "agent.reflection-playbooks"
+    },
+    {
+      "id": "reflection-verdicts",
+      "payload": {},
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "app.agent.reflection.verdicts"
+      ],
+      "host_capabilities": [
+        "app.agent.reflection.verdicts"
+      ],
+      "accepts_input": true,
+      "kind": "guest",
+      "scope": "project",
+      "tool": "agent.reflection-verdicts"
     }
   ],
   "ui": [

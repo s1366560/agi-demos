@@ -13,6 +13,7 @@ from plugins.business.agent.backend import (
     dashboard_operations,
     lifecycle_control,
     page_ports,
+    reflection_operations,
     workbench,
 )
 from plugins.business.agent.guest.binding import CommandContext, CommandError, Progress
@@ -52,6 +53,8 @@ OPERATIONS: dict[str, Handler] = {
     "app.agent.sandbox.bytes": page_ports.sandbox_bytes,
     "app.agent.plan.read": page_ports.read_plan,
     "app.agent.definitions": page_ports.definitions,
+    "app.agent.reflection.playbooks": reflection_operations.playbooks,
+    "app.agent.reflection.verdicts": reflection_operations.verdicts,
     "app.agent.tenant.list": chat.list_conversations,  # replaced below
 }
 
@@ -127,4 +130,6 @@ TOOLS = {
     "agent.tenant-session-list": "app.agent.tenant.list",
     "agent.tenant-session-create": "app.agent.tenant.create",
     "agent.tenant-session-open": "app.agent.tenant.open",
+    "agent.reflection-playbooks": "app.agent.reflection.playbooks",
+    "agent.reflection-verdicts": "app.agent.reflection.verdicts",
 }

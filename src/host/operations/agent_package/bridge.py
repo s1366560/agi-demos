@@ -499,6 +499,89 @@ class HostBridge:
 
         return await perform(self, op, payload)
 
+    async def _reflection_project(self, project_id: str) -> None:
+        await self._current()
+        if not self.project_id or project_id != self.project_id:
+            raise OptionalBusinessError("forbidden", "reflection project is not granted")
+        from src.infrastructure.adapters.secondary.persistence.models import UserProject
+
+        match = await self.ctx.db.scalar(
+            select(UserProject.id).where(
+                UserProject.user_id == self.user_id,
+                UserProject.project_id == project_id,
+            )
+        )
+        if match is None:
+            raise OptionalBusinessError("forbidden", "reflection project is not available")
+
+    async def reflection_playbooks(
+        self, *, project_id: str, limit: int
+    ) -> list[dict[str, Any]]:
+        await self._reflection_project(project_id)
+        from src.infrastructure.adapters.secondary.persistence.sql_playbook_repository import (
+            SqlPlaybookRepository,
+        )
+
+        playbooks = await SqlPlaybookRepository(self.ctx.db).find_by_project(
+            project_id, limit=limit
+        )
+        return [
+            {
+                "id": playbook.id,
+                "project_id": playbook.project_id,
+                "name": playbook.name,
+                "status": playbook.status.value,
+                "trigger": {
+                    "description": playbook.trigger.description,
+                    "friction_kinds": list(playbook.trigger.friction_kinds),
+                    "lane_transitions": [list(pair) for pair in playbook.trigger.lane_transitions],
+                },
+                "steps": [
+                    {
+                        "order": step.order,
+                        "instruction": step.instruction,
+                        "rationale": step.rationale,
+                    }
+                    for step in playbook.steps
+                ],
+                "hit_count": playbook.hit_count,
+                "last_used_at": playbook.last_used_at.isoformat()
+                if playbook.last_used_at
+                else None,
+                "created_at": playbook.created_at.isoformat(),
+                "updated_at": playbook.updated_at.isoformat(),
+            }
+            for playbook in playbooks
+        ]
+
+    async def reflection_verdicts(
+        self, *, project_id: str, limit: int
+    ) -> list[dict[str, Any]]:
+        await self._reflection_project(project_id)
+        from src.infrastructure.adapters.secondary.persistence.sql_reflection_verdict_repository import (
+            SqlReflectionVerdictRepository,
+        )
+
+        rows = await SqlReflectionVerdictRepository(self.ctx.db).list_for_project(
+            project_id, limit=limit
+        )
+        return [
+            {
+                "id": row.id,
+                "project_id": row.project_id,
+                "action": row.verdict.action.value,
+                "playbook_id": row.verdict.playbook_id,
+                "rationale": row.verdict.rationale,
+                "proposed_payload": (
+                    dict(row.verdict.proposed_playbook)
+                    if row.verdict.proposed_playbook is not None
+                    else None
+                ),
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ]
+
 
 async def invoke_admitted_route(
     app: Callable[..., Awaitable[None]],

@@ -23,8 +23,8 @@ export interface PluginModuleCatalogV2 {
 }
 
 export const PLUGIN_MODULE_CATALOG_V2_JSON = [
-  '{"catalog_digest":"sha256:e2ea8e5a69587171e23cc1154c9a507a43f738886635c225b0b9908f94',
-  '753d6f","modules":[{"artifact_digest":"sha256:3f3275e8c43909c47553838fbe924158f234ab',
+  '{"catalog_digest":"sha256:2a1271488b09f32c1431e4d479cd8ebdb20e7ef0ee2ef07d29c1905fc3',
+  '647f28","modules":[{"artifact_digest":"sha256:3f3275e8c43909c47553838fbe924158f234ab',
   'bd243861d99dca6787667fb669","artifact_source":"repo+python://plugins/business/agent/',
   'backend/builtin/agent_capabilities.py","contract":{"config_schema":{"$schema":"https',
   '://json-schema.org/draft/2020-12/schema","additionalProperties":false,"properties":{',
@@ -2456,7 +2456,7 @@ export const PLUGIN_MODULE_CATALOG_V2_JSON = [
   'point":"src.infrastructure.plugins.v2.builtin_recall_http_routes:builtin_recall_http',
   '_routes_definition_v2","module_ref":"builtin://memstack/http/recall-routes","plugin_',
   'id":"memstack-runtime-kernel","plugin_version":"2.0.0","targets":["python"]},{"artif',
-  'act_digest":"sha256:3f49e1fdf456d5097c4f2d58394f370799f8c5350e0c92262c92ac17843cbe91',
+  'act_digest":"sha256:17a2b0a9a40870ee5368d84ee18b037aa2e592382bf982f79aedd01ad80ec5ca',
   '","artifact_source":"repo+python://src/infrastructure/plugins/v2/builtin_reflection_',
   'http_routes.py","contract":{"config_schema":{"$schema":"https://json-schema.org/draf',
   't/2020-12/schema","additionalProperties":false,"properties":{},"type":"object"},"eve',
@@ -4007,4 +4007,4 @@ export const PLUGIN_MODULE_CATALOG_V2 = JSON.parse(
 ) as PluginModuleCatalogV2;
 
 export const PLUGIN_MODULE_CATALOG_DIGEST_V2 =
-  'sha256:e2ea8e5a69587171e23cc1154c9a507a43f738886635c225b0b9908f94753d6f' as const;
+  'sha256:2a1271488b09f32c1431e4d479cd8ebdb20e7ef0ee2ef07d29c1905fc3647f28' as const;

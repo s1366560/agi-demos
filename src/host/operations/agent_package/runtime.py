@@ -211,6 +211,16 @@ async def _serve(  # noqa: C901, PLR0912, PLR0915
             output = await bridge.dashboard(params["op"], params.get("payload") or {})
         elif method == "tenant_sessions":
             output = await bridge.tenant_sessions(params["op"], params.get("payload") or {})
+        elif method == "reflection_playbooks":
+            output = await bridge.reflection_playbooks(
+                project_id=str(params["project_id"]),
+                limit=int(params["limit"]),
+            )
+        elif method == "reflection_verdicts":
+            output = await bridge.reflection_verdicts(
+                project_id=str(params["project_id"]),
+                limit=int(params["limit"]),
+            )
         else:
             raise OptionalBusinessError("forbidden", "unknown host capability")
     except OptionalBusinessError as exc:

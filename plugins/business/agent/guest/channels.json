@@ -252,6 +252,8 @@
       ],
       "writes": ["tenant_sessions.create"]
     },
-    "app.agent.tenant.open": {}
+    "app.agent.tenant.open": {},
+    "app.agent.reflection.playbooks": {},
+    "app.agent.reflection.verdicts": {}
   }
 }

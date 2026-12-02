@@ -8656,7 +8656,7 @@
       },
       "contract_digest": "sha256:5ed847de05c6b444c5475129fe15fc2e9b99b1f492629e9ed96b3592c6c048d4",
       "artifact": {
-        "digest": "sha256:3f49e1fdf456d5097c4f2d58394f370799f8c5350e0c92262c92ac17843cbe91",
+        "digest": "sha256:17a2b0a9a40870ee5368d84ee18b037aa2e592382bf982f79aedd01ad80ec5ca",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_reflection_http_routes.py"
       }
     },
