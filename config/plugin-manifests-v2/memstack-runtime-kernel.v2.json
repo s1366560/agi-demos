@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:694eba3b16195dc6ab8f9ad75be5af923954889834d0d8545c1909aedfbdd10f",
+        "digest": "sha256:a299f0256f5153f0fe9a8d59fd208ef46f76aa0914c1bea5b4fb651d50704188",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -5849,7 +5849,7 @@
     },
     {
       "module_ref": "builtin://memstack/persistence/ai-tool-tenant-provider",
-      "entrypoint": "src.infrastructure.plugins.v2.ai_tool_services:_apply_ai_tool_tenant_provider_v2",
+      "entrypoint": "src.infrastructure.plugins.v2.ai_tool_provider:_apply_ai_tool_tenant_provider_v2",
       "targets": [
         "python"
       ],
@@ -5884,13 +5884,13 @@
       },
       "contract_digest": "sha256:464daee1d4cfbcf2d7ab67a97199873e2fb7382c515bda734c2b86049c7b98c1",
       "artifact": {
-        "digest": "sha256:1bf9089e07e6f430df080f790edd4a589a6de5f5b478e6a60e4fce29d3b5ec45",
-        "source": "repo+python://src/infrastructure/plugins/v2/ai_tool_services.py"
+        "digest": "sha256:f6afffaaf2c0f052b690c50904bbdcfbe5a746097751e7b5e213e4769ac9c059",
+        "source": "repo+python://src/infrastructure/plugins/v2/ai_tool_provider.py"
       }
     },
     {
       "module_ref": "builtin://memstack/application/ai-tool-services",
-      "entrypoint": "src.infrastructure.plugins.v2.ai_tool_services:_apply_ai_tool_application_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.ai_tool_application:_apply_ai_tool_application_v2",
       "targets": [
         "python"
       ],
@@ -5931,8 +5931,8 @@
       },
       "contract_digest": "sha256:47f3780b0b71877399a77316883918a6cf0a1e078012472d5bf761bc60620a67",
       "artifact": {
-        "digest": "sha256:1bf9089e07e6f430df080f790edd4a589a6de5f5b478e6a60e4fce29d3b5ec45",
-        "source": "repo+python://src/infrastructure/plugins/v2/ai_tool_services.py"
+        "digest": "sha256:039f3a1b3320d36b01114b2c1d599597da7f70accbbcddbc38b8b30330c64d78",
+        "source": "repo+python://plugins/business/agent/backend/builtin/ai_tool_application.py"
       }
     },
     {

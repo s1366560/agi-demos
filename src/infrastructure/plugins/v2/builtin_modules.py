@@ -84,6 +84,9 @@ from plugins.business.agent.backend.builtin.agent_turn_services import (
 from plugins.business.agent.backend.builtin.agent_worker_runtime import (
     agent_worker_runtime_definition_v2,
 )
+from plugins.business.agent.backend.builtin.ai_tool_application import (
+    ai_tool_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.event_log_application import (
     event_log_application_definition_v2,
 )
@@ -136,7 +139,7 @@ from .agent_runtime_dispatcher import (
 )
 from .agent_subagent_control_services import agent_subagent_control_definition_v2
 from .agent_workflow_status_services import agent_workflow_status_definition_v2
-from .ai_tool_services import ai_tool_service_definitions_v2
+from .ai_tool_provider import ai_tool_tenant_provider_definition_v2
 from .artifact_content_gc_runtime import artifact_content_gc_definitions_v2
 from .artifact_content_services import artifact_content_service_definitions_v2
 from .artifact_http_services import artifact_http_service_definitions_v2
@@ -570,7 +573,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         event_log_application_definition_v2(),
         *workflow_pattern_service_definitions_v2(),
         *support_ticket_service_definitions_v2(),
-        *ai_tool_service_definitions_v2(),
+        ai_tool_tenant_provider_definition_v2(),
+        ai_tool_application_definition_v2(),
         *backend_store_service_definitions_v2(),
         builtin_tenant_llm_client_factory_definition_v2(),
         reflection_runtime_definition_v2(reflection_runtime_manager),
