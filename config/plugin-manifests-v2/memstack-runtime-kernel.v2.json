@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:bb3afc8fb8898ec42be20785ba89074ab511a4e6e71bbf43330d6abbfb1b5a25",
+        "digest": "sha256:aee7e14e4734d5c5213875147247fcabbd86b5b48464c313601c43c474ae8cd0",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -5321,7 +5321,7 @@
     },
     {
       "module_ref": "builtin://memstack/persistence/reflection-provider",
-      "entrypoint": "src.infrastructure.plugins.v2.reflection_services:_apply_reflection_provider_v2",
+      "entrypoint": "src.infrastructure.plugins.v2.reflection_provider:_apply_reflection_provider_v2",
       "targets": [
         "python"
       ],
@@ -5356,13 +5356,13 @@
       },
       "contract_digest": "sha256:ac3fbc98f9d0b7c11b15db393b75d0165f5f91ed2f5379bb3056b7a4a4f1cd2b",
       "artifact": {
-        "digest": "sha256:e822247df19dbcfdeabb927a6e77c4ce34543d247ceefdf9487dcb364f5106fb",
-        "source": "repo+python://src/infrastructure/plugins/v2/reflection_services.py"
+        "digest": "sha256:800023ec8e3dfa2901287bba7e6b250d844eb90f3ccb1038df4f643d626c2786",
+        "source": "repo+python://src/infrastructure/plugins/v2/reflection_provider.py"
       }
     },
     {
       "module_ref": "builtin://memstack/application/reflection-services",
-      "entrypoint": "src.infrastructure.plugins.v2.reflection_services:_apply_reflection_application_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.reflection_application:_apply_reflection_application_v2",
       "targets": [
         "python"
       ],
@@ -5403,8 +5403,8 @@
       },
       "contract_digest": "sha256:97dc1d0d6cef30045028ed5ea94047e139b79bd2c72408e5ffeb115e3914c9b7",
       "artifact": {
-        "digest": "sha256:e822247df19dbcfdeabb927a6e77c4ce34543d247ceefdf9487dcb364f5106fb",
-        "source": "repo+python://src/infrastructure/plugins/v2/reflection_services.py"
+        "digest": "sha256:415961f6de9a30454803f8b03a57ee42dcd4626c0a6e852b8c46fd1e16a6bf52",
+        "source": "repo+python://plugins/business/agent/backend/builtin/reflection_application.py"
       }
     },
     {

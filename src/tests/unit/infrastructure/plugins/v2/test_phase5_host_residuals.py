@@ -16,7 +16,7 @@ _KERNEL = _ROOT / "config/plugin-manifests-v2/memstack-runtime-kernel.v2.json"
 _RENDERER = _ROOT / "config/plugin-manifests-v2/memstack-renderer-target-hosts.v2.json"
 _PRODUCTION_PROFILE = _ROOT / "config/plugin-profiles/memstack-production-target-hosts.v2.yaml"
 
-# Host local execution, the generation-owned job runner, and the T1a-T1d Agent
+# Host local execution, the generation-owned job runner, and the T1a-T1e Agent
 # substrate. Product commands for these areas already run in the signed package
 # guests; these modules stay package-owned but are still injectable inside the
 # host generation while the Agent guest command ports are completed. They are
@@ -53,6 +53,7 @@ _HOST_SUBSTRATE_SOURCES = frozenset(
         "repo+python://plugins/business/agent/backend/builtin/docker_compose_capabilities.py",
         "repo+python://plugins/business/agent/backend/builtin/drone_capabilities.py",
         "repo+python://plugins/business/agent/backend/builtin/github_capabilities.py",
+        "repo+python://plugins/business/agent/backend/builtin/reflection_application.py",
         "repo+python://plugins/business/agent/backend/builtin/sisyphus_runtime.py",
         "repo+python://plugins/business/agent/backend/builtin/subagent_run_registry_service.py",
         "repo+python://plugins/business/agent/backend/builtin/system_prompt.py",
