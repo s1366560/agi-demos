@@ -155,6 +155,24 @@ class RpcPort:
     async def tenant_sessions(self, op: str, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._call("tenant_sessions", {"op": op, "payload": payload})
 
+    async def reflection_playbooks(
+        self, *, project_id: str, limit: int
+    ) -> list[dict[str, Any]]:
+        return list(
+            await self._call(
+                "reflection_playbooks", {"project_id": project_id, "limit": limit}
+            )
+        )
+
+    async def reflection_verdicts(
+        self, *, project_id: str, limit: int
+    ) -> list[dict[str, Any]]:
+        return list(
+            await self._call(
+                "reflection_verdicts", {"project_id": project_id, "limit": limit}
+            )
+        )
+
 
 async def _run(start: dict[str, Any], reader: asyncio.StreamReader) -> None:
     global _PROGRESS

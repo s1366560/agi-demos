@@ -102,6 +102,14 @@ class CommandPort(Protocol):
 
     async def tenant_sessions(self, op: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
+    async def reflection_playbooks(
+        self, *, project_id: str, limit: int
+    ) -> list[dict[str, Any]]: ...
+
+    async def reflection_verdicts(
+        self, *, project_id: str, limit: int
+    ) -> list[dict[str, Any]]: ...
+
 
 _port: ContextVar[CommandPort | None] = ContextVar("agent_command_port", default=None)
 

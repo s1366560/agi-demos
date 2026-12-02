@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -65,31 +64,29 @@ def test_reflection_row_preserves_route_order_and_openapi() -> None:
 
 async def test_generation_dispatcher_executes_reflection_v2_before_static_fallback(
     isolated_feature_admission,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    membership = SimpleNamespace(contains=AsyncMock(return_value=True))
-    playbooks = SimpleNamespace(find_by_project=AsyncMock(return_value=[]))
-    authority = SimpleNamespace(
-        services=SimpleNamespace(
-            membership=membership,
-            playbooks=playbooks,
-            verdicts=SimpleNamespace(list_for_project=AsyncMock(return_value=[])),
-        )
-    )
+    from src.infrastructure.adapters.primary.web.routers import reflection as reflection_router
 
     async def current_user_override() -> object:
         return SimpleNamespace(id="user-a")
 
-    async def reflection_application_override() -> object:
-        return authority
+    async def db_override() -> object:
+        return SimpleNamespace()
 
+    seen: list[dict[str, object]] = []
+
+    async def run_command(_request, _db, _user, **kwargs: object) -> dict[str, object]:
+        seen.append(dict(kwargs))
+        return {"items": []}
+
+    monkeypatch.setattr(reflection_router, "run_reflection_command", run_command)
     graph = build_builtin_route_graph_v2(
         workspace_core_settings=get_workspace_core_settings(),
         route_definitions=subject.reflection_route_definitions_v2(),
         dependency_overrides={
-            subject.get_current_user: current_user_override,
-            subject.reflection_application_authority_dependency_v2: (
-                reflection_application_override
-            ),
+            reflection_router.get_current_user: current_user_override,
+            reflection_router.get_db: db_override,
         },
     )
     host = PlatformPluginRuntimeHostV2(builtin_runtime_definitions_v2())
@@ -127,8 +124,13 @@ async def test_generation_dispatcher_executes_reflection_v2_before_static_fallba
 
     assert result.status_code == 200
     assert result.json() == {"items": []}
-    membership.contains.assert_awaited_once_with(user_id="user-a", project_id="project-a")
-    playbooks.find_by_project.assert_awaited_once_with("project-a", limit=100)
+    assert seen == [
+        {
+            "project_id": "project-a",
+            "command_id": "reflection-playbooks",
+            "limit": 100,
+        }
+    ]
     await host.close()
 
 

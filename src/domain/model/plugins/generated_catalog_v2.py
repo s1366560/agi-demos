@@ -6,8 +6,8 @@ from typing import Final
 
 # fmt: off
 PLUGIN_MODULE_CATALOG_V2_JSON: Final[str] = (
-    '{"catalog_digest":"sha256:e2ea8e5a69587171e23cc1154c9a507a43f738886635c225b0b9908f94753d'
-    '6f","modules":[{"artifact_digest":"sha256:3f3275e8c43909c47553838fbe924158f234abbd243861'
+    '{"catalog_digest":"sha256:2a1271488b09f32c1431e4d479cd8ebdb20e7ef0ee2ef07d29c1905fc3647f'
+    '28","modules":[{"artifact_digest":"sha256:3f3275e8c43909c47553838fbe924158f234abbd243861'
     'd99dca6787667fb669","artifact_source":"repo+python://plugins/business/agent/backend/buil'
     'tin/agent_capabilities.py","contract":{"config_schema":{"$schema":"https://json-schema.o'
     'rg/draft/2020-12/schema","additionalProperties":false,"properties":{"strategy":{"const":'
@@ -2328,8 +2328,8 @@ PLUGIN_MODULE_CATALOG_V2_JSON: Final[str] = (
     'fe15fc2e9b99b1f492629e9ed96b3592c6c048d4","entrypoint":"src.infrastructure.plugins.v2.bu'
     'iltin_recall_http_routes:builtin_recall_http_routes_definition_v2","module_ref":"builtin'
     '://memstack/http/recall-routes","plugin_id":"memstack-runtime-kernel","plugin_version":"'
-    '2.0.0","targets":["python"]},{"artifact_digest":"sha256:3f49e1fdf456d5097c4f2d58394f3707'
-    '99f8c5350e0c92262c92ac17843cbe91","artifact_source":"repo+python://src/infrastructure/pl'
+    '2.0.0","targets":["python"]},{"artifact_digest":"sha256:17a2b0a9a40870ee5368d84ee18b037a'
+    'a2e592382bf982f79aedd01ad80ec5ca","artifact_source":"repo+python://src/infrastructure/pl'
     'ugins/v2/builtin_reflection_http_routes.py","contract":{"config_schema":{"$schema":"http'
     's://json-schema.org/draft/2020-12/schema","additionalProperties":false,"properties":{},"'
     'type":"object"},"events":{"emits":[],"handles":[]},"services":{"provides":[],"requires":'
@@ -3804,7 +3804,7 @@ PLUGIN_MODULE_CATALOG_V2_JSON: Final[str] = (
     'ersion":"2.0.0","targets":["python"]}],"schema_version":2}\n'
 )
 PLUGIN_MODULE_CATALOG_DIGEST_V2: Final[str] = (
-    "sha256:e2ea8e5a69587171e23cc1154c9a507a43f738886635c225b0b9908f94753d6f"
+    "sha256:2a1271488b09f32c1431e4d479cd8ebdb20e7ef0ee2ef07d29c1905fc3647f28"
 )
 # fmt: on
 

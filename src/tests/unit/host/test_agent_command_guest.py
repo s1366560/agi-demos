@@ -179,3 +179,53 @@ async def test_standalone_kernel_forwards_agent_commands_before_starting_a_guest
         package, scope, "chat-list", {}, application=application
     ) == {"items": []}
     assert forwarded == [("http://127.0.0.1:9", "chat-list")]
+
+
+async def test_guest_process_reads_reflection_playbooks_through_the_host_port() -> None:
+    class Scope:
+        tenant_id = "t"
+        project_id = "p"
+
+    class User:
+        id = "u"
+
+    class Request:
+        app = None
+
+    class Application:
+        request = Request()
+        db = None
+        user = User()
+        scope = Scope()
+
+    from src.host.operations.agent_package import bridge as bridge_module
+
+    calls: list[tuple[str, int]] = []
+
+    async def reflection_playbooks(self, *, project_id, limit):  # type: ignore[no-untyped-def]
+        del self
+        calls.append((project_id, limit))
+        return [{"id": "playbook-a"}]
+
+    original = bridge_module.HostBridge.reflection_playbooks
+    bridge_module.HostBridge.reflection_playbooks = reflection_playbooks  # type: ignore[method-assign]
+    grant = issue_grant(
+        plugin_id="memstack-agent",
+        release_digest="sha256:" + "a" * 64,
+        command_id="reflection-playbooks",
+        operation="app.agent.reflection.playbooks",
+        approved_permissions=frozenset({"app.agent.reflection.playbooks"}),
+    )
+    try:
+        result = await run_agent_command(
+            Application(),
+            "app.agent.reflection.playbooks",
+            {"project_id": "p", "limit": 25},
+            None,
+            grant=grant,
+        )
+    finally:
+        bridge_module.HostBridge.reflection_playbooks = original  # type: ignore[method-assign]
+
+    assert result == {"items": [{"id": "playbook-a"}]}
+    assert calls == [("p", 25)]

@@ -5,10 +5,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from src.infrastructure.adapters.primary.web.dependencies import get_current_user
-from src.infrastructure.adapters.primary.web.reflection_application_authority_v2 import (
-    reflection_application_authority_dependency_v2,
-)
 from src.infrastructure.adapters.primary.web.routers.reflection import (
     PlaybooksResponse,
     VerdictsResponse,
@@ -94,7 +90,5 @@ __all__ = [
     "REFLECTION_HTTP_ROUTES_MODULE_V2",
     "REFLECTION_HTTP_ROUTES_ROW_V2",
     "builtin_reflection_http_routes_definition_v2",
-    "get_current_user",
-    "reflection_application_authority_dependency_v2",
     "reflection_route_definitions_v2",
 ]

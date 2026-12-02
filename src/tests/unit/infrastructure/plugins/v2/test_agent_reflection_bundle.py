@@ -40,9 +40,10 @@ def test_reflection_application_is_package_owned_and_provider_is_host_owned() ->
     )
 
 
-def test_reflection_route_consumes_the_package_application() -> None:
+def test_reflection_route_dispatches_the_package_command() -> None:
     source = _ROUTE.read_text(encoding="utf-8")
-    assert "plugins.business.agent.backend.builtin.reflection_application" in source
-    assert "reflection_services" not in source
+    assert "reflection_package_execution" in source
+    assert "reflection_provider" not in source
+    assert "reflection_application" not in source
     refs = {definition.module_ref for definition in builtin_runtime_definitions_v2()}
     assert "builtin://memstack/application/reflection-services" in refs
