@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:295da94a4363ffe802a1bf48b851bfad429c97e8d4f34d90d0c77b966630f1b7",
+        "digest": "sha256:98098565fd4b4ff0db8baae136c2fc0ec8c5cdbd6e9963a6f91201486fd7a233",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -6571,7 +6571,7 @@
     },
     {
       "module_ref": "builtin://memstack/persistence/subagent-repository-provider",
-      "entrypoint": "src.infrastructure.plugins.v2.subagent_management_services:_apply_subagent_repository_provider_v2",
+      "entrypoint": "src.infrastructure.plugins.v2.subagent_management_provider:_apply_subagent_repository_provider_v2",
       "targets": [
         "python"
       ],
@@ -6606,13 +6606,13 @@
       },
       "contract_digest": "sha256:afb28859cf0cdfe431a0b1c0f719b7fbfb7bebd2d7f80f8cdd0727b47c45725c",
       "artifact": {
-        "digest": "sha256:9d1c9a320489abddc688505416ef01a27898df84b0c0b4a621ef40bbee54b12c",
-        "source": "repo+python://src/infrastructure/plugins/v2/subagent_management_services.py"
+        "digest": "sha256:ce1d64c27644a432ee67022c77b5efe549e16443c747fd80a51fdd17864897b0",
+        "source": "repo+python://src/infrastructure/plugins/v2/subagent_management_provider.py"
       }
     },
     {
       "module_ref": "builtin://memstack/application/subagent-management",
-      "entrypoint": "src.infrastructure.plugins.v2.subagent_management_services:_apply_subagent_management_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.subagent_management_application:_apply_subagent_management_v2",
       "targets": [
         "python"
       ],
@@ -6653,8 +6653,8 @@
       },
       "contract_digest": "sha256:8ed3c738fb07aeb108fd351d6b2cc5ac0b5ce332fc09f55c3aee5ffc985d5e0d",
       "artifact": {
-        "digest": "sha256:9d1c9a320489abddc688505416ef01a27898df84b0c0b4a621ef40bbee54b12c",
-        "source": "repo+python://src/infrastructure/plugins/v2/subagent_management_services.py"
+        "digest": "sha256:166c4a0dca3036a96cc36f4f1e6628bc8eaf108993b3799b8a10ca6c4209f98a",
+        "source": "repo+python://plugins/business/agent/backend/builtin/subagent_management_application.py"
       }
     },
     {
@@ -6694,7 +6694,7 @@
       },
       "contract_digest": "sha256:72dfe20c743d192cb4f60b22c156c949df9737653ce3a26e5de12be9d99e51a5",
       "artifact": {
-        "digest": "sha256:a94a706af18df76babb1d45d470b7c1978e6449c41cb603a4b5032e014c28517",
+        "digest": "sha256:7cef636a6d547ff6274fffac2694957dca8149043569513104a21d02add22db1",
         "source": "repo+python://src/infrastructure/plugins/v2/subagent_template_management_services.py"
       }
     },
@@ -6746,7 +6746,7 @@
       },
       "contract_digest": "sha256:65bce84f4915ab230a94e776d12f37dbabbd25bf1812b83a709dd0ff800bc182",
       "artifact": {
-        "digest": "sha256:a94a706af18df76babb1d45d470b7c1978e6449c41cb603a4b5032e014c28517",
+        "digest": "sha256:7cef636a6d547ff6274fffac2694957dca8149043569513104a21d02add22db1",
         "source": "repo+python://src/infrastructure/plugins/v2/subagent_template_management_services.py"
       }
     },
@@ -10514,7 +10514,7 @@
       },
       "contract_digest": "sha256:2fa02ef23eaa9509d713805751c57b562aed80deb53a5b45aabc824c8b447b4c",
       "artifact": {
-        "digest": "sha256:60c43f45f0b3d7c5fc9d7b89c60695310cbb62f4b6062fc01d15557e43db3c61",
+        "digest": "sha256:b74a207c97528576f44232d7862ec1777ed0484d7f33526f3307bd1b0dd6bcc9",
         "source": "repo+python://src/infrastructure/plugins/v2/subagent_selection_services.py"
       }
     },
@@ -10566,7 +10566,7 @@
       },
       "contract_digest": "sha256:0f0ca8bacb6720bbf458a4266f987d940f7e1e1790dc062bbe72173d22eca183",
       "artifact": {
-        "digest": "sha256:60c43f45f0b3d7c5fc9d7b89c60695310cbb62f4b6062fc01d15557e43db3c61",
+        "digest": "sha256:b74a207c97528576f44232d7862ec1777ed0484d7f33526f3307bd1b0dd6bcc9",
         "source": "repo+python://src/infrastructure/plugins/v2/subagent_selection_services.py"
       }
     },

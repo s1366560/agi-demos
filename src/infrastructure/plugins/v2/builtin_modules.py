@@ -100,6 +100,9 @@ from plugins.business.agent.backend.builtin.reflection_application import (
     reflection_application_definition_v2,
 )
 from plugins.business.agent.backend.builtin.sisyphus_runtime import sisyphus_runtime_definitions_v2
+from plugins.business.agent.backend.builtin.subagent_management_application import (
+    subagent_management_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
     SubAgentRunRegistryFactoryV2,
     subagent_run_registry_definition_v2,
@@ -206,7 +209,7 @@ from .skill_evolution_repository_services import (
 from .skill_evolution_runtime import skill_evolution_scheduler_definition_v2
 from .skill_repository_services import skill_repository_service_definitions_v2
 from .smtp_config_services import smtp_config_service_definitions_v2
-from .subagent_management_services import subagent_management_definitions_v2
+from .subagent_management_provider import subagent_repository_provider_definition_v2
 from .subagent_selection_services import subagent_selection_definitions_v2
 from .subagent_template_management_services import (
     subagent_template_management_definitions_v2,
@@ -481,7 +484,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         *agent_event_query_service_definitions_v2(),
         *agent_message_history_service_definitions_v2(),
         *agent_graph_management_definitions_v2(),
-        *subagent_management_definitions_v2(),
+        subagent_repository_provider_definition_v2(),
+        subagent_management_application_definition_v2(),
         *subagent_template_management_definitions_v2(),
         *subagent_selection_definitions_v2(),
         agent_execution_resume_definition_v2(),
