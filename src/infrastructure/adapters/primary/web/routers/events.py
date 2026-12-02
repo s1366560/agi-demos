@@ -7,6 +7,9 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.event_log_application import (
+    EventLogQueryApplicationServicesV2,
+)
 from src.configuration.features import require_feature
 from src.infrastructure.adapters.primary.web.dependencies.auth_dependencies import (
     get_current_user,
@@ -19,9 +22,6 @@ from src.infrastructure.adapters.primary.web.event_log_application_authority_v2 
 from src.infrastructure.adapters.primary.web.routers.agent.access import require_tenant_access
 from src.infrastructure.adapters.secondary.persistence.database import get_db
 from src.infrastructure.adapters.secondary.persistence.models import User as DBUser
-from src.infrastructure.plugins.v2.event_log_services import (
-    EventLogQueryApplicationServicesV2,
-)
 
 router = APIRouter(
     prefix="/api/v1/events", tags=["events"], dependencies=[require_feature("events")]
