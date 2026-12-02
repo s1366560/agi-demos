@@ -12,7 +12,7 @@ from plugins.business.automation.workflow.contract import (
     WorkflowHandlerRegistry,
 )
 from plugins.business.automation.workflow.engine import AsyncioWorkflowEngine
-from src.infrastructure.plugins.v2.background_task_services import (
+from src.infrastructure.plugins.v2.background_task_provider import (
     BackgroundTaskManagerRuntimeV2,
 )
 from src.infrastructure.plugins.v2.runtime import (

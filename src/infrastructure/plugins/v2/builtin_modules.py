@@ -87,6 +87,9 @@ from plugins.business.agent.backend.builtin.agent_worker_runtime import (
 from plugins.business.agent.backend.builtin.ai_tool_application import (
     ai_tool_application_definition_v2,
 )
+from plugins.business.agent.backend.builtin.background_task_application import (
+    background_task_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.event_log_application import (
     event_log_application_definition_v2,
 )
@@ -147,7 +150,7 @@ from .artifact_lifecycle_services import artifact_lifecycle_service_definitions_
 from .attachment_services import attachment_service_definitions_v2
 from .audit_services import audit_service_definitions_v2
 from .backend_store_services import backend_store_service_definitions_v2
-from .background_task_services import background_task_service_definitions_v2
+from .background_task_provider import background_task_provider_definitions_v2
 from .billing_services import billing_service_definitions_v2
 from .channel_adapters import builtin_channel_adapter_catalog_definition_v2
 from .channel_runtime import ChannelRuntimeManagerV2, channel_runtime_definition_v2
@@ -458,7 +461,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         *plugin_config_service_definitions_v2(),
         *skill_evolution_repository_service_definitions_v2(),
         *skill_repository_service_definitions_v2(),
-        *background_task_service_definitions_v2(),
+        *background_task_provider_definitions_v2(),
+        background_task_application_definition_v2(),
         *conversation_access_service_definitions_v2(),
         *agent_definition_management_definitions_v2(),
         agent_binding_definition_v2(),

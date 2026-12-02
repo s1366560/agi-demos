@@ -10,6 +10,12 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.background_task_application import (
+    BACKGROUND_TASK_APPLICATION_MODULE_V2,
+    BACKGROUND_TASK_APPLICATION_SERVICE_V2,
+    BackgroundTaskApplicationResolverV2,
+    BackgroundTaskApplicationServicesV2,
+)
 from plugins.business.automation.backend.workflow_runtime import (
     WORKFLOW_RUNTIME_MODULE_V2,
     WORKFLOW_RUNTIME_SERVICE_V2,
@@ -18,14 +24,10 @@ from plugins.business.automation.backend.workflow_runtime import (
 from plugins.business.automation.workflow.engine import AsyncioWorkflowEngine
 from plugins.business.automation.workflow.tasks import TaskManager
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.plugins.v2.background_task_services import (
+from src.infrastructure.plugins.v2.background_task_provider import (
     BACKGROUND_TASK_ACCESS_PROVIDER_MODULE_V2,
-    BACKGROUND_TASK_APPLICATION_MODULE_V2,
-    BACKGROUND_TASK_APPLICATION_SERVICE_V2,
     BACKGROUND_TASK_MANAGER_MODULE_V2,
     BACKGROUND_TASK_MANAGER_SERVICE_V2,
-    BackgroundTaskApplicationResolverV2,
-    BackgroundTaskApplicationServicesV2,
     BackgroundTaskManagerRuntimeV2,
 )
 from src.infrastructure.plugins.v2.boundary import OPERATION_DB_SESSION_SERVICE_V2
