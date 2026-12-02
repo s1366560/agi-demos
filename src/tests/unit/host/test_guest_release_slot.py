@@ -33,7 +33,9 @@ def _package(tool: str, command_id: str, host_operation: str | None = None) -> S
     return SimpleNamespace(
         plugin_id="memstack-knowledge",
         digest="sha256:" + "c" * 64,
-        contribution=SimpleNamespace(commands=(command,)),
+        contribution=SimpleNamespace(
+            commands=(command,), schema_id="memstack.plugin.contributions/1"
+        ),
     )
 
 

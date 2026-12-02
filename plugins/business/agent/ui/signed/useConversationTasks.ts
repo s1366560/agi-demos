@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import type { AgentTask } from "@memstack/plugin-sdk/page";
+import type { AgentTask } from "@memstack/agent-page-adapter";
 import { invoke } from "./reviewAuthority";
 
 /**

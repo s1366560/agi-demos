@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { buildPackagePages } from '../../../../../sdk/memstack-plugin-sdk/buildPages.mjs';
 
 const local = (name) => fileURLToPath(new URL(name, import.meta.url));
-const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
 await buildPackagePages({
   root: local('../../'),
   sourceDirectory: 'ui/signed',
@@ -23,9 +22,6 @@ await buildPackagePages({
       name: 'cluster-runtime',
       setup(build) {
         const require = createRequire(import.meta.url);
-        build.onResolve({ filter: /^@memstack\/plugin-sdk\/page$/ }, () => ({
-          path: join(repoRoot, 'sdk/memstack-plugin-sdk/src/page/index.ts'),
-        }));
         build.onResolve(
           { filter: /^(react|react-dom|react-i18next|i18next)(\/.*)?$/ },
           ({ path }) => ({ path: require.resolve(path) }),

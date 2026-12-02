@@ -466,8 +466,14 @@ class ProjectPluginInstallationService:
             raise OptionalBusinessError("conflict", "pinned package release changed")
         return package
 
-    async def present_admission(self, ticket: AdmissionTicket) -> None:
-        """Confirm an already-admitted release is still current, without re-reading its archive."""
+    async def present_admission(
+        self,
+        ticket: AdmissionTicket,
+        *,
+        require_active: bool = False,
+        verified_keys: tuple[str, ...] | None = None,
+    ) -> None:
+        """Check mutable authority, reopening the archive only when publisher trust changed."""
         if ticket.user_id != (self.actor_id or ""):
             raise OptionalBusinessError("forbidden", "admission ticket is for another caller")
         if (ticket.tenant_id, ticket.project_id) != (self.scope.tenant_id, self.scope.project_id):
@@ -480,6 +486,19 @@ class ProjectPluginInstallationService:
             or state.authorization_epoch != ticket.authorization_epoch
         ):
             raise OptionalBusinessError("not_enabled", "package run authorization has ended")
+        if require_active and state.active != ticket.version:
+            raise OptionalBusinessError(
+                "page_release_retired", "subscribed package release retired"
+            )
+        if verified_keys is not None and frozenset(self.keys) != frozenset(verified_keys):
+            try:
+                verified = await self.reviewed_release(ticket.plugin_id, ticket.version)
+            except (ValueError, OptionalBusinessError) as error:
+                raise OptionalBusinessError(
+                    "forbidden", "package publisher trust changed"
+                ) from error
+            if verified.digest != ticket.digest:
+                raise OptionalBusinessError("conflict", "pinned package release changed")
         recorded = await self.db.scalar(
             select(Release.digest).where(
                 Release.project_id == self.scope.project_id,
@@ -641,9 +660,10 @@ class ProjectPluginInstallationService:
                 return result
             occupy_slot = True
             if selected is not None:
-                from src.host.operations.guest_lookup import skips_release_slot
+                from src.host.operations.command_binding import bind_command
 
-                occupy_slot = not skips_release_slot(package.plugin_id, selected)
+                binding = bind_command(package.plugin_id, package.contribution.schema_id, selected)
+                occupy_slot = binding.uses_package_executable
 
             async def recheck() -> SignedPackageBytesV2:
                 if admitted_package is None:

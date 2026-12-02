@@ -3,7 +3,7 @@
  * The host binds tenant and project; these helpers do not send either one.
  */
 
-import { invoke } from './index';
+import { invoke } from '@memstack/page-core';
 
 export const DEFAULT_GENERAL_AGENT_ID = 'builtin:all-access';
 

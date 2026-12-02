@@ -207,3 +207,52 @@ async def test_present_admission_rejects_a_failed_security_scan() -> None:
     with pytest.raises(OptionalBusinessError, match="security scan") as denied:
         await service.present_admission(issue_admission_ticket(user_id="user-1", pin=_pin()))  # type: ignore[attr-defined]
     assert denied.value.code == "scan_failed"
+
+
+async def test_notification_ticket_requires_the_current_release_and_current_publisher_trust() -> (
+    None
+):
+    from unittest.mock import AsyncMock
+
+    ticket = issue_admission_ticket(user_id="user-1", pin=_pin())
+    retired = _service("2.0.0")
+    with pytest.raises(OptionalBusinessError, match="retired"):
+        await retired.present_admission(ticket, require_active=True)
+    active = _service("1.4.1")
+    active.keys = ("current",)
+    active.reviewed_release = AsyncMock(return_value=SimpleNamespace(digest=ticket.digest))
+    await active.present_admission(ticket, require_active=True, verified_keys=("old",))
+    active.reviewed_release.assert_awaited_once_with(ticket.plugin_id, ticket.version)
+    active.reviewed_release.reset_mock()
+    await active.present_admission(ticket, require_active=True, verified_keys=("current",))
+    active.reviewed_release.assert_not_awaited()
+    active.reviewed_release.side_effect = ValueError("bad signature")
+    with pytest.raises(OptionalBusinessError, match="publisher trust"):
+        await active.present_admission(ticket, require_active=True, verified_keys=("old",))
+
+
+@pytest.mark.parametrize("queued", [True, False], ids=["in-flight", "idle"])
+async def test_notification_revocation_closes_before_delivery_or_heartbeat(queued: bool) -> None:
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from src.infrastructure.adapters.primary.web.routers.optional_business_http_v2 import (
+        _stream_frames,
+    )
+
+    queue = asyncio.Queue()
+    if queued:
+        await queue.put({"type": "progress", "data": {"secret": "old"}})
+    check = AsyncMock(side_effect=HTTPException(403, "Project permission withdrawn"))
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    assert [json.loads(frame) async for frame in _stream_frames(queue, request, check)] == [
+        {
+            "type": "error",
+            "code": "forbidden",
+            "status": 403,
+            "detail": "Project permission withdrawn",
+        }
+    ]

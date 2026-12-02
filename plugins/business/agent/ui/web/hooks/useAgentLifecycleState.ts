@@ -1,7 +1,7 @@
 import {
   getWebOperationAvailabilityV2,
   subscribeWebOperationAvailabilityV2,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 /**
  * React hook for subscribing to Agent lifecycle state changes via WebSocket.
  *
@@ -31,7 +31,7 @@ import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import { useTranslation } from 'react-i18next';
 
-import type { LifecycleStateData, LifecycleStatus } from '@memstack/plugin-sdk/page';
+import type { LifecycleStateData, LifecycleStatus } from '@memstack/agent-page-adapter';
 
 // A signed page does not open the host websocket or read the host session.
 const token: string | null = null;

@@ -1,7 +1,7 @@
 import {
   formatRelativeTime,
   type DateInput,
-} from '../../ui/localDate';
+} from './localDate';
 
 export {
   formatDateOnly,
@@ -14,7 +14,7 @@ export {
   pad,
   toDate,
   type DateInput,
-} from '../../ui/localDate';
+} from './localDate';
 
 const ENGLISH: Record<string, string> = {
   'common.time.justNow': 'just now',

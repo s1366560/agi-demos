@@ -7,9 +7,14 @@
   "exports": {
     ".": "./src/index.ts",
     "./page": "./src/page/index.ts",
-    "./build-pages": "./buildPages.mjs"
+    "./build-pages": "./buildPages.mjs",
+    "./page-core": "./src/page/core.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@memstack/agent-page-adapter": "workspace:^",
+    "@memstack/page-core": "workspace:^"
   }
 }

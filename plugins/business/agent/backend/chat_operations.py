@@ -477,6 +477,21 @@ async def follow(
 
     data = Follow.model_validate(payload)
     await _own_conversation(ctx, data.conversation_id)
+
+    async def remember_cursor(frame: dict[str, Any]) -> None:
+        nonlocal data
+        if progress:
+            await progress(frame)
+        if isinstance(frame.get("event_time_us"), int) and isinstance(
+            frame.get("event_counter"), int
+        ):
+            data = data.model_copy(
+                update={
+                    "from_time_us": frame["event_time_us"],
+                    "from_counter": frame["event_counter"],
+                }
+            )
+
     followed: dict[str, Any] | None = None
     while True:
         active = (await _canonical(ctx, "GET", f"conversations/{data.conversation_id}/active-run"))[
@@ -499,9 +514,9 @@ async def follow(
                         "first_idle_seconds": chat_stream.FOLLOW_FIRST_IDLE_SECONDS,
                         "idle_seconds": chat_stream.FOLLOW_IDLE_SECONDS,
                     },
-                    progress,
+                    remember_cursor,
                 )
-            return await chat_stream.stream_follow(cast("Any", ctx), data, active, progress)
+            return await chat_stream.stream_follow(cast("Any", ctx), data, active, remember_cursor)
         except OptionalBusinessError as exc:
             if exc.code != "stream_idle":
                 raise

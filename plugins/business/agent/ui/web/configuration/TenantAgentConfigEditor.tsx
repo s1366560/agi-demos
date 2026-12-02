@@ -40,7 +40,7 @@ import type {
   RuntimeHookConfig,
   TenantAgentConfig,
   UpdateTenantAgentConfigRequest,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 const { TextArea } = Input;
 const { Text } = Typography;

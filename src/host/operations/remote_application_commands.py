@@ -85,7 +85,9 @@ async def forward_command(
                     429: "busy",
                 }.get(response.status_code, "runtime_unavailable")
                 raise OptionalBusinessError(
-                    code, f"Application runtime returned HTTP {response.status_code}"
+                    code,
+                    f"Application runtime returned HTTP {response.status_code}",
+                    status=response.status_code,
                 )
             if progress is None:
                 return application_result(json.loads(await response.aread()))
@@ -94,7 +96,16 @@ async def forward_command(
                 if frame["type"] == "progress":
                     await progress(application_result(frame["data"]))
                 elif frame["type"] == "error":
-                    raise OptionalBusinessError("apply_failed", "Application operation failed")
+                    status = frame.get("status")
+                    frame_code = frame.get("code")
+                    detail = frame.get("detail")
+                    raise OptionalBusinessError(
+                        frame_code
+                        if isinstance(frame_code, str) and frame_code
+                        else "apply_failed",
+                        detail[:512] if isinstance(detail, str) else "Application operation failed",
+                        status=status if isinstance(status, int) and 400 <= status <= 599 else None,
+                    )
                 elif frame["type"] == "result":
                     return application_result(frame["data"])
             raise OptionalBusinessError(

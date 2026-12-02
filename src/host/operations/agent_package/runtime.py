@@ -183,6 +183,8 @@ async def _serve(  # noqa: C901, PLR0912, PLR0915
                     await on_progress(frame)
 
             output = await bridge.follow(params.get("request") or {}, forward_follow)
+        elif method == "project_notification":
+            output = await bridge.project_notification(params["event"], on_progress)
         elif method == "http_bytes":
             output = await bridge.http_bytes(params["path"], query=params.get("query") or None)
         elif method == "actor":

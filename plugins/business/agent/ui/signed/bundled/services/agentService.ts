@@ -10,11 +10,11 @@
  * @packageDocumentation
  */
 
-import { onTenantScopeRetired } from '@memstack/plugin-sdk/page';
-import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
-import type { WebOperationContextV2 } from '@memstack/plugin-sdk/page';
+import { onTenantScopeRetired } from '@memstack/agent-page-adapter';
+import { getWebOperationAvailabilityV2 } from '@memstack/agent-page-adapter';
+import type { WebOperationContextV2 } from '@memstack/agent-page-adapter';
 
-import { logger } from '@memstack/plugin-sdk/page';
+import { logger } from '@memstack/agent-page-adapter';
 
 import {
   PageChatSocket,
@@ -22,11 +22,11 @@ import {
   parseSandboxStateData,
   routeSubagentLifecycleMessage,
   routeToHandler,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 import { restApi } from '../../vendor/plugins/business/agent/ui/web/services/agent/restApi';
 
 import type { ExecutionStatusApiResponse } from '../../vendor/plugins/business/agent/ui/web/services/agent/restApi';
-import type { ServerMessage, WebSocketStatus } from '@memstack/plugin-sdk/page';
+import type { ServerMessage, WebSocketStatus } from '@memstack/agent-page-adapter';
 import type {
   AgentEventType,
   AgentService,
@@ -49,7 +49,7 @@ import type {
   KillSubAgentOptions,
   SubAgentControlOptions,
   ControlCommandAck,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 function generateSessionId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -1162,7 +1162,7 @@ if (import.meta.hot) {
 
 // Export type for convenience
 export type { AgentService };
-export type { WebSocketStatus, ServerMessage } from '@memstack/plugin-sdk/page';
+export type { WebSocketStatus, ServerMessage } from '@memstack/agent-page-adapter';
 
 const releaseScopeCleanup = onTenantScopeRetired(() => agentService.disconnect());
 if (import.meta.hot) import.meta.hot.dispose(releaseScopeCleanup);

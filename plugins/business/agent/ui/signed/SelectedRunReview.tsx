@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { RunReviewDrawer } from './views/RunReviewDrawer';
-import type { ActiveAgentRun } from '@memstack/plugin-sdk/page';
+import type { ActiveAgentRun } from '@memstack/agent-page-adapter';
 import type { ReactNode } from 'react';
 import { invoke } from './reviewAuthority';
 

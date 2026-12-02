@@ -5,7 +5,108 @@
     "kind": "shared"
   },
   "events": {
-    "emits": [],
+    "emits": [
+      {
+        "event": "agent.project.status",
+        "mode": "emit",
+        "payload_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "required": [
+            "type",
+            "data"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "status_update"
+              ]
+            },
+            "data": {
+              "type": "object"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "event_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "null"
+        }
+      },
+      {
+        "event": "agent.project.lifecycle",
+        "mode": "emit",
+        "payload_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "required": [
+            "type",
+            "data"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "lifecycle_state_change"
+              ]
+            },
+            "data": {
+              "type": "object"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "event_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "null"
+        }
+      },
+      {
+        "event": "agent.project.sandbox",
+        "mode": "emit",
+        "payload_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "required": [
+            "type",
+            "data"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "sandbox_event",
+                "sandbox_state_change"
+              ]
+            },
+            "data": {
+              "type": "object"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "event_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "null"
+        }
+      }
+    ],
     "handles": []
   },
   "config_schema": {
@@ -1400,6 +1501,11 @@
     },
     {
       "id": "chat-socket",
+      "subscribes": [
+        "agent.project.status",
+        "agent.project.lifecycle",
+        "agent.project.sandbox"
+      ],
       "payload": {},
       "input_schema": {
         "type": "object"
@@ -1549,7 +1655,7 @@
       ],
       "entry": {
         "path": "ui/chat-web.js",
-        "digest": "sha256:ac9ba0cd9dc02e6ac12b2ae10fd881fe2c2171570dafd09333ced34ed151c32e"
+        "digest": "sha256:192e6fc23d949a9124476869af61b71467c09ee00c321efdcf8bfff283787ded"
       },
       "commands": [
         "chat-list",
@@ -1700,7 +1806,7 @@
       "workbench": true,
       "entry": {
         "path": "ui/web-dashboard.js",
-        "digest": "sha256:61ba7e8381d5ec0078cc6bc9b22ac7657584bc56624e001588d1d2b589d3190f"
+        "digest": "sha256:db153cc794fa6d05871856da3f10c312c4c072cc034ed5f89626b189b7db7cb4"
       },
       "style": {
         "path": "ui/web-dashboard.css",

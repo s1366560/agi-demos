@@ -26,7 +26,7 @@ import {
   Loader2,
 } from "lucide-react";
 
-import type { PromptTemplateData } from "@memstack/plugin-sdk/page";
+import type { PromptTemplateData } from "@memstack/agent-page-adapter";
 
 import { VariableInputModal } from "../../signed/views/VariableInputModal";
 

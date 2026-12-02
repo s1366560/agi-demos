@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -36,12 +37,25 @@ export async function buildPackagePages({ root, sourceDirectory, entries, banner
   const contractPath = inside(root, contribution ?? descriptor.contribution ?? 'contributions.json');
   const assetRoot = resolve(contractPath, '..');
   const contract = JSON.parse(await readFile(contractPath, 'utf8'));
+  const sdkSources = {
+    '@memstack/plugin-sdk/page': new URL('./src/page/index.ts', import.meta.url),
+    '@memstack/plugin-sdk/page-core': new URL('./src/page/core/index.ts', import.meta.url),
+    '@memstack/page-core': new URL('./src/page/core/index.ts', import.meta.url),
+  };
+  const pageSdk = {
+    name: 'memstack-page-sdk',
+    setup(builder) {
+      builder.onResolve({ filter: /^@memstack\/(?:plugin-sdk\/page(?:-core)?|page-core)$/ }, ({ path }) => ({
+        path: fileURLToPath(sdkSources[path]),
+      }));
+    },
+  };
   const outputs = new Map();
   for (const { page, entry } of pageBuilds(contract.pages, entries)) {
     const destination = inside(assetRoot, page.entry.path);
     const { outputFiles } = await build({
       entryPoints: [inside(source, entry)], outfile: destination,
-      nodePaths: [join(source, 'node_modules')], plugins,
+      nodePaths: [join(source, 'node_modules')], plugins: [pageSdk, ...plugins],
       tsconfigRaw: { compilerOptions: { jsx: 'react-jsx' } },
       bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', minify: true,
       define: { 'process.env.NODE_ENV': '"production"' }, legalComments: 'inline',

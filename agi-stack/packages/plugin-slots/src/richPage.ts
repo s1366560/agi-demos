@@ -27,6 +27,7 @@ interface Asset {
   readonly bytes_base64: string;
 }
 export interface RichPage {
+  readonly event_subscriptions?: Readonly<Record<string, readonly string[]>>;
   readonly voice_authorization?: string;
   readonly anchored_slots?: Readonly<Record<string, string>>;
   readonly workbench?: boolean;
@@ -46,6 +47,7 @@ export interface RichPage {
   readonly style?: Asset | null;
 }
 export type DevicePageCall = (input: {
+  principalId?: string | null;
   pluginId: string;
   digest: string;
   tool: string;

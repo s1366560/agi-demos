@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { watchProjectState } from "./projectNotifications";
 
 import type { RichPageContext } from "../../../../../sdk/memstack-plugin-sdk/src/pageRuntime";
 import { invoke } from "./reviewAuthority";
@@ -69,36 +70,16 @@ export function runningSandboxTool(
   return [...running.values()].at(-1);
 }
 
-/**
- * The sandbox of the project, read again from time to time. A page cannot be told
- * when it changes, so it is read often while a turn runs and rarely otherwise.
- */
-export function useProjectSandbox(scope: RichPageContext, running: boolean) {
+export function useProjectSandbox(scope: RichPageContext) {
   const [sandbox, setSandbox] = useState<ProjectSandbox | null>();
   useEffect(() => {
     if (!scope.commands.includes("chat-project-context")) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh() {
-      try {
-        const row = await invoke<{ sandbox: ProjectSandbox | null }>(
-          "chat-project-context",
-          { view: "sandbox" },
-          { signal: controller.signal },
-        );
-        if (!controller.signal.aborted) setSandbox(row.sandbox);
-      } catch {
-        // The other slots of the bar still show.
-      } finally {
-        if (!controller.signal.aborted)
-          timer = setTimeout(refresh, running ? 3000 : 30000);
-      }
-    }
-    void refresh();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [scope, running]);
+    return watchProjectState(scope, "agent.project.sandbox", async (signal) => {
+      const row = await invoke<{ sandbox: ProjectSandbox | null }>(
+        "chat-project-context", { view: "sandbox" }, { signal },
+      );
+      if (!signal.aborted) setSandbox(row.sandbox);
+    }, () => setSandbox(undefined));
+  }, [scope]);
   return sandbox;
 }

@@ -9,6 +9,7 @@ from src.configuration.config import get_settings
 from src.host.operations.project_package_audit import identify_signed_operation
 from src.infrastructure.plugins.v2.command_schema import validate_command_document
 from src.infrastructure.plugins.v2.oci_mcp_services import worker_host_callback
+from src.infrastructure.plugins.v2.project_notifications import notification_delivery
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import (
     OptionalBusinessError,
     ScopeBindingV2,
@@ -76,6 +77,10 @@ async def with_wasm_runtime[T](
 
 
 async def prepare_project_guest(package: SignedPackageBytesV2, scope: ScopeBindingV2) -> None:
+    from src.host.operations.command_binding import bind_command
+
+    for command in package.contribution.commands:
+        bind_command(package.plugin_id, package.contribution.schema_id, command)
     if package.worker is None:
         await with_wasm_runtime(package, lambda _: None)
         return
@@ -192,19 +197,29 @@ async def dispatch_project_command(
         raise OptionalBusinessError("forbidden", "command does not accept user input")
     supplied = dict(command.payload) if payload is None else payload
     validate_command_document(command.input_schema, supplied, "input_schema")
-    from src.host.operations.guest_lookup import agent_guest, business_guest
+    if (
+        supplied.get("action") == "subscribe_event"
+        and supplied.get("event") not in command.subscribes
+    ):
+        raise OptionalBusinessError("forbidden", "command cannot subscribe to this project event")
+    on_progress = notification_delivery(
+        package,
+        scope,
+        on_progress,
+        subscription=supplied if supplied.get("action") == "subscribe_event" else None,
+    )
+    from src.host.operations.command_binding import bind_command
 
-    business = business_guest(package.plugin_id, command)
-    operation = agent_guest(package.plugin_id, command)
-    if operation or business:
+    binding = bind_command(package.plugin_id, package.contribution.schema_id, command)
+    if binding.executor in {"agent", "business"}:
         if application is None or application.scope != scope:
             raise OptionalBusinessError("runtime_unavailable", "application command unavailable")
         result = await _run_signed_guest(
             application,
             package,
             command_id,
-            operation,
-            business,
+            binding.operation if binding.executor == "agent" else None,
+            binding.operation if binding.executor == "business" else None,
             supplied,
             payload,
             on_progress,
@@ -226,7 +241,7 @@ async def dispatch_project_command(
             package,
             scope,
             command.tool,
-            supplied,
+            binding.tool_input(supplied, scope),
             on_progress,
         )
     validate_command_document(command.output_schema, result, "output_schema")

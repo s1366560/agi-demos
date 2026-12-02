@@ -8,9 +8,9 @@ import { Edit, RefreshCw } from 'lucide-react';
 import { agentConfigService, TenantAgentConfigError } from '../services/agentConfigService';
 import { systemService, type SystemInfoResponse } from '../../signed/dashboardAuthority';
 
-import { formatDateTime } from '@memstack/plugin-sdk/page';
+import { formatDateTime } from '@memstack/agent-page-adapter';
 
-import type { TenantAgentConfig } from '@memstack/plugin-sdk/page';
+import type { TenantAgentConfig } from '@memstack/agent-page-adapter';
 
 interface TenantAgentConfigViewProps {
   tenantId: string;

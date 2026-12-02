@@ -135,7 +135,7 @@ def _http(error: Exception) -> HTTPException:
             "rollback_unavailable": 409,
             "conflict": 409,
         }.get(error.code, 403)
-        return HTTPException(status, _(str(error)))
+        return HTTPException(error.status or status, _(str(error)))
     return HTTPException(400, _(str(error)))
 
 
@@ -172,6 +172,7 @@ async def list_project_packages(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    known_revision: str | None = None,
 ) -> dict[str, Any]:
     try:
         await resolve_plugin_read_scope_v2(
@@ -179,8 +180,19 @@ async def list_project_packages(
         )
     except RuntimeV2Error as error:
         raise _http(error) from error
-    items = await _service(request, db, tenant_id, project_id).marketplace_items()
-    return {"items": items}
+    from src.host.packages.catalog_directory import installed_directory
+
+    packages = _service(request, db, tenant_id, project_id)
+    return await installed_directory(
+        request,
+        db,
+        tenant=tenant_id,
+        project=project_id,
+        principal=current_user.id,
+        keys=packages.keys,
+        verify=packages.reviewed_release,
+        known_revision=known_revision,
+    )
 
 
 async def inspect_optional_business_v2(
@@ -434,11 +446,34 @@ async def _stream_operation(
         return await dispatch_project_command(
             package, scope, body.command_id, body.payload, progress, application
         )
-    return await invoke_project_tool(package, scope, body.tool_name, body.payload, progress)
+    from src.infrastructure.plugins.v2.project_notifications import notification_delivery
+
+    return await invoke_project_tool(
+        package,
+        scope,
+        body.tool_name,
+        body.payload,
+        notification_delivery(package, scope, progress),
+    )
+
+
+def _stream_error(error: Exception) -> dict[str, Any]:
+    failure = error if isinstance(error, HTTPException) else _http(error)
+    code = getattr(error, "code", None) or (
+        "forbidden" if failure.status_code in {401, 403} else "package_stream_failed"
+    )
+    return {
+        "type": "error",
+        "code": code,
+        "status": failure.status_code,
+        "detail": str(failure.detail)[:512],
+    }
 
 
 async def _stream_frames(
-    queue: asyncio.Queue[dict[str, Any]], request: Request
+    queue: asyncio.Queue[dict[str, Any]],
+    request: Request,
+    authorize_notification: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncGenerator[bytes, None]:
     while True:
         try:
@@ -446,7 +481,13 @@ async def _stream_frames(
         except TimeoutError:
             if await request.is_disconnected():
                 break
-            # ASGI 2.4 also reports a lost socket on the next write.
+            message = {"type": "keepalive"}
+        if authorize_notification is not None and message["type"] != "error":
+            try:
+                await authorize_notification()
+            except (HTTPException, OptionalBusinessError) as error:
+                message = _stream_error(error)
+        if message["type"] == "keepalive":
             yield b'{"type":"keepalive"}\n'
             continue
         yield (json.dumps(message, ensure_ascii=False, allow_nan=False) + "\n").encode()
@@ -471,6 +512,10 @@ async def _package_stream(
     from src.host.runtime.admission_ticket import issue_admission_ticket
 
     ticket = issue_admission_ticket(user_id=service.actor_id or "", pin=pin)
+    subscription = (
+        isinstance(body, OptionalBusinessCommandV2)
+        and (body.payload or {}).get("action") == "subscribe_event"
+    )
 
     async def events() -> AsyncGenerator[bytes, None]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=16)
@@ -480,8 +525,25 @@ async def _package_stream(
             await service.present_admission(ticket)
 
         async def progress(data: dict[str, Any]) -> None:
-            await authorize_delivery()
+            if not subscription:
+                await authorize_delivery()
             await queue.put({"type": "progress", "data": data})
+
+        verified_keys = service.keys if subscription else ()
+
+        async def authorize_notification() -> None:
+            nonlocal verified_keys
+            # The source may be blocked in its own database call. Recheck membership
+            # and the release epoch on a fresh transaction immediately before delivery.
+            async with AsyncSession(bind=db.bind, expire_on_commit=False) as fresh:
+                await _authorize_execution(fresh, current_user, body.tenant_id, body.project_id)
+                current = _service(
+                    request, fresh, body.tenant_id, body.project_id, actor_id=current_user.id
+                )
+                await current.present_admission(
+                    ticket, require_active=True, verified_keys=verified_keys
+                )
+                verified_keys = current.keys
 
         async def execute() -> None:
             try:
@@ -506,16 +568,25 @@ async def _package_stream(
                     check_access=authorize_delivery,
                 )
                 await authorize_delivery()
-            except (ValueError, OptionalBusinessError) as error:
-                await queue.put({"type": "error", "detail": str(error)[:512]})
+            except (ValueError, OptionalBusinessError, HTTPException) as error:
+                await queue.put(_stream_error(error))
             except Exception:
-                await queue.put({"type": "error", "detail": _("Package execution failed")})
+                await queue.put(
+                    {
+                        "type": "error",
+                        "code": "package_stream_failed",
+                        "status": 500,
+                        "detail": _("Package execution failed"),
+                    }
+                )
             else:
                 await queue.put({"type": "result", "data": result})
 
         task = asyncio.create_task(execute())
         try:
-            async for frame in _stream_frames(queue, request):
+            async for frame in _stream_frames(
+                queue, request, authorize_notification if subscription else None
+            ):
                 yield frame
         finally:
             # The ASGI disconnect scope is already cancelled. Let the worker drain its

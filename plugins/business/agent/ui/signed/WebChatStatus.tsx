@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { watchProjectState } from './projectNotifications';
 import { useTranslation } from 'react-i18next';
 import { BrainCircuit, Loader2, MessageSquare, Wifi, Wrench } from 'lucide-react';
 import { Tooltip } from 'antd';
@@ -6,7 +7,7 @@ import { ContextDetailPanel } from './bundled/components/agent/context/ContextDe
 import { ContextStatusIndicator } from './bundled/components/agent/context/ContextStatusIndicator';
 import { deriveTaskProgress } from './views/taskProgressDerivation';
 import { useContextStore } from './bundled/stores/contextStore';
-import type { AgentTask } from '@memstack/plugin-sdk/page';
+import type { AgentTask } from '@memstack/agent-page-adapter';
 import { AgentLifecycleControls, type ActorAction } from '../web/chat/AgentLifecycleControls';
 import { AgentLifecycleBadge } from '../web/chat/AgentLifecycleBadge';
 import type { ProjectAgentLifecycleState } from '../web/hooks/useUnifiedAgentStatus';
@@ -116,31 +117,14 @@ export function WebChatStatus({
   const [failure, setFailure] = useState('');
   useEffect(() => {
     if (!scope.commands.includes('chat-project-context')) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh() {
-      try {
-        const row = await invoke<LifecycleSnapshot>(
-          'chat-project-context',
-          { view: 'lifecycle' },
-          { signal: controller.signal }
-        );
-        if (!controller.signal.aborted) {
-          setSnapshot(row);
-          setFailure('');
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) setFailure(String(error));
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(refresh, running ? 3000 : 30000);
+    return watchProjectState(scope, 'agent.project.lifecycle', async (signal) => {
+      const row = await invoke<LifecycleSnapshot>('chat-project-context', { view: 'lifecycle' }, { signal });
+      if (!signal.aborted) {
+        setSnapshot(row);
+        setFailure('');
       }
-    }
-    void refresh();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [scope, running, refreshIndex]);
+    }, (error) => setFailure(String(error)));
+  }, [scope, refreshIndex]);
   useEffect(() => {
     const context = useContextStore.getState();
     context.reset();

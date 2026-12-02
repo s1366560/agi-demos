@@ -238,7 +238,6 @@ class HostBridge:
         await self._current()
         if op == "create":
             ensure_write(self.grant, "device.create")
-        from src.host.operations.application_commands import PackageOperationContext
         from src.host.operations.device_conversations import create_owned, local_history
 
         ctx = cast(PackageOperationContext, self.ctx)
@@ -279,6 +278,23 @@ class HostBridge:
             progress=progress,
             first_idle=float(request.get("first_idle_seconds") or 5),
             idle_after=float(request.get("idle_seconds") or 60),
+        )
+
+    async def project_notification(self, event: str, progress: Progress | None) -> dict[str, Any]:
+        from src.host.operations.agent_package.project_notifications import (
+            stream_project_notification,
+        )
+
+        await self._current()
+        if self.grant.operation != "app.agent.chat.socket" or not self.project_id or progress is None:
+            raise OptionalBusinessError("forbidden", "project subscription requires an admitted stream")
+        return await stream_project_notification(
+            self.ctx.request.app,
+            name=event,
+            user_id=self.user_id,
+            tenant_id=self.tenant_id,
+            project_id=self.project_id,
+            deliver=progress,
         )
 
     async def http_bytes(self, path: str, query: dict[str, Any] | None = None) -> dict[str, Any]:

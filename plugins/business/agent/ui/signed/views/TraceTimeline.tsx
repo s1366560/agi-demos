@@ -7,7 +7,7 @@ import { Activity, ChevronRight, ChevronDown, Clock, Timer, Hash } from 'lucide-
 
 import { formatDuration, formatTimestamp, StatusIcon } from './traceFormat';
 
-import type { SubAgentRunDTO } from '@memstack/plugin-sdk/page';
+import type { SubAgentRunDTO } from '@memstack/agent-page-adapter';
 
 const RUN_STATUS_STYLES: Record<
   string,

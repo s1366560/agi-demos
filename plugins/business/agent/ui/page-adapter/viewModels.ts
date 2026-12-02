@@ -176,19 +176,6 @@ export interface PromptTemplateData {
   updated_at: string;
 }
 
-export interface TaskSseEvent {
-  event: string;
-  data: string;
-}
-
-export interface TaskStreamHandlers {
-  onOpen?: (() => void) | undefined;
-  onProgress?: ((event: TaskSseEvent) => void) | undefined;
-  onCompleted?: ((event: TaskSseEvent) => void) | undefined;
-  onFailed?: ((event: TaskSseEvent) => void) | undefined;
-  onError?: ((error: Error) => void) | undefined;
-}
-
 export type RunInputDelivery = 'steer_now' | 'queue_next';
 export type RunInputAllowedAction = RunInputDelivery | 'promote' | 'kill_run';
 

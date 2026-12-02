@@ -1,4 +1,4 @@
-import { chatSocket } from '@memstack/plugin-sdk/page';
+import { chatSocket } from '@memstack/agent-page-adapter';
 
 import type {
   Conversation,
@@ -12,7 +12,7 @@ import type {
   ToolsListResponse,
   PendingHITLResponse,
   ListConversationsRequestOptions,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 function call<T>(
   action: 'read' | 'mutate',

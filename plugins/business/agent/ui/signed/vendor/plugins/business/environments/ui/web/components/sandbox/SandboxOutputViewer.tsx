@@ -25,7 +25,7 @@ import {
 
 import { formatTimeOnly } from '../../../../../../../../signedDate';
 
-import type { Artifact } from '@memstack/plugin-sdk/page';
+import type { Artifact } from '@memstack/agent-page-adapter';
 
 function ArtifactPreview({
   artifact,

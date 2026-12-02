@@ -1,4 +1,4 @@
-import type { CommandInfo, SkillResponse } from '@memstack/plugin-sdk/page';
+import type { CommandInfo, SkillResponse } from '@memstack/agent-page-adapter';
 import { invoke } from './reviewAuthority';
 
 // Each isolated page has one scope and one signed release. Both halves of the

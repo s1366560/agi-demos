@@ -1,15 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   pageSearch,
-  routeMatchPaths,
   splitPageLocation,
 } from "../../plugin-slots/src/pageLocation";
 import { connectPage } from "../../plugin-slots/src/richPageBridge";
 import {
-  menuPath,
   pageDocumentWithStorage,
-  routeRank,
   verifyPageDocument,
 } from "../../plugin-slots/src/richPage";
 import {
@@ -21,90 +18,20 @@ import {
   type RequestedAddress,
 } from "../../plugin-slots/src/pageArrival";
 import type {
-  DevicePageCall,
-  PackagePage,
-  PageScope,
   PageTarget,
   RichPage,
 } from "../../plugin-slots/src/richPage";
 import {
   savePageExport,
   savePageFile,
-  type PageFileSaver,
 } from "./savePageExport";
-import { printPagePdf, type PagePrinter } from "./printPagePdf";
+import { printPagePdf } from "./printPagePdf";
 import { openPageAddress } from "./openPageAddress";
 import { createPageVoiceAuthority } from "./pageVoiceAuthority";
-import type { OpenVoiceSocket } from "../../plugin-slots/src/pageVoice";
-import type { MarketplaceTransport } from "./client";
 
 import { packageBase, packageScope } from "./pluginMarketTypes";
-type Release = {
-  plugin_id: string;
-  actual_digest: string | null;
-  status: string;
-  pages?: PackagePage[];
-};
-export interface RichPackagePagesProps {
-  scope: PageScope;
-  target: PageTarget;
-  transport: MarketplaceTransport;
-  pathname: string;
-  navigate(
-    path: string,
-    options?: {
-      replace?: boolean;
-      /** The page asked to stay as it is at the new address. */
-      keepMounted?: boolean;
-      pluginId?: string;
-    },
-  ): void;
-  management?: ReactNode;
-  pluginId?: string;
-  unmatched?: ReactNode;
-  backToMarket?: ReactNode;
-  managementLabel?: string;
-  invokeDevice?: DevicePageCall;
-  /** Save a file of a page through the window of a native host, under the name it was given. */
-  saveNativeExport?: PageFileSaver;
-  /** Print a document of a page to a PDF file. A host without one does not offer it. */
-  printDocument?: PagePrinter;
-  /** Open an address of the web for a page. The workbench window is used unless a host has its own. */
-  openUrl?(url: string): void;
-  reviewDevice?(
-    pluginId: string,
-    digest: string,
-    signal: AbortSignal,
-  ): Promise<void>;
-  openVoiceSocket?: OpenVoiceSocket;
-  streamCommand?: (
-    path: string,
-    body: Record<string, unknown>,
-    signal: AbortSignal,
-    onEvent: (value: unknown) => void,
-  ) => Promise<unknown>;
-  revision?: number;
-  locale?: string;
-  onStatus?: (status: {
-    pluginId: string;
-    digest: string;
-    pageId: string;
-    ready: boolean;
-    error?: string;
-  }) => void;
-  /** Offer the installed pages in a menu. A host with its own navigation turns this off. */
-  pageMenu?: boolean;
-  /** Show the selected and loaded release digests below the page. */
-  diagnostics?: boolean;
-}
-
-type Item = { pluginId: string; digest: string; page: PackagePage };
-type Selected = RichPackagePagesProps & {
-  item: Item;
-  catalog?: Item[];
-  inSlot?: boolean;
-  openPage(pluginId: string, pageId: string, destination?: string): void;
-};
+import { PackageCatalogView, type Item, type RichPackagePagesProps, type Selected } from "./PackageCatalogView";
+export type { RichPackagePagesProps } from "./PackageCatalogView";
 
 function PackageFrame(
   props: Selected & { retired: boolean; onPending(count: number): void },
@@ -121,6 +48,10 @@ function PackageFrame(
   } = props;
   const current = useRef(props);
   current.current = props;
+  const subscriptions = useRef(new Set<() => void>());
+  useEffect(() => {
+    if (props.retired) for (const cancel of subscriptions.current) cancel();
+  }, [props.retired]);
   const frame = useRef<HTMLIFrameElement>(null);
   const deviceReview = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -142,11 +73,11 @@ function PackageFrame(
   // What the pages of this release stored in this tenant and project.
   const storage = useMemo(
     () =>
-      createPageStorage(
+      props.principalId ? createPageStorage(
         windowPageStorage(),
-        [tenantId, projectId, pluginId].join(":"),
-      ),
-    [tenantId, projectId, pluginId],
+        JSON.stringify([props.authorityKey, props.principalId, tenantId, projectId, pluginId]),
+      ) : undefined,
+    [props.authorityKey, props.principalId, tenantId, projectId, pluginId],
   );
   const [loaded, setLoaded] = useState<{ page: RichPage; html: string } | null>(
     null,
@@ -266,6 +197,7 @@ function PackageFrame(
       });
       stopVoice.current = voice.stop;
       close = connectPage(event.ports[0]!, page, {
+        supportsEventStream: typeof current.current.streamCommand === "function",
         ...(current.current.openVoiceSocket ? { voice } : {}),
         scope: { tenantId, projectId },
         target,
@@ -277,6 +209,10 @@ function PackageFrame(
           document.documentElement.lang ||
           navigator.language,
         isRetired: () => current.current.retired,
+        onRetire: (cancel) => {
+          subscriptions.current.add(cancel);
+          return () => { subscriptions.current.delete(cancel); };
+        },
         pendingChanged: (count) => current.current.onPending(count),
         status(loaded) {
           clearTimeout(watchdog);
@@ -334,7 +270,7 @@ function PackageFrame(
             return next;
           });
         },
-        reviewDevice: (signal) => {
+        ...(current.current.reviewDevice ? { reviewDevice: (signal: AbortSignal) => {
           if (current.current.retired || !current.current.reviewDevice)
             throw new Error("page_capability_unavailable");
           if (deviceReview.current)
@@ -350,7 +286,7 @@ function PackageFrame(
             .finally(() => {
               deviceReview.current = null;
             });
-        },
+        } } : {}),
         openPage: (pluginId, pageId, destination) =>
           current.current.openPage(pluginId, pageId, destination),
         navigate: (newPath, options) =>
@@ -388,14 +324,12 @@ function PackageFrame(
           }
           return transport(path, { method: "POST", body, signal });
         },
-        device: (name, payload, signal) =>
-          current.current.invokeDevice?.({
-            pluginId,
-            digest,
-            tool: name,
-            payload: payload ?? {},
-            signal,
-          }) ?? Promise.reject(new Error("device_grant_unavailable")),
+        ...(current.current.invokeDevice && current.current.readDeviceTools ? {
+          readDeviceTools: (signal) =>
+            current.current.readDeviceTools!(pluginId, digest, current.current.principalId, signal),
+          device: (name, payload, signal) =>
+            current.current.invokeDevice!({ principalId: current.current.principalId, pluginId, digest, tool: name, payload: payload ?? {}, signal }),
+        } : {}),
       });
       host.port1.close();
     };
@@ -716,279 +650,10 @@ function PageRelease(props: Selected) {
 export function RichPackagePages(props: RichPackagePagesProps) {
   const { tenantId, projectId } = props.scope;
   return (
-    <ScopedPackagePages
-      key={JSON.stringify([tenantId, projectId, props.target])}
+    <PackageCatalogView
+      Page={RoutedPageRelease}
+      key={JSON.stringify([props.authorityKey, tenantId, projectId, props.target])}
       {...props}
     />
-  );
-}
-
-function ScopedPackagePages(props: RichPackagePagesProps) {
-  const { scope, target, transport, revision = 0 } = props;
-  const { pathname } = splitPageLocation(props.pathname);
-  const [items, setItems] = useState<Item[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState("");
-  const { tenantId, projectId } = scope;
-  useEffect(() => {
-    let live = true;
-    let controller: AbortController | null = null;
-    const refresh = async () => {
-      if (controller || !live) return;
-      controller = new AbortController();
-      try {
-        const query = new URLSearchParams({
-          ...packageScope(tenantId, projectId),
-        });
-        const data = await transport<{ items: Release[] }>(
-          packageBase(projectId) + "/?" + query,
-          {
-            signal: controller.signal,
-          },
-        );
-        if (!live) return;
-        setItems(
-          data.items.flatMap((release) =>
-            release.actual_digest &&
-            (release.status === "enabled" || release.status === "failed")
-              ? (release.pages ?? [])
-                  .filter((page) => page.targets.includes(target))
-                  .map((page) => ({
-                    pluginId: release.plugin_id,
-                    digest: release.actual_digest!,
-                    page,
-                  }))
-              : [],
-          ),
-        );
-        setLoaded(true);
-        setError("");
-      } catch (cause) {
-        if (live) {
-          setItems([]);
-          setError(
-            cause instanceof Error ? cause.message : "page_catalog_failed",
-          );
-        }
-      } finally {
-        controller = null;
-      }
-    };
-    void refresh();
-    const poll = setInterval(() => {
-      if (document.visibilityState !== "hidden") void refresh();
-    }, 5000);
-    window.addEventListener("focus", refresh);
-    return () => {
-      live = false;
-      controller?.abort();
-      clearInterval(poll);
-      window.removeEventListener("focus", refresh);
-    };
-  }, [transport, tenantId, projectId, target, revision]);
-
-  let bestRank: string | null = null;
-  let selected: Item | undefined;
-  const navigable = props.pluginId
-    ? items.filter((i) => i.pluginId === props.pluginId)
-    : items;
-  for (const item of navigable) {
-    for (const route of item.page.routes) {
-      for (const candidate of routeMatchPaths(pathname, scope)) {
-        const rank = routeRank(route, candidate, scope);
-        if (rank !== null && (bestRank === null || rank > bestRank)) {
-          selected = item;
-          bestRank = rank;
-        }
-      }
-    }
-  }
-  function openPage(pluginId: string, pageId: string, destination?: string) {
-    const targetPage = items.find(
-      (item) => item.pluginId === pluginId && item.page.id === pageId,
-    );
-    if (!targetPage) throw new Error("page_destination_unavailable");
-    if (destination !== undefined) {
-      const { pathname, search, hash } = splitPageLocation(destination);
-      if (
-        !targetPage.page.routes.some((route) =>
-          routeMatchPaths(pathname, scope).some(
-            (candidate) => routeRank(route, candidate, scope) !== null,
-          ),
-        )
-      )
-        throw new Error("page_navigation_denied");
-      const query = pageSearch(
-        search,
-        true,
-        targetPage.page.query_params ?? [],
-      );
-      props.navigate(pathname + query + hash, { pluginId });
-      return;
-    }
-    const path = targetPage.page.routes
-      .map((route) => menuPath(route, scope))
-      .find(Boolean);
-    if (!path) throw new Error("page_destination_unavailable");
-    props.navigate(path, { pluginId });
-  }
-  const links = navigable.flatMap((item) => {
-    const path = item.page.routes
-      .map((route) => menuPath(route, scope))
-      .find(Boolean);
-    return path ? [{ item, path }] : [];
-  });
-  const home = (links.find(({ item }) => item.page.home) ?? links[0])?.path;
-  const atHome = ["/", "/index.html", ""].includes(pathname);
-  const atManagement = [
-    "/plugins",
-    "/plugins/",
-    "/project-packages.html",
-  ].includes(pathname);
-  const zh = (
-    props.locale ||
-    document.documentElement.lang ||
-    navigator.language
-  ).startsWith("zh");
-  const managementLabel =
-    props.managementLabel ?? (zh ? "管理插件" : "Manage plugins");
-  useEffect(() => {
-    if (atHome && home) props.navigate(home, { replace: true });
-  }, [atHome, home, props.navigate]);
-
-  if (props.unmatched !== undefined && !selected) {
-    if (!loaded && !error) return null;
-    if (error && props.pluginId)
-      return (
-        <>
-          <p role="alert">{error}</p>
-          {props.unmatched}
-        </>
-      );
-    return props.unmatched;
-  }
-  const slots = new Set(
-    selected?.page.slots?.map((name) => selected.pluginId + "/" + name),
-  );
-  const embedded = items.filter(
-    (i) => i.page.contributes_to && slots.has(i.page.contributes_to),
-  );
-  const workbenchReturn =
-    selected?.page.workbench &&
-    props.target === "web" &&
-    props.management == null
-      ? props.backToMarket
-      : null;
-  const pageMenu =
-    props.pageMenu !== false &&
-    (!selected?.page.workbench || props.management != null);
-  return (
-    <div
-      className="project-business-pages"
-      data-testid="project-business-pages"
-    >
-      {(pageMenu ||
-        (props.backToMarket && !workbenchReturn) ||
-        props.management != null) && (
-        <nav
-          className="project-business-navigation"
-          aria-label={zh ? "项目导航" : "Project navigation"}
-        >
-          {props.backToMarket}
-          {pageMenu && (
-            <label>
-              {zh ? "业务页面" : "Applications"}
-              <select
-                value={links.find(({ item }) => item === selected)?.path ?? ""}
-                onChange={(event) => props.navigate(event.target.value)}
-              >
-                <option value="" disabled>
-                  {selected?.page.title ?? (zh ? "选择页面" : "Choose a page")}
-                </option>
-                {links.map(({ item, path }) => (
-                  <option key={item.pluginId + "/" + item.page.id} value={path}>
-                    {item.page.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {props.management != null && (
-            <button
-              type="button"
-              aria-current={atManagement ? "page" : undefined}
-              onClick={() => props.navigate("/plugins")}
-            >
-              {managementLabel}
-            </button>
-          )}
-        </nav>
-      )}
-      {error && <p role="alert">{error}</p>}
-      {atManagement ? (
-        props.management
-      ) : selected ? (
-        <RoutedPageRelease
-          key={JSON.stringify([
-            tenantId,
-            projectId,
-            selected.pluginId,
-            selected.page.id,
-            props.locale,
-          ])}
-          {...props}
-          openPage={openPage}
-          item={selected}
-          catalog={items}
-        />
-      ) : (
-        !error &&
-        (!loaded || (atHome && home) ? (
-          <p role="status">{zh ? "正在加载…" : "Loading…"}</p>
-        ) : (
-          <p role="status">
-            {atHome
-              ? zh
-                ? "此项目尚无可打开的业务页面。"
-                : "This project has no available application pages."
-              : zh
-                ? "此页面在当前项目中不可用。"
-                : "This page is unavailable in this project."}
-          </p>
-        ))
-      )}
-      {embedded.map((item) => (
-        <section
-          key={JSON.stringify([
-            tenantId,
-            projectId,
-            selected?.pluginId,
-            pathname,
-            item.pluginId,
-            item.page.id,
-            props.locale,
-          ])}
-          aria-label={item.page.title}
-        >
-          <RoutedPageRelease
-            {...props}
-            item={item}
-            openPage={openPage}
-            onStatus={() => {}}
-            navigate={(path, options) =>
-              props.navigate(path, { ...options, pluginId: item.pluginId })
-            }
-          />
-        </section>
-      ))}
-      {workbenchReturn && (
-        <nav
-          className="project-business-navigation"
-          aria-label={managementLabel}
-        >
-          {workbenchReturn}
-        </nav>
-      )}
-    </div>
   );
 }

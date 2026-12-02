@@ -1,7 +1,7 @@
 """Read the selected and running releases independently for a project installation."""
 
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -28,6 +28,27 @@ if TYPE_CHECKING:
         ScopeBindingV2,
         SignedPackageBytesV2,
     )
+
+
+@dataclass(frozen=True)
+class ReleaseMetadata:
+    kind: str
+    targets: tuple[str, ...]
+    renderer: dict[str, object]
+    commands: list[str]
+
+    @classmethod
+    def from_package(cls, package: "SignedPackageBytesV2", scope_kind: str) -> "ReleaseMetadata":
+        return cls(
+            kind=package.kind,
+            targets=package.targets,
+            renderer=renderer_projection(package, scope=scope_kind),
+            commands=[
+                command.command_id
+                for command in package.contribution.commands
+                if command.permissions <= package.approved_permissions
+            ],
+        )
 
 
 async def installation_view(
@@ -65,6 +86,18 @@ async def release_projection(
     *,
     scope_kind: str,
 ) -> dict[str, Any]:
+    async def describe(version: str) -> ReleaseMetadata:
+        return ReleaseMetadata.from_package(await verified(plugin, version), scope_kind)
+
+    return await installation_metadata_view(plugin, state, digests, describe)
+
+
+async def installation_metadata_view(
+    plugin: str,
+    state: "Installation | TenantPluginInstallation | None",
+    digests: dict[str, str],
+    describe: Callable[[str], Awaitable[ReleaseMetadata]],
+) -> dict[str, Any]:
     active = state.active if state else None
     desired = state.desired if state else None
     failure = state.failure if state else None
@@ -90,21 +123,17 @@ async def release_projection(
     targets: tuple[str, ...] = ()
     if desired and desired != active:
         try:
-            staged = await verified(plugin, desired)
+            staged = await describe(desired)
             kind, targets = staged.kind, staged.targets
         except (ValueError, OptionalBusinessError):
             pass
     if active:
         try:
-            live = await verified(plugin, active)
+            live = await describe(active)
             if desired == active:
                 kind, targets = live.kind, live.targets
-            renderer = renderer_projection(live, scope=scope_kind)
-            commands = [
-                c.command_id
-                for c in live.contribution.commands
-                if c.permissions <= live.approved_permissions
-            ]
+            renderer = live.renderer
+            commands = live.commands
         except (ValueError, OptionalBusinessError) as error:
             active = None
             view.actual_digest = None

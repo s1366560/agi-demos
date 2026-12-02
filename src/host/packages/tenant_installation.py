@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.host.operations.command_binding import bind_command
 from src.host.operations.project_package_audit import project_operation
 from src.host.packages.project_installation_view import release_projection
 from src.host.packages.release_governance import check_catalog_release
@@ -42,15 +43,9 @@ def tenant_package(
         for c in source.commands
         if c.scope != "project" and any(c.command_id in page.commands for page in pages)
     )
-    from src.host.operations.agent_package.runtime import is_guest_tool
-
     tools = tuple(
         t for t in source.tools if any(not c.host_operation and c.tool == t.name for c in commands)
     )
-    if pkg.worker and any(not is_guest_tool(tool.name) for tool in tools):
-        raise OptionalBusinessError(
-            "invalid_package", "Tenant commands cannot start a project worker"
-        )
     contribution = replace(
         source,
         pages=pages,
@@ -178,9 +173,15 @@ class TenantPackageService:
                     raise OptionalBusinessError(
                         "conflict", "Tenant page route is already installed"
                     )
-            from src.host.operations.agent_package.runtime import is_guest_tool
-
-            if any(not is_guest_tool(tool.name) for tool in pkg.contribution.tools):
+            bindings = [
+                bind_command(pkg.plugin_id, pkg.contribution.schema_id, command)
+                for command in pkg.contribution.commands
+            ]
+            if any(binding.uses_package_executable for binding in bindings):
+                if pkg.worker:
+                    raise OptionalBusinessError(
+                        "invalid_package", "Tenant commands cannot start a project worker"
+                    )
                 await with_wasm_runtime(pkg, lambda _: None)
         except (OptionalBusinessError, ValueError, WasmHostError) as error:
             state.failure = str(error)[:512]

@@ -1,4 +1,4 @@
-import type { TimelineEvent } from '@memstack/plugin-sdk/page';
+import type { TimelineEvent } from '@memstack/agent-page-adapter';
 import {
   downloadConversationMarkdown,
   timelineToHtml,

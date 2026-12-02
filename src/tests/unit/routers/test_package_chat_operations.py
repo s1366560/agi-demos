@@ -1223,7 +1223,7 @@ async def test_follow_streams_the_running_turn_and_ends_when_it_ends(monkeypatch
         await ws.send_json(
             {"type": "text_delta", "conversation_id": "other", "data": {"delta": "x"}}
         )
-        await send("thought", data={"thought": "reason"})
+        await send("thought", data={"thought": "reason"}, event_time_us=101, event_counter=2)
         await send("text_delta", data={"delta": "text"})
         await send("complete")
         await ws.receive()
@@ -1255,7 +1255,7 @@ async def test_follow_streams_the_running_turn_and_ends_when_it_ends(monkeypatch
     ]
     assert frames == [
         {"type": "accepted", "run_id": "r", "revision": 3},
-        {"type": "thought", "text": "reason"},
+        {"type": "thought", "text": "reason", "event_time_us": 101, "event_counter": 2},
         {"type": "text_delta", "text": "text"},
     ]
     assert result == {"status": "complete", "run_id": "r"}

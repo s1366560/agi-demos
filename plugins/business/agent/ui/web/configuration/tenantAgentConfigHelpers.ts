@@ -4,7 +4,7 @@ import type {
   HookFamily,
   RuntimeHookConfig,
   TenantAgentConfig,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 const HOOK_FAMILIES = new Set<HookFamily>(['observational', 'mutating', 'policy', 'side_effect']);
 const EXECUTOR_KINDS = new Set<HookExecutorKind>(['builtin', 'script', 'plugin']);

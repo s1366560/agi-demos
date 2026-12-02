@@ -4,9 +4,9 @@
  * SubAgent events are grouped into SubAgentGroup blocks.
  */
 
-import { getPersistedToolStatus } from '@memstack/plugin-sdk/page';
+import { getPersistedToolStatus } from '@memstack/agent-page-adapter';
 
-import type { TimelineEvent, ObserveEvent, ActEvent } from '@memstack/plugin-sdk/page';
+import type { TimelineEvent, ObserveEvent, ActEvent } from '@memstack/agent-page-adapter';
 import type { TimelineStep } from '../timeline/ExecutionTimeline';
 import type { SubAgentGroup } from '../timeline/SubAgentTimeline';
 

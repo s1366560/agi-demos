@@ -2,12 +2,12 @@ import type {
   ActivityReadState,
   ProjectMyWorkResponse,
   UpdateActivityReadStateRequest,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 import type {
   ChangeSnapshot,
   GetChangesOptions,
-} from '@memstack/plugin-sdk/page';
-import type { ChangeScope, RunSummary } from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
+import type { ChangeScope, RunSummary } from '@memstack/agent-page-adapter';
 import type { RichPageCallOptions } from '../../../../../sdk/memstack-plugin-sdk/src/pageRuntime';
 
 export type {

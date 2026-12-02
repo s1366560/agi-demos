@@ -10,8 +10,8 @@ from sqlalchemy import select
 
 from src.configuration.config import get_settings
 from src.host.operations.tenant_commands import TenantPackageContext, tenant_command
+from src.host.packages.catalog_directory import installed_directory
 from src.host.packages.npm_source import fetch_npm_archive, npm_plugin_id
-from src.host.packages.project_installation_view import market_installation
 from src.host.packages.project_market import View, market_catalog, market_detail
 from src.host.packages.rich_pages import rich_page_resource
 from src.host.packages.tenant_installation import TenantPackageService
@@ -127,16 +127,24 @@ async def tenants(db: Db, current_user: Actor) -> dict[str, Any]:
 
 @router.get("/")
 async def installed(
-    request: Request, tenant_id: ScopeId, current_user: Actor, db: Db
+    request: Request,
+    tenant_id: ScopeId,
+    current_user: Actor,
+    db: Db,
+    known_revision: str | None = None,
 ) -> dict[str, Any]:
     await access(db, current_user, tenant_id)
     packages = service(request, db, tenant_id, current_user)
-    return {
-        "items": [
-            market_installation(plugin, await packages.projection(plugin), "tenant")
-            for plugin in await packages.installed_ids()
-        ]
-    }
+    return await installed_directory(
+        request,
+        db,
+        tenant=tenant_id,
+        project=None,
+        principal=current_user.id,
+        keys=packages.keys,
+        verify=packages.reviewed_release,
+        known_revision=known_revision,
+    )
 
 
 @router.get("/npm/catalog")

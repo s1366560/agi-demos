@@ -79,3 +79,43 @@ PYTHONPATH=.:sdk/memstack-plugin-sdk/src uv run python -m scripts.build_standard
 MEMSTACK_QA_STANDARD_DIRECTORY="$QA_DIR" MEMSTACK_QA_STANDARD_ORIGIN=http://127.0.0.1:3000 \
   uv run pytest src/tests/integration/test_standard_project_pages.py
 ```
+
+### 签名 guest 命令
+
+在 `memstack.plugin.contributions/2` 中，`kind: "tool"` 直接调用签名发布件里的工具。`kind: "guest"` 可以声明宿主提供的能力。例如，在命令的 `permissions` 和 `host_capabilities` 中同时列出 `app.host.scope.read`，通过项目或租户安装授权后，宿主会将以下对象传给该版本的签名工具。命令的输入 schema 验证用户输入，工具的输入 schema 验证完整对象。
+
+```json
+{
+  "schema": "memstack.guest-input/1",
+  "input": { "label": "example" },
+  "capabilities": {
+    "app.host.scope.read": { "tenant_id": "tenant-a", "project_id": "project-b" }
+  }
+}
+```
+
+作用域来自已认证的安装上下文，租户命令的 `project_id` 为 `null`。项目可运行签名 Wasm 或固定镜像摘要的 OCI 工具，租户可运行签名 Wasm。切换或回退版本会切换实际执行的代码。六个内建包的已有业务命令保留原宿主适配器，这些适配器按原包、工具和授权能力精确绑定。
+
+### 页面 SDK 入口
+
+独立页面从 `@memstack/plugin-sdk/page-core` 导入握手、命令调用、事件订阅和页面上下文类型。同一套接口用于 Web 与桌面。聊天消息、会话缓存、HITL 和时间线适配由 Agent 包的 `ui/page-adapter` 发布为 `@memstack/agent-page-adapter`。旧页面可以继续导入 `@memstack/plugin-sdk/page`，该入口转发到同一份实现。
+
+### 签名页面的项目通知
+
+在贡献清单的 `events.emits` 中声明事件名、`mode: "emit"`、`payload_schema` 和 `result_schema`。在提供订阅的命令中用 `subscribes` 列出支持的事件，并将命令加入相应页面的 `commands`。宿主按当前安装版本和项目授权开放订阅，并在投递前验证事件数据。Agent 包中的 `chat-socket` 提供项目状态、生命周期及沙箱变化。
+
+页面在握手完成后可通过 `hasCapability('project-events')` 检查宿主支持。以下示例订阅 Agent 页的生命周期变化，组件卸载或切换项目时调用 `controller.abort()`。通知用于刷新当前状态，会话历史续读仍使用会话游标。
+
+```ts
+import { hasCapability, subscribePageEvent } from '@memstack/plugin-sdk/page-core';
+
+const controller = new AbortController();
+if (hasCapability('project-events')) {
+  void subscribePageEvent('chat-socket', 'agent.project.lifecycle', {
+    signal: controller.signal,
+    onEvent: (event) => updateLifecycle(event.payload),
+  }).catch((error) => {
+    if (!controller.signal.aborted) showSubscriptionError(error);
+  });
+}
+```

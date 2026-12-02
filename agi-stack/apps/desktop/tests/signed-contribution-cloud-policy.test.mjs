@@ -4,8 +4,11 @@ import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const root = '/tmp/agistack-desktop-test-dist';
-const { executeVaultBoundCloudRequest } = require(
+const { executeVaultBoundCloudRequest, settleCloudRequest } = require(
   `${root}/apps/desktop/electron/main/cloudRequestPolicy.js`,
+);
+const { desktopVaultBoundCloudRequestBroker } = require(
+  `${root}/apps/desktop/src/api/cloudRequestBroker.js`,
 );
 const digest = `sha256:${'a'.repeat(64)}`;
 
@@ -37,6 +40,46 @@ function harness(context = { tenant_id: 'tenant-1', project_id: 'project-1', rev
 function command(path, body) {
   return { path, method: 'POST', body: { expected_digest: digest, ...body } };
 }
+
+test('the native broker preserves a package stream failure after response headers and a network outage before them', async (t) => {
+  const deps = harness();
+  const fetchContext = deps.fetch;
+  const request = command('/api/v1/platform-plugins/v2/optional-business/sample.notes/commands?stream=true', {
+    tenant_id: 'tenant-1', project_id: 'project-1', command_id: 'watch',
+  });
+  const detail = 'Permission changed while watching';
+  deps.fetch = async (url, init) => new URL(url).pathname.endsWith('/commands')
+    ? new Response(JSON.stringify({ type: 'error', code: 'forbidden', detail, status: 403 }) + '\n',
+        { headers: { 'Content-Type': 'application/x-ndjson' } })
+    : fetchContext(url, init);
+  const previous = globalThis.window;
+  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
+  globalThis.window = { __MEMSTACK_DESKTOP__: { core: { invoke: async (_name, { request: input }) =>
+    executeVaultBoundCloudRequest(input, deps) } } };
+  const broker = desktopVaultBoundCloudRequestBroker();
+  await assert.rejects(broker.requestJson({ ...request, onPackageProgress() {} }), {
+    message: detail, code: 'forbidden', status: 403,
+  });
+  deps.fetch = async () => { throw new TypeError('Network unavailable'); };
+  await assert.rejects(broker.requestJson({ ...request, onPackageProgress() {} }), {
+    message: 'package_transport_unavailable', status: 503,
+  });
+});
+
+test('the native catalog distinguishes a revoked scope from an unavailable project lookup', async () => {
+  const request = { method: 'GET', path: '/api/v1/platform-plugins/v2/optional-business/?tenant_id=tenant-1&project_id=project-1' };
+  const mismatched = harness({ tenant_id: 'another-tenant', project_id: 'project-1', revision: 1 });
+  assert.equal((await settleCloudRequest(() => executeVaultBoundCloudRequest(request, mismatched))).status, 403);
+  const deps = harness({ tenant_id: 'tenant-1', project_id: 'another-project', revision: 1 });
+  const context = deps.fetch;
+  for (const status of [403, 404, 503]) {
+    deps.fetch = async (url, init) => new URL(url).pathname.startsWith('/api/v1/projects/')
+      ? Response.json({ detail: 'Project lookup failed' }, { status })
+      : context(url, init);
+    const result = await settleCloudRequest(() => executeVaultBoundCloudRequest(request, deps));
+    assert.equal(result.status, status);
+  }
+});
 
 test('full desktop rejects legacy business HTTP that signed contributions do not declare', async () => {
   const dependencies = harness();

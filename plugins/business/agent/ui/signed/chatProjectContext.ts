@@ -3,7 +3,7 @@ import type {
   ProjectStats,
   RecentSkill,
   TrendingEntity,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 // The signed invocation supplies tenant and project from the active installation.
 export const projectStatsService = {

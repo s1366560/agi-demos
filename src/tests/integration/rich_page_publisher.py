@@ -48,7 +48,9 @@ def publish_page(
   const root = document.getElementById('root');
   const heading = document.createElement('h1');
   heading.textContent = TITLE;
-  root.append(heading);
+  const draft = document.createElement('input');
+  draft.setAttribute('aria-label', 'Draft');
+  root.append(heading, draft);
   function add(text, call) {
     const button = document.createElement('button');
     button.textContent = text;

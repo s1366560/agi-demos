@@ -4,7 +4,7 @@ import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { App, ConfigProvider, theme } from 'antd';
-import { darkTheme, lightTheme } from '@memstack/plugin-sdk/page';
+import { darkTheme, lightTheme } from '@memstack/plugin-sdk/page-core';
 import { NewMemory } from '../web/project/NewMemory';
 import { subscribeToTask } from './indexTask';
 import { MemoryList } from '../web/project/MemoryList';

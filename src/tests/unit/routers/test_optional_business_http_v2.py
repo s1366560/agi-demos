@@ -700,9 +700,19 @@ async def test_local_import_and_already_enabled_release_observe_governance(
         await client.post(f"{base}/sample.notes/enable", json=scope, headers=headers)
     ).status_code == 200
     assert {target.plugin for target in await _targets(db_session)} == {"sample.notes"}
+    before = (await client.get(f"{base}/", params=scope, headers=headers)).json()
+    assert before["items"][0]["actual_digest"]
     governed.security_scan_status = scan
     governed.revoked = revoked
     await db_session.commit()
+    after = (
+        await client.get(
+            f"{base}/", params={**scope, "known_revision": before["revision"]}, headers=headers
+        )
+    ).json()
+    assert after["revision"] != before["revision"]
+    assert after["items"][0]["actual_digest"] is None
+    assert reason in after["items"][0]["error"]
     assert await _targets(db_session) == frozenset()
     for endpoint, data in [
         ("inspect", {**scope, "archive_base64": body["archive_base64"]}),

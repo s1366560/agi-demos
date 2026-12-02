@@ -86,6 +86,13 @@ export function desktopVaultBoundCloudRequestBroker(): VaultBoundCloudRequestBro
     const result = input.signal
       ? await waitForCloudRequest(invoke, requestId, invokeRequest, input.signal)
       : await invokeRequest;
+    if (input.onPackageProgress && isRecord(result) && isRecord(result.packageStreamError)) {
+      const failure = result.packageStreamError;
+      if (typeof failure.error !== 'string' || typeof failure.code !== 'string')
+        throw new Error('cloud_request_broker_contract_invalid');
+      if (failure.code === 'page_request_aborted') throw abortError();
+      throw Object.assign(new Error(failure.error), { code: failure.code, status: failure.status });
+    }
     return parseResponse(result);
   };
   const request = async (input: VaultBoundCloudRequest): Promise<unknown> => {

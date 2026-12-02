@@ -2,6 +2,7 @@ import type { PageScope, PageTarget, RichPage } from "./richPage";
 import { pageSearch, routeMatchPaths, splitPageLocation } from "./pageLocation";
 import { PAGE_STORAGE_KEY, type PageStorage } from "./pageStorage";
 import { routeRank } from "./richPage";
+import { pageErrorReply } from "./packagePageError";
 
 export const PAGE_HANDSHAKE_PROTOCOL = "memstack.page.handshake/1";
 export const PAGE_HANDSHAKE_VERSION = 1;
@@ -17,8 +18,10 @@ export interface PageBridge {
   readonly target: PageTarget;
   readonly pathname: string;
   readonly locale: string;
+  readonly supportsEventStream?: boolean;
   status(loaded: boolean): void;
   isRetired?(): boolean;
+  onRetire?(cancel: () => void): () => void;
   pendingChanged?(count: number): void;
   pointerCapture?(active: boolean): void;
   anchorSlot?(
@@ -55,18 +58,27 @@ export interface PageBridge {
   saveCsv?(text: string, signal: AbortSignal): Promise<void>;
   invoke: Operation;
   device?: Operation | undefined;
+  readDeviceTools?(signal: AbortSignal): Promise<readonly string[]>;
 }
 
-function hostCapabilities(page: RichPage, bridge: PageBridge): string[] {
+function offeredEvents(page: RichPage, bridge: PageBridge, name: string): readonly string[] {
+  const subscriptions = page.event_subscriptions;
+  if (!bridge.supportsEventStream || !bridge.scope.projectId || !page.commands.includes(name)
+      || !subscriptions || !Object.hasOwn(subscriptions, name)) return [];
+  return subscriptions[name] ?? [];
+}
+
+function hostCapabilities(page: RichPage, bridge: PageBridge, tools: readonly string[], canReview: boolean): string[] {
   const capabilities = ["scope", "invoke", "appearance", "navigate"];
+  if (page.commands.some((name) => offeredEvents(page, bridge, name).length)) capabilities.push("project-events");
   if (page.anchored_slots && bridge.anchorSlot) capabilities.push("anchor-slot");
-  if (bridge.voice && page.voice_authorization) capabilities.push("voice");
+  if (bridge.voice && bridge.scope.projectId && page.voice_authorization && page.commands.includes(page.voice_authorization)) capabilities.push("voice");
   if (bridge.storage) capabilities.push("storage");
   if (bridge.openUrl) capabilities.push("open-url");
   if (bridge.saveFile) capabilities.push("save-file");
   if (bridge.printPdf) capabilities.push("print-pdf");
-  if (bridge.device) capabilities.push("device");
-  if (bridge.reviewDevice) capabilities.push("review-device");
+  if (tools.length) capabilities.push("device");
+  if (canReview) capabilities.push("review-device");
   if (bridge.openPage) capabilities.push("open-page");
   if (bridge.saveCsv) capabilities.push("save-csv");
   return capabilities;
@@ -79,6 +91,13 @@ export function connectPage(
 ) {
   const pending = new Map<string, AbortController>();
   let closed = false;
+  const deviceScope = bridge.target === "desktop-renderer" && !!bridge.scope.projectId && page.device_tools.length > 0;
+  const canReview = deviceScope && !!bridge.reviewDevice;
+  let tools: readonly string[] = [];
+  const lifetime = new AbortController();
+  let deviceRead = 0;
+  let ready = false;
+
   // A file a page hands over is text or base64, within these sizes.
   const FILE_NAME = /^[^\u0000-\u001f\u007f/\\]{1,128}$/;
   const FILE_TYPE =
@@ -145,10 +164,7 @@ export function connectPage(
         bridge.voice &&
         bridge.scope.projectId
       ),
-      deviceTools:
-        bridge.target === "desktop-renderer" && bridge.device
-          ? page.device_tools
-          : [],
+      deviceTools: tools,
     };
   };
 
@@ -184,15 +200,16 @@ export function connectPage(
       return;
     }
     if (bridge.isRetired?.()) {
-      reply(id, { type: "error", error: "page_release_retired" });
+      reply(id, pageErrorReply(new Error("page_release_retired")));
       return;
     }
     if (pending.has(id)) return;
     if (pending.size >= 16) {
-      reply(id, { type: "error", error: "page_request_limit" });
+      reply(id, pageErrorReply(new Error("page_request_limit")));
       return;
     }
     const controller = new AbortController();
+    let offRetire: (() => void) | undefined;
     pending.set(id, controller);
     bridge.pendingChanged?.(pending.size);
     try {
@@ -254,13 +271,11 @@ export function connectPage(
         }
       } else if (message.method === "reviewDevice") {
         if (
-          bridge.target !== "desktop-renderer" ||
-          !bridge.device ||
-          !page.device_tools.length ||
-          !bridge.reviewDevice
+          !canReview || !bridge.reviewDevice
         )
           throw new Error("page_capability_unavailable");
         await bridge.reviewDevice(controller.signal);
+        await refreshDevice();
       } else if (message.method === "openPage") {
         const { pluginId, pageId, destination } = message;
         if (
@@ -334,7 +349,9 @@ export function connectPage(
         await bridge.printPdf(name, message.html, controller.signal);
       } else {
         const name = message.name,
-          payload = message.payload;
+          payload = message.method === "subscribeEvent"
+            ? { action: "subscribe_event", event: message.event }
+            : message.payload;
         if (
           typeof name !== "string" ||
           (payload !== undefined &&
@@ -345,32 +362,43 @@ export function connectPage(
         )
           throw new Error("page_request_invalid");
         let operation: Operation;
+        if (message.method !== "subscribeEvent" && payload &&
+            (payload as Record<string, unknown>).action === "subscribe_event")
+          throw new Error("page_capability_unavailable");
+        if (message.method === "subscribeEvent") {
+          if (typeof message.event !== "string" || !offeredEvents(page, bridge, name).includes(message.event))
+            throw new Error("page_capability_unavailable");
+          offRetire = bridge.onRetire?.(() => {
+            reply(id, pageErrorReply(new Error("page_release_retired")));
+            controller.abort();
+          });
+        }
         if (
-          (message.method === "invoke" || message.method === "exportCsv") &&
+          (message.method === "invoke" || message.method === "exportCsv" || message.method === "subscribeEvent") &&
           page.commands.includes(name)
         )
           operation = bridge.invoke;
         else if (
           message.method === "device" &&
-          page.device_tools.includes(name) &&
-          bridge.target === "desktop-renderer" &&
+          tools.includes(name) &&
           bridge.device
         )
           operation = bridge.device;
         else throw new Error("page_capability_unavailable");
         const progress =
-          message.stream === true
+          message.stream === true || message.method === "subscribeEvent"
             ? (event: unknown) => {
-                if (!controller.signal.aborted)
+                if (!controller.signal.aborted && (message.method !== "subscribeEvent" || !bridge.isRetired?.()))
                   reply(id, { type: "event", value: event });
               }
             : undefined;
-        value = await operation(
-          name,
-          payload as Record<string, unknown> | undefined,
-          controller.signal,
-          progress,
-        );
+        try {
+          value = await operation(name, payload as Record<string, unknown> | undefined, controller.signal, progress);
+        } catch (error) {
+          // The native authority can revoke a grant after the handshake.
+          if (message.method === "device" && !closed) void refreshDevice();
+          throw error;
+        }
         if (message.method === "exportCsv") {
           if (controller.signal.aborted || bridge.isRetired?.())
             throw new Error("page_release_retired");
@@ -388,13 +416,10 @@ export function connectPage(
       }
       if (!controller.signal.aborted) reply(id, { type: "result", value });
     } catch (error) {
-      if (!controller.signal.aborted)
-        reply(id, {
-          type: "error",
-          error: error instanceof Error ? error.message : "page_request_failed",
-        });
+      if (!controller.signal.aborted) reply(id, pageErrorReply(error));
     } finally {
       pending.delete(id);
+      offRetire?.();
       if (!closed) bridge.pendingChanged?.(pending.size);
     }
   }
@@ -421,15 +446,40 @@ export function connectPage(
     else if (event.data?.type === "page.failed") bridge.status(false);
     else void handle(event.data);
   };
-  port.postMessage({
-    type: "hello",
-    protocol: PAGE_HANDSHAKE_PROTOCOL,
-    versions: [PAGE_HANDSHAKE_VERSION],
-    capabilities: hostCapabilities(page, bridge),
-    mountId: page.id,
-    generation: page.release_digest,
-  });
-  port.postMessage({ type: "ready" });
+  function announce() {
+    port.postMessage({
+      type: "hello",
+      protocol: PAGE_HANDSHAKE_PROTOCOL,
+      versions: [PAGE_HANDSHAKE_VERSION],
+      capabilities: hostCapabilities(page, bridge, tools, canReview),
+      mountId: page.id,
+      generation: page.release_digest,
+    });
+    if (ready) port.postMessage({ type: "context", value: context() });
+    else {
+      ready = true;
+      port.postMessage({ type: "ready" });
+    }
+  }
+  async function refreshDevice() {
+    const request = ++deviceRead;
+    let approved: readonly string[] = [];
+    if (deviceScope && bridge.device && bridge.readDeviceTools) {
+      try {
+        approved = await bridge.readDeviceTools(lifetime.signal);
+      } catch {
+        // A disconnected device supplies no authority. Cloud calls remain available.
+      }
+    }
+    if (closed || request !== deviceRead) return;
+    const next = page.device_tools.filter((tool) => approved.includes(tool));
+    if (ready && next.length === tools.length && next.every((tool, i) => tool === tools[i])) return;
+    tools = next;
+    announce();
+  }
+  void refreshDevice();
+  const onFocus = () => { if (!bridge.isRetired?.()) void refreshDevice(); };
+  if (deviceScope && typeof window !== "undefined") window.addEventListener("focus", onFocus);
   const stopContext = bridge.contextChanged?.(() => {
     if (!closed) port.postMessage({ type: "context", value: context() });
   });
@@ -459,6 +509,8 @@ export function connectPage(
     observer?.disconnect();
     if (observer && viewport) viewport.removeEventListener("resize", theme);
     closed = true;
+    lifetime.abort();
+    if (deviceScope && typeof window !== "undefined") window.removeEventListener("focus", onFocus);
     stopContext?.();
     for (const call of pending.values()) call.abort();
     pending.clear();

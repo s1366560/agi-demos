@@ -8,9 +8,9 @@
 import {
   createDefaultConversationState,
   type ConversationState,
-} from '@memstack/plugin-sdk/page';
-import { getHITLSummaryFromState } from '@memstack/plugin-sdk/page';
-import { saveConversationState } from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
+import { getHITLSummaryFromState } from '@memstack/agent-page-adapter';
+import { saveConversationState } from '@memstack/agent-page-adapter';
 import { useContextStore } from '../../../../../../../../../../bundled/stores/contextStore';
 
 import { replayCanvasEventsFromTimeline } from './canvasReplay';

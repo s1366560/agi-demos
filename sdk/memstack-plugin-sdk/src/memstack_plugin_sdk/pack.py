@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import zipfile
+from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -299,7 +300,10 @@ def _build_target(
     )
     contract: dict[str, Any] = {
         "services": services,
-        "events": {"emits": [], "handles": []},
+        "events": {
+            "emits": [asdict(row) for row in contribution.event_emits] if contribution else [],
+            "handles": [asdict(row) for row in contribution.event_handles] if contribution else [],
+        },
         "config_schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",

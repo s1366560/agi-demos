@@ -70,7 +70,7 @@ class StreamIdle(OptionalBusinessError):
 async def _next_event(
     socket: asyncio.Task[None],
     outgoing: asyncio.Queue[Any],
-    idle: float = 300,
+    idle: float | None = 300,
     *,
     distinct_idle: bool = False,
 ) -> dict[str, Any]:
@@ -100,6 +100,12 @@ async def _next_event(
             and frame.get("type") == "error"
             and not frame.get("conversation_id")
         ):
+            detail = frame.get("data")
+            code = detail.get("code") if isinstance(detail, dict) else None
+            if code == "project_access_denied":
+                raise OptionalBusinessError("forbidden", "Agent project access ended")
+            if code == "runtime_unavailable":
+                raise OptionalBusinessError("runtime_unavailable", "Agent event source unavailable")
             raise OptionalBusinessError("apply_failed", "Cloud Agent failed to admit this turn")
         if not isinstance(frame, dict):
             raise OptionalBusinessError("runtime_unavailable", "Invalid Agent socket frame")
@@ -244,4 +250,9 @@ async def stream_follow(
             if projected["type"] == "complete":
                 return {"status": "complete", "run_id": run_id}
             if progress:
+                if isinstance(event.get("event_time_us"), int) and isinstance(
+                    event.get("event_counter"), int
+                ):
+                    projected["event_time_us"] = event["event_time_us"]
+                    projected["event_counter"] = event["event_counter"]
                 await progress(projected)

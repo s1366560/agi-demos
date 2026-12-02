@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { controlSubagent } from '@memstack/plugin-sdk/page';
+import { controlSubagent } from '@memstack/agent-page-adapter';
 import { invoke } from './reviewAuthority';
 
 interface ContextSnapshot {

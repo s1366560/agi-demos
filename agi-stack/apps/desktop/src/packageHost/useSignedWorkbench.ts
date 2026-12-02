@@ -1,10 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
-
+import { useSyncExternalStore } from 'react';
 import {
-  packageBase,
-  packageScope,
-  type Installation,
-} from '../../../../packages/plugin-marketplace-ui/src/pluginMarketTypes';
+  usePackageCatalog,
+  type CatalogRelease,
+} from '../../../../packages/plugin-marketplace-ui/src/usePackageCatalog';
+
 import { splitPageLocation } from '../../../../packages/plugin-slots/src/pageLocation';
 import { routeRank } from '../../../../packages/plugin-slots/src/richPage';
 import { transport } from './transport';
@@ -20,19 +19,14 @@ export type SignedWorkbench =
   | { kind: 'market' }
   | { kind: 'page'; route: SignedRoute; address: string };
 
-async function matchInstalledPage(
+function matchInstalledPage(
+  items: CatalogRelease[],
   tenantId: string,
   projectId: string | null,
   pathname: string,
-  signal: AbortSignal
 ) {
-  const query = new URLSearchParams(packageScope(tenantId, projectId));
-  const result = await transport<{ items: (Installation & { status: string })[] }>(
-    packageBase(projectId) + '/?' + query,
-    { signal }
-  );
   let match: SignedRoute | null = null;
-  for (const release of result.items) {
+  for (const release of items) {
     if (!release.actual_digest || !['enabled', 'failed'].includes(release.status)) continue;
     for (const page of release.pages ?? []) {
       if (!page.workbench || !page.targets.includes('desktop-renderer')) continue;
@@ -50,7 +44,7 @@ async function matchInstalledPage(
 export function useSignedWorkbench(
   tenant: string,
   project: string | null,
-  principal: string | undefined
+  principal: string | undefined,
 ): SignedWorkbench | null {
   const address = useSyncExternalStore(subscribe, locationHash).slice(1);
   const { pathname } = splitPageLocation(address);
@@ -60,42 +54,30 @@ export function useSignedWorkbench(
   const projectPath = Boolean(
     project &&
     (pathname.startsWith('/project/' + encodeURIComponent(project) + '/') ||
-      pathname.startsWith(tenantBase + '/project/' + encodeURIComponent(project) + '/'))
+      pathname.startsWith(tenantBase + '/project/' + encodeURIComponent(project) + '/')),
   );
   const candidate = Boolean(tenant && principal && !market && (projectPath || tenantPath));
-  const key = JSON.stringify([principal, tenant, project, pathname]);
-  const [result, setResult] = useState<{ key: string; route: SignedRoute | null } | null>(null);
-  useEffect(() => {
-    if (!candidate) return;
-    const controller = new AbortController();
-    const scopes = projectPath ? [project] : project ? [null, project] : [null];
-    let latestRequest = 0;
-    async function refresh() {
-      const request = ++latestRequest;
-      const matches = await Promise.allSettled(
-        scopes.map((id) => matchInstalledPage(tenant, id, pathname, controller.signal))
-      );
-      if (controller.signal.aborted || request !== latestRequest) return;
-      let route: SignedRoute | null = null;
-      for (const match of matches) {
-        if (
-          match.status === 'fulfilled' &&
-          match.value &&
-          (!route || match.value.rank > route.rank)
-        )
-          route = match.value;
-      }
-      setResult({ key, route });
-    }
-    void refresh();
-    window.addEventListener('focus', refresh);
-    return () => {
-      controller.abort();
-      window.removeEventListener('focus', refresh);
-    };
-  }, [candidate, key, projectPath, tenant, project, pathname]);
+  const tenantCatalog = usePackageCatalog(
+    transport,
+    candidate && !projectPath ? tenant : '',
+    null,
+    0,
+    principal,
+  );
+  const projectCatalog = usePackageCatalog(
+    transport,
+    candidate && project ? tenant : '',
+    project,
+    0,
+    principal,
+  );
   if (market) return { kind: 'market' };
-  return candidate && result?.key === key && result.route
-    ? { kind: 'page', route: result.route, address }
-    : null;
+  if (!candidate) return null;
+  const tenantRoute = matchInstalledPage(tenantCatalog.items, tenant, null, pathname);
+  const projectRoute = matchInstalledPage(projectCatalog.items, tenant, project, pathname);
+  const route =
+    projectRoute && (!tenantRoute || projectRoute.rank > tenantRoute.rank)
+      ? projectRoute
+      : tenantRoute;
+  return route ? { kind: 'page', route, address } : null;
 }

@@ -4,7 +4,7 @@ import {
   computeTurns,
   isTurnPlaceholder,
 } from "../web/transcript/message/turnFolding";
-import type { TimelineEvent } from "@memstack/plugin-sdk/page";
+import type { TimelineEvent } from "@memstack/agent-page-adapter";
 
 import type { TranscriptRow } from "./transcriptRows";
 

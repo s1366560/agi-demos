@@ -1,7 +1,7 @@
 """Admit a closed publisher archive to the project business runtime."""
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import TYPE_CHECKING
 
 from jsonschema import Draft202012Validator
@@ -139,6 +139,9 @@ def _verify_package(
     # The executor uses an offline registry. Validate schemas before staging a release.
     services = _check_host_contract(plugin, module, contribution)
     _check_contributions(contribution, module.entrypoint)
+    from src.infrastructure.plugins.v2.project_notifications import validate_subscription_commands
+
+    validate_subscription_commands(plugin.plugin_id, contribution, worker=worker is not None)
     validate_device_tools(contribution.pages, device_tool)
     files = _ui_files(contribution, artifacts)
     entry = _bound_entry(bundle, plugin, binding)
@@ -305,8 +308,21 @@ def _check_host_contract(
         raise OptionalBusinessError(
             "invalid_package", "unsupported host service or dependency version"
         )
-    if contract.events.emits or contract.events.handles:
-        raise OptionalBusinessError("invalid_package", "this execution host has no event binding")
+    for module_rows, signed_rows in (
+        (contract.events.emits, contribution.event_emits),
+        (contract.events.handles, contribution.event_handles),
+    ):
+        if [asdict(row) for row in module_rows] != [asdict(row) for row in signed_rows]:
+            raise OptionalBusinessError("invalid_package", "signed event contracts disagree")
+        for row in signed_rows:
+            if row.mode != "emit":
+                raise OptionalBusinessError("invalid_package", "unsupported project event mode")
+            _check_schema(dict(row.payload_schema))
+            _check_schema(dict(row.result_schema))
+            if not Draft202012Validator(row.result_schema).is_valid(None):
+                raise OptionalBusinessError("invalid_package", "one-way events have a null result")
+    if contract.events.handles:
+        raise OptionalBusinessError("invalid_package", "project guests cannot handle inbound events")
     try:
         return project_services(
             {
@@ -329,27 +345,6 @@ def _check_host_contract(
         raise OptionalBusinessError("invalid_package", str(exc)) from exc
 
 
-def _check_command_powers(contribution: "ContributionDocument") -> None:
-    """The host verifies declared powers. A package cannot add one."""
-
-    from memstack_plugin_sdk.contract import CONTRIBUTION_SCHEMA_V2
-
-    if contribution.schema_id != CONTRIBUTION_SCHEMA_V2:
-        return
-    from src.host.operations.guest_catalog import host_capabilities
-
-    allowed = host_capabilities()
-    for command in contribution.commands:
-        if command.host_operation or command.kind not in {"tool", "guest"}:
-            raise OptionalBusinessError("invalid_package", "command kind is not admitted")
-        unknown = command.host_capabilities - allowed
-        if unknown:
-            raise OptionalBusinessError(
-                "invalid_package",
-                "package cannot grant itself host capabilities: " + ", ".join(sorted(unknown)),
-            )
-
-
 def _check_contributions(contribution: "ContributionDocument", entrypoint: str) -> None:
     if contribution.storage and contribution.storage.schema_version > SUPPORTED_SCHEMA_VERSION:
         raise OptionalBusinessError("invalid_package", "unsupported namespace storage schema")
@@ -362,7 +357,6 @@ def _check_contributions(contribution: "ContributionDocument", entrypoint: str) 
         c.host_operation is None and c.tool not in names for c in contribution.commands
     ):
         raise OptionalBusinessError("invalid_package", "commands must bind one declared tool")
-    _check_command_powers(contribution)
     for tool in contribution.tools:
         if tool.abi == "shell" or tool.name == "shell":
             raise OptionalBusinessError("invalid_package", "shell tools are not admitted")

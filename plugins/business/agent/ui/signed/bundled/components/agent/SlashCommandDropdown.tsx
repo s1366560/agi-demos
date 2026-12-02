@@ -25,7 +25,7 @@ import { Zap, Terminal } from 'lucide-react';
 import { commandAPI } from '../../../chatCatalog';
 import { skillAPI } from '../../../chatCatalog';
 
-import type { CommandInfo, SkillResponse, SlashItem } from '@memstack/plugin-sdk/page';
+import type { CommandInfo, SkillResponse, SlashItem } from '@memstack/agent-page-adapter';
 
 export interface SlashCommandDropdownHandle {
   getSelectedItem: () => SlashItem | null;

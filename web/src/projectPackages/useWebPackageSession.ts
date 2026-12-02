@@ -19,7 +19,7 @@ export function useWebPackageSession(token: string | null) {
         (!path.startsWith('/api/v1/platform-plugins/v2/optional-business/') &&
           !path.startsWith('/api/v1/tenant-packages/'))
       ) {
-        throw new Error('page_scope_expired');
+        throw Object.assign(new Error('page_scope_expired'), { status: 401 });
       }
       const response = await fetch(path, {
         method: options.method ?? 'GET',
@@ -27,14 +27,18 @@ export function useWebPackageSession(token: string | null) {
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
         ...(options.signal ? { signal: options.signal } : {}),
         redirect: 'error',
+      }).catch((error: unknown) => {
+        options.signal?.throwIfAborted();
+        throw Object.assign(new Error(error instanceof Error ? error.message : 'package_transport_unavailable'), {
+          code: 'package_transport_unavailable',
+        });
       });
-      if (getAuthToken() !== token) throw new Error('page_scope_expired');
+      if (getAuthToken() !== token) throw Object.assign(new Error('page_scope_expired'), { status: 401 });
       if (!response.ok) {
         if (response.status === 401) clearAuthState();
-        const failure = (await response.json().catch(() => null)) as { detail?: unknown } | null;
-        throw new Error(
-          typeof failure?.detail === 'string' ? failure.detail : 'HTTP ' + String(response.status)
-        );
+        const failure = (await response.json().catch(() => null)) as { detail?: unknown; code?: unknown } | null;
+        const message = typeof failure?.detail === 'string' ? failure.detail : 'HTTP ' + String(response.status);
+        throw Object.assign(new Error(message), { status: response.status, code: failure?.code });
       }
       return response;
     }
@@ -44,7 +48,7 @@ export function useWebPackageSession(token: string | null) {
     ) => (await (await request(path, options)).json()) as T;
     const openVoiceSocket: OpenVoiceSocket = async (scope, signal) => {
       signal.throwIfAborted();
-      if (!token || getAuthToken() !== token) throw new Error('page_scope_expired');
+      if (!token || getAuthToken() !== token) throw Object.assign(new Error('page_scope_expired'), { status: 401 });
       const url = new URL('/api/v1/voice/chat', location.origin);
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
       url.searchParams.set('project_id', scope.projectId);

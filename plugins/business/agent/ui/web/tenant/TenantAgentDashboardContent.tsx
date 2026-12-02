@@ -22,9 +22,9 @@ import { TenantAgentConfigEditor } from '../configuration/TenantAgentConfigEdito
 import { TenantAgentConfigView } from '../configuration/TenantAgentConfigView';
 import { agentConfigService } from '../services/agentConfigService';
 import { traceAPI } from '../../signed/dashboardAuthority';
-import { formatTimeOnly } from '@memstack/plugin-sdk/page';
+import { formatTimeOnly } from '@memstack/agent-page-adapter';
 
-import type { SubAgentRunDTO, TraceChainDTO, UntracedRunDetailsDTO } from '@memstack/plugin-sdk/page';
+import type { SubAgentRunDTO, TraceChainDTO, UntracedRunDetailsDTO } from '@memstack/agent-page-adapter';
 import type { TFunction } from 'i18next';
 import type { LucideIcon } from 'lucide-react';
 

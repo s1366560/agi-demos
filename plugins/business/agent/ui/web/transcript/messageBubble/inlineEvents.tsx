@@ -24,7 +24,7 @@ import type {
   PermissionAskedTimelineEvent,
   PermissionRequestedTimelineEvent,
   TimelineEvent,
-} from "@memstack/plugin-sdk/page";
+} from "@memstack/agent-page-adapter";
 
 // HITL Adapters - Convert TimelineEvent to SSE format for InlineHITLCard
 

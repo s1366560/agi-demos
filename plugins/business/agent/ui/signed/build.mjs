@@ -8,7 +8,6 @@ import { buildPackagePages } from "../../../../../sdk/memstack-plugin-sdk/buildP
 
 const localRequire = createRequire(import.meta.url);
 const directory = fileURLToPath(new URL(".", import.meta.url));
-const repoRoot = join(directory, "../../../../../");
 
 // Theme bytes live in the signed package. The host injects light/dark and language
 // when it creates the iframe; this build does not read the host stylesheet.
@@ -25,8 +24,8 @@ await buildPackagePages({
       name: "page-renderer-dependencies",
       setup(build) {
         build.initialOptions.supported = { "template-literal": false };
-        build.onResolve({ filter: /^@memstack\/plugin-sdk\/page$/ }, () => ({
-          path: join(repoRoot, "sdk/memstack-plugin-sdk/src/page/index.ts"),
+        build.onResolve({ filter: /^@memstack\/agent-page-adapter$/ }, () => ({
+          path: fileURLToPath(new URL("../page-adapter/index.ts", import.meta.url)),
         }));
         build.onResolve(
           { filter: /^(?:react|react-dom|react-i18next|i18next|antd|zustand|lucide-react)(?:\/.*)?$/ },

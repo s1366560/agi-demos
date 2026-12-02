@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, cast
 
+from src.host.operations.guest_catalog import TENANT_AGENT_COMMANDS
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
 _TENANT = frozenset({"x-tenant-id"})
@@ -312,9 +313,16 @@ def issue_grant(
     command_id: str,
     operation: str,
     approved_permissions: frozenset[str],
+    tenant_scope: bool = False,
 ) -> GuestInvocationGrant:
     channel = _declared_channel(plugin_id, operation)
-    if channel is None or channel.plugin_id != plugin_id or operation not in approved_permissions:
+    approved = operation in approved_permissions
+    if operation in TENANT_AGENT_COMMANDS:
+        name, permission = TENANT_AGENT_COMMANDS[operation]
+        approved = (
+            tenant_scope and command_id == name and (approved or permission in approved_permissions)
+        )
+    if channel is None or channel.plugin_id != plugin_id or not approved:
         raise OptionalBusinessError("forbidden", "command is not granted to this guest")
     return GuestInvocationGrant(
         plugin_id=plugin_id,

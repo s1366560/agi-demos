@@ -5,11 +5,11 @@ import { useTranslation } from 'react-i18next';
 import { InputNumber, Popover, Slider } from 'antd';
 import { ChevronRight, Settings2 } from 'lucide-react';
 
-import type { ActiveModelCapabilities } from '@memstack/plugin-sdk/page';
+import type { ActiveModelCapabilities } from '@memstack/agent-page-adapter';
 
 import { Button as LazyButton, Tooltip as LazyTooltip } from 'antd';
 
-import type { LLMConfigOverrides } from '@memstack/plugin-sdk/page';
+import type { LLMConfigOverrides } from '@memstack/agent-page-adapter';
 
 import type { TFunction } from 'i18next';
 

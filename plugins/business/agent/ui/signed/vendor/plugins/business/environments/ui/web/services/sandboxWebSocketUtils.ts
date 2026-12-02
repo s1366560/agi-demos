@@ -5,7 +5,7 @@
  * supporting both development and production environments.
  */
 
-import { logger } from '@memstack/plugin-sdk/page';
+import { logger } from '@memstack/agent-page-adapter';
 
 /**
  * WebSocket service types

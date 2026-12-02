@@ -2,7 +2,7 @@ import type { MessageFile } from '../web/chat/MessageFileList';
 import { uploadAttachment, type UploadedAttachment } from './uploadAttachment';
 import { PAGE } from './useInteractions';
 import { useEffect, useRef, useState } from 'react';
-import type { ExecutionSummary } from '@memstack/plugin-sdk/page';
+import type { ExecutionSummary } from '@memstack/agent-page-adapter';
 import type {
   RichPageContext,
   RichPageRuntime,

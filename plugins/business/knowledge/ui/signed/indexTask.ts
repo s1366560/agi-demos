@@ -1,4 +1,4 @@
-import type { TaskStreamHandlers } from '@memstack/plugin-sdk/page';
+import type { TaskStreamHandlers } from '@memstack/plugin-sdk/page-core';
 
 export function subscribeToTaskEvents(id: string, handlers: TaskStreamHandlers) {
   const controller = new AbortController();

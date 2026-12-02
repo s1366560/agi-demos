@@ -1,4 +1,4 @@
-import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
+import { getWebOperationAvailabilityV2 } from '@memstack/agent-page-adapter';
 /**
  * Message loading actions extracted from agentV3.ts.
  *
@@ -14,9 +14,9 @@ import {
   loadConversationState,
   readPlan,
   saveConversationState,
-} from '@memstack/plugin-sdk/page';
-import { logger } from '@memstack/plugin-sdk/page';
-import { coalesceToolCallDrafts } from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
+import { logger } from '@memstack/agent-page-adapter';
+import { coalesceToolCallDrafts } from '@memstack/agent-page-adapter';
 import { useContextStore } from '../../../../../../../../../../bundled/stores/contextStore';
 
 import { replayCanvasEventsFromTimeline } from './canvasReplay';
@@ -44,7 +44,7 @@ import type {
   Message,
   SubscribeOptions,
   TimelineEvent,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 import type { StoreApi } from 'zustand';
 
 export interface MessageLoadActionDeps {

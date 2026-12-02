@@ -9,7 +9,7 @@
  * other surface that wants to show the same progress signal.
  */
 
-import type { AgentTask } from '@memstack/plugin-sdk/page';
+import type { AgentTask } from '@memstack/agent-page-adapter';
 
 export type TaskProgressStatus = 'thinking' | 'step_executing' | 'completed' | 'failed';
 

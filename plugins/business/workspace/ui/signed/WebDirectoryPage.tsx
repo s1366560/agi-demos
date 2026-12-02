@@ -4,7 +4,7 @@ import { createMemoryRouter, RouterProvider, Link } from 'react-router-dom';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { ConfigProvider, theme } from 'antd';
-import { darkTheme, lightTheme } from '@memstack/plugin-sdk/page';
+import { darkTheme, lightTheme } from '@memstack/plugin-sdk/page-core';
 import { SkeletonLoader } from '../../../../../sdk/memstack-plugin-sdk/ui/SkeletonLoader';
 import { useHostAppearance } from './useHostAppearance';
 import { WorkspaceListView } from '../web/tenant/WorkspaceListView';

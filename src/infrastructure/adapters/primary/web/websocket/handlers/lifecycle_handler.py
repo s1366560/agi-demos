@@ -84,7 +84,9 @@ class SubscribeLifecycleStateHandler(WebSocketMessageHandler):
         except Exception as e:
             await stop_lifecycle_bridge_v2(context, project_id)
             logger.error("[WS] Lifecycle subscription failed: %s", type(e).__name__, exc_info=True)
-            await context.send_error(_("Lifecycle subscription unavailable"))
+            await context.send_error(
+                _("Lifecycle subscription unavailable"), code="runtime_unavailable"
+            )
 
 
 class UnsubscribeLifecycleStateHandler(WebSocketMessageHandler):

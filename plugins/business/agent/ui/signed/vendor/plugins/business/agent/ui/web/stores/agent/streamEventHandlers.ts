@@ -1,4 +1,4 @@
-import type { WebOperationContextV2 } from '@memstack/plugin-sdk/page';
+import type { WebOperationContextV2 } from '@memstack/agent-page-adapter';
 import { clearTimelineBuffer } from './deltaBuffers';
 /**
  * Stream event handler factory for SSE events in agent conversations.
@@ -14,7 +14,7 @@ import {
   normalizeExecutionSummary,
   readPlan,
   tabSync,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 import { useAgentDefinitionStore } from '../agentDefinitions';
 import { useBackgroundStore } from '../../../../../../../../../../bundled/stores/backgroundStore';
 import { useCanvasStore } from '../../../../../../../../canvasStore';
@@ -75,9 +75,9 @@ import type {
   GraphNodeFailedEventData,
   GraphNodeSkippedEventData,
   GraphHandoffEventData,
-} from '@memstack/plugin-sdk/page';
-import type { ConversationState, CostTrackingState } from '@memstack/plugin-sdk/page';
-import type { AgentNode } from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
+import type { ConversationState, CostTrackingState } from '@memstack/agent-page-adapter';
+import type { AgentNode } from '@memstack/agent-page-adapter';
 
 const pendingA2UIRequestIds = new Map<string, string>();
 
@@ -561,7 +561,7 @@ export function createStreamEventHandlers(
       });
       const { updateConversationState } = get();
       updateConversationState(handlerConversationId, {
-        tasks: data.tasks as import('@memstack/plugin-sdk/page').AgentTask[],
+        tasks: data.tasks as import('@memstack/agent-page-adapter').AgentTask[],
       });
     },
 
@@ -582,11 +582,11 @@ export function createStreamEventHandlers(
       });
       const { getConversationState, updateConversationState } = get();
       const state = getConversationState(handlerConversationId);
-      const tasks = state.tasks.map((t: import('@memstack/plugin-sdk/page').AgentTask) =>
+      const tasks = state.tasks.map((t: import('@memstack/agent-page-adapter').AgentTask) =>
         t.id === data.task_id
           ? {
               ...t,
-              status: data.status as import('@memstack/plugin-sdk/page').TaskStatus,
+              status: data.status as import('@memstack/agent-page-adapter').TaskStatus,
               ...(data.content ? { content: data.content } : {}),
             }
           : t

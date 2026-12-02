@@ -12,6 +12,7 @@ type Installed = {
 };
 export type Catalog = {
   context_token: string;
+  user_id: string;
   machine_id: string;
   device_fingerprint: string;
   generation_id: string;
@@ -41,17 +42,32 @@ export function deviceRequest<T>(
   });
 }
 
+function releaseInstallation(catalog: Catalog, pluginId: string, digest: string) {
+  return catalog.installations.find(({ reference }) =>
+    reference.bundle_id === pluginId &&
+    reference.digest.replace(/^sha256:/u, '') === digest.replace(/^sha256:/u, ''),
+  );
+}
+
+export async function approvedPageDeviceTools(tenant: string, project: string, pluginId: string,
+  digest: string, principalId: string | null, signal: AbortSignal): Promise<readonly string[]> {
+  signal.throwIfAborted();
+  const catalog = await deviceRequest<Catalog>(tenant, project, pluginId, { action: 'list' });
+  signal.throwIfAborted();
+  if (principalId && catalog.user_id !== principalId) return [];
+  const item = releaseInstallation(catalog, pluginId, digest);
+  return item?.grant_status === 'approved' && item.generation_id === catalog.generation_id
+    ? item.tools : [];
+}
+
 export function devicePageCall(tenant: string, project: string): DevicePageCall {
-  return async ({ pluginId, digest, tool, payload, signal }) => {
+  return async ({ principalId, pluginId, digest, tool, payload, signal }) => {
     signal.throwIfAborted();
     const catalog = await deviceRequest<Catalog>(tenant, project, pluginId, {
       action: 'list',
     });
-    const item = catalog.installations.find(
-      ({ reference }) =>
-        reference.bundle_id === pluginId &&
-        reference.digest.replace(/^sha256:/u, '') === digest.replace(/^sha256:/u, ''),
-    );
+    if (principalId && catalog.user_id !== principalId) throw new Error('device_plugin_scope_changed');
+    const item = releaseInstallation(catalog, pluginId, digest);
     if (!item) throw new Error('device_plugin_installation_required');
     if (item.grant_status !== 'approved')
       throw new Error('device_plugin_grant_' + item.grant_status);

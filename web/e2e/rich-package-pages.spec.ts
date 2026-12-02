@@ -16,6 +16,16 @@ test('opaque guest receives scoped commands and can cancel an active host reques
   await guest.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.locator('#host-log')).toHaveText('cancelled');
   await expect(guest.getByText('AbortError')).toBeVisible();
+  const denial = await guest.locator('body').evaluate(async () => {
+    try {
+      await window.memstack.invoke('read', { denied: true });
+      return null;
+    } catch (error) {
+      const failure = error as Error & { code: string; status: number };
+      return { message: failure.message, code: failure.code, status: failure.status };
+    }
+  });
+  expect(denial).toEqual({ message: 'Project access changed', code: 'forbidden', status: 403 });
 });
 
 test('corrupt bundle bytes leave the guest unmounted', async ({ page }) => {
@@ -495,3 +505,42 @@ test('anchored signed pane keeps source input and uses the installed child scope
   await expect(section).toHaveCount(0);
   await expect(guest.getByPlaceholder('Draft')).toHaveValue('unsent');
 });
+
+for (const client of ['web', 'desktop']) {
+  for (const scope of ['tenant', 'project']) {
+    test(`signed catalog keeps the ${client} ${scope} page on a transient refresh and disposes it on revocation`, async ({ page }) => {
+      await page.goto(`/e2e/fixtures/package-catalog-lifecycle.html?${client}&${scope}`);
+      const frame = page.frameLocator('iframe[data-page-ready=true]').frameLocator('iframe');
+      const fixture = () => page.evaluate(() => (window as unknown as {
+        fixture: { starts: number; aborts: number; queries: (string | null)[] };
+      }).fixture);
+      await frame.getByRole('textbox').fill('unsaved draft');
+      await expect.poll(async () => (await fixture()).starts).toBe(1);
+      const capabilities = frame.locator('output');
+      await expect(capabilities).toContainText('invoke');
+      if (client === 'desktop' && scope === 'project') {
+        await expect(capabilities).toContainText('review-device');
+        expect((await capabilities.textContent())?.split(' ')).not.toContain('device');
+        await frame.getByRole('button', { name: 'Review' }).click();
+        await expect(capabilities).toContainText(/(?:^| )device(?: |$)/);
+      } else {
+        await expect(capabilities).not.toContainText('device');
+      }
+      await page.getByRole('button', { name: 'transient' }).click();
+      await expect(page.getByRole('status').filter({ hasText: '503' })).toBeVisible();
+      await expect(frame.getByRole('textbox')).toHaveValue('unsaved draft');
+      expect((await fixture()).aborts).toBe(0);
+      await page.getByRole('button', { name: 'ok', exact: true }).click();
+      await expect(page.getByText(/503/)).toHaveCount(0);
+      expect((await fixture()).queries.at(-1)).toBe('a'.repeat(64));
+      await page.getByRole('button', { name: 'Force refresh' }).click();
+      await expect.poll(async () => (await fixture()).queries.at(-1)).toBe(null);
+      await page.getByRole('button', { name: 'Switch user' }).click();
+      await expect(frame.getByRole('textbox')).toHaveValue('');
+      await expect.poll(async () => (await fixture()).aborts).toBe(1);
+      await page.getByRole('button', { name: scope === 'tenant' ? 'denied' : 'removed' }).click();
+      await expect(page.locator('iframe')).toHaveCount(0);
+      await expect.poll(async () => (await fixture()).aborts).toBe(2);
+    });
+  }
+}

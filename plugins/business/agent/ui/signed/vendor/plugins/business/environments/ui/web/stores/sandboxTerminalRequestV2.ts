@@ -1,7 +1,7 @@
 import {
   getWebOperationAvailabilityV2,
   subscribeWebOperationAvailabilityV2,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 interface TerminalScope {
   activeProjectId: string | null;

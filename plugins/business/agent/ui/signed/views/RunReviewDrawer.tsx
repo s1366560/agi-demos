@@ -5,8 +5,8 @@ import { useTranslation } from 'react-i18next';
 import { Drawer } from 'antd';
 import { FileDiff, RefreshCw } from 'lucide-react';
 
-import type { RunSummary } from '@memstack/plugin-sdk/page';
-import type { ActiveAgentRun } from '@memstack/plugin-sdk/page';
+import type { RunSummary } from '@memstack/agent-page-adapter';
+import type { ActiveAgentRun } from '@memstack/agent-page-adapter';
 import {
   runReviewService,
   type ChangeScope,

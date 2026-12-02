@@ -110,6 +110,9 @@ class RpcPort:
     async def follow(self, request: dict[str, Any], progress: Progress | None) -> dict[str, Any]:
         return await self._call("follow", {"request": request}, progress)
 
+    async def project_notification(self, event: str, progress: Progress | None) -> dict[str, Any]:
+        return await self._call("project_notification", {"event": event}, progress)
+
     async def http_bytes(self, path: str, query: dict[str, Any] | None = None) -> dict[str, Any]:
         return await self._call("http_bytes", {"path": path, "query": query or {}})
 

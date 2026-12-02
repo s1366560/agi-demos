@@ -22,7 +22,7 @@ import { useSandboxStore } from '../../signed/vendor/plugins/business/environmen
 
 import { useAgentLifecycleState } from './useAgentLifecycleState';
 
-import type { LifecycleStateData } from '@memstack/plugin-sdk/page';
+import type { LifecycleStateData } from '@memstack/agent-page-adapter';
 
 /**
  * Project Agent Lifecycle State (matches LifecycleState with 'uninitialized' added)

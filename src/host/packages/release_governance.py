@@ -9,7 +9,7 @@ from src.infrastructure.adapters.secondary.persistence.models import PlatformPlu
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
 
-def _reject_catalog_state(revoked: bool, scan_status: str) -> None:
+def require_catalog_state(revoked: bool, scan_status: str) -> None:
     if revoked:
         raise OptionalBusinessError("revoked", "this package version has been revoked")
     if scan_status == "failed":
@@ -33,7 +33,7 @@ async def check_catalog_governance(db: AsyncSession, plugin: str, version: str) 
     ).one_or_none()
     if governance is None:
         return
-    _reject_catalog_state(bool(governance.revoked), str(governance.security_scan_status))
+    require_catalog_state(bool(governance.revoked), str(governance.security_scan_status))
 
 
 async def check_catalog_release(
@@ -55,6 +55,6 @@ async def check_catalog_release(
     ).one_or_none()
     if governance is None:
         return
-    _reject_catalog_state(bool(governance.revoked), str(governance.security_scan_status))
+    require_catalog_state(bool(governance.revoked), str(governance.security_scan_status))
     if hashlib.sha256(archive).hexdigest() != governance.artifact_digest:
         raise OptionalBusinessError("conflict", "release bytes differ from the marketplace version")

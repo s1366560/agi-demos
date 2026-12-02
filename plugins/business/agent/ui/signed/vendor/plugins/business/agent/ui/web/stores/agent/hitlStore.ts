@@ -1,4 +1,4 @@
-import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
+import { getWebOperationAvailabilityV2 } from '@memstack/agent-page-adapter';
 /**
  * Agent HITL Interactivity Store - Extracted from agentV3.ts (Wave 2)
  *
@@ -12,7 +12,7 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 
 import { agentService } from '../../../../../../../../chatContextAuthority';
-import { logger } from '@memstack/plugin-sdk/page';
+import { logger } from '@memstack/agent-page-adapter';
 
 import type {
   ClarificationAskedEventData,
@@ -25,8 +25,8 @@ import type {
   EnvVarField,
   PermissionAskedEventData,
   DoomLoopDetectedEventData,
-} from '@memstack/plugin-sdk/page';
-import type { CostTrackingState } from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
+import type { CostTrackingState } from '@memstack/agent-page-adapter';
 
 // -- State --
 

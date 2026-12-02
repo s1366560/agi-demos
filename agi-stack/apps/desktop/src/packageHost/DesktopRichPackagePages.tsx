@@ -10,6 +10,7 @@ import {
 import { DevicePluginSettings } from "../features/settings/DevicePluginSettings";
 import { saveBlobWithDesktopDialog } from "../features/runtime/nativeFileBridge";
 import { transport } from "./transport";
+import { approvedPageDeviceTools } from "./device";
 
 type Review = {
   plugin: string;
@@ -23,6 +24,8 @@ export function RichPackagePages(props: RichPackagePagesProps) {
   const current = useRef<Review | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const { tenantId, projectId } = props.scope;
+  const native = window.__MEMSTACK_DESKTOP__;
+  const hasDeviceHost = native?.runtime === "electron" && typeof native.core?.invoke === "function";
   useEffect(() => {
     if (active) dialog.current?.showModal();
   }, [active]);
@@ -83,7 +86,11 @@ export function RichPackagePages(props: RichPackagePagesProps) {
     <>
       <PageHost
         {...props}
-        reviewDevice={reviewDevice}
+        {...(hasDeviceHost && projectId && props.invokeDevice ? {
+          reviewDevice,
+          readDeviceTools: (plugin, digest, principal, signal) =>
+            approvedPageDeviceTools(tenantId, projectId, plugin, digest, principal, signal),
+        } : {})}
         saveNativeExport={(blob, suggestedName, mimeType) =>
           saveBlobWithDesktopDialog({
             blob,

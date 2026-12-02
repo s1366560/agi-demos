@@ -5,7 +5,7 @@
  * template-based creation, and statistics retrieval.
  */
 
-import { controlSubagent } from '@memstack/plugin-sdk/page';
+import { controlSubagent } from '@memstack/agent-page-adapter';
 
 import type {
   SubAgentResponse,
@@ -15,7 +15,7 @@ import type {
   SubAgentTemplatesResponse,
   SubAgentStatsResponse,
   SubAgentMatchResponse,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 function call<T>(payload: Record<string, unknown>): Promise<T> {
   return controlSubagent(payload) as Promise<T>;

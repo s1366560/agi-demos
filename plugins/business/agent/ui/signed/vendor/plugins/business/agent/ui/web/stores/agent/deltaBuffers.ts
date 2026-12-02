@@ -9,11 +9,11 @@
  * `updateConversationState` call instead of one per event.
  */
 
-import { appendSSEEventToTimeline } from '@memstack/plugin-sdk/page';
-import { coalesceToolCallDrafts } from '@memstack/plugin-sdk/page';
+import { appendSSEEventToTimeline } from '@memstack/agent-page-adapter';
+import { coalesceToolCallDrafts } from '@memstack/agent-page-adapter';
 
-import type { AgentEvent, ActDeltaEventData } from '@memstack/plugin-sdk/page';
-import type { ConversationState } from '@memstack/plugin-sdk/page';
+import type { AgentEvent, ActDeltaEventData } from '@memstack/agent-page-adapter';
+import type { ConversationState } from '@memstack/agent-page-adapter';
 
 /**
  * Token delta batching configuration

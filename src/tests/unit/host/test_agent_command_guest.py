@@ -158,7 +158,9 @@ async def test_standalone_kernel_forwards_agent_commands_before_starting_a_guest
         plugin_id="memstack-agent",
         digest="sha256:" + "a" * 64,
         approved_permissions=frozenset({"app.agent.list"}),
-        contribution=SimpleNamespace(commands=(command,)),
+        contribution=SimpleNamespace(
+            commands=(command,), schema_id="memstack.plugin.contributions/1"
+        ),
     )
     application = SimpleNamespace(
         request=SimpleNamespace(

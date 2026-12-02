@@ -12,7 +12,7 @@ import type {
   SubAgentRunDTO,
   TraceChainDTO,
   UntracedRunDetailsDTO,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 import type { TFunction } from 'i18next';
 
 const STATUS_SURFACE: Record<string, string> = {
