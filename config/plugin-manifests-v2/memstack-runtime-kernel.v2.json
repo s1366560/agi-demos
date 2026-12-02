@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:98098565fd4b4ff0db8baae136c2fc0ec8c5cdbd6e9963a6f91201486fd7a233",
+        "digest": "sha256:e99a3f4c1eff708b1b5e1da7f836c3cc01527e1a5f0f160237da6cbd79c65138",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -8896,6 +8896,94 @@
       "artifact": {
         "digest": "sha256:c2cf89dcaf59f62a9360d3f120e8fed0802ce514af6eb1a76e15d7bc8c1f9e22",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_workspace_core_provider_http_routes.py"
+      }
+    },
+    {
+      "module_ref": "builtin://memstack/persistence/task-session-provider",
+      "entrypoint": "src.infrastructure.plugins.v2.task_session_provider:_apply_task_session_repository_provider_v2",
+      "targets": [
+        "python"
+      ],
+      "contract": {
+        "services": {
+          "provides": [
+            {
+              "service": "service:persistence.task-session-provider",
+              "version": "1.0.0"
+            }
+          ],
+          "requires": []
+        },
+        "events": {
+          "emits": [],
+          "handles": []
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy"
+          ],
+          "properties": {
+            "strategy": {
+              "const": "request-async-session",
+              "type": "string"
+            }
+          }
+        }
+      },
+      "contract_digest": "sha256:8fb9b7a985d5028a167db5a1adccc002153e6e01c0647c802dbe561b93d11444",
+      "artifact": {
+        "digest": "sha256:1e3d93f096b02fdaf95ce1ad1d830d282bdb97f250cd025ca4595105566b4830",
+        "source": "repo+python://src/infrastructure/plugins/v2/task_session_provider.py"
+      }
+    },
+    {
+      "module_ref": "builtin://memstack/application/task-session-services",
+      "entrypoint": "plugins.business.agent.backend.builtin.task_session_application:_apply_task_session_application_v2",
+      "targets": [
+        "python"
+      ],
+      "contract": {
+        "services": {
+          "provides": [
+            {
+              "service": "service:application.task-session-services",
+              "version": "1.0.0"
+            }
+          ],
+          "requires": [
+            {
+              "alias": "repositories",
+              "service": "service:persistence.task-session-provider",
+              "version": "1.0.0"
+            }
+          ]
+        },
+        "events": {
+          "emits": [],
+          "handles": []
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy"
+          ],
+          "properties": {
+            "strategy": {
+              "const": "operation-scoped-provider",
+              "type": "string"
+            }
+          }
+        }
+      },
+      "contract_digest": "sha256:a8a43f172b6a828534e62b16d8bdb952cc097874906c060ef739e3acb9620d4f",
+      "artifact": {
+        "digest": "sha256:ea93c156877aefdd10fd32af239e3b52383646e5ac2c637b5edb09a86034953a",
+        "source": "repo+python://plugins/business/agent/backend/builtin/task_session_application.py"
       }
     },
     {

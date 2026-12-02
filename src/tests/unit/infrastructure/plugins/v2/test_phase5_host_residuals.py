@@ -63,6 +63,7 @@ _HOST_SUBSTRATE_SOURCES = frozenset(
         "repo+python://plugins/business/agent/backend/builtin/subagent_management_application.py",
         "repo+python://plugins/business/agent/backend/builtin/subagent_run_registry_service.py",
         "repo+python://plugins/business/agent/backend/builtin/system_prompt.py",
+        "repo+python://plugins/business/agent/backend/builtin/task_session_application.py",
         "repo+python://plugins/business/agent/backend/builtin/tool_set.py",
         "repo+python://plugins/business/agent/backend/builtin/workspace_runtime.py",
         "repo+python://plugins/business/environments/backend/sandbox/sandbox_runtime.py",

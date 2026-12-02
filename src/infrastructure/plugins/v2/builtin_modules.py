@@ -108,6 +108,9 @@ from plugins.business.agent.backend.builtin.subagent_run_registry_service import
     subagent_run_registry_definition_v2,
 )
 from plugins.business.agent.backend.builtin.system_prompt import builtin_system_prompt_definition_v2
+from plugins.business.agent.backend.builtin.task_session_application import (
+    task_session_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.tenant_skill_config_application import (
     tenant_skill_config_application_definition_v2,
 )
@@ -216,6 +219,7 @@ from .subagent_template_management_services import (
 )
 from .support_ticket_services import support_ticket_service_definitions_v2
 from .task_log_services import task_log_service_definitions_v2
+from .task_session_provider import task_session_repository_provider_definition_v2
 from .telemetry_runtime import TelemetryRuntimeManagerV2, telemetry_runtime_definition_v2
 from .tenant_agent_config_services import tenant_agent_config_service_definitions_v2
 from .tenant_skill_config_provider import tenant_skill_config_provider_definition_v2
@@ -558,6 +562,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         builtin_tasks_http_routes.builtin_tasks_http_routes_definition_v2(),
         builtin_workspace_core_http_routes.builtin_workspace_core_http_routes_definition_v2(),
         builtin_workspace_core_provider_http_routes.builtin_workspace_core_provider_http_routes_definition_v2(),
+        task_session_repository_provider_definition_v2(),
+        task_session_application_definition_v2(),
         builtin_task_session_http_routes.builtin_task_session_http_routes_definition_v2(),
         builtin_cron_http_routes_definition_v2(),
         builtin_ai_tools_http_routes_definition_v2(),
