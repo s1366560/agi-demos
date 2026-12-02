@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:e99a3f4c1eff708b1b5e1da7f836c3cc01527e1a5f0f160237da6cbd79c65138",
+        "digest": "sha256:d26e2c70ba85a090d8c5dfc13bf90cd5372e66667361c45a672684b8801d5e54",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -9844,6 +9844,94 @@
       "artifact": {
         "digest": "sha256:55168bb3e05111dd05256ab68d8d717f1df8e6b53c72255e9ac0d3fefe2501dd",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_websocket_http_routes.py"
+      }
+    },
+    {
+      "module_ref": "builtin://memstack/persistence/acp-read-provider",
+      "entrypoint": "src.infrastructure.plugins.v2.acp_provider:_apply_acp_read_provider_v2",
+      "targets": [
+        "python"
+      ],
+      "contract": {
+        "services": {
+          "provides": [
+            {
+              "service": "service:persistence.acp-read-provider",
+              "version": "1.0.0"
+            }
+          ],
+          "requires": []
+        },
+        "events": {
+          "emits": [],
+          "handles": []
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy"
+          ],
+          "properties": {
+            "strategy": {
+              "const": "request-async-session",
+              "type": "string"
+            }
+          }
+        }
+      },
+      "contract_digest": "sha256:7402ef1d0f56b53cbb41b80d20ca84511770f5593906120b6ed9f818880a878b",
+      "artifact": {
+        "digest": "sha256:4b81add41890091065d425798ee8f39978e92f5ad3a8d06776df87013e8ca40c",
+        "source": "repo+python://src/infrastructure/plugins/v2/acp_provider.py"
+      }
+    },
+    {
+      "module_ref": "builtin://memstack/application/acp-read-services",
+      "entrypoint": "plugins.business.agent.backend.builtin.acp_application:_apply_acp_read_application_v2",
+      "targets": [
+        "python"
+      ],
+      "contract": {
+        "services": {
+          "provides": [
+            {
+              "service": "service:application.acp-read-services",
+              "version": "1.0.0"
+            }
+          ],
+          "requires": [
+            {
+              "alias": "provider",
+              "service": "service:persistence.acp-read-provider",
+              "version": "1.0.0"
+            }
+          ]
+        },
+        "events": {
+          "emits": [],
+          "handles": []
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy"
+          ],
+          "properties": {
+            "strategy": {
+              "const": "operation-scoped-provider",
+              "type": "string"
+            }
+          }
+        }
+      },
+      "contract_digest": "sha256:e48a0e76ded2f07cc0986b2c64bfe5690ea2e42b87297e898cc4439238bc7e7c",
+      "artifact": {
+        "digest": "sha256:01517dd89beff24bd598e75055914ee3a9702a9c11acb85e757263f130d327d1",
+        "source": "repo+python://plugins/business/agent/backend/builtin/acp_application.py"
       }
     },
     {

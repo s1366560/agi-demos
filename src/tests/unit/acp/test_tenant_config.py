@@ -3,12 +3,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+from plugins.business.agent.backend.builtin.acp_application import (
+    stored_config_values_for_response_v2,
+)
 from src.infrastructure.acp.client import ExternalACPAgentConfig, ExternalACPAgentService
 from src.infrastructure.adapters.primary.web.routers.acp import (
     ACPConfigValue,
     _runtime_config_from_row,
     _store_config_values,
-    _stored_config_values_for_response,
 )
 
 
@@ -43,7 +45,9 @@ class FakeTransport:
         assert remote_session_id == "remote-1"
         assert prompt == [{"type": "text", "text": "hello"}]
         assert message_id is None
-        return SimpleNamespace(result={}, updates=[{"update": {"content": {"type": "text", "text": "ok"}}}])
+        return SimpleNamespace(
+            result={}, updates=[{"update": {"content": {"type": "text", "text": "ok"}}}]
+        )
 
     async def cancel(self, remote_session_id: str) -> None:
         assert remote_session_id == "remote-1"
@@ -63,7 +67,7 @@ def test_tenant_config_secret_values_are_encrypted_masked_and_resolved() -> None
     )
 
     assert stored["API_KEY"]["value"] != "plain-secret"
-    masked = _stored_config_values_for_response(stored)
+    masked = stored_config_values_for_response_v2(stored)
     assert masked["API_KEY"].type == "secret"
     assert masked["API_KEY"].has_value is True
     assert masked["API_KEY"].value == "__MEMSTACK_SECRET_UNCHANGED__"
