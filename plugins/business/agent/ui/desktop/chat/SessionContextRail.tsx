@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 
-import type { SessionDetailViewModel, SessionStage } from '@memstack/plugin-sdk/page';
+import type { SessionDetailViewModel, SessionStage } from '@memstack/agent-page-adapter';
 
 import './SessionContextRail.css';
 

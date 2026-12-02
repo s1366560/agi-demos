@@ -12,7 +12,7 @@ import { Search, MessageSquare } from 'lucide-react';
 
 import { AppModal } from '../../../../../../sdk/memstack-plugin-sdk/ui/AppModal';
 
-import type { Conversation } from '@memstack/plugin-sdk/page';
+import type { Conversation } from '@memstack/agent-page-adapter';
 
 interface ConversationPickerModalProps {
   visible: boolean;

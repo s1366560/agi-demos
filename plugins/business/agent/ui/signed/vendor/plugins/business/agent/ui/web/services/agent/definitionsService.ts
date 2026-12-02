@@ -1,11 +1,11 @@
-import { callDefinitions } from '@memstack/plugin-sdk/page';
+import { callDefinitions } from '@memstack/agent-page-adapter';
 
 import type {
   AgentDefinition,
   CreateDefinitionRequest,
   UpdateDefinitionRequest,
   DeleteDefinitionResponse,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 function call<T>(
   action: string,

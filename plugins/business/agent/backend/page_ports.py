@@ -38,7 +38,8 @@ _MESSAGE_KEYS = (
 
 
 class ChatSocket(_Input):
-    action: Literal["subscribe", "send", "read", "mutate"]
+    action: Literal["subscribe", "subscribe_event", "send", "read", "mutate"]
+    event: Literal["agent.project.status", "agent.project.lifecycle", "agent.project.sandbox"] | None = None
     op: str | None = Field(default=None, max_length=64)
     conversation_id: str | None = Field(default=None, pattern=_ID)
     execution_id: str | None = Field(default=None, pattern=_ID)
@@ -198,6 +199,10 @@ async def chat_socket(
     ctx: CommandContext, payload: dict[str, Any], progress: Progress | None
 ) -> dict[str, Any]:
     data = ChatSocket.model_validate(payload)
+    if data.action == "subscribe_event":
+        if data.event is None:
+            raise CommandError("invalid", "project event name required")
+        return await current().project_notification(data.event, progress)
     if data.action == "subscribe":
         conversation_id = _require(data.conversation_id, "conversation_id")
         await _own_conversation(ctx, conversation_id)
@@ -259,14 +264,6 @@ async def _send_frame(
         action = {"start_agent": "resume", "stop_agent": "stop", "restart_agent": "restart"}[kind]
         state = await current().actor(action)
         return {"status": state, "type": kind}
-    if kind in {
-        "subscribe",
-        "unsubscribe",
-        "subscribe_status",
-        "subscribe_lifecycle_state",
-        "subscribe_sandbox",
-    }:
-        return {"status": "ok", "type": kind}
     raise CommandError("forbidden", "unsupported chat frame")
 
 

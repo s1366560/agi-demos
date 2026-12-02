@@ -5,14 +5,14 @@
  * Contains pure functions with no store dependencies.
  */
 
-import type { Message, TimelineEvent } from '@memstack/plugin-sdk/page';
+import type { Message, TimelineEvent } from '@memstack/agent-page-adapter';
 import type {
   ClarificationAnsweredTimelineEvent,
   DecisionAnsweredTimelineEvent,
   EnvVarProvidedTimelineEvent,
   PermissionRepliedTimelineEvent,
   PermissionGrantedTimelineEvent,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 /**
  * Whether a timeline event is a permission card that was answered with Allow.

@@ -1,6 +1,6 @@
 // Small state a signed page keeps between its loads, in the storage of the host workbench.
-// A page reaches it as its own localStorage; nothing of another release, tenant or
-// project does, and the guest script keeps the same bounds.
+// The page host supplies an account-, tenant-, project- and package-scoped owner.
+// The guest sees the resulting snapshot as its own localStorage.
 export const PAGE_STORAGE_KEY = /^[^\u0000-\u001f\u007f]{1,256}$/;
 export const PAGE_STORAGE_VALUE_UNITS = 1_048_576;
 export const PAGE_STORAGE_TOTAL_UNITS = 4_194_304;

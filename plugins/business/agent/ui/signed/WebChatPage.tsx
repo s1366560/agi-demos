@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { App, ConfigProvider, Dropdown, theme } from 'antd';
 import enUS from 'antd/es/locale/en_US';
 import zhCN from 'antd/es/locale/zh_CN';
-import { lightTheme, darkTheme } from '@memstack/plugin-sdk/page';
+import { lightTheme, darkTheme } from '@memstack/agent-page-adapter';
 import { ChevronDown, Clock3, Download, GitCompareArrows, ListChecks } from 'lucide-react';
 import i18n from 'i18next';
 import { I18nextProvider, useTranslation } from 'react-i18next';
@@ -22,7 +22,7 @@ import { ExecutionTargetBadge } from './views/ExecutionTargetBadge';
 import { ChatExecutionPlacement } from './ChatExecutionPlacement';
 import { DesktopRunContext } from './DesktopRunContext';
 import { useLayoutModeStore, type LayoutMode } from './layoutMode';
-import type { TimelineEvent } from '@memstack/plugin-sdk/page';
+import type { TimelineEvent } from '@memstack/agent-page-adapter';
 import { AgentChatColumn, AgentStatusFrame } from '../web/chat/AgentChatColumn';
 import { AgentComposerCard, AgentDraftSurface } from '../web/chat/AgentComposerCard';
 import { ChatDraftInput } from '../web/chat/ChatDraftInput';
@@ -32,7 +32,7 @@ import { EmptyConversation } from '../web/chat/EmptyConversation';
 import { ICON_BUTTON_CLASSES, LAYOUT_BG_CLASSES } from '../web/chat/styles';
 import { ConversationCompareView } from './bundled/components/agent/comparison/ConversationCompareView';
 import { ConversationPickerModal } from './views/ConversationPickerModal';
-import type { Conversation } from '@memstack/plugin-sdk/page';
+import type { Conversation } from '@memstack/agent-page-adapter';
 import { conversationTimeline, exportConversation } from './exportConversation';
 import english from '../web/locales/en-US.json';
 import chinese from '../web/locales/zh-CN.json';
@@ -168,7 +168,7 @@ function WebChatPage({ scope }: { scope: RichPageContext }) {
     scope.commands.includes('chat-project-context')
   );
   // The sandbox of the project, and the sandbox tool that is running, for the status bar.
-  const sandbox = useProjectSandbox(scope, chat.writing);
+  const sandbox = useProjectSandbox(scope);
   // As in the original status bar, a sandbox tool is named while a turn runs, and
   // not for a call of the history that was refused and never returned.
   const tool = useMemo(

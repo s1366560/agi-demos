@@ -215,7 +215,9 @@ async def test_missing_plugin_tree_forwards_without_importing_the_guest_runtime(
         plugin_id="memstack-knowledge",
         digest="sha256:" + "c" * 64,
         approved_permissions=frozenset({"app.knowledge.memories.read"}),
-        contribution=SimpleNamespace(commands=(command,)),
+        contribution=SimpleNamespace(
+            commands=(command,), schema_id="memstack.plugin.contributions/1"
+        ),
     )
     application = SimpleNamespace(
         request=SimpleNamespace(
@@ -252,7 +254,9 @@ def _memory_command() -> tuple[object, object]:
         plugin_id="memstack-knowledge",
         digest="sha256:" + "c" * 64,
         approved_permissions=frozenset({"app.knowledge.memories.read"}),
-        contribution=SimpleNamespace(commands=(command,)),
+        contribution=SimpleNamespace(
+            commands=(command,), schema_id="memstack.plugin.contributions/1"
+        ),
     )
     return command, package
 
@@ -356,7 +360,9 @@ async def test_standalone_kernel_forwards_business_commands_without_a_local_gues
         plugin_id="memstack-workspace",
         digest="sha256:" + "a" * 64,
         approved_permissions=frozenset({"app.workspace.directory.read"}),
-        contribution=SimpleNamespace(commands=(command,)),
+        contribution=SimpleNamespace(
+            commands=(command,), schema_id="memstack.plugin.contributions/1"
+        ),
     )
     application = SimpleNamespace(
         request=SimpleNamespace(
@@ -412,7 +418,9 @@ async def test_tenant_dispatch_forwards_billing_before_starting_a_guest(
         plugin_id="memstack-billing",
         digest="sha256:" + "b" * 64,
         approved_permissions=frozenset({"app.billing.account.read"}),
-        contribution=SimpleNamespace(commands=(command,)),
+        contribution=SimpleNamespace(
+            commands=(command,), schema_id="memstack.plugin.contributions/1"
+        ),
     )
     ctx = SimpleNamespace(
         request=SimpleNamespace(

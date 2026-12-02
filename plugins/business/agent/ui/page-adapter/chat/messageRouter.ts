@@ -1,4 +1,4 @@
-import { logger } from '../logger';
+import { logger } from '@memstack/page-core';
 
 import type { ServerMessage } from './messages';
 import type {

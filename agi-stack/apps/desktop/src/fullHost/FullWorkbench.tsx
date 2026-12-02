@@ -135,9 +135,11 @@ export function FullWorkbench({
   const [query, setQuery] = useState('');
   const trigger = useRef<HTMLElement | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const authorityKey = session && JSON.stringify([session.apiBaseUrl, session.user.userId]);
   const { entries, error, loading, refresh } = useInstalledPages(
     tenant,
     scopeReady ? project : null,
+    authorityKey ?? undefined,
   );
   const base = '/tenant/' + encodeURIComponent(tenant);
   const market = base + '/plugins';
@@ -255,7 +257,7 @@ export function FullWorkbench({
     if (!row.path) continue;
     item(row.id, row.label, row.groupLabel, () => navigate(row.path));
   }
-  const props = { tenant, project, locale, showBack: false as const };
+  const props = { tenant, project, locale, authorityKey: authorityKey ?? undefined, showBack: false as const };
   const activeHeader = header.find((entry) => headerItemActive(entry, pathnameOf(address)));
   const contextTitle =
     surface === 'market'

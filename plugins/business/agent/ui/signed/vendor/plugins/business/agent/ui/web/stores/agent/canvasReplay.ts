@@ -15,7 +15,7 @@ import {
   mergeA2UIMessageStreamWithSnapshot,
 } from '../../../../../../../../../web/stores/agent/a2uiMessages';
 
-import type { CanvasUpdatedTimelineEvent, TimelineEvent } from '@memstack/plugin-sdk/page';
+import type { CanvasUpdatedTimelineEvent, TimelineEvent } from '@memstack/agent-page-adapter';
 import type { CanvasContentType } from '../../../../../../../../canvasStore';
 
 // Backend block_type -> frontend CanvasContentType

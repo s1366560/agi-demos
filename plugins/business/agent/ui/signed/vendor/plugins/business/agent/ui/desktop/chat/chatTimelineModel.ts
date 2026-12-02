@@ -7,9 +7,9 @@ import {
   timelineToolResultFailed,
   timelineToolResultStatus,
   userMessageForDisplay,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
-import type { AgentTimelineItem, ToolResultStatus } from '@memstack/plugin-sdk/page';
+import type { AgentTimelineItem, ToolResultStatus } from '@memstack/agent-page-adapter';
 
 export { assistantDisplayDuplicateItems };
 

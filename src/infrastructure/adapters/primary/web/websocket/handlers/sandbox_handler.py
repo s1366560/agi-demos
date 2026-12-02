@@ -22,6 +22,7 @@ from src.infrastructure.adapters.primary.web.websocket.handlers.base_handler imp
 )
 from src.infrastructure.adapters.primary.web.websocket.message_context import MessageContext
 from src.infrastructure.adapters.primary.web.websocket.topics import TopicType, get_topic_manager
+from src.infrastructure.i18n import gettext as _
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +76,14 @@ class SubscribeSandboxHandler(WebSocketMessageHandler):
 
         except Exception as e:
             logger.error(f"[WS] Error subscribing to sandbox: {e}", exc_info=True)
-            await context.send_error(str(e), extra={"project_id": project_id})
+            await get_topic_manager().unsubscribe(
+                context.session_id, f"{TopicType.SANDBOX.value}:{project_id}"
+            )
+            await context.send_error(
+                _("Sandbox event stream unavailable"),
+                code="runtime_unavailable",
+                extra={"project_id": project_id},
+            )
 
     async def _start_sandbox_bridge(self, context: MessageContext, project_id: str) -> None:
         """Start background task to bridge Redis sandbox events to WebSocket."""
@@ -88,8 +96,7 @@ class SubscribeSandboxHandler(WebSocketMessageHandler):
         )
 
         if not event_publisher or not event_publisher._event_bus:
-            logger.warning(f"[WS] Sandbox event bus not available for project {project_id}")
-            return
+            raise RuntimeError("Sandbox event bus unavailable")
 
         # Create bridge task
         task = asyncio.create_task(self._sandbox_bridge_loop(context, project_id, event_publisher))
@@ -151,6 +158,14 @@ class SubscribeSandboxHandler(WebSocketMessageHandler):
             logger.debug(f"[WS] Sandbox bridge cancelled for {stream_key}")
         except Exception as e:
             logger.error(f"[WS] Sandbox bridge error for {stream_key}: {e}")
+            await context.send_error(
+                _("Sandbox event stream unavailable"),
+                code="runtime_unavailable",
+                extra={"project_id": project_id},
+            )
+            await get_topic_manager().unsubscribe(
+                context.session_id, f"{TopicType.SANDBOX.value}:{project_id}"
+            )
 
 
 class UnsubscribeSandboxHandler(WebSocketMessageHandler):

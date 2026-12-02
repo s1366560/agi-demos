@@ -141,6 +141,10 @@ const transport: MarketplaceTransport = async <T,>(
       },
     } as T;
   const body = options.body as { command_id: string; payload?: unknown };
+  if (body.command_id === 'read' && body.payload && typeof body.payload === 'object' &&
+      'denied' in body.payload) {
+    throw Object.assign(new Error('Project access changed'), { code: 'forbidden', status: 403 });
+  }
   if (body.command_id === 'child-op') {
     log.textContent = path + ':' + JSON.stringify(body);
     return {} as T;
@@ -198,6 +202,7 @@ createRoot(document.getElementById('root')!).render(
     target={target}
     diagnostics={location.search === '?upgrade'}
     invokeDevice={chat ? chatRuntime.device : undefined}
+    {...(chat ? { readDeviceTools: async () => ['local_chat'] } : {})}
     streamCommand={
       chat
         ? async (_path, body, _signal, progress) => {

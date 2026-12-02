@@ -117,6 +117,11 @@
         "scope": { "$ref": "#/$defs/CommandScope" },
         "tool": { "type": "string", "minLength": 1 },
         "accepts_input": { "type": "boolean" },
+        "subscribes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
         "permissions": {
           "type": "array",
           "minItems": 1,

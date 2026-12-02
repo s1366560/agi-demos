@@ -26,7 +26,7 @@ import { devtools } from 'zustand/middleware';
 
 import { agentService } from '../../../signed/chatContextAuthority';
 
-import type { TimelineEvent, ConversationMessagesResponse, Message } from '@memstack/plugin-sdk/page';
+import type { TimelineEvent, ConversationMessagesResponse, Message } from '@memstack/agent-page-adapter';
 
 /**
  * Timeline Store State

@@ -126,6 +126,15 @@ AGENT_TOOLS: dict[str, str] = {
 }
 
 
+# The published tenant Agent commands use their original project-era permission names.
+# Keep the public permission separate from the internal tenant-only channel.
+TENANT_AGENT_COMMANDS = {
+    "app.agent.tenant.list": ("tenant-session-list", "app.agent.list"),
+    "app.agent.tenant.create": ("tenant-session-create", "app.agent.create"),
+    "app.agent.tenant.open": ("tenant-session-open", "app.agent.history"),
+}
+
+
 def host_capabilities() -> frozenset[str]:
     """Closed set of host powers a signed command may name.
 
@@ -133,8 +142,11 @@ def host_capabilities() -> frozenset[str]:
     before a named power is granted.
     """
 
+    from src.host.operations.capability_providers import PROVIDERS
+
     names = {operation for table in BUSINESS_TOOLS.values() for operation in table.values()}
     names.update(AGENT_TOOLS.values())
+    names.update(PROVIDERS)
     return frozenset(names)
 
 

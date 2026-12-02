@@ -1,4 +1,4 @@
-import type { WebOperationContextV2 } from '../../operation';
+import type { WebOperationContextV2 } from '@memstack/page-core';
 import type { LifecycleStateData, SandboxStateData } from './config';
 import type {
   CreateConversationRequest,

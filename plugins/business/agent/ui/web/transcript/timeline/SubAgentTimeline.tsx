@@ -55,7 +55,7 @@ import {
   ERROR_PATTERNS,
 } from './subagentUtils';
 
-import type { TimelineEvent } from '@memstack/plugin-sdk/page';
+import type { TimelineEvent } from '@memstack/agent-page-adapter';
 
 export interface SubAgentGroup {
   kind: 'subagent';

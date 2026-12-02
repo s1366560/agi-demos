@@ -16,11 +16,11 @@ import {
 } from 'lucide-react';
 
 import { AgentSection } from '../../../signed/views/AgentSection';
-import { getPersistedToolStatus } from '@memstack/plugin-sdk/page';
+import { getPersistedToolStatus } from '@memstack/agent-page-adapter';
 
 import { TimeBadge } from './shared';
 
-import type { ActEvent, ObserveEvent } from '@memstack/plugin-sdk/page';
+import type { ActEvent, ObserveEvent } from '@memstack/agent-page-adapter';
 
 interface StatusBadgeProps {
   status: 'running' | 'success' | 'error' | 'cancelled';

@@ -1,7 +1,7 @@
 import type {
   ActivityReadReceipt,
   ProjectWorkItem,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 const itemRevision = (item: ProjectWorkItem): number =>
   typeof item.revision === 'number' ? item.revision : 0;

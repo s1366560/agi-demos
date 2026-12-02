@@ -1,5 +1,5 @@
 // Generated from shared/schemas/plugins/contributions.schema.json.
-// Schema SHA-256: 1c21b1df7f9b878176238d38736b66ec899fa6cd00dd24ae7f76275eafd43a8f
+// Schema SHA-256: 3d7a848ed0b17e538a282c8b777fba0beda8ac220e52446a1f199c87578952dc
 // Do not edit by hand; run scripts/generate_contribution_manifest.py.
 
 use serde::{Deserialize, Serialize};
@@ -158,6 +158,8 @@ pub struct Command {
     pub tool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepts_input: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscribes: Option<Vec<String>>,
     pub permissions: Vec<String>,
     pub host_capabilities: Vec<String>,
     pub payload: serde_json::Map<String, serde_json::Value>,

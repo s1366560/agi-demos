@@ -33,6 +33,7 @@ function ProjectHost({
     projectId: null,
     revision: 0,
   };
+  const authorityKey = session ? JSON.stringify([session.apiBaseUrl, session.user.userId]) : undefined;
   const [tenants, setTenants] = useState<{tenant_id:string; name:string}[]>([]);
   const [chosenTenant, setChosenTenant] = useState('');
   const tenantId = selectedTenant || chosenTenant || (tenants.length === 1 ? tenants[0]!.tenant_id : '');
@@ -115,10 +116,11 @@ function ProjectHost({
         </label>
       )}
       {error && <p role="alert">{error}</p>}
-      {tenantId && !projectId && !pending && <PackageManagement tenant={tenantId} project={null} canManage />}
+      {tenantId && !projectId && !pending && <PackageManagement authorityKey={authorityKey} tenant={tenantId} project={null} canManage />}
       {projectId && !pending && (
         <>
           <RichPackagePages
+            authorityKey={authorityKey}
             scope={{ tenantId, projectId }}
             target="desktop-renderer"
             pathname={path}
@@ -132,6 +134,7 @@ function ProjectHost({
             managementLabel={t.packages}
             management={
               <PackageManagement
+                authorityKey={authorityKey}
                 tenant={tenantId}
                 project={projectId}
                 canManage={projects.some((item) => item.project_id === projectId && item.can_manage)}

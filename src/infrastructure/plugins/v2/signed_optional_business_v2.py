@@ -55,7 +55,8 @@ DEFAULT_CAPABILITY_LEASE = timedelta(minutes=15)
 
 
 class OptionalBusinessError(RuntimeError):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, status: int | None = None) -> None:
+        self.status = status
         self.code = code
         super().__init__(message)
 
@@ -394,9 +395,12 @@ class SignedOptionalBusinessRuntimeV2:
             )
         command = matches[0]
         self._require_permissions(active, command.permissions)
-        if command.host_operation:
+        from src.host.operations.command_binding import bind_command
+
+        binding = bind_command(plugin_id, active.package.contribution.schema_id, command)
+        if not binding.uses_package_executable:
             raise OptionalBusinessError("runtime_unavailable", "application capability unavailable")
-        return self.invoke(plugin_id, scope, command.tool, dict(command.payload))
+        return self.invoke(plugin_id, scope, command.tool, binding.tool_input(command.payload, scope))
 
     def _apply(self, package: SignedPackageBytesV2) -> None:
         self._phase[package.plugin_id] = "loading"

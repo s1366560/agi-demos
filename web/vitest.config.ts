@@ -37,6 +37,9 @@ export default defineConfig({
         __dirname,
         '../agi-stack/packages/plugin-runtime/src/index.ts'
       ),
+      '@memstack/page-core': path.resolve(__dirname, '../sdk/memstack-plugin-sdk/src/page/core/index.ts'),
+      '@memstack/plugin-sdk/page-core': path.resolve(__dirname, '../sdk/memstack-plugin-sdk/src/page/core/index.ts'),
+      '@memstack/agent-page-adapter': path.resolve(__dirname, '../plugins/business/agent/ui/page-adapter/index.ts'),
       '@memstack/plugin-sdk/page': path.resolve(
         __dirname,
         '../sdk/memstack-plugin-sdk/src/page/index.ts'

@@ -7,7 +7,7 @@
  * @packageDocumentation
  */
 
-import { logger } from './logger';
+import { logger } from '@memstack/page-core';
 
 /**
  * Message types for cross-tab synchronization

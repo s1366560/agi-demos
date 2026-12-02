@@ -1,0 +1,10 @@
+{
+  "name": "@memstack/agent-page-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts",
+  "dependencies": {
+    "@memstack/page-core": "workspace:^"
+  }
+}

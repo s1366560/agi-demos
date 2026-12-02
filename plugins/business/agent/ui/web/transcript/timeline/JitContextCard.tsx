@@ -22,7 +22,7 @@ import { ChevronDown, ChevronRight, Copy, Database, Pin, PinOff } from 'lucide-r
 
 import { useJitContextPins } from './useJitContextPins';
 
-import type { MemoryRecalledTimelineEvent } from '@memstack/plugin-sdk/page';
+import type { MemoryRecalledTimelineEvent } from '@memstack/agent-page-adapter';
 
 interface JitContextCardProps {
   event: MemoryRecalledTimelineEvent;

@@ -12,7 +12,7 @@ import { useTranslation } from 'react-i18next';
 
 import { CheckCircle2, Circle, Loader2, XCircle, Ban } from 'lucide-react';
 
-import type { AgentTask, TaskStatus } from '@memstack/plugin-sdk/page';
+import type { AgentTask, TaskStatus } from '@memstack/agent-page-adapter';
 
 export interface TaskListProps {
   tasks: AgentTask[];

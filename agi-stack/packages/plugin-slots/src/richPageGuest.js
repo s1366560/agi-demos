@@ -7,8 +7,17 @@
   let handshake = null;
   const queued = [];
   const PAGE_PROTOCOL = "memstack.page.handshake/1";
+  function hostError(message, code, status) {
+    if (code === "page_request_aborted") return new DOMException(message, "AbortError");
+    const error = new Error(message);
+    error.code = typeof code === "string" && /^[a-z][a-z0-9_]{0,127}$/.test(code) ? code
+      : message.length <= 128 && /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(message) ? message
+      : "page_request_failed";
+    if (Number.isInteger(status) && status >= 400 && status <= 599) error.status = status;
+    return error;
+  }
   function capabilityAllowed(name) {
-    if (!handshake) return true;
+    if (!handshake) return false;
     return (
       handshake.protocol === PAGE_PROTOCOL &&
       Array.isArray(handshake.versions) &&
@@ -18,8 +27,10 @@
     );
   }
   function requestIf(capability, method, fields, options) {
-    if (!capabilityAllowed(capability))
-      return Promise.reject(new Error("page_capability_unavailable"));
+    if (options?.signal?.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+    // Calls made during startup queue until ready. Discovery only reports negotiated capabilities.
+    if (handshake && !capabilityAllowed(capability))
+      return Promise.reject(hostError("page_capability_unavailable"));
     return request(method, fields, options);
   }
   function send(message) {
@@ -79,12 +90,16 @@
     if (options.signal?.aborted)
       return Promise.reject(new DOMException("Aborted", "AbortError"));
     if (calls.size >= 16)
-      return Promise.reject(new Error("page_request_limit"));
+      return Promise.reject(hostError("page_request_limit"));
     const id = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       const abort = () => {
         calls.delete(id);
-        send({ id, method: "cancel" });
+        if (ready) send({ id, method: "cancel" });
+        else {
+          const index = queued.findIndex((message) => message.id === id);
+          if (index >= 0) queued.splice(index, 1);
+        }
         reject(new DOMException("Aborted", "AbortError"));
       };
       options.signal?.addEventListener("abort", abort, { once: true });
@@ -145,7 +160,7 @@
     calls.delete(data.id);
     call.cleanup();
     if (data.type === "result") call.resolve(data.value);
-    else call.reject(new Error(data.error || "page_request_failed"));
+    else call.reject(hostError(typeof data.error === "string" ? data.error : "page_request_failed", data.code, data.status));
   };
   const resources = JSON.parse(document.getElementById("memstack-resources")?.textContent || "{}");
   // A page keeps small state in the storage of the workbench, as its own localStorage.
@@ -233,7 +248,7 @@
         };
       },
       assetUrl(path) {
-        if (!Object.hasOwn(resources, path)) throw new Error("page_resource_unavailable");
+        if (!Object.hasOwn(resources, path)) throw hostError("page_resource_unavailable");
         return resources[path];
       },
       openPage: (pluginId, pageId, destination) =>
@@ -260,6 +275,8 @@
           },
           options,
         ),
+      subscribeEvent: (name, event, options) =>
+        requestIf("project-events", "subscribeEvent", { name, event }, options),
       exportCsv: (name, payload, options = {}) =>
         requestIf("save-csv", "exportCsv", { name, payload }, options),
       saveFile: (name, content, mimeType, options = {}) =>

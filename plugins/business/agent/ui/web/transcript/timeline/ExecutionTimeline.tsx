@@ -25,7 +25,7 @@ import {
   AppWindow,
 } from 'lucide-react';
 
-import { formatDuration } from '@memstack/plugin-sdk/page';
+import { formatDuration } from '@memstack/agent-page-adapter';
 import { MultiSourceResultsCard } from '../../../signed/bundled/components/agent/results/MultiSourceResultsCard';
 import { AgentToolStepCard } from '../timeline-items/AgentToolCards';
 import { isAgentTool } from '../timeline-items/agentToolNames';

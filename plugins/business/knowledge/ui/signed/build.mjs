@@ -7,7 +7,6 @@ import postcss from 'postcss';
 import { buildPackagePages } from '../../../../../sdk/memstack-plugin-sdk/buildPages.mjs';
 
 const directory = fileURLToPath(new URL('.', import.meta.url));
-const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
 const packageTheme = await readFile(resolve(directory, 'packageTheme.css'), 'utf8');
 
 await buildPackagePages({
@@ -29,9 +28,6 @@ await buildPackagePages({
       name: 'package-tailwind',
       setup(build) {
         const require = createRequire(import.meta.url);
-        build.onResolve({ filter: /^@memstack\/plugin-sdk\/page$/ }, () => ({
-          path: join(repoRoot, 'sdk/memstack-plugin-sdk/src/page/index.ts'),
-        }));
         build.onResolve(
           { filter: /^(react|react-dom|react-i18next|react-router-dom|i18next)(\/.*)?$/ },
           ({ path }) => ({ path: require.resolve(path) }),

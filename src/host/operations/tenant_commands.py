@@ -85,6 +85,7 @@ async def _run_tenant_guest(
         command_id=command_id,
         operation=operation,
         approved_permissions=frozenset(pkg.approved_permissions),
+        tenant_scope=True,
     )
     return await run_agent_command(
         ctx, operation, inputs, None, grant=grant, witness=live_witness(ctx, pkg.plugin_id)
@@ -110,14 +111,19 @@ async def tenant_command(
         identify_signed_operation(pkg, command=command_id)
         inputs = dict(c.payload) if payload is None else payload
         validate_command_document(c.input_schema, inputs, "input_schema")
-        from src.host.operations.guest_lookup import agent_guest, business_guest
+        from src.host.operations.command_binding import bind_command
 
-        business = business_guest(pkg.plugin_id, c)
-        operation = agent_guest(pkg.plugin_id, c)
-        if operation or business:
+        binding = bind_command(pkg.plugin_id, pkg.contribution.schema_id, c)
+        if binding.executor in {"agent", "business"}:
             audit.executor = "application"
             result = await _run_tenant_guest(
-                ctx, pkg, command_id, operation, business, inputs, payload
+                ctx,
+                pkg,
+                command_id,
+                binding.operation if binding.executor == "agent" else None,
+                binding.operation if binding.executor == "business" else None,
+                inputs,
+                payload,
             )
         elif c.host_operation:
             if resolver := getattr(
@@ -151,7 +157,10 @@ async def tenant_command(
                     )
         else:
             result = await with_wasm_runtime(
-                pkg, lambda runtime: runtime.invoke(pkg.plugin_id, ctx.scope, c.tool, inputs)
+                pkg,
+                lambda runtime: runtime.invoke(
+                    pkg.plugin_id, ctx.scope, c.tool, binding.tool_input(inputs, ctx.scope)
+                ),
             )
         validate_command_document(c.output_schema, result, "output_schema")
         return result

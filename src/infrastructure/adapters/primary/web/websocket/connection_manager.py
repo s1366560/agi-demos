@@ -128,6 +128,9 @@ class ConnectionManager:
                     extra={"session_id": session_id},
                 )
 
+        from src.infrastructure.adapters.primary.web.websocket.topics import get_topic_manager
+
+        await get_topic_manager().unsubscribe_all(session_id)
         await self.dispatcher_manager.cleanup_session(session_id)
         total_sessions = len(self.active_connections)
         logger.info(f"[WS] Session {session_id[:8]}... disconnected. Total: {total_sessions}")

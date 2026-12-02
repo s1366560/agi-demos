@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Search, X, ChevronUp, ChevronDown } from 'lucide-react';
 
-import type { TimelineEvent } from '@memstack/plugin-sdk/page';
+import type { TimelineEvent } from '@memstack/agent-page-adapter';
 
 interface ChatSearchProps {
   timeline: TimelineEvent[];

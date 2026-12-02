@@ -5,9 +5,9 @@
  * Handles IndexedDB persistence, LRU cache eviction, and beforeunload flushing.
  */
 
-import { saveConversationState } from '@memstack/plugin-sdk/page';
+import { saveConversationState } from '@memstack/agent-page-adapter';
 
-import type { ConversationState } from '@memstack/plugin-sdk/page';
+import type { ConversationState } from '@memstack/agent-page-adapter';
 
 /**
  * Maximum number of conversation states to keep in memory.

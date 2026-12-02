@@ -307,7 +307,7 @@ describe('a page that opens an address', () => {
     const openUrl = vi.fn();
     const page = asking(navigable, { openUrl });
     expect(await page.ask({ method: 'openUrl', url })).toEqual([
-      { id: '1', type: 'error', error: 'page_navigation_denied' },
+      { id: '1', type: 'error', error: 'page_navigation_denied', code: 'page_navigation_denied' },
     ]);
     expect(openUrl).not.toHaveBeenCalled();
     page.disconnect();
@@ -316,7 +316,7 @@ describe('a page that opens an address', () => {
   it('is refused when the workbench has no way to open one', async () => {
     const page = asking(navigable);
     expect(await page.ask({ method: 'openUrl', url: 'https://example.com' })).toEqual([
-      { id: '1', type: 'error', error: 'page_navigation_denied' },
+      { id: '1', type: 'error', error: 'page_navigation_denied', code: 'page_navigation_denied' },
     ]);
     page.disconnect();
   });
@@ -448,7 +448,7 @@ describe('a page that hands over a file', () => {
   ])('is refused when made like %j', async (request) => {
     const page = await offering();
     expect(await page.ask({ method: 'saveFile', ...request })).toEqual([
-      { id: '1', type: 'error', error: 'page_request_invalid' },
+      { id: '1', type: 'error', error: 'page_request_invalid', code: 'page_request_invalid' },
     ]);
     expect(page.saveFile).not.toHaveBeenCalled();
     page.disconnect();
@@ -457,7 +457,7 @@ describe('a page that hands over a file', () => {
   it('is refused when the workbench has no way to save one', async () => {
     const page = asking(navigable);
     expect(await page.ask({ method: 'saveFile', name: 'a.txt', content: { text: 'x' } })).toEqual([
-      { id: '1', type: 'error', error: 'page_export_unavailable' },
+      { id: '1', type: 'error', error: 'page_export_unavailable', code: 'page_export_unavailable' },
     ]);
     page.disconnect();
   });
@@ -489,7 +489,7 @@ describe('a page that prints a document', () => {
     const printPdf = vi.fn();
     const page = asking(navigable, { printPdf });
     expect(await page.ask({ method: 'printPdf', ...request })).toEqual([
-      { id: '1', type: 'error', error: 'page_request_invalid' },
+      { id: '1', type: 'error', error: 'page_request_invalid', code: 'page_request_invalid' },
     ]);
     expect(printPdf).not.toHaveBeenCalled();
     page.disconnect();
@@ -498,7 +498,7 @@ describe('a page that prints a document', () => {
   it('is refused when the workbench has no printer', async () => {
     const page = asking(navigable);
     expect(await page.ask({ method: 'printPdf', name: 'a.pdf', html: '<p/>' })).toEqual([
-      { id: '1', type: 'error', error: 'page_export_unavailable' },
+      { id: '1', type: 'error', error: 'page_export_unavailable', code: 'page_export_unavailable' },
     ]);
     page.disconnect();
   });

@@ -5,7 +5,7 @@ import { I18nextProvider } from 'react-i18next';
 import { WorkspaceGroupChatPanel } from '../web/components/chat/WorkspaceGroupChatPanel';
 import en from '../web/locales/en-US.json';
 import zh from '../web/locales/zh-CN.json';
-import { darkTheme, lightTheme } from '@memstack/plugin-sdk/page';
+import { darkTheme, lightTheme } from '@memstack/plugin-sdk/page-core';
 import type { RichPageContext } from '../../../../../sdk/memstack-plugin-sdk/src/pageRuntime';
 import { useHostAppearance } from './useHostAppearance';
 import { selectWorkspace, useWorkspaceStore } from './groupChatStore';

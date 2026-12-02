@@ -8,12 +8,35 @@ importers:
 
   .:
     devDependencies:
+      '@memstack/agent-page-adapter':
+        specifier: workspace:^
+        version: link:plugins/business/agent/ui/page-adapter
+      '@memstack/plugin-sdk':
+        specifier: workspace:^
+        version: link:sdk/memstack-plugin-sdk
       ts-morph:
         specifier: ^27.0.2
         version: 27.0.2
       typescript:
         specifier: 5.9.3
         version: 5.9.3
+
+  plugins/business/agent/ui/page-adapter:
+    dependencies:
+      '@memstack/page-core':
+        specifier: workspace:^
+        version: link:../../../../../sdk/memstack-plugin-sdk/src/page/core
+
+  sdk/memstack-plugin-sdk:
+    dependencies:
+      '@memstack/agent-page-adapter':
+        specifier: workspace:^
+        version: link:../../plugins/business/agent/ui/page-adapter
+      '@memstack/page-core':
+        specifier: workspace:^
+        version: link:src/page/core
+
+  sdk/memstack-plugin-sdk/src/page/core: {}
 
 packages:
 

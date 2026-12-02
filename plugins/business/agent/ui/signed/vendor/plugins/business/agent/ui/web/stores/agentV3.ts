@@ -1,4 +1,4 @@
-import { onTenantScopeRetired } from '@memstack/plugin-sdk/page';
+import { onTenantScopeRetired } from '@memstack/agent-page-adapter';
 import { retireTenantAgent } from './retireTenantAgent';
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
@@ -8,7 +8,7 @@ import {
   createDefaultConversationState,
   getHITLSummaryFromState,
   HITLSummary,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 import { createActiveConversationActions } from './agent/activeConversationActions';
 import { createConversationLifecycleActions } from './agent/conversationLifecycleActions';

@@ -1,5 +1,5 @@
 # Generated from shared/schemas/plugins/contributions.schema.json.
-# Schema SHA-256: 1c21b1df7f9b878176238d38736b66ec899fa6cd00dd24ae7f76275eafd43a8f
+# Schema SHA-256: 3d7a848ed0b17e538a282c8b777fba0beda8ac220e52446a1f199c87578952dc
 # Do not edit by hand; run scripts/generate_contribution_manifest.py.
 
 from __future__ import annotations
@@ -113,6 +113,7 @@ class Command:
     scope: CommandScope
     tool: str
     accepts_input: bool | None = None
+    subscribes: tuple[str, ...] | None = None
     permissions: tuple[str, ...]
     host_capabilities: tuple[str, ...]
     payload: Mapping[str, Any]

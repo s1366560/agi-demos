@@ -37,6 +37,7 @@ async function importArchive() {
 type NpmRelease = { packageName: string; version: string };
 
 export function PackageManagement({
+  authorityKey,
   tenant,
   project,
   canManage,
@@ -45,6 +46,7 @@ export function PackageManagement({
   full = false,
   locale = document.documentElement.lang,
 }: {
+  authorityKey?: string | undefined;
   tenant: string;
   project: string | null;
   canManage: boolean;
@@ -176,6 +178,7 @@ export function PackageManagement({
           {t.backToMarket}
         </button>
         <RichPackagePages
+          authorityKey={authorityKey}
           scope={{ tenantId: tenant, projectId: scopeProject }}
           pluginId={plugin ?? undefined}
           target="desktop-renderer"

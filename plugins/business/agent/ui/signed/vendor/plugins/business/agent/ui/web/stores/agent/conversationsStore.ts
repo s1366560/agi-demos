@@ -1,4 +1,4 @@
-import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
+import { getWebOperationAvailabilityV2 } from '@memstack/agent-page-adapter';
 /**
  * Conversations Store - Split from monolithic agent store.
  *
@@ -28,14 +28,14 @@ import { getWebOperationAvailabilityV2 } from '@memstack/plugin-sdk/page';
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 
-import { DEFAULT_GENERAL_AGENT_ID } from '@memstack/plugin-sdk/page';
+import { DEFAULT_GENERAL_AGENT_ID } from '@memstack/agent-page-adapter';
 import { agentService } from '../../../../../../../../chatContextAuthority';
 
 import type {
   Conversation,
   ConversationStatus,
   CreateConversationRequest,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 
 /**
  * Conversations Store State

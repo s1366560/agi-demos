@@ -6,12 +6,14 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from functools import cache
 from importlib.resources import files
 from typing import Any
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
+from .generated_contributions import EventContract, EventMode
 from .rich_pages import RichPage, parse_rich_pages
 
 CONTRIBUTION_SCHEMA = "memstack.plugin.contributions/1"
@@ -121,6 +123,7 @@ class CommandContribution:
     permissions: frozenset[str]
     kind: str = "tool"
     host_capabilities: frozenset[str] = frozenset()
+    subscribes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -144,8 +147,8 @@ class ContributionDocument:
     scope_tenant_id: str | None = None
     scope_project_id: str | None = None
     scope_session_id: str | None = None
-    event_emits: tuple[str, ...] = ()
-    event_handles: tuple[str, ...] = ()
+    event_emits: tuple[EventContract, ...] = ()
+    event_handles: tuple[EventContract, ...] = ()
     config_schema: dict[str, Any] = field(default_factory=dict)
 
 
@@ -163,25 +166,19 @@ class ScanEvidence:
     report_digest: str | None = None
 
 
-_VALIDATOR: Draft202012Validator | None = None
-
-
+@cache
 def _manifest_validator() -> Draft202012Validator:
-    global _VALIDATOR
-    if _VALIDATOR is not None:
-        return _VALIDATOR
     try:
         schema = json.loads(
             files("memstack_plugin_sdk")
             .joinpath("contributions.schema.json")
             .read_text(encoding="utf-8")
         )
-        _VALIDATOR = Draft202012Validator(schema)
+        return Draft202012Validator(schema)
     except (OSError, json.JSONDecodeError, SchemaError) as error:
         raise ContractError(
             "contribution_schema", "contribution manifest schema is unavailable"
         ) from error
-    return _VALIDATOR
 
 
 def _validate_manifest_v2(payload: dict[str, Any]) -> None:
@@ -190,14 +187,21 @@ def _validate_manifest_v2(payload: dict[str, Any]) -> None:
         raise ContractError("contribution_schema", errors[0].message)
 
 
-def _event_names(value: object) -> tuple[str, ...]:
+def _event_contracts(value: object) -> tuple[EventContract, ...]:
     if not isinstance(value, list):
         return ()
-    names: list[str] = []
-    for item in value:
-        if isinstance(item, dict) and isinstance(item.get("event"), str):
-            names.append(item["event"])
-    return tuple(names)
+    contracts = tuple(
+        EventContract(
+            event=item["event"],
+            mode=EventMode(item["mode"]),
+            payload_schema=item["payload_schema"],
+            result_schema=item["result_schema"],
+        )
+        for item in value
+    )
+    if len({item.event for item in contracts}) != len(contracts):
+        raise ContractError("contribution_schema", "event names must be unique per direction")
+    return contracts
 
 
 def parse_contribution(
@@ -314,8 +318,8 @@ def _manifest_fields(payload: dict[str, Any], *, strict: bool, schema_id: str) -
         "scope_tenant_id": _optional_identifier(scope, "tenant_id"),
         "scope_project_id": _optional_identifier(scope, "project_id"),
         "scope_session_id": _optional_identifier(scope, "session_id"),
-        "event_emits": _event_names(events.get("emits")),
-        "event_handles": _event_names(events.get("handles")),
+        "event_emits": _event_contracts(events.get("emits")),
+        "event_handles": _event_contracts(events.get("handles")),
         "config_schema": config_payload if isinstance(config_payload, dict) else {},
     }
 
@@ -518,6 +522,7 @@ def _command(
         permissions=permissions,
         kind=str(kind),
         host_capabilities=capabilities,
+        subscribes=tuple(value.get("subscribes", ())) if strict else (),
     )
 
 

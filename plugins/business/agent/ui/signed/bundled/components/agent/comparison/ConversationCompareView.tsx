@@ -12,7 +12,7 @@ import { GitCompareArrows, X, MessageSquare } from 'lucide-react';
 
 import { agentService } from '../../../../chatContextAuthority';
 
-import type { Conversation, TimelineEvent } from '@memstack/plugin-sdk/page';
+import type { Conversation, TimelineEvent } from '@memstack/agent-page-adapter';
 
 interface SimpleMessage {
   id: string;

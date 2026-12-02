@@ -48,6 +48,26 @@ function harness(status = 200) {
     },
   };
 }
+test('conditional reads are scoped to signed package directories', () => {
+  const { authorizePackageEndpoint } = require(
+    `${root}/apps/desktop/electron/main/cloudPluginSettingsEndpointPolicy.js`,
+  );
+  const revision = 'ab'.repeat(32);
+  const read = (path) => authorizePackageEndpoint({ method: 'GET' }, new URL(path, 'https://cloud.test'));
+  const project = '/api/v1/platform-plugins/v2/optional-business/';
+  const tenant = '/api/v1/tenant-packages/';
+  for (const [base, scopeQuery] of [[project, 'tenant_id=t&project_id=p'], [tenant, 'tenant_id=t']]) {
+    assert.ok(read(base + '?' + scopeQuery));
+    assert.ok(read(base + '?' + scopeQuery + '&known_revision=' + revision));
+    for (const value of ['', 'ab', revision.toUpperCase(), revision + '&known_revision=' + revision]) {
+      assert.equal(read(base + '?' + scopeQuery + '&known_revision=' + value), null);
+    }
+    assert.equal(read(base + 'npm/catalog?' + scopeQuery + '&known_revision=' + revision), null);
+    assert.equal(read(base + 'agent?' + scopeQuery + '&known_revision=' + revision), null);
+  }
+  assert.equal(read(project + '?tenant_id=t&known_revision=' + revision), null);
+  assert.equal(read(tenant + '?tenant_id=t&project_id=p&known_revision=' + revision), null);
+});
 test('all declared cloud marketplace and instance client operations reach the scoped API', async () => {
   const h = harness();
   const transport = async (path, options) =>

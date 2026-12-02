@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef } from 'react';
 
-import type { SkillResponse, SlashItem } from '@memstack/plugin-sdk/page';
+import type { SkillResponse, SlashItem } from '@memstack/agent-page-adapter';
 
 import type { SlashCommandDropdownHandle } from '../SlashCommandDropdown';
 

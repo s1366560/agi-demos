@@ -78,6 +78,17 @@ async def test_independent_billing_approval_before_first_project(
         return enabled.json()
 
     a = await select_release("1.2.0", 0)
+    initial_directory = (await api.get(BASE + "/", params=scope)).json()
+    assert initial_directory["items"][0]["actual_digest"] == a["actual_digest"]
+    repeat = (
+        await api.get(BASE + "/", params={**scope, "known_revision": initial_directory["revision"]})
+    ).json()
+    assert repeat == {
+        "revision": initial_directory["revision"],
+        "principal_id": initial_directory["principal_id"],
+        "unchanged": True,
+    }
+
     b = await select_release("1.2.1", a["desired_revision"])
     approved = await test_db.get(
         TenantPluginRelease, (scope["tenant_id"], "memstack-billing", "1.2.1")

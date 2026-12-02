@@ -191,11 +191,11 @@ def test_package_cannot_grant_itself_a_host_capability() -> None:
         }
     ]
     document["commands"] = [command]
-    from src.infrastructure.plugins.v2.project_plugin_package import _check_command_powers
+    from src.host.operations.command_binding import bind_command
 
     parsed = _parse(document)
-    with pytest.raises(OptionalBusinessError, match="cannot grant itself"):
-        _check_command_powers(parsed)
+    with pytest.raises(OptionalBusinessError, match="no trusted provider.*app.not.a.power"):
+        bind_command("publisher.fixture", parsed.schema_id, parsed.commands[0])
     assert "app.not.a.power" not in host_capabilities()
 
 
@@ -236,7 +236,7 @@ def test_host_does_not_import_business_packages() -> None:
 
 
 def test_page_sdk_is_the_only_new_host_surface() -> None:
-    sdk = (ROOT / "sdk/memstack-plugin-sdk/src/page/index.ts").read_text(encoding="utf-8")
+    sdk = (ROOT / "sdk/memstack-plugin-sdk/src/page/core/index.ts").read_text(encoding="utf-8")
     bridge = (ROOT / "agi-stack/packages/plugin-slots/src/richPageBridge.ts").read_text()
     assert "memstack.page.handshake/1" in sdk
     assert "memstack.page.handshake/1" in bridge

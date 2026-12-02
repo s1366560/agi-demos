@@ -1,6 +1,7 @@
 import { fullDesktop } from '../desktopProfile';
 import { authorizePackageEndpoint } from './cloudPluginSettingsEndpointPolicy';
 import { readPackageCommandStream } from '../../../../packages/plugin-slots/src/packageCommandStream';
+import { pageErrorReply } from '../../../../packages/plugin-slots/src/packagePageError';
 import {
   isCloudSandboxDownloadPath,
   requireCloudSandboxFileAuthority,
@@ -68,6 +69,7 @@ type VaultBoundCloudResponsePolicy =
 export type VaultBoundCloudRequestResult = Readonly<{
   status: number;
   body: unknown;
+  packageStreamError?: ReturnType<typeof pageErrorReply>;
 }>;
 
 export type VaultBoundCloudSessionProjection = Readonly<{
@@ -365,14 +367,26 @@ export function isCancelledCloudRequest(
   );
 }
 
+class CloudScopeCheckError extends Error {
+  constructor(level: 'tenant' | 'project' | 'workspace', readonly status = 403) {
+    super(`cloud request ${level} scope mismatch`);
+  }
+}
+
 export async function settleCloudRequest<T>(operation: () => Promise<T>): Promise<
-  T | { cancelled: true; kind: 'cancelled' }
+  T | VaultBoundCloudRequestResult | { cancelled: true; kind: 'cancelled' }
 > {
   try {
     return await operation();
   } catch (error) {
     if (isIntentionalCloudCancel(error)) {
       return { cancelled: true, kind: 'cancelled' };
+    }
+    if (error instanceof CloudScopeCheckError) {
+      return { status: error.status, body: {
+        code: error.status >= 500 ? 'cloud_scope_check_unavailable' : 'cloud_request_scope_changed',
+        detail: error.message,
+      } };
     }
     throw error;
   }
@@ -385,6 +399,19 @@ export async function executeVaultBoundCloudRequest(
   dependencies.signal?.throwIfAborted();
   const request = parseRequest(input);
   const endpoint = authorizeEndpoint(request);
+  const packageStream = request.method === 'POST' &&
+    /^\/api\/v1\/(?:platform-plugins\/v2\/optional-business|tenant-packages)\/[a-z0-9][a-z0-9._-]{0,127}\/commands\?stream=true$/u.test(request.path);
+  if (packageStream) {
+    const fetch = dependencies.fetch;
+    dependencies = { ...dependencies, async fetch(url, init) {
+      try {
+        return await fetch(url, init);
+      } catch {
+        dependencies.signal?.throwIfAborted();
+        return Response.json({ code: 'package_transport_unavailable' }, { status: 503 });
+      }
+    } };
+  }
   const session = await adoptCloudSession(await dependencies.loadTrustedSession(), dependencies);
   dependencies.signal?.throwIfAborted();
   const projectCatalog = async () => {
@@ -439,9 +466,12 @@ export async function executeVaultBoundCloudRequest(
       && contextBody.detail.code === 'workspace_context_unavailable'
       && request.path.startsWith('/api/v1/tenant-packages/') && endpoint.tenantId) {
     const catalog = await tenantCatalog();
-    if (catalog.status !== 200 || !isRecord(catalog.body) || !Array.isArray(catalog.body.items)
-        || !catalog.body.items.some(item => isRecord(item) && item.tenant_id === endpoint.tenantId)) {
-      throw new Error('cloud request tenant scope mismatch');
+    if (catalog.status !== 200) return catalog;
+    if (!isRecord(catalog.body) || !Array.isArray(catalog.body.items)) {
+      throw new CloudScopeCheckError('tenant', 502);
+    }
+    if (!catalog.body.items.some(item => isRecord(item) && item.tenant_id === endpoint.tenantId)) {
+      throw new CloudScopeCheckError('tenant');
     }
     selected = {tenantId:endpoint.tenantId, projectId:null, workspaceId:null};
   } else {
@@ -481,23 +511,27 @@ export async function executeVaultBoundCloudRequest(
   const response = await authorizedFetch(
     session, fullDesktop ? activityDeliveryDependencies(request, dependencies) : dependencies, request,
   );
-  if (response.ok && request.method === 'POST' &&
-      /^\/api\/v1\/(?:platform-plugins\/v2\/optional-business|tenant-packages)\/[a-z0-9][a-z0-9._-]{0,127}\/commands\?stream=true$/u.test(request.path)) {
+  if (response.ok && packageStream) {
     const check = (value: unknown) => {
       dependencies.signal?.throwIfAborted();
       const text = JSON.stringify(value);
       if ([session.credential, dependencies.refreshState?.credential].some(key => key && text?.includes(key)))
         throw new Error('cloud response contains protected credential');
     };
-    const body = await readPackageCommandStream(response, value => {
-      check(value);
-      dependencies.onPackageProgress?.(value);
-    }, dependencies.onPackageStreamActivity).catch((error: unknown) => {
-      check(error instanceof Error ? error.message : String(error));
-      throw error;
-    });
-    check(body);
-    return {status: response.status, body};
+    try {
+      const body = await readPackageCommandStream(response, value => {
+        check(value);
+        dependencies.onPackageProgress?.(value);
+      }, dependencies.onPackageStreamActivity);
+      check(body);
+      return { status: response.status, body };
+    } catch (error) {
+      dependencies.signal?.throwIfAborted();
+      // Electron's invoke rejection drops custom Error fields. Send only the permitted error fields.
+      const failure = pageErrorReply(error);
+      check(failure);
+      return { status: response.status, body: null, packageStreamError: failure };
+    }
   }
   if (fullDesktop && request.response?.kind === 'binary' && response.ok) {
     return Object.freeze({
@@ -1619,22 +1653,22 @@ async function adoptVisibleProject(
   dependencies: VaultBoundCloudRequestDependencies,
 ): Promise<typeof context> {
   if (endpoint.tenantId !== null && endpoint.tenantId !== context.tenantId) {
-    throw new Error('cloud request tenant scope mismatch');
+    throw new CloudScopeCheckError('tenant');
   }
   if (endpoint.projectId === null || endpoint.projectId === context.projectId) return context;
   const response = await authorizedFetch(session, dependencies, {
     path: `/api/v1/projects/${encodeURIComponent(endpoint.projectId)}?tenant_id=${encodeURIComponent(context.tenantId)}`,
     method: 'GET',
   });
+  dependencies.signal?.throwIfAborted();
+  if (!response.ok) throw new CloudScopeCheckError('project', response.status);
   const body = await boundedJson(response, false, session.credential);
   dependencies.signal?.throwIfAborted();
-  if (
-    !response.ok ||
-    !isRecord(body) ||
-    body.id !== endpoint.projectId ||
-    body.tenant_id !== context.tenantId
-  ) {
-    throw new Error('cloud request project scope mismatch');
+  if (!isRecord(body) || typeof body.id !== 'string' || typeof body.tenant_id !== 'string') {
+    throw new CloudScopeCheckError('project', 502);
+  }
+  if (body.id !== endpoint.projectId || body.tenant_id !== context.tenantId) {
+    throw new CloudScopeCheckError('project');
   }
   return Object.freeze({
     tenantId: context.tenantId,
@@ -1648,13 +1682,13 @@ function assertEndpointScope(
   context: Readonly<{ tenantId: string; projectId: string | null; workspaceId: string | null }>,
 ): void {
   if (endpoint.tenantId !== null && endpoint.tenantId !== context.tenantId) {
-    throw new Error('cloud request tenant scope mismatch');
+    throw new CloudScopeCheckError('tenant');
   }
   if (endpoint.projectId !== null && endpoint.projectId !== context.projectId) {
-    throw new Error('cloud request project scope mismatch');
+    throw new CloudScopeCheckError('project');
   }
   if (endpoint.workspaceId != null && endpoint.workspaceId !== context.workspaceId) {
-    throw new Error('cloud request workspace scope mismatch');
+    throw new CloudScopeCheckError('workspace');
   }
 }
 

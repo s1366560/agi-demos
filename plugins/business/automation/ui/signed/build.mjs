@@ -7,7 +7,6 @@ import postcss from 'postcss';
 import { buildPackagePages } from '../../../../../sdk/memstack-plugin-sdk/buildPages.mjs';
 
 const directory = fileURLToPath(new URL('.', import.meta.url));
-const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
 await buildPackagePages({
   root: fileURLToPath(new URL('../../', import.meta.url)),
   sourceDirectory: 'ui/signed',
@@ -29,9 +28,6 @@ await buildPackagePages({
           'import.meta.env.VITE_DEBUG_LOGS': 'undefined',
         };
         const require = createRequire(import.meta.url);
-        build.onResolve({ filter: /^@memstack\/plugin-sdk\/page$/ }, () => ({
-          path: join(repoRoot, 'sdk/memstack-plugin-sdk/src/page/index.ts'),
-        }));
         build.onResolve(
           { filter: /^(react|react-dom|react-router-dom|react-i18next|i18next|antd)(\/.*)?$/ },
           ({ path }) => ({ path: require.resolve(path) }),

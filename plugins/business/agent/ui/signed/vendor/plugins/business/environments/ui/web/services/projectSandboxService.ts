@@ -11,9 +11,9 @@
  * @packageDocumentation
  */
 
-import { logger } from '@memstack/plugin-sdk/page';
+import { logger } from '@memstack/agent-page-adapter';
 
-import { readSandboxBytes } from '@memstack/plugin-sdk/page';
+import { readSandboxBytes } from '@memstack/agent-page-adapter';
 
 type HttpRequestConfig = { operation?: unknown; signal?: AbortSignal };
 import {

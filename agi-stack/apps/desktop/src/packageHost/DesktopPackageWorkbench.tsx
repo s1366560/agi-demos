@@ -13,6 +13,7 @@ export type DesktopPackageWorkbenchProps = {
   tenant: string;
   project: string | null;
   locale: string;
+  authorityKey?: string | undefined;
   onChanged?: () => void;
 };
 
@@ -21,6 +22,7 @@ export function DesktopPackageWorkbench({
   tenant,
   project,
   locale,
+  authorityKey,
   onChanged,
   showBack = true,
 }: DesktopPackageWorkbenchProps & { showBack?: boolean }) {
@@ -37,9 +39,10 @@ export function DesktopPackageWorkbench({
         </button>
       ) : null}
       {workbench.kind === 'market' ? (
-        <PackageManagement tenant={tenant} project={project} full canManage locale={locale} refresh={onChanged} />
+        <PackageManagement authorityKey={authorityKey} tenant={tenant} project={project} full canManage locale={locale} refresh={onChanged} />
       ) : (
         <RichPackagePages
+          authorityKey={authorityKey}
           scope={{ tenantId: tenant, projectId: workbench.route.projectId }}
           pluginId={workbench.route.pluginId}
           pathname={workbench.address}

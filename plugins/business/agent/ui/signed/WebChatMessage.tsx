@@ -3,7 +3,7 @@ import { App, Modal } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { MessageActionBar } from './views/MessageActionBar';
 import { SaveTemplateModal } from './views/SaveTemplateModal';
-import { normalizeExecutionSummary } from '@memstack/plugin-sdk/page';
+import { normalizeExecutionSummary } from '@memstack/agent-page-adapter';
 import { AssistantBubble } from '../web/chat/AssistantBubble';
 import { CodeBlock } from '../web/chat/CodeBlock';
 import { MarkdownTable } from '../web/chat/MarkdownTable';

@@ -3,13 +3,13 @@ import type {
   TenantAgentConfig,
   UpdateTenantAgentConfigRequest,
   HookCatalogEntry,
-} from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
 import type {
   TraceChainDTO,
   TenantSubAgentRunListDTO,
   TenantActiveRunCountDTO,
-} from '@memstack/plugin-sdk/page';
-import type { SystemInfoResponse } from '@memstack/plugin-sdk/page';
+} from '@memstack/agent-page-adapter';
+import type { SystemInfoResponse } from '@memstack/agent-page-adapter';
 
 export const read = <T>(view: string, signal?: AbortSignal) =>
   invoke<T>('dashboard-read', { view }, { signal });

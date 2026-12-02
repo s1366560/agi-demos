@@ -9,6 +9,7 @@ from sqlalchemy import select
 from src.host.operations.agent_package.bridge import HostBridge
 from src.infrastructure.adapters.secondary.persistence.models import (
     Conversation,
+    Project,
     UserProject,
 )
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
@@ -65,9 +66,12 @@ async def perform(bridge: HostBridge, op: str, payload: dict[str, Any]) -> dict[
         if not isinstance(title, str) or not 1 <= len(title) <= 500:
             raise OptionalBusinessError("invalid_input", "title is required")
         member = await bridge.ctx.db.scalar(
-            select(UserProject.id).where(
+            select(UserProject.id)
+            .join(Project, Project.id == UserProject.project_id)
+            .where(
                 UserProject.user_id == bridge.user_id,
                 UserProject.project_id == project_id,
+                Project.tenant_id == bridge.tenant_id,
             )
         )
         if member is None:

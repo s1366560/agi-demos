@@ -81,6 +81,13 @@ export function authorizePackageEndpoint(
           Number(body.expected_revision) >= 0) return scoped(body);
     }
   }
+  if (read && operation === '' && target.searchParams.has('known_revision')) {
+    const entries = [...target.searchParams];
+    const params = Object.fromEntries(entries);
+    if (entries.length !== Object.keys(params).length || !fields(params, [...SCOPE, 'known_revision']) ||
+        !validPackageScope(params, tenantOnly) || !/^[a-f0-9]{64}$/u.test(params.known_revision ?? '')) return null;
+    return scoped(params);
+  }
   if (read && (operation === '' || (tenantOnly && /^[a-z0-9][a-z0-9._-]{0,127}$/u.test(operation)))) {
     return validPackageScope(Object.fromEntries(target.searchParams), tenantOnly) ? queryScope(target) : null;
   }

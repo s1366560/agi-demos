@@ -68,6 +68,14 @@ def rich_page_resource(
             "bytes_base64": base64.b64encode(raw).decode("ascii"),
         }
 
+    subscriptions = {
+        command.command_id: command.subscribes
+        for command in package.contribution.commands
+        if scope == "project"
+        and command.command_id in page.commands
+        and command.subscribes
+        and command.permissions <= package.approved_permissions
+    }
     return {
         "schema": RICH_PAGE_SCHEMA,
         **page.descriptor(),
@@ -87,6 +95,7 @@ def rich_page_resource(
             )
         ),
         "commands": page.commands,
+        **({"event_subscriptions": subscriptions} if subscriptions else {}),
         "device_tools": page.device_tools,
         "entry": resource(page.entry),
         **({"resources": [resource(item) for item in page.resources]} if page.resources else {}),

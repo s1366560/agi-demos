@@ -6,8 +6,10 @@
 import {
   getWebOperationAvailabilityV2,
   runWebOperationV2,
+  retryPageSubscription,
+  subscribePageEvent,
   type WebOperationContextV2,
-} from '../operation';
+} from '@memstack/page-core';
 import { chatSocket } from '../ports';
 
 import type { ServerMessage, WebSocketStatus } from './messages';
@@ -22,12 +24,23 @@ interface Listen {
   task: Promise<void>;
 }
 
+const projectSubscriptions = new Map([
+  ['subscribe_status', 'agent.project.status'],
+  ['unsubscribe_status', 'agent.project.status'],
+  ['subscribe_lifecycle_state', 'agent.project.lifecycle'],
+  ['unsubscribe_lifecycle_state', 'agent.project.lifecycle'],
+  ['subscribe_sandbox', 'agent.project.sandbox'],
+  ['unsubscribe_sandbox', 'agent.project.sandbox'],
+]);
+
 export class PageChatSocket {
   private status: WebSocketStatus = 'disconnected';
   private readonly statusListeners = new Set<(status: WebSocketStatus) => void>();
   private readonly retiredListeners = new Set<(context: WebOperationContextV2) => void>();
   private readonly listens = new Map<string, Listen>();
+  private readonly projectListens = new Map<string, AbortController>();
   private session: AbortController | null = null;
+  private connectedBefore = false;
   private context: WebOperationContextV2 | undefined;
   private readonly onMessage?: (message: ServerMessage) => void;
   private readonly onReconnect?: () => void;
@@ -57,6 +70,8 @@ export class PageChatSocket {
     this.context = operation;
     this.setStatus('connected');
     this.emit({ type: 'connected' });
+    if (this.connectedBefore) this.onReconnect?.();
+    this.connectedBefore = true;
     return Promise.resolve();
   }
 
@@ -108,6 +123,13 @@ export class PageChatSocket {
       this.listens.delete(message.conversation_id);
       return true;
     }
+    const event = typeof type === 'string' ? projectSubscriptions.get(type) : undefined;
+    if (event && typeof type === 'string') {
+      this.projectListens.get(event)?.abort();
+      this.projectListens.delete(event);
+      if (type.startsWith('subscribe_')) this.listenProject(event);
+      return true;
+    }
     const conversationId =
       typeof message.conversation_id === 'string' ? message.conversation_id : undefined;
     void chatSocket(
@@ -119,7 +141,7 @@ export class PageChatSocket {
       {
         signal: this.session?.signal,
         onEvent: (value) => this.emit(asMessage(value)),
-      },
+      }
     )
       .then((value) => {
         if (value && typeof value === 'object') this.emit(asMessage(value));
@@ -137,39 +159,90 @@ export class PageChatSocket {
   private listen(conversationId: string, message: Record<string, unknown>): void {
     this.listens.get(conversationId)?.controller.abort();
     const controller = new AbortController();
-    const parent = this.session?.signal;
-    if (parent) {
-      if (parent.aborted) controller.abort();
-      else parent.addEventListener('abort', () => controller.abort(), { once: true });
-    }
-    const task = chatSocket(
-      {
-        action: 'subscribe',
-        conversation_id: conversationId,
-        from_time_us: typeof message.from_time_us === 'number' ? message.from_time_us : 0,
-        from_counter: typeof message.from_counter === 'number' ? message.from_counter : 0,
-      },
-      {
-        signal: controller.signal,
-        onEvent: (value) => this.emit(asMessage(value, conversationId)),
-      },
-    )
+    let time = typeof message.from_time_us === 'number' ? message.from_time_us : 0;
+    let counter = typeof message.from_counter === 'number' ? message.from_counter : 0;
+    let resumable = true;
+    const task = retryPageSubscription(controller.signal, async () => {
+      if (!resumable) throw new Error('conversation_cursor_unavailable');
+      return chatSocket(
+        {
+          action: 'subscribe',
+          conversation_id: conversationId,
+          from_time_us: time,
+          from_counter: counter,
+        },
+        {
+          signal: controller.signal,
+          onEvent: (value) => {
+            if (controller.signal.aborted) return;
+            const frame = asMessage(value, conversationId);
+            if (
+              typeof frame.event_time_us === 'number' &&
+              typeof frame.event_counter === 'number'
+            ) {
+              time = frame.event_time_us;
+              counter = frame.event_counter;
+              resumable = true;
+            } else if (frame.type !== 'accepted') {
+              resumable = false;
+            }
+            this.emit(frame);
+          },
+        }
+      );
+    })
       .then((value) => {
         if (value && typeof value === 'object') this.emit(asMessage(value, conversationId));
       })
-      .catch(() => undefined)
-      .then(() => {
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted)
+          this.emit({
+            type: 'error',
+            conversation_id: conversationId,
+            data: { message: error instanceof Error ? error.message : 'chat_subscription_failed' },
+          });
+      })
+      .finally(() => {
         if (this.listens.get(conversationId)?.controller === controller) {
           this.listens.delete(conversationId);
-          if (this.isConnected() && !controller.signal.aborted) this.onReconnect?.();
         }
       });
     this.listens.set(conversationId, { controller, task });
   }
 
+  private listenProject(event: string): void {
+    const controller = new AbortController();
+    this.projectListens.set(event, controller);
+    void subscribePageEvent('chat-socket', event, {
+      signal: controller.signal,
+      onEvent: (frame) => {
+        const message = asMessage(frame.payload);
+        this.emit({
+          ...message,
+          type: message.type === 'lifecycle_state_change' ? 'lifecycle_state' : message.type,
+          project_id: frame.project_id,
+        });
+      },
+    })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted)
+          this.emit({
+            type: 'error',
+            data: {
+              message: error instanceof Error ? error.message : 'project_subscription_failed',
+            },
+          });
+      })
+      .finally(() => {
+        if (this.projectListens.get(event) === controller) this.projectListens.delete(event);
+      });
+  }
+
   private stopListens(): void {
     for (const listen of this.listens.values()) listen.controller.abort();
     this.listens.clear();
+    for (const controller of this.projectListens.values()) controller.abort();
+    this.projectListens.clear();
   }
 
   private setStatus(status: WebSocketStatus): void {

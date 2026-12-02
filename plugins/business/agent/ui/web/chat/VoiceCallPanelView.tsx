@@ -2,7 +2,7 @@ import type React from 'react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GripHorizontal, Maximize2, Mic, MicOff, Minimize2, PhoneOff, X } from 'lucide-react';
-import { formatCallDuration } from '@memstack/plugin-sdk/page';
+import { formatCallDuration } from '@memstack/agent-page-adapter';
 
 function useDrag(ref: React.RefObject<HTMLElement | null>) {
   const posRef = useRef({ x: 0, y: 0 });

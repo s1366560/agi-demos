@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { TimelineEvent } from '@memstack/plugin-sdk/page';
+import type { TimelineEvent } from '@memstack/agent-page-adapter';
 import { replayCanvasEventsFromTimeline } from './vendor/plugins/business/agent/ui/web/stores/agent/canvasReplay';
 import type { InteractionEvent } from './useInteractions';
 

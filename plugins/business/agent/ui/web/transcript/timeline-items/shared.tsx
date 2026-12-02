@@ -8,7 +8,7 @@
 
 import { useTranslation } from 'react-i18next';
 
-import { formatDateTime, formatDistanceToNow, formatTimeOnly } from '@memstack/plugin-sdk/page';
+import { formatDateTime, formatDistanceToNow, formatTimeOnly } from '@memstack/agent-page-adapter';
 import { getOptionDescriptionText, getOptionLabelText } from '../../hitl/hitlOptionDisplay';
 
 /**
