@@ -10,21 +10,23 @@ from typing import Any, cast
 
 import pytest
 
+from plugins.business.agent.backend.builtin.attachment_application import (
+    ATTACHMENT_APPLICATION_MODULE_V2,
+    AttachmentAccessDeniedV2,
+    AttachmentApplicationServiceV2,
+    AttachmentNotFoundV2,
+)
 from src.domain.model.agent.attachment import Attachment, AttachmentPurpose, AttachmentStatus
 from src.infrastructure.adapters.primary.web.attachment_application_authority_v2 import (
     AttachmentApplicationAuthorityV2,
 )
 from src.infrastructure.adapters.primary.web.routers import attachments_upload
 from src.infrastructure.plugins.v2.artifact_content_gc_runtime import OBJECT_STORAGE_SERVICE_V2
-from src.infrastructure.plugins.v2.attachment_services import (
-    ATTACHMENT_APPLICATION_MODULE_V2,
+from src.infrastructure.plugins.v2.attachment_provider import (
     ATTACHMENT_PROVIDER_INJECT_V2,
     ATTACHMENT_PROVIDER_MODULE_V2,
     ATTACHMENT_PROVIDER_SERVICE_V2,
     ATTACHMENT_STORAGE_INJECT_V2,
-    AttachmentAccessDeniedV2,
-    AttachmentApplicationServiceV2,
-    AttachmentNotFoundV2,
 )
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
 from src.infrastructure.plugins.v2.composer import compose_profile_v2, load_profile_document_v2

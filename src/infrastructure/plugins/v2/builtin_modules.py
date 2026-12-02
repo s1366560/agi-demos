@@ -87,6 +87,9 @@ from plugins.business.agent.backend.builtin.agent_worker_runtime import (
 from plugins.business.agent.backend.builtin.ai_tool_application import (
     ai_tool_application_definition_v2,
 )
+from plugins.business.agent.backend.builtin.attachment_application import (
+    attachment_application_service_definition_v2,
+)
 from plugins.business.agent.backend.builtin.background_task_application import (
     background_task_application_definition_v2,
 )
@@ -147,7 +150,7 @@ from .artifact_content_gc_runtime import artifact_content_gc_definitions_v2
 from .artifact_content_services import artifact_content_service_definitions_v2
 from .artifact_http_services import artifact_http_service_definitions_v2
 from .artifact_lifecycle_services import artifact_lifecycle_service_definitions_v2
-from .attachment_services import attachment_service_definitions_v2
+from .attachment_provider import attachment_persistence_provider_definition_v2
 from .audit_services import audit_service_definitions_v2
 from .backend_store_services import backend_store_service_definitions_v2
 from .background_task_provider import background_task_provider_definitions_v2
@@ -435,7 +438,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         *artifact_content_service_definitions_v2(),
         *artifact_lifecycle_service_definitions_v2(),
         *artifact_http_service_definitions_v2(),
-        *attachment_service_definitions_v2(),
+        attachment_persistence_provider_definition_v2(),
+        attachment_application_service_definition_v2(),
         *cluster_service_definitions_v2(),
         *gene_service_definitions_v2(),
         tenant_skill_config_provider_definition_v2(),

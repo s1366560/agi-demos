@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:a7711c83a345ba817f057ee2573b154242f2e774c8bf907d6ad50d2368c896f0",
+        "digest": "sha256:295da94a4363ffe802a1bf48b851bfad429c97e8d4f34d90d0c77b966630f1b7",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -1605,7 +1605,7 @@
     },
     {
       "module_ref": "builtin://memstack/persistence/attachment-provider",
-      "entrypoint": "src.infrastructure.plugins.v2.attachment_services:attachment_persistence_provider_definition_v2",
+      "entrypoint": "src.infrastructure.plugins.v2.attachment_provider:attachment_persistence_provider_definition_v2",
       "targets": [
         "python"
       ],
@@ -1640,13 +1640,13 @@
       },
       "contract_digest": "sha256:9693302cfa182b32e304a1974ac43fb9d7f647b3c331032bb53c274f871c1f3c",
       "artifact": {
-        "digest": "sha256:34928979cd4265bdedd069bf03ad4180fefd1bfbdad59217843c95bfa54d6a76",
-        "source": "repo+python://src/infrastructure/plugins/v2/attachment_services.py"
+        "digest": "sha256:949317c065b9bde2c0c6d8f55cc51d860b2c91dc8fc1787d37a0f0064bba5605",
+        "source": "repo+python://src/infrastructure/plugins/v2/attachment_provider.py"
       }
     },
     {
       "module_ref": "builtin://memstack/application/attachment-services",
-      "entrypoint": "src.infrastructure.plugins.v2.attachment_services:attachment_application_service_definition_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.attachment_application:attachment_application_service_definition_v2",
       "targets": [
         "python"
       ],
@@ -1697,8 +1697,8 @@
       },
       "contract_digest": "sha256:e17734ae5ef32a09e86312cfbf257e81a72c6a3179284c252045d5f99aae6bef",
       "artifact": {
-        "digest": "sha256:34928979cd4265bdedd069bf03ad4180fefd1bfbdad59217843c95bfa54d6a76",
-        "source": "repo+python://src/infrastructure/plugins/v2/attachment_services.py"
+        "digest": "sha256:1e97f6b9d56b3c19472c97aa9680ac2b9bfcdf9a179b544b2afdea6759fc289c",
+        "source": "repo+python://plugins/business/agent/backend/builtin/attachment_application.py"
       }
     },
     {

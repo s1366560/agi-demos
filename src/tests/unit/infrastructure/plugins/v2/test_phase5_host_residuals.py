@@ -25,6 +25,7 @@ _HOST_SUBSTRATE_SOURCES = frozenset(
     {
         "repo+python://plugins/business/agent/backend/builtin/agent_canvas_tools.py",
         "repo+python://plugins/business/agent/backend/builtin/ai_tool_application.py",
+        "repo+python://plugins/business/agent/backend/builtin/attachment_application.py",
         "repo+python://plugins/business/agent/backend/builtin/background_task_application.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_capabilities.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_commands.py",
