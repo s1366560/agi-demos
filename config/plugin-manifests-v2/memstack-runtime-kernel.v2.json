@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:c88274781f448743efe5339c95a9047b2a54fa8ed96e719cd2aa06fe1b5fd6c3",
+        "digest": "sha256:975a1389c0a4a419d4dcd3dd63115237c13bd49bc0426359722664e89bca9604",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -1245,7 +1245,7 @@
       },
       "contract_digest": "sha256:4661b355f90a336a8c26ea3f9cbf11c84fb7aee80847e109245a0bbb150d739c",
       "artifact": {
-        "digest": "sha256:0d21d6f1d618e9e18bb1c8c3857922f01bed620039f7d20b34ffc1735d78d520",
+        "digest": "sha256:9f8327041f0558696a82274af7ebae68c83d55ec8b5ff91ac2bfa29c19fde645",
         "source": "repo+python://src/infrastructure/plugins/v2/agent_worker_runtime.py"
       }
     },
@@ -6513,7 +6513,7 @@
       },
       "contract_digest": "sha256:aa80f4f9257f0f04d67cdbb3a6163212875d2cbcb053203c4c8655626cbad5d3",
       "artifact": {
-        "digest": "sha256:4f8a087c2f7e5d0b84553254f3b55d928b24c0afe07e7f073b05a09616585138",
+        "digest": "sha256:280eac27f1e204d68e08e197ddcd32aa5b9c8fdd45f8f21da7ce1fbfc1c7c5c6",
         "source": "repo+python://src/infrastructure/plugins/v2/agent_graph_management_services.py"
       }
     },
@@ -6565,7 +6565,7 @@
       },
       "contract_digest": "sha256:353b3fa2f714a0e8488f3e71516fea57cc9c50e79f104edfbebb5c9ccbbe735b",
       "artifact": {
-        "digest": "sha256:4f8a087c2f7e5d0b84553254f3b55d928b24c0afe07e7f073b05a09616585138",
+        "digest": "sha256:280eac27f1e204d68e08e197ddcd32aa5b9c8fdd45f8f21da7ce1fbfc1c7c5c6",
         "source": "repo+python://src/infrastructure/plugins/v2/agent_graph_management_services.py"
       }
     },
@@ -8265,7 +8265,7 @@
     },
     {
       "module_ref": "builtin://memstack/agent/orchestration-runtime",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_orchestration_runtime:agent_orchestration_runtime_definition_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_orchestration_runtime:agent_orchestration_runtime_definition_v2",
       "targets": [
         "python"
       ],
@@ -8311,8 +8311,8 @@
       },
       "contract_digest": "sha256:1ebbc48941dde702b3e9c436d32ce2751b068751e844fdad19504c7630f8b61b",
       "artifact": {
-        "digest": "sha256:b1d059442403db1a354acdc8bb7cd8101bc9bd056e898ed7d381c09f6718fdc3",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_orchestration_runtime.py"
+        "digest": "sha256:f6bb460ae9b1f702e49cbc72b1882ab15c028c0e053eb12d42630b041c5cc150",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_orchestration_runtime.py"
       }
     },
     {
@@ -10779,7 +10779,7 @@
     },
     {
       "module_ref": "builtin://memstack/agent/lifecycle-notifier",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_lifecycle_notifier:agent_lifecycle_notifier_definition_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_lifecycle_notifier:agent_lifecycle_notifier_definition_v2",
       "targets": [
         "python"
       ],
@@ -11102,13 +11102,13 @@
       },
       "contract_digest": "sha256:4e9f9e2ba46ca8e978cb3699ab3b4d1686201f2a6917e8b9942a3f003075e84d",
       "artifact": {
-        "digest": "sha256:0939d16757c1d5f319dfc91677fec856a2622e20fd8b378734a075bdb00c8f13",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_lifecycle_notifier.py"
+        "digest": "sha256:7e71cc0649f5e658667802a152fc480dbe0919dcc4caca99df5910af84b021df",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_lifecycle_notifier.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/loop",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_loop:_apply_builtin_agent_loop_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_loop:_apply_builtin_agent_loop_v2",
       "targets": [
         "python"
       ],
@@ -11149,13 +11149,13 @@
       },
       "contract_digest": "sha256:4874c76612f591967e039cf7e4db516b4fcc93c068d16e8d7e9f1a97adeffe6a",
       "artifact": {
-        "digest": "sha256:a8e95eb753c011a7de5940cbd42aee58e7fe5cc26f529b6dbe33fd68ab244abd",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_loop.py"
+        "digest": "sha256:19b748dea068aad0986d4a53c8aa75fc3954717d1b862de5523414a6da7657f8",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_loop.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/system-prompt",
-      "entrypoint": "src.infrastructure.plugins.v2.system_prompt:_apply_system_prompt_builder_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.system_prompt:_apply_system_prompt_builder_v2",
       "targets": [
         "python"
       ],
@@ -11203,8 +11203,8 @@
       },
       "contract_digest": "sha256:450b3df4414ec93cd9e5803545c8382a6fe10fc644f008f1ae770febc7d5c0f8",
       "artifact": {
-        "digest": "sha256:af504de9768be51b31ec341431ce1b13e6f2db801c52f160b1c32c84e0306cc3",
-        "source": "repo+python://src/infrastructure/plugins/v2/system_prompt.py"
+        "digest": "sha256:b8ea69a5db39ee85567a80cab05940f33edb0c40b0dc8df48a893787ff5e1c05",
+        "source": "repo+python://plugins/business/agent/backend/builtin/system_prompt.py"
       }
     },
     {
@@ -13816,7 +13816,7 @@
     },
     {
       "module_ref": "builtin://memstack/agent/skill-evolution-lifecycle",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_lifecycle_runtime:_apply_skill_evolution_lifecycle_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_lifecycle_runtime:_apply_skill_evolution_lifecycle_v2",
       "targets": [
         "python"
       ],
@@ -13869,13 +13869,13 @@
       },
       "contract_digest": "sha256:95503e10028c08a5e8e7996b787978fef5978d70183beed8145f12a9b9f3071d",
       "artifact": {
-        "digest": "sha256:2ac45d2c2fdce18020152669fd712da73ff3b7a567ee02c1393e086bd5b7aa7e",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_lifecycle_runtime.py"
+        "digest": "sha256:8fd7a2102485cf5cadfd3938ee6224a95b34fdedbe0a79fdf934b1c7777e401d",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_lifecycle_runtime.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/conversation-title-lifecycle",
-      "entrypoint": "src.infrastructure.plugins.v2.conversation_title_lifecycle:_apply_conversation_title_lifecycle_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.conversation_title_lifecycle:_apply_conversation_title_lifecycle_v2",
       "targets": [
         "python"
       ],
@@ -13921,13 +13921,13 @@
       },
       "contract_digest": "sha256:940b513ed5973a3549ba48e0e20c961a1f458b26e66cf38d7c69a96dc67507c9",
       "artifact": {
-        "digest": "sha256:145decb3c43bd58db2c3ebdf20e6d258ef1d244dabf68e5115b931b0a882462a",
-        "source": "repo+python://src/infrastructure/plugins/v2/conversation_title_lifecycle.py"
+        "digest": "sha256:d5be65bd6a4e9cdd91dfd1a8e35e4acb14266ee36df5ded708724ee142a58474",
+        "source": "repo+python://plugins/business/agent/backend/builtin/conversation_title_lifecycle.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/memory-lifecycle",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_lifecycle_runtime:_apply_memory_lifecycle_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_lifecycle_runtime:_apply_memory_lifecycle_v2",
       "targets": [
         "python"
       ],
@@ -13986,13 +13986,13 @@
       },
       "contract_digest": "sha256:31b0b61ff6c2abd808c54f9343b46cd4dabac3e69df0b547bd9ca12475ee5fc0",
       "artifact": {
-        "digest": "sha256:2ac45d2c2fdce18020152669fd712da73ff3b7a567ee02c1393e086bd5b7aa7e",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_lifecycle_runtime.py"
+        "digest": "sha256:8fd7a2102485cf5cadfd3938ee6224a95b34fdedbe0a79fdf934b1c7777e401d",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_lifecycle_runtime.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/sisyphus/session-start",
-      "entrypoint": "src.infrastructure.plugins.v2.sisyphus_runtime:_apply_sisyphus_session_start_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.sisyphus_runtime:_apply_sisyphus_session_start_v2",
       "targets": [
         "python"
       ],
@@ -14124,13 +14124,13 @@
       },
       "contract_digest": "sha256:2d9dbaf0d5d2509af0b403021965b7a29d653a592fb2105d81f726c94cd44347",
       "artifact": {
-        "digest": "sha256:e78af99c41ba56609ee9f2a0ab571ec2129668c308aac66ec05b857dc41e398d",
-        "source": "repo+python://src/infrastructure/plugins/v2/sisyphus_runtime.py"
+        "digest": "sha256:55e6f3db003318a5486a605023ca198f99e52dc3015f3d4748fea07348a5982d",
+        "source": "repo+python://plugins/business/agent/backend/builtin/sisyphus_runtime.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/workspace/session-start",
-      "entrypoint": "src.infrastructure.plugins.v2.workspace_runtime:_apply_workspace_session_start_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.workspace_runtime:_apply_workspace_session_start_v2",
       "targets": [
         "python"
       ],
@@ -14253,13 +14253,13 @@
       },
       "contract_digest": "sha256:069de18a8048398707cc5f562e431082ade282d718cacbf62d4bb32bf961261e",
       "artifact": {
-        "digest": "sha256:f129bead081802c7558531782f58ac020b7e6eb95cd18a0b5c6cfe8c70b0fa81",
-        "source": "repo+python://src/infrastructure/plugins/v2/workspace_runtime.py"
+        "digest": "sha256:890e9ff9b4e9fce0ac42b6662add0d9d56951c027c22bfaccb46b3eb49a54670",
+        "source": "repo+python://plugins/business/agent/backend/builtin/workspace_runtime.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/sisyphus/before-request",
-      "entrypoint": "src.infrastructure.plugins.v2.sisyphus_runtime:_apply_sisyphus_before_request_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.sisyphus_runtime:_apply_sisyphus_before_request_v2",
       "targets": [
         "python"
       ],
@@ -14395,13 +14395,13 @@
       },
       "contract_digest": "sha256:29e2c0b8432306acaf86adf0c811a5d04b6663e253a0458e91f4450796baeb3f",
       "artifact": {
-        "digest": "sha256:e78af99c41ba56609ee9f2a0ab571ec2129668c308aac66ec05b857dc41e398d",
-        "source": "repo+python://src/infrastructure/plugins/v2/sisyphus_runtime.py"
+        "digest": "sha256:55e6f3db003318a5486a605023ca198f99e52dc3015f3d4748fea07348a5982d",
+        "source": "repo+python://plugins/business/agent/backend/builtin/sisyphus_runtime.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/workspace/before-request",
-      "entrypoint": "src.infrastructure.plugins.v2.workspace_runtime:_apply_workspace_before_request_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.workspace_runtime:_apply_workspace_before_request_v2",
       "targets": [
         "python"
       ],
@@ -14524,13 +14524,13 @@
       },
       "contract_digest": "sha256:f663001c43941b4594df0dd76665114df89e366bec59ca1f1dcba0746f665a1d",
       "artifact": {
-        "digest": "sha256:f129bead081802c7558531782f58ac020b7e6eb95cd18a0b5c6cfe8c70b0fa81",
-        "source": "repo+python://src/infrastructure/plugins/v2/workspace_runtime.py"
+        "digest": "sha256:890e9ff9b4e9fce0ac42b6662add0d9d56951c027c22bfaccb46b3eb49a54670",
+        "source": "repo+python://plugins/business/agent/backend/builtin/workspace_runtime.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/sisyphus/after-tool-execute",
-      "entrypoint": "src.infrastructure.plugins.v2.sisyphus_runtime:_apply_sisyphus_after_tool_execute_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.sisyphus_runtime:_apply_sisyphus_after_tool_execute_v2",
       "targets": [
         "python"
       ],
@@ -14672,13 +14672,13 @@
       },
       "contract_digest": "sha256:7ac8e6c22ec3840534f3ee71a2e8662ed8a6227bfc197cacc6404ccd36e0bb76",
       "artifact": {
-        "digest": "sha256:e78af99c41ba56609ee9f2a0ab571ec2129668c308aac66ec05b857dc41e398d",
-        "source": "repo+python://src/infrastructure/plugins/v2/sisyphus_runtime.py"
+        "digest": "sha256:55e6f3db003318a5486a605023ca198f99e52dc3015f3d4748fea07348a5982d",
+        "source": "repo+python://plugins/business/agent/backend/builtin/sisyphus_runtime.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/workspace/after-tool-execute",
-      "entrypoint": "src.infrastructure.plugins.v2.workspace_runtime:_apply_workspace_after_tool_execute_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.workspace_runtime:_apply_workspace_after_tool_execute_v2",
       "targets": [
         "python"
       ],
@@ -14811,8 +14811,8 @@
       },
       "contract_digest": "sha256:a374fdfeb1dc91e853c13ce008b66dcd90e307f107d421f08c87fe47e9da7cc8",
       "artifact": {
-        "digest": "sha256:f129bead081802c7558531782f58ac020b7e6eb95cd18a0b5c6cfe8c70b0fa81",
-        "source": "repo+python://src/infrastructure/plugins/v2/workspace_runtime.py"
+        "digest": "sha256:890e9ff9b4e9fce0ac42b6662add0d9d56951c027c22bfaccb46b3eb49a54670",
+        "source": "repo+python://plugins/business/agent/backend/builtin/workspace_runtime.py"
       }
     },
     {

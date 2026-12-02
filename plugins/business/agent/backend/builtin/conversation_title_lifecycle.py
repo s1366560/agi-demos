@@ -12,21 +12,20 @@ from uuid import uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.domain.events.agent_events import AgentTitleGeneratedEvent
-
-from .agent_events import AGENT_AFTER_TURN_COMPLETE_EVENT_V2
-from .artifact_content_gc_runtime import AsyncSessionFactoryServiceV2
-from .boundary import (
+from src.infrastructure.plugins.v2.agent_events import AGENT_AFTER_TURN_COMPLETE_EVENT_V2
+from src.infrastructure.plugins.v2.artifact_content_gc_runtime import AsyncSessionFactoryServiceV2
+from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     OPERATION_IDENTITY_SERVICE_V2,
     OPERATION_METADATA_SERVICE_V2,
     bind_operation_context_v2,
     current_operation_context_v2,
 )
-from .conversation_generation_services import (
+from src.infrastructure.plugins.v2.conversation_generation_services import (
     ConversationGenerationResolverProtocolV2,
     ConversationGenerationServiceV2,
 )
-from .runtime import (
+from src.infrastructure.plugins.v2.runtime import (
     ContextV2,
     OperationContextV2,
     PluginDefinitionV2,

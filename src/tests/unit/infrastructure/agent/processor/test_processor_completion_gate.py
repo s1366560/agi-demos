@@ -4,14 +4,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_loop import (
+    AgentLoopRunContextV2,
+    BuiltinAgentLoopResolverV2,
+)
 from plugins.business.agent.engine.processor import (
     GoalCheckResult,
     ProcessorConfig,
     SessionProcessor,
-)
-from src.infrastructure.plugins.v2.agent_loop import (
-    AgentLoopRunContextV2,
-    BuiltinAgentLoopResolverV2,
 )
 
 

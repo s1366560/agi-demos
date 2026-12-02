@@ -8,14 +8,18 @@ from typing import Any, Protocol, cast, runtime_checkable
 
 from src.infrastructure.agent.memory.runtime import MemoryRuntimeProtocol
 from src.infrastructure.audit.audit_log_service import get_audit_service
-
-from .agent_events import (
+from src.infrastructure.plugins.v2.agent_events import (
     AGENT_AFTER_TURN_COMPLETE_EVENT_V2,
     AGENT_BEFORE_PROMPT_BUILD_EVENT_V2,
     AGENT_CONTEXT_OVERFLOW_EVENT_V2,
     AGENT_SKILL_TOOL_OBSERVED_EVENT_V2,
 )
-from .runtime import ContextV2, PluginDefinitionV2, RuntimeV2Error, generated_contract_digest_v2
+from src.infrastructure.plugins.v2.runtime import (
+    ContextV2,
+    PluginDefinitionV2,
+    RuntimeV2Error,
+    generated_contract_digest_v2,
+)
 
 MEMORY_LIFECYCLE_MODULE_V2 = "builtin://memstack/agent/memory-lifecycle"
 SKILL_EVOLUTION_LIFECYCLE_MODULE_V2 = "builtin://memstack/agent/skill-evolution-lifecycle"

@@ -14,13 +14,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugins.business.agent.engine.processor.processor import ProcessorConfig, SessionProcessor
-from plugins.business.agent.engine.processor.run_context import RunContext
-from src.domain.model.plugins.runtime import PluginGenerationDescriptorV2
-from src.infrastructure.plugins.v2.agent_loop import (
+from plugins.business.agent.backend.builtin.agent_loop import (
     AgentLoopRunContextV2,
     BuiltinAgentLoopResolverV2,
 )
+from plugins.business.agent.engine.processor.processor import ProcessorConfig, SessionProcessor
+from plugins.business.agent.engine.processor.run_context import RunContext
+from src.domain.model.plugins.runtime import PluginGenerationDescriptorV2
 
 # ============================================================================
 # Fixtures

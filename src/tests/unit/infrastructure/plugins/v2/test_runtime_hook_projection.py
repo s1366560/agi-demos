@@ -7,6 +7,18 @@ from pathlib import Path
 
 import pytest
 
+from plugins.business.agent.backend.builtin.sisyphus_runtime import (
+    SISYPHUS_AFTER_TOOL_EXECUTE_MODULE_V2,
+    SISYPHUS_BEFORE_REQUEST_MODULE_V2,
+    SISYPHUS_RUNTIME_MODULES_V2,
+    SISYPHUS_SESSION_START_MODULE_V2,
+)
+from plugins.business.agent.backend.builtin.workspace_runtime import (
+    WORKSPACE_AFTER_TOOL_EXECUTE_MODULE_V2,
+    WORKSPACE_BEFORE_REQUEST_MODULE_V2,
+    WORKSPACE_RUNTIME_MODULES_V2,
+    WORKSPACE_SESSION_START_MODULE_V2,
+)
 from src.domain.model.agent.config.tenant_agent_config import RuntimeHookConfig
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.plugins.v2.agent_events import (
@@ -25,18 +37,6 @@ from src.infrastructure.plugins.v2.runtime import LoaderV2, OperationContextV2
 from src.infrastructure.plugins.v2.runtime_hook_projection import (
     RuntimeHookProjectionV2Error,
     project_tenant_runtime_hooks_v2,
-)
-from src.infrastructure.plugins.v2.sisyphus_runtime import (
-    SISYPHUS_AFTER_TOOL_EXECUTE_MODULE_V2,
-    SISYPHUS_BEFORE_REQUEST_MODULE_V2,
-    SISYPHUS_RUNTIME_MODULES_V2,
-    SISYPHUS_SESSION_START_MODULE_V2,
-)
-from src.infrastructure.plugins.v2.workspace_runtime import (
-    WORKSPACE_AFTER_TOOL_EXECUTE_MODULE_V2,
-    WORKSPACE_BEFORE_REQUEST_MODULE_V2,
-    WORKSPACE_RUNTIME_MODULES_V2,
-    WORKSPACE_SESSION_START_MODULE_V2,
 )
 
 _ROOT = Path(__file__).resolve().parents[6]

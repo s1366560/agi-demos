@@ -16,11 +16,12 @@ _KERNEL = _ROOT / "config/plugin-manifests-v2/memstack-runtime-kernel.v2.json"
 _RENDERER = _ROOT / "config/plugin-manifests-v2/memstack-renderer-target-hosts.v2.json"
 _PRODUCTION_PROFILE = _ROOT / "config/plugin-profiles/memstack-production-target-hosts.v2.yaml"
 
-# Host local execution, the generation-owned job runner, and the T1a/T1b Agent
-# substrate. Product commands for these areas already run in the signed package
-# guests; these modules stay package-owned but are still injectable inside the
-# host generation while the Agent guest command ports are completed. They are
-# not a privileged ES-module channel, and no other business tree may join them.
+# Host local execution, the generation-owned job runner, and the T1a/T1b/T1c
+# Agent substrate. Product commands for these areas already run in the signed
+# package guests; these modules stay package-owned but are still injectable
+# inside the host generation while the Agent guest command ports are completed.
+# They are not a privileged ES-module channel, and no other business tree may
+# join them.
 _HOST_SUBSTRATE_SOURCES = frozenset(
     {
         "repo+python://plugins/business/agent/backend/builtin/agent_canvas_tools.py",
@@ -30,8 +31,12 @@ _HOST_SUBSTRATE_SOURCES = frozenset(
         "repo+python://plugins/business/agent/backend/builtin/agent_default_selection.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_definition.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_hitl_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_lifecycle_notifier.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_lifecycle_runtime.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_loop.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_memory_tools.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_model_awareness_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_orchestration_runtime.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_orchestration_tools.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_persisted_definition.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_routing.py",
@@ -40,12 +45,16 @@ _HOST_SUBSTRATE_SOURCES = frozenset(
         "repo+python://plugins/business/agent/backend/builtin/agent_skill_mcp_service.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_system_api_tool.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_task_session_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/conversation_title_lifecycle.py",
         "repo+python://plugins/business/agent/backend/builtin/darwinian_evolver_capability.py",
         "repo+python://plugins/business/agent/backend/builtin/docker_compose_capabilities.py",
         "repo+python://plugins/business/agent/backend/builtin/drone_capabilities.py",
         "repo+python://plugins/business/agent/backend/builtin/github_capabilities.py",
+        "repo+python://plugins/business/agent/backend/builtin/sisyphus_runtime.py",
         "repo+python://plugins/business/agent/backend/builtin/subagent_run_registry_service.py",
+        "repo+python://plugins/business/agent/backend/builtin/system_prompt.py",
         "repo+python://plugins/business/agent/backend/builtin/tool_set.py",
+        "repo+python://plugins/business/agent/backend/builtin/workspace_runtime.py",
         "repo+python://plugins/business/environments/backend/sandbox/sandbox_runtime.py",
         "repo+python://plugins/business/environments/backend/sandbox/sandbox_http_service_registry.py",
         "repo+python://plugins/business/environments/backend/sandbox/sandbox_operation_services.py",
@@ -80,9 +89,12 @@ def test_kernel_business_sources_are_only_the_host_substrates() -> None:
         for module in manifest["modules"]
         if module["module_ref"] == "builtin://memstack/agent/loop"
     )
-    assert loop["artifact"]["source"] == "repo+python://src/infrastructure/plugins/v2/agent_loop.py"
-    source = (_ROOT / "src/infrastructure/plugins/v2/agent_loop.py").read_text(encoding="utf-8")
-    assert "plugins.business" not in source
+    assert loop["artifact"]["source"] == (
+        "repo+python://plugins/business/agent/backend/builtin/agent_loop.py"
+    )
+    source = (_ROOT / "plugins/business/agent/backend/builtin/agent_loop.py").read_text(
+        encoding="utf-8"
+    )
     assert "run_native" in source
     assert manifest["plugin_id"] == "memstack-runtime-kernel"
 

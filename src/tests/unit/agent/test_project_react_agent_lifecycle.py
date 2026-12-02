@@ -11,6 +11,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_lifecycle_notifier import (
+    AGENT_LIFECYCLE_CHANGED_EVENT_V2,
+    AGENT_SUBAGENT_LIFECYCLE_EVENT_V2,
+    AgentLifecycleNotifierV2,
+)
 from plugins.business.agent.engine.react import project_react_agent as project_react_agent_module
 from plugins.business.agent.engine.react.project_react_agent import (
     ProjectAgentConfig,
@@ -19,11 +24,6 @@ from plugins.business.agent.engine.react.project_react_agent import (
 from src.configuration.config import get_settings
 from src.domain.model.plugins.runtime import PluginGenerationDescriptorV2
 from src.infrastructure.agent import core as core_package
-from src.infrastructure.plugins.v2.agent_lifecycle_notifier import (
-    AGENT_LIFECYCLE_CHANGED_EVENT_V2,
-    AGENT_SUBAGENT_LIFECYCLE_EVENT_V2,
-    AgentLifecycleNotifierV2,
-)
 from src.infrastructure.plugins.v2.runtime import ContextV2, RuntimeV2Error
 
 # The correct import path for patching is where the module imports these functions

@@ -14,12 +14,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.system_prompt import SystemPromptSectionsV2
 from plugins.business.agent.engine.processor.processor import (
     ProcessorConfig,
     SessionProcessor,
 )
 from src.infrastructure.agent.core.llm_stream import StreamEventType
-from src.infrastructure.plugins.v2.system_prompt import SystemPromptSectionsV2
 
 
 async def _fake_stream(captured: list[dict[str, Any]], _self: Any, messages, **kwargs):

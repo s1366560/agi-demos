@@ -9,11 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.plugins.v2 import skill_evolution_runtime as skill_evolution_runtime_v2
-from src.infrastructure.plugins.v2.agent_lifecycle_runtime import (
+from plugins.business.agent.backend.builtin.agent_lifecycle_runtime import (
     MEMORY_LIFECYCLE_MODULE_V2,
 )
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.plugins.v2 import skill_evolution_runtime as skill_evolution_runtime_v2
 from src.infrastructure.plugins.v2.agent_runtime_dispatcher import PinnedAgentRuntimeDispatcherV2
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2

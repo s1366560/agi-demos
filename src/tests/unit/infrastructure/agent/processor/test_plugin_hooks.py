@@ -8,6 +8,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_loop import (
+    AgentLoopRunContextV2,
+    BuiltinAgentLoopResolverV2,
+)
+from plugins.business.agent.backend.builtin.system_prompt import (
+    SYSTEM_PROMPT_SECTIONS_SERVICE_V2,
+    SystemPromptSectionsV2,
+)
 from plugins.business.agent.engine.processor.processor import (
     ProcessorConfig,
     SessionProcessor,
@@ -15,18 +23,10 @@ from plugins.business.agent.engine.processor.processor import (
 )
 from src.infrastructure.agent.core.message import ToolPart, ToolState
 from src.infrastructure.agent.tools.result import ToolResult
-from src.infrastructure.plugins.v2.agent_loop import (
-    AgentLoopRunContextV2,
-    BuiltinAgentLoopResolverV2,
-)
 from src.infrastructure.plugins.v2.agent_runtime_dispatcher import (
     AgentRuntimeDispatchResultV2,
 )
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
-from src.infrastructure.plugins.v2.system_prompt import (
-    SYSTEM_PROMPT_SECTIONS_SERVICE_V2,
-    SystemPromptSectionsV2,
-)
 
 
 class _NativeLoop:

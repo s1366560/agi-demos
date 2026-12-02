@@ -1112,7 +1112,7 @@ class TestV2LifecycleRegistration:
     """Verify skill evolution is owned by the V2 lifecycle definition."""
 
     def test_skill_evolution_lifecycle_definition_is_declared(self) -> None:
-        from src.infrastructure.plugins.v2.agent_lifecycle_runtime import (
+        from plugins.business.agent.backend.builtin.agent_lifecycle_runtime import (
             SKILL_EVOLUTION_LIFECYCLE_MODULE_V2,
             agent_lifecycle_definitions_v2,
         )

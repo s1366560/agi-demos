@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.system_prompt import SystemPromptSectionsV2
 from plugins.business.agent.engine.processor.processor import (
     ProcessorConfig,
     ProcessorResult,
@@ -25,7 +26,6 @@ from src.infrastructure.agent.workspace.runtime_role_contract import (
     WORKSPACE_TOOL_MODE_KEY,
     WORKSPACE_TOOL_MODE_TASK_LEDGER_ONLY,
 )
-from src.infrastructure.plugins.v2.system_prompt import SystemPromptSectionsV2
 
 _RE = SessionProcessor._DELEGATE_ESCALATE_RE
 

@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.plugins.v2.agent_orchestration_runtime import (
+from plugins.business.agent.backend.builtin.agent_orchestration_runtime import (
     AGENT_ORCHESTRATION_RUNTIME_MODULE_V2,
 )
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.plugins.v2.agent_worker_runtime import AGENT_WORKER_RUNTIME_MODULE_V2
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
@@ -188,7 +188,7 @@ def test_agent_data_planes_bind_generation_redis_factory_without_core_static_rea
 
     for relative_path in (
         "plugins/business/agent/engine/react/project_react_agent.py",
-        "src/infrastructure/plugins/v2/agent_orchestration_runtime.py",
+        "plugins/business/agent/backend/builtin/agent_orchestration_runtime.py",
     ):
         source = (_ROOT / relative_path).read_text(encoding="utf-8")
         assert "agent_worker_state import get_redis_client" not in source

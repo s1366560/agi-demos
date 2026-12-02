@@ -4,9 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from plugins.business.agent.backend.builtin.sisyphus_runtime import (
+    SISYPHUS_BEFORE_REQUEST_MODULE_V2,
+)
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_hook_catalog import runtime_hook_catalog_v2
-from src.infrastructure.plugins.v2.sisyphus_runtime import SISYPHUS_BEFORE_REQUEST_MODULE_V2
 
 
 def _fiber(

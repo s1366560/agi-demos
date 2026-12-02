@@ -42,19 +42,19 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
+from plugins.business.agent.backend.builtin.agent_lifecycle_notifier import (
+    AgentLifecycleNotifierProtocolV2,
+)
+from plugins.business.agent.backend.builtin.agent_loop import (
+    AGENT_LOOP_RESOLVER_SERVICE_V2,
+    AgentLoopResolverProtocolV2,
+)
 from src.domain.model.agent.subagent import SubAgent
 from src.domain.model.plugins.runtime import PluginGenerationDescriptorV2
 from src.infrastructure.agent.core.detached_subagent_task_supervisor import (
     DetachedSubAgentTaskSupervisor,
 )
 from src.infrastructure.agent.model_route import ModelRouteRef
-from src.infrastructure.plugins.v2.agent_lifecycle_notifier import (
-    AgentLifecycleNotifierProtocolV2,
-)
-from src.infrastructure.plugins.v2.agent_loop import (
-    AGENT_LOOP_RESOLVER_SERVICE_V2,
-    AgentLoopResolverProtocolV2,
-)
 from src.infrastructure.plugins.v2.artifact_lifecycle_projection import (
     current_artifact_lifecycle_application_service_v2,
 )
