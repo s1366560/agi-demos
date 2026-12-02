@@ -55,6 +55,7 @@ _HOST_SUBSTRATE_SOURCES = frozenset(
         "repo+python://plugins/business/agent/backend/builtin/github_capabilities.py",
         "repo+python://plugins/business/agent/backend/builtin/event_log_application.py",
         "repo+python://plugins/business/agent/backend/builtin/reflection_application.py",
+        "repo+python://plugins/business/agent/backend/builtin/tenant_skill_config_application.py",
         "repo+python://plugins/business/agent/backend/builtin/sisyphus_runtime.py",
         "repo+python://plugins/business/agent/backend/builtin/subagent_run_registry_service.py",
         "repo+python://plugins/business/agent/backend/builtin/system_prompt.py",

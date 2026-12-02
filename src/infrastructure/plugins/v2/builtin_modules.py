@@ -96,6 +96,9 @@ from plugins.business.agent.backend.builtin.subagent_run_registry_service import
     subagent_run_registry_definition_v2,
 )
 from plugins.business.agent.backend.builtin.system_prompt import builtin_system_prompt_definition_v2
+from plugins.business.agent.backend.builtin.tenant_skill_config_application import (
+    tenant_skill_config_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.tool_set import builtin_tool_set_definition_v2
 from plugins.business.agent.backend.builtin.workspace_runtime import (
     workspace_runtime_definitions_v2,
@@ -203,7 +206,7 @@ from .support_ticket_services import support_ticket_service_definitions_v2
 from .task_log_services import task_log_service_definitions_v2
 from .telemetry_runtime import TelemetryRuntimeManagerV2, telemetry_runtime_definition_v2
 from .tenant_agent_config_services import tenant_agent_config_service_definitions_v2
-from .tenant_skill_config_services import tenant_skill_config_service_definitions_v2
+from .tenant_skill_config_provider import tenant_skill_config_provider_definition_v2
 from .tenant_webhook_services import tenant_webhook_service_definitions_v2
 from .tunnel_services import tunnel_service_definitions_v2
 from .workspace_context_services import workspace_context_service_definitions_v2
@@ -429,7 +432,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         *attachment_service_definitions_v2(),
         *cluster_service_definitions_v2(),
         *gene_service_definitions_v2(),
-        *tenant_skill_config_service_definitions_v2(),
+        tenant_skill_config_provider_definition_v2(),
+        tenant_skill_config_application_definition_v2(),
         *tenant_agent_config_service_definitions_v2(),
         *admin_dlq_service_definitions_v2(),
         *tunnel_service_definitions_v2(),
