@@ -10,6 +10,10 @@ from uuid import uuid4
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.reflection_application import (
+    REFLECTION_APPLICATION_SERVICE_V2,
+    ReflectionApplicationResolverProtocolV2,
+)
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.adapters.primary.web.dependencies import get_current_user
 from src.infrastructure.adapters.secondary.persistence.database import get_db
@@ -20,9 +24,7 @@ from src.infrastructure.plugins.v2.boundary import (
     OPERATION_METADATA_SERVICE_V2,
     current_generation_v2,
 )
-from src.infrastructure.plugins.v2.reflection_services import (
-    REFLECTION_APPLICATION_SERVICE_V2,
-    ReflectionApplicationResolverProtocolV2,
+from src.infrastructure.plugins.v2.reflection_provider import (
     ReflectionApplicationServicesV2,
 )
 from src.infrastructure.plugins.v2.runtime import OperationContextV2, RuntimeV2Error

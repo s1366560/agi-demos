@@ -16,6 +16,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 
+from plugins.business.agent.backend.builtin.reflection_application import (
+    playbooks_payload,
+    verdicts_payload,
+)
 from src.infrastructure.adapters.primary.web.dependencies import get_current_user
 from src.infrastructure.adapters.primary.web.reflection_application_authority_v2 import (
     ReflectionApplicationAuthorityV2,
@@ -23,7 +27,7 @@ from src.infrastructure.adapters.primary.web.reflection_application_authority_v2
 )
 from src.infrastructure.adapters.secondary.persistence.models import User
 from src.infrastructure.i18n import gettext as _
-from src.infrastructure.plugins.v2.reflection_services import (
+from src.infrastructure.plugins.v2.reflection_provider import (
     ReflectionApplicationServicesV2,
 )
 
@@ -87,34 +91,8 @@ async def list_playbooks(
     """Return all playbooks visible to the caller for this project."""
     services = reflection_application.services
     await _ensure_member(services=services, user_id=current_user.id, project_id=project_id)
-    playbooks = await services.playbooks.find_by_project(project_id, limit=limit)
-    items = [
-        PlaybookView(
-            id=p.id,
-            project_id=p.project_id,
-            name=p.name,
-            status=p.status.value,
-            trigger={
-                "description": p.trigger.description,
-                "friction_kinds": list(p.trigger.friction_kinds),
-                "lane_transitions": [list(pair) for pair in p.trigger.lane_transitions],
-            },
-            steps=[
-                {
-                    "order": s.order,
-                    "instruction": s.instruction,
-                    "rationale": s.rationale,
-                }
-                for s in p.steps
-            ],
-            hit_count=p.hit_count,
-            last_used_at=p.last_used_at.isoformat() if p.last_used_at else None,
-            created_at=p.created_at.isoformat(),
-            updated_at=p.updated_at.isoformat(),
-        )
-        for p in playbooks
-    ]
-    return PlaybooksResponse(items=items)
+    items = await playbooks_payload(services, project_id=project_id, limit=limit)
+    return PlaybooksResponse(items=[PlaybookView.model_validate(item) for item in items])
 
 
 @router.get(
@@ -132,24 +110,8 @@ async def list_reflection_verdicts(
     """Return the most-recent reflection verdicts for this project."""
     services = reflection_application.services
     await _ensure_member(services=services, user_id=current_user.id, project_id=project_id)
-    rows = await services.verdicts.list_for_project(project_id, limit=limit)
-    items = [
-        VerdictView(
-            id=row.id,
-            project_id=row.project_id,
-            action=row.verdict.action.value,
-            playbook_id=row.verdict.playbook_id,
-            rationale=row.verdict.rationale,
-            proposed_payload=(
-                dict(row.verdict.proposed_playbook)
-                if row.verdict.proposed_playbook is not None
-                else None
-            ),
-            created_at=row.created_at.isoformat(),
-        )
-        for row in rows
-    ]
-    return VerdictsResponse(items=items)
+    items = await verdicts_payload(services, project_id=project_id, limit=limit)
+    return VerdictsResponse(items=[VerdictView.model_validate(item) for item in items])
 
 
 __all__ = ["router"]

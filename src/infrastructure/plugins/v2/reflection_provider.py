@@ -1,4 +1,4 @@
-"""Generation-owned reflection repository Provider and application Consumer seams."""
+"""Generation-owned reflection repository Provider (KEEP-HOST)."""
 
 from __future__ import annotations
 
@@ -34,8 +34,6 @@ from .runtime import (
 
 REFLECTION_PROVIDER_MODULE_V2 = "builtin://memstack/persistence/reflection-provider"
 REFLECTION_PROVIDER_SERVICE_V2 = "service:persistence.reflection-provider"
-REFLECTION_APPLICATION_MODULE_V2 = "builtin://memstack/application/reflection-services"
-REFLECTION_APPLICATION_SERVICE_V2 = "service:application.reflection-services"
 REFLECTION_PROVIDER_INJECT_V2 = "provider"
 _OPERATION_DB_SESSION_SERVICE_V2 = "service:operation.db-session"
 
@@ -83,13 +81,6 @@ class ReflectionServiceFactoryProtocolV2(Protocol):
     def build(self, operation: OperationContextV2) -> ReflectionApplicationServicesV2: ...
 
 
-@runtime_checkable
-class ReflectionApplicationResolverProtocolV2(Protocol):
-    """Application-facing resolver injected through a declared service alias."""
-
-    def resolve(self, operation: OperationContextV2) -> ReflectionApplicationServicesV2: ...
-
-
 @dataclass(frozen=True, kw_only=True)
 class SqlReflectionServiceFactoryV2:
     """Build reflection services from the operation's exact AsyncSession."""
@@ -110,16 +101,6 @@ class SqlReflectionServiceFactoryV2:
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReflectionApplicationResolverV2:
-    """Resolve operation-owned services without exposing the Provider implementation."""
-
-    provider: ReflectionServiceFactoryProtocolV2
-
-    def resolve(self, operation: OperationContextV2) -> ReflectionApplicationServicesV2:
-        return self.provider.build(operation)
-
-
 def _apply_reflection_provider_v2(
     context: ContextV2,
     config: Mapping[str, Any],
@@ -134,55 +115,22 @@ def _apply_reflection_provider_v2(
     )
 
 
-def _apply_reflection_application_v2(
-    context: ContextV2,
-    config: Mapping[str, Any],
-) -> None:
-    strategy = config.get("strategy")
-    if strategy != "operation-scoped-provider":
-        raise ValueError(
-            "reflection application resolver requires strategy operation-scoped-provider"
-        )
-    provider = context.require(REFLECTION_PROVIDER_INJECT_V2)
-    if not isinstance(provider, ReflectionServiceFactoryProtocolV2):
-        raise RuntimeV2Error(
-            "invalid_reflection_provider",
-            "reflection provider inject does not implement the factory contract",
-        )
-    _ = context.provide(
-        REFLECTION_APPLICATION_SERVICE_V2,
-        ReflectionApplicationResolverV2(provider=provider),
-        label="reflection-application",
-    )
-
-
-def reflection_service_definitions_v2() -> tuple[PluginDefinitionV2, ...]:
-    return (
-        PluginDefinitionV2(
-            module_ref=REFLECTION_PROVIDER_MODULE_V2,
-            contract_digest=generated_contract_digest_v2(REFLECTION_PROVIDER_MODULE_V2),
-            apply=_apply_reflection_provider_v2,
-        ),
-        PluginDefinitionV2(
-            module_ref=REFLECTION_APPLICATION_MODULE_V2,
-            contract_digest=generated_contract_digest_v2(REFLECTION_APPLICATION_MODULE_V2),
-            apply=_apply_reflection_application_v2,
-        ),
+def reflection_provider_definition_v2() -> PluginDefinitionV2:
+    return PluginDefinitionV2(
+        module_ref=REFLECTION_PROVIDER_MODULE_V2,
+        contract_digest=generated_contract_digest_v2(REFLECTION_PROVIDER_MODULE_V2),
+        apply=_apply_reflection_provider_v2,
     )
 
 
 __all__ = [
-    "REFLECTION_APPLICATION_MODULE_V2",
-    "REFLECTION_APPLICATION_SERVICE_V2",
     "REFLECTION_PROVIDER_INJECT_V2",
     "REFLECTION_PROVIDER_MODULE_V2",
     "REFLECTION_PROVIDER_SERVICE_V2",
     "ProjectMembershipReaderProtocolV2",
-    "ReflectionApplicationResolverProtocolV2",
-    "ReflectionApplicationResolverV2",
     "ReflectionApplicationServicesV2",
     "ReflectionServiceFactoryProtocolV2",
     "SqlProjectMembershipReaderV2",
     "SqlReflectionServiceFactoryV2",
-    "reflection_service_definitions_v2",
+    "reflection_provider_definition_v2",
 ]

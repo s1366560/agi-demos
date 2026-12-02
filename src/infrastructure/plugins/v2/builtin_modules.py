@@ -84,6 +84,9 @@ from plugins.business.agent.backend.builtin.agent_turn_services import (
 from plugins.business.agent.backend.builtin.agent_worker_runtime import (
     agent_worker_runtime_definition_v2,
 )
+from plugins.business.agent.backend.builtin.reflection_application import (
+    reflection_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.sisyphus_runtime import sisyphus_runtime_definitions_v2
 from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
     SubAgentRunRegistryFactoryV2,
@@ -172,8 +175,8 @@ from .plugin_config_services import plugin_config_service_definitions_v2
 from .project_access_services import project_access_definitions_v2
 from .project_tenant_services import project_tenant_service_definitions_v2
 from .redis_runtime import RedisRuntimeFactoryV2, redis_runtime_definition_v2
+from .reflection_provider import reflection_provider_definition_v2
 from .reflection_runtime import ReflectionRuntimeManagerV2, reflection_runtime_definition_v2
-from .reflection_services import reflection_service_definitions_v2
 from .retrieval_runtime import RetrievalRuntimeFactoryV2, retrieval_runtime_definition_v2
 from .route_effects import route_table_builder_definition_v2
 from .runtime import ContextV2, PluginDefinitionV2, generated_contract_digest_v2
@@ -552,7 +555,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         *project_access_definitions_v2(),
         *project_tenant_service_definitions_v2(),
         *cron_service_definitions_v2(),
-        *reflection_service_definitions_v2(),
+        reflection_provider_definition_v2(),
+        reflection_application_definition_v2(),
         *schema_service_definitions_v2(),
         *notification_service_definitions_v2(),
         *event_log_service_definitions_v2(),

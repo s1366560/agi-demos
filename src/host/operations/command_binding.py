@@ -39,9 +39,9 @@ class CommandBinding:
 
 def _admits_official_adapter(command: CommandContribution, operation: str) -> bool:
     if operation not in TENANT_AGENT_COMMANDS:
-        return command.host_capabilities == frozenset({operation})
+        return bool(command.host_capabilities == frozenset({operation}))
     name, permission = TENANT_AGENT_COMMANDS[operation]
-    return (
+    return bool(
         command.scope == "tenant"
         and command.command_id == name
         and command.tool == "agent." + name
