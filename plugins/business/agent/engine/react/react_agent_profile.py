@@ -90,7 +90,7 @@ async def _register_selected_agent_session(
 ) -> None:
     """Best-effort registration of the resolved agent owning a conversation."""
     try:
-        from src.infrastructure.plugins.v2.agent_worker_runtime import (
+        from plugins.business.agent.backend.builtin.agent_worker_runtime import (
             current_agent_orchestrator_v2,
         )
 

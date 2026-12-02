@@ -24,15 +24,14 @@ from src.infrastructure.adapters.secondary.sandbox.mcp_sandbox_adapter import MC
 from src.infrastructure.agent.canvas.manager import CanvasManager
 from src.infrastructure.agent.orchestration.orchestrator import AgentOrchestrator
 from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
-
-from .graph_runtime import (
+from src.infrastructure.plugins.v2.graph_runtime import (
     GraphRuntimeFactoryV2,
     GraphRuntimeLeaseV2,
     GraphRuntimeServiceV2,
     close_graph_service_v2,
 )
-from .redis_runtime import RedisRuntimeServiceV2
-from .runtime import (
+from src.infrastructure.plugins.v2.redis_runtime import RedisRuntimeServiceV2
+from src.infrastructure.plugins.v2.runtime import (
     ContextV2,
     OperationContextV2,
     PluginDefinitionV2,
@@ -41,7 +40,7 @@ from .runtime import (
 )
 
 if TYPE_CHECKING:
-    from .workspace_core_runtime import WorkspaceCoreRuntimeServiceV2
+    from src.infrastructure.plugins.v2.workspace_core_runtime import WorkspaceCoreRuntimeServiceV2
 
 AGENT_WORKER_RUNTIME_MODULE_V2 = "builtin://memstack/agent/worker-runtime"
 AGENT_WORKER_RUNTIME_SERVICE_V2 = "service:agent.worker-runtime"
@@ -113,7 +112,7 @@ class AgentWorkerRuntimeResolverV2:
 
 def current_agent_worker_runtime_services_v2() -> AgentWorkerRuntimeServicesV2:
     """Resolve worker services from the exact operation generation."""
-    from .boundary import current_operation_context_v2
+    from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
     operation = current_operation_context_v2()
     resolver = operation.require(AGENT_WORKER_RUNTIME_SERVICE_V2)
@@ -160,7 +159,7 @@ async def bind_current_agent_orchestrator_v2(
     session_turn_executor: AgentSessionTurnExecutorV2,
 ) -> AgentOrchestrator:
     """Bind and publish the exact generation's orchestrator in this operation."""
-    from .boundary import current_operation_context_v2
+    from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
     operation = current_operation_context_v2()
     services = current_agent_worker_runtime_services_v2()
@@ -192,7 +191,7 @@ async def bind_current_agent_orchestrator_v2(
 
 def current_agent_orchestrator_v2() -> AgentOrchestrator:
     """Resolve the orchestrator pinned to the current operation and generation."""
-    from .boundary import current_operation_context_v2
+    from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
     operation = current_operation_context_v2()
     orchestrator = operation.require(AGENT_OPERATION_ORCHESTRATOR_SERVICE_V2)

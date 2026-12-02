@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:975a1389c0a4a419d4dcd3dd63115237c13bd49bc0426359722664e89bca9604",
+        "digest": "sha256:bb3afc8fb8898ec42be20785ba89074ab511a4e6e71bbf43330d6abbfb1b5a25",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -1184,7 +1184,7 @@
     },
     {
       "module_ref": "builtin://memstack/agent/worker-runtime",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_worker_runtime:agent_worker_runtime_definition_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_worker_runtime:agent_worker_runtime_definition_v2",
       "targets": [
         "python"
       ],
@@ -1245,13 +1245,13 @@
       },
       "contract_digest": "sha256:4661b355f90a336a8c26ea3f9cbf11c84fb7aee80847e109245a0bbb150d739c",
       "artifact": {
-        "digest": "sha256:9f8327041f0558696a82274af7ebae68c83d55ec8b5ff91ac2bfa29c19fde645",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_worker_runtime.py"
+        "digest": "sha256:39190bbc4ec5e46253a183cc5d187605835f577d6bf3ec447ff9c4cb73ebabdb",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_worker_runtime.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/pool-runtime",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_pool_runtime:agent_pool_runtime_definition_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_pool_runtime:agent_pool_runtime_definition_v2",
       "targets": [
         "python"
       ],
@@ -1329,8 +1329,8 @@
       },
       "contract_digest": "sha256:a99e8297498d4b96554263406873e4b33acd6a995b190758247565bac83a5270",
       "artifact": {
-        "digest": "sha256:b2b2d6d4fbbae220cf16d0df197e9ac425e96d19aff38c6aa1810e226f60f6b3",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_pool_runtime.py"
+        "digest": "sha256:2802f69e6d258c0039d2f4fd7cfc704363a5817cdfd8ecbb8a51b1f7e2dc527f",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_pool_runtime.py"
       }
     },
     {
@@ -6985,7 +6985,7 @@
     },
     {
       "module_ref": "builtin://memstack/persistence/agent-recovery-stream-repository-provider",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_recovery_stream_services:_apply_agent_recovery_stream_repository_provider_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_recovery_stream_services:_apply_agent_recovery_stream_repository_provider_v2",
       "targets": [
         "python"
       ],
@@ -7020,13 +7020,13 @@
       },
       "contract_digest": "sha256:1596d54d9666ffe28507fea0ed5de59a0b141bbffe00d076cf1fed9e3b03ff44",
       "artifact": {
-        "digest": "sha256:c77fbfe8ee27fc79889ae14a68f310d2600534c4eba651ff9bb80209fa29090c",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_recovery_stream_services.py"
+        "digest": "sha256:9c0433d8ce94767b28638090c4f76f2477079ee8866a95699050d13cd71dfffe",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_recovery_stream_services.py"
       }
     },
     {
       "module_ref": "builtin://memstack/persistence/agent-turn-repository-provider",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_turn_services:_apply_agent_turn_repository_provider_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_turn_services:_apply_agent_turn_repository_provider_v2",
       "targets": [
         "python"
       ],
@@ -7061,13 +7061,13 @@
       },
       "contract_digest": "sha256:68664cd7a56ddb25e75c2d55df30d89a86be1a07a67f3cb85e4f671310e2d3eb",
       "artifact": {
-        "digest": "sha256:3bfee6632acef53d8612ee7023d3c2ce20a1bc7e62debe18da8ffe92226c1eeb",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_turn_services.py"
+        "digest": "sha256:da48c75bdf059afab97778a4657d842049ca6ae94dee14ffdf01788437a6f494",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_turn_services.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/recovery-stream",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_recovery_stream_services:_apply_agent_recovery_stream_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_recovery_stream_services:_apply_agent_recovery_stream_v2",
       "targets": [
         "python"
       ],
@@ -7118,13 +7118,13 @@
       },
       "contract_digest": "sha256:8b1cab84c152f63f1159f266f6798137a24e8979c4004b01c72fc504ab93bdda",
       "artifact": {
-        "digest": "sha256:c77fbfe8ee27fc79889ae14a68f310d2600534c4eba651ff9bb80209fa29090c",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_recovery_stream_services.py"
+        "digest": "sha256:9c0433d8ce94767b28638090c4f76f2477079ee8866a95699050d13cd71dfffe",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_recovery_stream_services.py"
       }
     },
     {
       "module_ref": "builtin://memstack/agent/turn-service",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_turn_services:_apply_agent_turn_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_turn_services:_apply_agent_turn_v2",
       "targets": [
         "python"
       ],
@@ -7175,8 +7175,8 @@
       },
       "contract_digest": "sha256:c1a4c303223c4279469c2cffa142d3c8e216924b920b1d9b11bceabb4833a38c",
       "artifact": {
-        "digest": "sha256:3bfee6632acef53d8612ee7023d3c2ce20a1bc7e62debe18da8ffe92226c1eeb",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_turn_services.py"
+        "digest": "sha256:da48c75bdf059afab97778a4657d842049ca6ae94dee14ffdf01788437a6f494",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_turn_services.py"
       }
     },
     {

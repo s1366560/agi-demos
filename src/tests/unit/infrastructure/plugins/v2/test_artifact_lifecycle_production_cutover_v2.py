@@ -32,7 +32,7 @@ _ROOT = Path(__file__).resolve().parents[6]
 _PROFILE_PATH = _ROOT / "config/plugin-profiles/memstack-default.v2.yaml"
 _MANIFEST_PATH = _ROOT / "config/plugin-manifests-v2/memstack-runtime-kernel.v2.json"
 _WORKER_STATE_MODULE = "src.infrastructure.agent.state.agent_worker_state"
-_WORKER_RUNTIME_MODULE = "src.infrastructure.plugins.v2.agent_worker_runtime"
+_WORKER_RUNTIME_MODULE = "plugins.business.agent.backend.builtin.agent_worker_runtime"
 
 
 def _worker_runtime_services(graph_service: object, redis_client: object) -> SimpleNamespace:

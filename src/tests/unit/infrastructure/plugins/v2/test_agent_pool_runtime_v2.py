@@ -14,6 +14,11 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.agent_pool_runtime import (
+    AGENT_POOL_RUNTIME_MODULE_V2,
+    AGENT_POOL_RUNTIME_SERVICE_V2,
+    AgentPoolRuntimeServiceV2,
+)
 from src.domain.model.plugins.artifact_attestation_v2 import artifact_digest_v2
 from src.domain.model.plugins.generated_v2 import (
     DataPlaneTargetV2,
@@ -49,11 +54,6 @@ from src.infrastructure.plugins.v2.agent_pool_profile import (
     AGENT_POOL_RUNTIME_ENTRY_ID_V2,
     agent_pool_runtime_matches_v2,
     project_agent_pool_runtime_v2,
-)
-from src.infrastructure.plugins.v2.agent_pool_runtime import (
-    AGENT_POOL_RUNTIME_MODULE_V2,
-    AGENT_POOL_RUNTIME_SERVICE_V2,
-    AgentPoolRuntimeServiceV2,
 )
 from src.infrastructure.plugins.v2.boundary import pin_generation_v2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2

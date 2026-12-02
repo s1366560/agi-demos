@@ -34,14 +34,14 @@ async def admit_persisted_hitl_state_v2(
             "persisted HITL state does not contain the plugin distribution to resume",
         )
 
-    from src.infrastructure.plugins.v2.agent_worker_lifecycle_transport_v2 import (
-        AgentWorkerLifecycleTransportV2,
-    )
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         agent_worker_graph_runtime_factory_v2,
         agent_worker_redis_runtime_factory_v2,
         agent_worker_sandbox_runtime_factory_v2,
         agent_worker_workspace_core_runtime_factory_v2,
+    )
+    from src.infrastructure.plugins.v2.agent_worker_lifecycle_transport_v2 import (
+        AgentWorkerLifecycleTransportV2,
     )
     from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
     from src.infrastructure.plugins.v2.runtime_host import DataPlaneGenerationAdmissionV2

@@ -5,12 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    agent_worker_redis_runtime_factory_v2,
+)
 from src.domain.events.envelope import EventEnvelope
 from src.infrastructure.adapters.secondary.messaging.redis_unified_event_bus import (
     RedisUnifiedEventBusAdapter,
-)
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
-    agent_worker_redis_runtime_factory_v2,
 )
 
 

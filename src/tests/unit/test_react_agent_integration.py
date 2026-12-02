@@ -13,6 +13,9 @@ import pytest
 from plugins.business.agent.backend.builtin.agent_skill_mcp_service import (
     SKILL_MCP_MANAGER_SERVICE_V2,
 )
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    AGENT_OPERATION_ORCHESTRATOR_SERVICE_V2,
+)
 from plugins.business.agent.backend.builtin.tool_set import (
     OPERATION_TOOL_SET_CATALOG_SERVICE_V2,
     ToolSetCatalogV2,
@@ -32,9 +35,6 @@ from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
 from src.infrastructure.plugins.v2.agent_runtime_dispatcher import (
     AgentRuntimeDispatchResultV2,
     PinnedAgentRuntimeDispatcherV2,
-)
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
-    AGENT_OPERATION_ORCHESTRATOR_SERVICE_V2,
 )
 from src.infrastructure.plugins.v2.runtime import FiberPhaseV2
 

@@ -16,12 +16,11 @@ _KERNEL = _ROOT / "config/plugin-manifests-v2/memstack-runtime-kernel.v2.json"
 _RENDERER = _ROOT / "config/plugin-manifests-v2/memstack-renderer-target-hosts.v2.json"
 _PRODUCTION_PROFILE = _ROOT / "config/plugin-profiles/memstack-production-target-hosts.v2.yaml"
 
-# Host local execution, the generation-owned job runner, and the T1a/T1b/T1c
-# Agent substrate. Product commands for these areas already run in the signed
-# package guests; these modules stay package-owned but are still injectable
-# inside the host generation while the Agent guest command ports are completed.
-# They are not a privileged ES-module channel, and no other business tree may
-# join them.
+# Host local execution, the generation-owned job runner, and the T1a-T1d Agent
+# substrate. Product commands for these areas already run in the signed package
+# guests; these modules stay package-owned but are still injectable inside the
+# host generation while the Agent guest command ports are completed. They are
+# not a privileged ES-module channel, and no other business tree may join them.
 _HOST_SUBSTRATE_SOURCES = frozenset(
     {
         "repo+python://plugins/business/agent/backend/builtin/agent_canvas_tools.py",
@@ -39,12 +38,16 @@ _HOST_SUBSTRATE_SOURCES = frozenset(
         "repo+python://plugins/business/agent/backend/builtin/agent_orchestration_runtime.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_orchestration_tools.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_persisted_definition.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_pool_runtime.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_recovery_stream_services.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_routing.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_runtime_utility_tools.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_sandbox_mcp_tools.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_skill_mcp_service.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_system_api_tool.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_task_session_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_turn_services.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_worker_runtime.py",
         "repo+python://plugins/business/agent/backend/builtin/conversation_title_lifecycle.py",
         "repo+python://plugins/business/agent/backend/builtin/darwinian_evolver_capability.py",
         "repo+python://plugins/business/agent/backend/builtin/docker_compose_capabilities.py",

@@ -347,7 +347,7 @@ class TestCanvasToolsWiring:
 
         with (
             patch(
-                "src.infrastructure.plugins.v2.agent_worker_runtime."
+                "plugins.business.agent.backend.builtin.agent_worker_runtime."
                 "current_agent_canvas_manager_v2",
                 return_value=manager,
             ),

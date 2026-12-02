@@ -1002,7 +1002,7 @@ async def test_finalize_child_session_keeps_session_mode_running() -> None:
     with (
         patch.object(execution, "_get_redis_client", new=AsyncMock(return_value=redis_client)),
         patch(
-            "src.infrastructure.plugins.v2.agent_worker_runtime.current_agent_orchestrator_v2",
+            "plugins.business.agent.backend.builtin.agent_worker_runtime.current_agent_orchestrator_v2",
             return_value=orchestrator,
         ),
         patch.object(execution, "_update_spawn_status", new=AsyncMock()) as update_status,
@@ -1051,7 +1051,7 @@ async def test_spawn_status_helpers_propagate_generation_service_errors() -> Non
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.agent_worker_runtime.current_agent_orchestrator_v2",
+            "plugins.business.agent.backend.builtin.agent_worker_runtime.current_agent_orchestrator_v2",
             side_effect=error,
         ),
         pytest.raises(RuntimeV2Error) as update_error,
@@ -1066,7 +1066,7 @@ async def test_spawn_status_helpers_propagate_generation_service_errors() -> Non
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.agent_worker_runtime.current_agent_orchestrator_v2",
+            "plugins.business.agent.backend.builtin.agent_worker_runtime.current_agent_orchestrator_v2",
             side_effect=error,
         ),
         pytest.raises(RuntimeV2Error) as resolve_error,

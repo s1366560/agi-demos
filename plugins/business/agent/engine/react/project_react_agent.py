@@ -353,12 +353,12 @@ class ProjectReActAgent:
         Returns:
             Tuple of (graph_service, redis_client, artifact_service, provider_config, llm_client)
         """
+        from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+            current_agent_worker_runtime_services_v2,
+        )
         from src.infrastructure.agent.state.agent_worker_state import (
             get_or_create_llm_client,
             get_or_create_provider_config,
-        )
-        from src.infrastructure.plugins.v2.agent_worker_runtime import (
-            current_agent_worker_runtime_services_v2,
         )
 
         worker_services = current_agent_worker_runtime_services_v2()

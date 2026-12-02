@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
     current_agent_worker_runtime_services_v2,
 )
+from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 
 type SubAgentRunRegistryResolverV2 = Callable[[], object]

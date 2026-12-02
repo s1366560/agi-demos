@@ -108,7 +108,7 @@ def get_canvas_manager() -> CanvasManager:
     if runtime_manager is not None:
         return runtime_manager
 
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         current_agent_canvas_manager_v2,
     )
 

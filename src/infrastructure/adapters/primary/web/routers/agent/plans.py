@@ -17,6 +17,9 @@ from sqlalchemy import exists, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    current_agent_worker_redis_client_v2,
+)
 from src.application.services.agent.runtime_model_route import route_from_policy
 from src.domain.model.auth.user import User
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
@@ -68,9 +71,6 @@ from src.infrastructure.adapters.secondary.persistence.terminal_hitl_run_binding
 )
 from src.infrastructure.i18n import gettext as _
 from src.infrastructure.plugins.v2.agent_turn_projection import current_agent_turn_service_v2
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
-    current_agent_worker_redis_client_v2,
-)
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     OPERATION_IDENTITY_SERVICE_V2,

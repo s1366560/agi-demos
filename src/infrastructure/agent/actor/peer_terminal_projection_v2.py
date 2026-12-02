@@ -177,12 +177,14 @@ async def project_peer_terminal_v2(
 
 async def publish_settled_peer_terminal_v2(run_id: str) -> None:
     """Resolve production authorities after settlement; ordinary conversations are unchanged."""
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+        current_agent_orchestrator_v2,
+    )
     from src.infrastructure.adapters.secondary.persistence.database import async_session_factory
     from src.infrastructure.agent.actor.execution import (
         _get_redis_client,
         _session_event_log_service_v2,
     )
-    from src.infrastructure.plugins.v2.agent_worker_runtime import current_agent_orchestrator_v2
     from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
     async with async_session_factory() as db:

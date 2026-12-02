@@ -40,7 +40,7 @@ class TestReActAgentHotPlug:
         orchestrator = SimpleNamespace(register_agent_session=AsyncMock())
 
         with patch(
-            "src.infrastructure.plugins.v2.agent_worker_runtime.current_agent_orchestrator_v2",
+            "plugins.business.agent.backend.builtin.agent_worker_runtime.current_agent_orchestrator_v2",
             return_value=orchestrator,
         ):
             await react_agent_module._register_selected_agent_session(
@@ -61,7 +61,7 @@ class TestReActAgentHotPlug:
 
         with (
             patch(
-                "src.infrastructure.plugins.v2.agent_worker_runtime.current_agent_orchestrator_v2",
+                "plugins.business.agent.backend.builtin.agent_worker_runtime.current_agent_orchestrator_v2",
                 side_effect=error,
             ),
             pytest.raises(RuntimeV2Error) as raised,

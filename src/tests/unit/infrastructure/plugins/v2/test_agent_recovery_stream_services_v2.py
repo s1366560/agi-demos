@@ -12,12 +12,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.plugins.v2 import (
-    agent_recovery_stream_services as recovery_module,
-    llm_client_service as llm_module,
-)
-from src.infrastructure.plugins.v2.agent_recovery_stream_services import (
+from plugins.business.agent.backend.builtin import agent_recovery_stream_services as recovery_module
+from plugins.business.agent.backend.builtin.agent_recovery_stream_services import (
     AGENT_RECOVERY_STREAM_LLM_CLIENTS_INJECT_V2,
     AGENT_RECOVERY_STREAM_MODULE_V2,
     AGENT_RECOVERY_STREAM_REDIS_INJECT_V2,
@@ -27,6 +23,10 @@ from src.infrastructure.plugins.v2.agent_recovery_stream_services import (
     AGENT_RECOVERY_STREAM_SERVICE_V2,
     AgentRecoveryStreamResolverV2,
     AgentRecoveryStreamServiceV2,
+)
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.plugins.v2 import (
+    llm_client_service as llm_module,
 )
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,

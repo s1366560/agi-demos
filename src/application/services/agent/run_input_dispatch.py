@@ -18,14 +18,14 @@ from typing import Any, Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    current_agent_worker_redis_client_v2,
+)
 from src.application.schemas.agent_run_authority import RunInputAck, RunInputReceipt
 from src.domain.model.agent.tool_policy import ControlMessageType
 from src.domain.ports.agent.control_channel_port import ControlMessage
 from src.infrastructure.adapters.secondary.persistence.models import AgentRunInputModel
 from src.infrastructure.agent.subagent.control_channel import RedisControlChannel
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
-    current_agent_worker_redis_client_v2,
-)
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 
 RUN_INPUT_DISPATCH_LEASE = timedelta(seconds=30)

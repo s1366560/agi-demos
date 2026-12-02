@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .runtime import (
+from src.infrastructure.plugins.v2.runtime import (
     ContextV2,
     PluginDefinitionV2,
     RuntimeV2Error,

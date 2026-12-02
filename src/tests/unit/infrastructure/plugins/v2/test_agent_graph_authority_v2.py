@@ -8,11 +8,11 @@ from typing import Any
 
 import pytest
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.state import agent_worker_state
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
     current_agent_worker_runtime_services_v2,
 )
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.agent.state import agent_worker_state
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
 from src.infrastructure.plugins.v2.composer import load_profile_document_v2

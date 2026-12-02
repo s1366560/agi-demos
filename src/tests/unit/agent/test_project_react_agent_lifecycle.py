@@ -29,7 +29,7 @@ from src.infrastructure.plugins.v2.runtime import ContextV2, RuntimeV2Error
 # The correct import path for patching is where the module imports these functions
 # For functions imported inside initialize(), we need to patch the full path
 WORKER_STATE_MODULE = "src.infrastructure.agent.state.agent_worker_state"
-WORKER_RUNTIME_MODULE = "src.infrastructure.plugins.v2.agent_worker_runtime"
+WORKER_RUNTIME_MODULE = "plugins.business.agent.backend.builtin.agent_worker_runtime"
 
 
 def _worker_runtime_services(

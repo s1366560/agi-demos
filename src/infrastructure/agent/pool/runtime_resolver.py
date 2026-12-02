@@ -6,11 +6,11 @@ from collections.abc import Callable
 from importlib import import_module
 from typing import cast
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.plugins.v2.agent_pool_runtime import (
+from plugins.business.agent.backend.builtin.agent_pool_runtime import (
     AGENT_POOL_RUNTIME_SERVICE_V2,
     AgentPoolRuntimeServiceV2,
 )
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.plugins.v2.runtime import RuntimeGenerationV2
 
 from .manager import AgentPoolManager
