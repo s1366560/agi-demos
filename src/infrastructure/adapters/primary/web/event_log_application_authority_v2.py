@@ -11,6 +11,11 @@ from uuid import uuid4
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.event_log_application import (
+    EVENT_LOG_APPLICATION_SERVICE_V2,
+    EventLogApplicationResolverProtocolV2,
+    EventLogQueryApplicationServicesV2,
+)
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.adapters.primary.web.dependencies import get_current_user
 from src.infrastructure.adapters.secondary.persistence.database import get_db
@@ -20,11 +25,6 @@ from src.infrastructure.plugins.v2.boundary import (
     OPERATION_IDENTITY_SERVICE_V2,
     OPERATION_METADATA_SERVICE_V2,
     current_generation_v2,
-)
-from src.infrastructure.plugins.v2.event_log_services import (
-    EVENT_LOG_APPLICATION_SERVICE_V2,
-    EventLogApplicationResolverProtocolV2,
-    EventLogQueryApplicationServicesV2,
 )
 from src.infrastructure.plugins.v2.runtime import OperationContextV2, RuntimeV2Error
 

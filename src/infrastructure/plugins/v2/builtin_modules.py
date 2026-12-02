@@ -84,6 +84,9 @@ from plugins.business.agent.backend.builtin.agent_turn_services import (
 from plugins.business.agent.backend.builtin.agent_worker_runtime import (
     agent_worker_runtime_definition_v2,
 )
+from plugins.business.agent.backend.builtin.event_log_application import (
+    event_log_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.reflection_application import (
     reflection_application_definition_v2,
 )
@@ -157,7 +160,7 @@ from .conversation_revision_services import conversation_revision_definitions_v2
 from .cron_services import cron_service_definitions_v2
 from .docker_monitor_runtime import docker_event_monitor_definition_v2
 from .engine_services import engine_catalog_definition_v2
-from .event_log_services import event_log_service_definitions_v2
+from .event_log_provider import event_log_provider_definition_v2
 from .gene_services import gene_service_definitions_v2
 from .graph_application_services import graph_application_service_definition_v2
 from .graph_runtime import GraphRuntimeFactoryV2, graph_runtime_definition_v2
@@ -559,7 +562,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         reflection_application_definition_v2(),
         *schema_service_definitions_v2(),
         *notification_service_definitions_v2(),
-        *event_log_service_definitions_v2(),
+        event_log_provider_definition_v2(),
+        event_log_application_definition_v2(),
         *workflow_pattern_service_definitions_v2(),
         *support_ticket_service_definitions_v2(),
         *ai_tool_service_definitions_v2(),
