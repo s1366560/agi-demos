@@ -10,6 +10,9 @@ from plugins.adapters.channels.feishu.contribution import (
     builtin_feishu_channel_adapter_definition_v2,
 )
 from plugins.business.agent.backend.builtin import agent_pool_runtime
+from plugins.business.agent.backend.builtin.acp_application import (
+    acp_read_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.agent_canvas_tools import (
     builtin_agent_canvas_tool_contribution_definition_v2,
 )
@@ -137,6 +140,7 @@ from plugins.business.environments.backend.sandbox.sandbox_runtime import (
     sandbox_service_definitions_v2,
 )
 
+from .acp_provider import acp_read_provider_definition_v2
 from .admin_dlq_services import admin_dlq_service_definitions_v2
 from .agent_binding_services import agent_binding_definition_v2
 from .agent_definition_management_services import agent_definition_management_definitions_v2
@@ -541,6 +545,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         builtin_engines_http_routes_definition_v2(),
         builtin_security_ws_http_routes_definition_v2(),
         builtin_websocket_http_routes.builtin_websocket_http_routes_definition_v2(),
+        acp_read_provider_definition_v2(),
+        acp_read_application_definition_v2(),
         builtin_acp_http_routes.builtin_acp_http_routes_definition_v2(),
         builtin_observability_http_routes.builtin_observability_http_routes_definition_v2(),
         builtin_voice_websocket_http_routes_definition_v2(),

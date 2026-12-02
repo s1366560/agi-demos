@@ -23,6 +23,7 @@ _PRODUCTION_PROFILE = _ROOT / "config/plugin-profiles/memstack-production-target
 # not a privileged ES-module channel, and no other business tree may join them.
 _HOST_SUBSTRATE_SOURCES = frozenset(
     {
+        "repo+python://plugins/business/agent/backend/builtin/acp_application.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_canvas_tools.py",
         "repo+python://plugins/business/agent/backend/builtin/ai_tool_application.py",
         "repo+python://plugins/business/agent/backend/builtin/attachment_application.py",
