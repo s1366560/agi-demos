@@ -14,6 +14,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.subagent_management_application import (
+    SubAgentAccessDeniedV2,
+    SubAgentAlreadyExistsV2,
+    SubAgentNotFoundV2,
+)
 from src.domain.model.agent.subagent import AgentModel, AgentTrigger, SubAgent
 from src.infrastructure.adapters.primary.web.dependencies import (
     get_current_user,
@@ -33,11 +38,6 @@ from src.infrastructure.adapters.secondary.persistence.database import get_db
 from src.infrastructure.adapters.secondary.persistence.models import User
 from src.infrastructure.i18n import gettext as _
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
-from src.infrastructure.plugins.v2.subagent_management_services import (
-    SubAgentAccessDeniedV2,
-    SubAgentAlreadyExistsV2,
-    SubAgentNotFoundV2,
-)
 from src.infrastructure.plugins.v2.subagent_template_management_services import (
     SubAgentTemplateAlreadyExistsV2,
     SubAgentTemplateBuiltinMutationV2,
