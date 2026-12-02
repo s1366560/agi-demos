@@ -23,6 +23,7 @@ memstack-agent-worker = "plugins.business.agent.worker:main"
 packages = [
     "plugins.business.agent",
     "plugins.business.agent.backend",
+    "plugins.business.agent.backend.builtin",
     "plugins.business.agent.engine",
     "plugins.business.agent.engine.processor",
     "plugins.business.agent.engine.react",

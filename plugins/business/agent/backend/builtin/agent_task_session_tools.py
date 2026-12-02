@@ -7,13 +7,13 @@ from types import MappingProxyType
 from typing import Any, cast
 
 from src.infrastructure.agent.core.tool_converter import convert_tools
-
-from .runtime import (
+from src.infrastructure.plugins.v2.runtime import (
     ContextV2,
     PluginDefinitionV2,
     RuntimeV2Error,
     generated_contract_digest_v2,
 )
+
 from .tool_set import (
     PreparedToolProviderV2,
     ToolContributionDisposerV2,

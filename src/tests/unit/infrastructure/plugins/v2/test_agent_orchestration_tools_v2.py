@@ -9,6 +9,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from plugins.business.agent.backend.builtin.tool_set import (
+    TOOL_SET_MODULE_V2,
+    TOOL_SET_RESOLVER_SERVICE_V2,
+    PreparedToolProviderV2,
+    ToolSetResolverProtocolV2,
+)
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.agent.orchestration.orchestrator import AgentOrchestrator
 from src.infrastructure.agent.tools.context import ToolContext
@@ -25,12 +31,6 @@ from src.infrastructure.plugins.v2.composer import compose_profile_v2, load_prof
 from src.infrastructure.plugins.v2.protocol import parse_plugin_manifest_v2
 from src.infrastructure.plugins.v2.redis_runtime import REDIS_RUNTIME_MODULE_V2
 from src.infrastructure.plugins.v2.runtime import GenerationManagerV2, LoaderV2, RuntimeV2Error
-from src.infrastructure.plugins.v2.tool_set import (
-    TOOL_SET_MODULE_V2,
-    TOOL_SET_RESOLVER_SERVICE_V2,
-    PreparedToolProviderV2,
-    ToolSetResolverProtocolV2,
-)
 from src.infrastructure.plugins.v2.workspace_wtp_publisher import (
     WORKSPACE_WTP_PUBLISHER_MODULE_V2,
 )

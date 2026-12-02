@@ -220,6 +220,7 @@ async def test_actual_v2_detached_runner_receives_remote_request_and_acknowledge
 ):
     from types import MappingProxyType
 
+    from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
     from src.domain.model.agent.subagent import SubAgent
     from src.infrastructure.agent.core.detached_subagent_task_supervisor import (
         DetachedSubAgentTaskSupervisor,
@@ -232,7 +233,6 @@ async def test_actual_v2_detached_runner_receives_remote_request_and_acknowledge
     )
     from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
     from src.infrastructure.plugins.v2.runtime_host import PlatformPluginRuntimeHostV2
-    from src.infrastructure.plugins.v2.tool_set import ToolSetV2
     from src.tests.integration.agent.test_subagent_owner_recovery_v2 import _context, _tools
     from src.tests.unit.infrastructure.agent.core import (
         test_subagent_registry_authority_v2 as setup,

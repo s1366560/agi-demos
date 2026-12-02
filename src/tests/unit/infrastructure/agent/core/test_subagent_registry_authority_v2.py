@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
 from plugins.business.agent.engine.processor.processor import ToolDefinition
 from plugins.business.agent.engine.react.react_agent import ReActAgent
 from src.domain.model.agent.subagent import SubAgent
@@ -36,7 +37,6 @@ from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_defini
 from src.infrastructure.plugins.v2.composer import ProfileDocumentV2
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_host import PlatformPluginRuntimeHostV2
-from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
 pytestmark = pytest.mark.unit
 

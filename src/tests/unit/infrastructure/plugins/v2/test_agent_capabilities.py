@@ -10,13 +10,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from plugins.business.agent.engine.react.react_agent_stream_mixin import (
-    _resolve_agent_capabilities_from_runtime_v2,
-)
-from src.domain.model.agent.skill import Skill
-from src.domain.model.agent.subagent import AgentTrigger, SubAgent
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.plugins.v2.agent_capabilities import (
+from plugins.business.agent.backend.builtin.agent_capabilities import (
     AGENT_CAPABILITY_MODULE_V2,
     AGENT_CAPABILITY_RESOLVER_SERVICE_V2,
     SKILL_CONTRIBUTION_MODULE_V2,
@@ -24,6 +18,12 @@ from src.infrastructure.plugins.v2.agent_capabilities import (
     AgentCapabilityCatalogV2,
     AgentCapabilityResolverV2,
 )
+from plugins.business.agent.engine.react.react_agent_stream_mixin import (
+    _resolve_agent_capabilities_from_runtime_v2,
+)
+from src.domain.model.agent.skill import Skill
+from src.domain.model.agent.subagent import AgentTrigger, SubAgent
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import (
     RUNTIME_BOUNDARY_MODULE_V2,
@@ -200,9 +200,7 @@ async def test_workspace_drone_and_packaged_drone_stay_distinct_sources() -> Non
     )
     _ = catalog.register_skills(
         "builtin-drone-skill",
-        lambda **_kwargs: [
-            replace(_skill("drone"), description="Packaged generation drone skill")
-        ],
+        lambda **_kwargs: [replace(_skill("drone"), description="Packaged generation drone skill")],
     )
 
     with pytest.raises(RuntimeV2Error) as error:

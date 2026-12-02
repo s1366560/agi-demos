@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from plugins.business.agent.backend.builtin.tool_set import TOOL_SET_CATALOG_SERVICE_V2
 from src.domain.model.plugins.generated_v2 import (
     DataPlaneTargetV2,
     PluginModuleV2,
@@ -17,7 +18,6 @@ from .channel_adapters import (
 )
 from .runtime import RuntimeGenerationV2
 from .runtime_context import FiberPhaseV2, RuntimeV2Error
-from .tool_set import TOOL_SET_CATALOG_SERVICE_V2
 
 _ROOT_SCOPE_V2 = ScopeV2(kind=ScopeKindV2.ROOT)
 

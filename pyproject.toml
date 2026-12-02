@@ -263,6 +263,10 @@ ignore = [
 # Sandbox plugin wrappers (closure-based, requires **kwargs: Any)
 "src/infrastructure/agent/plugins/sandbox_deps/sandbox_plugin_tool_wrapper.py" = ["ANN401"]
 
+# T1a transitional builtin bundle: these modules inherit the src/** TCH
+# suppression until the Agent package enables type-checking imports file by file.
+"plugins/business/agent/backend/builtin/**" = ["TCH"]
+
 
 # Files with intentional try-except-pass or TCH import optimization TODOs
 "src/application/services/agent/conversation_manager.py" = ["TC005"]

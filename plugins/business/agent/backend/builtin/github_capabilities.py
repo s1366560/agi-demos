@@ -18,10 +18,10 @@ from typing import TYPE_CHECKING, Any, Literal
 from src.domain.model.agent.skill import Skill
 from src.infrastructure.agent.tools.define import ToolInfo, tool_define
 from src.infrastructure.agent.tools.result import ToolResult
+from src.infrastructure.plugins.v2.packaged_skill import build_packaged_skill_v2
+from src.infrastructure.plugins.v2.runtime import ContextV2, RuntimeV2Error
 
 from .agent_capabilities import AgentCapabilityCatalogProtocolV2
-from .packaged_skill import build_packaged_skill_v2
-from .runtime import ContextV2, RuntimeV2Error
 from .tool_set import ToolSetCatalogProtocolV2, ToolSetV2
 
 if TYPE_CHECKING:

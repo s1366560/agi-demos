@@ -9,8 +9,12 @@ from typing import Any, Protocol, TypeVar, cast, runtime_checkable
 
 from src.domain.model.agent.skill import Skill
 from src.domain.model.agent.subagent import SubAgent
-
-from .runtime import ContextV2, PluginDefinitionV2, RuntimeV2Error, generated_contract_digest_v2
+from src.infrastructure.plugins.v2.runtime import (
+    ContextV2,
+    PluginDefinitionV2,
+    RuntimeV2Error,
+    generated_contract_digest_v2,
+)
 
 AGENT_CAPABILITY_MODULE_V2 = "builtin://memstack/agent/capability-set"
 SKILL_CONTRIBUTION_MODULE_V2 = "builtin://memstack/agent/skill-contribution"

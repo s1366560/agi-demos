@@ -16,13 +16,31 @@ _KERNEL = _ROOT / "config/plugin-manifests-v2/memstack-runtime-kernel.v2.json"
 _RENDERER = _ROOT / "config/plugin-manifests-v2/memstack-renderer-target-hosts.v2.json"
 _PRODUCTION_PROFILE = _ROOT / "config/plugin-profiles/memstack-production-target-hosts.v2.yaml"
 
-# Host local execution and the generation-owned job runner. Product commands for
-# these areas already run in the signed package guests; these modules stay
-# because the agent worker, sandbox HTTP routes, and episode/graph routes still
-# inject them inside the host generation. They are not a privileged ES-module
-# channel, and no other business tree may join them.
+# Host local execution, the generation-owned job runner, and the T1a Agent
+# tool/Skill substrate. Product commands for these areas already run in the
+# signed package guests; these modules stay package-owned but are still
+# injectable inside the host generation while the Agent guest command ports are
+# completed. They are not a privileged ES-module channel, and no other business
+# tree may join them.
 _HOST_SUBSTRATE_SOURCES = frozenset(
     {
+        "repo+python://plugins/business/agent/backend/builtin/agent_canvas_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_capabilities.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_custom_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_hitl_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_memory_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_model_awareness_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_orchestration_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_runtime_utility_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_sandbox_mcp_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_skill_mcp_service.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_system_api_tool.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_task_session_tools.py",
+        "repo+python://plugins/business/agent/backend/builtin/darwinian_evolver_capability.py",
+        "repo+python://plugins/business/agent/backend/builtin/docker_compose_capabilities.py",
+        "repo+python://plugins/business/agent/backend/builtin/drone_capabilities.py",
+        "repo+python://plugins/business/agent/backend/builtin/github_capabilities.py",
+        "repo+python://plugins/business/agent/backend/builtin/tool_set.py",
         "repo+python://plugins/business/environments/backend/sandbox/sandbox_runtime.py",
         "repo+python://plugins/business/environments/backend/sandbox/sandbox_http_service_registry.py",
         "repo+python://plugins/business/environments/backend/sandbox/sandbox_operation_services.py",
@@ -67,7 +85,10 @@ def test_kernel_business_sources_are_only_the_host_substrates() -> None:
 def test_desktop_production_catalog_keeps_only_the_host_renderer() -> None:
     manifest = json.loads(_RENDERER.read_text(encoding="utf-8"))
     refs = {module["module_ref"] for module in manifest["modules"]}
-    assert refs <= {"builtin://memstack/web/renderer-host", "builtin://memstack/desktop/renderer-host"}
+    assert refs <= {
+        "builtin://memstack/web/renderer-host",
+        "builtin://memstack/desktop/renderer-host",
+    }
     for module in manifest["modules"]:
         source = module["artifact"]["source"].removeprefix("repo+typescript://")
         assert "@business/" not in _import_closure(_ROOT / source)

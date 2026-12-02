@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast
 
+from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
 from src.domain.events.agent_events import (
     AgentBackgroundLaunchedEvent,
     AgentCompleteEvent,
@@ -50,7 +51,6 @@ from src.infrastructure.plugins.v2.boundary import (
     detached_operation_task_context_v2,
 )
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
-from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
 from .detached_subagent_task_supervisor import DetachedSubAgentTaskSupervisor
 from .processor import ProcessorConfig, ToolDefinition
@@ -1391,8 +1391,12 @@ class SubAgentSessionRunner:
             if await parent_chat_guard.decision("delegate", "", {}) != "allow":
                 raise RuntimeV2Error("chat_tool_permission_denied", "Chat delegation is not valid")
             await registry_call_v2(
-                session_registry, "bind_chat_permission_authority", conversation_id, run_id,
-                chat_run_id=parent_chat_guard.run_id, mode=parent_chat_guard.mode,
+                session_registry,
+                "bind_chat_permission_authority",
+                conversation_id,
+                run_id,
+                chat_run_id=parent_chat_guard.run_id,
+                mode=parent_chat_guard.mode,
             )
         parent_permission_guard = current_approved_run_guard_v2()
         if parent_permission_guard is not None:
@@ -1405,6 +1409,9 @@ class SubAgentSessionRunner:
                 approved_run_id=parent_permission_guard.run_id,
                 ceiling=parent_permission_guard.profile,
             )
+        from plugins.business.agent.backend.builtin.tool_set import (
+            bind_operation_tool_set_catalog_v2,
+        )
         from src.infrastructure.agent.core.project_package_subagents import (
             SignedProjectSubAgent,
             authorize_signed_subagent,
@@ -1413,7 +1420,6 @@ class SubAgentSessionRunner:
             bind_project_packages,
             current_package_capabilities,
         )
-        from src.infrastructure.plugins.v2.tool_set import bind_operation_tool_set_catalog_v2
 
         subagent = await authorize_signed_subagent(subagent, tenant_id, project_id)
         parent_packages = current_package_capabilities()

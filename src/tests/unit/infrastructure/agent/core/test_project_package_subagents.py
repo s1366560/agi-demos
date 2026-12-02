@@ -11,6 +11,12 @@ from memstack_plugin_sdk.contract import ContractError, parse_contribution
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from plugins.business.agent.backend.builtin.tool_set import (
+    PreparedToolProviderV2,
+    ToolSetCatalogV2,
+    bind_operation_tool_set_catalog_v2,
+    restrict_tool_set_v2,
+)
 from src.domain.events.agent_events import AgentTextEndEvent
 from src.domain.model.agent.spawn_policy import SpawnPolicy
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
@@ -30,12 +36,6 @@ from src.infrastructure.plugins.v2.boundary import (
 )
 from src.infrastructure.plugins.v2.runtime import OperationContextV2, RuntimeV2Error
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
-from src.infrastructure.plugins.v2.tool_set import (
-    PreparedToolProviderV2,
-    ToolSetCatalogV2,
-    bind_operation_tool_set_catalog_v2,
-    restrict_tool_set_v2,
-)
 from src.tests.unit.infrastructure.agent.core.test_react_agent_runtime_profile import (
     _make_agent,
     _make_react_agent,

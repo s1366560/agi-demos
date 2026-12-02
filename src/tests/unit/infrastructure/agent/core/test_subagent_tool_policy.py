@@ -4,6 +4,7 @@ from types import MappingProxyType
 
 import pytest
 
+from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
 from src.domain.model.agent.subagent import AgentTrigger, SubAgent
 from src.domain.model.agent.tool_policy import ToolPolicy, ToolPolicyPrecedence
 from src.domain.model.plugins.runtime import PluginGenerationDescriptorV2
@@ -14,7 +15,6 @@ from src.infrastructure.agent.core.subagent_tools import (
     SubAgentToolBuilder,
     SubAgentToolBuilderDeps,
 )
-from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
 
 def _make_subagent(**overrides: object) -> SubAgent:

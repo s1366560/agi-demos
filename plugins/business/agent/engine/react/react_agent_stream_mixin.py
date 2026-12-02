@@ -23,6 +23,13 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from uuid import uuid4
 
+from plugins.business.agent.backend.builtin.tool_set import (
+    ToolSetContributionCatalogProtocolV2,
+    ToolSetV2,
+    bind_operation_tool_set_catalog_v2,
+    bind_prepared_tool_provider_v2,
+    restrict_tool_set_v2,
+)
 from src.domain.events.agent_events import (
     AgentCompleteEvent,
     AgentContextCompressedEvent,
@@ -70,13 +77,6 @@ from src.infrastructure.plugins.v2.agent_operation_tool_contributions import (
     parse_skill_mcp_configs_v2,
 )
 from src.infrastructure.plugins.v2.runtime_context import RuntimeV2Error
-from src.infrastructure.plugins.v2.tool_set import (
-    ToolSetContributionCatalogProtocolV2,
-    ToolSetV2,
-    bind_operation_tool_set_catalog_v2,
-    bind_prepared_tool_provider_v2,
-    restrict_tool_set_v2,
-)
 
 from .react_agent_profile import (
     _register_selected_agent_session,
@@ -90,6 +90,7 @@ from .react_agent_tool_policy import (
 if TYPE_CHECKING:
     import asyncio
 
+    from plugins.business.agent.backend.builtin.agent_capabilities import AgentCapabilitySetV2
     from plugins.business.agent.engine.processor import (
         ProcessorConfig,
         SessionProcessor,
@@ -97,7 +98,6 @@ if TYPE_CHECKING:
     )
     from src.domain.model.agent.skill import Skill
     from src.infrastructure.agent.skill import SkillProtocol
-    from src.infrastructure.plugins.v2.agent_capabilities import AgentCapabilitySetV2
 
 logger = logging.getLogger(__name__)
 
@@ -223,11 +223,11 @@ def _resolve_current_tools_from_runtime_v2(
     operation_catalog: ToolSetContributionCatalogProtocolV2,
 ) -> ToolSetV2:
     """Resolve tools through the required service in the pinned v2 operation."""
-    from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
-    from src.infrastructure.plugins.v2.tool_set import (
+    from plugins.business.agent.backend.builtin.tool_set import (
         TOOL_SET_RESOLVER_SERVICE_V2,
         ToolSetResolverProtocolV2,
     )
+    from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
     operation = current_operation_context_v2()
     resolver = operation.require(TOOL_SET_RESOLVER_SERVICE_V2)
@@ -345,7 +345,7 @@ async def _resolve_agent_capabilities_from_runtime_v2(
     project_id: str,
 ) -> AgentCapabilitySetV2:
     """Resolve Skills and SubAgents through the required pinned v2 service."""
-    from src.infrastructure.plugins.v2.agent_capabilities import (
+    from plugins.business.agent.backend.builtin.agent_capabilities import (
         AGENT_CAPABILITY_RESOLVER_SERVICE_V2,
         AgentCapabilityResolverProtocolV2,
     )
@@ -1984,7 +1984,7 @@ class StreamMixin:
         is_forced: bool = cast("bool", skill_state["is_forced"])
         should_inject_prompt: bool = cast("bool", skill_state["should_inject_prompt"])
 
-        from src.infrastructure.plugins.v2.agent_skill_mcp_service import (
+        from plugins.business.agent.backend.builtin.agent_skill_mcp_service import (
             SKILL_MCP_MANAGER_SERVICE_V2,
         )
 

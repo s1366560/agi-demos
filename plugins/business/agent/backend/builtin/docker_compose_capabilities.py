@@ -18,10 +18,10 @@ from typing import TYPE_CHECKING, Any
 from src.domain.model.agent.skill import Skill
 from src.infrastructure.agent.tools.define import ToolInfo, tool_define
 from src.infrastructure.agent.tools.result import ToolResult
+from src.infrastructure.plugins.v2.packaged_skill import build_packaged_skill_v2
+from src.infrastructure.plugins.v2.runtime import ContextV2, RuntimeV2Error
 
 from .agent_capabilities import AgentCapabilityCatalogProtocolV2
-from .packaged_skill import build_packaged_skill_v2
-from .runtime import ContextV2, RuntimeV2Error
 from .tool_set import ToolSetCatalogProtocolV2, ToolSetV2
 
 if TYPE_CHECKING:
@@ -822,12 +822,8 @@ def _apply_docker_compose_tool_contribution_v2(
             "invalid_service_implementation",
             "Docker Compose contribution received an invalid tool catalog",
         )
-    contribution_config = {
-        key: value for key, value in config.items() if key != "source_id"
-    }
-    defaults = MappingProxyType(
-        {**_DOCKER_COMPOSE_PROFILE_DEFAULTS_V2, **contribution_config}
-    )
+    contribution_config = {key: value for key, value in config.items() if key != "source_id"}
+    defaults = MappingProxyType({**_DOCKER_COMPOSE_PROFILE_DEFAULTS_V2, **contribution_config})
     capability = DockerComposeToolCapabilityV2(source_id=source_id, defaults=defaults)
     _ = context.provide(
         DOCKER_COMPOSE_TOOL_SERVICE_V2,

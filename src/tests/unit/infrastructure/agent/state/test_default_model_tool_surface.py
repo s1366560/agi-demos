@@ -7,32 +7,36 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_canvas_tools import AGENT_CANVAS_TOOL_NAMES_V2
+from plugins.business.agent.backend.builtin.agent_hitl_tools import AGENT_HITL_TOOL_NAMES_V2
+from plugins.business.agent.backend.builtin.agent_memory_tools import AGENT_MEMORY_TOOL_NAMES_V2
+from plugins.business.agent.backend.builtin.agent_model_awareness_tools import (
+    AGENT_MODEL_AWARENESS_TOOL_NAMES_V2,
+)
+from plugins.business.agent.backend.builtin.agent_orchestration_tools import (
+    _AGENT_ORCHESTRATION_TOOLS_V2,
+)
+from plugins.business.agent.backend.builtin.agent_runtime_utility_tools import (
+    AGENT_ENV_VAR_TOOL_NAMES_V2,
+    AGENT_MCP_REGISTRATION_TOOL_NAMES_V2,
+    AGENT_SKILL_MANAGEMENT_TOOL_NAMES_V2,
+    AGENT_WEB_TOOL_NAMES_V2,
+)
+from plugins.business.agent.backend.builtin.agent_system_api_tool import (
+    AGENT_SYSTEM_API_TOOL_NAME_V2,
+)
+from plugins.business.agent.backend.builtin.agent_task_session_tools import (
+    AGENT_CRON_TOOL_NAMES_V2,
+    AGENT_PEER_SESSION_TOOL_NAMES_V2,
+    AGENT_SESSION_STATUS_TOOL_NAMES_V2,
+    AGENT_TODO_TOOL_NAMES_V2,
+)
 from plugins.business.agent.engine.react.react_agent_tool_policy import (
     filter_non_workspace_conversation_tools,
 )
 from src.application.services.chat_run_tool_permission_v2 import ChatRunToolPermissionV2
 from src.infrastructure.agent.permission.rules import classify_sandbox_tool_permission
 from src.infrastructure.agent.state import agent_worker_state as worker
-from src.infrastructure.plugins.v2.agent_canvas_tools import AGENT_CANVAS_TOOL_NAMES_V2
-from src.infrastructure.plugins.v2.agent_hitl_tools import AGENT_HITL_TOOL_NAMES_V2
-from src.infrastructure.plugins.v2.agent_memory_tools import AGENT_MEMORY_TOOL_NAMES_V2
-from src.infrastructure.plugins.v2.agent_model_awareness_tools import (
-    AGENT_MODEL_AWARENESS_TOOL_NAMES_V2,
-)
-from src.infrastructure.plugins.v2.agent_orchestration_tools import _AGENT_ORCHESTRATION_TOOLS_V2
-from src.infrastructure.plugins.v2.agent_runtime_utility_tools import (
-    AGENT_ENV_VAR_TOOL_NAMES_V2,
-    AGENT_MCP_REGISTRATION_TOOL_NAMES_V2,
-    AGENT_SKILL_MANAGEMENT_TOOL_NAMES_V2,
-    AGENT_WEB_TOOL_NAMES_V2,
-)
-from src.infrastructure.plugins.v2.agent_system_api_tool import AGENT_SYSTEM_API_TOOL_NAME_V2
-from src.infrastructure.plugins.v2.agent_task_session_tools import (
-    AGENT_CRON_TOOL_NAMES_V2,
-    AGENT_PEER_SESSION_TOOL_NAMES_V2,
-    AGENT_SESSION_STATUS_TOOL_NAMES_V2,
-    AGENT_TODO_TOOL_NAMES_V2,
-)
 
 pytestmark = pytest.mark.unit
 

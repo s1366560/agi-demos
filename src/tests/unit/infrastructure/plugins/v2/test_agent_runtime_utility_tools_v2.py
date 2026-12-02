@@ -8,15 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from plugins.business.agent.engine.react.react_agent_stream_mixin import (
-    _resolve_current_tools_from_runtime_v2,
-)
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.core.tool_converter import convert_tools
-from src.infrastructure.agent.plugins.selection_pipeline import ToolSelectionContext
-from src.infrastructure.agent.prompts.tool_summaries import TOOL_ORDER, TOOL_SUMMARIES
-from src.infrastructure.agent.tools.skill_sync import make_skill_sync_tool
-from src.infrastructure.plugins.v2.agent_runtime_utility_tools import (
+from plugins.business.agent.backend.builtin.agent_runtime_utility_tools import (
     AGENT_ENV_VAR_TOOL_NAMES_V2,
     AGENT_ENV_VAR_TOOLS_MODULE_V2,
     AGENT_ENV_VAR_TOOLS_SOURCE_V2,
@@ -30,6 +22,18 @@ from src.infrastructure.plugins.v2.agent_runtime_utility_tools import (
     AGENT_WEB_TOOLS_MODULE_V2,
     AGENT_WEB_TOOLS_SOURCE_V2,
 )
+from plugins.business.agent.backend.builtin.tool_set import (
+    TOOL_SET_MODULE_V2,
+    ToolSetCatalogV2,
+)
+from plugins.business.agent.engine.react.react_agent_stream_mixin import (
+    _resolve_current_tools_from_runtime_v2,
+)
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.agent.core.tool_converter import convert_tools
+from src.infrastructure.agent.plugins.selection_pipeline import ToolSelectionContext
+from src.infrastructure.agent.prompts.tool_summaries import TOOL_ORDER, TOOL_SUMMARIES
+from src.infrastructure.agent.tools.skill_sync import make_skill_sync_tool
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import (
     RUNTIME_BOUNDARY_MODULE_V2,
@@ -43,10 +47,6 @@ from src.infrastructure.plugins.v2.skill_repository_services import (
     SKILL_REPOSITORY_APPLICATION_SERVICE_V2,
     SKILL_REPOSITORY_PROVIDER_MODULE_V2,
     SKILL_VERSION_REPOSITORY_PROVIDER_MODULE_V2,
-)
-from src.infrastructure.plugins.v2.tool_set import (
-    TOOL_SET_MODULE_V2,
-    ToolSetCatalogV2,
 )
 
 _ROOT = Path(__file__).resolve().parents[6]

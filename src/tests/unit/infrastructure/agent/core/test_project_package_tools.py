@@ -9,6 +9,11 @@ import pytest
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from plugins.business.agent.backend.builtin.tool_set import (
+    PreparedToolProviderV2,
+    ToolSetCatalogV2,
+    bind_operation_tool_set_catalog_v2,
+)
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.adapters.secondary.persistence.models import (
     AgentRunAuthorityModel,
@@ -25,11 +30,6 @@ from src.infrastructure.plugins.v2.boundary import (
 )
 from src.infrastructure.plugins.v2.runtime import OperationContextV2, RuntimeV2Error
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
-from src.infrastructure.plugins.v2.tool_set import (
-    PreparedToolProviderV2,
-    ToolSetCatalogV2,
-    bind_operation_tool_set_catalog_v2,
-)
 from src.tests.unit.infrastructure.plugins.v2.test_runtime import (
     _definition,
     _entry,

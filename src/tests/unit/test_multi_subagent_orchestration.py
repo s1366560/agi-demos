@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
 from src.domain.model.agent.subagent import SubAgent
 from src.domain.model.agent.subagent_result import SubAgentResult
 from src.domain.model.plugins.runtime import PluginGenerationDescriptorV2
@@ -20,7 +21,6 @@ from src.infrastructure.agent.core.subagent_tool_set_v2 import InheritedToolSetV
 from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
 from src.infrastructure.agent.subagent.task_decomposer import SubTask
 from src.infrastructure.plugins.v2.runtime import FiberPhaseV2, RuntimeV2Error
-from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
 
 class _FakeForkedOperationV2:

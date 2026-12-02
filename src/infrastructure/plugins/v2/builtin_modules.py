@@ -9,6 +9,45 @@ from typing import TYPE_CHECKING, Any
 from plugins.adapters.channels.feishu.contribution import (
     builtin_feishu_channel_adapter_definition_v2,
 )
+from plugins.business.agent.backend.builtin.agent_canvas_tools import (
+    builtin_agent_canvas_tool_contribution_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_capabilities import (
+    builtin_agent_capability_definition_v2,
+    builtin_skill_contribution_v2,
+    builtin_subagent_contribution_v2,
+)
+from plugins.business.agent.backend.builtin.agent_custom_tools import (
+    builtin_agent_custom_tool_contribution_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_hitl_tools import (
+    builtin_agent_hitl_tool_contribution_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_memory_tools import (
+    builtin_agent_memory_tool_contribution_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_model_awareness_tools import (
+    builtin_agent_model_awareness_tool_contribution_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_orchestration_tools import (
+    builtin_agent_orchestration_tool_contribution_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_runtime_utility_tools import (
+    builtin_agent_runtime_utility_tool_contribution_definitions_v2,
+)
+from plugins.business.agent.backend.builtin.agent_sandbox_mcp_tools import (
+    builtin_agent_sandbox_mcp_tool_contribution_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_skill_mcp_service import (
+    builtin_skill_mcp_manager_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_system_api_tool import (
+    builtin_agent_system_api_tool_contribution_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_task_session_tools import (
+    builtin_agent_task_session_tool_contribution_definitions_v2,
+)
+from plugins.business.agent.backend.builtin.tool_set import builtin_tool_set_definition_v2
 from plugins.business.automation.backend.workflow_pattern_services import (
     workflow_pattern_service_definitions_v2,
 )
@@ -30,17 +69,10 @@ from plugins.business.environments.backend.sandbox.sandbox_runtime import (
 
 from .admin_dlq_services import admin_dlq_service_definitions_v2
 from .agent_binding_services import agent_binding_definition_v2
-from .agent_canvas_tools import builtin_agent_canvas_tool_contribution_definition_v2
-from .agent_capabilities import (
-    builtin_agent_capability_definition_v2,
-    builtin_skill_contribution_v2,
-    builtin_subagent_contribution_v2,
-)
 from .agent_commands import (
     builtin_agent_command_catalog_definition_v2,
     builtin_agent_command_contribution_definition_v2,
 )
-from .agent_custom_tools import builtin_agent_custom_tool_contribution_definition_v2
 from .agent_default_selection import builtin_agent_default_selection_definition_v2
 from .agent_definition import (
     builtin_agent_definition_contribution_v2,
@@ -51,24 +83,16 @@ from .agent_event_query_services import agent_event_query_service_definitions_v2
 from .agent_execution_query_services import agent_execution_query_service_definitions_v2
 from .agent_execution_resume_services import agent_execution_resume_definition_v2
 from .agent_graph_management_services import agent_graph_management_definitions_v2
-from .agent_hitl_tools import builtin_agent_hitl_tool_contribution_definition_v2
 from .agent_lifecycle_notifier import (
     AgentLifecycleConnectionManagerV2,
     agent_lifecycle_notifier_definition_v2,
 )
 from .agent_lifecycle_runtime import agent_lifecycle_definitions_v2
 from .agent_loop import builtin_agent_loop_definition_v2
-from .agent_memory_tools import builtin_agent_memory_tool_contribution_definition_v2
 from .agent_message_history_services import agent_message_history_service_definitions_v2
-from .agent_model_awareness_tools import (
-    builtin_agent_model_awareness_tool_contribution_definition_v2,
-)
 from .agent_orchestration_runtime import (
     AgentOrchestratorFactoryV2,
     agent_orchestration_runtime_definition_v2,
-)
-from .agent_orchestration_tools import (
-    builtin_agent_orchestration_tool_contribution_definition_v2,
 )
 from .agent_persisted_definition import builtin_agent_persisted_definition_contribution_v2
 from .agent_recovery_stream_services import agent_recovery_stream_service_definitions_v2
@@ -77,18 +101,7 @@ from .agent_runtime_dispatcher import (
     AGENT_RUNTIME_DISPATCHER_SERVICE_V2,
     PinnedAgentRuntimeDispatcherV2,
 )
-from .agent_runtime_utility_tools import (
-    builtin_agent_runtime_utility_tool_contribution_definitions_v2,
-)
-from .agent_sandbox_mcp_tools import (
-    builtin_agent_sandbox_mcp_tool_contribution_definition_v2,
-)
-from .agent_skill_mcp_service import builtin_skill_mcp_manager_definition_v2
 from .agent_subagent_control_services import agent_subagent_control_definition_v2
-from .agent_system_api_tool import builtin_agent_system_api_tool_contribution_definition_v2
-from .agent_task_session_tools import (
-    builtin_agent_task_session_tool_contribution_definitions_v2,
-)
 from .agent_turn_services import agent_turn_service_definitions_v2
 from .agent_worker_runtime import agent_worker_runtime_definition_v2
 from .agent_workflow_status_services import agent_workflow_status_definition_v2
@@ -170,7 +183,6 @@ from .telemetry_runtime import TelemetryRuntimeManagerV2, telemetry_runtime_defi
 from .tenant_agent_config_services import tenant_agent_config_service_definitions_v2
 from .tenant_skill_config_services import tenant_skill_config_service_definitions_v2
 from .tenant_webhook_services import tenant_webhook_service_definitions_v2
-from .tool_set import builtin_tool_set_definition_v2
 from .tunnel_services import tunnel_service_definitions_v2
 from .workspace_context_services import workspace_context_service_definitions_v2
 from .workspace_contract_actor_services import (

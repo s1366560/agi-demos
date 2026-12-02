@@ -28,12 +28,12 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
+    from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
     from plugins.business.agent.engine.processor import ToolDefinition
     from src.domain.model.agent.agent_definition import Agent
     from src.domain.model.agent.skill import Skill
     from src.domain.model.agent.subagent import SubAgent
     from src.domain.model.agent.tenant_agent_config import TenantAgentConfig
-    from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
 logger = logging.getLogger(__name__)
 

@@ -58,6 +58,11 @@ def test_all_explicit_agent_service_versions_match_actual_production_contracts()
 
 
 async def test_actual_scoped_loader_builds_prompt_and_tool_resolvers_without_external_resources():
+    from plugins.business.agent.backend.builtin.tool_set import (
+        TOOL_SET_RESOLVER_SERVICE_V2,
+        PreparedToolProviderV2,
+        ToolSetResolverProtocolV2,
+    )
     from plugins.business.environments.backend.sandbox.sandbox_runtime import (
         SANDBOX_RUNTIME_SERVICE_V2,
     )
@@ -77,11 +82,6 @@ async def test_actual_scoped_loader_builds_prompt_and_tool_resolvers_without_ext
         SYSTEM_PROMPT_SECTIONS_SERVICE_V2,
         SystemPromptBuilderProtocolV2,
         SystemPromptSectionsProtocolV2,
-    )
-    from src.infrastructure.plugins.v2.tool_set import (
-        TOOL_SET_RESOLVER_SERVICE_V2,
-        PreparedToolProviderV2,
-        ToolSetResolverProtocolV2,
     )
 
     snapshot = _snapshot()

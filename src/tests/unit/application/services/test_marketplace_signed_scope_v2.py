@@ -179,6 +179,7 @@ async def test_actual_signed_python_service_drains_disappears_and_recovers(  # n
 
     from fastapi import FastAPI
 
+    from plugins.business.agent.backend.builtin.tool_set import TOOL_SET_CATALOG_SERVICE_V2
     from src.application.services import scoped_installed_bundle_loader_v2
     from src.infrastructure.adapters.primary.web.startup.plugin_runtime_v2 import (
         initialize_plugin_runtime_v2,
@@ -189,7 +190,6 @@ async def test_actual_signed_python_service_drains_disappears_and_recovers(  # n
     )
     from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
     from src.infrastructure.plugins.v2.protocol import parse_bundle_manifest_v2
-    from src.infrastructure.plugins.v2.tool_set import TOOL_SET_CATALOG_SERVICE_V2
     from src.infrastructure.plugins.v2.wasm_tool_runtime import prepare_wasm_operation_tools_v2
 
     fixture = Path("src/tests/unit/infrastructure/plugins/v2/fixtures/signed_wasm_marker")

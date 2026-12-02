@@ -18,6 +18,7 @@ from memstack_plugin_sdk.pack import build
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from plugins.business.agent.backend.builtin.tool_set import bind_operation_tool_set_catalog_v2
 from src.domain.llm_providers.llm_types import LLMConfig
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.adapters.secondary.persistence.models import (
@@ -35,7 +36,6 @@ from src.infrastructure.plugins.v2.boundary import (
     bind_operation_context_v2,
 )
 from src.infrastructure.plugins.v2.runtime import OperationContextV2
-from src.infrastructure.plugins.v2.tool_set import bind_operation_tool_set_catalog_v2
 from src.infrastructure.security.encryption_service import get_encryption_service
 from src.tests.unit.infrastructure.plugins.v2.test_runtime import (
     _definition,
