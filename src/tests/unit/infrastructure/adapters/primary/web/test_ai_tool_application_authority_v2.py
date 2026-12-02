@@ -182,7 +182,9 @@ async def test_optimize_content_resolves_client_through_v2_service() -> None:
 
 
 async def test_unavailable_v2_client_preserves_public_501() -> None:
-    from src.infrastructure.plugins.v2.ai_tool_services import AiToolClientUnavailableV2
+    from plugins.business.agent.backend.builtin.ai_tool_application import (
+        AiToolClientUnavailableV2,
+    )
 
     services = SimpleNamespace(resolve_client=AsyncMock(side_effect=AiToolClientUnavailableV2))
 
