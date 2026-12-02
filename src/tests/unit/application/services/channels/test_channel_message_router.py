@@ -1271,11 +1271,11 @@ async def test_invoke_agent_pins_channel_turn_with_persisted_identity_and_messag
     host = PlatformPluginRuntimeHostV2(builtin_runtime_definitions_v2())
     with (
         patch(
-            "src.infrastructure.plugins.v2.agent_routing._build_binding_repository_v2",
+            "plugins.business.agent.backend.builtin.agent_routing._build_binding_repository_v2",
             return_value=binding_repository,
         ),
         patch(
-            "src.infrastructure.plugins.v2.agent_persisted_definition._build_agent_registry_v2"
+            "plugins.business.agent.backend.builtin.agent_persisted_definition._build_agent_registry_v2"
         ) as build_persisted_registry,
     ):
         await host.bootstrap(

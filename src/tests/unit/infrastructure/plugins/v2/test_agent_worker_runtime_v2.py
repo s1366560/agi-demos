@@ -11,6 +11,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
+    SUBAGENT_RUN_REGISTRY_MODULE_V2,
+)
 from plugins.business.agent.engine.react import react_agent_profile, react_agent_prompt_mixin
 from plugins.business.environments.backend.sandbox.sandbox_runtime import SANDBOX_RUNTIME_MODULE_V2
 from src.application.services.agent.runtime_bootstrapper import AgentRuntimeBootstrapper
@@ -43,9 +46,6 @@ from src.infrastructure.plugins.v2.composer import compose_profile_v2, load_prof
 from src.infrastructure.plugins.v2.protocol import parse_plugin_manifest_v2
 from src.infrastructure.plugins.v2.runtime import LoaderV2, OperationContextV2, RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_host import PlatformPluginRuntimeHostV2
-from src.infrastructure.plugins.v2.subagent_run_registry_service import (
-    SUBAGENT_RUN_REGISTRY_MODULE_V2,
-)
 
 pytestmark = pytest.mark.unit
 

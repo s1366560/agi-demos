@@ -10,20 +10,20 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from plugins.business.agent.engine.react.react_agent import ReActAgent
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.sisyphus.builtin_agent import BUILTIN_ALL_ACCESS_ID
-from src.infrastructure.plugins.v2.agent_definition import (
+from plugins.business.agent.backend.builtin.agent_definition import (
     AGENT_DEFINITION_CONTRIBUTION_MODULE_V2,
     AGENT_DEFINITION_RESOLVER_SERVICE_V2,
     BUILTIN_AGENT_DEFINITION_IDS_V2,
     AgentDefinitionCatalogV2,
     AgentDefinitionResolverV2,
 )
-from src.infrastructure.plugins.v2.agent_persisted_definition import (
+from plugins.business.agent.backend.builtin.agent_persisted_definition import (
     AGENT_PERSISTED_DEFINITION_MODULE_V2,
     AGENT_PERSISTED_DEFINITION_SOURCE_V2,
 )
+from plugins.business.agent.engine.react.react_agent import ReActAgent
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.agent.sisyphus.builtin_agent import BUILTIN_ALL_ACCESS_ID
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     pin_operation_context_v2,
@@ -333,7 +333,7 @@ async def test_react_agent_resolves_persisted_definition_from_profile_provider()
 
     try:
         with patch(
-            "src.infrastructure.plugins.v2.agent_persisted_definition._build_agent_registry_v2",
+            "plugins.business.agent.backend.builtin.agent_persisted_definition._build_agent_registry_v2",
             return_value=repository,
         ):
             async with pin_operation_context_v2(
@@ -383,7 +383,7 @@ async def test_definition_resolver_supports_exact_tenant_operation_without_proje
 
     try:
         with patch(
-            "src.infrastructure.plugins.v2.agent_persisted_definition._build_agent_registry_v2",
+            "plugins.business.agent.backend.builtin.agent_persisted_definition._build_agent_registry_v2",
             return_value=repository,
         ):
             async with pin_operation_context_v2(
@@ -465,7 +465,7 @@ async def test_disabling_builtin_agent_entry_removes_capability_without_fallback
 
     try:
         with patch(
-            "src.infrastructure.plugins.v2.agent_persisted_definition._build_agent_registry_v2",
+            "plugins.business.agent.backend.builtin.agent_persisted_definition._build_agent_registry_v2",
             persisted_provider_factory,
         ):
             async with pin_operation_context_v2(
@@ -603,7 +603,7 @@ async def test_persisted_definition_leases_short_session_inside_turn_without_db(
     repository = SimpleNamespace(get_by_id=AsyncMock(side_effect=lookup))
     try:
         with patch(
-            "src.infrastructure.plugins.v2.agent_persisted_definition._build_agent_registry_v2",
+            "plugins.business.agent.backend.builtin.agent_persisted_definition._build_agent_registry_v2",
             return_value=repository,
         ):
             async with pin_operation_context_v2(

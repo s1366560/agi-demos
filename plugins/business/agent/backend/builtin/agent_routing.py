@@ -8,9 +8,14 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from src.domain.model.agent.agent_definition import Agent
 from src.domain.ports.agent.binding_repository import AgentBindingRepositoryPort
+from src.infrastructure.plugins.v2.runtime import (
+    ContextV2,
+    PluginDefinitionV2,
+    RuntimeV2Error,
+    generated_contract_digest_v2,
+)
 
 from .agent_definition import AgentDefinitionResolverProtocolV2
-from .runtime import ContextV2, PluginDefinitionV2, RuntimeV2Error, generated_contract_digest_v2
 
 AGENT_ROUTING_MODULE_V2 = "builtin://memstack/agent/routing"
 AGENT_ROUTE_RESOLVER_SERVICE_V2 = "service:agent-route-resolver"
@@ -78,7 +83,10 @@ class AgentRouteResolverV2:
         account_id: str | None = None,
         peer_id: str | None = None,
     ) -> AgentRouteResolutionV2:
-        from .boundary import OPERATION_DB_SESSION_SERVICE_V2, current_operation_context_v2
+        from src.infrastructure.plugins.v2.boundary import (
+            OPERATION_DB_SESSION_SERVICE_V2,
+            current_operation_context_v2,
+        )
 
         if not tenant_id.strip() or not project_id.strip():
             raise RuntimeV2Error(

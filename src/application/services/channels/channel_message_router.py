@@ -882,7 +882,7 @@ class ChannelMessageRouter:
         conversation: Any,
     ) -> str:
         """Resolve an explicit agent ID from the current operation generation."""
-        from src.infrastructure.plugins.v2.agent_routing import (
+        from plugins.business.agent.backend.builtin.agent_routing import (
             AGENT_ROUTE_RESOLVER_SERVICE_V2,
             AgentRouteResolverProtocolV2,
         )

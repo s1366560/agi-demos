@@ -7,12 +7,17 @@ from typing import Any
 from uuid import uuid4
 
 from src.domain.ports.agent.agent_registry import AgentRegistryPort
+from src.infrastructure.plugins.v2.runtime import (
+    ContextV2,
+    PluginDefinitionV2,
+    RuntimeV2Error,
+    generated_contract_digest_v2,
+)
 
 from .agent_definition import (
     AgentDefinitionCatalogProtocolV2,
     AgentDefinitionDisposerV2,
 )
-from .runtime import ContextV2, PluginDefinitionV2, RuntimeV2Error, generated_contract_digest_v2
 
 AGENT_PERSISTED_DEFINITION_MODULE_V2 = "builtin://memstack/agent/persisted-definition-contribution"
 AGENT_PERSISTED_DEFINITION_SOURCE_V2 = "persisted-agent-definitions"
@@ -40,16 +45,16 @@ async def _resolve_persisted_agent_definition_v2(
     project_id: str | None,
 ) -> object | None:
     """Resolve one exact scoped definition from the pinned operation database."""
-    from .artifact_content_gc_runtime import (
+    from src.infrastructure.plugins.v2.artifact_content_gc_runtime import (
         ASYNC_SESSION_FACTORY_SERVICE_V2,
         AsyncSessionFactoryServiceV2,
     )
-    from .boundary import (
+    from src.infrastructure.plugins.v2.boundary import (
         OPERATION_DB_SESSION_SERVICE_V2,
         bind_operation_context_v2,
         current_operation_context_v2,
     )
-    from .runtime import OperationContextV2
+    from src.infrastructure.plugins.v2.runtime import OperationContextV2
 
     operation = current_operation_context_v2()
     scope = operation.context.scope

@@ -6,10 +6,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from plugins.business.agent.backend.builtin.agent_definition import (
+    AgentDefinitionResolverProtocolV2,
+)
 from src.domain.model.agent import Conversation
 from src.infrastructure.agent.model_route import ModelRouteRef
 
-from .agent_definition import AgentDefinitionResolverProtocolV2
 from .conversation_access_services import (
     ConversationAccessResolverProtocolV2,
     ConversationAccessServiceV2,
