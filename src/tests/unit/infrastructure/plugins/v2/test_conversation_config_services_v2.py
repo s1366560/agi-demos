@@ -11,12 +11,12 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.domain.model.agent import Conversation
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.plugins.v2.agent_definition import (
+from plugins.business.agent.backend.builtin.agent_definition import (
     AGENT_DEFINITION_MODULE_V2,
     AGENT_DEFINITION_RESOLVER_SERVICE_V2,
 )
+from src.domain.model.agent import Conversation
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.plugins.v2.boundary import OPERATION_DB_SESSION_SERVICE_V2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
 from src.infrastructure.plugins.v2.composer import compose_profile_v2, load_profile_document_v2

@@ -17,8 +17,19 @@ from plugins.business.agent.backend.builtin.agent_capabilities import (
     builtin_skill_contribution_v2,
     builtin_subagent_contribution_v2,
 )
+from plugins.business.agent.backend.builtin.agent_commands import (
+    builtin_agent_command_catalog_definition_v2,
+    builtin_agent_command_contribution_definition_v2,
+)
 from plugins.business.agent.backend.builtin.agent_custom_tools import (
     builtin_agent_custom_tool_contribution_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_default_selection import (
+    builtin_agent_default_selection_definition_v2,
+)
+from plugins.business.agent.backend.builtin.agent_definition import (
+    builtin_agent_definition_contribution_v2,
+    builtin_agent_definition_v2,
 )
 from plugins.business.agent.backend.builtin.agent_hitl_tools import (
     builtin_agent_hitl_tool_contribution_definition_v2,
@@ -32,6 +43,10 @@ from plugins.business.agent.backend.builtin.agent_model_awareness_tools import (
 from plugins.business.agent.backend.builtin.agent_orchestration_tools import (
     builtin_agent_orchestration_tool_contribution_definition_v2,
 )
+from plugins.business.agent.backend.builtin.agent_persisted_definition import (
+    builtin_agent_persisted_definition_contribution_v2,
+)
+from plugins.business.agent.backend.builtin.agent_routing import builtin_agent_routing_definition_v2
 from plugins.business.agent.backend.builtin.agent_runtime_utility_tools import (
     builtin_agent_runtime_utility_tool_contribution_definitions_v2,
 )
@@ -46,6 +61,10 @@ from plugins.business.agent.backend.builtin.agent_system_api_tool import (
 )
 from plugins.business.agent.backend.builtin.agent_task_session_tools import (
     builtin_agent_task_session_tool_contribution_definitions_v2,
+)
+from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
+    SubAgentRunRegistryFactoryV2,
+    subagent_run_registry_definition_v2,
 )
 from plugins.business.agent.backend.builtin.tool_set import builtin_tool_set_definition_v2
 from plugins.business.automation.backend.workflow_pattern_services import (
@@ -69,15 +88,6 @@ from plugins.business.environments.backend.sandbox.sandbox_runtime import (
 
 from .admin_dlq_services import admin_dlq_service_definitions_v2
 from .agent_binding_services import agent_binding_definition_v2
-from .agent_commands import (
-    builtin_agent_command_catalog_definition_v2,
-    builtin_agent_command_contribution_definition_v2,
-)
-from .agent_default_selection import builtin_agent_default_selection_definition_v2
-from .agent_definition import (
-    builtin_agent_definition_contribution_v2,
-    builtin_agent_definition_v2,
-)
 from .agent_definition_management_services import agent_definition_management_definitions_v2
 from .agent_event_query_services import agent_event_query_service_definitions_v2
 from .agent_execution_query_services import agent_execution_query_service_definitions_v2
@@ -94,9 +104,7 @@ from .agent_orchestration_runtime import (
     AgentOrchestratorFactoryV2,
     agent_orchestration_runtime_definition_v2,
 )
-from .agent_persisted_definition import builtin_agent_persisted_definition_contribution_v2
 from .agent_recovery_stream_services import agent_recovery_stream_service_definitions_v2
-from .agent_routing import builtin_agent_routing_definition_v2
 from .agent_runtime_dispatcher import (
     AGENT_RUNTIME_DISPATCHER_SERVICE_V2,
     PinnedAgentRuntimeDispatcherV2,
@@ -168,10 +176,6 @@ from .skill_evolution_runtime import skill_evolution_scheduler_definition_v2
 from .skill_repository_services import skill_repository_service_definitions_v2
 from .smtp_config_services import smtp_config_service_definitions_v2
 from .subagent_management_services import subagent_management_definitions_v2
-from .subagent_run_registry_service import (
-    SubAgentRunRegistryFactoryV2,
-    subagent_run_registry_definition_v2,
-)
 from .subagent_selection_services import subagent_selection_definitions_v2
 from .subagent_template_management_services import (
     subagent_template_management_definitions_v2,

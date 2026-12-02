@@ -24,6 +24,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
+from plugins.business.agent.backend.builtin.agent_commands import PinnedCommandInterceptorV2
 from plugins.business.agent.engine.processor import (
     ProcessorConfig,
     ProcessorFactory,
@@ -53,7 +54,6 @@ from src.infrastructure.agent.routing import (
     IntentGate,
 )
 from src.infrastructure.agent.sisyphus.prompt_builder import SisyphusPromptBuilder
-from src.infrastructure.plugins.v2.agent_commands import PinnedCommandInterceptorV2
 from src.infrastructure.plugins.v2.boundary import fork_current_agent_operation_v2
 
 if TYPE_CHECKING:

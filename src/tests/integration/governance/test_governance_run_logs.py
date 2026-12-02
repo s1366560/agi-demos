@@ -5,11 +5,11 @@ from __future__ import annotations
 import pytest
 import pytest_asyncio
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.adapters.secondary.persistence.models import Conversation
-from src.infrastructure.plugins.v2.subagent_run_registry_service import (
+from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
     SUBAGENT_RUN_REGISTRY_SERVICE_V2,
 )
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.adapters.secondary.persistence.models import Conversation
 
 pytestmark = pytest.mark.integration
 

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
+    SUBAGENT_RUN_REGISTRY_SERVICE_V2,
+)
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
 
 from .boundary import current_generation_v2
 from .runtime import RuntimeV2Error
-from .subagent_run_registry_service import SUBAGENT_RUN_REGISTRY_SERVICE_V2
 
 
 def current_subagent_run_registry_v2() -> SubAgentRunRegistry:

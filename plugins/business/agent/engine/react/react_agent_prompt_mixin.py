@@ -338,7 +338,7 @@ class PromptMixin:
         project_id: str,
     ) -> Agent | None:
         """Load an explicit agent definition through the active v2 Provider."""
-        from src.infrastructure.plugins.v2.agent_definition import (
+        from plugins.business.agent.backend.builtin.agent_definition import (
             AGENT_DEFINITION_RESOLVER_SERVICE_V2,
             AgentDefinitionResolverProtocolV2,
         )

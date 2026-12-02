@@ -5,6 +5,9 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
+from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
+    SUBAGENT_RUN_REGISTRY_SERVICE_V2,
+)
 from src.application.schemas import (
     agent_run_authority as run_schemas,
     conversation_session_projection as session_schemas,
@@ -50,7 +53,6 @@ from .runtime import (
     RuntimeV2Error,
     generated_contract_digest_v2,
 )
-from .subagent_run_registry_service import SUBAGENT_RUN_REGISTRY_SERVICE_V2
 
 AGENT_HTTP_ROUTES_ENTRY_V2 = "builtin-agent-http-routes"
 AGENT_HTTP_ROUTES_MODULE_V2 = "builtin://memstack/http/agent-routes"

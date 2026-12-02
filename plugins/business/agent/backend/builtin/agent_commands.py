@@ -14,8 +14,12 @@ from src.infrastructure.agent.commands.types import (
     CommandResult,
     CommandScope,
 )
-
-from .runtime import ContextV2, PluginDefinitionV2, RuntimeV2Error, generated_contract_digest_v2
+from src.infrastructure.plugins.v2.runtime import (
+    ContextV2,
+    PluginDefinitionV2,
+    RuntimeV2Error,
+    generated_contract_digest_v2,
+)
 
 AGENT_COMMAND_CATALOG_MODULE_V2 = "builtin://memstack/agent/command-catalog"
 AGENT_COMMAND_CONTRIBUTION_MODULE_V2 = "builtin://memstack/agent/command-contribution"
@@ -126,7 +130,7 @@ class AgentCommandCatalogV2:
 
 def current_agent_command_catalog_v2() -> AgentCommandCatalogProtocolV2:
     """Resolve and validate the command catalog from the pinned operation."""
-    from .boundary import current_operation_context_v2
+    from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
     catalog = current_operation_context_v2().require(AGENT_COMMAND_CATALOG_SERVICE_V2)
     return _validated_agent_command_catalog_v2(catalog)
@@ -135,8 +139,7 @@ def current_agent_command_catalog_v2() -> AgentCommandCatalogProtocolV2:
 def current_generation_agent_command_catalog_v2() -> AgentCommandCatalogProtocolV2:
     """Resolve the command catalog from an HTTP/WebSocket generation boundary."""
     from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-
-    from .boundary import current_generation_v2
+    from src.infrastructure.plugins.v2.boundary import current_generation_v2
 
     catalog = current_generation_v2().resolve(
         AGENT_COMMAND_CATALOG_SERVICE_V2,

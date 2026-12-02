@@ -9,11 +9,7 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.adapters.primary.web.routers.agent import commands as command_routes
-from src.infrastructure.agent.commands.builtins import register_builtin_commands
-from src.infrastructure.agent.commands.registry import CommandRegistry
-from src.infrastructure.plugins.v2.agent_commands import (
+from plugins.business.agent.backend.builtin.agent_commands import (
     AGENT_COMMAND_CATALOG_MODULE_V2,
     AGENT_COMMAND_CATALOG_SERVICE_V2,
     AGENT_COMMAND_CONTRIBUTION_MODULE_V2,
@@ -22,6 +18,10 @@ from src.infrastructure.plugins.v2.agent_commands import (
     current_agent_command_catalog_v2,
     current_generation_agent_command_catalog_v2,
 )
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.adapters.primary.web.routers.agent import commands as command_routes
+from src.infrastructure.agent.commands.builtins import register_builtin_commands
+from src.infrastructure.agent.commands.registry import CommandRegistry
 from src.infrastructure.plugins.v2.boundary import pin_generation_v2, pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import (
     RUNTIME_BOUNDARY_MODULE_V2,

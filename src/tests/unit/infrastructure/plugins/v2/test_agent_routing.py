@@ -10,21 +10,21 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_definition import (
+    AGENT_DEFINITION_CONTRIBUTION_MODULE_V2,
+    AgentDefinitionCatalogV2,
+    AgentDefinitionResolverV2,
+)
+from plugins.business.agent.backend.builtin.agent_routing import (
+    AGENT_ROUTE_RESOLVER_SERVICE_V2,
+    AGENT_ROUTING_MODULE_V2,
+    AgentRouteResolverV2,
+)
 from src.domain.model.agent.agent_binding import AgentBinding
 from src.domain.model.agent.agent_definition import Agent
 from src.domain.model.agent.subagent import AgentTrigger
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.agent.sisyphus.builtin_agent import BUILTIN_SISYPHUS_ID
-from src.infrastructure.plugins.v2.agent_definition import (
-    AGENT_DEFINITION_CONTRIBUTION_MODULE_V2,
-    AgentDefinitionCatalogV2,
-    AgentDefinitionResolverV2,
-)
-from src.infrastructure.plugins.v2.agent_routing import (
-    AGENT_ROUTE_RESOLVER_SERVICE_V2,
-    AGENT_ROUTING_MODULE_V2,
-    AgentRouteResolverV2,
-)
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     pin_operation_context_v2,
@@ -282,11 +282,11 @@ async def test_disabling_profile_default_definition_removes_routing_capability()
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.agent_routing._build_binding_repository_v2",
+            "plugins.business.agent.backend.builtin.agent_routing._build_binding_repository_v2",
             return_value=binding_repository,
         ),
         patch(
-            "src.infrastructure.plugins.v2.agent_persisted_definition._build_agent_registry_v2",
+            "plugins.business.agent.backend.builtin.agent_persisted_definition._build_agent_registry_v2",
             persisted_provider_factory,
         ),
     ):

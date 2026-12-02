@@ -7,9 +7,14 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from src.domain.model.agent.agent_definition import Agent
+from src.infrastructure.plugins.v2.runtime import (
+    ContextV2,
+    PluginDefinitionV2,
+    RuntimeV2Error,
+    generated_contract_digest_v2,
+)
 
 from .agent_definition import AgentDefinitionCatalogProtocolV2
-from .runtime import ContextV2, PluginDefinitionV2, RuntimeV2Error, generated_contract_digest_v2
 
 AGENT_DEFAULT_SELECTION_MODULE_V2 = "builtin://memstack/agent/default-selection"
 AGENT_DEFAULT_SELECTION_SERVICE_V2 = "service:agent-default-selection"

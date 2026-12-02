@@ -9,8 +9,12 @@ from src.infrastructure.agent.subagent.production_run_registry_v2 import (
     production_subagent_run_registry_v2,
 )
 from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
-
-from .runtime import ContextV2, PluginDefinitionV2, RuntimeV2Error, generated_contract_digest_v2
+from src.infrastructure.plugins.v2.runtime import (
+    ContextV2,
+    PluginDefinitionV2,
+    RuntimeV2Error,
+    generated_contract_digest_v2,
+)
 
 SUBAGENT_RUN_REGISTRY_MODULE_V2 = "builtin://memstack/agent/subagent-run-registry"
 SUBAGENT_RUN_REGISTRY_SERVICE_V2 = "service:agent.subagent-run-registry"

@@ -17,8 +17,12 @@ from src.infrastructure.agent.sisyphus.builtin_agent import (
     BUILTIN_WORKSPACE_WORKTREE_MANAGER_ID,
     get_builtin_agent_by_id,
 )
-
-from .runtime import ContextV2, PluginDefinitionV2, RuntimeV2Error, generated_contract_digest_v2
+from src.infrastructure.plugins.v2.runtime import (
+    ContextV2,
+    PluginDefinitionV2,
+    RuntimeV2Error,
+    generated_contract_digest_v2,
+)
 
 AGENT_DEFINITION_MODULE_V2 = "builtin://memstack/agent/definition"
 AGENT_DEFINITION_CONTRIBUTION_MODULE_V2 = "builtin://memstack/agent/definition-contribution"
