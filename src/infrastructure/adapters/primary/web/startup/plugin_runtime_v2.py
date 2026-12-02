@@ -14,6 +14,10 @@ from starlette.types import Scope
 from plugins.business.agent.backend.builtin.agent_lifecycle_notifier import (
     AgentLifecycleConnectionManagerV2,
 )
+from plugins.business.agent.backend.builtin.agent_pool_runtime import (
+    AgentPoolRuntimeFactoryV2,
+    default_agent_pool_runtime_config_v2,
+)
 from plugins.business.environments.backend.sandbox.sandbox_runtime import SandboxRuntimeFactoryV2
 from src.application.services.marketplace_receipt_recovery_v2 import MarketplaceReceiptRecoveryV2
 from src.domain.model.plugins.generated_v2 import (
@@ -35,10 +39,6 @@ from src.infrastructure.plugins.v2.agent_pool_profile import (
     agent_pool_profile_matches_v2,
     compose_agent_pool_profile_upgrade_v2,
     project_agent_pool_runtime_v2,
-)
-from src.infrastructure.plugins.v2.agent_pool_runtime import (
-    AgentPoolRuntimeFactoryV2,
-    default_agent_pool_runtime_config_v2,
 )
 from src.infrastructure.plugins.v2.boundary import (
     clear_process_generation_host_v2,

@@ -219,7 +219,7 @@ async def _update_spawn_status(
 ) -> None:
     """Best-effort mirror of spawned child execution status to the orchestrator."""
     try:
-        from src.infrastructure.plugins.v2.agent_worker_runtime import (
+        from plugins.business.agent.backend.builtin.agent_worker_runtime import (
             current_agent_orchestrator_v2,
         )
 
@@ -249,7 +249,7 @@ async def _resolve_child_terminal_status(
     """Resolve the spawn status to mirror after a child turn finishes."""
     default_status = "completed" if success else "failed"
     try:
-        from src.infrastructure.plugins.v2.agent_worker_runtime import (
+        from plugins.business.agent.backend.builtin.agent_worker_runtime import (
             current_agent_orchestrator_v2,
         )
 
@@ -920,10 +920,10 @@ async def load_hitl_state_for_resume(
     generation_host: GenerationHostV2,
 ) -> HITLAgentState | None:
     """Load persisted HITL state under a short lease on the data-plane generation."""
-    from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         current_agent_worker_redis_client_v2,
     )
+    from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
     from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 
     async with pin_operation_context_v2(
@@ -2141,7 +2141,7 @@ async def _stream_publish_event(
 
 
 async def _get_redis_client() -> aioredis.Redis:
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         current_agent_worker_redis_client_v2,
     )
 

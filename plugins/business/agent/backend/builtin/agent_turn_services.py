@@ -27,10 +27,9 @@ from src.infrastructure.adapters.secondary.persistence.sql_conversation_reposito
 from src.infrastructure.adapters.secondary.persistence.sql_tool_execution_record_repository import (
     SqlToolExecutionRecordRepository,
 )
-
-from .llm_client_service import TenantLlmClientFactoryProtocolV2
-from .redis_runtime import RedisRuntimeServiceV2
-from .runtime import (
+from src.infrastructure.plugins.v2.llm_client_service import TenantLlmClientFactoryProtocolV2
+from src.infrastructure.plugins.v2.redis_runtime import RedisRuntimeServiceV2
+from src.infrastructure.plugins.v2.runtime import (
     ContextV2,
     OperationContextV2,
     PluginDefinitionV2,

@@ -49,6 +49,12 @@ def _shutdown_local_worker_telemetry() -> None:
 
 
 async def _run(request_file: Path) -> int:
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+        agent_worker_graph_runtime_factory_v2,
+        agent_worker_redis_runtime_factory_v2,
+        agent_worker_sandbox_runtime_factory_v2,
+        agent_worker_workspace_core_runtime_factory_v2,
+    )
     from plugins.business.agent.engine.react.project_react_agent import ProjectReActAgent
     from src.application.services.agent.runtime_bootstrapper import AgentRuntimeBootstrapper
     from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
@@ -56,12 +62,6 @@ async def _run(request_file: Path) -> int:
     from src.infrastructure.agent.actor.types import ProjectAgentActorConfig, ProjectChatRequest
     from src.infrastructure.plugins.v2.agent_worker_lifecycle_transport_v2 import (
         AgentWorkerLifecycleTransportV2,
-    )
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
-        agent_worker_graph_runtime_factory_v2,
-        agent_worker_redis_runtime_factory_v2,
-        agent_worker_sandbox_runtime_factory_v2,
-        agent_worker_workspace_core_runtime_factory_v2,
     )
     from src.infrastructure.plugins.v2.boundary import (
         OPERATION_IDENTITY_SERVICE_V2,

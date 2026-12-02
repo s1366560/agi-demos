@@ -258,7 +258,7 @@ async def _spawn_and_run(
 
     async def _settle(request: Any, *, success: bool) -> str:
         with patch(
-            "src.infrastructure.plugins.v2.agent_worker_runtime.current_agent_orchestrator_v2",
+            "plugins.business.agent.backend.builtin.agent_worker_runtime.current_agent_orchestrator_v2",
             return_value=orchestrator_box["orchestrator"],
         ):
             status = await execution._resolve_child_terminal_status(

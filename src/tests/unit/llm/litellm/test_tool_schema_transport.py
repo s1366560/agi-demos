@@ -73,8 +73,8 @@ def test_literal_schema_check_ignores_instance_defaults_but_checks_conditional_s
 @pytest.fixture
 async def serialized_tools(monkeypatch, tmp_path):
     """Build real worker tools with inert external dependencies; never invoke tools."""
+    from plugins.business.agent.backend.builtin import agent_worker_runtime
     from src.infrastructure.adapters.secondary.persistence import database
-    from src.infrastructure.plugins.v2 import agent_worker_runtime
 
     sessions = MagicMock(side_effect=AssertionError("schema construction must not open a database"))
     monkeypatch.setattr(database, "async_session_factory", sessions)

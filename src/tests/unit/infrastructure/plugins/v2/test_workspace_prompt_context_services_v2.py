@@ -11,13 +11,13 @@ from typing import Any, cast
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    agent_worker_workspace_core_runtime_factory_v2,
+)
 from src.domain.model.agent import Conversation
 from src.domain.model.plugins.artifact_attestation_v2 import artifact_digest_v2
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.plugins.v2 import workspace_prompt_context_services
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
-    agent_worker_workspace_core_runtime_factory_v2,
-)
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_IDENTITY_SERVICE_V2,
     pin_generation_v2,

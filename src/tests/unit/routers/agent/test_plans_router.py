@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.agent_turn_services import AGENT_TURN_MODULE_V2
 from src.configuration.workspace_core import WorkspaceCoreSettings
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.adapters.primary.web.routers.agent.plans import (
@@ -40,7 +41,6 @@ from src.infrastructure.adapters.secondary.persistence.models import (
     UserProject,
     UserTenant,
 )
-from src.infrastructure.plugins.v2.agent_turn_services import AGENT_TURN_MODULE_V2
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     OPERATION_IDENTITY_SERVICE_V2,

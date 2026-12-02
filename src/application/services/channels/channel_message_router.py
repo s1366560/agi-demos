@@ -41,10 +41,10 @@ from src.infrastructure.plugins.v2.boundary import (
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from plugins.business.agent.backend.builtin.agent_turn_services import AgentTurnStreamProtocolV2
     from src.application.services.channels.media_import_service import MediaImportService
     from src.infrastructure.adapters.secondary.persistence.models import Conversation
     from src.infrastructure.agent.channels.channel_router import ChannelRouter
-    from src.infrastructure.plugins.v2.agent_turn_services import AgentTurnStreamProtocolV2
 
 logger = logging.getLogger(__name__)
 

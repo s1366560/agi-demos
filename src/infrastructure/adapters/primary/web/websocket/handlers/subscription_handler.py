@@ -8,6 +8,13 @@ import asyncio
 import logging
 from typing import Any, override
 
+from plugins.business.agent.backend.builtin.agent_recovery_stream_services import (
+    AGENT_RECOVERY_STREAM_SERVICE_V2,
+    AgentRecoveryStreamResolverProtocolV2,
+)
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    current_agent_worker_redis_client_v2,
+)
 from src.infrastructure.adapters.primary.web.conversation_access_application_authority_v2 import (
     conversation_access_application_authority_v2,
 )
@@ -22,13 +29,6 @@ from src.infrastructure.adapters.primary.web.websocket.scoped_session_admission_
     acquire_existing_scoped_session_v2,
     authorize_existing_scoped_session_v2,
     scoped_session_has_only_terminal_runs_v2,
-)
-from src.infrastructure.plugins.v2.agent_recovery_stream_services import (
-    AGENT_RECOVERY_STREAM_SERVICE_V2,
-    AgentRecoveryStreamResolverProtocolV2,
-)
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
-    current_agent_worker_redis_client_v2,
 )
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,

@@ -213,7 +213,7 @@ async def test_system_event_and_agent_turn_reach_the_scripted_supplier(  # noqa:
             usage=None,
         )
 
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         agent_worker_redis_runtime_factory_v2,
     )
 

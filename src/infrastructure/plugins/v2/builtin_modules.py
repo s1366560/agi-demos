@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from plugins.adapters.channels.feishu.contribution import (
     builtin_feishu_channel_adapter_definition_v2,
 )
+from plugins.business.agent.backend.builtin import agent_pool_runtime
 from plugins.business.agent.backend.builtin.agent_canvas_tools import (
     builtin_agent_canvas_tool_contribution_definition_v2,
 )
@@ -58,6 +59,9 @@ from plugins.business.agent.backend.builtin.agent_orchestration_tools import (
 from plugins.business.agent.backend.builtin.agent_persisted_definition import (
     builtin_agent_persisted_definition_contribution_v2,
 )
+from plugins.business.agent.backend.builtin.agent_recovery_stream_services import (
+    agent_recovery_stream_service_definitions_v2,
+)
 from plugins.business.agent.backend.builtin.agent_routing import builtin_agent_routing_definition_v2
 from plugins.business.agent.backend.builtin.agent_runtime_utility_tools import (
     builtin_agent_runtime_utility_tool_contribution_definitions_v2,
@@ -73,6 +77,12 @@ from plugins.business.agent.backend.builtin.agent_system_api_tool import (
 )
 from plugins.business.agent.backend.builtin.agent_task_session_tools import (
     builtin_agent_task_session_tool_contribution_definitions_v2,
+)
+from plugins.business.agent.backend.builtin.agent_turn_services import (
+    agent_turn_service_definitions_v2,
+)
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    agent_worker_runtime_definition_v2,
 )
 from plugins.business.agent.backend.builtin.sisyphus_runtime import sisyphus_runtime_definitions_v2
 from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
@@ -111,14 +121,11 @@ from .agent_execution_query_services import agent_execution_query_service_defini
 from .agent_execution_resume_services import agent_execution_resume_definition_v2
 from .agent_graph_management_services import agent_graph_management_definitions_v2
 from .agent_message_history_services import agent_message_history_service_definitions_v2
-from .agent_recovery_stream_services import agent_recovery_stream_service_definitions_v2
 from .agent_runtime_dispatcher import (
     AGENT_RUNTIME_DISPATCHER_SERVICE_V2,
     PinnedAgentRuntimeDispatcherV2,
 )
 from .agent_subagent_control_services import agent_subagent_control_definition_v2
-from .agent_turn_services import agent_turn_service_definitions_v2
-from .agent_worker_runtime import agent_worker_runtime_definition_v2
 from .agent_workflow_status_services import agent_workflow_status_definition_v2
 from .ai_tool_services import ai_tool_service_definitions_v2
 from .artifact_content_gc_runtime import artifact_content_gc_definitions_v2
@@ -208,7 +215,7 @@ from .workspace_wtp_publisher import workspace_wtp_publisher_definition_v2
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from .agent_pool_runtime import AgentPoolRuntimeFactoryV2
+    from plugins.business.agent.backend.builtin.agent_pool_runtime import AgentPoolRuntimeFactoryV2
 
 RUNTIME_BOUNDARY_MODULE_V2 = "builtin://memstack/runtime/generation-boundary"
 RUNTIME_BOUNDARY_SERVICE_V2 = "service:runtime-generation-boundary"
@@ -270,7 +277,6 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
 ) -> tuple[PluginDefinitionV2, ...]:
     """Return deterministic, repository-owned definitions allowed in-process."""
     from . import (
-        agent_pool_runtime,
         builtin_acp_http_routes,
         builtin_agent_http_routes,
         builtin_agent_pool_http_routes,

@@ -74,7 +74,7 @@ _RETRY_CONVERSATION_STAGE = "retry_leader"
 
 def _current_workspace_goal_redis_client_v2() -> redis.Redis:
     """Resolve Redis from the generation pinned to this workspace operation."""
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         current_agent_worker_redis_client_v2,
     )
 

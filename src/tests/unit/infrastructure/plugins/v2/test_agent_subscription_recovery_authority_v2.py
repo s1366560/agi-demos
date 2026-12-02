@@ -12,12 +12,14 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin import (
+    agent_recovery_stream_services as recovery_stream_module,
+)
 from src.infrastructure.adapters.primary.web.websocket.handlers import subscription_handler
 from src.infrastructure.adapters.primary.web.websocket.handlers.subscription_handler import (
     SubscribeHandler,
 )
 from src.infrastructure.plugins.v2 import (
-    agent_recovery_stream_services as recovery_stream_module,
     conversation_access_services as conversation_module,
     session_event_log_store as store_module,
 )

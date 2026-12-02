@@ -6,13 +6,13 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+from plugins.business.agent.backend.builtin.agent_pool_runtime import AGENT_POOL_RUNTIME_MODULE_V2
 from src.domain.model.plugins.generated_v2 import (
     PluginManifestV2,
     ProfileEntryV2,
     ProfileSnapshotV2,
 )
 
-from .agent_pool_runtime import AGENT_POOL_RUNTIME_MODULE_V2
 from .composer import ProfileDocumentV2, compose_profile_v2, load_profile_document_v2
 from .protocol import parse_plugin_manifest_v2
 from .runtime import RuntimeV2Error

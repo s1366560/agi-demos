@@ -6,6 +6,9 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    agent_worker_graph_runtime_factory_v2,
+)
 from plugins.business.environments.backend.sandbox.sandbox_runtime import (
     SANDBOX_RUNTIME_MODULE_V2,
     SANDBOX_RUNTIME_SERVICE_V2,
@@ -14,7 +17,6 @@ from plugins.business.environments.backend.sandbox.sandbox_runtime import (
 )
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 
-from .agent_worker_runtime import agent_worker_graph_runtime_factory_v2
 from .boundary import GenerationHostV2
 from .builtin_modules import builtin_runtime_definitions_v2
 from .runtime import ContextV2, EffectResultV2, PluginDefinitionV2, RuntimeV2Error

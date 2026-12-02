@@ -27,6 +27,9 @@ from redis.asyncio import Redis
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
+from plugins.business.agent.backend.builtin.agent_pool_runtime import (
+    default_agent_pool_runtime_config_v2,
+)
 from src.application.services.graph_projection_jobs import recovery_loop
 from src.application.services.marketplace_receipt_recovery_v2 import MarketplaceReceiptRecoveryV2
 from src.configuration.api_release import API_RELEASE_VERSION
@@ -75,9 +78,6 @@ from src.infrastructure.adapters.secondary.persistence.platform_plugin_publicati
 )
 from src.infrastructure.adapters.secondary.sandbox.mcp_sandbox_adapter import MCPSandboxAdapter
 from src.infrastructure.middleware.rate_limit import limiter
-from src.infrastructure.plugins.v2.agent_pool_runtime import (
-    default_agent_pool_runtime_config_v2,
-)
 from src.infrastructure.plugins.v2.boundary import PluginGenerationMiddlewareV2
 from src.infrastructure.plugins.v2.channel_runtime import ChannelRuntimeManagerV2
 from src.infrastructure.plugins.v2.graph_runtime import GraphRuntimeServiceV2

@@ -70,7 +70,7 @@ def _canvas_runtime_projection() -> object:
     token = _TEST_CANVAS_MANAGER.set(None)
     try:
         with patch(
-            "src.infrastructure.plugins.v2.agent_worker_runtime.current_agent_canvas_manager_v2",
+            "plugins.business.agent.backend.builtin.agent_worker_runtime.current_agent_canvas_manager_v2",
             side_effect=_current_canvas_manager_v2,
         ):
             yield

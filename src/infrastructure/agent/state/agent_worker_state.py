@@ -137,13 +137,13 @@ _skill_loader_cache_lock = asyncio.Lock()
 
 def current_mcp_sandbox_adapter_v2() -> MCPSandboxAdapter | None:
     """Resolve the sandbox adapter from the exact pinned V2 operation."""
-    from src.infrastructure.adapters.secondary.sandbox.mcp_sandbox_adapter import (
-        MCPSandboxAdapter,
-    )
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         AGENT_WORKER_RUNTIME_SERVICE_V2,
         AgentWorkerRuntimeResolverProtocolV2,
         AgentWorkerRuntimeServicesV2,
+    )
+    from src.infrastructure.adapters.secondary.sandbox.mcp_sandbox_adapter import (
+        MCPSandboxAdapter,
     )
     from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
@@ -981,10 +981,10 @@ def _add_cron_tool(
 
 def _add_canvas_tools(tools: dict[str, Any]) -> None:
     """Add Canvas/A2UI tools bound to the active V2 runtime host."""
-    from src.infrastructure.agent.canvas.tools import make_canvas_tools
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         current_agent_canvas_manager_v2,
     )
+    from src.infrastructure.agent.canvas.tools import make_canvas_tools
 
     tools.update(make_canvas_tools(manager=current_agent_canvas_manager_v2()))
     logger.info("Agent Worker: Canvas tools added (incl. interactive)")
@@ -3004,7 +3004,7 @@ async def prewarm_agent_session(
     outside of the critical request path.
     """
     try:
-        from src.infrastructure.plugins.v2.agent_worker_runtime import (
+        from plugins.business.agent.backend.builtin.agent_worker_runtime import (
             current_agent_worker_redis_client_v2,
             current_agent_worker_runtime_services_v2,
         )

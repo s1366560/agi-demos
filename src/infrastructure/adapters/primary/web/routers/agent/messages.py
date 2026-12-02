@@ -12,6 +12,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    current_agent_worker_redis_client_v2,
+)
 from src.application.services.hitl_response_contract import hitl_authority_revision
 from src.domain.events.types import (
     DELTA_EVENT_TYPES,
@@ -41,9 +44,6 @@ from src.infrastructure.adapters.secondary.persistence.models import (
     UserTenant,
 )
 from src.infrastructure.i18n import gettext as _
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
-    current_agent_worker_redis_client_v2,
-)
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     OPERATION_IDENTITY_SERVICE_V2,

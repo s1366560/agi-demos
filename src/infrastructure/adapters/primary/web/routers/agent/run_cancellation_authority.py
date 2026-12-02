@@ -8,6 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    current_agent_worker_redis_client_v2,
+)
 from src.application.schemas.conversation_session_projection import SessionPlanRunResponse
 from src.application.services.agent.run_cancellation_signal import RunCancellationIdentity
 from src.infrastructure.adapters.primary.web.dependencies import get_current_user
@@ -25,7 +28,6 @@ from src.infrastructure.adapters.secondary.persistence.terminal_hitl_run_binding
     terminal_hitl_run_binding,
 )
 from src.infrastructure.i18n import gettext as _
-from src.infrastructure.plugins.v2.agent_worker_runtime import current_agent_worker_redis_client_v2
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     OPERATION_IDENTITY_SERVICE_V2,

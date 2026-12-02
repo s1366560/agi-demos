@@ -900,14 +900,14 @@ async def test_bootstrap_agent_orchestrator_binds_generation_owned_runtime(boots
     """Multi-agent bootstrap must bind through the admitted generation runtime."""
     bind_orchestrator = AsyncMock(return_value="agent-orchestrator")
     fake_agent_worker_runtime_module = _build_fake_module(
-        "src.infrastructure.plugins.v2.agent_worker_runtime",
+        "plugins.business.agent.backend.builtin.agent_worker_runtime",
         bind_current_agent_orchestrator_v2=bind_orchestrator,
     )
 
     with patch.dict(
         "sys.modules",
         {
-            "src.infrastructure.plugins.v2.agent_worker_runtime": (
+            "plugins.business.agent.backend.builtin.agent_worker_runtime": (
                 fake_agent_worker_runtime_module
             ),
         },
@@ -1332,7 +1332,7 @@ async def test_in_process_chat_acquires_enabled_workspace_runtime(bootstrapper) 
             "src.infrastructure.plugins.v2.runtime_host.DataPlaneGenerationAdmissionV2", Admission
         ),
         patch(
-            "src.infrastructure.plugins.v2.agent_worker_runtime.agent_worker_workspace_core_runtime_factory_v2",
+            "plugins.business.agent.backend.builtin.agent_worker_runtime.agent_worker_workspace_core_runtime_factory_v2",
             factory,
         ),
         patch.object(bootstrapper, "_ensure_local_runtime_bootstrapped", AsyncMock()),

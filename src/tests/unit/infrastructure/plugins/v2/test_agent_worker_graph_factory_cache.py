@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure.plugins.v2 import agent_worker_runtime
+from plugins.business.agent.backend.builtin import agent_worker_runtime
 from src.infrastructure.plugins.v2.graph_runtime import graph_runtime_definition_v2
 
 
