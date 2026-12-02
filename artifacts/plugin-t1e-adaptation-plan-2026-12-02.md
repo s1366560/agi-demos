@@ -56,6 +56,35 @@ T1e 需要一个**先拆文件、再走命令端口**的垂直切片：
 合计：28 个文件、51 个 manifest module；其中 28 个 application/judgment module 可迁，
 20 个 persistence provider + 1 个 runtime + 1 个 host event publisher 必须留在宿主。
 
+#### 2.1.1 必须留在宿主的 20 个 persistence provider
+
+| # | Module ref | 源文件 | 保留理由 |
+| ---: | --- | --- | --- |
+| 1 | `persistence/agent-definition-repository-provider` | `agent_definition_management_services.py` | Agent 定义仓储；绑定 operation AsyncSession 与 SQL 仓储 |
+| 2 | `persistence/agent-event-query-repository-provider` | `agent_event_query_services.py` | 会话事件查询仓储 provider |
+| 3 | `persistence/agent-execution-repository-provider` | `agent_execution_query_services.py` | 执行记录仓储 provider |
+| 4 | `persistence/agent-graph-repository-provider` | `agent_graph_management_services.py` | Agent graph 仓储 provider |
+| 5 | `persistence/agent-message-history-repository-provider` | `agent_message_history_services.py` | 消息历史仓储 provider |
+| 6 | `persistence/ai-tool-tenant-provider` | `ai_tool_services.py` | AI tools 的 tenant/user 解析；凭据与租户分配边界 |
+| 7 | `persistence/attachment-provider` | `attachment_services.py` | 附件持久化；DB session 与对象存储元数据 |
+| 8 | `persistence/background-task-access-provider` | `background_task_services.py` | 后台任务访问；DB session 与任务状态 |
+| 9 | `persistence/context-summary-provider` | `conversation_context_status_services.py` | 上下文摘要仓储 provider |
+| 10 | `persistence/conversation-revision-provider` | `conversation_revision_services.py` | 会话修订仓储 provider |
+| 11 | `persistence/event-log-query-provider` | `event_log_services.py` | 事件日志查询仓储 provider |
+| 12 | `persistence/reflection-provider` | `reflection_services.py` | reflection 仓储 + 项目成员读取 provider |
+| 13 | `persistence/skill-evolution-repository-provider` | `skill_evolution_repository_services.py` | Skill evolution 仓储 provider |
+| 14 | `persistence/skill-repository-provider` | `skill_repository_services.py` | Skill 仓储 provider |
+| 15 | `persistence/skill-version-repository-provider` | `skill_repository_services.py` | Skill 版本仓储 provider |
+| 16 | `persistence/subagent-repository-provider` | `subagent_management_services.py` | SubAgent 仓储 provider |
+| 17 | `persistence/subagent-template-repository-provider` | `subagent_template_management_services.py` | SubAgent 模板仓储 provider |
+| 18 | `persistence/task-log-repository-provider` | `task_log_services.py` | Task log 仓储 provider |
+| 19 | `persistence/tenant-agent-config-provider` | `tenant_agent_config_services.py` | 租户 Agent 配置 provider |
+| 20 | `persistence/tenant-skill-config-provider` | `tenant_skill_config_services.py` | 租户 Skill 配置 provider |
+
+同文件里还有 2 个非 persistence 的 KEEP-HOST module：
+`runtime/background-task-manager`（后台任务调度）和
+`events/conversation-created-redis-publisher`（宿主事件发布器）。
+
 ### 2.2 HTTP 路由行（13 个模块）
 
 `acp-routes`、`agent-pool-routes`、`agent-routes`、`ai-tools-routes`、
