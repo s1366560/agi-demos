@@ -162,6 +162,44 @@ HTTP 解析、用户/租户/项目授权和响应映射，业务处理走包命�
 - `make plugin-v2-contract-gate`、catalog `--check`、ruff/mypy、相关单测/集成通过；
 - 无 UI 变更的 PR 不附前后截图；有页面变更时补 Before/After。
 
+## 5.1 DeepSeek Harness 的 persistence 处理方式（参考）
+
+阅读了 `/Users/tiejunsun/github/deepseek-harness` 的
+`packages/session/session-persistence/`、`session-persistence-jsonl/`、
+`session-format*/`、`packages/storage/storage-domain/`、
+`packages/core/session/src/types.ts`、`docs/subsystems/persistence.md`、
+`docs/persistence-changes/` 和 `docs/cookbook/reviewing-persistence-type-changes.md`。
+
+1. **Seam + provider，而不是在业务包里直连存储**：`session-persistence` 只定义
+   `SessionPersistence` 服务、`SessionHandle` 契约和稳定错误；JSONL/SQLite backend
+   各自拥有完整存储运行时。句柄单写者、`append` 尽力而为、`flush` 才是持久化屏障；
+   torn tail 不返回给读者，崩溃恢复由读者追加 synthetic closers。backend 之间用
+   `runPersistenceContract`/`runLiveWritePathContract` 契约测试对齐行为。
+2. **持久化事件沿用领域事件，不另造 parallel persisted type**：`SessionEventMap` 是
+   durable vocabulary；`SessionHeader`/`SessionEventEnvelope`/每个 event 是类型根。
+   `SESSION_FORMAT_VERSION`（当前 4）是代码里唯一手维护的 writer 版本；格式迁移是
+   `session-format-v0-to-v1` … `-v3-to-v4` 的纯相邻链，历史 generation 不可变。
+3. **类型变更走生成物 + 兼容性记录**：`@persistenceSource`/`@persistenceAttribution`/
+   `@persistenceReserved` 标注语义；`gen-persistence-catalog` 生成 catalog、schema
+   inventory 和 per-root digest；结构变化必须写 `docs/persistence-changes/` 记录，
+   说明双向 reader 兼容性和实际验证，再跑 `verify-persistence-changes`/`doc-sync`。
+   finalized checkpoint 锁定已接受的机器记录。
+4. **非 session 数据走 typed domain**：`storage` hub 选择 backend，`storage-domain`
+   用 `defineDomain` 声明 zod schema + version，消费者只拿同步读、durable 写的 domain
+   handle，不接触 backend；写成功后按序发 `domain/changed`。
+5. **对 T1e 的映射**：我们的 20 个 KEEP-HOST provider 对应 DSH 的 provider/backend
+   侧；28 个 application service 对应 consumer 侧。应先定义宿主侧的窄 typed seam
+   （输入/输出 DTO、错误码、授权和租户作用域、版本/摘要固定），再让包命令只依赖该
+   seam；DB session、Alembic、repository、事件持久化、格式版本仍留在宿主。
+   reflection 试点可直接照此拆：宿主保留 provider/membership/DB，包只接收已授权、
+   已校验的结构化结果。
+6. **不整体照搬 DSH 的变更台账**：本仓 `AGENTS.md` 明确禁止 parity manifests、route
+   inventories、judgment ledgers、source/revision evidence binding 和 manual evidence
+   promotion gates。DSH 的 generated catalog/persistence-change records/finalized
+   checkpoint 是 Harness 自己的仓库流程，不应成为 MemStack 的发布门禁；我们保留
+   executable contract tests、单测/集成和 Alembic 迁移校验，只借用 seam/provider、
+   单写者/durability barrier、版本化 DTO 这些架构结论。
+
 ## 6. 本 PR 的非目标
 
 - 不移动任何 `KEEP-HOST` provider、runtime module 或 host event publisher；
