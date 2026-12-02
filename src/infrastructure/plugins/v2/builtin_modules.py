@@ -62,6 +62,9 @@ from plugins.business.agent.backend.builtin.agent_orchestration_tools import (
 from plugins.business.agent.backend.builtin.agent_persisted_definition import (
     builtin_agent_persisted_definition_contribution_v2,
 )
+from plugins.business.agent.backend.builtin.agent_pool_application import (
+    agent_pool_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.agent_recovery_stream_services import (
     agent_recovery_stream_service_definitions_v2,
 )
@@ -149,6 +152,7 @@ from .agent_execution_query_services import agent_execution_query_service_defini
 from .agent_execution_resume_services import agent_execution_resume_definition_v2
 from .agent_graph_management_services import agent_graph_management_definitions_v2
 from .agent_message_history_services import agent_message_history_service_definitions_v2
+from .agent_pool_read_provider import agent_pool_read_provider_definition_v2
 from .agent_runtime_dispatcher import (
     AGENT_RUNTIME_DISPATCHER_SERVICE_V2,
     PinnedAgentRuntimeDispatcherV2,
@@ -441,6 +445,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         agent_orchestration_runtime_definition_v2(agent_orchestrator_factory),
         agent_worker_runtime_definition_v2(),
         agent_pool_runtime.agent_pool_runtime_definition_v2(agent_pool_runtime_factory),
+        agent_pool_read_provider_definition_v2(),
+        agent_pool_application_definition_v2(),
         *sandbox_operation_service_definitions_v2(
             redis_client=sandbox_redis_client,
         ),
