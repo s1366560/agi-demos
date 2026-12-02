@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:ff604ff10457726c7220b3210aec80ae8f5c50032b6464c9f0bb897c6413608d",
+        "digest": "sha256:694eba3b16195dc6ab8f9ad75be5af923954889834d0d8545c1909aedfbdd10f",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -1967,7 +1967,7 @@
     },
     {
       "module_ref": "builtin://memstack/persistence/tenant-skill-config-provider",
-      "entrypoint": "src.infrastructure.plugins.v2.tenant_skill_config_services:_apply_tenant_skill_config_provider_v2",
+      "entrypoint": "src.infrastructure.plugins.v2.tenant_skill_config_provider:_apply_tenant_skill_config_provider_v2",
       "targets": [
         "python"
       ],
@@ -2002,13 +2002,13 @@
       },
       "contract_digest": "sha256:2eaea539b577954fdfeee227c44724fc380d3fd4a50a4f2370e17a7585debcd2",
       "artifact": {
-        "digest": "sha256:a0bb6d283caa64eaf7b0af04ca353b0c030b2b6ede00e7305992b7967e8454ea",
-        "source": "repo+python://src/infrastructure/plugins/v2/tenant_skill_config_services.py"
+        "digest": "sha256:b1b8c1f6332454f5b9c81a57f8e498bc49e7e4f703c2eb7f67f876ddb9126b6b",
+        "source": "repo+python://src/infrastructure/plugins/v2/tenant_skill_config_provider.py"
       }
     },
     {
       "module_ref": "builtin://memstack/application/tenant-skill-config-services",
-      "entrypoint": "src.infrastructure.plugins.v2.tenant_skill_config_services:_apply_tenant_skill_config_application_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.tenant_skill_config_application:_apply_tenant_skill_config_application_v2",
       "targets": [
         "python"
       ],
@@ -2049,8 +2049,8 @@
       },
       "contract_digest": "sha256:6234bc8b3bda0ce65169d7d8ce5a3fa4e8f2c9069b60359f1310a672ee4db1b5",
       "artifact": {
-        "digest": "sha256:a0bb6d283caa64eaf7b0af04ca353b0c030b2b6ede00e7305992b7967e8454ea",
-        "source": "repo+python://src/infrastructure/plugins/v2/tenant_skill_config_services.py"
+        "digest": "sha256:403df2c569d3bbdd844b4eeb48691f29cc32c6729adf7317823640b31a893ba2",
+        "source": "repo+python://plugins/business/agent/backend/builtin/tenant_skill_config_application.py"
       }
     },
     {
