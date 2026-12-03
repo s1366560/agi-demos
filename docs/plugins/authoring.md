@@ -224,3 +224,27 @@ The test checks both command and legacy HTTP reads, exact release digests,
 conversation and project authorization, and disabling the installation. OCI
 worker negotiation and full application deployment are outside this fixture.
 It does not switch the legacy routes to signed commands.
+
+### Real OCI activation and rollback
+
+Run the companion fixture with Docker, localhost registry support, and local
+`registry:2`, `python:3.12.13-slim`, and `postgres:16-alpine` images:
+
+~~~bash
+AGENT_EVENT_OCI_DOCKER_TESTS=1 uv run pytest -q \
+  src/tests/integration/test_signed_agent_event_oci_install.py
+~~~
+
+This builds the checked-in Agent worker, pushes to a disposable daemon-loopback
+registry, and signs two QA releases pinned to the resulting immutable image
+digest. Activation performs real MCP negotiation in the normal restricted
+worker sandbox. The test invokes an actual OCI skill validation, verifies the
+signed event reads in the separate application process, and rolls the active
+release digest back. This verifies release-pointer rollback with one worker
+image; it does not verify a production rollout or downgrade between binaries.
+
+The fixture also demonstrates why the public route is not switched here:
+a tenant admin with only a project viewer role can read the existing
+conversation endpoint, but is not authorized to execute generic project
+package commands. Preserve both policies; do not grant the project executor
+role merely to make the old read work through the generic command API.
