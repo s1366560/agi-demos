@@ -34,6 +34,7 @@ export interface LinkItem {
   paths?: readonly string[];
   plugin?: string;
   digest?: string;
+  enabled?: boolean;
   projectId?: string;
   commands?: readonly string[];
   sidebar?: NonNullable<PackagePage['sidebar']>;
@@ -45,11 +46,13 @@ const Navigation = createContext<{
   project: string | null;
   items: LinkItem[];
   invalidate: () => void;
+  catalogReady: boolean;
 }>({
   tenant: '',
   project: null,
   items: [],
   invalidate: () => {},
+  catalogReady: false,
 });
 export const useFullNavigation = () => useContext(Navigation);
 
@@ -118,10 +121,8 @@ export function FullNavigation({ children }: { children: ReactNode }) {
     setResult(null);
     setGeneration((previous) => previous + 1);
   }, []);
-  const items =
-    result?.tenant === tenant && result.project === project && result.token === token
-      ? result.items
-      : [];
+  const activeCatalog = result?.tenant === tenant && result.project === project && result.token === token ? result : null;
+  const items = activeCatalog?.items;
   useEffect(() => {
     if (!tenant || !token) return;
     const controller = new AbortController();
@@ -158,6 +159,7 @@ export function FullNavigation({ children }: { children: ReactNode }) {
                   paths,
                   plugin: release.plugin_id,
                   digest: release.actual_digest!,
+                  enabled: release.status === 'enabled',
                   ...(projectId ? { projectId } : {}),
                   commands: release.commands ?? [],
                   ...(page.sidebar && release.status === 'enabled'
@@ -207,13 +209,13 @@ export function FullNavigation({ children }: { children: ReactNode }) {
     () =>
       tenant
         ? hostLinks(tenant, project, t).flatMap((link) =>
-            link.id === 'plugins' ? [link, ...items] : [link]
+            link.id === 'plugins' ? [link, ...(items ?? [])] : [link]
           )
         : [],
     [tenant, project, items, t]
   );
   return (
-    <Navigation.Provider value={{ tenant, project, items: links, invalidate }}>
+    <Navigation.Provider value={{ tenant, project, items: links, invalidate, catalogReady: activeCatalog !== null }}>
       {children}
     </Navigation.Provider>
   );
