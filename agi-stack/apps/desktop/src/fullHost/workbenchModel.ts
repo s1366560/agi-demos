@@ -1,10 +1,9 @@
+import { signedWorkbenchDestination } from '../../../../packages/plugin-slots/src/workbenchDestination';
 import {
   routeMatchPaths,
-  scopedPageLocation,
   splitPageLocation,
 } from '../../../../packages/plugin-slots/src/pageLocation';
 import {
-  menuPath,
   routeRank,
   type PackagePage,
 } from '../../../../packages/plugin-slots/src/richPage';
@@ -18,6 +17,7 @@ import { buildWorkbenchSlots, tenantBase } from './workbenchCatalog';
 
 export type WorkbenchPageSource = {
   readonly projectId: string | null;
+  readonly enabled?: boolean;
   readonly pluginId: string;
   readonly page: PackagePage;
 };
@@ -68,38 +68,19 @@ export function desktopHostLinks(tenant: string, project: string | null): Workbe
   ];
 }
 
-function scopedPaths(page: PackagePage, tenant: string, projectId: string | null, pluginId: string) {
-  return page.routes.flatMap((pattern) => {
-    const route = menuPath(pattern, { tenantId: tenant, projectId });
-    if (!route) return [];
-    const location = scopedPageLocation(route, {
-      tenant,
-      ...(projectId ? { project: projectId } : { packageScope: 'tenant' }),
-      businessPackage: pluginId,
-    });
-    return [location.pathname + (location.search ? '?' + location.search : '')];
-  });
-}
-
 /** Signed pages the header can open. Slot contributions stay inside their host page. */
 export function installedWorkbenchLinks(
   entries: readonly WorkbenchPageSource[],
   tenant: string,
 ): WorkbenchHeaderLink[] {
   return entries.flatMap((entry) => {
-    if (entry.page.contributes_to || !entry.page.targets.includes('desktop-renderer')) return [];
-    const paths = scopedPaths(entry.page, tenant, entry.projectId, entry.pluginId);
-    const [first] = paths;
-    if (!first) return [];
-    return [
-      {
-        id: [entry.projectId || tenant, entry.pluginId, entry.page.id].join('/'),
-        label: entry.page.title,
-        path: first,
-        paths,
-        ...(entry.projectId ? { projectId: entry.projectId } : {}),
-      },
-    ];
+    if (entry.enabled === false) return [];
+    const destination = signedWorkbenchDestination(
+      entry.page, { tenantId: tenant, projectId: entry.projectId }, entry.pluginId, 'desktop-renderer'
+    );
+    return destination ? [
+      { ...destination, ...(entry.projectId ? { projectId: entry.projectId } : {}) },
+    ] : [];
   });
 }
 
