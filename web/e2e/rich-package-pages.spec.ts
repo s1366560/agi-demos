@@ -252,6 +252,37 @@ test('desktop Agent page binds execute and stop to the same local turn and repla
   expect(stop.digest).toBe(execute.digest);
 });
 
+test('signed Agent side pane preserves the composer node and returns keyboard focus', async ({ page }) => {
+  await page.goto('/e2e/fixtures/rich-package-host.html?chat-desktop-collab');
+  const guest = page.frameLocator('iframe[title="QA"][data-page-ready="true"]').frameLocator('iframe');
+  const input = guest.getByTestId('chat-input');
+  await input.fill('draft stays in the same composer');
+  await input.evaluate((node) => node.setAttribute('data-original-composer', 'true'));
+  const collab = guest.getByRole('button', { name: /^Collab\b/i });
+  await collab.focus();
+  await collab.press('Enter');
+  const close = guest.getByRole('button', {name: 'Close side pane', exact: true});
+  await expect(close).toBeVisible();
+  const workspace = page.frameLocator('iframe[title="Signed pane"]').frameLocator('iframe');
+  await expect(workspace.getByText('?workspaceId=sample-workspace')).toBeVisible();
+  const divider = guest.getByRole('slider', {name: 'Resize panels'});
+  const previousWidth = await divider.getAttribute('aria-valuenow');
+  await divider.focus();
+  await divider.press('ArrowRight');
+  await expect(divider).not.toHaveAttribute('aria-valuenow', previousWidth!);
+  await close.focus();
+  await close.press('Enter');
+  await expect(close).toHaveCount(0);
+  await expect(input).toHaveAttribute('data-original-composer', 'true');
+  await expect(input).toHaveValue('draft stays in the same composer');
+  await expect(collab).toBeFocused();
+  await expect(page.getByRole('region', { name: 'Signed pane' })).toHaveCount(0);
+  await collab.press('Enter');
+  await expect(workspace.getByText('?workspaceId=sample-workspace')).toBeVisible();
+  await expect(input).toHaveValue('draft stays in the same composer');
+  await expect(page.locator('#host-log')).toBeEmpty();
+});
+
 test('desktop Agent page preserves the draft and retry key when device settings are incomplete', async ({
   page,
 }) => {
