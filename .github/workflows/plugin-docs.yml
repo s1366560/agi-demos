@@ -41,5 +41,7 @@ jobs:
         with:
           python-version: '3.12.13'
       - uses: astral-sh/setup-uv@162b8acf397cb069dec09a3f5a9847cf71cfa46a # v1.0.7
+        with:
+          version: '0.12.13' # Match the package-kernel CI and Dockerfile.kernel.
       - name: Verify generated QA profile contributions
         run: uv run --frozen --only-group package-kernel python -m scripts.generate_plugin_profile_sources_v2 --check
