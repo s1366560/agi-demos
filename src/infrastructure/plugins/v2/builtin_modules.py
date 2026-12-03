@@ -109,6 +109,9 @@ from plugins.business.agent.backend.builtin.reflection_application import (
     reflection_application_definition_v2,
 )
 from plugins.business.agent.backend.builtin.sisyphus_runtime import sisyphus_runtime_definitions_v2
+from plugins.business.agent.backend.builtin.skill_version_application import (
+    skill_version_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.subagent_management_application import (
     subagent_management_application_definition_v2,
 )
@@ -222,6 +225,7 @@ from .skill_evolution_repository_services import (
 )
 from .skill_evolution_runtime import skill_evolution_scheduler_definition_v2
 from .skill_repository_services import skill_repository_service_definitions_v2
+from .skill_version_read_provider import skill_version_read_provider_definition_v2
 from .smtp_config_services import smtp_config_service_definitions_v2
 from .subagent_management_provider import subagent_repository_provider_definition_v2
 from .subagent_selection_services import subagent_selection_definitions_v2
@@ -485,6 +489,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         *plugin_config_service_definitions_v2(),
         *skill_evolution_repository_service_definitions_v2(),
         *skill_repository_service_definitions_v2(),
+        skill_version_read_provider_definition_v2(),
+        skill_version_application_definition_v2(),
         *background_task_provider_definitions_v2(),
         background_task_application_definition_v2(),
         *conversation_access_service_definitions_v2(),

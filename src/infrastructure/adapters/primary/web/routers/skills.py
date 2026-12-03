@@ -37,6 +37,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.skill_version_application import (
+    SkillVersionApplicationErrorV2,
+    SkillVersionDetailViewV2,
+    SkillVersionNotFoundV2,
+    SkillVersionPaginationInvalidV2,
+    SkillVersionViewV2,
+)
 from plugins.business.agent.skill_validation.markdown_parser import MarkdownParser, SkillMarkdown
 from plugins.business.agent.skill_validation.validator import AgentSkillsValidator
 from src.domain.model.agent.skill import Skill, SkillScope, SkillStatus
@@ -60,6 +67,10 @@ from src.infrastructure.adapters.primary.web.skill_evolution_http_application_au
 from src.infrastructure.adapters.primary.web.skill_repository_http_application_authority_v2 import (
     SkillRepositoryHttpApplicationAuthorityV2,
     skill_repository_http_application_authority_v2,
+)
+from src.infrastructure.adapters.primary.web.skill_version_application_authority_v2 import (
+    SkillVersionApplicationAuthorityV2,
+    skill_version_application_authority_dependency_v2,
 )
 from src.infrastructure.adapters.secondary.common.base_repository import refresh_select_statement
 from src.infrastructure.adapters.secondary.persistence.database import get_db
@@ -1967,6 +1978,50 @@ class SkillVersionListResponse(BaseModel):
     total: int
 
 
+def _skill_version_response_v2(view: SkillVersionViewV2) -> SkillVersionResponse:
+    """Project one package version summary onto the unchanged public schema."""
+    return SkillVersionResponse(
+        id=view.id,
+        skill_id=view.skill_id,
+        version_number=view.version_number,
+        version_label=view.version_label,
+        change_summary=view.change_summary,
+        created_by=view.created_by,
+        created_at=view.created_at,
+    )
+
+
+def _skill_version_detail_response_v2(
+    view: SkillVersionDetailViewV2,
+) -> SkillVersionDetailResponse:
+    """Project one package version detail onto the unchanged public schema."""
+    return SkillVersionDetailResponse(
+        id=view.id,
+        skill_id=view.skill_id,
+        version_number=view.version_number,
+        version_label=view.version_label,
+        skill_md_content=view.skill_md_content,
+        resource_files=dict(view.resource_files),
+        change_summary=view.change_summary,
+        created_by=view.created_by,
+        created_at=view.created_at,
+    )
+
+
+def _skill_version_application_http_error(
+    exc: SkillVersionApplicationErrorV2,
+) -> HTTPException:
+    """Translate a typed package failure without changing public status behavior."""
+    if isinstance(exc, SkillVersionNotFoundV2):
+        return _skill_version_not_found_error()
+    if isinstance(exc, SkillVersionPaginationInvalidV2):
+        return HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=_("Invalid skill version pagination"),
+        )
+    raise exc
+
+
 class SkillEvolutionJobResponse(BaseModel):
     """Schema for skill evolution job response."""
 
@@ -2820,8 +2875,8 @@ async def list_skill_versions(
     tenant: str | dict[str, Any] = Depends(_get_selected_skill_tenant_id),
     current_user: User = Depends(get_current_user),
     skill_repository: SkillRepositoryPort = Depends(_get_skill_repository_v2),
-    skill_version_repository: SkillVersionRepositoryPort = Depends(
-        _get_skill_version_repository_v2
+    application: SkillVersionApplicationAuthorityV2 = Depends(
+        skill_version_application_authority_dependency_v2
     ),
 ) -> SkillVersionListResponse:
     """List all versions of a skill, ordered by version_number DESC."""
@@ -2835,24 +2890,18 @@ async def list_skill_versions(
         skill=skill,
     )
 
-    version_repo = skill_version_repository
-    versions = await version_repo.list_by_skill(skill_id, limit=limit, offset=offset)
-    total = await version_repo.count_by_skill(skill_id)
+    try:
+        page = await application.services.read.list_versions(
+            skill_id=skill.id,
+            limit=limit,
+            offset=offset,
+        )
+    except SkillVersionApplicationErrorV2 as exc:
+        raise _skill_version_application_http_error(exc) from exc
 
     return SkillVersionListResponse(
-        versions=[
-            SkillVersionResponse(
-                id=v.id,
-                skill_id=v.skill_id,
-                version_number=v.version_number,
-                version_label=v.version_label,
-                change_summary=v.change_summary,
-                created_by=v.created_by,
-                created_at=v.created_at.isoformat(),
-            )
-            for v in versions
-        ],
-        total=total,
+        versions=[_skill_version_response_v2(view) for view in page.versions],
+        total=page.total,
     )
 
 
@@ -2868,8 +2917,8 @@ async def get_skill_version(
     tenant: str | dict[str, Any] = Depends(_get_selected_skill_tenant_id),
     current_user: User = Depends(get_current_user),
     skill_repository: SkillRepositoryPort = Depends(_get_skill_repository_v2),
-    skill_version_repository: SkillVersionRepositoryPort = Depends(
-        _get_skill_version_repository_v2
+    application: SkillVersionApplicationAuthorityV2 = Depends(
+        skill_version_application_authority_dependency_v2
     ),
 ) -> SkillVersionDetailResponse:
     """Get a specific version of a skill including content and resource files."""
@@ -2883,23 +2932,15 @@ async def get_skill_version(
         skill=skill,
     )
 
-    version_repo = skill_version_repository
-    version = await version_repo.get_by_version(skill_id, version_number)
+    try:
+        view = await application.services.read.version(
+            skill_id=skill.id,
+            version_number=version_number,
+        )
+    except SkillVersionApplicationErrorV2 as exc:
+        raise _skill_version_application_http_error(exc) from exc
 
-    if not version:
-        raise _skill_version_not_found_error()
-
-    return SkillVersionDetailResponse(
-        id=version.id,
-        skill_id=version.skill_id,
-        version_number=version.version_number,
-        version_label=version.version_label,
-        skill_md_content=version.skill_md_content,
-        resource_files=version.resource_files,
-        change_summary=version.change_summary,
-        created_by=version.created_by,
-        created_at=version.created_at.isoformat(),
-    )
+    return _skill_version_detail_response_v2(view)
 
 
 @router.post(
@@ -2922,6 +2963,7 @@ async def rollback_skill(
     from pathlib import Path
 
     from src.application.services.skill_reverse_sync import SkillReverseSync
+
     skill_repo = skill_repository
     version_repo = skill_version_repository
 
