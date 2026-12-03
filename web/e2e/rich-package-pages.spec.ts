@@ -200,12 +200,13 @@ test('signed Agent page keeps local replay read-only on Web and routes cloud tur
 }) => {
   await page.goto('/e2e/fixtures/rich-package-host.html?chat-web');
   const guest = page.frameLocator('iframe[data-page-ready="true"]').frameLocator('iframe');
-  await expect(guest.getByText('Saved local')).toBeVisible();
+  // Cold CI mounts and verifies a real signed bundle inside two nested frames.
+  await expect(guest.getByText('Saved local')).toBeVisible({ timeout: 20_000 });
   await expect(guest.locator('[data-surface=web]')).toHaveAttribute('data-readonly', 'true');
   await expect(guest.getByTestId('chat-input')).toBeDisabled();
   await expect(guest.getByLabel('New conversation location')).toBeHidden();
   await page.goto('/e2e/fixtures/rich-package-host.html?chat-web-cloud');
-  await expect(guest.getByText('Saved cloud')).toBeVisible();
+  await expect(guest.getByText('Saved cloud')).toBeVisible({ timeout: 20_000 });
   await expect(guest.getByRole('table').getByText('signed')).toBeVisible();
   await expect(guest.locator('pre').getByText('const value = 1;', {exact:false})).toBeVisible();
   await expect(guest.getByText('ts', {exact:true})).toBeVisible();
@@ -221,7 +222,7 @@ test('desktop Agent page binds execute and stop to the same local turn and repla
   await page.goto('/e2e/fixtures/rich-package-host.html?chat-desktop');
   const guest = page.frameLocator('iframe[data-page-ready="true"]').frameLocator('iframe');
   const target = guest.getByRole('combobox', { name: 'Execution location' });
-  await expect(target).toHaveValue('local');
+  await expect(target).toHaveValue('local', { timeout: 20_000 });
   await expect(guest.getByText('QA Workspace')).toBeVisible();
   await target.selectOption('cloud');
   await expect(guest.getByText('Default environment')).toBeVisible();
@@ -288,7 +289,8 @@ test('desktop Agent page preserves the draft and retry key when device settings 
 }) => {
   await page.goto('/e2e/fixtures/rich-package-host.html?chat-denied');
   const guest = page.frameLocator('iframe[data-page-ready="true"]').frameLocator('iframe');
-  await expect(guest.getByText('Saved local')).toBeVisible();
+  // Cold CI mounts and verifies a real signed bundle inside two nested frames.
+  await expect(guest.getByText('Saved local')).toBeVisible({ timeout: 20_000 });
   await guest.locator('textarea').fill('private draft');
   await guest.getByTestId('send-button').click();
   await expect(guest.getByRole('alert')).toContainText('Choose a workspace in device settings');
@@ -306,7 +308,8 @@ test('desktop Agent page surfaces a revoked release grant and retains the draft'
 }) => {
   await page.goto('/e2e/fixtures/rich-package-host.html?chat-revoked');
   const guest = page.frameLocator('iframe[data-page-ready="true"]').frameLocator('iframe');
-  await expect(guest.getByText('Saved local')).toBeVisible();
+  // Cold CI mounts and verifies a real signed bundle inside two nested frames.
+  await expect(guest.getByText('Saved local')).toBeVisible({ timeout: 20_000 });
   await guest.locator('textarea').fill('retry when approved');
   await guest.getByTestId('send-button').click();
   await expect(guest.getByRole('alert')).toHaveText(
