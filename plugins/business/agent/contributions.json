@@ -878,6 +878,69 @@
       ]
     },
     {
+      "name": "agent.event-replay",
+      "abi": "mcp.stdio",
+      "description": "Read a byte-bounded replay page for a conversation in the admitted project.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "conversation_id"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "from_time_us": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "from_counter": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "events",
+          "has_more"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "maxItems": 10000,
+            "items": {
+              "type": "object",
+              "required": [
+                "message_id",
+                "event_time_us",
+                "event_counter",
+                "execution_target"
+              ]
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.event_replay.read"
+      ]
+    },
+    {
       "name": "agent.execution-status",
       "abi": "mcp.stdio",
       "description": "Read execution status for a conversation in the admitted project.",
@@ -1730,6 +1793,74 @@
         "app.agent.definitions"
       ],
       "kind": "guest"
+    },
+    {
+      "id": "event-replay",
+      "payload": {},
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "conversation_id"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "from_time_us": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "from_counter": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "events",
+          "has_more"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "maxItems": 10000,
+            "items": {
+              "type": "object",
+              "required": [
+                "message_id",
+                "event_time_us",
+                "event_counter",
+                "execution_target"
+              ]
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "permissions": [
+        "app.agent.event_replay.read"
+      ],
+      "host_capabilities": [
+        "app.agent.event_replay.read"
+      ],
+      "accepts_input": true,
+      "kind": "guest",
+      "scope": "project",
+      "tool": "agent.event-replay"
     },
     {
       "id": "execution-status",

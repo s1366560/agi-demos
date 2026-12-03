@@ -40,6 +40,7 @@
       "app.agent.plan.read",
       "app.agent.definitions",
       "ui.media.microphone",
+      "app.agent.event_replay.read",
       "app.agent.execution_status.read",
       "app.agent.reflection.playbooks",
       "app.agent.reflection.verdicts"

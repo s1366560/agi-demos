@@ -22,6 +22,9 @@ from src.infrastructure.adapters.primary.web.agent_event_query_http_application_
     AgentEventQueryHttpApplicationAuthorityV2,
     agent_event_query_http_application_authority_dependency_v2,
 )
+from src.infrastructure.adapters.primary.web.agent_event_replay_projection import (
+    event_replay_envelope,
+)
 from src.infrastructure.adapters.primary.web.agent_execution_resume_http_application_authority_v2 import (
     AgentExecutionResumeHttpApplicationAuthorityV2,
     agent_execution_resume_http_application_authority_dependency_v2,
@@ -37,7 +40,6 @@ from src.infrastructure.adapters.secondary.persistence.database import get_db
 from src.infrastructure.adapters.secondary.persistence.models import User
 from src.infrastructure.adapters.secondary.persistence.sql_agent_run_authority import (
     load_conversation_execution_index,
-    stamp_event_envelope,
 )
 from src.infrastructure.i18n import gettext as _
 
@@ -88,17 +90,7 @@ async def get_conversation_events(
         )
 
         # Convert events to SSE format and attach each event's run location.
-        event_dicts = [
-            stamp_event_envelope(
-                {
-                    **event.to_sse_format(),
-                    "message_id": event.message_id,
-                },
-                execution_index,
-                event.message_id,
-            )
-            for event in events
-        ]
+        event_dicts = [event_replay_envelope(event, execution_index) for event in events]
 
         return EventReplayResponse(
             events=event_dicts,

@@ -37,12 +37,12 @@ class HostBridge:
         grant: GuestInvocationGrant,
         witness: GrantWitness,
         *,
-        execution_status_input: dict[str, Any] | None = None,
+        event_query_input: dict[str, Any] | None = None,
     ) -> None:
         self.ctx = ctx
         self.grant = grant
         self.witness = witness
-        self._execution_status_input = execution_status_input
+        self._event_query_input = event_query_input
         self.user_id = str(ctx.user.id)
         self.tenant_id = ctx.scope.tenant_id
         self.project_id = getattr(ctx.scope, "project_id", None)
@@ -509,15 +509,26 @@ class HostBridge:
 
         return await perform(self, op, payload)
 
+    async def _bound_event_query(self, capability: str) -> dict[str, Any]:
+        ensure_data(self.grant, capability)
+        await self._current()
+        if self._event_query_input is None:
+            raise OptionalBusinessError("forbidden", "event query is not bound")
+        return self._event_query_input
+
     async def execution_status(self) -> dict[str, Any]:
         """Return only status for the conversation selected by the admitted command."""
-        ensure_data(self.grant, "agent.execution-status")
-        await self._current()
-        from src.host.operations.agent_package.execution_status import read_execution_status
+        from src.host.operations.agent_package.event_query import read_execution_status
 
-        if self._execution_status_input is None:
-            raise OptionalBusinessError("forbidden", "execution status is not bound")
-        return await read_execution_status(self.ctx, self._execution_status_input)
+        payload = await self._bound_event_query("agent.execution-status")
+        return await read_execution_status(self.ctx, payload)
+
+    async def event_replay(self) -> dict[str, Any]:
+        """Return a bounded page for the conversation selected by the admitted command."""
+        from src.host.operations.agent_package.event_query import read_event_replay
+
+        payload = await self._bound_event_query("agent.event-replay")
+        return await read_event_replay(self.ctx, payload)
 
     async def _reflection_project(self, project_id: str) -> None:
         await self._current()
