@@ -8,9 +8,9 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 
 ## Summary
 
-- 297 declared service identities.
-- 298 provider roles.
-- 259 consumer roles.
+- 212 declared service identities.
+- 213 provider roles.
+- 262 consumer roles.
 
 ## Service Index
 
@@ -38,6 +38,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `service:agent.worker-runtime` | 1.0.0 | `builtin://memstack/agent/worker-runtime` | — | — |
 | `service:agent.workspace-prompt-context` | 1.0.0 | `builtin://memstack/workspace-core/prompt-context` | — | — |
 | `service:agent.workspace-wtp-publisher` | 1.0.0 | `builtin://memstack/workspace/wtp-publisher` | `builtin://memstack/agent/tool/orchestration` | `publisher` |
+| `service:application.acp-read-services` | 1.0.0 | `builtin://memstack/application/acp-read-services` | — | — |
 | `service:application.admin-dlq-services` | 1.0.0 | `builtin://memstack/application/admin-dlq-services` | — | — |
 | `service:application.agent-bindings` | 1.0.0 | `builtin://memstack/application/agent-bindings` | — | — |
 | `service:application.agent-definition-management` | 1.0.0 | `builtin://memstack/application/agent-definition-management` | — | — |
@@ -46,6 +47,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `service:application.agent-execution-resume` | 1.0.0 | `builtin://memstack/application/agent-execution-resume` | — | — |
 | `service:application.agent-graph-management` | 1.0.0 | `builtin://memstack/application/agent-graph-management` | — | — |
 | `service:application.agent-message-history` | 1.0.0 | `builtin://memstack/application/agent-message-history` | — | — |
+| `service:application.agent-pool-read-services` | 1.0.0 | `builtin://memstack/application/agent-pool-read-services` | — | — |
 | `service:application.agent-subagent-control` | 1.0.0 | `builtin://memstack/application/agent-subagent-control` | — | — |
 | `service:application.agent-workflow-status` | 1.0.0 | `builtin://memstack/application/agent-workflow-status` | — | — |
 | `service:application.ai-tool-services` | 1.0.0 | `builtin://memstack/application/ai-tool-services` | — | — |
@@ -90,119 +92,27 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `service:application.shares-services` | 1.0.0 | `builtin://memstack/application/shares-services` | — | — |
 | `service:application.skill-evolution-repository` | 1.0.0 | `builtin://memstack/application/skill-evolution-repository` | `builtin://memstack/runtime/skill-evolution-scheduler` | `repositories` |
 | `service:application.skill-repository` | 1.0.0 | `builtin://memstack/application/skill-repository` | `builtin://memstack/agent/tool/skill-management`, `builtin://memstack/runtime/skill-evolution-scheduler` | `skills` |
+| `service:application.skill-version-read-services` | 1.0.0 | `builtin://memstack/application/skill-version-read-services` | — | — |
 | `service:application.smtp-config-services` | 1.0.0 | `builtin://memstack/application/smtp-config-services` | — | — |
 | `service:application.subagent-management` | 1.0.0 | `builtin://memstack/application/subagent-management` | `builtin://memstack/application/subagent-selection` | `subagents` |
 | `service:application.subagent-selection` | 1.0.0 | `builtin://memstack/application/subagent-selection` | — | — |
 | `service:application.subagent-template-management` | 1.0.0 | `builtin://memstack/application/subagent-template-management` | — | — |
 | `service:application.support-ticket-services` | 1.0.0 | `builtin://memstack/application/support-ticket-services` | — | — |
 | `service:application.task-log-services` | 1.0.0 | `builtin://memstack/application/task-log-services` | — | — |
+| `service:application.task-session-services` | 1.0.0 | `builtin://memstack/application/task-session-services` | — | — |
 | `service:application.tenant-agent-config-services` | 1.0.0 | `builtin://memstack/application/tenant-agent-config-services` | — | — |
 | `service:application.tenant-skill-config-services` | 1.0.0 | `builtin://memstack/application/tenant-skill-config-services` | — | — |
 | `service:application.tenant-webhook-services` | 1.0.0 | `builtin://memstack/application/tenant-webhook-services` | — | — |
 | `service:application.tunnel-services` | 1.0.0 | `builtin://memstack/application/tunnel-services` | — | — |
+| `service:application.voice-session-services` | 1.0.0 | `builtin://memstack/application/voice-session-services` | — | — |
 | `service:application.workflow-pattern-services` | 1.0.0 | `builtin://memstack/application/workflow-pattern-services` | — | — |
 | `service:application.workflow-services` | 1.0.0 | `builtin://memstack/application/workflow-services` | — | — |
 | `service:application.workspace-context-services` | 1.0.0 | `builtin://memstack/application/workspace-context-services` | — | — |
 | `service:channel-adapter-catalog` | 1.0.0 | `builtin://memstack/channel/adapter-catalog` | `builtin://memstack/channel/feishu-adapter` | `catalog` |
 | `service:channel-adapter-resolver` | 1.0.0 | `builtin://memstack/channel/adapter-catalog` | `builtin://memstack/runtime/channel-manager` | `adapters` |
 | `service:darwinian-evolver-defaults` | 1.0.0 | `builtin://memstack/agent/skill/darwinian-evolver` | — | — |
-| `service:desktop-renderer.artifact-content-authority` | 1.0.0 | `builtin://memstack/desktop/artifact-content-authority` | — | — |
-| `service:desktop-renderer.automation-authority` | 1.0.0 | `builtin://memstack/desktop/automation-authority` | — | — |
-| `service:desktop-renderer.backend-stores-authority` | 1.0.0 | `builtin://memstack/desktop/backend-stores-authority` | — | — |
-| `service:desktop-renderer.browser-bridge-management-authority` | 1.0.0 | `builtin://memstack/desktop/browser-bridge-management-authority` | — | — |
-| `service:desktop-renderer.browser-integration-authority` | 1.0.0 | `builtin://memstack/desktop/browser-integration-authority` | — | — |
-| `service:desktop-renderer.conversation-config-authority` | 1.0.0 | `builtin://memstack/desktop/conversation-config-authority` | — | — |
-| `service:desktop-renderer.conversation-lifecycle-authority` | 1.0.0 | `builtin://memstack/desktop/conversation-lifecycle-authority` | — | — |
-| `service:desktop-renderer.conversation-messaging-authority` | 1.0.0 | `builtin://memstack/desktop/conversation-messaging-authority` | — | — |
-| `service:desktop-renderer.dead-letter-queue-authority` | 1.0.0 | `builtin://memstack/desktop/dead-letter-queue-authority` | — | — |
-| `service:desktop-renderer.hitl-response-authority` | 1.0.0 | `builtin://memstack/desktop/hitl-response-authority` | — | — |
-| `service:desktop-renderer.instance-templates-authority` | 1.0.0 | `builtin://memstack/desktop/instance-templates-authority` | — | — |
-| `service:desktop-renderer.my-work-authority` | 1.0.0 | `builtin://memstack/desktop/my-work-authority` | — | — |
-| `service:desktop-renderer.new-task-flow-authority` | 1.0.0 | `builtin://memstack/desktop/new-task-flow-authority` | `builtin://memstack/desktop/new-thread-creation-authority` | `task_flow` |
-| `service:desktop-renderer.new-thread-creation-authority` | 1.0.0 | `builtin://memstack/desktop/new-thread-creation-authority` | — | — |
-| `service:desktop-renderer.plugin-marketplace-catalog` | 1.0.0 | `builtin://memstack/desktop/plugin-marketplace-catalog-authority` | — | — |
-| `service:desktop-renderer.plugin-marketplace-management` | 1.0.0 | `builtin://memstack/desktop/plugin-marketplace-management-authority` | — | — |
-| `service:desktop-renderer.project-activity-read-state-authority` | 1.0.0 | `builtin://memstack/desktop/project-activity-read-state-authority` | — | — |
-| `service:desktop-renderer.project-agent-dashboard-authority` | 1.0.0 | `builtin://memstack/desktop/project-agent-dashboard-authority` | — | — |
-| `service:desktop-renderer.project-agent-logs-authority` | 1.0.0 | `builtin://memstack/desktop/project-agent-logs-authority` | — | — |
-| `service:desktop-renderer.project-agent-patterns-authority` | 1.0.0 | `builtin://memstack/desktop/project-agent-patterns-authority` | — | — |
-| `service:desktop-renderer.project-blackboard-authority` | 1.0.0 | `builtin://memstack/desktop/project-blackboard-authority` | — | — |
-| `service:desktop-renderer.project-channels-authority` | 1.0.0 | `builtin://memstack/desktop/project-channels-authority` | — | — |
-| `service:desktop-renderer.project-communities-authority` | 1.0.0 | `builtin://memstack/desktop/project-communities-authority` | — | — |
-| `service:desktop-renderer.project-entities-authority` | 1.0.0 | `builtin://memstack/desktop/project-entities-authority` | — | — |
-| `service:desktop-renderer.project-graph-authority` | 1.0.0 | `builtin://memstack/desktop/project-graph-authority` | — | — |
-| `service:desktop-renderer.project-maintenance-authority` | 1.0.0 | `builtin://memstack/desktop/project-maintenance-authority` | — | — |
-| `service:desktop-renderer.project-mcp-apps-authority` | 1.0.0 | `builtin://memstack/desktop/project-mcp-apps-authority` | — | — |
-| `service:desktop-renderer.project-mcp-servers-authority` | 1.0.0 | `builtin://memstack/desktop/project-mcp-servers-authority` | — | — |
-| `service:desktop-renderer.project-memories-authority` | 1.0.0 | `builtin://memstack/desktop/project-memories-authority` | — | — |
-| `service:desktop-renderer.project-overview-authority` | 1.0.0 | `builtin://memstack/desktop/project-overview-authority` | — | — |
-| `service:desktop-renderer.project-playbooks-events-authority` | 1.0.0 | `builtin://memstack/desktop/project-playbooks-events-authority` | — | — |
-| `service:desktop-renderer.project-playbooks-read-authority` | 1.0.0 | `builtin://memstack/desktop/project-playbooks-read-authority` | — | — |
-| `service:desktop-renderer.project-sandbox-surface-authority` | 1.0.0 | `builtin://memstack/desktop/project-sandbox-surface-authority` | — | — |
-| `service:desktop-renderer.project-sandbox-upload-authority` | 1.0.0 | `builtin://memstack/desktop/project-sandbox-upload-authority` | — | — |
-| `service:desktop-renderer.project-schema-authority` | 1.0.0 | `builtin://memstack/desktop/project-schema-authority` | — | — |
-| `service:desktop-renderer.project-search-authority` | 1.0.0 | `builtin://memstack/desktop/project-search-authority` | — | — |
-| `service:desktop-renderer.project-settings-authority` | 1.0.0 | `builtin://memstack/desktop/project-settings-authority` | — | — |
-| `service:desktop-renderer.project-support-authority` | 1.0.0 | `builtin://memstack/desktop/project-support-authority` | — | — |
-| `service:desktop-renderer.project-team-authority` | 1.0.0 | `builtin://memstack/desktop/project-team-authority` | — | — |
 | `service:desktop-renderer.renderer-contribution-registry` | 1.0.0 | `builtin://memstack/desktop/renderer-contribution-registry` | `builtin://memstack/desktop/renderer-contribution`, `builtin://memstack/desktop/renderer-feature`, `builtin://memstack/desktop/renderer-management` | `registry` |
 | `service:desktop-renderer.renderer-contributions` | 1.0.0 | `builtin://memstack/desktop/renderer-host` | — | — |
-| `service:desktop-renderer.runtime-clusters-authority` | 1.0.0 | `builtin://memstack/desktop/runtime-clusters-authority` | — | — |
-| `service:desktop-renderer.runtime-deployments-authority` | 1.0.0 | `builtin://memstack/desktop/runtime-deployments-authority` | — | — |
-| `service:desktop-renderer.runtime-instances-authority` | 1.0.0 | `builtin://memstack/desktop/runtime-instances-authority` | — | — |
-| `service:desktop-renderer.runtime-pool-authority` | 1.0.0 | `builtin://memstack/desktop/runtime-pool-authority` | `builtin://memstack/desktop/unified-runtimes-authority` | `runtime_pool` |
-| `service:desktop-renderer.session-artifact-action-authority` | 1.0.0 | `builtin://memstack/desktop/session-artifact-action-authority` | — | — |
-| `service:desktop-renderer.session-projection-authority` | 1.0.0 | `builtin://memstack/desktop/session-projection-authority` | — | — |
-| `service:desktop-renderer.session-run-changes-authority` | 1.0.0 | `builtin://memstack/desktop/session-run-changes-authority` | — | — |
-| `service:desktop-renderer.session-run-control-authority` | 1.0.0 | `builtin://memstack/desktop/session-run-control-authority` | — | — |
-| `service:desktop-renderer.session-run-input-authority` | 1.0.0 | `builtin://memstack/desktop/session-run-input-authority` | — | — |
-| `service:desktop-renderer.session-timeline-authority` | 1.0.0 | `builtin://memstack/desktop/session-timeline-authority` | — | — |
-| `service:desktop-renderer.structured-image-preview-authority` | 1.0.0 | `builtin://memstack/desktop/structured-image-preview-authority` | — | — |
-| `service:desktop-renderer.tenant-acp-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-acp-authority` | — | — |
-| `service:desktop-renderer.tenant-agent-bindings-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-agent-bindings-authority` | — | — |
-| `service:desktop-renderer.tenant-agent-dashboard-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-agent-dashboard-authority` | — | — |
-| `service:desktop-renderer.tenant-agent-definitions-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-agent-definitions-authority` | — | — |
-| `service:desktop-renderer.tenant-analytics-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-analytics-authority` | — | — |
-| `service:desktop-renderer.tenant-audit-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-audit-authority` | — | — |
-| `service:desktop-renderer.tenant-billing-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-billing-authority` | — | — |
-| `service:desktop-renderer.tenant-catalog-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-catalog-authority` | — | — |
-| `service:desktop-renderer.tenant-creation-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-creation-authority` | — | — |
-| `service:desktop-renderer.tenant-decision-records-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-decision-records-authority` | — | — |
-| `service:desktop-renderer.tenant-events-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-events-authority` | — | — |
-| `service:desktop-renderer.tenant-evolution-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-evolution-authority` | — | — |
-| `service:desktop-renderer.tenant-genes-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-genes-authority` | — | — |
-| `service:desktop-renderer.tenant-governance-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-governance-authority` | — | — |
-| `service:desktop-renderer.tenant-organization-settings-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-organization-settings-authority` | — | — |
-| `service:desktop-renderer.tenant-overview-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-overview-authority` | — | — |
-| `service:desktop-renderer.tenant-patterns-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-patterns-authority` | — | — |
-| `service:desktop-renderer.tenant-projects-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-projects-authority` | — | — |
-| `service:desktop-renderer.tenant-prompt-templates-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-prompt-templates-authority` | — | — |
-| `service:desktop-renderer.tenant-providers-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-providers-authority` | — | — |
-| `service:desktop-renderer.tenant-settings-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-settings-authority` | — | — |
-| `service:desktop-renderer.tenant-skill-definitions-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-skill-definitions-authority` | — | — |
-| `service:desktop-renderer.tenant-skill-evolution-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-skill-evolution-authority` | — | — |
-| `service:desktop-renderer.tenant-skill-packages-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-skill-packages-authority` | — | — |
-| `service:desktop-renderer.tenant-subagent-definitions-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-subagent-definitions-authority` | — | — |
-| `service:desktop-renderer.tenant-tasks-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-tasks-authority` | — | — |
-| `service:desktop-renderer.tenant-templates-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-templates-authority` | — | — |
-| `service:desktop-renderer.tenant-trust-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-trust-authority` | — | — |
-| `service:desktop-renderer.tenant-webhooks-authority` | 1.0.0 | `builtin://memstack/desktop/tenant-webhooks-authority` | — | — |
-| `service:desktop-renderer.terminal-lifecycle-authority` | 1.0.0 | `builtin://memstack/desktop/terminal-lifecycle-authority` | — | — |
-| `service:desktop-renderer.unified-runtimes-authority` | 1.0.0 | `builtin://memstack/desktop/unified-runtimes-authority` | — | — |
-| `service:desktop-renderer.user-profile-authority` | 1.0.0 | `builtin://memstack/desktop/user-profile-authority` | — | — |
-| `service:desktop-renderer.voice-session-authority` | 1.0.0 | `builtin://memstack/desktop/voice-session-authority` | — | — |
-| `service:desktop-renderer.workbench-snapshot-authority` | 1.0.0 | `builtin://memstack/desktop/workbench-snapshot-authority` | — | — |
-| `service:desktop-renderer.workspace-agent-binding-authority` | 1.0.0 | `builtin://memstack/desktop/workspace-agent-binding-authority` | — | — |
-| `service:desktop-renderer.workspace-agent-policy-authority` | 1.0.0 | `builtin://memstack/desktop/workspace-agent-policy-authority` | — | — |
-| `service:desktop-renderer.workspace-autonomy-attention-authority` | 1.0.0 | `builtin://memstack/desktop/workspace-autonomy-attention-authority` | — | — |
-| `service:desktop-renderer.workspace-catalog-authority` | 1.0.0 | `builtin://memstack/desktop/workspace-catalog-authority` | — | — |
-| `service:desktop-renderer.workspace-context-authority` | 1.0.0 | `builtin://memstack/desktop/workspace-context-authority` | — | — |
-| `service:desktop-renderer.workspace-conversation-catalog-authority` | 1.0.0 | `builtin://memstack/desktop/workspace-conversation-catalog-authority` | — | — |
-| `service:desktop-renderer.workspace-execution-snapshot-authority` | 1.0.0 | `builtin://memstack/desktop/workspace-execution-snapshot-authority` | — | — |
-| `service:desktop-renderer.workspace-lifecycle-authority` | 1.0.0 | `builtin://memstack/desktop/workspace-lifecycle-authority` | — | — |
-| `service:desktop-renderer.workspace-member-mutation-authority` | 1.0.0 | `builtin://memstack/desktop/workspace-member-mutation-authority` | — | — |
-| `service:desktop-renderer.workspace-message-catalog-authority` | 1.0.0 | `builtin://memstack/desktop/workspace-message-catalog-authority` | — | — |
-| `service:desktop-renderer.workspace-roster-authority` | 1.0.0 | `builtin://memstack/desktop/workspace-roster-authority` | — | — |
 | `service:desktop-sidecar.computer-use` | 1.0.0 | `builtin://memstack/computer-use/native` | — | — |
 | `service:desktop-sidecar.http-route-contribution` | 1.0.0 | `builtin://memstack/desktop-sidecar/http-routes` | `builtin://memstack/desktop-sidecar/local-capability` | `routes` |
 | `service:desktop-sidecar.knowledge-authority` | 1.0.0 | `builtin://memstack/desktop-sidecar/knowledge-authority` | — | — |
@@ -223,11 +133,13 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `service:llm.tenant-client-factory` | 1.0.0 | `builtin://memstack/llm/tenant-client-factory` | `builtin://memstack/agent/recovery-stream`, `builtin://memstack/agent/turn-service`, `builtin://memstack/judgment/conversation-enrichment`, `builtin://memstack/judgment/subagent-selection`, `builtin://memstack/runtime/reflection`, `builtin://memstack/runtime/skill-evolution-scheduler` | `llm_clients` |
 | `service:mcp.operation-service-provider` | 1.0.0 | `builtin://memstack/mcp/operation-service-provider` | `builtin://memstack/application/mcp-services` | `provider` |
 | `service:messaging.admin-dlq-provider` | 1.0.0 | `builtin://memstack/messaging/admin-dlq-provider` | `builtin://memstack/application/admin-dlq-services` | `provider` |
+| `service:persistence.acp-read-provider` | 1.0.0 | `builtin://memstack/persistence/acp-read-provider` | `builtin://memstack/application/acp-read-services` | `provider` |
 | `service:persistence.agent-definition-repository-provider` | 1.0.0 | `builtin://memstack/persistence/agent-definition-repository-provider` | `builtin://memstack/application/agent-definition-management` | `repositories` |
 | `service:persistence.agent-event-query-repository-provider` | 1.0.0 | `builtin://memstack/persistence/agent-event-query-repository-provider` | `builtin://memstack/application/agent-event-query` | `repositories` |
 | `service:persistence.agent-execution-repository-provider` | 1.0.0 | `builtin://memstack/persistence/agent-execution-repository-provider` | `builtin://memstack/application/agent-execution-query` | `execution_repository_provider` |
 | `service:persistence.agent-graph-repository-provider` | 1.0.0 | `builtin://memstack/persistence/agent-graph-repository-provider` | `builtin://memstack/application/agent-graph-management` | `repositories` |
 | `service:persistence.agent-message-history-repository-provider` | 1.0.0 | `builtin://memstack/persistence/agent-message-history-repository-provider` | `builtin://memstack/application/agent-message-history` | `repositories` |
+| `service:persistence.agent-pool-read-provider` | 1.0.0 | `builtin://memstack/persistence/agent-pool-read-provider` | `builtin://memstack/application/agent-pool-read-services` | `provider` |
 | `service:persistence.agent-recovery-stream-repository-provider` | 1.0.0 | `builtin://memstack/persistence/agent-recovery-stream-repository-provider` | `builtin://memstack/agent/recovery-stream` | `repositories` |
 | `service:persistence.agent-turn-repository-provider` | 1.0.0 | `builtin://memstack/persistence/agent-turn-repository-provider` | `builtin://memstack/agent/turn-service` | `repositories` |
 | `service:persistence.ai-tool-tenant-provider` | 1.0.0 | `builtin://memstack/persistence/ai-tool-tenant-provider` | `builtin://memstack/application/ai-tool-services` | `provider` |
@@ -266,12 +178,14 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `service:persistence.shares-provider` | 1.0.0 | `builtin://memstack/persistence/shares-provider` | `builtin://memstack/application/shares-services` | `provider` |
 | `service:persistence.skill-evolution-repository-provider` | 1.0.0 | `builtin://memstack/persistence/skill-evolution-repository-provider` | `builtin://memstack/application/skill-evolution-repository` | `repository_provider` |
 | `service:persistence.skill-repository-provider` | 1.0.0 | `builtin://memstack/persistence/skill-repository-provider` | `builtin://memstack/application/skill-repository` | `repository_provider` |
+| `service:persistence.skill-version-read-provider` | 1.0.0 | `builtin://memstack/persistence/skill-version-read-provider` | `builtin://memstack/application/skill-version-read-services` | `provider` |
 | `service:persistence.skill-version-repository-provider` | 1.0.0 | `builtin://memstack/persistence/skill-version-repository-provider` | `builtin://memstack/application/skill-repository` | `version_repository_provider` |
 | `service:persistence.smtp-config-provider` | 1.0.0 | `builtin://memstack/persistence/smtp-config-provider` | `builtin://memstack/application/smtp-config-services` | `provider` |
 | `service:persistence.subagent-repository-provider` | 1.0.0 | `builtin://memstack/persistence/subagent-repository-provider` | `builtin://memstack/application/subagent-management`, `builtin://memstack/application/subagent-template-management` | `repositories`, `subagents` |
 | `service:persistence.subagent-template-repository-provider` | 1.0.0 | `builtin://memstack/persistence/subagent-template-repository-provider` | `builtin://memstack/application/subagent-template-management` | `templates` |
 | `service:persistence.support-ticket-provider` | 1.0.0 | `builtin://memstack/persistence/support-ticket-provider` | `builtin://memstack/application/support-ticket-services` | `provider` |
 | `service:persistence.task-log-repository-provider` | 1.0.0 | `builtin://memstack/persistence/task-log-repository-provider` | `builtin://memstack/application/task-log-services` | `repository_provider` |
+| `service:persistence.task-session-provider` | 1.0.0 | `builtin://memstack/persistence/task-session-provider` | `builtin://memstack/application/task-session-services` | `repositories` |
 | `service:persistence.tenant-agent-config-provider` | 1.0.0 | `builtin://memstack/persistence/tenant-agent-config-provider` | `builtin://memstack/application/tenant-agent-config-services` | `provider` |
 | `service:persistence.tenant-skill-config-provider` | 1.0.0 | `builtin://memstack/persistence/tenant-skill-config-provider` | `builtin://memstack/application/tenant-skill-config-services` | `provider` |
 | `service:persistence.tenant-webhook-provider` | 1.0.0 | `builtin://memstack/persistence/tenant-webhook-provider` | `builtin://memstack/application/tenant-webhook-services` | `provider` |
@@ -307,6 +221,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `service:tool-set-catalog` | 1.0.0 | `builtin://memstack/agent/tool-set` | `builtin://memstack/agent/tool/canvas`, `builtin://memstack/agent/tool/cron`, `builtin://memstack/agent/tool/custom`, `builtin://memstack/agent/tool/docker-compose`, `builtin://memstack/agent/tool/drone`, `builtin://memstack/agent/tool/env-var`, `builtin://memstack/agent/tool/github`, `builtin://memstack/agent/tool/hitl`, `builtin://memstack/agent/tool/mcp-registration`, `builtin://memstack/agent/tool/memory`, `builtin://memstack/agent/tool/model-awareness`, `builtin://memstack/agent/tool/orchestration`, `builtin://memstack/agent/tool/peer-session`, `builtin://memstack/agent/tool/sandbox-mcp`, `builtin://memstack/agent/tool/session-status`, `builtin://memstack/agent/tool/skill-management`, `builtin://memstack/agent/tool/system-api`, `builtin://memstack/agent/tool/todo`, `builtin://memstack/agent/tool/web` | `catalog` |
 | `service:tool-set-resolver` | 1.0.0 | `builtin://memstack/agent/tool-set` | — | — |
 | `service:tunnel.connection-provider` | 1.0.0 | `builtin://memstack/runtime/tunnel-connection-provider` | `builtin://memstack/application/tunnel-services` | `provider` |
+| `service:voice.session-provider` | 1.0.0 | `builtin://memstack/voice/session-provider` | `builtin://memstack/application/voice-session-services` | `provider` |
 | `service:web.renderer-contribution-registry` | 1.0.0 | `builtin://memstack/web/renderer-contribution-registry` | `builtin://memstack/web/renderer-contribution`, `builtin://memstack/web/renderer-feature`, `builtin://memstack/web/renderer-management` | `registry` |
 | `service:web.renderer-contributions` | 1.0.0 | `builtin://memstack/web/renderer-host` | — | — |
 | `service:workflow.runtime` | 1.0.0 | `builtin://memstack/workflow/asyncio-runtime` | `builtin://memstack/application/workflow-services` | `runtime` |
@@ -322,7 +237,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `memstack-local-knowledge` | 1 | 0 | 0 |
 | `memstack-native-target-hosts` | 9 | 1 | 1 |
 | `memstack-renderer-contributions` | 2 | 6 | 6 |
-| `memstack-renderer-target-hosts` | 97 | 2 | 2 |
-| `memstack-runtime-kernel` | 188 | 250 | 250 |
+| `memstack-renderer-target-hosts` | 2 | 0 | 0 |
+| `memstack-runtime-kernel` | 198 | 255 | 255 |
 
 Module refs are exact. Use [catalog.md](catalog.md) for each module's target, plugin and config fields.

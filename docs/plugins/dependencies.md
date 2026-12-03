@@ -8,7 +8,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 
 ## Summary
 
-- 4 plugin service edge groups (4 internal, 0 cross-plugin); 259 module-level service edges.
+- 3 plugin service edge groups (3 internal, 0 cross-plugin); 262 module-level service edges.
 - 1 plugin event edge group (1 internal, 0 cross-plugin); 20 module-level event edges.
 
 ## Plugin Summary
@@ -19,8 +19,8 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `memstack-local-knowledge` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `memstack-native-target-hosts` | 7 | 9 | 1 | 4 | 0 | 0 |
 | `memstack-renderer-contributions` | 8 | 2 | 6 | 0 | 0 | 0 |
-| `memstack-renderer-target-hosts` | 97 | 97 | 2 | 0 | 0 | 0 |
-| `memstack-runtime-kernel` | 277 | 188 | 250 | 18 | 20 | 0 |
+| `memstack-renderer-target-hosts` | 2 | 2 | 0 | 0 | 0 | 0 |
+| `memstack-runtime-kernel` | 287 | 198 | 255 | 18 | 20 | 0 |
 
 ## Service Edge Groups
 
@@ -28,8 +28,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | --- | --- | ---: | --- |
 | `memstack-native-target-hosts` | `memstack-native-target-hosts` | 1 | internal |
 | `memstack-renderer-contributions` | `memstack-renderer-contributions` | 2 | internal |
-| `memstack-renderer-target-hosts` | `memstack-renderer-target-hosts` | 2 | internal |
-| `memstack-runtime-kernel` | `memstack-runtime-kernel` | 104 | internal |
+| `memstack-runtime-kernel` | `memstack-runtime-kernel` | 109 | internal |
 
 ## Event Edge Groups
 

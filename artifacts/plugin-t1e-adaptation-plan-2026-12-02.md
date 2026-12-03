@@ -126,11 +126,11 @@ HTTP 解析、用户/租户/项目授权和响应映射，业务处理走包命�
 - 验收：成员/非成员、跨项目、停用包、旧 generation 固定摘要、宿主无 reflection 业务
   import；单包升级/回退只影响该路由。
 
-> 实现状态（2026-12-02）：本 PR 已完成 provider/application 拆分——宿主保留
-> `reflection_provider.py`（DB/repository/成员读取），包内新增
-> `reflection_application.py`（resolver + playbooks/verdicts 响应投影）；宿主路由只在
-> HTTP/成员校验后调用包内 payload 函数。`app.agent.reflection.*` guest command 端口、
-> 包命令权限和路由 dispatch 仍未实现，留待下一 PR。
+> 核对状态（2026-12-03，`8daf27961`）：两个 Reflection GET 已由
+> `run_reflection_command` 通过项目授权校验、固定签名发布和 guest 命令分发。
+> Guest 通过 `reflection_playbooks` / `reflection_verdicts` 窄端口读数据，DB 与查询投影仍在宿主。
+> 此状态来自源码和定向单测，不代表实际签名安装、升级或回退联调通过。
+> 下一切片先验证 Agent Event Query 的同类路径，不重做 Reflection。
 
 ### T1e-2：AI tools 路由
 
