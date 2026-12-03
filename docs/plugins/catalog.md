@@ -11,7 +11,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 - 306 modules across 6 plugins.
 - Targets: `python` 287, `rust-server` 5, `web` 5, `desktop-sidecar` 4, `desktop-renderer` 5.
 - 212 declared services and 18 declared events in module contracts.
-- Catalog digest: `sha256:4e9848ef43338079b9ef0a808a4f8cde4455e53b015a082d7c341c52e2ad502d`.
+- Catalog digest: `sha256:d0974fb9d79a1faef738e3ebe646bed7b2973164aa17c26a99f7570f6bb6ae68`.
 
 ## Plugins
 
@@ -36,7 +36,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `builtin://memstack/agent/conversation-title-lifecycle` | `memstack-runtime-kernel` | P: 0; R: 2 | E: 0; H: 1 | — |
 | `builtin://memstack/agent/default-selection` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `default_agent_id`* |
 | `builtin://memstack/agent/definition` | `memstack-runtime-kernel` | P: 2; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/agent/definition-contribution` | `memstack-runtime-kernel` | P: 0; R: 1 | E: 0; H: 0 | `agent_id`*, `strategy`* |
+| `builtin://memstack/agent/definition-contribution` | `memstack-runtime-kernel` | P: 0; R: 1 | E: 0; H: 0 | `agent_id`*, `preset`, `strategy`* |
 | `builtin://memstack/agent/lifecycle-notifier` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 2; H: 2 | `strategy`* |
 | `builtin://memstack/agent/loop` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `loop_id`* |
 | `builtin://memstack/agent/memory-lifecycle` | `memstack-runtime-kernel` | P: 0; R: 0 | E: 0; H: 3 | — |

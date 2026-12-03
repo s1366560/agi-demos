@@ -4018,6 +4018,9 @@ profile:
       config:
         strategy: builtin-agent
         agent_id: builtin:workspace-planner
+        preset:
+          max_tokens: 8192
+          max_iterations: 12
       inject:
         catalog: service:agent-definition-catalog
       isolate: {}
