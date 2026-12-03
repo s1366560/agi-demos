@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
+from src.domain.model.agent.agent_definition import Agent
+from src.domain.model.plugins.generated_v2 import ScopeKindV2
 from src.infrastructure.agent.sisyphus.builtin_agent import (
     BUILTIN_ALL_ACCESS_ID,
     BUILTIN_SISYPHUS_ID,
@@ -240,6 +242,35 @@ def _apply_agent_definition_resolver_v2(
     )
 
 
+@dataclass(frozen=True, kw_only=True)
+class _WorkspacePlannerPresetV2:
+    """Generation-pinned defaults; never overrides the tenant's configured limits."""
+
+    max_tokens: int
+    max_iterations: int
+
+    @classmethod
+    def read(cls, value: object) -> _WorkspacePlannerPresetV2:
+        if not isinstance(value, Mapping) or set(value) != {"max_tokens", "max_iterations"}:
+            raise ValueError("workspace planner preset requires exactly its default limits")
+        tokens = value["max_tokens"]
+        iterations = value["max_iterations"]
+        if (
+            not isinstance(tokens, int)
+            or isinstance(tokens, bool)
+            or not 1 <= tokens <= 8192
+            or not isinstance(iterations, int)
+            or isinstance(iterations, bool)
+            or not 1 <= iterations <= 12
+        ):
+            raise ValueError("workspace planner preset exceeds the built-in default bounds")
+        return cls(max_tokens=tokens, max_iterations=iterations)
+
+    def apply(self, agent: Agent) -> Agent:
+        # Preserve metadata flags: these are defaults, not explicit tenant overrides.
+        return replace(agent, max_tokens=self.max_tokens, max_iterations=self.max_iterations)
+
+
 def _apply_builtin_agent_definition_contribution_v2(
     context: ContextV2,
     config: Mapping[str, Any],
@@ -250,6 +281,11 @@ def _apply_builtin_agent_definition_contribution_v2(
     agent_id = config.get("agent_id")
     if not isinstance(agent_id, str) or agent_id not in BUILTIN_AGENT_DEFINITION_IDS_V2:
         raise ValueError("builtin agent contribution requires a declared agent_id")
+    preset = None
+    if "preset" in config:
+        if agent_id != BUILTIN_WORKSPACE_PLANNER_ID or context.scope.kind is not ScopeKindV2.ROOT:
+            raise ValueError("only the root workspace planner contribution may supply a preset")
+        preset = _WorkspacePlannerPresetV2.read(config["preset"])
     catalog = context.require("catalog")
     if not isinstance(catalog, AgentDefinitionCatalogProtocolV2):
         raise RuntimeV2Error(
@@ -268,7 +304,7 @@ def _apply_builtin_agent_definition_contribution_v2(
                 "invalid_agent_definition_contribution",
                 f"builtin agent definition {agent_id} is unavailable",
             )
-        return definition
+        return definition if preset is None else preset.apply(definition)
 
     return catalog.register(agent_id, factory)
 

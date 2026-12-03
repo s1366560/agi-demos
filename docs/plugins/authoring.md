@@ -193,3 +193,16 @@ tests remain the acceptance authority.
 For the architecture rationale, comparison with DeepSeek Harness, and the phased improvement
 plan, see
 [deepseek-harness-architecture-review-2026-12-01.md](../../artifacts/deepseek-harness-architecture-review-2026-12-01.md).
+
+## Built-in Workspace Planner preset
+
+The root Profile contribution for `builtin:workspace-planner` can declare
+`preset.max_tokens` and `preset.max_iterations`, bounded by the original
+built-in defaults. The selected generation captures the preset when it
+registers its Agent factory. A lease on the previous generation continues to
+resolve its original defaults.
+
+The preset does not grant tools, MCP access, spawning, or modify the system
+prompt. It keeps the same Agent ID and tenant override precedence. Profiles
+without this field use the existing built-in defaults after compilation
+against the updated manifest. No other built-in Agent accepts this preset.

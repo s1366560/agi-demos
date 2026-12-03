@@ -12590,7 +12590,7 @@
       },
       "contract_digest": "sha256:e8e12b66e3ad3e84bfa48f0558d56eadd8cd2ebe418b54e7795b842dc21aeaa6",
       "artifact": {
-        "digest": "sha256:5e675ebaf906bac9d49b779d83a3073e1592e2254aea7e38234490c1b5ddd3b2",
+        "digest": "sha256:869a2074257ee2d4c587be9074f067caadf90a6113984feca7985f43ba4865a8",
         "source": "repo+python://plugins/business/agent/backend/builtin/agent_definition.py"
       }
     },
@@ -13429,13 +13429,49 @@
             "strategy": {
               "const": "builtin-agent",
               "type": "string"
+            },
+            "preset": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "max_tokens",
+                "max_iterations"
+              ],
+              "properties": {
+                "max_tokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8192
+                },
+                "max_iterations": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 12
+                }
+              }
             }
-          }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": [
+                  "preset"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "agent_id": {
+                    "const": "builtin:workspace-planner"
+                  }
+                }
+              }
+            }
+          ]
         }
       },
-      "contract_digest": "sha256:f3d906681ae7b7c2f6c7fa867e68d51f4222af07475ced47d17a5a436734057d",
+      "contract_digest": "sha256:9416735b4dd02b62ab2bddc94c2392a8e9fca2f858fc92cf90dbf5e1690599a1",
       "artifact": {
-        "digest": "sha256:5e675ebaf906bac9d49b779d83a3073e1592e2254aea7e38234490c1b5ddd3b2",
+        "digest": "sha256:869a2074257ee2d4c587be9074f067caadf90a6113984feca7985f43ba4865a8",
         "source": "repo+python://plugins/business/agent/backend/builtin/agent_definition.py"
       }
     },
