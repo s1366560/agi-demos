@@ -8,9 +8,9 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { createPath, useLocation } from 'react-router-dom';
-import { menuPath, type PackagePage } from '../../../agi-stack/packages/plugin-slots/src/richPage';
-import { scopedPageLocation } from '../../../agi-stack/packages/plugin-slots/src/pageLocation';
+import { useLocation } from 'react-router-dom';
+import { type PackagePage } from '../../../agi-stack/packages/plugin-slots/src/richPage';
+import { signedWorkbenchDestination } from '../../../agi-stack/packages/plugin-slots/src/workbenchDestination';
 import { layoutWorkbenchHeader } from '../../../agi-stack/packages/plugin-slots/src/workbenchHeader';
 import {
   packageBase,
@@ -133,30 +133,15 @@ export function FullNavigation({ children }: { children: ReactNode }) {
         { signal: controller.signal }
       );
       return releases.items.flatMap((release) =>
-        release.actual_digest && ['enabled', 'failed'].includes(release.status)
+        release.actual_digest && release.status === 'enabled'
           ? (release.pages ?? []).flatMap((page) => {
-              if (!page.targets.includes('web') || page.contributes_to) return [];
-              const paths = page.routes.flatMap((pattern) => {
-                const route = menuPath(pattern, { tenantId: tenant, projectId });
-                if (!route) return [];
-                return [
-                  createPath(
-                    scopedPageLocation(route, {
-                      tenant,
-                      ...(projectId ? { project: projectId } : { packageScope: 'tenant' }),
-                      businessPackage: release.plugin_id,
-                    })
-                  ),
-                ];
-              });
-              const [first] = paths;
-              if (!first) return [];
+              const destination = signedWorkbenchDestination(
+                page, { tenantId: tenant, projectId }, release.plugin_id, 'web'
+              );
+              if (!destination) return [];
               return [
                 {
-                  id: [projectId || tenant, release.plugin_id, page.id].join('/'),
-                  label: page.title,
-                  path: first,
-                  paths,
+                  ...destination,
                   plugin: release.plugin_id,
                   digest: release.actual_digest!,
                   enabled: release.status === 'enabled',
