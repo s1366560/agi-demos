@@ -255,8 +255,10 @@ export function useChat(
     });
   }
   function conversationPath(id: string) {
-    const tenantRoute = scope.pathname.match(/^\/tenant\/[^/]+\/agent-workspace(?:\/|$)/);
-    const base = tenantRoute ? tenantRoute[0].replace(/\/$/, '') : '/agent/chat';
+    const scopedRoute = scope.pathname.match(
+      /^(\/tenant\/[^/]+(?:\/project\/[^/]+)?\/agent-workspace)(?:\/|$)/
+    );
+    const base = scopedRoute?.[1] ?? '/agent/chat';
     const query = new URLSearchParams(scope.search);
     query.delete('conversationId');
     const search = query.toString();
