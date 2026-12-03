@@ -6,9 +6,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 
-from plugins.business.agent.backend.builtin.agent_event_query_application import (
-    AgentEventExecutionStatusV2,
-)
 from src.application.services.agent.execution_resume_service import ResumeContext
 from src.domain.model.agent.execution.execution_checkpoint import ExecutionCheckpoint
 from src.domain.ports.services.workspace_authority_port import (
@@ -25,6 +22,9 @@ from src.infrastructure.adapters.secondary.persistence.models import (
     Conversation,
     UserProject,
     UserTenant,
+)
+from src.infrastructure.plugins.v2.agent_event_query_contract import (
+    AgentEventExecutionStatusV2,
 )
 from src.infrastructure.plugins.v2.agent_workflow_status_services import (
     AgentWorkflowStatusStateV2,

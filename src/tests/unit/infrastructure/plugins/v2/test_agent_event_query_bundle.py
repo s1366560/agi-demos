@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
@@ -65,10 +66,21 @@ def test_event_query_boundary_keeps_sql_and_redis_runtime_in_the_host() -> None:
     assert "select(" not in application
 
 
-def test_event_query_http_consumers_use_the_package_application() -> None:
-    authority = _AUTHORITY.read_text(encoding="utf-8")
+def test_event_query_consumers_depend_on_contract_not_package_implementation() -> None:
+    workspace = _ROOT / "src/infrastructure/agent/workspace/contract_agent_runtime.py"
+    for consumer in (_AUTHORITY, workspace):
+        tree = ast.parse(consumer.read_text(encoding="utf-8"))
+        imported = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} | {
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        }
+        assert "src.infrastructure.plugins.v2.agent_event_query_contract" in imported
+        assert not any(
+            name and name.endswith(".agent_event_query_application") for name in imported
+        )
     router = _ROUTER.read_text(encoding="utf-8")
-    assert "plugins.business.agent.backend.builtin.agent_event_query_application" in authority
     assert "agent_event_query_http_application_authority_v2" in router
     refs = {definition.module_ref for definition in builtin_runtime_definitions_v2()}
     assert "builtin://memstack/application/agent-event-query" in refs

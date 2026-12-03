@@ -10,6 +10,12 @@ import redis.asyncio as redis
 
 from src.domain.model.agent.execution.agent_execution_event import AgentExecutionEvent
 from src.domain.ports.repositories.agent_repository import AgentExecutionEventRepository
+from src.infrastructure.plugins.v2.agent_event_query_contract import (
+    AGENT_EVENT_QUERY_SERVICE_V2,
+    AgentEventExecutionStatusV2,
+    AgentEventQueryResolverProtocolV2,
+    AgentEventRecoveryStateV2,
+)
 from src.infrastructure.plugins.v2.agent_event_query_provider import (
     AgentEventQueryRepositoryFactoryProtocolV2,
 )
@@ -23,7 +29,6 @@ from src.infrastructure.plugins.v2.runtime import (
 )
 
 AGENT_EVENT_QUERY_MODULE_V2 = "builtin://memstack/application/agent-event-query"
-AGENT_EVENT_QUERY_SERVICE_V2 = "service:application.agent-event-query"
 AGENT_EVENT_QUERY_REPOSITORIES_INJECT_V2 = "repositories"
 AGENT_EVENT_QUERY_REDIS_INJECT_V2 = "redis"
 
@@ -47,27 +52,6 @@ class AgentEventQueryRedisStreamProtocolV2(Protocol):
         *,
         count: int,
     ) -> list[tuple[object, Mapping[object, object]]]: ...
-
-
-@dataclass(frozen=True, kw_only=True)
-class AgentEventRecoveryStateV2:
-    """Transport-neutral recovery state for one execution status query."""
-
-    can_recover: bool
-    stream_exists: bool = False
-    recovery_source: str = "none"
-    missed_events_count: int = 0
-
-
-@dataclass(frozen=True, kw_only=True)
-class AgentEventExecutionStatusV2:
-    """Transport-neutral persisted and live execution status."""
-
-    is_running: bool
-    last_event_time_us: int
-    last_event_counter: int
-    current_message_id: str | None
-    recovery: AgentEventRecoveryStateV2 | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -195,13 +179,6 @@ class AgentEventQueryServiceV2:
             return updated
         except redis.ResponseError:
             return recovery
-
-
-@runtime_checkable
-class AgentEventQueryResolverProtocolV2(Protocol):
-    """Resolve one event query service from declared Provider aliases."""
-
-    def resolve(self, operation: OperationContextV2) -> AgentEventQueryServiceV2: ...
 
 
 @dataclass(frozen=True, kw_only=True)

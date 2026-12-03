@@ -6,8 +6,8 @@ from typing import Final
 
 # fmt: off
 PLUGIN_MODULE_CATALOG_V2_JSON: Final[str] = (
-    '{"catalog_digest":"sha256:a0a65b9ada3b167e89fac9e3f73a37c05c219f1e6ebd05f886d9a805dbdce6'
-    '34","modules":[{"artifact_digest":"sha256:3f3275e8c43909c47553838fbe924158f234abbd243861'
+    '{"catalog_digest":"sha256:4e9848ef43338079b9ef0a808a4f8cde4455e53b015a082d7c341c52e2ad50'
+    '2d","modules":[{"artifact_digest":"sha256:3f3275e8c43909c47553838fbe924158f234abbd243861'
     'd99dca6787667fb669","artifact_source":"repo+python://plugins/business/agent/backend/buil'
     'tin/agent_capabilities.py","contract":{"config_schema":{"$schema":"https://json-schema.o'
     'rg/draft/2020-12/schema","additionalProperties":false,"properties":{"strategy":{"const":'
@@ -824,7 +824,7 @@ PLUGIN_MODULE_CATALOG_V2_JSON: Final[str] = (
     'astructure.plugins.v2.agent_definition_management_services:_apply_agent_definition_manag'
     'ement_v2","module_ref":"builtin://memstack/application/agent-definition-management","plu'
     'gin_id":"memstack-runtime-kernel","plugin_version":"2.0.0","targets":["python"]},{"artif'
-    'act_digest":"sha256:583a3c2b9a4d455d0202d694938277e854f34a4ad4db04f2acd2cfce0ee04d71","a'
+    'act_digest":"sha256:662a52344411e2016fe71e50493fcdac385618e99301531c10832670adbef709","a'
     'rtifact_source":"repo+python://plugins/business/agent/backend/builtin/agent_event_query_'
     'application.py","contract":{"config_schema":{"$schema":"https://json-schema.org/draft/20'
     '20-12/schema","additionalProperties":false,"properties":{"strategy":{"const":"operation-'
@@ -3916,7 +3916,7 @@ PLUGIN_MODULE_CATALOG_V2_JSON: Final[str] = (
     'targets":["python"]}],"schema_version":2}\n'
 )
 PLUGIN_MODULE_CATALOG_DIGEST_V2: Final[str] = (
-    "sha256:a0a65b9ada3b167e89fac9e3f73a37c05c219f1e6ebd05f886d9a805dbdce634"
+    "sha256:4e9848ef43338079b9ef0a808a4f8cde4455e53b015a082d7c341c52e2ad502d"
 )
 # fmt: on
 

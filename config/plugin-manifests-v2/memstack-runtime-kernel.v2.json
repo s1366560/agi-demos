@@ -6374,7 +6374,7 @@
       },
       "contract_digest": "sha256:6d4792ce73a2edaba6c9a3fc2ea4d11e3c5bcbbb6c81912e8ca72f9255721c42",
       "artifact": {
-        "digest": "sha256:583a3c2b9a4d455d0202d694938277e854f34a4ad4db04f2acd2cfce0ee04d71",
+        "digest": "sha256:662a52344411e2016fe71e50493fcdac385618e99301531c10832670adbef709",
         "source": "repo+python://plugins/business/agent/backend/builtin/agent_event_query_application.py"
       }
     },
