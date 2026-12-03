@@ -3,12 +3,13 @@
 from dataclasses import asdict
 from typing import Any
 
+from plugins.business.agent.backend.builtin.voice_session_application import voice_mode_v2
 from src.domain.model.audio_session import AudioMode, TranscriptSegment
 
 
 def voice_mode(config: dict[str, Any]) -> AudioMode:
-    """Legacy clients fail safe to transcription until they explicitly select voice."""
-    return AudioMode(config.get("mode", "dictation"))
+    """Delegate the closed audio-mode projection to the package application."""
+    return voice_mode_v2(config)
 
 
 def transcript_events(

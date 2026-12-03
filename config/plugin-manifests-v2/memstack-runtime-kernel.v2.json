@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:2faf7647150e396c814867db5a07421c56b56dc4b624433039beb2e78b0044fe",
+        "digest": "sha256:e408b18c1c387fd70ad6062534066ac89d86d8009ca1c8e4f0afb6b4c1d7c57e",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -15339,6 +15339,94 @@
       "artifact": {
         "digest": "sha256:f40b295bae412c65727257756c49157ffe2751b62f5ece7fa691ee85f20a73b8",
         "source": "repo+python://plugins/business/agent/backend/builtin/skill_version_application.py"
+      }
+    },
+    {
+      "module_ref": "builtin://memstack/voice/session-provider",
+      "entrypoint": "src.infrastructure.plugins.v2.voice_provider:voice_session_provider_definition_v2",
+      "targets": [
+        "python"
+      ],
+      "contract": {
+        "services": {
+          "provides": [
+            {
+              "service": "service:voice.session-provider",
+              "version": "1.0.0"
+            }
+          ],
+          "requires": []
+        },
+        "events": {
+          "emits": [],
+          "handles": []
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy"
+          ],
+          "properties": {
+            "strategy": {
+              "const": "settings-shared",
+              "type": "string"
+            }
+          }
+        }
+      },
+      "contract_digest": "sha256:1aef4c226c3945b071ad6421c2dcb2aac09b87fcc7ee77a26804ed4beaab1fbf",
+      "artifact": {
+        "digest": "sha256:c331de38931eea5e71231924fb35a5c51471c6ea82b2b8b464f89d7255e038b8",
+        "source": "repo+python://src/infrastructure/plugins/v2/voice_provider.py"
+      }
+    },
+    {
+      "module_ref": "builtin://memstack/application/voice-session-services",
+      "entrypoint": "plugins.business.agent.backend.builtin.voice_session_application:voice_session_application_definition_v2",
+      "targets": [
+        "python"
+      ],
+      "contract": {
+        "services": {
+          "provides": [
+            {
+              "service": "service:application.voice-session-services",
+              "version": "1.0.0"
+            }
+          ],
+          "requires": [
+            {
+              "alias": "provider",
+              "service": "service:voice.session-provider",
+              "version": "1.0.0"
+            }
+          ]
+        },
+        "events": {
+          "emits": [],
+          "handles": []
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy"
+          ],
+          "properties": {
+            "strategy": {
+              "const": "operation-scoped-provider",
+              "type": "string"
+            }
+          }
+        }
+      },
+      "contract_digest": "sha256:d40f0e7dd668967241639ea1ac99bc105c677c8c64398e468f719fd920734ec8",
+      "artifact": {
+        "digest": "sha256:86dd2477570828f957d9b804bf9d9d2c57069dc3529d0b1c9ab3c55dda69f68b",
+        "source": "repo+python://plugins/business/agent/backend/builtin/voice_session_application.py"
       }
     }
   ],
