@@ -68,7 +68,15 @@ async def run_agent_command(
         raise OptionalBusinessError("forbidden", "guest grant is required")
     if witness is None:
         witness = snapshot_witness(grant)
-    bridge = HostBridge(application, grant, witness)
+    bridge = HostBridge(
+        application,
+        grant,
+        witness,
+        # Bind the data callback to the admitted input, never to guest-chosen RPC arguments.
+        execution_status_input=dict(payload)
+        if operation == "app.agent.execution_status.read"
+        else None,
+    )
     env = {
         "PATH": os.environ.get("PATH", ""),
         "PYTHONPATH": os.pathsep.join(
@@ -211,6 +219,8 @@ async def _serve(  # noqa: C901, PLR0912, PLR0915
             output = await bridge.dashboard(params["op"], params.get("payload") or {})
         elif method == "tenant_sessions":
             output = await bridge.tenant_sessions(params["op"], params.get("payload") or {})
+        elif method == "execution_status":
+            output = await bridge.execution_status()
         elif method == "reflection_playbooks":
             output = await bridge.reflection_playbooks(
                 project_id=str(params["project_id"]),

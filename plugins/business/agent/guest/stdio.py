@@ -155,22 +155,20 @@ class RpcPort:
     async def tenant_sessions(self, op: str, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._call("tenant_sessions", {"op": op, "payload": payload})
 
-    async def reflection_playbooks(
-        self, *, project_id: str, limit: int
-    ) -> list[dict[str, Any]]:
+    async def execution_status(self) -> dict[str, Any]:
+        result = await self._call("execution_status", {})
+        if not isinstance(result, dict):
+            raise CommandError("runtime_unavailable", "invalid execution status response")
+        return result
+
+    async def reflection_playbooks(self, *, project_id: str, limit: int) -> list[dict[str, Any]]:
         return list(
-            await self._call(
-                "reflection_playbooks", {"project_id": project_id, "limit": limit}
-            )
+            await self._call("reflection_playbooks", {"project_id": project_id, "limit": limit})
         )
 
-    async def reflection_verdicts(
-        self, *, project_id: str, limit: int
-    ) -> list[dict[str, Any]]:
+    async def reflection_verdicts(self, *, project_id: str, limit: int) -> list[dict[str, Any]]:
         return list(
-            await self._call(
-                "reflection_verdicts", {"project_id": project_id, "limit": limit}
-            )
+            await self._call("reflection_verdicts", {"project_id": project_id, "limit": limit})
         )
 
 

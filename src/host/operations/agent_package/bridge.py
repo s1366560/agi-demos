@@ -20,6 +20,7 @@ from src.host.operations.business_guest.grant import (
     GrantWitness,
     GuestInvocationGrant,
     ensure_current,
+    ensure_data,
     ensure_http,
     ensure_write,
 )
@@ -35,10 +36,13 @@ class HostBridge:
         ctx: PackageOperationContext | TenantPackageContext,
         grant: GuestInvocationGrant,
         witness: GrantWitness,
+        *,
+        execution_status_input: dict[str, Any] | None = None,
     ) -> None:
         self.ctx = ctx
         self.grant = grant
         self.witness = witness
+        self._execution_status_input = execution_status_input
         self.user_id = str(ctx.user.id)
         self.tenant_id = ctx.scope.tenant_id
         self.project_id = getattr(ctx.scope, "project_id", None)
@@ -286,8 +290,14 @@ class HostBridge:
         )
 
         await self._current()
-        if self.grant.operation != "app.agent.chat.socket" or not self.project_id or progress is None:
-            raise OptionalBusinessError("forbidden", "project subscription requires an admitted stream")
+        if (
+            self.grant.operation != "app.agent.chat.socket"
+            or not self.project_id
+            or progress is None
+        ):
+            raise OptionalBusinessError(
+                "forbidden", "project subscription requires an admitted stream"
+            )
         return await stream_project_notification(
             self.ctx.request.app,
             name=event,
@@ -499,6 +509,16 @@ class HostBridge:
 
         return await perform(self, op, payload)
 
+    async def execution_status(self) -> dict[str, Any]:
+        """Return only status for the conversation selected by the admitted command."""
+        ensure_data(self.grant, "agent.execution-status")
+        await self._current()
+        from src.host.operations.agent_package.execution_status import read_execution_status
+
+        if self._execution_status_input is None:
+            raise OptionalBusinessError("forbidden", "execution status is not bound")
+        return await read_execution_status(self.ctx, self._execution_status_input)
+
     async def _reflection_project(self, project_id: str) -> None:
         await self._current()
         if not self.project_id or project_id != self.project_id:
@@ -514,9 +534,7 @@ class HostBridge:
         if match is None:
             raise OptionalBusinessError("forbidden", "reflection project is not available")
 
-    async def reflection_playbooks(
-        self, *, project_id: str, limit: int
-    ) -> list[dict[str, Any]]:
+    async def reflection_playbooks(self, *, project_id: str, limit: int) -> list[dict[str, Any]]:
         await self._reflection_project(project_id)
         from src.infrastructure.adapters.secondary.persistence.sql_playbook_repository import (
             SqlPlaybookRepository,
@@ -554,9 +572,7 @@ class HostBridge:
             for playbook in playbooks
         ]
 
-    async def reflection_verdicts(
-        self, *, project_id: str, limit: int
-    ) -> list[dict[str, Any]]:
+    async def reflection_verdicts(self, *, project_id: str, limit: int) -> list[dict[str, Any]]:
         await self._reflection_project(project_id)
         from src.infrastructure.adapters.secondary.persistence.sql_reflection_verdict_repository import (
             SqlReflectionVerdictRepository,

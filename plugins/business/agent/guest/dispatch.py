@@ -16,7 +16,7 @@ from plugins.business.agent.backend import (
     reflection_operations,
     workbench,
 )
-from plugins.business.agent.guest.binding import CommandContext, CommandError, Progress
+from plugins.business.agent.guest.binding import CommandContext, CommandError, Progress, current
 
 Handler = Callable[[Any, dict[str, Any], Progress | None], Awaitable[dict[str, Any]]]
 
@@ -62,8 +62,6 @@ OPERATIONS: dict[str, Handler] = {
 async def tenant_list(
     ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
 ) -> dict[str, Any]:
-    from plugins.business.agent.guest.binding import current
-
     if current().project_id:
         raise CommandError("forbidden", "Tenant installation required")
     return await current().tenant_sessions("list", payload or {})
@@ -72,8 +70,6 @@ async def tenant_list(
 async def tenant_create(
     ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
 ) -> dict[str, Any]:
-    from plugins.business.agent.guest.binding import current
-
     if current().project_id:
         raise CommandError("forbidden", "Tenant installation required")
     return await current().tenant_sessions("create", payload)
@@ -82,13 +78,18 @@ async def tenant_create(
 async def tenant_open(
     ctx: CommandContext, payload: dict[str, Any], _progress: Progress | None
 ) -> dict[str, Any]:
-    from plugins.business.agent.guest.binding import current
-
     if current().project_id:
         raise CommandError("forbidden", "Tenant installation required")
     return await current().tenant_sessions("open", payload)
 
 
+async def execution_status(
+    _ctx: CommandContext, _payload: dict[str, Any], _progress: Progress | None
+) -> dict[str, Any]:
+    return await current().execution_status()
+
+
+OPERATIONS["app.agent.execution_status.read"] = execution_status
 OPERATIONS["app.agent.tenant.list"] = tenant_list
 OPERATIONS["app.agent.tenant.create"] = tenant_create
 OPERATIONS["app.agent.tenant.open"] = tenant_open
@@ -130,6 +131,7 @@ TOOLS = {
     "agent.tenant-session-list": "app.agent.tenant.list",
     "agent.tenant-session-create": "app.agent.tenant.create",
     "agent.tenant-session-open": "app.agent.tenant.open",
+    "agent.execution-status": "app.agent.execution_status.read",
     "agent.reflection-playbooks": "app.agent.reflection.playbooks",
     "agent.reflection-verdicts": "app.agent.reflection.verdicts",
 }
