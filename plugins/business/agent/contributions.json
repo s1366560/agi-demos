@@ -878,6 +878,73 @@
       ]
     },
     {
+      "name": "agent.execution-status",
+      "abi": "mcp.stdio",
+      "description": "Read execution status for a conversation in the admitted project.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "conversation_id"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "include_recovery": {
+            "type": "boolean"
+          },
+          "from_time_us": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "is_running",
+          "last_event_time_us",
+          "last_event_counter",
+          "current_message_id",
+          "recovery"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "is_running": {
+            "type": "boolean"
+          },
+          "last_event_time_us": {
+            "type": "integer"
+          },
+          "last_event_counter": {
+            "type": "integer"
+          },
+          "current_message_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recovery": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.execution_status.read"
+      ]
+    },
+    {
       "name": "agent.reflection-playbooks",
       "abi": "mcp.stdio",
       "description": "Run the signed reflection-playbooks command outside the host process.",
@@ -1663,6 +1730,78 @@
         "app.agent.definitions"
       ],
       "kind": "guest"
+    },
+    {
+      "id": "execution-status",
+      "payload": {},
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "conversation_id"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "include_recovery": {
+            "type": "boolean"
+          },
+          "from_time_us": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "is_running",
+          "last_event_time_us",
+          "last_event_counter",
+          "current_message_id",
+          "recovery"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "is_running": {
+            "type": "boolean"
+          },
+          "last_event_time_us": {
+            "type": "integer"
+          },
+          "last_event_counter": {
+            "type": "integer"
+          },
+          "current_message_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recovery": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "permissions": [
+        "app.agent.execution_status.read"
+      ],
+      "host_capabilities": [
+        "app.agent.execution_status.read"
+      ],
+      "accepts_input": true,
+      "kind": "guest",
+      "scope": "project",
+      "tool": "agent.execution-status"
     },
     {
       "id": "reflection-playbooks",

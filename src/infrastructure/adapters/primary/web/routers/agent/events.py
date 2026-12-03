@@ -10,11 +10,14 @@ Provides endpoints for event management and execution monitoring:
 from __future__ import annotations
 
 import logging
-from typing import Any, cast
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.infrastructure.adapters.primary.web.agent_conversation_access import (
+    get_accessible_conversation as _get_accessible_conversation,
+)
 from src.infrastructure.adapters.primary.web.agent_event_query_http_application_authority_v2 import (
     AgentEventQueryHttpApplicationAuthorityV2,
     agent_event_query_http_application_authority_dependency_v2,
@@ -30,7 +33,6 @@ from src.infrastructure.adapters.primary.web.agent_workflow_status_http_applicat
 from src.infrastructure.adapters.primary.web.dependencies import (
     get_current_user,
 )
-from src.infrastructure.adapters.primary.web.workspace_authority import require_workspace_scope
 from src.infrastructure.adapters.secondary.persistence.database import get_db
 from src.infrastructure.adapters.secondary.persistence.models import User
 from src.infrastructure.adapters.secondary.persistence.sql_agent_run_authority import (
@@ -39,7 +41,6 @@ from src.infrastructure.adapters.secondary.persistence.sql_agent_run_authority i
 )
 from src.infrastructure.i18n import gettext as _
 
-from .access import get_tenant_role
 from .schemas import (
     EventReplayResponse,
     ExecutionStatusResponse,
@@ -48,92 +49,6 @@ from .schemas import (
 )
 
 logger = logging.getLogger(__name__)
-_TENANT_ADMIN_ROLES = frozenset({"admin", "owner"})
-
-
-async def _get_accessible_conversation(
-    conversation_id: str,
-    user: User,
-    db: AsyncSession,
-    request: Request,
-) -> Any:
-    from src.infrastructure.adapters.secondary.persistence.sql_conversation_repository import (
-        SqlConversationRepository,
-    )
-
-    conversation_repo = SqlConversationRepository(db)
-    conversation = await conversation_repo.find_by_id(conversation_id)
-    if not conversation:
-        raise HTTPException(status_code=404, detail=_("Conversation not found"))
-
-    tenant_role = await get_tenant_role(db, cast(Any, user), conversation.tenant_id)
-    if tenant_role is None:
-        raise HTTPException(status_code=403, detail=_("Access denied to this conversation"))
-    if conversation.user_id == user.id or tenant_role in _TENANT_ADMIN_ROLES:
-        return conversation
-    if _is_workspace_conversation(conversation) and await _has_workspace_access(
-        db=db,
-        request=request,
-        user=user,
-        tenant_id=conversation.tenant_id,
-        project_id=conversation.project_id,
-        workspace_id=_workspace_id_from_conversation(conversation),
-    ):
-        return conversation
-
-    raise HTTPException(status_code=403, detail=_("Access denied to this conversation"))
-
-
-def _is_workspace_conversation(conversation: Any) -> bool:
-    if getattr(conversation, "workspace_id", None):
-        return True
-    metadata = getattr(conversation, "metadata", None)
-    if isinstance(metadata, dict) and metadata.get("workspace_id"):
-        return True
-    conversation_id = str(getattr(conversation, "id", ""))
-    return conversation_id.startswith("workspace-") or conversation_id.startswith("workspace-chat:")
-
-
-def _workspace_id_from_conversation(conversation: Any) -> str | None:
-    workspace_id = getattr(conversation, "workspace_id", None)
-    if workspace_id:
-        return str(workspace_id)
-    metadata = getattr(conversation, "metadata", None)
-    if isinstance(metadata, dict) and metadata.get("workspace_id"):
-        return str(metadata["workspace_id"])
-    conversation_id = str(getattr(conversation, "id", ""))
-    if conversation_id.startswith("workspace-chat:"):
-        return conversation_id.split(":", 1)[1] or None
-    return None
-
-
-async def _has_workspace_access(
-    *,
-    db: AsyncSession,
-    request: Request,
-    user: User,
-    tenant_id: str,
-    project_id: str,
-    workspace_id: str | None,
-) -> bool:
-    if not workspace_id:
-        return False
-
-    del db
-    try:
-        await require_workspace_scope(
-            request,
-            tenant_id=tenant_id,
-            project_id=project_id,
-            workspace_id=workspace_id,
-            user_id=str(user.id),
-            is_superuser=bool(getattr(user, "is_superuser", False)),
-        )
-    except HTTPException as exc:
-        if exc.status_code in {403, 404}:
-            return False
-        raise
-    return True
 
 
 router = APIRouter()

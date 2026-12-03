@@ -253,6 +253,7 @@
       "writes": ["tenant_sessions.create"]
     },
     "app.agent.tenant.open": {},
+    "app.agent.execution_status.read": {"data": ["agent.execution-status"]},
     "app.agent.reflection.playbooks": {},
     "app.agent.reflection.verdicts": {}
   }
