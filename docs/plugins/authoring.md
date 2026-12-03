@@ -206,3 +206,21 @@ The preset does not grant tools, MCP access, spawning, or modify the system
 prompt. It keeps the same Agent ID and tenant override precedence. Profiles
 without this field use the existing built-in defaults after compilation
 against the updated manifest. No other built-in Agent accepts this preset.
+
+## Signed Agent event reads across runtime processes
+
+The opt-in regression requires Docker and an existing local
+`postgres:16-alpine` image. It starts private PostgreSQL on a random loopback
+port and a separate fixture application process with the production HTTP
+handlers and just the V2 event-query modules. It uses synthetic data and an
+ephemeral publisher. No local or remote database URL is reused.
+
+~~~bash
+AGENT_EVENT_REMOTE_POSTGRES_TESTS=1 uv run pytest -q \
+  src/tests/integration/test_signed_agent_event_remote_http.py
+~~~
+
+The test checks both command and legacy HTTP reads, exact release digests,
+conversation and project authorization, and disabling the installation. OCI
+worker negotiation and full application deployment are outside this fixture.
+It does not switch the legacy routes to signed commands.
