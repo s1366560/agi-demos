@@ -55,3 +55,21 @@ configuration **key names**. Do not put secrets in names or IDs. Failures print
 a stable diagnostic code without echoing invalid configuration values. A valid
 plan is not an apply receipt: signature, trust, runtime initialization, and
 generation publication gates are unchanged.
+
+## Generated QA contribution pilot
+
+The two fixed native-knowledge QA profiles are authored in
+[config/plugin-sources](../../config/plugin-sources). Their source names the
+exact existing entry and the QA contract. The compiler expands the closed entry
+from the production target-host definition and writes only the registered QA
+contributions. Attempts to change the target entry, widen its authority, or
+derive a QA contribution from an already enabled product entry fail.
+
+~~~bash
+uv run python -m scripts.generate_plugin_profile_sources_v2
+uv run python -m scripts.generate_plugin_profile_sources_v2 --check
+~~~
+
+The normal protocol generator runs this source check before checking snapshots.
+Both runtime contributions still use the strict V2 profile format. The product
+default, cloud QA contribution, and existing qualification guards are unchanged.

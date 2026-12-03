@@ -743,6 +743,11 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    from scripts.generate_plugin_profile_sources_v2 import sync_qa_profile_sources_v2
+
+    if not sync_qa_profile_sources_v2(check=args.check):
+        return 1
+
     schema = _schema()
     definitions = schema["$defs"]
     schema_hash = hashlib.sha256(SCHEMA_PATH.read_bytes()).hexdigest()
