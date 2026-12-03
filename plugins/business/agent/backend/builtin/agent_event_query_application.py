@@ -1,4 +1,4 @@
-"""Generation-owned persistence and application seams for Agent event queries."""
+"""Package-owned application seam for Agent event replay and status projections."""
 
 from __future__ import annotations
 
@@ -7,16 +7,14 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 import redis.asyncio as redis
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.domain.model.agent.execution.agent_execution_event import AgentExecutionEvent
 from src.domain.ports.repositories.agent_repository import AgentExecutionEventRepository
-from src.infrastructure.adapters.secondary.persistence.sql_agent_execution_event_repository import (
-    SqlAgentExecutionEventRepository,
+from src.infrastructure.plugins.v2.agent_event_query_provider import (
+    AgentEventQueryRepositoryFactoryProtocolV2,
 )
-
-from .redis_runtime import RedisRuntimeServiceV2
-from .runtime import (
+from src.infrastructure.plugins.v2.redis_runtime import RedisRuntimeServiceV2
+from src.infrastructure.plugins.v2.runtime import (
     ContextV2,
     OperationContextV2,
     PluginDefinitionV2,
@@ -24,40 +22,10 @@ from .runtime import (
     generated_contract_digest_v2,
 )
 
-AGENT_EVENT_QUERY_REPOSITORY_PROVIDER_MODULE_V2 = (
-    "builtin://memstack/persistence/agent-event-query-repository-provider"
-)
-AGENT_EVENT_QUERY_REPOSITORY_PROVIDER_SERVICE_V2 = (
-    "service:persistence.agent-event-query-repository-provider"
-)
 AGENT_EVENT_QUERY_MODULE_V2 = "builtin://memstack/application/agent-event-query"
 AGENT_EVENT_QUERY_SERVICE_V2 = "service:application.agent-event-query"
 AGENT_EVENT_QUERY_REPOSITORIES_INJECT_V2 = "repositories"
 AGENT_EVENT_QUERY_REDIS_INJECT_V2 = "redis"
-_OPERATION_DB_SESSION_SERVICE_V2 = "service:operation.db-session"
-
-
-@runtime_checkable
-class AgentEventQueryRepositoryFactoryProtocolV2(Protocol):
-    """Build an event repository from one operation-owned DB session."""
-
-    def build(self, operation: OperationContextV2) -> AgentExecutionEventRepository: ...
-
-
-@dataclass(frozen=True, kw_only=True)
-class SqlAgentEventQueryRepositoryFactoryV2:
-    """Hide the SQL event repository behind an explicit Provider seam."""
-
-    strategy: str
-
-    def build(self, operation: OperationContextV2) -> AgentExecutionEventRepository:
-        db = operation.require(_OPERATION_DB_SESSION_SERVICE_V2)
-        if not isinstance(db, AsyncSession):
-            raise RuntimeV2Error(
-                "invalid_operation_db_session",
-                "Agent event queries require an AsyncSession operation service",
-            )
-        return SqlAgentExecutionEventRepository(db)
 
 
 @runtime_checkable
@@ -250,22 +218,6 @@ class AgentEventQueryResolverV2:
         )
 
 
-def _apply_agent_event_query_repository_provider_v2(
-    context: ContextV2,
-    config: Mapping[str, Any],
-) -> None:
-    strategy = config.get("strategy")
-    if strategy != "request-async-session":
-        raise ValueError(
-            "Agent event query repository provider requires strategy request-async-session"
-        )
-    _ = context.provide(
-        AGENT_EVENT_QUERY_REPOSITORY_PROVIDER_SERVICE_V2,
-        SqlAgentEventQueryRepositoryFactoryV2(strategy=strategy),
-        label="agent-event-query-repository-provider",
-    )
-
-
 def _apply_agent_event_query_v2(
     context: ContextV2,
     config: Mapping[str, Any],
@@ -294,21 +246,12 @@ def _apply_agent_event_query_v2(
     )
 
 
-def agent_event_query_service_definitions_v2() -> tuple[PluginDefinitionV2, ...]:
-    """Return the event persistence Provider and application Consumer."""
-    return (
-        PluginDefinitionV2(
-            module_ref=AGENT_EVENT_QUERY_REPOSITORY_PROVIDER_MODULE_V2,
-            contract_digest=generated_contract_digest_v2(
-                AGENT_EVENT_QUERY_REPOSITORY_PROVIDER_MODULE_V2
-            ),
-            apply=_apply_agent_event_query_repository_provider_v2,
-        ),
-        PluginDefinitionV2(
-            module_ref=AGENT_EVENT_QUERY_MODULE_V2,
-            contract_digest=generated_contract_digest_v2(AGENT_EVENT_QUERY_MODULE_V2),
-            apply=_apply_agent_event_query_v2,
-        ),
+def agent_event_query_application_definition_v2() -> PluginDefinitionV2:
+    """Return the package-owned event query application definition."""
+    return PluginDefinitionV2(
+        module_ref=AGENT_EVENT_QUERY_MODULE_V2,
+        contract_digest=generated_contract_digest_v2(AGENT_EVENT_QUERY_MODULE_V2),
+        apply=_apply_agent_event_query_v2,
     )
 
 
@@ -321,17 +264,13 @@ __all__ = [
     "AGENT_EVENT_QUERY_MODULE_V2",
     "AGENT_EVENT_QUERY_REDIS_INJECT_V2",
     "AGENT_EVENT_QUERY_REPOSITORIES_INJECT_V2",
-    "AGENT_EVENT_QUERY_REPOSITORY_PROVIDER_MODULE_V2",
-    "AGENT_EVENT_QUERY_REPOSITORY_PROVIDER_SERVICE_V2",
     "AGENT_EVENT_QUERY_SERVICE_V2",
     "AgentEventExecutionStatusV2",
     "AgentEventQueryRedisReadProtocolV2",
     "AgentEventQueryRedisStreamProtocolV2",
-    "AgentEventQueryRepositoryFactoryProtocolV2",
     "AgentEventQueryResolverProtocolV2",
     "AgentEventQueryResolverV2",
     "AgentEventQueryServiceV2",
     "AgentEventRecoveryStateV2",
-    "SqlAgentEventQueryRepositoryFactoryV2",
-    "agent_event_query_service_definitions_v2",
+    "agent_event_query_application_definition_v2",
 ]

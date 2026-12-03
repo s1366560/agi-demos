@@ -35,6 +35,9 @@ from plugins.business.agent.backend.builtin.agent_definition import (
     builtin_agent_definition_contribution_v2,
     builtin_agent_definition_v2,
 )
+from plugins.business.agent.backend.builtin.agent_event_query_application import (
+    agent_event_query_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.agent_hitl_tools import (
     builtin_agent_hitl_tool_contribution_definition_v2,
 )
@@ -147,7 +150,7 @@ from .acp_provider import acp_read_provider_definition_v2
 from .admin_dlq_services import admin_dlq_service_definitions_v2
 from .agent_binding_services import agent_binding_definition_v2
 from .agent_definition_management_services import agent_definition_management_definitions_v2
-from .agent_event_query_services import agent_event_query_service_definitions_v2
+from .agent_event_query_provider import agent_event_query_repository_provider_definition_v2
 from .agent_execution_query_services import agent_execution_query_service_definitions_v2
 from .agent_execution_resume_services import agent_execution_resume_definition_v2
 from .agent_graph_management_services import agent_graph_management_definitions_v2
@@ -495,7 +498,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         conversation_enrichment_judge_definition_v2(),
         conversation_generation_definition_v2(),
         *conversation_collection_service_definitions_v2(),
-        *agent_event_query_service_definitions_v2(),
+        agent_event_query_repository_provider_definition_v2(),
+        agent_event_query_application_definition_v2(),
         *agent_message_history_service_definitions_v2(),
         *agent_graph_management_definitions_v2(),
         subagent_repository_provider_definition_v2(),
