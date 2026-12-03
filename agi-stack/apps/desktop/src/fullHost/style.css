@@ -250,3 +250,14 @@
   flex-wrap: wrap;
   gap: 0.75rem;
 }
+
+.full-workbench-skip {
+  position: absolute;
+  z-index: 50;
+  inset: 0 auto auto 1rem;
+  transform: translateY(-120%);
+}
+
+.full-workbench-skip:focus-visible {
+  transform: translateY(0);
+}

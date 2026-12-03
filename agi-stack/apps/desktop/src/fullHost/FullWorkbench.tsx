@@ -1,6 +1,8 @@
+import { tenantLanding } from '../../../../packages/plugin-slots/src/tenantLanding';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { CubeIcon, GearIcon, GridIcon } from '@radix-ui/react-icons';
 import type { CloudSessionProjection } from '../api/cloudSessionProjectionClient';
+import '../features/chrome/DesktopStatusBar.css';
 import { DesktopTitlebar } from '../features/chrome/DesktopTitlebar';
 import { ResizeHandle, useResizablePanelWidth } from '../components/ResizeHandle';
 import { SIDEBAR_WIDTH_STORAGE_KEY } from '../sidebarWidth';
@@ -135,6 +137,7 @@ export function FullWorkbench({
   const [query, setQuery] = useState('');
   const trigger = useRef<HTMLElement | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const workbenchRef = useRef<HTMLElement>(null);
   const authorityKey = session && JSON.stringify([session.apiBaseUrl, session.user.userId]);
   const { entries, error, loading, refresh } = useInstalledPages(
     tenant,
@@ -145,7 +148,14 @@ export function FullWorkbench({
   const market = base + '/plugins';
   const pathname = pathnameOf(hash);
   const root = isShellRoot(pathname, tenant);
-  const address = root && tenant ? shellLanding(tenant) : hash;
+  const landing = root && tenant
+    ? tenantLanding(tenant, entries.map((entry) => ({
+        enabled: entry.enabled,
+        projectId: entry.projectId,
+        addresses: entry.path ? [entry.path] : [],
+      })))
+    : '';
+  const address = root && tenant ? landing || shellLanding(tenant) : hash;
   const section = tenant ? hostSection(pathnameOf(address), tenant) : null;
   const waitingForPage = Boolean(tenant) && (!scopeReady || loading) && !section;
   const selected = scopeReady && !loading ? matchPage(entries, tenant, address) : null;
@@ -202,8 +212,8 @@ export function FullWorkbench({
     if (directory) input.current?.focus();
   }, [directory]);
   useEffect(() => {
-    if (tenant && root) navigate(shellLanding(tenant));
-  }, [tenant, root]);
+    if (tenant && root && landing && !loading) window.location.replace('#' + landing);
+  }, [tenant, root, landing, loading]);
   useEffect(() => {
     const media = window.matchMedia(NARROW_SHELL_QUERY);
     const onChange = () => setCollapsed(media.matches);
@@ -285,6 +295,9 @@ export function FullWorkbench({
         onToggleSidebar={() => setCollapsed((value) => !value)}
         onToggleRightSidebar={() => {}}
       />
+      <button className="full-workbench-skip" type="button" onClick={() => workbenchRef.current?.focus()}>
+        {locale.startsWith('zh') ? '跳到工作区内容' : 'Skip to workbench content'}
+      </button>
       <section className="desktop-body">
         <DesktopSidebarFrame
           tenantName={tenantName}
@@ -357,7 +370,7 @@ export function FullWorkbench({
             />
           }
         />
-        <section className="workbench">
+        <section className="workbench" ref={workbenchRef} tabIndex={-1}>
           {tenant ? (
             <WorkbenchHeader items={header} pathname={pathnameOf(address)} onNavigate={navigate} />
           ) : null}
@@ -454,6 +467,14 @@ export function FullWorkbench({
           </div>
         </section>
       </section>
+      {(scopeSwitchError || error) && (
+        <footer className="desktop-status-bar" role="status" aria-live="polite">
+          <span className="desktop-status-bar-error">{scopeSwitchError || error}</span>
+          <button type="button" onClick={scopeSwitchError ? retrySidebar : refresh}>
+            {t('workspaceTree.retry')}
+          </button>
+        </footer>
+      )}
       {directory && (
         <CommandPaletteSurface
           inputRef={input}

@@ -1,4 +1,5 @@
 import { Suspense, lazy } from 'react';
+import { tenantLanding } from '../../../agi-stack/packages/plugin-slots/src/tenantLanding';
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { TenantLayoutView } from '../layouts/TenantLayoutView';
@@ -76,12 +77,17 @@ function BusinessPage() {
 }
 function TenantEntry() {
   const { tenantId } = useParams();
-  return (
-    <Navigate
-      replace
-      to={tenantId ? '/tenant/' + encodeURIComponent(tenantId) + '/projects' : '/tenant'}
-    />
-  );
+  const navigation = useFullNavigation();
+  if (!tenantId) return <Navigate replace to="/tenant" />;
+  if (navigation.tenant === tenantId && !navigation.catalogReady) return <WebRoutePageLoaderV2 />;
+  const candidates = navigation.tenant === tenantId
+    ? navigation.items.map((item) => ({
+        enabled: item.enabled === true && Boolean(item.digest),
+        projectId: item.projectId ?? null,
+        addresses: item.paths ?? [item.path],
+      }))
+    : [];
+  return <Navigate replace to={tenantLanding(tenantId, candidates)} />;
 }
 
 export function FullWorkbench() {
