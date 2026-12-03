@@ -180,7 +180,11 @@ test('install roots stay isolated behind pnpm-only lockfiles', () => {
   assert.ok(
     obsoleteLockfiles.every((path) => !existsSync(new URL(path, `file://${repositoryRoot}/`))),
   );
-  assert.equal(rootWorkspace.packages, undefined);
+  assert.deepEqual(rootWorkspace.packages, [
+    "sdk/memstack-plugin-sdk",
+    "plugins/business/agent/ui/page-adapter",
+    "sdk/memstack-plugin-sdk/src/page/core",
+  ]);
   assert.deepEqual(browserExtensionWorkspace.packages, []);
   assert.deepEqual(rootWorkspace.allowBuilds, {});
   assert.equal(prototypeWorkspace.packages, undefined);

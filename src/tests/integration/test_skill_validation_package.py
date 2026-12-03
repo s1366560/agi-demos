@@ -180,6 +180,8 @@ async def test_signed_skill_validator_upgrade_changes_project_behavior(
                     "app.agent.sandbox.bytes",
                     "app.agent.plan.read",
                     "app.agent.definitions",
+                    "app.agent.reflection.playbooks",
+                    "app.agent.reflection.verdicts",
                     "ui.media.microphone",
                     "app.agent.interactions",
                     "app.agent.respond",

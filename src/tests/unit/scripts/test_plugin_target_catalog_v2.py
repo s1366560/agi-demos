@@ -72,7 +72,7 @@ def test_generated_catalog_has_exact_production_modules_per_non_python_target() 
 
 
 @pytest.mark.unit
-def test_generated_bootstrap_profile_projects_every_production_target() -> None:
+def test_generated_bootstrap_profile_projects_every_production_target() -> None:  # noqa: PLR0915
     payload = json.loads(_BOOTSTRAP.read_text(encoding="utf-8"))
     snapshot = parse_profile_snapshot_v2(payload)
     modules = {
@@ -206,7 +206,7 @@ def test_generated_bootstrap_profile_projects_every_production_target() -> None:
         assert entry["enabled"] is True
         assert entry["config"] == {"autostart": True}
         assert entry["scope"]["kind"] == "root"
-    assert len(entries) == 483
+    assert len(entries) == 493
     assert web_shell_index < web_routes_index
     assert entries[web_shell_index]["config"] == {
         "id": "web.authenticated-shell-surface",

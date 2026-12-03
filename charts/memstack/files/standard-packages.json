@@ -39,7 +39,9 @@
       "app.agent.sandbox.bytes",
       "app.agent.plan.read",
       "app.agent.definitions",
-      "ui.media.microphone"
+      "ui.media.microphone",
+      "app.agent.reflection.playbooks",
+      "app.agent.reflection.verdicts"
     ]
   },
   {
