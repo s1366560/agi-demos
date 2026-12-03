@@ -118,6 +118,45 @@ async def _reject_cross_project(ctx):
         await ops.history(ctx, {"conversation_id": "../secrets"}, None)
 
 
+async def test_standalone_signed_agent_commands_reach_only_the_device_journal(db_session):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    from plugins.business.agent.release import build_release
+    from src.host.operations.device_conversations import DEVICE_HISTORY_OPERATIONS
+    from src.host.packages.project_plugin_installation import ProjectPluginInstallationService
+    from src.infrastructure.plugins.v2.project_package_execution import dispatch_project_command
+
+    app = FastAPI()
+    app.state.package_kernel_requires_application_runtime = True
+    app.state.package_operations_v1 = dict(DEVICE_HISTORY_OPERATIONS)
+    ctx = context(app, db_session)
+    signer = Ed25519PrivateKey.generate()
+    public = signer.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    installer = ProjectPluginInstallationService(db_session, ctx.scope, (public.decode(),))
+    archive = build_release("localhost:5000/test@sha256:" + "a" * 64, "1.0.0", signer)
+    package = await installer.inspect(archive)
+
+    async def call(command, payload, actor=ctx):
+        return await dispatch_project_command(
+            package, actor.scope, command, payload, application=actor
+        )
+
+    row = await call("chat-create", {"title": "Local fixture", "execution_target": "local"})
+    assert (await call("chat-list", {"workbench": True, "conversation_id": row["id"]}))[
+        "items"
+    ] == [row]
+    assert await call("chat-history", {"conversation_id": row["id"], "limit": 200}) == {
+        "messages": [],
+        "before": None,
+    }
+    other = PackageOperationContext(ctx.request, db_session, SimpleNamespace(id="other"), ctx.scope)
+    with pytest.raises(OptionalBusinessError, match="conversation unavailable"):
+        await call("chat-history", {"conversation_id": row["id"]}, other)
+    with pytest.raises(OptionalBusinessError, match="application runtime is not configured"):
+        await call("chat-turn", {"conversation_id": row["id"], "message": "not a local turn"})
+
+
 async def test_device_conversation_rename_survives_history_refresh(db_session):
     from src.host.operations.device_conversations import create_owned, list_owned, rename_owned
 

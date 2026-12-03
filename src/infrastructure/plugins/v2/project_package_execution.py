@@ -124,6 +124,29 @@ async def _run_signed_guest(
 ) -> dict[str, Any]:
     from src.host.operations.application_runtime import configured_application_runtime
 
+    # A standalone kernel owns the device journal but has no application guest.
+    # This is after signed command admission; only an explicitly registered
+    # journal operation can run here. Full and remote runtimes keep their path.
+    state = application.request.app.state
+    if (
+        getattr(state, "package_kernel_requires_application_runtime", False)
+        and not getattr(state, "package_application_runtime_origin", None)
+        and operation is not None
+        and operation in getattr(state, "package_operations_v1", {})
+    ):
+        from src.host.operations.device_conversations import DEVICE_HISTORY_OPERATIONS
+
+        local_operation = state.package_operations_v1[operation]
+        if local_operation is DEVICE_HISTORY_OPERATIONS.get(operation):
+            return await application.invoke(
+                operation,
+                supplied,
+                on_progress,
+                plugin=package.plugin_id,
+                digest=package.digest,
+                command=command_id,
+                supplied_payload=payload,
+            )
     origin = configured_application_runtime(application.request)
     if origin:
         from src.host.operations.remote_application_commands import forward_command
