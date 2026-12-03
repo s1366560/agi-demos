@@ -127,6 +127,9 @@ from plugins.business.agent.backend.builtin.tenant_skill_config_application impo
     tenant_skill_config_application_definition_v2,
 )
 from plugins.business.agent.backend.builtin.tool_set import builtin_tool_set_definition_v2
+from plugins.business.agent.backend.builtin.voice_session_application import (
+    voice_session_application_definition_v2,
+)
 from plugins.business.agent.backend.builtin.workspace_runtime import (
     workspace_runtime_definitions_v2,
 )
@@ -240,6 +243,7 @@ from .tenant_agent_config_services import tenant_agent_config_service_definition
 from .tenant_skill_config_provider import tenant_skill_config_provider_definition_v2
 from .tenant_webhook_services import tenant_webhook_service_definitions_v2
 from .tunnel_services import tunnel_service_definitions_v2
+from .voice_provider import voice_session_provider_definition_v2
 from .workspace_context_services import workspace_context_service_definitions_v2
 from .workspace_contract_actor_services import (
     workspace_contract_actor_resolver_definition_v2,
@@ -565,6 +569,8 @@ def builtin_runtime_definitions_v2(  # noqa: PLR0913
         acp_read_application_definition_v2(),
         builtin_acp_http_routes.builtin_acp_http_routes_definition_v2(),
         builtin_observability_http_routes.builtin_observability_http_routes_definition_v2(),
+        voice_session_provider_definition_v2(),
+        voice_session_application_definition_v2(),
         builtin_voice_websocket_http_routes_definition_v2(),
         builtin_notifications_http_routes_definition_v2(),
         builtin_events_http_routes_definition_v2(),
