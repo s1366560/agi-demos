@@ -16,8 +16,10 @@ from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBu
 _PLUGIN = "memstack-agent"
 _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _HEADERS = frozenset({"x-tenant-id", "idempotency-key", "x-memory-expected-revision"})
-_STATUS_READ = "agent.execution-status"
-_STATUS_OPERATION = "app.agent.execution_status.read"
+_DATA = {
+    "app.agent.execution_status.read": ["agent.execution-status"],
+    "app.agent.event_replay.read": ["agent.event-replay"],
+}
 _WRITES = frozenset(
     {
         "stream",
@@ -99,7 +101,7 @@ def channels_from_document(document: Mapping[str, Any]) -> dict[str, CommandChan
         if not isinstance(http, list):
             raise OptionalBusinessError("invalid_package", "agent channel route is not allowed")
         data = raw.get("data", [])
-        if data != [] and (operation != _STATUS_OPERATION or data != [_STATUS_READ]):
+        if data != [] and data != _DATA.get(operation, []):
             raise OptionalBusinessError("invalid_package", "agent channel read is not allowed")
         channels[operation] = CommandChannel(
             _PLUGIN,

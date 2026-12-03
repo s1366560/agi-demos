@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import FastAPI, Request
 
 from plugins.business.agent.release import build_release
-from src.host.operations.agent_package import execution_status
+from src.host.operations.agent_package import event_query
 from src.host.operations.agent_package.bridge import HostBridge
 from src.host.operations.agent_package.runtime import _serve
 from src.host.operations.application_commands import PackageOperationContext
@@ -61,7 +61,7 @@ def status_query(monkeypatch):
     async def open_authority(*_args):
         yield type("Authority", (), {"service": query})()
 
-    monkeypatch.setattr(execution_status, "open_agent_event_query_authority_v2", open_authority)
+    monkeypatch.setattr(event_query, "open_agent_event_query_authority_v2", open_authority)
     return query.get_execution_status
 
 
@@ -173,22 +173,31 @@ async def test_signed_status_command_installs_dispatches_and_checks_acl(
     membership.role = "member"
     await db_session.commit()
     status_query.reset_mock()
-    with pytest.raises(OptionalBusinessError, match="execution status is not available"):
+    with pytest.raises(OptionalBusinessError, match="event query is not available"):
         await run(another_user, payload)
     status_query.assert_not_awaited()
 
 
-async def test_status_rpc_uses_admitted_input_and_rechecks_grant(monkeypatch):
+@pytest.mark.parametrize(
+    "method,command,operation",
+    [
+        ("execution_status", _COMMAND, _OPERATION),
+        ("event_replay", "event-replay", "app.agent.event_replay.read"),
+    ],
+)
+async def test_event_rpc_uses_admitted_input_and_rechecks_grant(
+    monkeypatch, method, command, operation
+):
     read = AsyncMock(return_value={"conversation_id": "admitted"})
-    monkeypatch.setattr(execution_status, "read_execution_status", read)
+    monkeypatch.setattr(event_query, f"read_{method}", read)
     grant = issue_grant(
         plugin_id=_PLUGIN,
         release_digest="sha256:" + "a" * 64,
-        command_id=_COMMAND,
-        operation=_OPERATION,
-        approved_permissions=frozenset({_OPERATION}),
+        command_id=command,
+        operation=operation,
+        approved_permissions=frozenset({operation}),
     )
-    assert grant.allowed_data == {"agent.execution-status"}
+    assert grant.allowed_data == {f"agent.{command}"}
     assert not grant.allowed_http_routes
     assert not grant.allowed_writes
 
@@ -198,8 +207,8 @@ async def test_status_rpc_uses_admitted_input_and_rechecks_grant(monkeypatch):
         user=SimpleNamespace(id="user"),
         scope=ScopeBindingV2(project_id="project", tenant_id="tenant"),
     )
-    args = {"execution_status_input": {"conversation_id": "admitted"}}
-    frame = {"method": "execution_status", "params": {"conversation_id": "other"}}
+    args = {"event_query_input": {"conversation_id": "admitted"}}
+    frame = {"method": method, "params": {"conversation_id": "other"}}
     admitted = HostBridge(ctx, grant, snapshot_witness(grant), **args)
     assert await _serve(admitted, frame, None) == ({"conversation_id": "admitted"}, None, None)
     read.assert_awaited_once_with(ctx, {"conversation_id": "admitted"})

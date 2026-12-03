@@ -155,6 +155,12 @@ class RpcPort:
     async def tenant_sessions(self, op: str, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._call("tenant_sessions", {"op": op, "payload": payload})
 
+    async def event_replay(self) -> dict[str, Any]:
+        result = await self._call("event_replay", {})
+        if not isinstance(result, dict):
+            raise CommandError("runtime_unavailable", "invalid event replay response")
+        return result
+
     async def execution_status(self) -> dict[str, Any]:
         result = await self._call("execution_status", {})
         if not isinstance(result, dict):

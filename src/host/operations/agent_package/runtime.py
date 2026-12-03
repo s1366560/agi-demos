@@ -73,8 +73,8 @@ async def run_agent_command(
         grant,
         witness,
         # Bind the data callback to the admitted input, never to guest-chosen RPC arguments.
-        execution_status_input=dict(payload)
-        if operation == "app.agent.execution_status.read"
+        event_query_input=dict(payload)
+        if operation in {"app.agent.execution_status.read", "app.agent.event_replay.read"}
         else None,
     )
     env = {
@@ -219,6 +219,8 @@ async def _serve(  # noqa: C901, PLR0912, PLR0915
             output = await bridge.dashboard(params["op"], params.get("payload") or {})
         elif method == "tenant_sessions":
             output = await bridge.tenant_sessions(params["op"], params.get("payload") or {})
+        elif method == "event_replay":
+            output = await bridge.event_replay()
         elif method == "execution_status":
             output = await bridge.execution_status()
         elif method == "reflection_playbooks":

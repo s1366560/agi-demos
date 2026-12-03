@@ -89,6 +89,13 @@ async def execution_status(
     return await current().execution_status()
 
 
+async def event_replay(
+    _ctx: CommandContext, _payload: dict[str, Any], _progress: Progress | None
+) -> dict[str, Any]:
+    return await current().event_replay()
+
+
+OPERATIONS["app.agent.event_replay.read"] = event_replay
 OPERATIONS["app.agent.execution_status.read"] = execution_status
 OPERATIONS["app.agent.tenant.list"] = tenant_list
 OPERATIONS["app.agent.tenant.create"] = tenant_create
@@ -131,6 +138,7 @@ TOOLS = {
     "agent.tenant-session-list": "app.agent.tenant.list",
     "agent.tenant-session-create": "app.agent.tenant.create",
     "agent.tenant-session-open": "app.agent.tenant.open",
+    "agent.event-replay": "app.agent.event_replay.read",
     "agent.execution-status": "app.agent.execution_status.read",
     "agent.reflection-playbooks": "app.agent.reflection.playbooks",
     "agent.reflection-verdicts": "app.agent.reflection.verdicts",

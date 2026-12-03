@@ -123,6 +123,7 @@ AGENT_TOOLS: dict[str, str] = {
     "agent.tenant-session-list": "app.agent.tenant.list",
     "agent.tenant-session-create": "app.agent.tenant.create",
     "agent.tenant-session-open": "app.agent.tenant.open",
+    "agent.event-replay": "app.agent.event_replay.read",
     "agent.execution-status": "app.agent.execution_status.read",
     "agent.reflection-playbooks": "app.agent.reflection.playbooks",
     "agent.reflection-verdicts": "app.agent.reflection.verdicts",
