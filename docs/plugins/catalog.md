@@ -8,10 +8,10 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 
 ## Summary
 
-- 391 modules across 6 plugins.
-- Targets: `python` 277, `rust-server` 5, `web` 5, `desktop-sidecar` 4, `desktop-renderer` 100.
-- 297 declared services and 18 declared events in module contracts.
-- Catalog digest: `sha256:0237a224999476588d4f3d4d1840bd00e94fa8873dcf6283323e57d1708a6699`.
+- 306 modules across 6 plugins.
+- Targets: `python` 287, `rust-server` 5, `web` 5, `desktop-sidecar` 4, `desktop-renderer` 5.
+- 212 declared services and 18 declared events in module contracts.
+- Catalog digest: `sha256:a0a65b9ada3b167e89fac9e3f73a37c05c219f1e6ebd05f886d9a805dbdce634`.
 
 ## Plugins
 
@@ -21,8 +21,8 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `memstack-local-knowledge` | 2.0.0 | builtin | rust-native | 1 | desktop-sidecar | 0 |
 | `memstack-native-target-hosts` | 2.0.0 | builtin | rust-native | 7 | rust-server, desktop-sidecar | 0 |
 | `memstack-renderer-contributions` | 2.0.0 | builtin | frontend | 8 | web, desktop-renderer | 3 |
-| `memstack-renderer-target-hosts` | 2.0.0 | builtin | frontend | 97 | web, desktop-renderer | 0 |
-| `memstack-runtime-kernel` | 2.0.0 | builtin | python-trusted | 277 | python | 0 |
+| `memstack-renderer-target-hosts` | 2.0.0 | builtin | frontend | 2 | web, desktop-renderer | 0 |
+| `memstack-runtime-kernel` | 2.0.0 | builtin | python-trusted | 287 | python | 0 |
 
 `Permissions` is the number of approved permissions declared by the package manifest; module-level artifacts and contract digests remain in the generated catalog JSON.
 
@@ -83,6 +83,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `builtin://memstack/agent/workspace/after-tool-execute` | `memstack-runtime-kernel` | P: 0; R: 0 | E: 0; H: 1 | — |
 | `builtin://memstack/agent/workspace/before-request` | `memstack-runtime-kernel` | P: 0; R: 0 | E: 0; H: 1 | — |
 | `builtin://memstack/agent/workspace/session-start` | `memstack-runtime-kernel` | P: 0; R: 0 | E: 0; H: 1 | — |
+| `builtin://memstack/application/acp-read-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/admin-dlq-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/agent-bindings` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/agent-definition-management` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
@@ -91,6 +92,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `builtin://memstack/application/agent-execution-resume` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/agent-graph-management` | `memstack-runtime-kernel` | P: 1; R: 2 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/agent-message-history` | `memstack-runtime-kernel` | P: 1; R: 3 | E: 0; H: 0 | `strategy`* |
+| `builtin://memstack/application/agent-pool-read-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/agent-subagent-control` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`*, `ttl_seconds`* |
 | `builtin://memstack/application/agent-workflow-status` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/ai-tool-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
@@ -135,16 +137,19 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `builtin://memstack/application/shares-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/skill-evolution-repository` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/skill-repository` | `memstack-runtime-kernel` | P: 1; R: 2 | E: 0; H: 0 | `strategy`* |
+| `builtin://memstack/application/skill-version-read-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/smtp-config-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/subagent-management` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/subagent-selection` | `memstack-runtime-kernel` | P: 1; R: 2 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/subagent-template-management` | `memstack-runtime-kernel` | P: 1; R: 2 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/support-ticket-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/task-log-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
+| `builtin://memstack/application/task-session-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/tenant-agent-config-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/tenant-skill-config-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/tenant-webhook-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/tunnel-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
+| `builtin://memstack/application/voice-session-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/workflow-pattern-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/workflow-services` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/application/workspace-context-services` | `memstack-runtime-kernel` | P: 1; R: 2 | E: 0; H: 0 | `strategy`* |
@@ -228,11 +233,13 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `builtin://memstack/llm/tenant-client-factory` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | — |
 | `builtin://memstack/mcp/operation-service-provider` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/messaging/admin-dlq-provider` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
+| `builtin://memstack/persistence/acp-read-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/agent-definition-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/agent-event-query-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/agent-execution-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/agent-graph-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/agent-message-history-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
+| `builtin://memstack/persistence/agent-pool-read-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/agent-recovery-stream-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/agent-turn-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/ai-tool-tenant-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
@@ -245,7 +252,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `builtin://memstack/persistence/audit-query-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/backend-store-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/background-task-access-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/persistence/billing-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
+| `builtin://memstack/persistence/billing-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `policy_archive_digest`, `strategy`* |
 | `builtin://memstack/persistence/cicd-pipeline-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/cloud-knowledge-sync` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/cluster-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
@@ -272,12 +279,14 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `builtin://memstack/persistence/shares-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/skill-evolution-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/skill-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
+| `builtin://memstack/persistence/skill-version-read-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/skill-version-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/smtp-config-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/subagent-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/subagent-template-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/support-ticket-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/task-log-repository-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
+| `builtin://memstack/persistence/task-session-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/tenant-agent-config-provider` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/tenant-skill-config-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/persistence/tenant-webhook-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
@@ -301,6 +310,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 | `builtin://memstack/session/event-log` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/storage/object-storage-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/telemetry/runtime` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
+| `builtin://memstack/voice/session-provider` | `memstack-runtime-kernel` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/workflow/asyncio-runtime` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/workspace-core/contract-actor-resolver` | `memstack-runtime-kernel` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/workspace-core/prompt-context` | `memstack-runtime-kernel` | P: 1; R: 2 | E: 0; H: 0 | `strategy`* |
@@ -337,105 +347,10 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 
 | Module | Plugin | Services (P/R) | Events (E/H) | Config |
 | --- | --- | --- | --- | --- |
-| `builtin://memstack/desktop/artifact-content-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/automation-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/backend-stores-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/browser-bridge-management-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/browser-integration-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/conversation-config-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/conversation-lifecycle-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/conversation-messaging-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/dead-letter-queue-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/hitl-response-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/instance-templates-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/my-work-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/new-task-flow-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/new-thread-creation-authority` | `memstack-renderer-target-hosts` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/plugin-marketplace-catalog-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/plugin-marketplace-management-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-activity-read-state-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-agent-dashboard-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-agent-logs-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-agent-patterns-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-blackboard-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-channels-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-communities-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-entities-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-graph-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-maintenance-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-mcp-apps-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-mcp-servers-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-memories-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-overview-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-playbooks-events-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-playbooks-read-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-sandbox-surface-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-sandbox-upload-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-schema-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-search-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-settings-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-support-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/project-team-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/desktop/renderer-contribution` | `memstack-renderer-contributions` | P: 0; R: 1 | E: 0; H: 0 | `id`*, `kind`*, `order`*, `payload`* |
 | `builtin://memstack/desktop/renderer-contribution-registry` | `memstack-renderer-contributions` | P: 1; R: 0 | E: 0; H: 0 | `target`* |
 | `builtin://memstack/desktop/renderer-feature` | `memstack-renderer-contributions` | P: 0; R: 1 | E: 0; H: 0 | `contributions`*, `id`*, `order`* |
 | `builtin://memstack/desktop/renderer-host` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 | `builtin://memstack/desktop/renderer-management` | `memstack-renderer-contributions` | P: 0; R: 1 | E: 0; H: 0 | `contributions`*, `id`*, `order`* |
-| `builtin://memstack/desktop/runtime-clusters-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/runtime-deployments-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/runtime-instances-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/runtime-pool-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/session-artifact-action-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/session-projection-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/session-run-changes-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/session-run-control-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/session-run-input-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/session-timeline-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/structured-image-preview-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-acp-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-agent-bindings-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-agent-dashboard-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-agent-definitions-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-analytics-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-audit-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-billing-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-catalog-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-creation-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-decision-records-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-events-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-evolution-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-genes-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-governance-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-organization-settings-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-overview-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-patterns-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-projects-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-prompt-templates-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-providers-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-settings-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-skill-definitions-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-skill-evolution-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-skill-packages-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-subagent-definitions-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-tasks-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-templates-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-trust-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/tenant-webhooks-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/terminal-lifecycle-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/unified-runtimes-authority` | `memstack-renderer-target-hosts` | P: 1; R: 1 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/user-profile-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/voice-session-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workbench-snapshot-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workspace-agent-binding-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workspace-agent-policy-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workspace-autonomy-attention-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workspace-catalog-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workspace-context-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workspace-conversation-catalog-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workspace-execution-snapshot-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workspace-lifecycle-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workspace-member-mutation-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workspace-message-catalog-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
-| `builtin://memstack/desktop/workspace-roster-authority` | `memstack-renderer-target-hosts` | P: 1; R: 0 | E: 0; H: 0 | `strategy`* |
 
 Entrypoints and artifact digests are in the manifest collection; this index focuses on contract shape. Use [services.md](services.md) and [events.md](events.md) for exact service and event names.

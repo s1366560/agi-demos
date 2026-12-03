@@ -1,0 +1,27 @@
+name: Plugin developer docs
+
+on:
+  pull_request:
+    branches: [main, develop, codex/shared-plugin-runtimes]
+    paths:
+      - .github/workflows/plugin-docs.yml
+      - scripts/generate_plugin_docs_v2.py
+      - config/plugin-manifests-v2/**
+      - shared/catalogs/plugin-module-catalog.v2.json
+      - shared/graphs/plugin-service-dependencies.v2.json
+      - shared/graphs/plugin-events.v2.json
+      - docs/plugins/**
+
+permissions:
+  contents: read
+
+jobs:
+  plugin-docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Verify generated plugin docs
+        run: python3 scripts/generate_plugin_docs_v2.py --check
