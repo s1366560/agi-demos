@@ -833,7 +833,8 @@ jobs:
         run: |
           pnpm --dir web install --frozen-lockfile
           pnpm --dir agi-stack/apps/desktop install --frozen-lockfile --ignore-scripts
-          pnpm --dir web run build:project-packages
+          # Exercise static serving even when the build uses private file modes.
+          (umask 077; pnpm --dir web run build:project-packages)
           docker build -f Dockerfile.kernel -t memstack-kernel:ci .
           docker build -f web/Dockerfile.project-packages -t memstack-package-web:ci web
       - name: Exercise database bootstrap, replica readiness and browser package installation
