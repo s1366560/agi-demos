@@ -47,6 +47,8 @@ The local publisher builds the worker images, pushes them to a checkout-local lo
 
 Use `make status`, `make logs`, `make restart` and `make stop` with the same profile. An existing checkout with a full-stack `.env` keeps its current environment. Use `MEMSTACK_DEV_PROFILE=standard make dev` to select the separate standalone database. Set `STANDARD_API_PORT`, `STANDARD_WEB_PORT` and `STANDARD_REGISTRY_PORT` to run alongside an existing checkout.
 
+The standalone package kernel can serve the signed pages and device-local run history. Sending a **Cloud** Agent turn requires a configured application runtime (`PACKAGE_APPLICATION_RUNTIME_URL`) and a tenant model provider. Web and API readiness do not imply that cloud execution is configured.
+
 The full-stack development entry is `MEMSTACK_DEV_PROFILE=full make init dev`. Its Ray, Neo4j, Workspace Core and MinIO services continue to use the existing full-schema database. See the [business source guide](plugins/README.md) and [Helm release instructions](charts/memstack/README.md).
 
 To build the Sidecar and both full clients without business package sources, run `python3 scripts/verify_full_client_builds.py --build-root "$(mktemp -d)/checkout"`. It stages the host and shared sources, installs the pinned dependencies, and writes the freshly compiled Sidecar to `agi-stack/target/debug/agistack-desktop-sidecar`, the Web build to `web/dist` and the Electron build to `agi-stack/apps/desktop/out`. The full workbenches load installed pages from signed releases. To open older pages during migration, start the Web compatibility workbench with `npm --prefix web run dev:compat` on port 3001 or launch the [desktop compatibility profile](agi-stack/README.md#桌面开发入口).

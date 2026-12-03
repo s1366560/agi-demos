@@ -68,6 +68,11 @@ services:
       api: {condition: service_healthy}
     ports:
       - "127.0.0.1:${STANDARD_WEB_PORT:-3000}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 volumes:
   postgres: {}
   registry: {}
