@@ -6,6 +6,10 @@ on:
     paths:
       - .github/workflows/plugin-docs.yml
       - scripts/generate_plugin_docs_v2.py
+      - scripts/generate_plugin_profile_sources_v2.py
+      - scripts/generate_plugin_protocol_v2.py
+      - config/plugin-sources/**
+      - config/plugin-profiles/**
       - config/plugin-manifests-v2/**
       - shared/catalogs/plugin-module-catalog.v2.json
       - shared/graphs/plugin-service-dependencies.v2.json
@@ -25,3 +29,17 @@ jobs:
           persist-credentials: false
       - name: Verify generated plugin docs
         run: python3 scripts/generate_plugin_docs_v2.py --check
+
+  plugin-profile-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12.13'
+      - uses: astral-sh/setup-uv@162b8acf397cb069dec09a3f5a9847cf71cfa46a # v1.0.7
+      - name: Verify generated QA profile contributions
+        run: uv run --frozen --only-group package-kernel python -m scripts.generate_plugin_profile_sources_v2 --check
