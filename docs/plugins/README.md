@@ -66,6 +66,7 @@ boundary rules.
 
 ## Authoring
 
+- [Profile inspection](profile-inspection.md): local plan and diff before publishing a generation.
 - [authoring.md](authoring.md): manifest, contract, profile, validation, and package README
   contract.
 - [template/plugin-template.v2.json.example](template/plugin-template.v2.json.example): a

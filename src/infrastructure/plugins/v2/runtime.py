@@ -327,6 +327,16 @@ class OperationContextV2:
             )
 
 
+@dataclass(frozen=True, kw_only=True)
+class RuntimeProfilePlanV2:
+    """Static dependency plan; it does not attest bytes or start a runtime."""
+
+    entries: Mapping[str, ProfileEntryV2]
+    modules: Mapping[str, PluginModuleV2]
+    start_order: tuple[str, ...]
+    event_contracts: Mapping[str, EventContractV2]
+
+
 class LoaderV2:
     """Stages a complete generation from a strict snapshot and trusted module catalog."""
 
@@ -360,6 +370,31 @@ class LoaderV2:
         rows = tuple(row for row in _module_rows_v2(snapshot) if self._target in row[2].targets)
         _ = self._attest_artifacts(rows, snapshot=snapshot, verified_archives=archives)
 
+    def plan(self, snapshot: ProfileSnapshotV2) -> RuntimeProfilePlanV2:
+        """Validate static configs and resolve actual startup order, without side effects."""
+        return self._plan(snapshot, _module_rows_v2(snapshot))
+
+    def _plan(
+        self, snapshot: ProfileSnapshotV2, module_rows: Sequence[_PluginModuleRowV2]
+    ) -> RuntimeProfilePlanV2:
+        enabled = {
+            entry.entry_id: entry
+            for entry in project_snapshot_entries_v2(snapshot, self._target)
+            if entry.enabled
+        }
+        modules_by_key = {
+            (plugin_id, module.module_ref): module for plugin_id, _version, module in module_rows
+        }
+        modules = self._entry_modules(enabled, modules_by_key)
+        preflight_entries_v2(enabled, modules)
+        order = entry_order_v2(enabled, modules)
+        return RuntimeProfilePlanV2(
+            entries=enabled,
+            modules=modules,
+            start_order=order,
+            event_contracts=event_contract_catalog_v2(modules.values()),
+        )
+
     async def stage(
         self,
         snapshot: ProfileSnapshotV2,
@@ -367,22 +402,13 @@ class LoaderV2:
         verified_archives: Sequence[VerifiedBundleArchiveV2] | None = None,
     ) -> RuntimeGenerationV2:
         module_rows = _module_rows_v2(snapshot)
-        modules_by_key = {
-            (plugin_id, module.module_ref): module for plugin_id, _version, module in module_rows
-        }
         target_rows = tuple(row for row in module_rows if self._target in row[2].targets)
         resolved_artifacts = self._attest_artifacts(
             target_rows, snapshot=snapshot, verified_archives=verified_archives
         )
-        enabled = {
-            entry.entry_id: entry
-            for entry in project_snapshot_entries_v2(snapshot, self._target)
-            if entry.enabled
-        }
-        modules = self._entry_modules(enabled, modules_by_key)
-        preflight_entries_v2(enabled, modules)
-        order = entry_order_v2(enabled, modules)
-        event_contracts = event_contract_catalog_v2(modules.values())
+        plan = self._plan(snapshot, module_rows)
+        enabled, modules = plan.entries, plan.modules
+        order, event_contracts = plan.start_order, plan.event_contracts
         definitions = self._load_definitions(order, modules, resolved_artifacts)
         providers = _ProviderStore()
         events = _EventBusV2()

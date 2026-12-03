@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +20,7 @@ from src.domain.model.plugins.generated_v2 import (
     ScopeV2,
 )
 
-from .protocol import PluginProtocolV2Error, build_profile_snapshot_v2
+from .protocol import PluginProtocolV2Error, build_profile_snapshot_v2, parse_plugin_manifest_v2
 
 _DOCUMENT_FIELDS = frozenset({"schema_version", "profile", "patches"})
 _PROFILE_FIELDS = frozenset({"id", "entries"})
@@ -68,6 +69,21 @@ class ProfileDocumentV2:
     profile_id: str
     entries: tuple[ProfileEntryV2, ...]
     patches: tuple[ProfilePatchV2, ...] = ()
+
+
+def load_plugin_manifests_v2(paths: Sequence[str | Path]) -> dict[str, PluginManifestV2]:
+    manifests: dict[str, PluginManifestV2] = {}
+    for path_value in paths:
+        path = Path(path_value)
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"failed to load v2 manifest {path}: {exc}") from exc
+        manifest = parse_plugin_manifest_v2(payload)
+        if manifest.plugin_id in manifests:
+            raise ValueError(f"duplicate v2 manifest {manifest.plugin_id}")
+        manifests[manifest.plugin_id] = manifest
+    return manifests
 
 
 def load_profile_document_v2(path: str | Path) -> ProfileDocumentV2:

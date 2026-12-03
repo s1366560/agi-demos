@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -15,7 +14,6 @@ from weakref import WeakKeyDictionary
 from src.domain.model.plugins.generated_v2 import (
     ApplyStatusV2,
     ControlPlaneEnvelopeV2,
-    PluginManifestV2,
     ProfileSnapshotV2,
     ScopeV2,
     SnapshotApplyReceiptV2,
@@ -23,13 +21,17 @@ from src.domain.model.plugins.generated_v2 import (
 from src.domain.model.plugins.runtime import PluginGenerationDescriptorV2
 
 from .bundle_archive import VerifiedBundleArchiveV2
-from .composer import ProfileDocumentV2, compose_profile_v2, load_profile_document_v2
+from .composer import (
+    ProfileDocumentV2,
+    compose_profile_v2,
+    load_plugin_manifests_v2,
+    load_profile_document_v2,
+)
 from .lifecycle_tasks import OwnedLifecycleTaskV2
 from .protocol import (
     control_envelope_v2,
     control_envelope_v2_to_payload,
     parse_control_envelope_v2,
-    parse_plugin_manifest_v2,
     parse_profile_snapshot_v2,
     profile_snapshot_v2_to_payload,
 )
@@ -398,7 +400,7 @@ class PlatformPluginRuntimeHostV2:
         publication_stager: GenerationPublicationStagerV2 | None = None,
     ) -> PlatformPluginPublicationV2:
         """Load strict v2 files and publish the initial production generation."""
-        manifests = _load_manifests(manifest_paths)
+        manifests = load_plugin_manifests_v2(manifest_paths)
         document = load_profile_document_v2(profile_path)
         if profile_projector is not None:
             document = profile_projector(document)
@@ -553,18 +555,3 @@ class DataPlaneGenerationAdmissionV2:
 
     async def close(self) -> None:
         await self.host.close()
-
-
-def _load_manifests(paths: Sequence[str | Path]) -> dict[str, PluginManifestV2]:
-    manifests: dict[str, PluginManifestV2] = {}
-    for path_value in paths:
-        path = Path(path_value)
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise ValueError(f"failed to load v2 manifest {path}: {exc}") from exc
-        manifest = parse_plugin_manifest_v2(payload)
-        if manifest.plugin_id in manifests:
-            raise ValueError(f"duplicate v2 manifest {manifest.plugin_id}")
-        manifests[manifest.plugin_id] = manifest
-    return manifests
