@@ -151,6 +151,10 @@ def install_signed_agent(view, api, owner, artifacts):
     session = PackageSession(view, scope, "memstack-agent")
     if owner.get("project_id"):
         assert scope["project_id"] == owner["project_id"]
+    # Standard development bootstraps the release before the desktop signs in.
+    # That path does not require an optional npm marketplace.
+    if session.record()["running_version"] == business_release("agent"):
+        return session
     view.evaluate("path => { location.hash = path; }", f"/tenant/{scope['tenant_id']}/plugins")
     view.locator(".package-market-scope select").select_option("project")
     card = view.locator("#pm-card-memstack-agent")
@@ -160,6 +164,12 @@ def install_signed_agent(view, api, owner, artifacts):
     if active.inner_text() != business_release("agent"):
         apply(view, business_release("agent"))
     return session
+
+
+def open_agent_chat(view, scope):
+    path = f"/tenant/{scope['tenant_id']}/project/{scope['project_id']}/agent-workspace"
+    view.evaluate("path => { location.hash = path; }", path)
+    return path
 
 
 def test_native_package_local_chat_and_cancel(tmp_path, monkeypatch):
@@ -202,7 +212,7 @@ def test_native_package_local_chat_and_cancel(tmp_path, monkeypatch):
         pw = stack.enter_context(sync_playwright())
         view = stack.enter_context(native_page(pw, profile, workspace, trust))
         session = install_signed_agent(view, api, owner, artifacts)
-        view.evaluate("() => { location.hash='/agent/chat'; }")
+        path = open_agent_chat(view, session.scope)
         page = view.frame_locator("iframe[data-page-ready=true]").frame_locator("iframe")
         expect(
             page.get_by_role("combobox", name=re.compile("执行位置|Execution location"))
@@ -217,7 +227,7 @@ def test_native_package_local_chat_and_cancel(tmp_path, monkeypatch):
         page.get_by_test_id("send-button").click()
         expect(page.get_by_role("log")).to_contain_text(marker, timeout=90000)
         assert len(calls) >= 2
-        view.wait_for_url(re.compile(r"#/agent/chat/[^/?]+"), timeout=30000)
+        view.wait_for_url(re.compile(r"#" + re.escape(path) + r"/[^/?]+"), timeout=30000)
         view.reload()
         expect(page.get_by_role("log")).to_contain_text(marker, timeout=30000)
         draft.fill("wait for cancellation")

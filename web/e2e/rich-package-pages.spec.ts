@@ -230,6 +230,10 @@ test('desktop Agent page binds execute and stop to the same local turn and repla
   await guest.getByTestId('send-button').click();
   await guest.getByRole('button', { name: 'Stop' }).click();
   await expect(guest.getByText('Device turn cancelled')).toBeVisible();
+  await expect(page.locator('#host-log')).toHaveAttribute(
+    'data-navigation',
+    '/tenant/t/project/p/agent-workspace/new'
+  );
   const [create, execute, stop] = JSON.parse(await page.locator('#host-log').innerText());
   expect(create.input.execution_target).toBe('local');
   expect(execute.tool).toBe('local_chat');

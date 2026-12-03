@@ -2055,7 +2055,7 @@
       ],
       "entry": {
         "path": "ui/chat-web.js",
-        "digest": "sha256:0402e1645f54ff76c16dd9314baf6e20f062a6d5514f881b33c1fd86320fba8e"
+        "digest": "sha256:72a68ae75cc66ff82e3ae60b7fb79f92d08c6bb9a7703991d82f91d1624b85db"
       },
       "commands": [
         "chat-list",

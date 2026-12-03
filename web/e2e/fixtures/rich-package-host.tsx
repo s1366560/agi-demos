@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { RichPackagePages } from '../../../agi-stack/packages/plugin-marketplace-ui/src/RichPackagePages';
 import type { MarketplaceTransport } from '../../../agi-stack/packages/plugin-marketplace-ui/src/client';
 
-const route = '/qa-page';
+const projectChat = location.search === '?chat-desktop';
+const route = projectChat ? '/tenant/t/project/p/agent-workspace' : '/qa-page';
 let digest = 'sha256:' + 'a'.repeat(64);
 let corrupt = location.search === '?bad';
 const anchor = location.search === '?anchor';
@@ -121,7 +122,7 @@ const transport: MarketplaceTransport = async <T,>(
       query_params: sandbox ? ['run_id', 'revision'] : ['conversationId'],
       ...(anchor ? { anchored_slots: { 'tools@1':'child/pane' } } : {}),
       page_links: ['boards/overview' , 'uninstalled/overview'],
-      navigation_routes: [route, '/agent/chat/:conversationId', '/project/:projectId/details/:id'],
+      navigation_routes: [route, ...(projectChat ? [route + '/:conversationId'] : []), '/agent/chat/:conversationId', '/project/:projectId/details/:id'],
       release_digest: digest,
       target,
       commands: chat
@@ -217,6 +218,7 @@ createRoot(document.getElementById('root')!).render(
       (location.search === '?chat-web-cloud' ? 'cloud' : 'local') : route}
     transport={transport}
     navigate={(path) => {
+      if (projectChat) log.dataset.navigation = path;
       if (!chat) log.textContent = path;
     }}
   />
