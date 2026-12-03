@@ -33,6 +33,7 @@ _HOST_SUBSTRATE_SOURCES = frozenset(
         "repo+python://plugins/business/agent/backend/builtin/agent_custom_tools.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_default_selection.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_definition.py",
+        "repo+python://plugins/business/agent/backend/builtin/agent_event_query_application.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_hitl_tools.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_lifecycle_notifier.py",
         "repo+python://plugins/business/agent/backend/builtin/agent_lifecycle_runtime.py",

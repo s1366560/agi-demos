@@ -731,7 +731,7 @@
       },
       "contract_digest": "sha256:2552b79c90f852bb0d710cd2b0fcb28a71786db1ea2502126b7cea724a552963",
       "artifact": {
-        "digest": "sha256:19f88ee4184a4abc165c54038bbdfb04e4642d871df727b6732e86902070cd2f",
+        "digest": "sha256:08a49b3951121fa97e23db6d7b33b1e7bc80fcae5cdb7c6ad7d9ecd7395d39b9",
         "source": "repo+python://src/infrastructure/plugins/v2/builtin_modules.py"
       }
     },
@@ -6287,7 +6287,7 @@
     },
     {
       "module_ref": "builtin://memstack/persistence/agent-event-query-repository-provider",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_event_query_services:_apply_agent_event_query_repository_provider_v2",
+      "entrypoint": "src.infrastructure.plugins.v2.agent_event_query_provider:_apply_agent_event_query_repository_provider_v2",
       "targets": [
         "python"
       ],
@@ -6322,13 +6322,13 @@
       },
       "contract_digest": "sha256:8e2f3a9719f088eaf5d3f3598e87e60526db6c20414f184df2719b53282cd1c4",
       "artifact": {
-        "digest": "sha256:478690f1485f0870568c92a4f9eadba0708e491825b52e8ef16892137de52daf",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_event_query_services.py"
+        "digest": "sha256:6e87bf23180206f4c8f54e011f0f4cd644c2532b8dde39a18dd23f249cb318f8",
+        "source": "repo+python://src/infrastructure/plugins/v2/agent_event_query_provider.py"
       }
     },
     {
       "module_ref": "builtin://memstack/application/agent-event-query",
-      "entrypoint": "src.infrastructure.plugins.v2.agent_event_query_services:_apply_agent_event_query_v2",
+      "entrypoint": "plugins.business.agent.backend.builtin.agent_event_query_application:_apply_agent_event_query_v2",
       "targets": [
         "python"
       ],
@@ -6374,8 +6374,8 @@
       },
       "contract_digest": "sha256:6d4792ce73a2edaba6c9a3fc2ea4d11e3c5bcbbb6c81912e8ca72f9255721c42",
       "artifact": {
-        "digest": "sha256:478690f1485f0870568c92a4f9eadba0708e491825b52e8ef16892137de52daf",
-        "source": "repo+python://src/infrastructure/plugins/v2/agent_event_query_services.py"
+        "digest": "sha256:583a3c2b9a4d455d0202d694938277e854f34a4ad4db04f2acd2cfce0ee04d71",
+        "source": "repo+python://plugins/business/agent/backend/builtin/agent_event_query_application.py"
       }
     },
     {
