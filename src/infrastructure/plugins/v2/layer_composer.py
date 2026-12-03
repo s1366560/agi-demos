@@ -58,6 +58,9 @@ class ProfileLayerProvenanceV2:
     source_id: str
     source_version: str
     source_digest: str
+    added_entry_ids: tuple[str, ...]
+    replaced_entry_ids: tuple[str, ...]
+    disabled_entry_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -418,6 +421,9 @@ def _provenance(
         source_id=source_id,
         source_version=source_version,
         source_digest=source_digest,
+        added_entry_ids=tuple(entry.entry_id for entry in layer.entries),
+        replaced_entry_ids=tuple(entry.entry_id for entry in layer.replacements),
+        disabled_entry_ids=layer.disabled_entry_ids,
     )
 
 
