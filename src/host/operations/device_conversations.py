@@ -26,6 +26,8 @@ class ConversationList(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     workspace_id: WorkspaceId | None = None
     conversation_id: ConversationId | None = None
+    # Accepted for the signed workbench; ownership and project filters stay the same.
+    workbench: bool = False
 
 
 class DeviceConversationCreate(BaseModel):
@@ -46,6 +48,7 @@ class Replay(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=128)
     before_time_us: int | None = Field(default=None, ge=0)
     before_counter: int = Field(default=0, ge=0)
+    limit: int = Field(default=100, ge=1, le=1000)
 
 
 def _owned(ctx: "PackageOperationContext") -> tuple[Any, ...]:
@@ -163,10 +166,12 @@ async def local_history(
         )
     latest = (
         await ctx.db.scalars(
-            query.order_by(event.event_time_us.desc(), event.event_counter.desc()).limit(101)
+            query.order_by(event.event_time_us.desc(), event.event_counter.desc()).limit(
+                request.limit + 1
+            )
         )
     ).all()
-    page = list(reversed(latest[:100]))
+    page = list(reversed(latest[: request.limit]))
     messages: list[dict[str, str | int]] = []
     for row in page:
         data = row.event_data
@@ -188,7 +193,7 @@ async def local_history(
     return {
         "messages": messages,
         "before": {"before_time_us": page[0].event_time_us, "before_counter": page[0].event_counter}
-        if len(latest) > 100
+        if len(latest) > request.limit
         else None,
     }
 
