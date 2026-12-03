@@ -137,6 +137,15 @@ function WebChatPage({ scope }: { scope: RichPageContext }) {
   const setSplitRatio = useLayoutModeStore((s) => s.setSplitRatio);
   const [search, setSearch] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const paneTrigger = useRef<HTMLElement | null>(null);
+  const closePane = () => {
+    setMode('chat');
+    window.requestAnimationFrame(() => {
+      const target = paneTrigger.current;
+      if (target?.isConnected) target.focus();
+      else input.current?.focus();
+    });
+  };
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
   // A code block of the transcript opens as a document of the canvas, as in the
   // original workbench.
@@ -282,7 +291,14 @@ function WebChatPage({ scope }: { scope: RichPageContext }) {
     setPinned(new Set());
   }, [chat.selected]);
   // The original workbench keeps the division of a layout only for the session.
-  const setLayout = (next: LayoutMode) => setMode(next);
+  const setLayout = (next: LayoutMode) => {
+    if (next === 'chat') {
+      closePane();
+      return;
+    }
+    if (document.activeElement instanceof HTMLElement) paneTrigger.current = document.activeElement;
+    setMode(next);
+  };
   // The conversation beside another one, and the conversation as a file, as in the
   // original status bar.
   const [compare, setCompare] = useState(false);
@@ -611,36 +627,33 @@ function WebChatPage({ scope }: { scope: RichPageContext }) {
         className="flex-1 flex flex-col min-w-0 h-full overflow-hidden relative"
         aria-label={t('agent.focusDesktop.chat', 'Chat')}
       >
-        {mode === 'chat' ? (
-          <>
-            {column}
-            {status}
-          </>
-        ) : (
-          <SplitPaneLayout
-            leftContent={column}
-            splitRatio={ratio}
-            onSplitRatioChange={setSplitRatio}
-            statusBar={status}
-            handleAccentColor={
-              mode === 'canvas' ? 'violet' : mode === 'task' ? 'purple' : 'primary'
-            }
-            rightContent={
-              mode === 'task' ? (
-                <SignedTaskList tasks={tasks.tasks} failure={tasks.failure} />
-              ) : mode === 'canvas' ? (
-                <SignedCanvas
-                  scope={scope}
-                  chat={chat}
-                  interactions={interactions}
-                  back={() => setMode('chat')}
-                />
-              ) : (
+        <SplitPaneLayout
+          leftContent={column}
+          splitRatio={ratio}
+          onSplitRatioChange={setSplitRatio}
+          statusBar={status}
+          handleAccentColor={mode === 'canvas' ? 'violet' : mode === 'task' ? 'purple' : 'primary'}
+          rightContent={mode === 'chat' ? null : mode === 'task' ? (
+            <SignedTaskList tasks={tasks.tasks} failure={tasks.failure} />
+          ) : mode === 'canvas' ? (
+            <SignedCanvas scope={scope} chat={chat} interactions={interactions} back={closePane} />
+          ) : (
+            <div className="flex h-full min-h-0 flex-col overflow-hidden">
+              <div className="shrink-0 px-2 py-1 text-right">
+                <button
+                  type="button"
+                  className={ICON_BUTTON_CLASSES}
+                  onClick={closePane}
+                >
+                  {scope.locale.startsWith('zh') ? '关闭侧栏' : 'Close side pane'}
+                </button>
+              </div>
+              <div className="min-h-0 flex-1">
                 <LinkedPackagePanel mode={mode} workspace={workspace} report={chat.report} />
-              )
-            }
-          />
-        )}
+              </div>
+            </div>
+          )}
+        />
       </main>
     </div>
   );

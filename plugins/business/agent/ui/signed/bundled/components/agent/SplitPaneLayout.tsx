@@ -74,7 +74,8 @@ export const SplitPaneLayout: FC<SplitPaneLayoutProps> = ({
     [splitRatio, onSplitRatioChange, minRatio, maxRatio]
   );
 
-  const leftPercent = `${String(splitRatio * 100)}%`;
+  const split = rightContent !== null && rightContent !== undefined;
+  const leftPercent = split ? `${String(splitRatio * 100)}%` : '100%';
   const rightPercent = `${String((1 - splitRatio) * 100)}%`;
   const leftPaneStyle: SplitPaneStyle = {
     width: leftPercent,
@@ -110,6 +111,7 @@ export const SplitPaneLayout: FC<SplitPaneLayoutProps> = ({
           {leftContent}
         </div>
 
+        {split && <>
         {/* Drag handle */}
         <div
           className={`flex-shrink-0 w-1.5 h-full cursor-col-resize relative group transition-colors z-10 mobile-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-inset ${handleBgHover}`}
@@ -139,6 +141,7 @@ export const SplitPaneLayout: FC<SplitPaneLayoutProps> = ({
         >
           {rightContent}
         </div>
+        </>}
       </div>
 
       {statusBar}

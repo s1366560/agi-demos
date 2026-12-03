@@ -3,12 +3,13 @@ import { createRoot } from 'react-dom/client';
 import { RichPackagePages } from '../../../agi-stack/packages/plugin-marketplace-ui/src/RichPackagePages';
 import type { MarketplaceTransport } from '../../../agi-stack/packages/plugin-marketplace-ui/src/client';
 
-const projectChat = location.search === '?chat-desktop';
+const collab = location.search === '?chat-desktop-collab';
+const projectChat = location.search === '?chat-desktop' || collab;
 const route = projectChat ? '/tenant/t/project/p/agent-workspace' : '/qa-page';
 let digest = 'sha256:' + 'a'.repeat(64);
 let corrupt = location.search === '?bad';
 const anchor = location.search === '?anchor';
-const child = { id: 'pane', title: 'Signed pane', contributes_to: 'qa/tools@1', routes: [], targets: ['web'], query_params: ['selection'] };
+const child = { id: 'pane', title: 'Signed pane', contributes_to: collab ? 'qa/collab@1' : 'qa/tools@1', routes: [], targets: [collab ? 'desktop-renderer' : 'web'], query_params: [collab ? 'workspaceId' : 'selection'] };
 let installed = true;
 if (anchor) {
   const install = document.createElement('button');
@@ -90,7 +91,7 @@ const transport: MarketplaceTransport = async <T,>(
     return {
       items: [
         { plugin_id: 'qa', actual_digest: digest, status: 'enabled', pages: [descriptor] },
-        ...(anchor && installed ? [{ plugin_id: 'child', actual_digest: digest, status: 'enabled', pages: [child] }] : []),
+        ...((anchor || collab) && installed ? [{ plugin_id: 'child', actual_digest: digest, status: 'enabled', pages: [child] }] : []),
         ...(location.search === '?page-links' ? [{
           plugin_id: 'boards',
           actual_digest: digest,
@@ -119,8 +120,8 @@ const transport: MarketplaceTransport = async <T,>(
     return {
       ...descriptor,
       schema: 'memstack.rich-page/1',
-      query_params: sandbox ? ['run_id', 'revision'] : ['conversationId'],
-      ...(anchor ? { anchored_slots: { 'tools@1':'child/pane' } } : {}),
+      query_params: sandbox ? ['run_id', 'revision'] : ['conversationId', 'workspaceId'],
+      ...(anchor ? { anchored_slots: { 'tools@1':'child/pane' } } : collab ? { anchored_slots: { 'collab@1':'child/pane' } } : {}),
       page_links: ['boards/overview' , 'uninstalled/overview'],
       navigation_routes: [route, ...(projectChat ? [route + '/:conversationId'] : []), '/agent/chat/:conversationId', '/project/:projectId/details/:id'],
       release_digest: digest,
@@ -214,7 +215,7 @@ createRoot(document.getElementById('root')!).render(
           }
         : undefined
     }
-    pathname={sandbox ? route + '?run_id=run-2&revision=8' : chat && location.search !== '?chat-desktop' ? route + '?conversationId=' +
+    pathname={collab ? route + '?workspaceId=sample-workspace' : sandbox ? route + '?run_id=run-2&revision=8' : chat && location.search !== '?chat-desktop' ? route + '?conversationId=' +
       (location.search === '?chat-web-cloud' ? 'cloud' : 'local') : route}
     transport={transport}
     navigate={(path) => {
