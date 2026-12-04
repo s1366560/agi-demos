@@ -1,0 +1,189 @@
+{
+  "description": "Same-timestamp exact Replace: complete prefix and final model surface share a stable UUID to ordinal mapping. Original tool call and result remain in the separate transcript.",
+  "events": [
+    {
+      "event_id": "11000000-0000-4000-8000-000000000004",
+      "event_time_us": 2000,
+      "event_counter": 0,
+      "rust_seq": 4,
+      "python_type": "assistant_message",
+      "python_data": {
+        "role": "assistant",
+        "content": "Finished."
+      },
+      "rust_payload": {
+        "type": "assistant_message",
+        "data": {
+          "turn": 1,
+          "step": 2,
+          "content": [
+            {
+              "kind": "text",
+              "text": "Finished."
+            }
+          ]
+        }
+      },
+      "surface_op": {
+        "op": "append"
+      }
+    },
+    {
+      "event_id": "11000000-0000-4000-8000-000000000003",
+      "event_time_us": 1000,
+      "event_counter": 9,
+      "rust_seq": 2,
+      "python_type": "model_message_committed",
+      "python_data": {
+        "model_message": {
+          "role": "tool",
+          "content": "blue, green",
+          "tool_call_id": "call-1"
+        }
+      },
+      "rust_payload": {
+        "type": "tool_result",
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "call_id": "call-1",
+          "is_error": false,
+          "content": [
+            {
+              "kind": "text",
+              "text": "blue, green"
+            }
+          ]
+        }
+      },
+      "surface_op": {
+        "op": "append"
+      }
+    },
+    {
+      "event_id": "11000000-0000-4000-8000-000000000001",
+      "event_time_us": 1000,
+      "event_counter": 2,
+      "rust_seq": 0,
+      "python_type": "user_message",
+      "python_data": {
+        "role": "user",
+        "content": "List two colors."
+      },
+      "rust_payload": {
+        "type": "user_message",
+        "data": {
+          "message_id": "message-1",
+          "source": {
+            "kind": "user"
+          },
+          "content": [
+            {
+              "kind": "text",
+              "text": "List two colors."
+            }
+          ]
+        }
+      },
+      "surface_op": {
+        "op": "append"
+      }
+    },
+    {
+      "event_id": "11000000-0000-4000-8000-000000000066",
+      "event_time_us": 1000,
+      "event_counter": 11,
+      "rust_seq": 3,
+      "python_type": "model_message_committed",
+      "python_data": {
+        "model_message": {
+          "role": "user",
+          "content": "Colors listed: blue and green."
+        }
+      },
+      "rust_payload": {
+        "type": "user_message",
+        "data": {
+          "message_id": "summary-1",
+          "source": {
+            "kind": "compaction_checkpoint",
+            "compaction_id": "summary-1"
+          },
+          "content": [
+            {
+              "kind": "text",
+              "text": "Colors listed: blue and green."
+            }
+          ]
+        }
+      },
+      "surface_op": {
+        "op": "replace",
+        "start_seq": 1,
+        "end_seq": 2,
+        "shadowed_seqs": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "event_id": "11000000-0000-4000-8000-000000000050",
+      "event_time_us": 1000,
+      "event_counter": 5,
+      "rust_seq": 1,
+      "python_type": "model_message_committed",
+      "python_data": {
+        "model_message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call-1",
+              "type": "function",
+              "function": {
+                "name": "list_colors",
+                "arguments": "{}"
+              }
+            }
+          ]
+        }
+      },
+      "rust_payload": {
+        "type": "assistant_message",
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "content": [],
+          "tool_calls": [
+            {
+              "call_id": "call-1",
+              "name": "list_colors",
+              "raw_arguments": "{}"
+            }
+          ]
+        }
+      },
+      "surface_op": {
+        "op": "append"
+      }
+    }
+  ],
+  "checkpoint_event_id": "11000000-0000-4000-8000-000000000003",
+  "expected_checkpoint": [
+    "11000000-0000-4000-8000-000000000001",
+    "11000000-0000-4000-8000-000000000050",
+    "11000000-0000-4000-8000-000000000003"
+  ],
+  "expected_active": [
+    "11000000-0000-4000-8000-000000000001",
+    "11000000-0000-4000-8000-000000000066",
+    "11000000-0000-4000-8000-000000000004"
+  ],
+  "expected_transcript": [
+    "11000000-0000-4000-8000-000000000001",
+    "11000000-0000-4000-8000-000000000050",
+    "11000000-0000-4000-8000-000000000003",
+    "11000000-0000-4000-8000-000000000004"
+  ]
+}
