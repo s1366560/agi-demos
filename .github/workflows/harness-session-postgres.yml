@@ -57,6 +57,9 @@ jobs:
           - target: postgres_spill_projection
             database: agistack_spill_surface_fixture
             check: Scoped PostgreSQL spill quota and replay
+          - target: postgres_spill_reservations
+            database: agistack_spill_reservations_fixture
+            check: Scoped PostgreSQL external spill reservations
           - target: postgres_cross_replay
             database: agistack_cross_replay_fixture
             check: Python and Rust shared PostgreSQL replay
