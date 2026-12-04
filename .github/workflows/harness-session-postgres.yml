@@ -8,6 +8,7 @@ on:
       - 'agi-stack/Cargo.*'
       - 'agi-stack/crates/core/src/agent/session*.rs'
       - 'agi-stack/crates/core/src/agent/inbox.rs'
+      - 'agi-stack/crates/core/src/agent/team_task_*.rs'
       - 'agi-stack/crates/core/src/agent/session/**'
       - 'agi-stack/crates/core/src/agent/session_types/**'
       - 'agi-stack/docs/contracts/session-future-event-v1.json'
@@ -28,6 +29,7 @@ on:
       - 'agi-stack/Cargo.*'
       - 'agi-stack/crates/core/src/agent/session*.rs'
       - 'agi-stack/crates/core/src/agent/inbox.rs'
+      - 'agi-stack/crates/core/src/agent/team_task_*.rs'
       - 'agi-stack/crates/core/src/agent/session/**'
       - 'agi-stack/crates/core/src/agent/session_types/**'
       - 'agi-stack/docs/contracts/session-future-event-v1.json'
@@ -77,6 +79,9 @@ jobs:
           - target: postgres_react_inbox_steering
             database: agistack_react_steering_fixture
             check: PostgreSQL ReAct inbox steering recovery
+          - target: postgres_team_task_commit
+            database: agistack_team_task_commit_fixture
+            check: PostgreSQL TeamTask compare-and-append
           - target: postgres_cross_replay
             database: agistack_cross_replay_fixture
             check: Python and Rust shared PostgreSQL replay

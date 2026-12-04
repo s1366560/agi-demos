@@ -29,3 +29,21 @@ the in-memory compare-and-set is not a cross-process reservation. A future
 signed UI must obtain its view through the same session/project ACL. This
 stage does not launch children, infer a tenant-wide board, or verify UI
 mounting.
+
+## Durable compare-and-append
+
+The host may explicitly use `commit_team_task` with an already authorized
+session journal that provides atomic tail compare-and-append. The helper
+replays the owned task board from the same journal prefix, checks the exact
+task revision and dependencies, then appends the next immutable event. Both
+writes based on the same stale tail cannot commit; a writer that arrived
+later must reread/validate separately. No task-side table becomes another
+authority.
+
+If the append response is ambiguous, the helper only reads back. It returns
+the original sequence only for the same session-owned task ID, revision,
+exact snapshot and generation. A different update or generation conflicts;
+an unverified failure stays a failure. Retrying a historical revision never
+applies it again or restores a deleted task. The retry timestamp does not
+replace the original event time. The helper expects host-verified fork
+metadata, no new grants, and does not register a route or publish to a UI.
