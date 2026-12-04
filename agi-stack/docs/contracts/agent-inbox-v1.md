@@ -72,3 +72,19 @@ failed transaction cannot leave half of the result visible. This is a
 steering-only, opt-in adapter. It neither controls the existing ReAct loop nor
 authorizes other checkpoint writes or model/tool side effects, and it does
 not provision or migrate a live database.
+
+## Recoverable execution allocation
+
+A trusted host can use `take_execution_with_receipt` with its stable admitted
+request ID, verified worker ID and expected predecessor. A new request
+atomically advances the inbox fence and persists a receipt. The original
+request recovers precisely that allocation while it is still current, even
+if the original connection disappeared. If the fence was replaced, the
+historical receipt returns `Superseded` without a writable token. Changing
+the worker or predecessor never recovers nor changes the allocation.
+
+The receipts are scoped to one run and bounded without silent eviction.
+Receipt-write failure rolls back the fence update. A current receipt is not
+authorization; the host must verify the existing identity/permissions and all
+subsequent operations still check the fence. No runtime is switched to this
+API in this stage.

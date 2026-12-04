@@ -25,7 +25,10 @@
 
 use sha2::{Digest, Sha256};
 
-pub use agent_inbox::{PgAgentInbox, SteeringCheckpoint, SteeringReceipt};
+pub use agent_inbox::{
+    ExecutionAllocation, ExecutionAllocationRequest, PgAgentInbox, SteeringCheckpoint,
+    SteeringReceipt,
+};
 pub use session_surface_repo::PgSessionSurfaceStore;
 pub use spill_reservations::{ConfirmedSpill, PgSpillReservations, ReservationState};
 pub use spill_store::PgSpillStore;
