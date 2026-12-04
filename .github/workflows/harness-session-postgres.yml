@@ -1,0 +1,51 @@
+name: Harness PostgreSQL session storage
+
+on:
+  pull_request:
+    branches: [main, codex/shared-plugin-runtimes]
+    paths:
+      - '.github/workflows/harness-session-postgres.yml'
+      - 'agi-stack/Cargo.*'
+      - 'agi-stack/crates/core/src/agent/session*.rs'
+      - 'agi-stack/crates/adapters-postgres/**'
+  push:
+    branches: [main, codex/shared-plugin-runtimes]
+    paths:
+      - '.github/workflows/harness-session-postgres.yml'
+      - 'agi-stack/Cargo.*'
+      - 'agi-stack/crates/core/src/agent/session*.rs'
+      - 'agi-stack/crates/adapters-postgres/**'
+
+permissions:
+  contents: read
+
+jobs:
+  session-postgres:
+    name: Scoped PostgreSQL atomic session append
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      AGISTACK_SESSION_SURFACE_TEST_DSN: postgresql://postgres:fixture@127.0.0.1:5432/agistack_session_surface_fixture
+    services:
+      postgres:
+        image: postgres:16-alpine
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: agistack_session_surface_fixture
+        options: >-
+          --health-cmd "pg_isready -U postgres -d agistack_session_surface_fixture"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Race independent writers on disposable PostgreSQL
+        working-directory: agi-stack
+        run: cargo test --locked -p agistack-adapters-postgres --test session_surface_postgres -- --ignored
