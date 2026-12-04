@@ -252,3 +252,33 @@ fn dropping_summary_attempt_keeps_original_history_and_recoverable_marker() {
         assert!(open_compaction(&restored).is_none());
     });
 }
+
+#[test]
+fn compaction_of_a_fork_persists_only_new_events_without_rewriting_shared_history() {
+    block_on(async {
+        let mut parent = session();
+        let mut branch = parent.fork("fork", None, 2).unwrap();
+        let seeded = branch.events().to_vec();
+        let db = store(&branch, 0);
+        let model = Summarizer {
+            store: &db,
+            calls: AtomicUsize::new(0),
+        };
+        let parent_history = parent.events().to_vec();
+        let result = compact_balanced_region(&mut branch, &db, &model, request(2))
+            .await
+            .unwrap();
+        let written = db.load_events(branch.id()).await.unwrap();
+        assert_eq!(result.summary_seq, seeded.len() as u64 + 2);
+        assert_eq!(&written[..seeded.len()], &seeded);
+        assert_eq!(written.len(), seeded.len() + 4);
+        assert_eq!(db.appends.load(Ordering::SeqCst), 2);
+        assert_eq!(parent.events(), parent_history);
+        assert!(std::ptr::eq(
+            parent.event(0).unwrap(),
+            branch.event(0).unwrap()
+        ));
+        assert_eq!(branch.derive_messages().len(), 1);
+        assert_eq!(parent.derive_messages().len(), 3);
+    });
+}

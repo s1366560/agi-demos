@@ -11,6 +11,11 @@ use async_trait::async_trait;
 pub use crate::agent::session_types::*;
 use crate::ports::{CoreError, CoreResult};
 
+mod event_journal;
+#[cfg(test)]
+mod shared_prefix_tests;
+use event_journal::EventJournal;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionSurface {
     nodes: Vec<SessionSeq>,
@@ -123,7 +128,7 @@ impl SessionSurface {
 #[derive(Debug, Clone)]
 pub struct SessionLog {
     id: String,
-    events: Vec<SessionEventEnvelope>,
+    events: EventJournal,
     surface: SessionSurface,
     inherited_event_count: u64,
     cached_messages: Vec<DerivedModelMessage>,
@@ -135,7 +140,7 @@ impl SessionLog {
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
-            events: Vec::new(),
+            events: EventJournal::default(),
             surface: SessionSurface::default(),
             inherited_event_count: 0,
             cached_messages: Vec::new(),
@@ -173,8 +178,28 @@ impl SessionLog {
         &self.id
     }
 
+    /// Contiguous export view. Core readers should prefer borrowed iteration
+    /// or indexed event access, which never flatten shared segments.
     pub fn events(&self) -> &[SessionEventEnvelope] {
-        &self.events
+        self.events.as_slice()
+    }
+
+    pub fn iter_events(&self) -> impl DoubleEndedIterator<Item = &SessionEventEnvelope> + '_ {
+        self.events.iter()
+    }
+
+    pub fn event(&self, seq: SessionSeq) -> Option<&SessionEventEnvelope> {
+        usize::try_from(seq)
+            .ok()
+            .and_then(|index| self.events.get(index))
+    }
+
+    pub(super) fn seal_event_tail(&mut self) {
+        self.events.seal_tail();
+    }
+
+    pub(super) fn event_tail(&self) -> &[SessionEventEnvelope] {
+        self.events.writable_tail()
     }
 
     pub fn surface(&self) -> &SessionSurface {
@@ -253,7 +278,7 @@ impl SessionLog {
     }
 
     fn project_node(&self, seq: SessionSeq) -> Option<DerivedModelMessage> {
-        let event = self.events.get(seq as usize)?;
+        let event = self.event(seq)?;
         let offloaded = self.surface.offloaded_images.get(&seq);
         let apply_offload = |blocks: &[ContentBlock]| -> Vec<ContentBlock> {
             let mut img_idx = 0usize;
@@ -352,50 +377,38 @@ impl SessionLog {
     }
 
     pub fn is_in_open_turn(&self) -> bool {
-        let mut open = false;
-        for event in &self.events {
-            match event.payload {
-                SessionEventPayload::TurnStart { .. } => open = true,
-                SessionEventPayload::TurnEnd { .. } => open = false,
-                SessionEventPayload::SessionEndSeed { .. } => open = false,
-                _ => {}
-            }
-        }
-        open
+        turn_is_open(self.events.iter())
     }
 
+    /// Share immutable event allocations with the child. Fork copies segment
+    /// descriptors and rebuilds the child's surface, not any event payload.
     pub fn fork(
-        &self,
+        &mut self,
         child_id: impl Into<String>,
         boundary_seq: Option<SessionSeq>,
         timestamp_ms: u64,
     ) -> CoreResult<Self> {
-        if self.events.is_empty() {
-            return Err(CoreError::Storage("cannot fork an empty session".into()));
-        }
-        let end = boundary_seq.unwrap_or(self.events.len() as u64 - 1);
+        let end = boundary_seq
+            .or_else(|| self.next_seq().checked_sub(1))
+            .ok_or_else(|| CoreError::Storage("cannot fork an empty session".into()))?;
         if end >= self.next_seq() {
             return Err(CoreError::Storage(format!(
                 "fork boundary {end} out of bounds"
             )));
         }
-        let prefix = self.events[..=(end as usize)].to_vec();
-        let mut open_turn = false;
-        for event in &prefix {
-            match event.payload {
-                SessionEventPayload::TurnStart { .. } => open_turn = true,
-                SessionEventPayload::TurnEnd { .. }
-                | SessionEventPayload::SessionEndSeed { .. } => open_turn = false,
-                _ => {}
-            }
-        }
-        if open_turn {
+        let inherited = end + 1;
+        let prefix = || self.events.iter().take(inherited as usize);
+        if turn_is_open(prefix()) {
             return Err(CoreError::Storage(
                 "cannot fork inside an open turn boundary".into(),
             ));
         }
-        let inherited = prefix.len() as u64;
-        let mut child = Self::from_events(child_id, prefix, inherited)?;
+        let mut child = Self::new(child_id);
+        for event in prefix() {
+            child.surface.apply_event(event)?;
+        }
+        child.events = self.events.shared_prefix(inherited as usize);
+        child.inherited_event_count = inherited;
         child.append(
             SessionEventPayload::SessionEndSeed { inherited: true },
             timestamp_ms,
@@ -406,6 +419,20 @@ impl SessionLog {
         )?;
         Ok(child)
     }
+}
+
+fn turn_is_open<'a>(events: impl Iterator<Item = &'a SessionEventEnvelope>) -> bool {
+    let mut open = false;
+    for event in events {
+        match event.payload {
+            SessionEventPayload::TurnStart { .. } => open = true,
+            SessionEventPayload::TurnEnd { .. } | SessionEventPayload::SessionEndSeed { .. } => {
+                open = false
+            }
+            _ => {}
+        }
+    }
+    open
 }
 
 #[async_trait]

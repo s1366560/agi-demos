@@ -43,11 +43,8 @@ pub async fn spill_tool_result(
             "spill target is not on the active surface".into(),
         ));
     }
-    let index = usize::try_from(request.target_seq)
-        .map_err(|_| CoreError::Plan("spill target is not addressable".into()))?;
     let original = session
-        .events()
-        .get(index)
+        .event(request.target_seq)
         .ok_or_else(|| CoreError::Storage("missing active spill target".into()))?;
     let SessionEventPayload::ToolResult {
         turn,
@@ -93,6 +90,7 @@ pub async fn spill_tool_result(
         error: error.clone(),
         meta: meta.clone(),
     };
+    session.seal_event_tail();
     let mut candidate = session.clone();
     let replaced = candidate.append(
         payload,
