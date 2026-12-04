@@ -74,7 +74,8 @@ impl PgAgentInbox {
         let (mut tx, mut inbox) = self.lock_scope().await?;
         if claim.input().lane() == InboxLane::Steer
             && disposition == InboxDisposition::Applied
-            && self.read_checkpoint(&mut tx).await?.is_some()
+            && (self.read_checkpoint(&mut tx).await?.is_some()
+                || self.engine_checkpoint_open(&mut tx).await?)
         {
             return Err(storage("steering must commit with its checkpoint"));
         }

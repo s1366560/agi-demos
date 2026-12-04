@@ -9,6 +9,7 @@ CREATE TABLE public.agistack_agent_inboxes_v1 (
     snapshot BYTEA NOT NULL CHECK (octet_length(snapshot) BETWEEN 2 AND 31457280),
     steering_checkpoint BYTEA CHECK (octet_length(steering_checkpoint) BETWEEN 2 AND 33554432),
     engine_checkpoint BYTEA CHECK (octet_length(engine_checkpoint) BETWEEN 2 AND 33554432),
+    engine_checkpoint_open BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (tenant_id, project_id, account_id, session_id, run_id)
 );
 

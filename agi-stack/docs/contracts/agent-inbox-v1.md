@@ -106,3 +106,20 @@ no callable tools: one owner pauses, a successor resumes, and in a separate
 run a late simulated model result from the previous owner cannot replace
 the successor's checkpoint. It does not fence external tool effects or
 cancel the model itself. Neither host selects this adapter by default.
+
+## Durable steering on the opt-in ReAct driver
+
+The same bound checkpoint handle may also supply the existing `ReActControl`
+port. It claims only the Steer lane. Adding a steering ID to an engine
+checkpoint is legal only if that execution already claimed the first pending
+steering input and the new checkpoint is precisely the existing Human
+transcript projection for that input. The checkpoint and durable settlement
+commit together under the inbox lock. The acknowledgement callback verifies
+the committed receipt and never writes it a second time; raw Applied
+settlement cannot bypass the engine checkpoint.
+
+The PostgreSQL fixture runs the existing engine with two connections, a
+deterministic stub model and no callable tools. It covers succession after
+claim, failure between checkpoint and settlement writes with one-time
+application after reconnect, mismatched text, and isolation from FollowUp
+and Inject. The default runtime and authorization remain unchanged.
