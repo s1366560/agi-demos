@@ -11,7 +11,7 @@ This is developer documentation generated from protocol-v2 artifacts, not accept
 - 306 modules across 6 plugins.
 - Targets: `python` 287, `rust-server` 5, `web` 5, `desktop-sidecar` 4, `desktop-renderer` 5.
 - 212 declared services and 18 declared events in module contracts.
-- Catalog digest: `sha256:d0974fb9d79a1faef738e3ebe646bed7b2973164aa17c26a99f7570f6bb6ae68`.
+- Catalog digest: `sha256:807740098656a261dc20dd42278321ae1bfd0e58efcb87452b1e8b7970f51ed6`.
 
 ## Plugins
 

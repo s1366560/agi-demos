@@ -6,8 +6,8 @@ from typing import Final
 
 # fmt: off
 PLUGIN_MODULE_CATALOG_V2_JSON: Final[str] = (
-    '{"catalog_digest":"sha256:d0974fb9d79a1faef738e3ebe646bed7b2973164aa17c26a99f7570f6bb6ae'
-    '68","modules":[{"artifact_digest":"sha256:3f3275e8c43909c47553838fbe924158f234abbd243861'
+    '{"catalog_digest":"sha256:807740098656a261dc20dd42278321ae1bfd0e58efcb87452b1e8b7970f51e'
+    'd6","modules":[{"artifact_digest":"sha256:3f3275e8c43909c47553838fbe924158f234abbd243861'
     'd99dca6787667fb669","artifact_source":"repo+python://plugins/business/agent/backend/buil'
     'tin/agent_capabilities.py","contract":{"config_schema":{"$schema":"https://json-schema.o'
     'rg/draft/2020-12/schema","additionalProperties":false,"properties":{"strategy":{"const":'
@@ -3741,7 +3741,7 @@ PLUGIN_MODULE_CATALOG_V2_JSON: Final[str] = (
     'nments.backend.sandbox.sandbox_operation_services:sandbox_operation_provider_definition_'
     'v2","module_ref":"builtin://memstack/sandbox/operation-service-provider","plugin_id":"me'
     'mstack-runtime-kernel","plugin_version":"2.0.0","targets":["python"]},{"artifact_digest"'
-    ':"sha256:43173b45e7a6b6efa0abc6ce89b5c8b148cded2a8775f931d9d0f4e0160f7dd8","artifact_sou'
+    ':"sha256:a503367b8cc1e123215c37eca95c347c5331d3419779701701c88fcd692a2622","artifact_sou'
     'rce":"repo+python://src/infrastructure/plugins/v2/session_event_log.py","contract":{"con'
     'fig_schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","additionalPropert'
     'ies":false,"properties":{"strategy":{"const":"ordered-sql-event-log","type":"string"}},"'
@@ -3920,7 +3920,7 @@ PLUGIN_MODULE_CATALOG_V2_JSON: Final[str] = (
     'ets":["python"]}],"schema_version":2}\n'
 )
 PLUGIN_MODULE_CATALOG_DIGEST_V2: Final[str] = (
-    "sha256:d0974fb9d79a1faef738e3ebe646bed7b2973164aa17c26a99f7570f6bb6ae68"
+    "sha256:807740098656a261dc20dd42278321ae1bfd0e58efcb87452b1e8b7970f51ed6"
 )
 # fmt: on
 

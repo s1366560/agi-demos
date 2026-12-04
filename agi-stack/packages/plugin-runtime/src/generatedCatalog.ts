@@ -23,8 +23,8 @@ export interface PluginModuleCatalogV2 {
 }
 
 export const PLUGIN_MODULE_CATALOG_V2_JSON = [
-  '{"catalog_digest":"sha256:d0974fb9d79a1faef738e3ebe646bed7b2973164aa17c26a99f7570f6b',
-  'b6ae68","modules":[{"artifact_digest":"sha256:3f3275e8c43909c47553838fbe924158f234ab',
+  '{"catalog_digest":"sha256:807740098656a261dc20dd42278321ae1bfd0e58efcb87452b1e8b7970',
+  'f51ed6","modules":[{"artifact_digest":"sha256:3f3275e8c43909c47553838fbe924158f234ab',
   'bd243861d99dca6787667fb669","artifact_source":"repo+python://plugins/business/agent/',
   'backend/builtin/agent_capabilities.py","contract":{"config_schema":{"$schema":"https',
   '://json-schema.org/draft/2020-12/schema","additionalProperties":false,"properties":{',
@@ -3935,8 +3935,8 @@ export const PLUGIN_MODULE_CATALOG_V2_JSON = [
   '85b9c7930246c3b264af6","entrypoint":"plugins.business.environments.backend.sandbox.s',
   'andbox_operation_services:sandbox_operation_provider_definition_v2","module_ref":"bu',
   'iltin://memstack/sandbox/operation-service-provider","plugin_id":"memstack-runtime-k',
-  'ernel","plugin_version":"2.0.0","targets":["python"]},{"artifact_digest":"sha256:431',
-  '73b45e7a6b6efa0abc6ce89b5c8b148cded2a8775f931d9d0f4e0160f7dd8","artifact_source":"re',
+  'ernel","plugin_version":"2.0.0","targets":["python"]},{"artifact_digest":"sha256:a50',
+  '3367b8cc1e123215c37eca95c347c5331d3419779701701c88fcd692a2622","artifact_source":"re',
   'po+python://src/infrastructure/plugins/v2/session_event_log.py","contract":{"config_',
   'schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","additionalPropert',
   'ies":false,"properties":{"strategy":{"const":"ordered-sql-event-log","type":"string"',
@@ -4128,4 +4128,4 @@ export const PLUGIN_MODULE_CATALOG_V2 = JSON.parse(
 ) as PluginModuleCatalogV2;
 
 export const PLUGIN_MODULE_CATALOG_DIGEST_V2 =
-  'sha256:d0974fb9d79a1faef738e3ebe646bed7b2973164aa17c26a99f7570f6bb6ae68' as const;
+  'sha256:807740098656a261dc20dd42278321ae1bfd0e58efcb87452b1e8b7970f51ed6' as const;
