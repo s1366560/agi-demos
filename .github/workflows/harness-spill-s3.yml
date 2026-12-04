@@ -8,6 +8,13 @@ on:
       - 'agi-stack/Cargo.*'
       - 'agi-stack/rust-toolchain.toml'
       - 'agi-stack/crates/adapters-s3/**'
+      - 'agi-stack/crates/adapters-postgres/Cargo.toml'
+      - 'agi-stack/crates/adapters-postgres/sql/session_surface_v1.sql'
+      - 'agi-stack/crates/adapters-postgres/sql/spill_reservations_v1.sql'
+      - 'agi-stack/crates/adapters-postgres/src/lib.rs'
+      - 'agi-stack/crates/adapters-postgres/src/session_surface_repo.rs'
+      - 'agi-stack/crates/adapters-postgres/src/spill_reservations.rs'
+      - 'agi-stack/crates/adapters-external-spill/**'
       - 'agi-stack/crates/core/src/agent/spill.rs'
   push:
     branches: [main, codex/shared-plugin-runtimes]
@@ -16,6 +23,13 @@ on:
       - 'agi-stack/Cargo.*'
       - 'agi-stack/rust-toolchain.toml'
       - 'agi-stack/crates/adapters-s3/**'
+      - 'agi-stack/crates/adapters-postgres/Cargo.toml'
+      - 'agi-stack/crates/adapters-postgres/sql/session_surface_v1.sql'
+      - 'agi-stack/crates/adapters-postgres/sql/spill_reservations_v1.sql'
+      - 'agi-stack/crates/adapters-postgres/src/lib.rs'
+      - 'agi-stack/crates/adapters-postgres/src/session_surface_repo.rs'
+      - 'agi-stack/crates/adapters-postgres/src/spill_reservations.rs'
+      - 'agi-stack/crates/adapters-external-spill/**'
       - 'agi-stack/crates/core/src/agent/spill.rs'
 
 permissions:
@@ -25,11 +39,26 @@ jobs:
   native:
     name: Scoped conditional S3 wire semantics
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_TEST_DEBUG: 0
       CARGO_BUILD_JOBS: 2
+      AGISTACK_SESSION_SURFACE_TEST_DSN: postgresql://postgres:fixture@127.0.0.1:5432/agistack_external_spill_fixture
+    services:
+      postgres:
+        image: postgres:16-alpine
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: agistack_external_spill_fixture
+        options: >-
+          --health-cmd "pg_isready -U postgres -d agistack_external_spill_fixture"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -57,7 +86,7 @@ jobs:
           test "$(git -C "$fixture/minio" rev-parse HEAD)" = "$MINIO_COMMIT"
           cd "$fixture/minio"
           "$fixture/go/bin/go" build -trimpath -p 2 -o "$RUNNER_TEMP/agistack-fixture-minio" .
-      - name: Verify immutable writes on a fresh loopback MinIO server
+      - name: Verify immutable writes and recovery on disposable MinIO and PostgreSQL
         working-directory: agi-stack
         shell: bash
         run: |
@@ -94,3 +123,4 @@ jobs:
             exit 1
           fi
           cargo test --locked -p agistack-adapters-s3 --test prepared_spill_minio -- --ignored
+          cargo test --locked -p agistack-adapters-external-spill --test recovery -- --ignored
