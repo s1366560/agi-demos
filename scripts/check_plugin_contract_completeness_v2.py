@@ -69,6 +69,7 @@ else:
 MANIFEST_GLOB_V2 = "config/plugin-manifests-v2/*.json"
 CATALOG_PATH_V2 = Path("shared/catalogs/plugin-module-catalog.v2.json")
 GENERATOR_PATH_V2 = Path("scripts/generate_plugin_protocol_v2.py")
+CONTRIBUTION_GENERATOR_PATH_V2 = Path("scripts/generate_contribution_manifest.py")
 
 _CONTEXT_METHODS = frozenset({"provide", "require", "on", "dispatch"})
 _TARGET_SCANNER_V2 = {
@@ -107,7 +108,16 @@ def check_repository(root: Path) -> tuple[ContractCompletenessIssueV2, ...]:
             else:
                 check_external_entrypoint_v2(repository, module, scanner, issues)
     _check_operation_context_dispatches(repository, modules, issues)
-    _check_generated_outputs(repository, issues)
+    _check_generated_outputs(
+        repository, GENERATOR_PATH_V2, "generator_missing", "generated_outputs_stale", issues
+    )
+    _check_generated_outputs(
+        repository,
+        CONTRIBUTION_GENERATOR_PATH_V2,
+        "contribution_generator_missing",
+        "contribution_outputs_stale",
+        issues,
+    )
     return tuple(sorted(issues, key=_issue_key))
 
 
@@ -667,15 +677,19 @@ def _dynamic_context_method(function: ast.expr, context_names: frozenset[str]) -
 
 def _check_generated_outputs(
     root: Path,
+    generator_path: Path,
+    missing_code: str,
+    stale_code: str,
     issues: list[ContractCompletenessIssueV2],
 ) -> None:
-    generator = root / GENERATOR_PATH_V2
+    """Run one generator's check mode and record its drift independently of the others."""
+    generator = root / generator_path
     if not generator.is_file():
         issues.append(
             ContractCompletenessIssueV2(
-                code="generator_missing",
-                path=str(GENERATOR_PATH_V2),
-                detail="protocol-v2 generator does not exist",
+                code=missing_code,
+                path=str(generator_path),
+                detail=f"{generator_path.name} does not exist",
             )
         )
         return
@@ -691,8 +705,8 @@ def _check_generated_outputs(
     except (OSError, subprocess.TimeoutExpired) as exc:
         issues.append(
             ContractCompletenessIssueV2(
-                code="generated_outputs_stale",
-                path=str(GENERATOR_PATH_V2),
+                code=stale_code,
+                path=str(generator_path),
                 detail=str(exc),
             )
         )
@@ -702,8 +716,8 @@ def _check_generated_outputs(
     output = "\n".join(item.strip() for item in (result.stderr, result.stdout) if item.strip())
     issues.append(
         ContractCompletenessIssueV2(
-            code="generated_outputs_stale",
-            path=str(GENERATOR_PATH_V2),
+            code=stale_code,
+            path=str(generator_path),
             detail=output[:2000] or f"generator exited with status {result.returncode}",
         )
     )

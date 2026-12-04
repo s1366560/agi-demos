@@ -731,6 +731,28 @@ def _write_or_check(path: Path, content: str, *, check: bool) -> bool:
     return True
 
 
+def _refresh_or_report_drift(
+    check: bool, refresh_refs: frozenset[str]
+) -> tuple[list[dict[str, object]], list[str]]:
+    """Refresh declared artifact digests; check mode reports drift instead of aborting.
+
+    Refresh mode keeps failing closed on any drift so unreviewed digests are
+    never written. Check mode collects the aggregated drift and lets the caller
+    verify the remaining generated outputs before failing once.
+    """
+    from scripts.refresh_plugin_artifacts_v2 import refresh_declared_artifacts_v2
+
+    try:
+        changes = refresh_declared_artifacts_v2(
+            ROOT, BUILTIN_MANIFEST_DIRECTORY, refresh_refs, check=check
+        )
+    except ValueError as exc:
+        if not check:
+            raise
+        return [], [str(exc)]
+    return changes, []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
@@ -745,21 +767,24 @@ def main() -> int:
 
     from scripts.generate_plugin_profile_sources_v2 import sync_qa_profile_sources_v2
 
+    failures: list[str] = []
     if not sync_qa_profile_sources_v2(check=args.check):
-        return 1
+        failures.append("generated QA profile sources are stale")
 
     schema = _schema()
     definitions = schema["$defs"]
     schema_hash = hashlib.sha256(SCHEMA_PATH.read_bytes()).hexdigest()
-    from scripts.refresh_plugin_artifacts_v2 import refresh_declared_artifacts_v2
 
     _builtin_manifest(schema, artifact_root=None)
-    changes = refresh_declared_artifacts_v2(
-        ROOT, BUILTIN_MANIFEST_DIRECTORY, frozenset(args.refresh_artifacts), check=args.check
-    )
+    changes, drift = _refresh_or_report_drift(args.check, frozenset(args.refresh_artifacts))
+    failures.extend(drift)
+    for failure in failures:
+        print(failure, file=sys.stderr)
     for change in changes:
         print(json.dumps(change, sort_keys=True))
-    manifests = _builtin_manifest(schema)
+    # Check mode already scanned every artifact digest above; rebinding them here
+    # would abort at the first mismatch and mask the catalog/graph/fixture checks.
+    manifests = _builtin_manifest(schema, artifact_root=None if args.check else ROOT)
     catalog = build_catalog_v2(manifests)
     snapshot = _snapshot_fixture()
     outputs = {
@@ -796,7 +821,7 @@ def main() -> int:
     results = [
         _write_or_check(path, content, check=args.check) for path, content in outputs.items()
     ]
-    return 0 if all(results) else 1
+    return 0 if not failures and all(results) else 1
 
 
 if __name__ == "__main__":
