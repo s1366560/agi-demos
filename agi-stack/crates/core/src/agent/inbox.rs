@@ -299,6 +299,26 @@ impl AgentInbox {
         }))
     }
 
+    /// Observe the first unfinished item only if the current execution has
+    /// already claimed it. Checkpoint writers must not manufacture a claim.
+    pub fn claimed_head(
+        &self,
+        lane: InboxLane,
+        epoch: NonZeroU64,
+    ) -> CoreResult<Option<InboxClaim>> {
+        self.require_current(epoch)?;
+        Ok(self
+            .entries
+            .iter()
+            .find(|entry| entry.input.lane == lane && entry.disposition.is_none())
+            .filter(|entry| entry.claimed_epoch == Some(epoch))
+            .map(|entry| InboxClaim {
+                scope: self.scope.clone(),
+                epoch,
+                input: entry.input.clone(),
+            }))
+    }
+
     /// Acknowledge only the same scoped lease and exact input identity after
     /// its result is durable. Same-epoch retries are idempotent, never mutable.
     pub fn settle(&mut self, claim: &InboxClaim, disposition: InboxDisposition) -> CoreResult<()> {
