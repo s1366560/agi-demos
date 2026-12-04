@@ -167,129 +167,157 @@ pub struct TeamTaskSnapshot {
     pub write_scopes: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "data", rename_all = "snake_case")]
-pub enum SessionEventPayload {
-    TurnStart {
-        turn: u32,
-    },
-    TurnEnd {
-        turn: u32,
-        reason: TurnEndReason,
-    },
-    StepStart {
-        turn: u32,
-        step: u32,
-    },
-    StepEnd {
-        turn: u32,
-        step: u32,
-    },
-    RequestHeader {
-        header: EpochHeader,
-        reason: HeaderReason,
-        #[serde(default)]
-        starts_series: bool,
-    },
-    SystemMessage {
-        turn: u32,
-        step: u32,
-        content: Vec<ContentBlock>,
-        source_id: String,
-        #[serde(default)]
-        reset: bool,
-    },
-    UserMessage {
-        message_id: String,
-        content: Vec<ContentBlock>,
-        source: MessageSource,
-    },
-    AssistantMessage {
-        turn: u32,
-        step: u32,
-        content: Vec<ContentBlock>,
-        #[serde(default)]
-        tool_calls: Vec<ToolCallSpec>,
-        #[serde(default)]
-        stream: Vec<CompactStreamFrame>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        usage: Option<TokenUsage>,
-        #[serde(default)]
-        interrupted: bool,
-    },
-    AssistantAttempt {
-        turn: u32,
-        step: u32,
-        stream: Vec<CompactStreamFrame>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        usage: Option<TokenUsage>,
-    },
-    ToolCall {
-        turn: u32,
-        step: u32,
-        call_id: String,
-        name: String,
-        raw_arguments: String,
-    },
-    ToolResult {
-        turn: u32,
-        step: u32,
-        call_id: String,
-        is_error: bool,
-        content: Vec<ContentBlock>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<ToolErrorInfo>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        meta: Option<Value>,
-    },
-    ToolPtcDispatch {
-        parent_call_id: String,
-        sub_call_id: String,
-        name: String,
-        is_error: bool,
-        content: Vec<ContentBlock>,
-    },
-    InboxSpliced {
-        target: InboxTarget,
-        start: usize,
-        delete_count: usize,
-        inserted: Vec<QueuedInput>,
-    },
-    CompactionStart {
-        compaction_id: String,
-        turn: Option<u32>,
-    },
-    CompactionSummary {
-        compaction_id: String,
-        shadowed_range: (SessionSeq, SessionSeq),
-        shadowed_seqs: Vec<SessionSeq>,
-        shadowed_tokens: u64,
-        provider: String,
-        model: String,
-    },
-    CompactionEnd {
-        compaction_id: String,
-        turn: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    ImageOffload {
-        target_seq: SessionSeq,
-        image_indexes: Vec<usize>,
-    },
-    SubagentCatalogAdded {
-        entry: SubagentCatalogEntry,
-    },
-    TeamTaskUpdated {
-        snapshot: TeamTaskSnapshot,
-    },
-    SessionEndSeed {
-        inherited: bool,
-    },
-    Unknown {
-        event_type: String,
-        raw: Value,
-    },
+mod session_wire;
+
+/// This one declaration drives both serde and the known-variant guard. An
+/// invalid body for a known tag can never fall back to opaque future storage.
+macro_rules! session_payloads {
+    ($($tag:literal => $name:ident $body:tt,)*) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(tag = "type", content = "data")]
+        pub enum SessionEventPayload {
+            $(#[serde(rename = $tag)] $name $body,)*
+            /// An unrecognized wire event admitted only by the envelope decoder.
+            #[serde(skip)]
+            FutureWire(FutureSessionPayload),
+        }
+
+        fn known_payload_tag(tag: &str) -> bool {
+            matches!(tag, $($tag)|*)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FutureSessionPayload(Value);
+
+impl FutureSessionPayload {
+    pub fn wire(&self) -> &Value {
+        &self.0
+    }
+}
+
+session_payloads! {
+"turn_start" => TurnStart {
+    turn: u32,
+},
+"turn_end" => TurnEnd {
+    turn: u32,
+    reason: TurnEndReason,
+},
+"step_start" => StepStart {
+    turn: u32,
+    step: u32,
+},
+"step_end" => StepEnd {
+    turn: u32,
+    step: u32,
+},
+"request_header" => RequestHeader {
+    header: EpochHeader,
+    reason: HeaderReason,
+    #[serde(default)]
+    starts_series: bool,
+},
+"system_message" => SystemMessage {
+    turn: u32,
+    step: u32,
+    content: Vec<ContentBlock>,
+    source_id: String,
+    #[serde(default)]
+    reset: bool,
+},
+"user_message" => UserMessage {
+    message_id: String,
+    content: Vec<ContentBlock>,
+    source: MessageSource,
+},
+"assistant_message" => AssistantMessage {
+    turn: u32,
+    step: u32,
+    content: Vec<ContentBlock>,
+    #[serde(default)]
+    tool_calls: Vec<ToolCallSpec>,
+    #[serde(default)]
+    stream: Vec<CompactStreamFrame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage: Option<TokenUsage>,
+    #[serde(default)]
+    interrupted: bool,
+},
+"assistant_attempt" => AssistantAttempt {
+    turn: u32,
+    step: u32,
+    stream: Vec<CompactStreamFrame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage: Option<TokenUsage>,
+},
+"tool_call" => ToolCall {
+    turn: u32,
+    step: u32,
+    call_id: String,
+    name: String,
+    raw_arguments: String,
+},
+"tool_result" => ToolResult {
+    turn: u32,
+    step: u32,
+    call_id: String,
+    is_error: bool,
+    content: Vec<ContentBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<ToolErrorInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meta: Option<Value>,
+},
+"tool_ptc_dispatch" => ToolPtcDispatch {
+    parent_call_id: String,
+    sub_call_id: String,
+    name: String,
+    is_error: bool,
+    content: Vec<ContentBlock>,
+},
+"inbox_spliced" => InboxSpliced {
+    target: InboxTarget,
+    start: usize,
+    delete_count: usize,
+    inserted: Vec<QueuedInput>,
+},
+"compaction_start" => CompactionStart {
+    compaction_id: String,
+    turn: Option<u32>,
+},
+"compaction_summary" => CompactionSummary {
+    compaction_id: String,
+    shadowed_range: (SessionSeq, SessionSeq),
+    shadowed_seqs: Vec<SessionSeq>,
+    shadowed_tokens: u64,
+    provider: String,
+    model: String,
+},
+"compaction_end" => CompactionEnd {
+    compaction_id: String,
+    turn: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+},
+"image_offload" => ImageOffload {
+    target_seq: SessionSeq,
+    image_indexes: Vec<usize>,
+},
+"subagent_catalog_added" => SubagentCatalogAdded {
+    entry: SubagentCatalogEntry,
+},
+"team_task_updated" => TeamTaskUpdated {
+    snapshot: TeamTaskSnapshot,
+},
+"session_end_seed" => SessionEndSeed {
+    inherited: bool,
+},
+"unknown" => Unknown {
+    event_type: String,
+    raw: Value,
+},
 }
 
 impl SessionEventPayload {
@@ -304,17 +332,13 @@ impl SessionEventPayload {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionEventEnvelope {
     pub seq: SessionSeq,
     pub timestamp_ms: u64,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ignorable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_op: Option<SurfaceOp>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_event_seqs: Vec<SessionSeq>,
-    #[serde(default)]
     pub generation_digest: String,
     pub payload: SessionEventPayload,
 }

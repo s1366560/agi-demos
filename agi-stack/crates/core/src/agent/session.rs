@@ -239,7 +239,11 @@ impl SessionLog {
     }
 
     fn apply_event(&mut self, event: &SessionEventEnvelope) -> CoreResult<()> {
-        if matches!(event.payload, SessionEventPayload::Unknown { .. }) && !event.ignorable {
+        if matches!(
+            event.payload,
+            SessionEventPayload::Unknown { .. } | SessionEventPayload::FutureWire(_)
+        ) && !event.ignorable
+        {
             return Err(CoreError::Storage(format!(
                 "unrecognized required event at seq {}",
                 event.seq

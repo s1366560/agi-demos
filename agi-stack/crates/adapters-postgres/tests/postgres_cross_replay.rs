@@ -69,6 +69,13 @@ async fn rust_persists_and_python_replays_the_same_scoped_prefix() {
         },
     };
     seed.push(unknown);
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../docs/contracts/session-future-event-v1.json"
+    ))
+    .unwrap();
+    let mut future = fixture["events"][1].clone();
+    future["seq"] = json!(seed.len());
+    seed.push(serde_json::from_value(future.clone()).unwrap());
     for (tenant, project, account, len) in [
         ("t", "p", "a", seed.len()),
         ("b", "p", "a", 1),
@@ -96,7 +103,7 @@ async fn rust_persists_and_python_replays_the_same_scoped_prefix() {
     .await
     .unwrap();
 
-    let mut required = seed.last().unwrap().clone();
+    let mut required = seed[seed.len() - 2].clone();
     required.seq = 0;
     required.ignorable = false;
     required.source_event_seqs.clear();
@@ -117,6 +124,10 @@ async fn rust_persists_and_python_replays_the_same_scoped_prefix() {
 
     let actual_db_read = store.load_events("same-session").await.unwrap();
     assert_eq!(actual_db_read, seed);
+    assert_eq!(
+        serde_json::to_value(actual_db_read.last().unwrap()).unwrap(),
+        future
+    );
     let mut replay = SessionLog::from_events("same-session", actual_db_read, 0).unwrap();
     let mut prefix = SessionLog::from_events("same-session", seed[..3].to_vec(), 0).unwrap();
     let prior = prefix.derive_messages();
@@ -126,6 +137,7 @@ async fn rust_persists_and_python_replays_the_same_scoped_prefix() {
         "result_call_id": prior[2].call_id,
         "assistant_tool_calls": prior[1].tool_calls,
         "summary_content": replay.derive_messages()[1].content,
+        "future": future,
     });
     pool.close().await;
 
