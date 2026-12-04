@@ -32,3 +32,23 @@ responses, replacing a worker while it holds a claim, and the revoked actor.
 Do not switch the legacy desktop ingress or its signed plugin authorization
 before those tests pass. Compose with `ReActControl`; do not replace the
 existing scoped ContextV2 event contracts or map side effects to event modes.
+
+## Opt-in PostgreSQL reference adapter
+
+`PgAgentInbox` explicitly binds a host-authorized run. Its table is only an
+opt-in installation artifact; the default hosts do not provision it, write
+it, or consume it. The row key is the exact five-part scope. Mutations lock
+that row, apply the same portable transition model, and persist a bounded
+versioned snapshot in the transaction. Bytes preserve all accepted input,
+including embedded NUL; decoding rejects unknown versions, invalid ordering,
+duplicate IDs and inconsistent claims rather than reinitializing the inbox.
+
+The trusted host authorizes successor allocation before the adapter's
+expected-epoch compare-and-set. Exactly one successor can obtain each
+generation. A reconnect with an unfinished current claim can recover that
+same claim, while settlement through a superseded generation fails closed.
+A persisted disposition can be read without returning input bytes if a
+settlement acknowledgment was lost. The storage adapter does **not** make
+execution/checkpoint writes fenced, nor implement the ownership and response
+recovery protocol for a lost successor-allocation receipt. A runtime cutover
+must still pass those gates and retain the existing Agent permissions.

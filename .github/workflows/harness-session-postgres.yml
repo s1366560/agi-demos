@@ -7,6 +7,7 @@ on:
       - '.github/workflows/harness-session-postgres.yml'
       - 'agi-stack/Cargo.*'
       - 'agi-stack/crates/core/src/agent/session*.rs'
+      - 'agi-stack/crates/core/src/agent/inbox.rs'
       - 'agi-stack/crates/core/src/agent/session/**'
       - 'agi-stack/crates/core/src/agent/session_types/**'
       - 'agi-stack/docs/contracts/session-future-event-v1.json'
@@ -26,6 +27,7 @@ on:
       - '.github/workflows/harness-session-postgres.yml'
       - 'agi-stack/Cargo.*'
       - 'agi-stack/crates/core/src/agent/session*.rs'
+      - 'agi-stack/crates/core/src/agent/inbox.rs'
       - 'agi-stack/crates/core/src/agent/session/**'
       - 'agi-stack/crates/core/src/agent/session_types/**'
       - 'agi-stack/docs/contracts/session-future-event-v1.json'
@@ -60,6 +62,9 @@ jobs:
           - target: postgres_spill_reservations
             database: agistack_spill_reservations_fixture
             check: Scoped PostgreSQL external spill reservations
+          - target: postgres_agent_inbox
+            database: agistack_agent_inbox_fixture
+            check: Scoped PostgreSQL Agent inbox restart and fencing
           - target: postgres_cross_replay
             database: agistack_cross_replay_fixture
             check: Python and Rust shared PostgreSQL replay

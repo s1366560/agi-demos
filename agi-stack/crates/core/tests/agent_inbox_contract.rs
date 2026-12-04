@@ -186,3 +186,52 @@ fn limits_do_not_evict_settled_idempotency_records() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn persisted_snapshot_roundtrips_and_rejects_corrupted_authority() {
+    let scope = scope("t", "p", "a", "s", "r");
+    let mut original = AgentInbox::new_for_authorized_run(scope.clone());
+    original.activate_epoch(epoch(1)).unwrap();
+    original
+        .enqueue("first", InboxLane::Steer, "keep\0🧪")
+        .unwrap();
+    original
+        .enqueue("second", InboxLane::Steer, "wait")
+        .unwrap();
+    let first = original
+        .claim_next(InboxLane::Steer, epoch(1))
+        .unwrap()
+        .unwrap();
+    let snapshot = original.into_storage_snapshot().unwrap();
+    let mut restored =
+        AgentInbox::restore_for_authorized_run(scope.clone(), snapshot.clone()).unwrap();
+    assert_eq!(
+        restored
+            .claim_next(InboxLane::Steer, epoch(1))
+            .unwrap()
+            .unwrap(),
+        first
+    );
+    restored.settle(&first, InboxDisposition::Applied).unwrap();
+    assert_eq!(
+        restored.disposition("first"),
+        Some(InboxDisposition::Applied)
+    );
+
+    for (path, replacement) in [
+        ("/version", serde_json::json!(2)),
+        ("/scope/2", serde_json::json!("wrong")),
+        ("/active_epoch", serde_json::json!(null)),
+        ("/entries/0/input/sequence", serde_json::json!(9)),
+        ("/entries/1/input/request_id", serde_json::json!("first")),
+        ("/entries/1/claimed_epoch", serde_json::json!(1)),
+        ("/entries/1/disposition", serde_json::json!("applied")),
+    ] {
+        let mut corrupted = snapshot.clone();
+        *corrupted.pointer_mut(path).unwrap() = replacement;
+        assert!(
+            AgentInbox::restore_for_authorized_run(scope.clone(), corrupted).is_err(),
+            "{path}"
+        );
+    }
+}
