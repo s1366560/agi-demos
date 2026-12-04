@@ -128,8 +128,10 @@ def _delegate_runtime_from_dependencies(
 @tool_define(
     name="delegate_to_subagent",
     description=(
-        "Delegate a task to a specialized SubAgent for independent execution. "
-        "The SubAgent will handle the task autonomously and return results."
+        "Delegate a task to a specialized sub-agent; pass workspace_task_id for workspace "
+        "child-task execution when available. In workspace authority mode, the worker result is "
+        "only candidate evidence: after delegation returns, use todoread/todowrite to adjudicate "
+        "the task state yourself."
     ),
     parameters={
         "type": "object",

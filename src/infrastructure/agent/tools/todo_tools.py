@@ -153,7 +153,8 @@ def _current_todoread_session_factory() -> Callable[..., Any] | None:
     name="todoread",
     description=(
         "Read the task list for the current conversation. "
-        "Returns all tasks with their status and priority. "
+        "Returns all tasks with their status and priority; in workspace mode prefer each "
+        "item's workspace_task_id when delegating child tasks. "
         "Use this at the start of Build Mode to load the plan, "
         "or to check remaining work after completing tasks."
     ),
