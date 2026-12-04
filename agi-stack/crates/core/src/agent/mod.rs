@@ -22,6 +22,7 @@ mod session_types;
 pub mod spill;
 pub mod spill_projection;
 pub mod spill_tools;
+pub mod team_task_board;
 pub mod types;
 
 pub use doom_loop::{
