@@ -1,5 +1,5 @@
-//! Explicitly opened, file-backed SessionSurface store. No desktop migration or
-//! existing Agent path is wired to this adapter. The host owns database scoping.
+//! Explicitly opened, file-backed SessionSurface store. The host owns database
+//! scoping and may install the schema without opening an adapter.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -20,16 +20,7 @@ impl SqliteSessionPersistence {
     pub fn open(path: impl AsRef<Path>) -> CoreResult<Self> {
         let conn = Connection::open(path).map_err(storage)?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(storage)?;
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS agistack_session_surface_v1 (
-                session_id TEXT NOT NULL,
-                seq INTEGER NOT NULL CHECK (seq >= 0),
-                envelope_json TEXT NOT NULL,
-                PRIMARY KEY (session_id, seq)
-            )",
-            [],
-        )
-        .map_err(storage)?;
+        initialize_schema(&conn).map_err(storage)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -38,6 +29,21 @@ impl SqliteSessionPersistence {
     fn lock(&self) -> CoreResult<MutexGuard<'_, Connection>> {
         self.conn.lock().map_err(storage)
     }
+}
+
+/// Add the versioned session surface table on the caller's connection.
+/// The caller owns the transaction and the database's `user_version`.
+pub fn initialize_schema(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS agistack_session_surface_v1 (
+            session_id TEXT NOT NULL,
+            seq INTEGER NOT NULL CHECK (seq >= 0),
+            envelope_json TEXT NOT NULL,
+            PRIMARY KEY (session_id, seq)
+        )",
+        [],
+    )?;
+    Ok(())
 }
 
 fn storage(error: impl std::fmt::Display) -> CoreError {
