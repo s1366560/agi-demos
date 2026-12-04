@@ -38,6 +38,7 @@ pub mod llm;
 pub mod object_store;
 pub mod repo;
 pub mod session_store;
+pub mod spill_store;
 pub mod vector;
 
 pub use changelog::InMemoryChangeLog;
