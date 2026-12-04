@@ -1,3 +1,4 @@
+import { assertDesktopLocaleKey, desktopLocale } from './localeAssertions.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -226,13 +227,10 @@ test('marketplace scope and the missing-page state match the web host', () => {
   );
   assert.match(market, /fullMarketProjectId/);
   assert.match(market, /t\.tenantScope/);
-  const i18n = read('../src/i18n.tsx');
-  assert.equal(
-    (i18n.match(/'fullHost\.unavailable'/g) ?? []).length,
-    2,
-  );
-  assert.match(i18n, /当前范围尚未安装此页面/);
-  assert.match(i18n, /返回插件市场/);
+  assertDesktopLocaleKey('fullHost.unavailable');
+  assertDesktopLocaleKey('fullHost.backToMarket');
+  assert.match(desktopLocale['zh-CN']['fullHost.unavailable'], /当前范围尚未安装此页面/);
+  assert.match(desktopLocale['zh-CN']['fullHost.backToMarket'], /返回插件市场/);
 });
 
 test('light host theme wins over the operating-system dark marketplace palette', () => {

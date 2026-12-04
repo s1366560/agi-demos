@@ -1,3 +1,4 @@
+import { assertDesktopLocaleKey } from './localeAssertions.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -20,7 +21,6 @@ const chatTimelineSource = readSource('features/chat/ChatTimeline.tsx');
 const chatTranscriptSource = readSource('features/chat/ChatTranscript.tsx');
 const pinnedMessagesSource = readSource('features/chat/PinnedMessages.tsx');
 const chatStyles = readSource('features/chat/ChatPanel.css');
-const i18nSource = readSource('i18n.tsx');
 
 const messages = [
   {
@@ -112,8 +112,8 @@ test('Desktop mirrors the Web pinned-message interaction and accessibility contr
   assert.match(pinnedMessagesSource, /onUnpin\(message\)/);
   assert.match(chatStyles, /\.chat-pinned-messages/);
   assert.match(chatStyles, /\.chat-pinned-jump-target/);
-  assert.equal(i18nSource.match(/'chat\.pinnedMessages':/g)?.length, 2);
-  assert.equal(i18nSource.match(/'chat\.pinMessage':/g)?.length, 2);
-  assert.equal(i18nSource.match(/'chat\.unpinMessage':/g)?.length, 2);
-  assert.equal(i18nSource.match(/'chat\.jumpToPinnedMessage':/g)?.length, 2);
+  assertDesktopLocaleKey('chat.pinnedMessages');
+  assertDesktopLocaleKey('chat.pinMessage');
+  assertDesktopLocaleKey('chat.unpinMessage');
+  assertDesktopLocaleKey('chat.jumpToPinnedMessage');
 });

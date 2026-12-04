@@ -1,3 +1,4 @@
+import { assertDesktopLocaleKey, desktopLocale } from './localeAssertions.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -165,7 +166,6 @@ test('changes canvas wires the destructive confirmation gate', () => {
 });
 
 test('revert copy ships in both locales with destructive semantics', () => {
-  const source = readFileSync(new URL('../src/i18n.tsx', import.meta.url), 'utf8');
   for (const key of [
     'session.revertConfirmTitle',
     'session.revertConfirmBody',
@@ -176,12 +176,8 @@ test('revert copy ships in both locales with destructive semantics', () => {
     'session.revertNotice.failed',
     'session.revertUnavailableLocal',
   ]) {
-    assert.equal(
-      source.split(`'${key}':`).length - 1,
-      2,
-      `${key} must exist exactly twice (en + zh)`,
-    );
+    assertDesktopLocaleKey(key);
   }
-  assert.match(source, /其余改动保持不变/);
-  assert.match(source, /All other changes are kept/);
+  assert.match(desktopLocale['zh-CN']['session.revertConfirmBody'], /其余改动保持不变/);
+  assert.match(desktopLocale['en-US']['session.revertConfirmBody'], /All other changes are kept/);
 });

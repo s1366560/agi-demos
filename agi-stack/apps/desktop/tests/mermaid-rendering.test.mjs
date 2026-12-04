@@ -1,3 +1,4 @@
+import { assertDesktopLocaleKey } from './localeAssertions.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -23,7 +24,6 @@ const mermaidSource = readOptionalSource('features/chat/MermaidBlock.tsx');
 const sanitizerSource = readOptionalSource('features/chat/mermaidSvgSanitizer.ts');
 const qaSource = readOptionalSource('qa/MermaidRenderingQa.tsx');
 const stylesSource = readSource('features/chat/ChatPanel.css');
-const i18nSource = readSource('i18n.tsx');
 const packageSource = readFileSync(new URL('../package.json', import.meta.url), 'utf8');
 
 test('only the exact structured Markdown language selects Mermaid rendering', () => {
@@ -84,7 +84,7 @@ test('Mermaid presentation is localized and constrained to the message width', (
     'chat.mermaid.copied',
     'chat.mermaid.renderError',
   ]) {
-    assert.match(i18nSource, new RegExp(`'${key.replaceAll('.', '\\.')}'`));
+    assertDesktopLocaleKey(key);
   }
   assert.match(stylesSource, /\.mermaid-block/);
   assert.match(stylesSource, /\.mermaid-block-canvas[\s\S]*overflow-x:\s*auto/);

@@ -1,3 +1,4 @@
+import { assertDesktopLocaleKey } from './localeAssertions.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -25,7 +26,6 @@ const saveDialogSource = readSource('features/chat/SavePromptTemplateDialog.tsx'
 const chatPanelSource = readSource('features/chat/ChatPanel.tsx');
 const catalogSource = readSource('features/chat/composerCatalogModel.ts');
 const chatStyles = readSource('features/chat/ComposerMenus.css');
-const i18nSource = readSource('i18n.tsx');
 
 const builtInTemplate = {
   key: 'builtin:analyze-codebase',
@@ -293,9 +293,9 @@ test('Desktop template library preserves Web behavior and renderer security boun
   assert.doesNotMatch(templateLibrarySource, /!api\.(?:list|delete)PromptTemplate/);
   assert.doesNotMatch(saveDialogSource, /!api\.createPromptTemplate/);
   assert.match(chatStyles, /\.prompt-template-library/);
-  assert.equal(i18nSource.match(/'chat\.templates\.title':/g)?.length, 2);
-  assert.equal(i18nSource.match(/'chat\.templates\.useTemplate':/g)?.length, 2);
-  assert.equal(i18nSource.match(/'chat\.templates\.deleteConfirmTitle':/g)?.length, 2);
+  assertDesktopLocaleKey('chat.templates.title');
+  assertDesktopLocaleKey('chat.templates.useTemplate');
+  assertDesktopLocaleKey('chat.templates.deleteConfirmTitle');
   assert.doesNotMatch(templateLibrarySource, /ipcRenderer|window\.desktop|window\.electron/);
 });
 
@@ -312,6 +312,6 @@ test('Desktop save-template dialog preserves exact content and isolates asynchro
   assert.match(saveDialogSource, /const nextTitle = event\.currentTarget\.value/);
   assert.doesNotMatch(saveDialogSource, /setTitle\(event\.currentTarget\.value\)/);
   assert.doesNotMatch(saveDialogSource, /ipcRenderer|window\.desktop|window\.electron/);
-  assert.equal(i18nSource.match(/'chat\.templates\.saveAsTemplate':/g)?.length, 2);
-  assert.equal(i18nSource.match(/'chat\.templates\.saved':/g)?.length, 2);
+  assertDesktopLocaleKey('chat.templates.saveAsTemplate');
+  assertDesktopLocaleKey('chat.templates.saved');
 });
