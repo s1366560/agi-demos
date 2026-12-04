@@ -7,6 +7,7 @@
 //! declarative, level-triggered orchestration (ADR-0004); [`harness`] makes the
 //! *execution loop itself* pluggable (ADR-0008).
 
+pub mod compaction;
 pub mod doom_loop;
 pub mod events;
 pub mod harness;
