@@ -33,3 +33,19 @@ the last bytes, pending visibility on reconnect, quota accounting for both
 states and empty bodies, mismatched content of equal length, and scope and
 namespace isolation. The fixture does not upload to an object store; a
 composed host adapter still needs cross-system fault-injection tests.
+
+## Opt-in composition
+
+`agistack-adapters-external-spill` implements `SpillStorePort` for a single
+host-authorized session. It constructs the ledger and object path from the
+same scope. It does **not** create a bucket or credentials, select a namespace,
+register Agent tools, or replace any default implementation. The host
+must still provide the existing journal, active-reference and authorization
+checks. A confirmed receipt is not itself a grant to retrieve the object.
+
+Pending objects cannot be read through the port. If SQL confirmation fails,
+reserve/PUT/confirm can retry deterministically. If journal append fails, the
+confirmed object stays charged and unreferenced; the active surface is unchanged.
+Missing or modified confirmed bytes fail closed rather than being recreated or
+overwritten. The real combined fixture covers those transitions without
+using an application database, bucket, or user account.

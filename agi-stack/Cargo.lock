@@ -132,6 +132,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-adapters-external-spill"
+version = "0.1.0"
+dependencies = [
+ "agistack-adapters-postgres",
+ "agistack-adapters-s3",
+ "agistack-core",
+ "async-trait",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "agistack-adapters-http-llm"
 version = "0.1.0"
 dependencies = [
