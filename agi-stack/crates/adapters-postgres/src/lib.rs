@@ -26,6 +26,7 @@
 use sha2::{Digest, Sha256};
 
 pub use session_surface_repo::PgSessionSurfaceStore;
+pub use spill_store::PgSpillStore;
 pub use sqlx::postgres::PgPool;
 
 mod admin_access_repo;
@@ -69,6 +70,7 @@ mod session_surface_repo;
 mod share_repo;
 mod skill_evolution_repo;
 mod skill_repo;
+mod spill_store;
 mod subagent_template_repo;
 mod support_repo;
 mod tenant_repo;
