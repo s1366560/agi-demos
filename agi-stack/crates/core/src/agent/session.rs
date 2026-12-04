@@ -535,6 +535,95 @@ mod tests {
     }
 
     #[test]
+    fn shared_session_append_replay_fixture() {
+        use serde_json::{json, Value};
+
+        #[derive(serde::Deserialize)]
+        struct Row {
+            event_id: String,
+            event_time_us: u64,
+            event_counter: u64,
+            rust_seq: u64,
+            rust_payload: SessionEventPayload,
+            surface_op: SurfaceOp,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            events: Vec<Row>,
+            expected_messages: Vec<Value>,
+            resume_after_event_id: String,
+        }
+
+        let mut fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../../docs/contracts/session-append-replay-v1.json"
+        ))
+        .unwrap();
+        fixture
+            .events
+            .sort_by_key(|row| (row.event_time_us, row.event_counter));
+        let mut resume_after = None;
+        let mut events = Vec::new();
+        for (position, row) in fixture.events.into_iter().enumerate() {
+            assert_eq!(position as u64, row.rust_seq);
+            if row.event_id == fixture.resume_after_event_id {
+                resume_after = Some(row.rust_seq);
+            }
+            events.push(SessionEventEnvelope {
+                seq: row.rust_seq,
+                timestamp_ms: row.event_time_us / 1000,
+                ignorable: false,
+                surface_op: Some(row.surface_op),
+                source_event_seqs: vec![],
+                generation_digest: "test-generation".into(),
+                payload: row.rust_payload,
+            });
+        }
+        let mut log = SessionLog::from_events("fixture", events, 0).unwrap();
+        let messages = log.derive_messages();
+        let normalized: Vec<_> =
+            messages
+                .iter()
+                .map(|message| {
+                    let content: String = message
+                        .content
+                        .iter()
+                        .map(|block| match block {
+                            ContentBlock::Text { text } => text.as_str(),
+                            _ => panic!("append-only parity fixture expects plain text"),
+                        })
+                        .collect();
+                    let mut normalized = json!({"role": message.role, "content": content});
+                    if let Some(id) = &message.call_id {
+                        normalized["tool_call_id"] = json!(id);
+                    }
+                    if !message.tool_calls.is_empty() {
+                        normalized["tool_calls"] =
+                            json!(message.tool_calls.iter().map(|call| json!({
+                        "id": call.call_id,
+                        "type": "function",
+                        "function": {"name": call.name, "arguments": call.raw_arguments},
+                    })).collect::<Vec<_>>());
+                    }
+                    normalized
+                })
+                .collect();
+        assert_eq!(normalized, fixture.expected_messages);
+        let resume_after = resume_after.expect("fixture resume UUID must map to its sequence");
+        let suffix: Vec<_> = messages
+            .iter()
+            .zip(&normalized)
+            .filter_map(|(message, normalized)| (message.seq > resume_after).then_some(normalized))
+            .collect();
+        assert_eq!(
+            suffix,
+            fixture.expected_messages[resume_after as usize + 1..]
+                .iter()
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn from_events_rejects_unrecognized_non_ignorable_event() {
         let bad = SessionEventEnvelope {
             seq: 0,
