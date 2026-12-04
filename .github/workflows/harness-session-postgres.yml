@@ -8,6 +8,10 @@ on:
       - 'agi-stack/Cargo.*'
       - 'agi-stack/crates/core/src/agent/session*.rs'
       - 'agi-stack/crates/adapters-postgres/**'
+      - 'agi-stack/docs/contracts/session-replace-replay-v1.json'
+      - 'src/infrastructure/plugins/v2/session_surface_postgres.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
   push:
     branches: [main, codex/shared-plugin-runtimes]
     paths:
@@ -15,6 +19,10 @@ on:
       - 'agi-stack/Cargo.*'
       - 'agi-stack/crates/core/src/agent/session*.rs'
       - 'agi-stack/crates/adapters-postgres/**'
+      - 'agi-stack/docs/contracts/session-replace-replay-v1.json'
+      - 'src/infrastructure/plugins/v2/session_surface_postgres.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
 
 permissions:
   contents: read
@@ -33,6 +41,9 @@ jobs:
           - target: postgres_spill_projection
             database: agistack_spill_surface_fixture
             check: Scoped PostgreSQL spill quota and replay
+          - target: postgres_cross_replay
+            database: agistack_cross_replay_fixture
+            check: Python and Rust shared PostgreSQL replay
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -55,6 +66,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Race independent writers on disposable PostgreSQL
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        if: matrix.target == 'postgres_cross_replay'
+        with:
+          python-version: '3.12.13'
+      - uses: astral-sh/setup-uv@162b8acf397cb069dec09a3f5a9847cf71cfa46a
+        if: matrix.target == 'postgres_cross_replay'
+      - name: Set up Python verification process
+        if: matrix.target == 'postgres_cross_replay'
+        run: |
+          uv sync --extra dev --frozen
+          echo "AGISTACK_CROSS_REPLAY_PYTHON=$PWD/.venv/bin/python" >> "$GITHUB_ENV"
+      - name: Run on disposable PostgreSQL
         working-directory: agi-stack
         run: cargo test --locked -p agistack-adapters-postgres --test ${{ matrix.target }} -- --ignored
