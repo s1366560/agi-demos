@@ -13,6 +13,7 @@ pub mod events;
 pub mod harness;
 pub mod hitl_validation;
 pub mod image_offload;
+pub mod inbox;
 pub mod orchestrator;
 pub mod plan;
 pub mod react;
