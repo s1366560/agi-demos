@@ -88,3 +88,21 @@ Receipt-write failure rolls back the fence update. A current receipt is not
 authorization; the host must verify the existing identity/permissions and all
 subsequent operations still check the fence. No runtime is switched to this
 API in this stage.
+
+## Fenced ReAct checkpoint port (alternate opt-in)
+
+`open_fenced_checkpoint` adapts the existing ReAct `CheckpointStore` port
+for one admitted run and current epoch. Both read and write check that fence
+while the inbox row is locked. Independent handles also compare the observed
+checkpoint revision; they cannot silently replace a checkpoint written by a
+different handle. A lost save response requires reopening under verified
+current authority, then reading the durable checkpoint before continuing.
+The port does not permit deletion.
+
+This is an alternative to the steering-only checkpoint projection, not a
+way to mix two sources of truth in one run. The real PostgreSQL fixture
+drives the unchanged ReAct engine with a deterministic in-memory model and
+no callable tools: one owner pauses, a successor resumes, and in a separate
+run a late simulated model result from the previous owner cannot replace
+the successor's checkpoint. It does not fence external tool effects or
+cancel the model itself. Neither host selects this adapter by default.
