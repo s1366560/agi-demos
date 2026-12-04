@@ -75,6 +75,8 @@ class AuthorizedSurfaceScope:
 class PostgresSurfaceMembership:
     active: tuple[dict[str, Any], ...]
     transcript: tuple[dict[str, Any], ...]
+    # Raw journal includes optional unknown events. They are never model history.
+    journal: tuple[dict[str, Any], ...]
 
 
 def _invalid(reason: str) -> RuntimeV2Error:
@@ -106,6 +108,7 @@ def _envelope_kind(event: dict[str, Any], seq: int) -> tuple[str, dict[str, Any]
         or event["seq"] != seq
         or not isinstance(payload, dict)
         or not isinstance(payload.get("type"), str)
+        or not payload["type"].strip()
     ):
         raise _invalid("invalid envelope in ordered prefix")
     sources = event.get("source_event_seqs", [])
@@ -124,16 +127,24 @@ def _check_non_surface(
 ) -> None:
     if event.get("surface_op") is not None:
         raise _invalid("non-surface event cannot carry a surface operation")
+    data = payload.get("data")
     if kind == "unknown":
-        if event.get("ignorable") is not True:
-            raise _invalid("unknown required event")
-    elif kind not in _NON_SURFACE:
-        raise _invalid("unsupported event discriminator")
-    elif kind == "image_offload":
-        data = payload.get("data")
-        target = data.get("target_seq") if isinstance(data, dict) else None
-        if type(target) is not int or target not in active:
-            raise _invalid("image offload target must be active")
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("event_type"), str)
+            or "raw" not in data
+        ):
+            raise _invalid("invalid explicit unknown event")
+    elif kind in _NON_SURFACE:
+        if not isinstance(data, dict):
+            raise _invalid("known non-surface event requires an object body")
+        if kind == "image_offload":
+            target = data.get("target_seq")
+            if type(target) is not int or target not in active:
+                raise _invalid("image offload target must be active")
+        return
+    if event.get("ignorable") is not True:
+        raise _invalid("unknown required event")
 
 
 def _project(events: list[dict[str, Any]]) -> PostgresSurfaceMembership:
@@ -144,6 +155,9 @@ def _project(events: list[dict[str, Any]]) -> PostgresSurfaceMembership:
         if kind not in _SURFACE:
             _check_non_surface(kind, payload, event, active)
             continue
+        data = payload.get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("content"), list):
+            raise _invalid("known surface event requires a content list")
         operation = event.get("surface_op")
         if not isinstance(operation, dict):
             raise _invalid("surface event requires an operation")
@@ -156,7 +170,9 @@ def _project(events: list[dict[str, Any]]) -> PostgresSurfaceMembership:
             raise _invalid("unsupported surface operation")
 
     return PostgresSurfaceMembership(
-        tuple(events[seq] for seq in active), tuple(events[seq] for seq in transcript)
+        tuple(events[seq] for seq in active),
+        tuple(events[seq] for seq in transcript),
+        tuple(events),
     )
 
 
@@ -177,12 +193,12 @@ async def read_postgres_surface_membership(
         _MAX_WIRE_BYTES,
     )
     if not rows:
-        return PostgresSurfaceMembership((), ())
+        return PostgresSurfaceMembership((), (), ())
     head = rows[0]["next_seq"]
     if head > _MAX_EVENTS:
         raise _invalid("session exceeds the offline replay event limit")
     if head == 0 and len(rows) == 1 and rows[0]["seq"] is None:
-        return PostgresSurfaceMembership((), ())
+        return PostgresSurfaceMembership((), (), ())
     if len(rows) != head:
         raise _invalid("persisted head does not match the complete prefix")
     events: list[dict[str, Any]] = []

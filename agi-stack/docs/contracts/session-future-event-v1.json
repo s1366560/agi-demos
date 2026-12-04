@@ -1,0 +1,54 @@
+{
+  "description": "A future event can be retained between known messages without joining either model history or the append transcript.",
+  "events": [
+    {
+      "seq": 0,
+      "timestamp_ms": 500,
+      "generation_digest": "fixture-generation",
+      "surface_op": {"op": "append"},
+      "payload": {"type": "user_message", "data": {"message_id": "m1", "source": {"kind":"user"}, "content": [{"kind": "text", "text": "before"}]}}
+    },
+    {
+      "seq": 1,
+      "timestamp_ms": 500,
+      "generation_digest": "fixture-generation",
+      "ignorable": true,
+      "source_event_seqs": [0],
+      "payload": {"type": "future_observation_v42", "data": {"labels": ["测试", null], "count": 2}, "wire_extension": {"nested": true}}
+    },
+    {
+      "seq": 2,
+      "timestamp_ms": 500,
+      "generation_digest": "fixture-generation",
+      "surface_op": {"op": "append"},
+      "payload": {"type": "user_message", "data": {"message_id": "m2", "source": {"kind":"user"}, "content": [{"kind": "text", "text": "after"}]}}
+    }
+  ],
+  "expected_positions": [0, 2],
+  "invalid_replacements": [
+    {
+      "name": "required unknown",
+      "replacement": {"seq": 1, "timestamp_ms": 500, "payload": {"type": "future_observation_v42", "data": {}}}
+    },
+    {
+      "name": "unknown cannot append",
+      "replacement": {"seq": 1, "timestamp_ms": 500, "ignorable": true, "surface_op": {"op": "append"}, "payload": {"type": "future_observation_v42", "data": {}}}
+    },
+    {
+      "name": "unknown cannot depend on future sequences",
+      "replacement": {"seq": 1, "timestamp_ms": 500, "ignorable": true, "source_event_seqs": [2], "payload": {"type": "future_observation_v42", "data": {}}}
+    },
+    {
+      "name": "known but invalid data cannot be downgraded",
+      "replacement": {"seq": 1, "timestamp_ms": 500, "ignorable": true, "surface_op": {"op": "append"}, "payload": {"type": "user_message", "data": {"message_id": "m"}}}
+    },
+    {
+      "name": "blank type is not a future tag",
+      "replacement": {"seq": 1, "timestamp_ms": 500, "ignorable": true, "payload": {"type": ""}}
+    },
+    {
+      "name": "non-boolean flag is not permission to skip",
+      "replacement": {"seq": 1, "timestamp_ms": 500, "ignorable": "true", "payload": {"type": "future_observation_v42"}}
+    }
+  ]
+}

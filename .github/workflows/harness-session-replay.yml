@@ -7,8 +7,13 @@ on:
       - '.github/workflows/harness-session-replay.yml'
       - 'agi-stack/docs/contracts/session-*-replay-v1.json'
       - 'agi-stack/crates/core/tests/session_replace_replay.rs'
+      - 'agi-stack/crates/core/tests/session_future_event_wire.rs'
+      - 'src/tests/unit/infrastructure/plugins/v2/test_session_future_event_wire.py'
+      - 'src/infrastructure/plugins/v2/session_surface_postgres.py'
       - 'agi-stack/crates/core/src/agent/session*.rs'
       - 'agi-stack/crates/core/src/agent/session/**'
+      - 'agi-stack/crates/core/src/agent/session_types/**'
+      - 'agi-stack/docs/contracts/session-future-event-v1.json'
       - 'src/infrastructure/plugins/v2/session_event_log*.py'
       - 'src/infrastructure/plugins/v2/session_surface_replay.py'
       - 'src/tests/unit/infrastructure/plugins/v2/test_session_event_log_service.py'
@@ -19,8 +24,13 @@ on:
       - '.github/workflows/harness-session-replay.yml'
       - 'agi-stack/docs/contracts/session-*-replay-v1.json'
       - 'agi-stack/crates/core/tests/session_replace_replay.rs'
+      - 'agi-stack/crates/core/tests/session_future_event_wire.rs'
+      - 'src/tests/unit/infrastructure/plugins/v2/test_session_future_event_wire.py'
+      - 'src/infrastructure/plugins/v2/session_surface_postgres.py'
       - 'agi-stack/crates/core/src/agent/session*.rs'
       - 'agi-stack/crates/core/src/agent/session/**'
+      - 'agi-stack/crates/core/src/agent/session_types/**'
+      - 'agi-stack/docs/contracts/session-future-event-v1.json'
       - 'src/infrastructure/plugins/v2/session_event_log*.py'
       - 'src/infrastructure/plugins/v2/session_surface_replay.py'
       - 'src/tests/unit/infrastructure/plugins/v2/test_session_event_log_service.py'
@@ -48,10 +58,13 @@ jobs:
           PYTHONPATH: .:sdk/memstack-plugin-sdk/src
         run: |
           printf 'DATABASE_URL=postgresql+asyncpg://fixture:fixture@127.0.0.1:1/fixture\n' > .env
-          uv run pytest -q src/tests/unit/infrastructure/plugins/v2/test_session_event_log_service.py src/tests/unit/infrastructure/plugins/v2/test_session_surface_replay.py
+          uv run pytest -q src/tests/unit/infrastructure/plugins/v2/test_session_event_log_service.py src/tests/unit/infrastructure/plugins/v2/test_session_surface_replay.py src/tests/unit/infrastructure/plugins/v2/test_session_future_event_wire.py
       - name: Replay through Rust SessionSurface
         working-directory: agi-stack
         run: cargo test --locked -p agistack-core --lib shared_session_append_replay_fixture
       - name: Verify exact Replace against the same fixture
         working-directory: agi-stack
         run: cargo test --locked -p agistack-core --test session_replace_replay
+      - name: Verify wire compatibility for future events
+        working-directory: agi-stack
+        run: cargo test --locked -p agistack-core --test session_future_event_wire

@@ -37,7 +37,7 @@ async def main() -> None:
             absent = await read_postgres_surface_membership(
                 connection, scope=scope, session_id="not-present"
             )
-            assert absent.active == absent.transcript == ()
+            assert absent.active == absent.transcript == absent.journal == ()
             for session_id, reason in [
                 ("corrupt-head", "persisted head"),
                 ("unknown-required", "unknown required event"),
@@ -57,6 +57,7 @@ async def main() -> None:
                 "result_call_id": replay.transcript[2]["payload"]["data"]["call_id"],
                 "assistant_tool_calls": replay.transcript[1]["payload"]["data"]["tool_calls"],
                 "summary_content": replay.active[1]["payload"]["data"]["content"],
+                "future": replay.journal[-1],
             }
         )
     )
