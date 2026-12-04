@@ -9,7 +9,10 @@ use agistack_core::agent::inbox::{
 };
 use agistack_core::{CoreError, CoreResult};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
+
+mod steering_checkpoint;
+pub use steering_checkpoint::{SteeringCheckpoint, SteeringReceipt};
 
 #[derive(Clone)]
 pub struct PgAgentInbox {
@@ -64,7 +67,16 @@ impl PgAgentInbox {
         claim: &InboxClaim,
         disposition: InboxDisposition,
     ) -> CoreResult<()> {
-        self.mutate(|inbox| inbox.settle(claim, disposition)).await
+        let (mut tx, mut inbox) = self.lock_scope().await?;
+        if claim.input().lane() == InboxLane::Steer
+            && disposition == InboxDisposition::Applied
+            && self.read_checkpoint(&mut tx).await?.is_some()
+        {
+            return Err(storage("steering must commit with its checkpoint"));
+        }
+        inbox.settle(claim, disposition)?;
+        self.write_inbox(&mut tx, inbox).await?;
+        tx.commit().await.map_err(database)
     }
 
     /// Allows an already-authorized host to recover a committed receipt after
@@ -95,6 +107,14 @@ impl PgAgentInbox {
         &self,
         transition: impl FnOnce(&mut AgentInbox) -> CoreResult<T> + Send,
     ) -> CoreResult<T> {
+        let (mut tx, mut inbox) = self.lock_scope().await?;
+        let result = transition(&mut inbox)?;
+        self.write_inbox(&mut tx, inbox).await?;
+        tx.commit().await.map_err(database)?;
+        Ok(result)
+    }
+
+    async fn lock_scope(&self) -> CoreResult<(Transaction<'_, Postgres>, AgentInbox)> {
         let [t, p, a, s, r] = self.scope.keys();
         let mut tx = self.pool.begin().await.map_err(database)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -129,19 +149,25 @@ impl PgAgentInbox {
         .fetch_one(&mut *tx)
         .await
         .map_err(database)?;
-        let mut inbox = self.decode(&snapshot)?;
-        let result = transition(&mut inbox)?;
+        Ok((tx, self.decode(&snapshot)?))
+    }
+
+    async fn write_inbox(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        inbox: AgentInbox,
+    ) -> CoreResult<()> {
+        let [t, p, a, s, r] = self.scope.keys();
         let updated = sqlx::query(
             "UPDATE public.agistack_agent_inboxes_v1 SET snapshot=$6
              WHERE tenant_id=$1 AND project_id=$2 AND account_id=$3 AND session_id=$4 AND run_id=$5",
         )
         .bind(t).bind(p).bind(a).bind(s).bind(r).bind(encode(inbox)?)
-        .execute(&mut *tx).await.map_err(database)?;
+        .execute(&mut **tx).await.map_err(database)?;
         if updated.rows_affected() != 1 {
             return Err(storage("scope row did not update"));
         }
-        tx.commit().await.map_err(database)?;
-        Ok(result)
+        Ok(())
     }
 }
 

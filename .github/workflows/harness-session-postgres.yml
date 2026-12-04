@@ -65,6 +65,9 @@ jobs:
           - target: postgres_agent_inbox
             database: agistack_agent_inbox_fixture
             check: Scoped PostgreSQL Agent inbox restart and fencing
+          - target: postgres_steering_checkpoint
+            database: agistack_steering_checkpoint_fixture
+            check: PostgreSQL steering checkpoint and receipt atomicity
           - target: postgres_cross_replay
             database: agistack_cross_replay_fixture
             check: Python and Rust shared PostgreSQL replay

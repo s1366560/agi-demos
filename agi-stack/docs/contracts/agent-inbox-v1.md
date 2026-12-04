@@ -52,3 +52,23 @@ settlement acknowledgment was lost. The storage adapter does **not** make
 execution/checkpoint writes fenced, nor implement the ownership and response
 recovery protocol for a lost successor-allocation receipt. A runtime cutover
 must still pass those gates and retain the existing Agent permissions.
+
+## Atomic steering checkpoint slice
+
+For an explicitly initialized inbox, applying a Steer claim becomes one
+transaction under the same run row lock used by owner replacement. The adapter
+checks the current execution fence, exact claim, checkpoint revision and
+round, then commits the human transcript, applied ID, revision and settlement
+together. An ordinary inbox settlement cannot bypass that transaction for
+a checkpoint-backed steering application. An unchanged request can recover its
+receipt; a replacement owner reads the committed checkpoint and does not
+claim an already settled input. Checkpoint scope, applied IDs and receipts
+are validated before they are used. FollowUp and Inject are not promoted to
+steering or given any new capability.
+
+The fixture orders the commits in both directions without timing races, and
+uses a database trigger to reject the inbox write after checkpoint update; a
+failed transaction cannot leave half of the result visible. This is a
+steering-only, opt-in adapter. It neither controls the existing ReAct loop nor
+authorizes other checkpoint writes or model/tool side effects, and it does
+not provision or migrate a live database.
