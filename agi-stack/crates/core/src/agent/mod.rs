@@ -14,6 +14,8 @@ pub mod hitl_validation;
 pub mod orchestrator;
 pub mod plan;
 pub mod react;
+pub mod session;
+mod session_types;
 pub mod types;
 
 pub use doom_loop::{
