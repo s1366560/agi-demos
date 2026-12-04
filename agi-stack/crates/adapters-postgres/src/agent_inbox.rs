@@ -13,6 +13,8 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 mod allocation_receipt;
 pub use allocation_receipt::{ExecutionAllocation, ExecutionAllocationRequest};
+mod engine_checkpoint;
+pub use engine_checkpoint::PgFencedCheckpointStore;
 mod steering_checkpoint;
 pub use steering_checkpoint::{SteeringCheckpoint, SteeringReceipt};
 
