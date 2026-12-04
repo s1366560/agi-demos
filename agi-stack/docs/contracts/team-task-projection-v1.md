@@ -47,3 +47,24 @@ an unverified failure stays a failure. Retrying a historical revision never
 applies it again or restores a deleted task. The retry timestamp does not
 replace the original event time. The helper expects host-verified fork
 metadata, no new grants, and does not register a route or publish to a UI.
+
+## Opt-in native read view
+
+`PgSessionSurfaceStore::read_team_task_view` reads the authoritative head
+and its complete bounded journal in one read-only PostgreSQL snapshot.
+It returns a separately identified `session-journal-v1` view with revision,
+subject, status, dependencies and readiness, without raw event payloads,
+internal owner IDs or descriptive write scopes. Missing journals, forks
+requiring proof, and over-limit journals are distinct from an empty board.
+An incomplete or inconsistent journal fails closed; ordinary paged replay
+is not a valid input. Current read limits are 10,000 events and 4 MiB per
+journal/prefix.
+
+The caller must authorize the scope and exact session independently before
+using this view. A child also needs an authorized parent and a verified
+durable fork descriptor; the adapter checks that the inherited prefix
+actually matches the parent's journal in the same snapshot and ends at a
+closed boundary. Deriving the child board still excludes that prefix. The
+adapter does not establish ownership, reveal a parent board, or infer
+authorization from matching bytes. This does not mount a signed route, or
+route any legacy plan or default Agent to the opt-in journal schema.
