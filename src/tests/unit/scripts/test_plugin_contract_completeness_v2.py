@@ -56,6 +56,7 @@ def _write_repository(
     catalog_targets: tuple[str, ...] | None = None,
     entrypoint: str = "src.example.plugin:apply",
     generator_exit_code: int = 0,
+    contribution_exit_code: int = 0,
 ) -> None:
     source_bytes = source.encode("utf-8")
     module = {
@@ -109,6 +110,11 @@ def _write_repository(
     generator_path.parent.mkdir(parents=True)
     generator_path.write_text(
         f"raise SystemExit({generator_exit_code})\n",
+        encoding="utf-8",
+    )
+    contribution_path = root / "scripts/generate_contribution_manifest.py"
+    contribution_path.write_text(
+        f"raise SystemExit({contribution_exit_code})\n",
         encoding="utf-8",
     )
 
@@ -177,6 +183,8 @@ def _write_external_repository(
     generator_path = root / "scripts/generate_plugin_protocol_v2.py"
     generator_path.parent.mkdir(parents=True)
     generator_path.write_text("raise SystemExit(0)\n", encoding="utf-8")
+    contribution_path = root / "scripts/generate_contribution_manifest.py"
+    contribution_path.write_text("raise SystemExit(0)\n", encoding="utf-8")
 
 
 @pytest.mark.unit
@@ -486,3 +494,49 @@ def test_stale_generator_output_fails_completeness_gate(tmp_path: Path) -> None:
     issues = check_repository(tmp_path)
 
     assert [issue.code for issue in issues] == ["generated_outputs_stale"]
+
+
+@pytest.mark.unit
+def test_stale_contribution_output_fails_completeness_gate(tmp_path: Path) -> None:
+    _write_repository(
+        tmp_path,
+        contract=_contract(),
+        source="def apply(context: ContextV2, _config: object) -> None:\n    pass\n",
+        contribution_exit_code=1,
+    )
+
+    issues = check_repository(tmp_path)
+
+    assert [issue.code for issue in issues] == ["contribution_outputs_stale"]
+
+
+@pytest.mark.unit
+def test_generator_and_contribution_drift_are_reported_together(tmp_path: Path) -> None:
+    _write_repository(
+        tmp_path,
+        contract=_contract(),
+        source="def apply(context: ContextV2, _config: object) -> None:\n    pass\n",
+        generator_exit_code=1,
+        contribution_exit_code=1,
+    )
+
+    issues = check_repository(tmp_path)
+
+    assert [issue.code for issue in issues] == [
+        "contribution_outputs_stale",
+        "generated_outputs_stale",
+    ]
+
+
+@pytest.mark.unit
+def test_missing_contribution_generator_fails_closed(tmp_path: Path) -> None:
+    _write_repository(
+        tmp_path,
+        contract=_contract(),
+        source="def apply(context: ContextV2, _config: object) -> None:\n    pass\n",
+    )
+    (tmp_path / "scripts/generate_contribution_manifest.py").unlink()
+
+    issues = check_repository(tmp_path)
+
+    assert [issue.code for issue in issues] == ["contribution_generator_missing"]
