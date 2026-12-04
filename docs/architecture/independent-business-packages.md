@@ -26,7 +26,9 @@ MEMSTACK_DEV_PROFILE=full make dev \
   COMPOSE_DEV="docker compose -f docker-compose.yml -f docker-compose.ray.yml -f docker-compose.ray.override.yml -f docker-compose.agent-actor.yml -f docker-compose.ray.dev-publisher.yml"
 ```
 
-验收时从 Web 的签名 Agent 页面发一条合成消息，确认 Ray 返回回复，并在刷新后读到同一条回复。仅检查 API/Web 或 Ray 容器存活不算通过。
+此覆盖只同步公钥，不授予 OCI 执行权限。使用 OCI worker 的包还需要经批准的 registry 与隔离执行环境。若 Ray 报 `no OCI worker registry is authorized`，不要为开发容器临时挂载 Docker socket；可用 `AGENT_RUNTIME_MODE=local` 在已具备宿主权限的全量 API 上单独验收，并将结果标为本机执行，而非 Ray。
+
+验收时从 Web 的签名 Agent 页面发一条合成消息，确认实际执行模式、收到回复，并在刷新后读到同一条回复。仅检查 API/Web 或 Ray 容器存活不算通过。
 
 ### 单包升级和回退的可执行验证
 
