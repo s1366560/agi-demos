@@ -13989,7 +13989,7 @@ mod tests {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("migrated schema version");
-        assert_eq!(version, 30);
+        assert_eq!(version, 31);
         let conversation_llm_route_table: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master
@@ -14106,18 +14106,18 @@ mod tests {
             let connection =
                 rusqlite::Connection::open(&future_path).expect("open future database");
             connection
-                .execute_batch("PRAGMA user_version = 31;")
+                .execute_batch("PRAGMA user_version = 32;")
                 .expect("mark future schema version");
         }
         let error = DesktopSessionStore::open(&future_path)
             .err()
             .expect("future schema must be rejected");
-        assert!(error.contains("newer than supported schema version 30"));
+        assert!(error.contains("newer than supported schema version 31"));
         let connection = rusqlite::Connection::open(&future_path).expect("inspect future store");
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("future schema version");
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
         drop(connection);
 
         std::fs::remove_dir_all(root).expect("remove schema test root");

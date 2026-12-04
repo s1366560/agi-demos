@@ -40,23 +40,31 @@ impl SqliteSpillStore {
         connection
             .busy_timeout(Duration::from_secs(5))
             .map_err(storage)?;
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS agistack_spill_v1 (
-                tenant_id TEXT NOT NULL,
-                project_id TEXT NOT NULL,
-                account_id TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                spill_id TEXT NOT NULL,
-                content BLOB NOT NULL CHECK (typeof(content) = 'blob' AND length(content) <= 8388608),
-                PRIMARY KEY (tenant_id, project_id, account_id, session_id, spill_id)
-             )", [],
-        ).map_err(storage)?;
+        initialize_schema(&connection).map_err(storage)?;
         Ok(Self {
             connection: Mutex::new(connection),
             scope,
             scope_bytes: scope_bytes as i64,
         })
     }
+}
+
+/// Add the versioned spill store table on the caller's connection.
+/// The caller owns the transaction and the database's `user_version`.
+pub fn initialize_schema(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS agistack_spill_v1 (
+            tenant_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            account_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            spill_id TEXT NOT NULL,
+            content BLOB NOT NULL CHECK (typeof(content) = 'blob' AND length(content) <= 8388608),
+            PRIMARY KEY (tenant_id, project_id, account_id, session_id, spill_id)
+         )",
+        [],
+    )?;
+    Ok(())
 }
 
 fn storage(error: impl std::fmt::Display) -> CoreError {
