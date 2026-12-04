@@ -1,3 +1,4 @@
+import { assertDesktopLocaleKey } from './localeAssertions.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -29,7 +30,6 @@ const workspaceDockSource = readFileSync(
   new URL('../src/features/workspace/WorkspaceDock.tsx', import.meta.url),
   'utf8',
 );
-const i18nSource = readFileSync(new URL('../src/i18n.tsx', import.meta.url), 'utf8');
 
 function withStoredLocale(locale, render) {
   const previousWindow = globalThis.window;
@@ -134,10 +134,7 @@ test('skeleton labels rely on i18n keys present in both dictionaries', () => {
     'workspaceTree.loadingTasks',
     'workspaceTree.loadingSessions',
   ]) {
-    assert.equal(
-      (i18nSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length,
-      2,
-    );
+    assertDesktopLocaleKey(key);
   }
 });
 

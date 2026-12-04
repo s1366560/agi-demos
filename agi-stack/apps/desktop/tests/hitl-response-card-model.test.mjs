@@ -1,3 +1,4 @@
+import { assertDesktopLocaleKey } from './localeAssertions.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -25,7 +26,6 @@ const cardSource = readFileSync(
   new URL('../src/features/chat/HitlResponseCard.tsx', import.meta.url),
   'utf8',
 );
-const i18nSource = readFileSync(new URL('../src/i18n.tsx', import.meta.url), 'utf8');
 
 test('cloud execution steps use bound HITL continuation rather than device consent', () => {
   const request = {
@@ -271,7 +271,7 @@ test('HITL card uses structured models for multi-select, field types, save, expi
     'chat.saveEnvironmentValues',
     'chat.optionalField',
   ]) {
-    assert.equal(i18nSource.split(`'${key}'`).length - 1, 2, `${key} must cover both locales`);
+    assertDesktopLocaleKey(key);
   }
 });
 
@@ -446,7 +446,7 @@ test('browser capability cards wire once/site consent without an all-sites scope
     'settings.browserAuditOutcome.consent',
     'settings.browserAuditOutcome.error',
   ]) {
-    assert.equal(i18nSource.split(`'${key}'`).length - 1, 2, `${key} must cover both locales`);
+    assertDesktopLocaleKey(key);
   }
 });
 test('browser origin allow responses carry the sidecar scope contract', () => {
@@ -495,6 +495,6 @@ test('browser origin card renders four consent actions with an elevated-risk fla
     'settings.browserOriginDecision.decline',
     'settings.browserOriginRevoke',
   ]) {
-    assert.equal(i18nSource.split(`'${key}'`).length - 1, 2, `${key} must cover both locales`);
+    assertDesktopLocaleKey(key);
   }
 });
