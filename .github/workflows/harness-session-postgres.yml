@@ -21,13 +21,22 @@ permissions:
 
 jobs:
   session-postgres:
-    name: Scoped PostgreSQL atomic session append
+    name: ${{ matrix.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - target: session_surface_postgres
+            database: agistack_session_surface_fixture
+            check: Scoped PostgreSQL atomic session append
+          - target: postgres_spill_projection
+            database: agistack_spill_surface_fixture
+            check: Scoped PostgreSQL spill quota and replay
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_TEST_DEBUG: 0
-      AGISTACK_SESSION_SURFACE_TEST_DSN: postgresql://postgres:fixture@127.0.0.1:5432/agistack_session_surface_fixture
+      AGISTACK_SESSION_SURFACE_TEST_DSN: postgresql://postgres:fixture@127.0.0.1:5432/${{ matrix.database }}
     services:
       postgres:
         image: postgres:16-alpine
@@ -36,9 +45,9 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: fixture
-          POSTGRES_DB: agistack_session_surface_fixture
+          POSTGRES_DB: ${{ matrix.database }}
         options: >-
-          --health-cmd "pg_isready -U postgres -d agistack_session_surface_fixture"
+          --health-cmd "pg_isready -U postgres -d ${{ matrix.database }}"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
@@ -48,4 +57,4 @@ jobs:
           persist-credentials: false
       - name: Race independent writers on disposable PostgreSQL
         working-directory: agi-stack
-        run: cargo test --locked -p agistack-adapters-postgres --test session_surface_postgres -- --ignored
+        run: cargo test --locked -p agistack-adapters-postgres --test ${{ matrix.target }} -- --ignored
