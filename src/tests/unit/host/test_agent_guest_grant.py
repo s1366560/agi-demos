@@ -223,12 +223,7 @@ async def test_missing_grant_is_rejected(monkeypatch: pytest.MonkeyPatch) -> Non
     async def spawned(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("guest started without a grant")
 
-    monkeypatch.setattr(
-        "src.host.operations.agent_package.runtime.asyncio.create_subprocess_exec", spawned
-    )
-    monkeypatch.setattr(
-        "src.host.operations.business_guest.runtime.asyncio.create_subprocess_exec", spawned
-    )
+    monkeypatch.setattr("asyncio.create_subprocess_exec", spawned)
     application = _context()
     with pytest.raises(OptionalBusinessError, match="grant is required") as agent:
         await run_agent_command(application, "app.agent.list", {}, None)  # type: ignore[arg-type]

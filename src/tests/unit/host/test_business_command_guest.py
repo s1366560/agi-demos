@@ -108,9 +108,7 @@ async def test_guest_process_reads_a_directory_without_a_bearer_or_database_url(
         captured["env"] = kwargs.get("env")
         return await real_spawn(*args, **kwargs)
 
-    monkeypatch.setattr(
-        "src.host.operations.business_guest.runtime.asyncio.create_subprocess_exec", spy
-    )
+    monkeypatch.setattr("asyncio.create_subprocess_exec", spy)
     try:
         result = await run_business_command(
             _application(),
