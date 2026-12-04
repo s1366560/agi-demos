@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo test --locked -p agistack-core -p agistack-adapters-mem --lib
-      - run: cargo test --locked -p agistack-adapters-mem --test tool_result_spill
+      - run: cargo test --locked -p agistack-adapters-mem --test tool_result_spill --test spill_tools_scope
       - run: cargo test --locked -p agistack-adapters-device --lib session_store
       - run: cargo test --locked -p agistack-adapters-device --test sqlite_spill_projection
       - run: cargo check --locked -p agistack-core -p agistack-adapters-mem --target wasm32-unknown-unknown

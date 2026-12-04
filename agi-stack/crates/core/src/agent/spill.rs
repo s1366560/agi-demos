@@ -15,7 +15,7 @@ const MAX_PREVIEW_TAIL_LINES: usize = 40;
 pub const MAX_PAGE_BYTES: usize = 4096;
 pub const MAX_PAGE_LINES: usize = 100;
 pub const MAX_MATCHES: usize = 32;
-const MAX_PATTERN_BYTES: usize = 256;
+pub(super) const MAX_PATTERN_BYTES: usize = 256;
 const MAX_SNIPPET_BYTES: usize = 256;
 
 #[async_trait]
