@@ -4,8 +4,9 @@ use std::thread;
 
 use agistack_adapters_device::{SqliteSessionPersistence, SqliteSpillStore};
 use agistack_core::agent::{
+    image_offload::{offload_session_images, ImageOffloadAuthority, ImageOffloadRequest},
     session::{
-        ContentBlock, SessionEventEnvelope, SessionEventPayload, SessionLog,
+        ContentBlock, MessageSource, SessionEventEnvelope, SessionEventPayload, SessionLog,
         SessionPersistencePort, SurfaceOp, ToolCallSpec,
     },
     spill::{spill_read, SpillStorePort},
@@ -218,6 +219,74 @@ fn separate_connections_enforce_one_quota_winner_and_scoped_reads() {
         assert_eq!(
             original.load("s", winner).await.unwrap().unwrap().as_ref(),
             "abcd"
+        );
+    });
+}
+
+struct FixtureImageAuthority;
+#[async_trait]
+impl ImageOffloadAuthority for FixtureImageAuthority {
+    async fn permits(&self, session: &str, generation: &str, media: &str) -> CoreResult<bool> {
+        Ok((session, generation, media) == ("image-session", "fixture", "private-image"))
+    }
+}
+
+#[test]
+fn image_offload_keeps_the_audit_image_but_omits_it_after_sqlite_reopen() {
+    block_on(async {
+        let file = TempDb::new();
+        let image = ContentBlock::ImageRef {
+            media_id: "private-image".into(),
+            mime_type: "image/png".into(),
+            offloaded: false,
+        };
+        let mut log = SessionLog::new("image-session");
+        let original = log
+            .append(
+                SessionEventPayload::UserMessage {
+                    message_id: "image-message".into(),
+                    source: MessageSource::User,
+                    content: vec![image.clone()],
+                },
+                1,
+                Some(SurfaceOp::Append),
+                vec![],
+                "fixture",
+                false,
+            )
+            .unwrap();
+        {
+            let store = SqliteSessionPersistence::open(&file.0).unwrap();
+            store
+                .append_events(log.id(), std::slice::from_ref(&original))
+                .await
+                .unwrap();
+            let receipt = offload_session_images(
+                &mut log,
+                &store,
+                &FixtureImageAuthority,
+                ImageOffloadRequest {
+                    target_seq: 0,
+                    image_indexes: &[0],
+                    timestamp_ms: 2,
+                    generation_digest: "fixture",
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(receipt, Some(1));
+        }
+        let store = SqliteSessionPersistence::open(&file.0).unwrap();
+        let persisted = store.load_events("image-session").await.unwrap();
+        assert_eq!(persisted.len(), 2);
+        assert_eq!(persisted[0], original);
+        let mut restored = SessionLog::from_events("image-session", persisted, 0).unwrap();
+        assert_eq!(restored.transcript_events(), [&original]);
+        assert_eq!(
+            restored.derive_messages()[0].content,
+            [ContentBlock::Text {
+                text: "[Earlier image omitted]".into()
+            }]
         );
     });
 }

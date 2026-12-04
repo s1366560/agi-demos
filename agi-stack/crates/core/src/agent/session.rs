@@ -194,6 +194,13 @@ impl SessionLog {
             .and_then(|index| self.events.get(index))
     }
 
+    pub(super) fn image_is_offloaded(&self, seq: SessionSeq, image_index: usize) -> bool {
+        self.surface
+            .offloaded_images
+            .get(&seq)
+            .is_some_and(|indexes| indexes.contains(&image_index))
+    }
+
     pub(super) fn seal_event_tail(&mut self) {
         self.events.seal_tail();
     }
@@ -259,6 +266,25 @@ impl SessionLog {
                 event.seq
             )));
         }
+        if let SessionEventPayload::ImageOffload {
+            target_seq,
+            image_indexes,
+        } = &event.payload
+        {
+            let image_count = self.event(*target_seq).map_or(0, |source| {
+                source
+                    .payload
+                    .content_blocks()
+                    .iter()
+                    .filter(|block| matches!(block, ContentBlock::ImageRef { .. }))
+                    .count()
+            });
+            if image_indexes.is_empty() || image_indexes.iter().any(|&index| index >= image_count) {
+                return Err(CoreError::Storage(
+                    "image offload has invalid image indexes".into(),
+                ));
+            }
+        }
         self.surface.apply_event(event)
     }
 
@@ -290,17 +316,18 @@ impl SessionLog {
                 .iter()
                 .map(|b| match b {
                     ContentBlock::ImageRef {
-                        media_id,
-                        mime_type,
-                        offloaded: was_offloaded,
+                        offloaded: stored, ..
                     } => {
-                        let is_off =
-                            *was_offloaded || offloaded.is_some_and(|set| set.contains(&img_idx));
+                        let omitted =
+                            *stored || offloaded.is_some_and(|set| set.contains(&img_idx));
                         img_idx += 1;
-                        ContentBlock::ImageRef {
-                            media_id: media_id.clone(),
-                            mime_type: mime_type.clone(),
-                            offloaded: is_off,
+                        if omitted {
+                            // Do not hand the provider a resolvable media ID or URL.
+                            ContentBlock::Text {
+                                text: "[Earlier image omitted]".into(),
+                            }
+                        } else {
+                            b.clone()
                         }
                     }
                     other => other.clone(),
