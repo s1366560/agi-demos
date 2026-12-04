@@ -216,3 +216,6 @@ fn small_results_do_not_create_a_blob_or_append() {
         assert_eq!(log.events().len(), 2);
     });
 }
+
+#[path = "fixture/durable_image_offload.rs"]
+mod durable_image_offload;

@@ -12,6 +12,7 @@ pub mod doom_loop;
 pub mod events;
 pub mod harness;
 pub mod hitl_validation;
+pub mod image_offload;
 pub mod orchestrator;
 pub mod plan;
 pub mod react;

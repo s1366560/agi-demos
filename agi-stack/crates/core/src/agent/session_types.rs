@@ -321,6 +321,16 @@ session_payloads! {
 }
 
 impl SessionEventPayload {
+    pub(super) fn content_blocks(&self) -> &[ContentBlock] {
+        match self {
+            Self::SystemMessage { content, .. }
+            | Self::UserMessage { content, .. }
+            | Self::AssistantMessage { content, .. }
+            | Self::ToolResult { content, .. } => content,
+            _ => &[],
+        }
+    }
+
     pub fn is_surface_event(&self) -> bool {
         matches!(
             self,
