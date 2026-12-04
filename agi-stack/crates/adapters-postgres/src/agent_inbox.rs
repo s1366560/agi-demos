@@ -11,6 +11,8 @@ use agistack_core::{CoreError, CoreResult};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 
+mod allocation_receipt;
+pub use allocation_receipt::{ExecutionAllocation, ExecutionAllocationRequest};
 mod steering_checkpoint;
 pub use steering_checkpoint::{SteeringCheckpoint, SteeringReceipt};
 
