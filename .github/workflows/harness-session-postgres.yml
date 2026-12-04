@@ -10,6 +10,11 @@ on:
       - 'agi-stack/crates/adapters-postgres/**'
       - 'agi-stack/docs/contracts/session-replace-replay-v1.json'
       - 'src/infrastructure/plugins/v2/session_surface_postgres.py'
+      - 'src/infrastructure/plugins/v2/legacy_session_archive.py'
+      - 'src/tests/unit/infrastructure/plugins/v2/test_legacy_session_archive.py'
+      - 'src/infrastructure/plugins/v2/session_event_log*.py'
+      - 'src/infrastructure/adapters/secondary/persistence/models.py'
+      - 'agi-stack/docs/contracts/session-append-replay-v1.json'
       - 'pyproject.toml'
       - 'uv.lock'
   push:
@@ -21,6 +26,11 @@ on:
       - 'agi-stack/crates/adapters-postgres/**'
       - 'agi-stack/docs/contracts/session-replace-replay-v1.json'
       - 'src/infrastructure/plugins/v2/session_surface_postgres.py'
+      - 'src/infrastructure/plugins/v2/legacy_session_archive.py'
+      - 'src/tests/unit/infrastructure/plugins/v2/test_legacy_session_archive.py'
+      - 'src/infrastructure/plugins/v2/session_event_log*.py'
+      - 'src/infrastructure/adapters/secondary/persistence/models.py'
+      - 'agi-stack/docs/contracts/session-append-replay-v1.json'
       - 'pyproject.toml'
       - 'uv.lock'
 
@@ -44,6 +54,11 @@ jobs:
           - target: postgres_cross_replay
             database: agistack_cross_replay_fixture
             check: Python and Rust shared PostgreSQL replay
+            python: true
+          - target: postgres_legacy_replay
+            database: agistack_legacy_replay_fixture
+            check: Rust replay of Python PostgreSQL legacy archive
+            python: true
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -67,16 +82,23 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        if: matrix.target == 'postgres_cross_replay'
+        if: matrix.python
         with:
           python-version: '3.12.13'
       - uses: astral-sh/setup-uv@162b8acf397cb069dec09a3f5a9847cf71cfa46a
-        if: matrix.target == 'postgres_cross_replay'
+        if: matrix.python
       - name: Set up Python verification process
-        if: matrix.target == 'postgres_cross_replay'
+        if: matrix.python
         run: |
           uv sync --extra dev --frozen
           echo "AGISTACK_CROSS_REPLAY_PYTHON=$PWD/.venv/bin/python" >> "$GITHUB_ENV"
+      - name: Verify archive refuses unsupported or incomplete sources
+        if: matrix.target == 'postgres_legacy_replay'
+        env:
+          PYTHONPATH: .:sdk/memstack-plugin-sdk/src
+        run: |
+          printf 'DATABASE_URL=postgresql+asyncpg://fixture:fixture@127.0.0.1:1/fixture\n' > .env
+          uv run pytest -q src/tests/unit/infrastructure/plugins/v2/test_legacy_session_archive.py
       - name: Run on disposable PostgreSQL
         working-directory: agi-stack
         run: cargo test --locked -p agistack-adapters-postgres --test ${{ matrix.target }} -- --ignored
