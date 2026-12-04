@@ -45,6 +45,7 @@ jobs:
               mount, = (volume for volume in service["volumes"] if volume["target"] == target)
               assert mount["source"] == os.environ["MEMSTACK_DEV_RAY_PUBLISHER_PUBLIC_KEY"]
               assert mount["type"] == "bind" and mount["read_only"]
-              assert mount["bind"]["create_host_path"] is False
+              # Some Compose versions omit false-valued fields from config JSON.
+              assert mount.get("bind", {}).get("create_host_path", False) is False
               assert json.loads(service["environment"]["PLUGIN_MARKETPLACE_TRUSTED_KEY_FILES"]) == [target]
           '
