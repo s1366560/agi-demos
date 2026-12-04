@@ -9,6 +9,7 @@ on:
       - 'agi-stack/rust-toolchain.toml'
       - 'agi-stack/crates/core/**'
       - 'agi-stack/crates/adapters-mem/**'
+      - 'agi-stack/crates/adapters-device/**'
   push:
     branches: [main, codex/shared-plugin-runtimes]
     paths:
@@ -17,6 +18,7 @@ on:
       - 'agi-stack/rust-toolchain.toml'
       - 'agi-stack/crates/core/**'
       - 'agi-stack/crates/adapters-mem/**'
+      - 'agi-stack/crates/adapters-device/**'
 
 permissions:
   contents: read
@@ -38,4 +40,5 @@ jobs:
           persist-credentials: false
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo test --locked -p agistack-core -p agistack-adapters-mem --lib
+      - run: cargo test --locked -p agistack-adapters-device --lib session_store
       - run: cargo check --locked -p agistack-core -p agistack-adapters-mem --target wasm32-unknown-unknown
