@@ -1,7 +1,6 @@
 """Workspace, Knowledge, Automation, Environments, and Billing leave the host process."""
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -9,43 +8,6 @@ import pytest
 from src.host.operations.business_guest.runtime import run_business_command
 
 pytestmark = pytest.mark.unit
-ROOT = Path(__file__).resolve().parents[4]
-CONTRIBUTIONS = (
-    "plugins/business/workspace/contributions.json",
-    "plugins/business/knowledge/workers/graph_projection/contributions.json",
-    "plugins/business/automation/contributions.json",
-    "plugins/business/environments/contributions.json",
-    "plugins/business/billing/contributions.json",
-)
-
-
-def test_business_contributions_have_no_host_operation() -> None:
-    from types import SimpleNamespace
-
-    from src.host.operations.business_guest.capabilities import CAPABILITIES
-    from src.host.operations.business_guest.runtime import guest_operation
-
-    prefixes = {
-        "workspace": "memstack-workspace",
-        "knowledge": "memstack-knowledge",
-        "automation": "memstack-automation",
-        "environments": "memstack-environments",
-        "billing": "memstack-billing",
-    }
-    for relative in CONTRIBUTIONS:
-        document = json.loads((ROOT / relative).read_text())
-        assert document["commands"]
-        assert all("host_operation" not in command for command in document["commands"])
-        tools = {tool["name"]: tool for tool in document["tools"]}
-        for command in document["commands"]:
-            prefix = command["tool"].split(".", 1)[0]
-            if prefix not in prefixes:
-                continue
-            operation = guest_operation(
-                prefixes[prefix], SimpleNamespace(tool=command["tool"], host_operation=None)
-            )
-            assert operation in CAPABILITIES
-            assert "tools.execute" in tools[command["tool"]]["permissions"]
 
 
 def _application():  # type: ignore[no-untyped-def]

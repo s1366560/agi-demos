@@ -11,12 +11,10 @@ from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
 
-from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
-
 
 @dataclass(frozen=True, slots=True)
 class GuestBinding:
-    capabilities: Mapping[str, Any]
+    capabilities: Mapping[str, str]
     data_plane: ModuleType
     loopback: ModuleType
     attachments: ModuleType
@@ -36,7 +34,13 @@ def reset_guest_binding() -> None:
     _binding = None
 
 
+def current_guest_binding() -> GuestBinding | None:
+    return _binding
+
+
 def require_guest_binding() -> GuestBinding:
     if _binding is None:
+        from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
+
         raise OptionalBusinessError("runtime_unavailable", "guest runtime is not bound")
     return _binding

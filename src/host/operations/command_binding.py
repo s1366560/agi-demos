@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from src.host.operations.capability_providers import PROVIDERS, CapabilityProvider
-from src.host.operations.guest_catalog import TENANT_AGENT_COMMANDS, catalog_operation
+from src.host.operations.guest_catalog import catalog_operation, declared_guest_operation
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import (
     OptionalBusinessError,
     TenantBindingV2,
@@ -37,18 +37,6 @@ class CommandBinding:
         }
 
 
-def _admits_official_adapter(command: CommandContribution, operation: str) -> bool:
-    if operation not in TENANT_AGENT_COMMANDS:
-        return bool(command.host_capabilities == frozenset({operation}))
-    name, permission = TENANT_AGENT_COMMANDS[operation]
-    return bool(
-        command.scope == "tenant"
-        and command.command_id == name
-        and command.tool == "agent." + name
-        and command.host_capabilities in (frozenset({permission}), frozenset({operation}))
-    )
-
-
 def bind_command(plugin: str, schema: str, command: CommandContribution) -> CommandBinding:
     from memstack_plugin_sdk.contract import CONTRIBUTION_SCHEMA, CONTRIBUTION_SCHEMA_V2
 
@@ -71,9 +59,8 @@ def bind_command(plugin: str, schema: str, command: CommandContribution) -> Comm
             "package_guest",
             providers=tuple((name, PROVIDERS[name]) for name in sorted(capabilities)),
         )
-    # The six existing signed packages retain their exact pre-existing guest adapters.
-    operation = catalog_operation(plugin, command.tool, None)
-    if operation is not None and _admits_official_adapter(command, operation):
+    operation = declared_guest_operation(plugin, command)
+    if operation is not None:
         return CommandBinding("agent" if plugin == "memstack-agent" else "business", operation)
     raise OptionalBusinessError(
         "provider_unavailable",
