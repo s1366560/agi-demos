@@ -1,0 +1,17 @@
+# Opt-in overlay for the full development stack. This must be the public
+# key already trusted by the host API; never supply a publisher private key.
+x-dev-publisher-trust: &dev-publisher-trust
+  environment:
+    PLUGIN_MARKETPLACE_TRUSTED_KEY_FILES: '["/run/memstack-dev-publisher/publisher.pem"]'
+  volumes:
+    - type: bind
+      source: ${MEMSTACK_DEV_RAY_PUBLISHER_PUBLIC_KEY:?Set the already-trusted development publisher public PEM file}
+      target: /run/memstack-dev-publisher/publisher.pem
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  ray-head: *dev-publisher-trust
+  ray-worker: *dev-publisher-trust
+  agent-actor-worker: *dev-publisher-trust

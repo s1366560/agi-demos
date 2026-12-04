@@ -12,6 +12,22 @@
 
 旧全量环境升级代码前，需为使用项目聊天的项目安装并启用签名 Agent 包，批准 `agent.loop.drive`。运行准入会固定该包的摘要和授权代次。缺少授权的项目会在模型步骤前停止。空宿主的默认首装已经批准该能力；完整聊天还需要已授权的模型、工具、事件流和聊天传输。交互式 Sandbox 镜像由 Environments 目录独立构建和部署，受限补丁 worker 的包回退只切换该 worker。
 
+### 在本机全量开发栈用 Ray 执行本地签名包
+
+Web 页面能打开，并不代表 Ray 能运行同一个签名包。Ray 在模型调用前独立复核运行固定的包摘要和签名；宿主上的公钥路径不会自动出现在容器里。如果页面可读但发送后报 `no matching trusted signing key`，核对两边引用的是同一张 Ed25519 **公钥**，不要跳过验签或挂载私钥。
+
+下面的开发覆盖文件适用于 API 仅信任这一个测试发布公钥的环境。先在 API 的 `.env` 中用 `PLUGIN_MARKETPLACE_TRUSTED_KEY_FILES`（JSON 路径数组）配置该公钥，再让各 Ray 容器只读挂载同一个文件。已有多公钥配置的环境应显式为 Ray 配置完整信任集合，不要用此单公钥覆盖文件。
+
+```sh
+export MEMSTACK_DEV_RAY_PUBLISHER_PUBLIC_KEY="/absolute/path/to/publisher.pem"
+# 如果使用隔离 Compose 端口，设为实际测试端口，而非另一个开发栈的端口。
+export RAY_ADDRESS="ray://127.0.0.1:10001"
+MEMSTACK_DEV_PROFILE=full make dev \
+  COMPOSE_DEV="docker compose -f docker-compose.yml -f docker-compose.ray.yml -f docker-compose.ray.override.yml -f docker-compose.agent-actor.yml -f docker-compose.ray.dev-publisher.yml"
+```
+
+验收时从 Web 的签名 Agent 页面发一条合成消息，确认 Ray 返回回复，并在刷新后读到同一条回复。仅检查 API/Web 或 Ray 容器存活不算通过。
+
 ### 单包升级和回退的可执行验证
 
 | 包 | 通过正式入口观察的行为 |
