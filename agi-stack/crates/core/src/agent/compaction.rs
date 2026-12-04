@@ -37,7 +37,7 @@ pub struct CompactionOutcome {
 /// proof that the writer has died; only the host can establish that.
 pub fn open_compaction(session: &SessionLog) -> Option<&str> {
     let mut active = None;
-    for event in session.events() {
+    for event in session.iter_events() {
         match &event.payload {
             SessionEventPayload::SessionEndSeed { .. } => active = None,
             SessionEventPayload::CompactionStart { compaction_id, .. } => {
@@ -89,7 +89,10 @@ fn balanced_span(
             }
             Ok(())
         };
-        match &session.events()[seq as usize].payload {
+        let event = session
+            .event(seq)
+            .ok_or_else(|| CoreError::Storage("active node is absent from the event log".into()))?;
+        match &event.payload {
             SessionEventPayload::AssistantMessage { tool_calls, .. } => {
                 for call in tool_calls {
                     record(&call.call_id, &mut calls)?;
@@ -116,11 +119,11 @@ async fn persist_batch(
     store: &dyn SessionPersistencePort,
     build: impl FnOnce(&mut SessionLog) -> CoreResult<()>,
 ) -> CoreResult<()> {
-    let start = session.events().len();
+    session.seal_event_tail();
     let mut candidate = session.clone();
     build(&mut candidate)?;
     store
-        .append_events(session.id(), &candidate.events()[start..])
+        .append_events(session.id(), candidate.event_tail())
         .await?;
     *session = candidate;
     Ok(())
@@ -165,7 +168,7 @@ pub async fn compact_balanced_region(
             "session already has an open compaction".into(),
         ));
     }
-    if session.events().iter().any(|event| matches!(
+    if session.iter_events().any(|event| matches!(
         &event.payload,
         SessionEventPayload::CompactionStart { compaction_id, .. } if compaction_id == request.id
     )) {
@@ -272,7 +275,7 @@ pub async fn close_interrupted_compaction(
     store: &dyn SessionPersistencePort,
     request: CompactionRequest<'_>,
 ) -> CoreResult<()> {
-    let matching_generation = session.events().iter().rev().find(|event| {
+    let matching_generation = session.iter_events().rev().find(|event| {
         matches!(
             &event.payload,
             SessionEventPayload::CompactionStart { compaction_id, .. } if compaction_id == request.id
