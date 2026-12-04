@@ -5,6 +5,8 @@ use agistack_core::agent::session::{SessionEventEnvelope, SessionPersistencePort
 use agistack_core::{CoreError, CoreResult};
 use async_trait::async_trait;
 use sqlx::{types::Json, PgPool};
+mod team_task_view;
+pub use team_task_view::{TeamTaskForkProof, TeamTaskRead, TeamTaskReadRow, TeamTaskReadView};
 
 #[derive(Clone)]
 pub struct PgSessionSurfaceStore {

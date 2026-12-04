@@ -29,7 +29,9 @@ pub use agent_inbox::{
     ExecutionAllocation, ExecutionAllocationRequest, PgAgentInbox, PgFencedCheckpointStore,
     SteeringCheckpoint, SteeringReceipt,
 };
-pub use session_surface_repo::PgSessionSurfaceStore;
+pub use session_surface_repo::{
+    PgSessionSurfaceStore, TeamTaskForkProof, TeamTaskRead, TeamTaskReadRow, TeamTaskReadView,
+};
 pub use spill_reservations::{ConfirmedSpill, PgSpillReservations, ReservationState};
 pub use spill_store::PgSpillStore;
 pub use sqlx::postgres::PgPool;
