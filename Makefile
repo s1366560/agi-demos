@@ -595,6 +595,7 @@ lint-backend: plugin-v2-contract-gate ## Lint Python code
 	@echo " Linting Python code..."
 	uv run python scripts/check_refresh_select_execute.py
 	uv run python scripts/check-i18n-gettext.py
+	uv run python scripts/check_file_size_ratchet.py
 	uv run ruff check src/ sdk/ plugins/business plugins/adapters
 	uv run mypy --explicit-package-bases src/ plugins/business/*/backend plugins/business/agent/engine plugins/adapters/channels/*/backend --ignore-missing-imports
 	uv run pyright
