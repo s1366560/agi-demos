@@ -1,0 +1,41 @@
+name: Harness spill object transport
+
+on:
+  pull_request:
+    branches: [main, codex/shared-plugin-runtimes]
+    paths:
+      - '.github/workflows/harness-spill-s3.yml'
+      - 'agi-stack/Cargo.*'
+      - 'agi-stack/rust-toolchain.toml'
+      - 'agi-stack/crates/adapters-s3/**'
+      - 'agi-stack/crates/core/src/agent/spill.rs'
+  push:
+    branches: [main, codex/shared-plugin-runtimes]
+    paths:
+      - '.github/workflows/harness-spill-s3.yml'
+      - 'agi-stack/Cargo.*'
+      - 'agi-stack/rust-toolchain.toml'
+      - 'agi-stack/crates/adapters-s3/**'
+      - 'agi-stack/crates/core/src/agent/spill.rs'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Scoped conditional S3 wire semantics
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify conditional SDK requests and compile the strict MinIO scenario
+        working-directory: agi-stack
+        run: |
+          cargo test --locked -p agistack-adapters-s3 --lib --test prepared_spill_wire
+          cargo test --locked -p agistack-adapters-s3 --test prepared_spill_minio --no-run
