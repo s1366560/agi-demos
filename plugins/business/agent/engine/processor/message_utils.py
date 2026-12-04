@@ -4,7 +4,19 @@ Message utilities for SessionProcessor.
 Helper functions for working with conversation messages.
 """
 
+from collections.abc import Mapping
 from typing import Any, cast
+
+PROTOCOL_RECOVERY_MARKER = "protocol_recovery"
+PROTOCOL_RECOVERY_TASK_PREFIX = "Protocol recovery"
+
+
+def is_protocol_recovery_todo(todo: Mapping[str, Any]) -> bool:
+    """Identify a protocol-recovery task from structured metadata only."""
+    if todo.get("kind") == PROTOCOL_RECOVERY_MARKER:
+        return True
+    evidence_refs = todo.get("evidence_refs")
+    return isinstance(evidence_refs, list) and PROTOCOL_RECOVERY_MARKER in evidence_refs
 
 
 def extract_user_query(messages: list[dict[str, Any]]) -> str | None:
@@ -39,108 +51,25 @@ def extract_user_query(messages: list[dict[str, Any]]) -> str | None:
     return None
 
 
-# Classification rules: (category, primary_keywords, secondary_keywords_or_None)
-# A tool matches a category if any primary keyword is found AND
-# (secondary_keywords is None OR any secondary keyword is found).
-_TOOL_CATEGORY_RULES: list[tuple[str, list[str], list[str] | None]] = [
-    (
-        "search",
-        [
-            "search",
-            "\u641c\u7d22",
-            "\u67e5\u627e",
-            "find",
-            "query",
-            "\u67e5\u8be2",
-            "bing",
-            "google",
-        ],
-        ["web"],
-    ),
-    (
-        "scrape",
-        [
-            "scrape",
-            "\u6293\u53d6",
-            "extract",
-            "\u63d0\u53d6",
-            "fetch",
-            "\u83b7\u53d6",
-            "crawl",
-            "\u722c\u53d6",
-        ],
-        ["web", "page", "\u7f51\u9875", "html", "url"],
-    ),
-    (
-        "memory",
-        [
-            "memory",
-            "\u8bb0\u5fc6",
-            "knowledge",
-            "\u77e5\u8bc6",
-            "recall",
-            "\u56de\u5fc6",
-            "episodic",
-        ],
-        None,
-    ),
-    (
-        "entity",
-        ["entity", "\u5b9e\u4f53", "lookup", "\u67e5\u627e"],
-        None,
-    ),
-    (
-        "graph",
-        ["graph", "\u56fe\u8c31", "cypher", "relationship", "\u5173\u7cfb", "node", "\u8282\u70b9"],
-        None,
-    ),
-    (
-        "code",
-        [
-            "code",
-            "\u4ee3\u7801",
-            "execute",
-            "\u6267\u884c",
-            "run",
-            "\u8fd0\u884c",
-            "python",
-            "script",
-        ],
-        None,
-    ),
-    (
-        "summary",
-        ["summary", "\u603b\u7ed3", "summarize", "\u6982\u62ec", "synthesize", "\u7efc\u5408"],
-        None,
-    ),
-]
+def resolve_tool_category(tool: object) -> str:
+    """Read static declared category metadata without matching description text.
 
-
-def _matches_category_rule(
-    desc_lower: str, primary: list[str], secondary: list[str] | None
-) -> bool:
-    """Check if description matches a category rule."""
-    if not any(kw in desc_lower for kw in primary):
-        return False
-    if secondary is None:
-        return True
-    return any(kw in desc_lower for kw in secondary)
-
-
-def classify_tool_by_description(tool_name: str, description: str) -> str:
+    Per the repository Agent First rule and ADR-0016, subjective categorization
+    by natural-language keyword matching on tool descriptions is prohibited.
+    Only explicit static metadata declared on the tool or its wrapped instance
+    is returned; unset or blank values default to ``"general"``.
     """
-    Classify tool into a category based on its description.
-    supporting dynamic tool addition via MCP or Skills without hardcoded names.
-    Args:
-        tool_name: Name of the tool
-        description: Tool description
-        Category string: "search", "scrape", "memory", "entity", "graph", "code", "summary", "other"
-    """
-    desc_lower = description.lower()
-    for category, primary, secondary in _TOOL_CATEGORY_RULES:
-        if _matches_category_rule(desc_lower, primary, secondary):
-            return category
-    return "other"
+    raw_category = getattr(tool, "category", None)
+    if isinstance(raw_category, str) and raw_category.strip():
+        return raw_category.strip()
+
+    wrapped_instance = getattr(tool, "_tool_instance", None)
+    if wrapped_instance is not None:
+        instance_category = getattr(wrapped_instance, "category", None)
+        if isinstance(instance_category, str) and instance_category.strip():
+            return instance_category.strip()
+
+    return "general"
 
 
 def build_tool_result_message(call_id: str, tool_name: str, result: str) -> dict[str, Any]:

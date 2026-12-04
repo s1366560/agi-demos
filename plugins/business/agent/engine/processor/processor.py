@@ -109,8 +109,10 @@ from .hitl_tool_handler import (
     queue_tool_part_hitl_completion,
 )
 from .message_utils import (
-    classify_tool_by_description,
+    PROTOCOL_RECOVERY_MARKER,
+    PROTOCOL_RECOVERY_TASK_PREFIX,
     extract_user_query,
+    is_protocol_recovery_todo,
     sanitize_tool_call_messages,
 )
 from .native_control import NativeControlWaitError
@@ -296,6 +298,7 @@ class ToolDefinition:
     parameters: dict[str, Any]
     execute: Callable[..., Any]  # Async callable
     permission: str | None = None  # Permission required
+    category: str = "general"  # Static declared tool category
     aliases: tuple[str, ...] = ()  # Alternate names accepted by canonicalization
     _tool_instance: Any = field(default=None, repr=False)  # Original tool object
     permission_resolver: Callable[[dict[str, Any]], str | None] | None = None
@@ -1055,15 +1058,16 @@ class SessionProcessor:
     def _build_workspace_replan_recovery_todowrite_args(
         self,
         todoread_output: str,
-    ) -> tuple[list[dict[str, str]], str]:
+    ) -> tuple[list[dict[str, Any]], str]:
         """Build a conservative recovery task list from a workspace todoread payload."""
         recovery_task_base = (
-            "Protocol recovery: reconcile blocked workspace tasks, verify current "
+            f"{PROTOCOL_RECOVERY_TASK_PREFIX}: reconcile blocked workspace tasks, verify current "
             "implementation and architecture docs against the root goal, make only "
             "minimal missing fixes, and report build/test evidence."
         )
-        recovery_task = {
+        recovery_task: dict[str, Any] = {
             "content": recovery_task_base,
+            "evidence_refs": [PROTOCOL_RECOVERY_MARKER],
             "status": "pending",
             "priority": "high",
         }
@@ -1075,7 +1079,7 @@ class SessionProcessor:
         if not isinstance(todos_raw, list):
             return [recovery_task], "add"
 
-        retained: list[dict[str, str]] = []
+        retained: list[dict[str, Any]] = []
         blocked_recovery_count = 0
         for todo in todos_raw:
             if not isinstance(todo, dict):
@@ -1084,7 +1088,7 @@ class SessionProcessor:
             if not isinstance(content, str) or not content.strip():
                 continue
             status = str(todo.get("status") or "pending")
-            if status != "completed" and content.strip().startswith("Protocol recovery"):
+            if status != "completed" and is_protocol_recovery_todo(todo):
                 blocked_recovery_count += 1
             if status != "completed":
                 continue
@@ -1101,7 +1105,7 @@ class SessionProcessor:
         if blocked_recovery_count:
             retry_index = blocked_recovery_count + 1
             recovery_task["content"] = (
-                f"Protocol recovery retry {retry_index}: reconcile blocked workspace tasks, "
+                f"{PROTOCOL_RECOVERY_TASK_PREFIX} retry {retry_index}: reconcile blocked workspace tasks, "
                 "verify current implementation and architecture docs against the root goal, "
                 "make only minimal missing fixes, and report build/test evidence."
             )
@@ -2656,10 +2660,6 @@ class SessionProcessor:
         agent_name = m.group(2)
         remaining = full_text[m.end() :].strip()
         return action, agent_name, remaining
-
-    def _classify_tool_by_description(self, tool_name: str, tool_def: ToolDefinition) -> str:
-        """Classify tool into a category based on its description."""
-        return classify_tool_by_description(tool_name, tool_def.description)
 
     async def _process_step(  # noqa: PLR0912, PLR0915
         self,

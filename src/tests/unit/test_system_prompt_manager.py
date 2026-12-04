@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from src.infrastructure.agent.core.tool_converter import convert_tools
 from src.infrastructure.agent.prompts import (
     ModelProvider,
     PromptContext,
@@ -21,7 +22,8 @@ from src.infrastructure.agent.prompts import (
     PromptMode,
     SystemPromptManager,
 )
-from src.infrastructure.agent.prompts.tool_summaries import TOOL_SUMMARIES
+from src.infrastructure.agent.tools.delegate_subagent import delegate_subagent_tool
+from src.infrastructure.agent.tools.todo_tools import todoread_tool
 
 
 @pytest.mark.unit
@@ -253,15 +255,17 @@ class TestSystemPromptManager:
 
     async def test_workspace_delegation_guidance_mentions_workspace_task_id(self, manager):
         """Tool guidance should expose workspace_task_id and leader adjudication guidance."""
+        converted = convert_tools(
+            {
+                "todoread": todoread_tool,
+                "delegate_to_subagent": delegate_subagent_tool,
+            }
+        )
         context = PromptContext(
             model_provider=ModelProvider.DEFAULT,
             mode=PromptMode.BUILD,
             tool_definitions=[
-                {"name": "todoread", "description": TOOL_SUMMARIES["todoread"]},
-                {
-                    "name": "delegate_to_subagent",
-                    "description": TOOL_SUMMARIES["delegate_to_subagent"],
-                },
+                {"name": item.name, "description": item.description} for item in converted
             ],
             project_id="test-project",
             working_directory="/tmp/test",

@@ -1,109 +1,20 @@
 """
-Enhanced tool summaries and presentation ordering.
+Tool presentation ordering.
 
-Provides curated one-line descriptions for key tools that override
-the default tool.description in the system prompt, plus a preferred
-presentation order so the most important tools appear first.
-
-Ported from OpenClaw's system-prompt.ts toolSummary() concept:
-give the LLM richer, more actionable context about each tool than
-the raw schema description alone.
+Per ADR-0016 (aligned with DeepSeek Harness Guideline P.1), each tool owns
+its complete model-visible description directly in its schema definition.
+Centralized cross-module description overrides are retired (`TOOL_SUMMARIES`
+remains empty so existing absence assertions verify that no central override
+is active), while `TOOL_ORDER` provides deterministic presentation ordering.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-# ---------------------------------------------------------------------------
-# TOOL_SUMMARIES
-# ---------------------------------------------------------------------------
-# Maps tool name -> enhanced description.
-# When a tool's name appears here, convert_tools() will override its
-# description with this value.  Tools NOT in this dict keep their
-# original descriptions unchanged.
-#
-# Guidelines for writing summaries:
-#  - One sentence, imperative mood ("Search ...", "Execute ...")
-#  - State the primary action AND the typical use-case
-#  - Mention key constraints (e.g. sandbox-only, requires API key)
-#  - Keep under 120 characters
-# ---------------------------------------------------------------------------
-
-TOOL_SUMMARIES: dict[str, str] = {
-    # --- Core Task Management ---
-    "todoread": (
-        "Read the current task list; in workspace mode prefer each item's workspace_task_id when "
-        "delegating child tasks."
-    ),
-    # Keep todowrite's declared identity and terminal-status guidance intact.
-    # --- Memory & Knowledge ---
-    "memory_search": (
-        "Search the knowledge graph for memories, entities, and relationships "
-        "relevant to the current query."
-    ),
-    "memory_get": ("Retrieve a specific memory entry by its unique identifier."),
-    "memory_create": (
-        "Store a new memory in the knowledge graph for future retrieval and reasoning."
-    ),
-    # --- Terminal & Execution ---
-    "terminal": (
-        "Execute shell commands in the sandbox terminal for file operations, "
-        "builds, tests, and system tasks."
-    ),
-    "desktop": (
-        "Interact with the sandbox desktop environment for GUI automation and screenshots."
-    ),
-    # --- Web ---
-    "web_search": ("Search the web for up-to-date information, documentation, and references."),
-    "web_scrape": (
-        "Fetch and extract content from a specific URL, returning cleaned text or HTML."
-    ),
-    # --- System API ---
-    "system_api": (
-        "List, inspect, or call MemStack API operations with current-user authorization."
-    ),
-    # --- Human Interaction ---
-    "clarification": (
-        "Ask the user a clarifying question when the request is ambiguous or "
-        "missing critical information."
-    ),
-    "decision": ("Present options to the user and request a decision before proceeding."),
-    # --- Skill & Plugin ---
-    "skill_loader": ("List available skills or load a skill's full content for reference."),
-    "skill_installer": (
-        "Install a skill from a remote source (e.g. GitHub) into the local skill directory."
-    ),
-    "plugin_manager": ("Manage agent plugins: list, install, enable, disable, or reload plugins."),
-    # --- SubAgent Delegation ---
-    "delegate_to_subagent": (
-        "Delegate a task to a specialized sub-agent; pass workspace_task_id for workspace child-task "
-        "execution when available. In workspace authority mode, the worker result is only candidate "
-        "evidence: after delegation returns, use todoread/todowrite to adjudicate the task state "
-        "yourself."
-    ),
-    "parallel_delegate_subagents": (
-        "Delegate multiple independent tasks to sub-agents for parallel execution."
-    ),
-    "subagents": ("List available sub-agents with their capabilities and trigger patterns."),
-    # --- Session Management ---
-    "sessions_spawn": ("Spawn a new sub-agent session for ongoing multi-turn collaboration."),
-    "sessions_list": ("List active and recent sub-agent sessions with status summaries."),
-    "sessions_history": ("Retrieve the message history of a specific sub-agent session."),
-    "sessions_send": ("Send a follow-up message to an existing sub-agent session."),
-    "sessions_wait": ("Wait for one or more sub-agent sessions to complete before continuing."),
-    "sessions_ack": ("Acknowledge and resolve a human-in-the-loop request from a sub-agent."),
-    "sessions_timeline": ("View the event timeline of a sub-agent session for debugging."),
-    "sessions_overview": ("Get an overview of all active sessions with resource utilization."),
-    "peer_sessions_list": ("List peer agent conversations in the current project."),
-    "peer_sessions_history": ("Read message history from a peer agent conversation."),
-    "peer_sessions_send": ("Send a message to a peer agent conversation."),
-    # --- Environment ---
-    "get_env_var": ("Read an environment variable value from the sandbox runtime."),
-    "request_env_var": ("Ask the user to provide a required environment variable (e.g. API key)."),
-    "check_env_vars": ("Check availability of environment variables required by specific tools."),
-    # --- MCP ---
-    "register_mcp_server": ("Install, start, or discover tools from an MCP server in the sandbox."),
-}
+# Retired centralized override table (kept empty for contract checks).
+# Tools must declare their complete description on their own ToolInfo / class.
+TOOL_SUMMARIES: dict[str, str] = {}
 
 # ---------------------------------------------------------------------------
 # TOOL_ORDER

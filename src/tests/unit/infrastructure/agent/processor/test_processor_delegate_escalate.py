@@ -448,6 +448,7 @@ class TestEvaluateNoToolResultDelegation:
             "todos": [
                 {
                     "id": "recovery-step",
+                    "evidence_refs": ["protocol_recovery"],
                     "content": (
                         "Protocol recovery: reconcile blocked workspace tasks, verify current "
                         "implementation and architecture docs against the root goal, make only "
@@ -471,6 +472,7 @@ class TestEvaluateNoToolResultDelegation:
                     "verify current implementation and architecture docs against the root goal, "
                     "make only minimal missing fixes, and report build/test evidence."
                 ),
+                "evidence_refs": ["protocol_recovery"],
                 "status": "pending",
                 "priority": "high",
             }
