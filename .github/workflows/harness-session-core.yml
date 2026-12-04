@@ -1,0 +1,41 @@
+name: Harness session core
+
+on:
+  pull_request:
+    branches: [main, codex/shared-plugin-runtimes]
+    paths:
+      - '.github/workflows/harness-session-core.yml'
+      - 'agi-stack/Cargo.*'
+      - 'agi-stack/rust-toolchain.toml'
+      - 'agi-stack/crates/core/**'
+      - 'agi-stack/crates/adapters-mem/**'
+  push:
+    branches: [main, codex/shared-plugin-runtimes]
+    paths:
+      - '.github/workflows/harness-session-core.yml'
+      - 'agi-stack/Cargo.*'
+      - 'agi-stack/rust-toolchain.toml'
+      - 'agi-stack/crates/core/**'
+      - 'agi-stack/crates/adapters-mem/**'
+
+permissions:
+  contents: read
+
+jobs:
+  session-core:
+    name: Native session tests and Wasm portability
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    defaults:
+      run:
+        working-directory: agi-stack
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo test --locked -p agistack-core -p agistack-adapters-mem --lib
+      - run: cargo check --locked -p agistack-core -p agistack-adapters-mem --target wasm32-unknown-unknown
