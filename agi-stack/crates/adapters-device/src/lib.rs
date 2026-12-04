@@ -27,6 +27,7 @@ pub mod hnsw;
 pub mod knowledge;
 pub mod repo;
 pub mod session_store;
+pub mod spill_store;
 pub mod vector;
 
 pub use checkpoint::SqliteCheckpointStore;
@@ -34,4 +35,5 @@ pub use graph::SqliteGraphStore;
 pub use hnsw::HnswVectorIndex;
 pub use repo::SqliteMemoryRepository;
 pub use session_store::SqliteSessionPersistence;
+pub use spill_store::SqliteSpillStore;
 pub use vector::SqliteVectorIndex;
