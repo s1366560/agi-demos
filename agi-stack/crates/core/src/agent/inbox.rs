@@ -3,7 +3,10 @@
 //! must bind the exact authorized run and commit a transition atomically with
 //! its own compare-and-set. Do not acknowledge before persisting application.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
+
+use serde::{Deserialize, Serialize};
 
 use crate::{CoreError, CoreResult};
 
@@ -13,7 +16,8 @@ const MAX_ENTRIES: usize = 256;
 
 /// Routing intent, not a message role or permission. In particular, Inject
 /// must never grant plugin privileges or promote input to a system message.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InboxLane {
     FollowUp,
     Steer,
@@ -57,9 +61,20 @@ impl InboxScope {
             run: run.into(),
         })
     }
+
+    pub fn keys(&self) -> [&str; 5] {
+        [
+            &self.tenant,
+            &self.project,
+            &self.account,
+            &self.session,
+            &self.run,
+        ]
+    }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InboxInput {
     sequence: u64,
     request_id: String,
@@ -102,13 +117,15 @@ impl InboxClaim {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InboxDisposition {
     Applied,
     Rejected,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Entry {
     input: InboxInput,
     claimed_epoch: Option<NonZeroU64>,
@@ -119,6 +136,15 @@ struct Entry {
 /// provider, process context or authority is exposed to input content.
 pub struct AgentInbox {
     scope: InboxScope,
+    active_epoch: Option<NonZeroU64>,
+    entries: Vec<Entry>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InboxSnapshot {
+    version: u32,
+    scope: [String; 5],
     active_epoch: Option<NonZeroU64>,
     entries: Vec<Entry>,
 }
@@ -134,6 +160,71 @@ impl AgentInbox {
             active_epoch: None,
             entries: vec![],
         }
+    }
+
+    /// Restore only from the adapter's trusted, scope-keyed storage. Reject
+    /// corrupted rows rather than creating a new run or replaying an input.
+    pub fn restore_for_authorized_run(
+        scope: InboxScope,
+        raw: serde_json::Value,
+    ) -> CoreResult<Self> {
+        let snapshot: InboxSnapshot =
+            serde_json::from_value(raw).map_err(|_| invalid("malformed stored snapshot"))?;
+        if snapshot.version != 1
+            || snapshot.scope.each_ref().map(String::as_str) != scope.keys()
+            || snapshot.entries.len() > MAX_ENTRIES
+        {
+            return Err(invalid("unsupported stored snapshot"));
+        }
+        let mut ids = BTreeSet::new();
+        let mut pending = [false; 3];
+        for (index, entry) in snapshot.entries.iter().enumerate() {
+            let lane = match entry.input.lane {
+                InboxLane::FollowUp => 0,
+                InboxLane::Steer => 1,
+                InboxLane::Inject => 2,
+            };
+            if entry.input.sequence != index as u64 + 1
+                || !valid_id(&entry.input.request_id)
+                || !ids.insert(&entry.input.request_id)
+                || entry.input.body.trim().is_empty()
+                || entry.input.body.len() > MAX_BODY_BYTES
+                || entry.claimed_epoch > snapshot.active_epoch
+                || (entry.disposition.is_some() && entry.claimed_epoch.is_none())
+                || (pending[lane] && entry.claimed_epoch.is_some())
+            {
+                return Err(invalid("inconsistent stored snapshot"));
+            }
+            pending[lane] |= entry.disposition.is_none();
+        }
+        Ok(Self {
+            scope,
+            active_epoch: snapshot.active_epoch,
+            entries: snapshot.entries,
+        })
+    }
+
+    /// This is a versioned storage format, not an API response. It contains
+    /// accepted input bodies; callers must not send it to plugins or logs.
+    pub fn into_storage_snapshot(self) -> CoreResult<serde_json::Value> {
+        serde_json::to_value(InboxSnapshot {
+            version: 1,
+            scope: self.scope.keys().map(str::to_owned),
+            active_epoch: self.active_epoch,
+            entries: self.entries,
+        })
+        .map_err(|_| invalid("snapshot encoding failed"))
+    }
+
+    pub fn disposition(&self, request_id: &str) -> Option<InboxDisposition> {
+        self.entries
+            .iter()
+            .find(|entry| entry.input.request_id == request_id)?
+            .disposition
+    }
+
+    pub fn active_epoch(&self) -> Option<NonZeroU64> {
+        self.active_epoch
     }
 
     /// Host-obtained execution fence. A storage adapter must verify the

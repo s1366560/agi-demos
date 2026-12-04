@@ -25,12 +25,14 @@
 
 use sha2::{Digest, Sha256};
 
+pub use agent_inbox::PgAgentInbox;
 pub use session_surface_repo::PgSessionSurfaceStore;
 pub use spill_reservations::{ConfirmedSpill, PgSpillReservations, ReservationState};
 pub use spill_store::PgSpillStore;
 pub use sqlx::postgres::PgPool;
 
 mod admin_access_repo;
+mod agent_inbox;
 mod artifact_repo;
 mod attachment_repo;
 mod audit_repo;
