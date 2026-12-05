@@ -43,7 +43,17 @@ async def test_admitted_worker_capture_is_durable_but_cannot_start_scheduler(
             (
                 lambda document: replace(
                     document,
-                    entries=tuple(replace(entry, scope=SCOPE) for entry in document.entries),
+                    entries=tuple(
+                        replace(
+                            entry,
+                            scope=SCOPE,
+                            # The preset is root-only; this fixture projects all rows to a session.
+                            config={k: v for k, v in entry.config.items() if k != "preset"}
+                            if entry.entry_id == "builtin-agent-definition-workspace-planner"
+                            else entry.config,
+                        )
+                        for entry in document.entries
+                    ),
                 )
             )
             if scoped
