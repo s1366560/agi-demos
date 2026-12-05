@@ -11,18 +11,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.domain.model.agent.agent_definition import Agent
-from src.domain.model.agent.subagent import AgentTrigger
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2, ServiceRequiredV2
-from src.infrastructure.adapters.primary.web.websocket.handlers import chat_handler
-from src.infrastructure.plugins.v2.agent_definition import (
+from plugins.business.agent.backend.builtin.agent_definition import (
     AGENT_DEFINITION_RESOLVER_SERVICE_V2,
 )
-from src.infrastructure.plugins.v2.agent_turn_services import (
+from plugins.business.agent.backend.builtin.agent_turn_services import (
     AGENT_TURN_MODULE_V2,
     AGENT_TURN_SERVICE_V2,
     AgentTurnResolverV2,
 )
+from src.domain.model.agent.agent_definition import Agent
+from src.domain.model.agent.subagent import AgentTrigger
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2, ServiceRequiredV2
+from src.infrastructure.adapters.primary.web.websocket.handlers import chat_handler
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     OPERATION_IDENTITY_SERVICE_V2,

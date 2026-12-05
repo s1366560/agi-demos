@@ -13,14 +13,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.application.services.channels.channel_message_router import ChannelMessageRouter
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.adapters.primary.web.websocket.handlers import chat_handler
-from src.infrastructure.plugins.v2 import (
-    agent_turn_services as turn_module,
-    llm_client_service as llm_module,
-)
-from src.infrastructure.plugins.v2.agent_turn_services import (
+from plugins.business.agent.backend.builtin import agent_turn_services as turn_module
+from plugins.business.agent.backend.builtin.agent_turn_services import (
     AGENT_TURN_LLM_CLIENTS_INJECT_V2,
     AGENT_TURN_MODULE_V2,
     AGENT_TURN_REDIS_INJECT_V2,
@@ -30,6 +24,12 @@ from src.infrastructure.plugins.v2.agent_turn_services import (
     AGENT_TURN_SERVICE_V2,
     AgentTurnResolverV2,
     AgentTurnServiceV2,
+)
+from src.application.services.channels.channel_message_router import ChannelMessageRouter
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.adapters.primary.web.websocket.handlers import chat_handler
+from src.infrastructure.plugins.v2 import (
+    llm_client_service as llm_module,
 )
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,

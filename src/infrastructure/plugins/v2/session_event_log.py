@@ -151,6 +151,15 @@ def _legacy_model_message(record: SessionEventRecordV2) -> dict[str, Any]:
     return message
 
 
+def decode_model_message_v2(record: SessionEventRecordV2) -> dict[str, Any] | None:
+    """Decode an existing model-visible event without changing its cursor."""
+    if record.event_type in _TYPED_MODEL_EVENT_TYPES:
+        return _typed_model_message(record)
+    if record.event_type in _LEGACY_MODEL_EVENT_ROLES:
+        return _legacy_model_message(record)
+    return None
+
+
 @dataclass(frozen=True, kw_only=True)
 class SessionEventLogServiceV2:
     """The sole v2 authority for append, model materialization, and cursors."""
@@ -224,10 +233,9 @@ class SessionEventLogServiceV2:
                 previous_cursor = record.cursor
                 if exclude_event_id is not None and record.event_id == exclude_event_id:
                     continue
-                if record.event_type in _TYPED_MODEL_EVENT_TYPES:
-                    messages.append(_typed_model_message(record))
-                elif record.event_type in _LEGACY_MODEL_EVENT_ROLES:
-                    messages.append(_legacy_model_message(record))
+                message = decode_model_message_v2(record)
+                if message is not None:
+                    messages.append(message)
             cursor = records[-1].cursor
             if len(records) < page_size:
                 break

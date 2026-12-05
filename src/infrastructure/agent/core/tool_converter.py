@@ -146,7 +146,7 @@ def _make_toolinfo_execute_wrapper(tool_info: ToolInfo) -> Any:
         """Wrapper that supplies a stub ToolContext when none is provided."""
         import asyncio
 
-        from src.infrastructure.agent.processor.run_context import RunContext
+        from plugins.business.agent.engine.processor.run_context import RunContext
         from src.infrastructure.agent.tools.context import ToolContext
 
         # Synthesize a non-empty call_id so error correlation is never lost
@@ -224,6 +224,7 @@ def convert_tools(tools: dict[str, Any]) -> list[ToolDefinition]:
                     parameters=tool.parameters,
                     execute=_make_toolinfo_execute_wrapper(tool),
                     permission=tool.permission,
+                    category=tool.category or "general",
                     permission_resolver=tool.permission_resolver,
                     repeatable_observation=tool.repeatable_observation is True,
                     aliases=tool.aliases,
@@ -238,6 +239,12 @@ def convert_tools(tools: dict[str, Any]) -> list[ToolDefinition]:
 
         legacy_aliases_raw = getattr(tool, "aliases", ())
         legacy_aliases: tuple[str, ...] = tuple(legacy_aliases_raw) if legacy_aliases_raw else ()
+        legacy_category_raw = getattr(tool, "category", None)
+        legacy_category = (
+            legacy_category_raw.strip()
+            if isinstance(legacy_category_raw, str) and legacy_category_raw.strip()
+            else "general"
+        )
         definitions.append(
             ToolDefinition(
                 name=name,
@@ -245,6 +252,7 @@ def convert_tools(tools: dict[str, Any]) -> list[ToolDefinition]:
                 parameters=_get_tool_parameters(tool),
                 execute=_make_execute_wrapper(tool, name),
                 permission=getattr(tool, "permission", None),
+                category=legacy_category,
                 permission_resolver=getattr(tool, "permission_resolver", None),
                 repeatable_observation=getattr(tool, "repeatable_observation", False) is True,
                 aliases=legacy_aliases,
@@ -252,8 +260,9 @@ def convert_tools(tools: dict[str, Any]) -> list[ToolDefinition]:
             )
         )
 
-    # Lazy import to avoid basedpyright resolution timing issues
+    # Lazy import to avoid basedpyright resolution timing issues.
+    # Per ADR-0016, tools own their schema descriptions directly; convert_tools
+    # only applies deterministic presentation ordering.
     from src.infrastructure.agent.prompts import tool_summaries as _ts
 
-    _ts.apply_tool_summaries(definitions)
     return cast(list[ToolDefinition], _ts.sort_by_tool_order(definitions))

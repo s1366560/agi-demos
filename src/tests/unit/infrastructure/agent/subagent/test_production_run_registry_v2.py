@@ -4,12 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
+    create_subagent_run_registry_v2,
+)
 from src.infrastructure.agent.subagent import production_run_registry_v2 as production
 from src.infrastructure.agent.subagent.async_run_registry_v2 import AsyncSubAgentRunRegistryV2
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
-from src.infrastructure.plugins.v2.subagent_run_registry_service import (
-    create_subagent_run_registry_v2,
-)
 
 
 def settings(**overrides):

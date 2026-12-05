@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from .agent_turn_services import (
+from plugins.business.agent.backend.builtin.agent_turn_services import (
     AGENT_TURN_SERVICE_V2,
     AgentTurnResolverProtocolV2,
     AgentTurnStreamProtocolV2,
 )
+
 from .boundary import current_operation_context_v2
 from .runtime import RuntimeV2Error
 

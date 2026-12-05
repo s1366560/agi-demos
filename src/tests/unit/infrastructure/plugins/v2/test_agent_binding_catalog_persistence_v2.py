@@ -8,6 +8,10 @@ import pytest
 from sqlalchemy import Column, MetaData, String, Table, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from plugins.business.agent.backend.builtin.agent_definition import (
+    AgentDefinitionCatalogV2,
+    AgentDefinitionResolverV2,
+)
 from src.domain.model.agent.agent_binding import AgentBinding
 from src.domain.model.agent.agent_definition import Agent
 from src.domain.model.agent.subagent import AgentTrigger
@@ -21,10 +25,6 @@ from src.infrastructure.plugins.v2.agent_binding_services import (
     AgentBindingAgentUnavailableV2,
     AgentBindingScopeMismatchV2,
     AgentBindingServiceV2,
-)
-from src.infrastructure.plugins.v2.agent_definition import (
-    AgentDefinitionCatalogV2,
-    AgentDefinitionResolverV2,
 )
 
 pytestmark = pytest.mark.unit

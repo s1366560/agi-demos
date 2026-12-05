@@ -13,6 +13,16 @@ from typing import Any
 
 import ray
 
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    agent_worker_graph_runtime_factory_v2,
+    agent_worker_redis_runtime_factory_v2,
+    agent_worker_sandbox_runtime_factory_v2,
+    agent_worker_workspace_core_runtime_factory_v2,
+)
+from plugins.business.agent.engine.react.project_react_agent import (
+    ProjectAgentConfig,
+    ProjectReActAgent,
+)
 from src.application.services.publication_archive_loader_v2 import load_agent_generation_archives_v2
 from src.domain.model.plugins.runtime import PluginGenerationDescriptorV2
 from src.domain.ports.services.graph_store_port import GraphStorePort
@@ -25,25 +35,16 @@ from src.infrastructure.agent.actor.types import (
     ProjectAgentStatus,
     ProjectChatRequest,
 )
-from src.infrastructure.agent.core.project_react_agent import (
-    ProjectAgentConfig,
-    ProjectReActAgent,
-)
 from src.infrastructure.llm.initializer import initialize_default_llm_providers
 from src.infrastructure.plugins.v2.agent_worker_lifecycle_transport_v2 import (
     AgentWorkerLifecycleTransportV2,
-)
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
-    agent_worker_graph_runtime_factory_v2,
-    agent_worker_redis_runtime_factory_v2,
-    agent_worker_sandbox_runtime_factory_v2,
-    agent_worker_workspace_core_runtime_factory_v2,
 )
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_IDENTITY_SERVICE_V2,
     OPERATION_METADATA_SERVICE_V2,
 )
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
+from src.infrastructure.plugins.v2.graph_runtime import GraphRuntimeLeaseV2
 from src.infrastructure.plugins.v2.runtime import OperationContextV2, RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_host import DataPlaneGenerationAdmissionV2
 
@@ -851,7 +852,7 @@ class ProjectAgentActor:
 
     async def _ensure_agent_orchestrator_v2(self) -> None:
         """Build the actor orchestrator from the exact admitted V2 registry."""
-        from src.infrastructure.plugins.v2.agent_worker_runtime import (
+        from plugins.business.agent.backend.builtin.agent_worker_runtime import (
             bind_current_agent_orchestrator_v2,
         )
 
@@ -969,7 +970,7 @@ class ProjectAgentActor:
                 e,
             )
 
-    async def _create_graph_runtime_v2(self) -> GraphStorePort:
+    async def _create_graph_runtime_v2(self) -> GraphStorePort | GraphRuntimeLeaseV2:
         """Create this actor tenant's graph resource for one candidate generation."""
         if self._config is None:
             raise RuntimeV2Error(

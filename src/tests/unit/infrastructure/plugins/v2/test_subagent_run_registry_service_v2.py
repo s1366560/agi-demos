@@ -7,6 +7,9 @@ from typing import Any, cast
 
 import pytest
 
+from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
+    SUBAGENT_RUN_REGISTRY_SERVICE_V2,
+)
 from src.configuration.containers.agent_container import AgentContainer
 from src.configuration.di_container import DIContainer
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
@@ -17,9 +20,6 @@ from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_host import PlatformPluginRuntimeHostV2
 from src.infrastructure.plugins.v2.subagent_run_registry_projection import (
     current_subagent_run_registry_v2,
-)
-from src.infrastructure.plugins.v2.subagent_run_registry_service import (
-    SUBAGENT_RUN_REGISTRY_SERVICE_V2,
 )
 
 pytestmark = pytest.mark.unit
@@ -224,7 +224,7 @@ async def test_react_agent_registry_resolver_tracks_generation_reload() -> None:
     )
     assert first.accepted is True
 
-    from src.infrastructure.agent.core.react_agent import ReActAgent
+    from plugins.business.agent.engine.react.react_agent import ReActAgent
 
     agent = ReActAgent(model="test-model", provider_id="test-provider", tools={})
     resolver = agent._session_runner.deps.subagent_run_registry_resolver

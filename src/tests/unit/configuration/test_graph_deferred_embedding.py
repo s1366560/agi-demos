@@ -10,12 +10,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_memory_tools import AGENT_MEMORY_TOOL_NAMES_V2
 from src.configuration import factories
 from src.domain.llm_providers.models import NoActiveProviderError
 from src.domain.model.memory.episode import Episode, SourceType
 from src.infrastructure.agent.tools.context import ToolContext
 from src.infrastructure.agent.tools.memory_tool_provider import build_memory_tools
-from src.infrastructure.plugins.v2.agent_memory_tools import AGENT_MEMORY_TOOL_NAMES_V2
 
 pytestmark = pytest.mark.unit
 
@@ -74,8 +74,8 @@ async def test_graph_reads_delete_and_prepared_memory_tools_need_no_embedding(de
     )
 
     assert set(tools) == AGENT_MEMORY_TOOL_NAMES_V2
-    from src.infrastructure.plugins.v2.agent_memory_tools import _agent_memory_tool_set_v2
-    from src.infrastructure.plugins.v2.tool_set import PreparedToolProviderV2
+    from plugins.business.agent.backend.builtin.agent_memory_tools import _agent_memory_tool_set_v2
+    from plugins.business.agent.backend.builtin.tool_set import PreparedToolProviderV2
 
     selected = _agent_memory_tool_set_v2(
         agent=object(),

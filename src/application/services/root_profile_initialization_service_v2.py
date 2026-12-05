@@ -6,6 +6,9 @@ from dataclasses import replace
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from plugins.business.agent.backend.builtin.agent_pool_runtime import (
+    default_agent_pool_runtime_config_v2,
+)
 from src.domain.model.plugins.generated_v2 import (
     ProfileEntryV2,
     ProfileLayerKindV2,
@@ -28,7 +31,6 @@ from src.infrastructure.plugins.v2.agent_pool_profile import (
     AGENT_POOL_RUNTIME_ENTRY_ID_V2,
     project_agent_pool_runtime_v2,
 )
-from src.infrastructure.plugins.v2.agent_pool_runtime import default_agent_pool_runtime_config_v2
 from src.infrastructure.plugins.v2.composer import ProfileDocumentV2
 from src.infrastructure.plugins.v2.layer_composer import (
     compose_profile_sources_v2,

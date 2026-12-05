@@ -11,6 +11,12 @@ from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.conversation_title_lifecycle import (
+    CONVERSATION_TITLE_LIFECYCLE_GENERATION_INJECT_V2,
+    CONVERSATION_TITLE_LIFECYCLE_MODULE_V2,
+    CONVERSATION_TITLE_LIFECYCLE_SESSIONS_INJECT_V2,
+    ConversationTitleLifecycleV2,
+)
 from src.domain.model.agent import Conversation
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.domain.model.plugins.runtime import PluginGenerationDescriptorV2
@@ -24,12 +30,6 @@ from src.infrastructure.plugins.v2.boundary import (
 )
 from src.infrastructure.plugins.v2.conversation_generation_services import (
     ConversationGenerationServiceV2,
-)
-from src.infrastructure.plugins.v2.conversation_title_lifecycle import (
-    CONVERSATION_TITLE_LIFECYCLE_GENERATION_INJECT_V2,
-    CONVERSATION_TITLE_LIFECYCLE_MODULE_V2,
-    CONVERSATION_TITLE_LIFECYCLE_SESSIONS_INJECT_V2,
-    ConversationTitleLifecycleV2,
 )
 from src.infrastructure.plugins.v2.runtime import FiberPhaseV2, RuntimeV2Error
 
@@ -139,11 +139,11 @@ async def test_successful_turn_commits_before_cache_and_emits_typed_title_event(
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.conversation_title_lifecycle.current_operation_context_v2",
+            "plugins.business.agent.backend.builtin.conversation_title_lifecycle.current_operation_context_v2",
             return_value=parent,
         ),
         patch(
-            "src.infrastructure.plugins.v2.conversation_title_lifecycle.OperationContextV2",
+            "plugins.business.agent.backend.builtin.conversation_title_lifecycle.OperationContextV2",
             return_value=child,
         ) as child_factory,
     ):
@@ -211,11 +211,11 @@ async def test_cache_failure_after_commit_still_emits_durable_title_event() -> N
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.conversation_title_lifecycle.current_operation_context_v2",
+            "plugins.business.agent.backend.builtin.conversation_title_lifecycle.current_operation_context_v2",
             return_value=parent,
         ),
         patch(
-            "src.infrastructure.plugins.v2.conversation_title_lifecycle.OperationContextV2",
+            "plugins.business.agent.backend.builtin.conversation_title_lifecycle.OperationContextV2",
             return_value=child,
         ),
     ):
@@ -271,11 +271,11 @@ async def test_ineligible_conversation_does_not_commit_invalidate_or_emit() -> N
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.conversation_title_lifecycle.current_operation_context_v2",
+            "plugins.business.agent.backend.builtin.conversation_title_lifecycle.current_operation_context_v2",
             return_value=parent,
         ),
         patch(
-            "src.infrastructure.plugins.v2.conversation_title_lifecycle.OperationContextV2",
+            "plugins.business.agent.backend.builtin.conversation_title_lifecycle.OperationContextV2",
             return_value=child,
         ),
     ):
@@ -303,7 +303,7 @@ async def test_missing_parent_identity_skips_optional_enrichment_without_fallbac
     next_ = AsyncMock(side_effect=lambda payload: payload)
 
     with patch(
-        "src.infrastructure.plugins.v2.conversation_title_lifecycle.current_operation_context_v2",
+        "plugins.business.agent.backend.builtin.conversation_title_lifecycle.current_operation_context_v2",
         return_value=parent,
     ):
         result = await lifecycle.handle(
@@ -335,11 +335,11 @@ async def test_failure_rolls_back_without_event_or_fallback() -> None:
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.conversation_title_lifecycle.current_operation_context_v2",
+            "plugins.business.agent.backend.builtin.conversation_title_lifecycle.current_operation_context_v2",
             return_value=parent,
         ),
         patch(
-            "src.infrastructure.plugins.v2.conversation_title_lifecycle.OperationContextV2",
+            "plugins.business.agent.backend.builtin.conversation_title_lifecycle.OperationContextV2",
             return_value=child,
         ),
     ):
@@ -371,11 +371,11 @@ async def test_cancellation_rolls_back_propagates_and_disposes_child_operation()
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.conversation_title_lifecycle.current_operation_context_v2",
+            "plugins.business.agent.backend.builtin.conversation_title_lifecycle.current_operation_context_v2",
             return_value=parent,
         ),
         patch(
-            "src.infrastructure.plugins.v2.conversation_title_lifecycle.OperationContextV2",
+            "plugins.business.agent.backend.builtin.conversation_title_lifecycle.OperationContextV2",
             return_value=child,
         ),
         pytest.raises(asyncio.CancelledError),

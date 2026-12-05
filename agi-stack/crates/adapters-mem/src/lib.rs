@@ -37,6 +37,8 @@ pub mod graph;
 pub mod llm;
 pub mod object_store;
 pub mod repo;
+pub mod session_store;
+pub mod spill_store;
 pub mod vector;
 
 pub use changelog::InMemoryChangeLog;
@@ -52,4 +54,5 @@ pub use graph::InMemoryGraphStore;
 pub use llm::{ScriptedLlm, StubLlm};
 pub use object_store::InMemoryObjectStore;
 pub use repo::InMemoryMemoryRepository;
+pub use session_store::InMemorySessionPersistence;
 pub use vector::InMemoryVectorIndex;

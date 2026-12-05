@@ -1,7 +1,7 @@
-import type { CloudMemoryCommand, CloudMemoryResponse } from './cloudMemoryClient';
-import type { ProjectKnowledgeScope } from './projectKnowledgeClient';
-import { isRecord, projectKnowledgeError } from './projectKnowledgeClient';
-import { parseMemoryV2 } from './cloudMemoryProjection';
+import type { CloudMemoryCommand, CloudMemoryResponse } from './packageContract/cloudMemoryClient';
+import type { ProjectKnowledgeScope } from './packageContract/projectKnowledgeClient';
+import { isRecord, projectKnowledgeError } from './packageContract/projectKnowledgeClient';
+import { parseMemoryV2 } from './packageContract/cloudMemoryProjection';
 
 export function requireCloudMemoryResponse<C extends CloudMemoryCommand>(
   value: unknown,

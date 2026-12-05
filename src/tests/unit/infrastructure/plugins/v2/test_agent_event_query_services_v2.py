@@ -12,15 +12,17 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.plugins.v2.agent_event_query_services import (
+from plugins.business.agent.backend.builtin.agent_event_query_application import (
     AGENT_EVENT_QUERY_MODULE_V2,
     AGENT_EVENT_QUERY_REDIS_INJECT_V2,
     AGENT_EVENT_QUERY_REPOSITORIES_INJECT_V2,
-    AGENT_EVENT_QUERY_REPOSITORY_PROVIDER_MODULE_V2,
     AGENT_EVENT_QUERY_SERVICE_V2,
     AgentEventQueryResolverV2,
     AgentEventQueryServiceV2,
+)
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.plugins.v2.agent_event_query_provider import (
+    AGENT_EVENT_QUERY_REPOSITORY_PROVIDER_MODULE_V2,
 )
 from src.infrastructure.plugins.v2.boundary import OPERATION_DB_SESSION_SERVICE_V2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2

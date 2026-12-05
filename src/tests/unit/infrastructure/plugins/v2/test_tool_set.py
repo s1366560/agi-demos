@@ -10,10 +10,19 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.core.react_agent_stream_mixin import (
+from plugins.business.agent.backend.builtin.tool_set import (
+    PREPARED_TOOL_PROVIDER_SERVICE_V2,
+    TOOL_SET_MODULE_V2,
+    TOOL_SET_RESOLVER_SERVICE_V2,
+    PreparedToolProviderV2,
+    ToolSetCatalogV2,
+    ToolSetResolverV2,
+    ToolSetV2,
+)
+from plugins.business.agent.engine.react.react_agent_stream_mixin import (
     _resolve_current_tools_from_runtime_v2,
 )
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.agent.plugins.selection_pipeline import (
     ToolSelectionContext,
     ToolSelectionTraceStep,
@@ -29,15 +38,6 @@ from src.infrastructure.plugins.v2.runtime import (
     GenerationManagerV2,
     LoaderV2,
     RuntimeV2Error,
-)
-from src.infrastructure.plugins.v2.tool_set import (
-    PREPARED_TOOL_PROVIDER_SERVICE_V2,
-    TOOL_SET_MODULE_V2,
-    TOOL_SET_RESOLVER_SERVICE_V2,
-    PreparedToolProviderV2,
-    ToolSetCatalogV2,
-    ToolSetResolverV2,
-    ToolSetV2,
 )
 
 _ROOT = Path(__file__).resolve().parents[6]
@@ -322,7 +322,9 @@ def test_v2_profile_tool_contributions_do_not_read_legacy_agent_tools() -> None:
     )
 
     for filename in contribution_paths:
-        source = (_ROOT / "src/infrastructure/plugins/v2" / filename).read_text(encoding="utf-8")
+        source = (_ROOT / "plugins/business/agent/backend/builtin" / filename).read_text(
+            encoding="utf-8"
+        )
         assert "_get_current_tools" not in source, filename
 
 

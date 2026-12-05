@@ -1,4 +1,4 @@
-import { projectKnowledgeError, type ProjectKnowledgeScope } from './projectKnowledgeClient';
+import { projectKnowledgeError, type ProjectKnowledgeScope } from './packageContract/projectKnowledgeClient';
 import type {
   NativeKnowledgeProcessingQuery,
   NativeKnowledgeProcessingCommand,

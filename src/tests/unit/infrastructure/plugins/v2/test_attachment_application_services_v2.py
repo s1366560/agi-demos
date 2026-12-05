@@ -11,6 +11,13 @@ from typing import Any, cast
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.attachment_application import (
+    ATTACHMENT_APPLICATION_MODULE_V2,
+    ATTACHMENT_APPLICATION_SERVICE_V2,
+    AttachmentApplicationResolverV2,
+    AttachmentApplicationServicesV2,
+    attachment_application_service_definition_v2,
+)
 from src.application.services.attachment_service import AttachmentService
 from src.configuration.containers.agent_container import AgentContainer
 from src.configuration.di_container import DIContainer
@@ -21,17 +28,13 @@ from src.infrastructure.plugins.v2.artifact_content_gc_runtime import (
     OBJECT_STORAGE_SERVICE_V2,
     ObjectStorageServiceV2,
 )
-from src.infrastructure.plugins.v2.attachment_services import (
-    ATTACHMENT_APPLICATION_MODULE_V2,
-    ATTACHMENT_APPLICATION_SERVICE_V2,
+from src.infrastructure.plugins.v2.attachment_provider import (
     ATTACHMENT_PROVIDER_INJECT_V2,
     ATTACHMENT_PROVIDER_MODULE_V2,
     ATTACHMENT_PROVIDER_SERVICE_V2,
     ATTACHMENT_STORAGE_INJECT_V2,
-    AttachmentApplicationResolverV2,
-    AttachmentApplicationServicesV2,
     SqlAttachmentProjectAccessV2,
-    attachment_service_definitions_v2,
+    attachment_persistence_provider_definition_v2,
 )
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
@@ -96,7 +99,10 @@ async def test_resolver_builds_attachment_services_from_operation_identity_and_s
 
 
 def test_attachment_provider_precedes_consumer_in_definitions_and_profile() -> None:
-    definitions = attachment_service_definitions_v2()
+    definitions = (
+        attachment_persistence_provider_definition_v2(),
+        attachment_application_service_definition_v2(),
+    )
     document = load_profile_document_v2(_PROFILE_PATH)
     entries = {entry.module_ref: entry for entry in document.entries}
     ordered_modules = tuple(entry.module_ref for entry in document.entries)

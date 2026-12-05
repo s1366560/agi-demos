@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from plugins.business.agent.backend.builtin.task_session_application import (
+    TaskSessionApplicationServicesV2,
+    _stable_id,
+)
 from src.configuration.workspace_core import WorkspaceCoreSettings
+from src.infrastructure.adapters.primary.web import workspace_core_task_sessions
 from src.infrastructure.adapters.primary.web.dependencies import get_current_user
 from src.infrastructure.adapters.primary.web.workspace_core_task_sessions import (
-    _complete_platform_saga,
-    _new_conversation,
-    _stable_id,
     register_task_session_routes,
 )
 from src.infrastructure.adapters.secondary.persistence.database import get_db
@@ -30,6 +34,13 @@ from src.infrastructure.adapters.secondary.persistence.models import (
     Tenant,
     User,
     UserProject,
+)
+from src.infrastructure.plugins.v2.task_session_provider import (
+    SqlTaskSessionProjectAccessV2,
+    SqlTaskSessionSagaRepositoryV2,
+    TaskSessionRepositoriesV2,
+    _complete_platform_saga,
+    _new_conversation,
 )
 from src.infrastructure.workspace_core.client import (
     WorkspaceCoreClient,
@@ -215,6 +226,35 @@ def _body(*, content: str = "Review the release") -> dict[str, object]:
             ],
         },
     }
+
+
+@asynccontextmanager
+async def _task_session_authority(
+    *,
+    request: Request,
+    current_user: object,
+    db: AsyncSession,
+) -> AsyncIterator[SimpleNamespace]:
+    _ = current_user
+    session = cast("Any", db)
+    repositories = TaskSessionRepositoriesV2(
+        project_access=SqlTaskSessionProjectAccessV2(db=session),
+        sagas=SqlTaskSessionSagaRepositoryV2(db=session),
+    )
+    app_state = request.app.state
+    yield SimpleNamespace(
+        services=TaskSessionApplicationServicesV2(repositories=repositories),
+        core_client_factory=lambda: app_state.workspace_core_client,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _use_test_authority(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        workspace_core_task_sessions,
+        "task_session_application_authority_v2",
+        _task_session_authority,
+    )
 
 
 @pytest.mark.unit

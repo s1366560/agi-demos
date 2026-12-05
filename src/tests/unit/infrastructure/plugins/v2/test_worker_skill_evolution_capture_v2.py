@@ -8,8 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.adapters.secondary.persistence import database as persistence_database
 from src.infrastructure.agent.plugins.skill_evolution.models import SkillEvolutionSession
-from src.infrastructure.plugins.v2 import artifact_content_gc_runtime
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_host import (
@@ -32,7 +32,7 @@ async def test_admitted_worker_capture_is_durable_but_cannot_start_scheduler(
     test_engine, monkeypatch, scoped
 ):
     sessions = async_sessionmaker(test_engine, expire_on_commit=False)
-    monkeypatch.setattr(artifact_content_gc_runtime, "async_session_factory", sessions)
+    monkeypatch.setattr(persistence_database, "async_session_factory", sessions)
     host = PlatformPluginRuntimeHostV2(builtin_runtime_definitions_v2())
     publication = await host.bootstrap(
         profile_path=ROOT / "config/plugin-profiles/memstack-default.v2.yaml",
@@ -43,7 +43,17 @@ async def test_admitted_worker_capture_is_durable_but_cannot_start_scheduler(
             (
                 lambda document: replace(
                     document,
-                    entries=tuple(replace(entry, scope=SCOPE) for entry in document.entries),
+                    entries=tuple(
+                        replace(
+                            entry,
+                            scope=SCOPE,
+                            # The preset is root-only; this fixture projects all rows to a session.
+                            config={k: v for k, v in entry.config.items() if k != "preset"}
+                            if entry.entry_id == "builtin-agent-definition-workspace-planner"
+                            else entry.config,
+                        )
+                        for entry in document.entries
+                    ),
                 )
             )
             if scoped

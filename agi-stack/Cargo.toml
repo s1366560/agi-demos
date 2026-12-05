@@ -16,6 +16,7 @@ members = [
     "crates/adapters-neo4j",
     "crates/adapters-redis",
     "crates/adapters-s3",
+    "crates/adapters-external-spill",
     "crates/adapters-mcp",
     "crates/adapters-docker",
     "crates/adapters-smtp",

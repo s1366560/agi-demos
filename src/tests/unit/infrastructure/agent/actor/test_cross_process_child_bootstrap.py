@@ -17,6 +17,9 @@ from typing import Any
 import pytest
 from sqlalchemy import Column, MetaData, String, Table, delete, inspect, text
 
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    agent_worker_redis_runtime_factory_v2,
+)
 from src.domain.model.agent.spawn_mode import SpawnMode
 from src.domain.ports.services.agent_message_bus_port import AgentMessageType
 from src.infrastructure.adapters.secondary.messaging.redis_agent_message_bus import (
@@ -33,9 +36,6 @@ from src.infrastructure.adapters.secondary.persistence.models import (
 )
 from src.infrastructure.agent.orchestration.bootstrap_failure_settlement import _owners
 from src.infrastructure.agent.orchestration.redis_spawn_manager import RedisSpawnManager
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
-    agent_worker_redis_runtime_factory_v2,
-)
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 
 pytestmark = pytest.mark.unit

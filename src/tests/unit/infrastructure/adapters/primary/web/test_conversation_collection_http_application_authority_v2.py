@@ -216,7 +216,7 @@ async def test_create_custom_agent_uses_bound_operation_and_clears_it(
         return registry
 
     monkeypatch.setattr(
-        "src.infrastructure.plugins.v2.agent_persisted_definition._build_agent_registry_v2",
+        "plugins.business.agent.backend.builtin.agent_persisted_definition._build_agent_registry_v2",
         build_registry,
     )
     save = AsyncMock(side_effect=lambda conversation: conversation)

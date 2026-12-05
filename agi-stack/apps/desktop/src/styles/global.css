@@ -6,3 +6,5 @@
 @import './chrome.css';
 @import './base.css';
 @import '../app-shell.css';
+@import './sessionReview.css';
+@import './artifactLifecycle.css';

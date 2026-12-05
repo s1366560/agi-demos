@@ -9,6 +9,11 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.tenant_skill_config_application import (
+    TENANT_SKILL_CONFIG_APPLICATION_MODULE_V2,
+    TENANT_SKILL_CONFIG_APPLICATION_SERVICE_V2,
+    TenantSkillConfigApplicationResolverV2,
+)
 from src.configuration.containers.agent_container import AgentContainer
 from src.configuration.di_container import DIContainer
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
@@ -18,11 +23,8 @@ from src.infrastructure.plugins.v2.composer import compose_profile_v2, load_prof
 from src.infrastructure.plugins.v2.protocol import parse_plugin_manifest_v2
 from src.infrastructure.plugins.v2.runtime import LoaderV2, OperationContextV2, RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_host import PlatformPluginRuntimeHostV2
-from src.infrastructure.plugins.v2.tenant_skill_config_services import (
-    TENANT_SKILL_CONFIG_APPLICATION_MODULE_V2,
-    TENANT_SKILL_CONFIG_APPLICATION_SERVICE_V2,
+from src.infrastructure.plugins.v2.tenant_skill_config_provider import (
     TENANT_SKILL_CONFIG_PROVIDER_MODULE_V2,
-    TenantSkillConfigApplicationResolverV2,
 )
 
 pytestmark = pytest.mark.unit

@@ -69,24 +69,16 @@ test('math presentation inherits message color and constrains display overflow',
   assert.match(stylesSource, /\.markdown-content \.katex-display[\s\S]*max-width:\s*100%/);
 });
 
-test('math QA covers lazy, valid, incomplete, code, theme, and narrow states', () => {
-  assert.match(qaSource, /Plain Markdown/);
-  assert.match(qaSource, /Valid math/);
-  assert.match(qaSource, /Incomplete math/);
-  assert.match(qaSource, /Code dollar/);
-  assert.match(qaSource, /Toggle theme/);
-  assert.match(qaSource, /Toggle narrow/);
-  assert.match(qaSource, /data-testid="math-qa-scenario"/);
+test('host chrome does not ship the removed math QA page', () => {
+  assert.equal(
+    existsSync(new URL('../src/qa/MarkdownMathRenderingQa.tsx', import.meta.url)),
+    false,
+  );
 });
 
-test('shared Markdown QA exposes external, restricted, and blocked link fixtures', () => {
-  assert.match(qaSource, /onClick=\{\(\) => setScenario\('links'\)\}/);
-  assert.match(qaSource, /\[HTTPS documentation\]\(https:\/\/docs\.example\.test/);
-  assert.match(qaSource, /\[Loopback HTTP\]\(http:\/\/127\.0\.0\.1:5173/);
-  assert.match(qaSource, /\[Restricted HTTP\]\(http:\/\/docs\.example\.test/);
-  assert.match(qaSource, /\[Relative route\]\(\/relative\/path\)/);
-  assert.match(qaSource, /\[Unsafe protocol\]\(javascript:alert\(1\)\)/);
-  assert.match(qaSource, /\[Formatted \*\*documentation\*\*\]/);
+test('host markdown link policy stays in the transcript model', () => {
+  assert.match(readSource('features/chat/markdownLinkModel.ts'), /https:/);
+  assert.doesNotMatch(readSource('features/chat/ChatTranscript.tsx'), /javascript:/);
 });
 
 test('desktop declares the same direct math rendering dependencies as Web', () => {

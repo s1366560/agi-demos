@@ -22,6 +22,12 @@ from fastapi import (
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, model_validator
 
+from plugins.business.agent.backend.builtin.attachment_application import (
+    AttachmentAccessDeniedV2,
+    AttachmentNotFoundV2,
+    AttachmentProjectAccessDeniedV2,
+    AttachmentServiceErrorV2,
+)
 from src.domain.model.agent.attachment import (
     DEFAULT_PART_SIZE,
     Attachment,
@@ -34,12 +40,6 @@ from src.infrastructure.adapters.primary.web.attachment_application_authority_v2
     attachment_application_authority_dependency_v2,
 )
 from src.infrastructure.i18n import gettext as _
-from src.infrastructure.plugins.v2.attachment_services import (
-    AttachmentAccessDeniedV2,
-    AttachmentNotFoundV2,
-    AttachmentProjectAccessDeniedV2,
-    AttachmentServiceErrorV2,
-)
 
 logger = logging.getLogger(__name__)
 

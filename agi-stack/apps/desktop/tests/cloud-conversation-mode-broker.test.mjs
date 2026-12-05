@@ -69,7 +69,10 @@ test('native conversation mode rejects unsupported fields and malformed values b
 test('native conversation mode rejects query project mismatch before PATCH delivery', async () => {
   const f = fixture();
   await assert.rejects(f.request({ workspace_id: 'workspace-one' }, { path: path.replace('project-one', 'project-other') }), /scope mismatch/);
-  assert.deepEqual(f.calls.map((c) => c.path), ['/api/v1/workspace-context']);
+  assert.deepEqual(f.calls.map((call) => call.path), [
+    '/api/v1/workspace-context',
+    '/api/v1/projects/project-other?tenant_id=tenant-one',
+  ]);
 });
 test('native conversation mode rejects unrelated mutation or binary transport envelopes', async () => {
   for (const extra of [{ mutation: { idempotency_key: 'key' } }, { response: { kind: 'binary', max_bytes: 10 } }, { method: 'POST' }]) {

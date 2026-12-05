@@ -1,4 +1,4 @@
-import type { ProjectKnowledgeScope } from './projectKnowledgeClient';
+import type { ProjectKnowledgeScope } from './packageContract/projectKnowledgeClient';
 import type {
   NativeKnowledgeScope,
   NativeKnowledgeRequestMap,

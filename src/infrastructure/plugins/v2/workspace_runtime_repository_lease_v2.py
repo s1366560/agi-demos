@@ -17,7 +17,7 @@ from src.domain.ports.repositories.agent_repository import (
     ConversationRepository,
 )
 
-from .agent_event_query_services import (
+from .agent_event_query_provider import (
     AGENT_EVENT_QUERY_REPOSITORY_PROVIDER_SERVICE_V2,
     AgentEventQueryRepositoryFactoryProtocolV2,
 )

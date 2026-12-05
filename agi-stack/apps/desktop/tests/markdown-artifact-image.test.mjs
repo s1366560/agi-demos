@@ -213,12 +213,9 @@ test('desktop Markdown image rendering is conversation-scoped and fetches into r
   assert.doesNotMatch(indexSource, /img-src[^;]*https:/);
 });
 
-test('deterministic QA covers live, replay, unsafe, non-image, and narrow states', () => {
-  const qaSource = readOptionalSource('qa/MarkdownArtifactImageQa.tsx');
-  assert.match(qaSource, /Live pending/);
-  assert.match(qaSource, /Live ready/);
-  assert.match(qaSource, /History replay/);
-  assert.match(qaSource, /Unsafe URL/);
-  assert.match(qaSource, /Non-image MIME/);
-  assert.match(qaSource, /Toggle narrow/);
+test('host chrome does not ship the removed markdown image QA page', () => {
+  assert.equal(
+    existsSync(new URL('../src/qa/MarkdownArtifactImageQa.tsx', import.meta.url)),
+    false,
+  );
 });

@@ -1,0 +1,40 @@
+name: Agent chat page
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop, codex/shared-plugin-runtimes]
+
+permissions:
+  contents: read
+
+jobs:
+  digest:
+    name: Rebuild signed chat page
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Install page build dependencies
+        working-directory: plugins/business/agent/ui/signed
+        run: npm ci --no-audit --no-fund
+
+      - name: Rebuild from source and compare the signed digest
+        run: |
+          set -euo pipefail
+          node plugins/business/agent/ui/signed/build.mjs
+          git diff --exit-code -- \
+            plugins/business/agent/ui/chat-web.js \
+            plugins/business/agent/ui/chat-web.css \
+            plugins/business/agent/ui/web-dashboard.js \
+            plugins/business/agent/ui/web-dashboard.css \
+            plugins/business/agent/contributions.json

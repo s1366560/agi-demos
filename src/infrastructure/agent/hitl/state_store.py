@@ -328,7 +328,7 @@ async def get_hitl_state_store() -> HITLStateStore:
     Returns:
         Configured HITLStateStore instance
     """
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         current_agent_worker_redis_client_v2,
     )
 

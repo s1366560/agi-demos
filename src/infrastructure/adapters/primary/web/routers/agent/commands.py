@@ -7,14 +7,14 @@ import logging
 
 from fastapi import APIRouter, Depends, Query
 
+from plugins.business.agent.backend.builtin.agent_commands import (
+    current_generation_agent_command_catalog_v2,
+)
 from src.infrastructure.adapters.primary.web.dependencies import (
     get_current_user,
 )
 from src.infrastructure.adapters.secondary.persistence.models import User
 from src.infrastructure.agent.commands.types import CommandCategory, CommandScope
-from src.infrastructure.plugins.v2.agent_commands import (
-    current_generation_agent_command_catalog_v2,
-)
 
 from .schemas import (
     CommandArgInfo,

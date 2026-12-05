@@ -7,6 +7,16 @@ from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import NoReturn
 
+from plugins.business.agent.backend.builtin.sisyphus_runtime import (
+    SISYPHUS_AFTER_TOOL_EXECUTE_MODULE_V2,
+    SISYPHUS_BEFORE_REQUEST_MODULE_V2,
+    SISYPHUS_SESSION_START_MODULE_V2,
+)
+from plugins.business.agent.backend.builtin.workspace_runtime import (
+    WORKSPACE_AFTER_TOOL_EXECUTE_MODULE_V2,
+    WORKSPACE_BEFORE_REQUEST_MODULE_V2,
+    WORKSPACE_SESSION_START_MODULE_V2,
+)
 from src.domain.model.agent.config.tenant_agent_config import RuntimeHookConfig
 from src.domain.model.plugins.generated_v2 import ProfileEntryV2, ScopeKindV2, ScopeV2
 
@@ -17,16 +27,6 @@ from .agent_events import (
     TOOLS_AFTER_EXECUTE_EVENT_V2,
 )
 from .composer import ProfileDocumentV2
-from .sisyphus_runtime import (
-    SISYPHUS_AFTER_TOOL_EXECUTE_MODULE_V2,
-    SISYPHUS_BEFORE_REQUEST_MODULE_V2,
-    SISYPHUS_SESSION_START_MODULE_V2,
-)
-from .workspace_runtime import (
-    WORKSPACE_AFTER_TOOL_EXECUTE_MODULE_V2,
-    WORKSPACE_BEFORE_REQUEST_MODULE_V2,
-    WORKSPACE_SESSION_START_MODULE_V2,
-)
 
 
 class RuntimeHookProjectionV2Error(ValueError):

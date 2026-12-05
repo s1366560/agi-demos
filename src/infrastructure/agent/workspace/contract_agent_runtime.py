@@ -11,12 +11,12 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from src.infrastructure.plugins.v2.agent_event_query_services import (
+from plugins.business.agent.backend.builtin.agent_turn_services import AgentTurnStreamProtocolV2
+from src.infrastructure.plugins.v2.agent_event_query_contract import (
     AGENT_EVENT_QUERY_SERVICE_V2,
     AgentEventQueryResolverProtocolV2,
 )
 from src.infrastructure.plugins.v2.agent_turn_projection import current_agent_turn_service_v2
-from src.infrastructure.plugins.v2.agent_turn_services import AgentTurnStreamProtocolV2
 from src.infrastructure.plugins.v2.artifact_content_gc_runtime import (
     ASYNC_SESSION_FACTORY_SERVICE_V2,
 )

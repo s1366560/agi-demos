@@ -195,12 +195,12 @@ test('execution summary emits the artifact-count metric exactly once', () => {
   );
 });
 
-test('artifact references remain bounded and have a deterministic browser QA route', () => {
+test('host chrome keeps artifact reference styles and does not ship the removed QA page', () => {
   assert.match(stylesSource, /\.assistant-artifact-references/);
   assert.match(stylesSource, /\.assistant-artifact-reference[\s\S]*max-width:\s*100%/);
   assert.match(stylesSource, /\.assistant-artifact-reference:focus-visible/);
-  assert.match(qaSource, /Agent timeline/);
-  assert.match(qaSource, /Workspace message/);
-  assert.match(qaSource, /Artifact-only/);
-  assert.match(qaSource, /Toggle narrow/);
+  assert.equal(
+    existsSync(new URL('../src/qa/AssistantArtifactReferencesQa.tsx', import.meta.url)),
+    false,
+  );
 });

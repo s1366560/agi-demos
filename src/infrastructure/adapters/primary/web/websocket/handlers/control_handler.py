@@ -10,6 +10,9 @@ import redis.asyncio as redis
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import exists, select
 
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    current_agent_worker_redis_client_v2,
+)
 from src.domain.model.agent.tool_policy import ControlMessageType
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.domain.ports.agent.control_channel_port import ControlMessage
@@ -33,9 +36,6 @@ from src.infrastructure.adapters.secondary.persistence.models import (
 )
 from src.infrastructure.agent.subagent.control_channel import RedisControlChannel
 from src.infrastructure.i18n import gettext as _
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
-    current_agent_worker_redis_client_v2,
-)
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     OPERATION_IDENTITY_SERVICE_V2,

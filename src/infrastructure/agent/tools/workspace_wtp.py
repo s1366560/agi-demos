@@ -111,7 +111,7 @@ def _supervisor_only_terminal_path() -> bool:
 
 def _current_agent_orchestrator_v2() -> AgentOrchestrator:
     """Resolve the orchestrator owned by the pinned V2 operation."""
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         current_agent_orchestrator_v2,
     )
 

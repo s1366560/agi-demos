@@ -209,13 +209,12 @@ test('artifact card exposes safe download and uses the scoped Blob image preview
   assert.doesNotMatch(componentSource, /refreshArtifact|refreshUrl|openCanvas|Canvas/);
 });
 
-test('artifact card styles and deterministic QA cover all lifecycle states', () => {
+test('host chrome keeps artifact card styles and does not ship the removed QA page', () => {
   assert.match(stylesSource, /\.artifact-timeline-card/);
   assert.match(stylesSource, /\.artifact-timeline-image/);
   assert.match(stylesSource, /max-width:\s*100%/);
-  assert.match(qaSource, /Created/);
-  assert.match(qaSource, /Ready image/);
-  assert.match(qaSource, /Error/);
-  assert.match(qaSource, /Unsafe URL/);
-  assert.match(qaSource, /Toggle narrow/);
+  assert.equal(
+    existsSync(new URL('../src/qa/ArtifactTimelineCardQa.tsx', import.meta.url)),
+    false,
+  );
 });

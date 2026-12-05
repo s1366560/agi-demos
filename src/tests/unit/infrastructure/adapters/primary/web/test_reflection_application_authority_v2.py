@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from inspect import signature
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -15,10 +14,8 @@ from starlette.requests import Request
 
 from src.domain.model.plugins.generated_v2 import ScopeKindV2
 from src.infrastructure.adapters.primary.web.reflection_application_authority_v2 import (
-    ReflectionApplicationAuthorityV2,
     reflection_application_authority_dependency_v2,
 )
-from src.infrastructure.adapters.primary.web.routers import reflection
 from src.infrastructure.adapters.secondary.persistence.models import User
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
@@ -127,93 +124,41 @@ async def test_authority_fails_closed_without_a_pinned_generation(
     assert error.value.code == "generation_not_pinned"
 
 
-@pytest.mark.parametrize(
-    "handler",
-    (reflection.list_playbooks, reflection.list_reflection_verdicts),
-)
-def test_reflection_handlers_require_only_the_v2_application_authority(handler: object) -> None:
-    parameters = signature(handler).parameters
-    parameter = parameters["reflection_application"]
+async def test_package_playbooks_use_bound_scope_and_existing_membership(monkeypatch) -> None:
+    from contextlib import asynccontextmanager
 
-    assert parameter.default.dependency is reflection_application_authority_dependency_v2
-    assert parameter.annotation in {
-        "ReflectionApplicationAuthorityV2",
-        ReflectionApplicationAuthorityV2,
-    }
-    assert "db" not in parameters
+    from plugins.business.automation.backend import playbook_operation
+    from src.host.operations.application_commands import PackageOperationContext
+    from src.infrastructure.plugins.v2.signed_optional_business_v2 import ScopeBindingV2
 
-
-def test_reflection_router_removes_static_sql_dependencies() -> None:
-    assert "get_db" not in vars(reflection)
-    assert "SqlPlaybookRepository" not in vars(reflection)
-    assert "SqlReflectionVerdictRepository" not in vars(reflection)
-
-
-async def test_list_playbooks_reads_membership_and_repository_from_authority() -> None:
-    membership = SimpleNamespace(contains=AsyncMock(return_value=True))
-    playbooks = SimpleNamespace(
-        find_by_project=AsyncMock(
-            return_value=[
-                SimpleNamespace(
-                    id="playbook-a",
-                    project_id="project-a",
-                    name="Recover",
-                    status=SimpleNamespace(value="active"),
-                    trigger=SimpleNamespace(
-                        description="Repeated failure",
-                        friction_kinds=("test",),
-                        lane_transitions=(("plan", "execute"),),
-                    ),
-                    steps=(
-                        SimpleNamespace(order=1, instruction="Inspect", rationale="Find cause"),
-                    ),
-                    hit_count=2,
-                    last_used_at=None,
-                    created_at=SimpleNamespace(isoformat=lambda: "2026-08-23T00:00:00+00:00"),
-                    updated_at=SimpleNamespace(isoformat=lambda: "2026-08-23T00:01:00+00:00"),
-                )
-            ]
-        )
-    )
-    authority = SimpleNamespace(
-        services=SimpleNamespace(
-            membership=membership,
-            playbooks=playbooks,
-            verdicts=SimpleNamespace(),
-        )
+    membership = AsyncMock(return_value=True)
+    lookup = AsyncMock(return_value=[])
+    ctx = PackageOperationContext(
+        request=_request(),
+        db=AsyncSession(),
+        user=cast(User, SimpleNamespace(id="user-a")),
+        scope=ScopeBindingV2(tenant_id="signed-tenant", project_id="signed-project"),
     )
 
-    response = await reflection.list_playbooks(
-        project_id="project-a",
-        limit=25,
-        current_user=cast(User, SimpleNamespace(id="user-a")),
-        reflection_application=authority,
-    )
-
-    assert response.items[0].id == "playbook-a"
-    assert response.items[0].trigger["lane_transitions"] == [["plan", "execute"]]
-    membership.contains.assert_awaited_once_with(user_id="user-a", project_id="project-a")
-    playbooks.find_by_project.assert_awaited_once_with("project-a", limit=25)
-
-
-async def test_reflection_handler_rejects_a_non_member_before_repository_access() -> None:
-    membership = SimpleNamespace(contains=AsyncMock(return_value=False))
-    verdicts = SimpleNamespace(list_for_project=AsyncMock())
-    authority = SimpleNamespace(
-        services=SimpleNamespace(
-            membership=membership,
-            playbooks=SimpleNamespace(),
-            verdicts=verdicts,
-        )
-    )
-
-    with pytest.raises(HTTPException) as error:
-        await reflection.list_reflection_verdicts(
-            project_id="project-a",
-            limit=10,
-            current_user=cast(User, SimpleNamespace(id="user-a")),
-            reflection_application=authority,
+    @asynccontextmanager
+    async def authority(request, user, db, scope):
+        assert scope.project_id == "signed-project" and scope.tenant_id == "signed-tenant"
+        yield SimpleNamespace(
+            services=SimpleNamespace(
+                membership=SimpleNamespace(contains=membership),
+                playbooks=SimpleNamespace(find_by_project=lookup),
+            )
         )
 
-    assert error.value.status_code == 403
-    verdicts.list_for_project.assert_not_awaited()
+    monkeypatch.setattr(playbook_operation, "reflection_authority", authority)
+    async with ctx.db:
+        assert await playbook_operation.read_playbooks(ctx, {}, None) == {"items": []}
+        lookup.assert_awaited_once_with("signed-project", limit=200)
+        membership.return_value = False
+        with pytest.raises(HTTPException) as denied:
+            await playbook_operation.read_playbooks(ctx, {}, None)
+        assert denied.value.status_code == 403
+        with pytest.raises(HTTPException) as other:
+            await playbook_operation.read_playbooks(ctx, {"project_id": "other"}, None)
+        assert other.value.status_code == 422
+        assert lookup.await_count == 1

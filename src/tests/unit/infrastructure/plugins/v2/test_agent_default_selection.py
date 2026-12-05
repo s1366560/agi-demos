@@ -10,17 +10,17 @@ from unittest.mock import patch
 
 import pytest
 
-from src.application.services.agent.runtime_bootstrapper import AgentRuntimeBootstrapper
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.sisyphus.builtin_agent import BUILTIN_ALL_ACCESS_ID
-from src.infrastructure.plugins.v2.agent_default_selection import (
+from plugins.business.agent.backend.builtin.agent_default_selection import (
     AGENT_DEFAULT_SELECTION_MODULE_V2,
     AGENT_DEFAULT_SELECTION_SERVICE_V2,
     AgentDefaultSelectionResolutionV2,
 )
-from src.infrastructure.plugins.v2.agent_definition import (
+from plugins.business.agent.backend.builtin.agent_definition import (
     AGENT_DEFINITION_CONTRIBUTION_MODULE_V2,
 )
+from src.application.services.agent.runtime_bootstrapper import AgentRuntimeBootstrapper
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.agent.sisyphus.builtin_agent import BUILTIN_ALL_ACCESS_ID
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
 from src.infrastructure.plugins.v2.composer import compose_profile_v2, load_profile_document_v2

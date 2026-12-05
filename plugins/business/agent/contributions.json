@@ -1,0 +1,2217 @@
+{
+  "schema": "memstack.plugin.contributions/2",
+  "generation": 1,
+  "scope": {
+    "kind": "shared"
+  },
+  "events": {
+    "emits": [
+      {
+        "event": "agent.project.status",
+        "mode": "emit",
+        "payload_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "required": [
+            "type",
+            "data"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "status_update"
+              ]
+            },
+            "data": {
+              "type": "object"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "event_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "null"
+        }
+      },
+      {
+        "event": "agent.project.lifecycle",
+        "mode": "emit",
+        "payload_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "required": [
+            "type",
+            "data"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "lifecycle_state_change"
+              ]
+            },
+            "data": {
+              "type": "object"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "event_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "null"
+        }
+      },
+      {
+        "event": "agent.project.sandbox",
+        "mode": "emit",
+        "payload_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "required": [
+            "type",
+            "data"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "sandbox_event",
+                "sandbox_state_change"
+              ]
+            },
+            "data": {
+              "type": "object"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "event_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "null"
+        }
+      }
+    ],
+    "handles": []
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false
+  },
+  "subagents": [
+    {
+      "id": "skill-format-reviewer",
+      "name": "Skill format reviewer",
+      "description": "Review the structure of a supplied SKILL.md document.",
+      "instructions": "Use the package validation tool on the SKILL.md text supplied by the requester. Report its structural errors and warnings with the affected fields. If the document is missing, request its contents.",
+      "tools": [
+        "validate_skill"
+      ],
+      "permissions": [
+        "subagents.register"
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "validate_skill",
+      "abi": "mcp.stdio",
+      "description": "Check one SKILL.md document and return structural validation errors and warnings.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 32768
+          },
+          "strict": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "is_valid": {
+            "type": "boolean"
+          },
+          "skill_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "error_count": {
+            "type": "integer"
+          },
+          "warning_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "is_valid",
+          "skill_name",
+          "errors",
+          "warnings",
+          "error_count",
+          "warning_count"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [
+        "tools.execute"
+      ]
+    },
+    {
+      "name": "execution_statistics",
+      "abi": "mcp.stdio",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "tool_counts": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "status_counts": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "time_buckets": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "average_duration_ms": {
+            "type": "number"
+          },
+          "completed_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "failed_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000
+          }
+        },
+        "required": [
+          "tool_counts",
+          "status_counts",
+          "time_buckets",
+          "average_duration_ms",
+          "completed_count",
+          "failed_count"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [
+        "tools.execute"
+      ]
+    },
+    {
+      "name": "react_loop",
+      "abi": "mcp.stdio",
+      "description": "Select the next ReAct operation from the turn continuation.",
+      "permissions": [
+        "agent.loop.drive",
+        "tools.execute"
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "phase": {
+            "type": "string",
+            "enum": [
+              "start",
+              "stepped",
+              "judged",
+              "observed",
+              "restart"
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "continue",
+              "stop",
+              "complete",
+              "compact"
+            ]
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "phase",
+          "outcome",
+          "steps"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "step",
+              "judge",
+              "observe",
+              "finish",
+              "stop"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    {
+      "name": "agent.chat-list",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-list command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.list"
+      ]
+    },
+    {
+      "name": "agent.chat-create",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-create command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.create"
+      ]
+    },
+    {
+      "name": "agent.chat-history",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-history command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.history"
+      ]
+    },
+    {
+      "name": "agent.chat-turn",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-turn command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.turn"
+      ]
+    },
+    {
+      "name": "agent.chat-follow",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-follow command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.follow"
+      ]
+    },
+    {
+      "name": "agent.chat-cancel",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-cancel command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.cancel"
+      ]
+    },
+    {
+      "name": "agent.chat-rename",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-rename command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.rename"
+      ]
+    },
+    {
+      "name": "agent.chat-interactions",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-interactions command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.interactions"
+      ]
+    },
+    {
+      "name": "agent.chat-respond",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-respond command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.respond"
+      ]
+    },
+    {
+      "name": "agent.chat-upload",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-upload command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.attachments"
+      ]
+    },
+    {
+      "name": "agent.chat-attached-turn",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-attached-turn command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.attachments.turn"
+      ]
+    },
+    {
+      "name": "agent.activity-list",
+      "abi": "mcp.stdio",
+      "description": "Run the signed activity-list command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.activity.read"
+      ]
+    },
+    {
+      "name": "agent.activity-mark",
+      "abi": "mcp.stdio",
+      "description": "Run the signed activity-mark command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.activity.receipts"
+      ]
+    },
+    {
+      "name": "agent.review-latest",
+      "abi": "mcp.stdio",
+      "description": "Run the signed review-latest command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.review.latest"
+      ]
+    },
+    {
+      "name": "agent.review-details",
+      "abi": "mcp.stdio",
+      "description": "Run the signed review-details command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.review.details"
+      ]
+    },
+    {
+      "name": "agent.dashboard-read",
+      "abi": "mcp.stdio",
+      "description": "Run the signed dashboard-read command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.dashboard.read"
+      ]
+    },
+    {
+      "name": "agent.dashboard-trace",
+      "abi": "mcp.stdio",
+      "description": "Run the signed dashboard-trace command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.dashboard.trace"
+      ]
+    },
+    {
+      "name": "agent.dashboard-configure",
+      "abi": "mcp.stdio",
+      "description": "Run the signed dashboard-configure command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.dashboard.configure"
+      ]
+    },
+    {
+      "name": "agent.chat-composer-read",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-composer-read command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.composer.read"
+      ]
+    },
+    {
+      "name": "agent.chat-composer-save",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-composer-save command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.composer.save"
+      ]
+    },
+    {
+      "name": "agent.chat-models",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-models command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.composer.models"
+      ]
+    },
+    {
+      "name": "agent.chat-project-context",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-project-context command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.composer.context"
+      ]
+    },
+    {
+      "name": "agent.chat-save-template",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-save-template command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.templates.save"
+      ]
+    },
+    {
+      "name": "agent.chat-canvas-files",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-canvas-files command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.canvas.files"
+      ]
+    },
+    {
+      "name": "agent.chat-welcome",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-welcome command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.composer.welcome"
+      ]
+    },
+    {
+      "name": "agent.chat-lifecycle-control",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-lifecycle-control command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.lifecycle.control"
+      ]
+    },
+    {
+      "name": "agent.chat-voice-authorize",
+      "abi": "mcp.stdio",
+      "description": "Run the signed chat-voice-authorize command outside the host process.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.voice.authorize"
+      ]
+    },
+    {
+      "name": "agent.tenant-session-list",
+      "abi": "mcp.stdio",
+      "description": "List this caller's sessions in the tenant.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.list"
+      ]
+    },
+    {
+      "name": "agent.tenant-session-create",
+      "abi": "mcp.stdio",
+      "description": "Create a session in a project of this tenant.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.create"
+      ]
+    },
+    {
+      "name": "agent.tenant-session-open",
+      "abi": "mcp.stdio",
+      "description": "Open one session the caller owns in this tenant.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.history"
+      ]
+    },
+    {
+      "name": "agent.chat-socket",
+      "abi": "mcp.stdio",
+      "description": "Stream and address the signed chat socket for this project.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.chat.socket"
+      ]
+    },
+    {
+      "name": "agent.subagent-control",
+      "abi": "mcp.stdio",
+      "description": "Control subagents admitted for this tenant and project.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.subagent.control"
+      ]
+    },
+    {
+      "name": "agent.sandbox-bytes",
+      "abi": "mcp.stdio",
+      "description": "Read sandbox bytes and project sandbox state for the admitted project.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.sandbox.bytes"
+      ]
+    },
+    {
+      "name": "agent.plan-read",
+      "abi": "mcp.stdio",
+      "description": "Read the plan mode and tasks of a conversation in this project.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.plan.read"
+      ]
+    },
+    {
+      "name": "agent.definitions",
+      "abi": "mcp.stdio",
+      "description": "Read and update agent definitions for the admitted tenant.",
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.definitions"
+      ]
+    },
+    {
+      "name": "agent.event-replay",
+      "abi": "mcp.stdio",
+      "description": "Read a byte-bounded replay page for a conversation in the admitted project.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "conversation_id"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "from_time_us": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "from_counter": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "events",
+          "has_more"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "maxItems": 10000,
+            "items": {
+              "type": "object",
+              "required": [
+                "message_id",
+                "event_time_us",
+                "event_counter",
+                "execution_target"
+              ]
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.event_replay.read"
+      ]
+    },
+    {
+      "name": "agent.execution-status",
+      "abi": "mcp.stdio",
+      "description": "Read execution status for a conversation in the admitted project.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "conversation_id"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "include_recovery": {
+            "type": "boolean"
+          },
+          "from_time_us": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "is_running",
+          "last_event_time_us",
+          "last_event_counter",
+          "current_message_id",
+          "recovery"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "is_running": {
+            "type": "boolean"
+          },
+          "last_event_time_us": {
+            "type": "integer"
+          },
+          "last_event_counter": {
+            "type": "integer"
+          },
+          "current_message_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recovery": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.execution_status.read"
+      ]
+    },
+    {
+      "name": "agent.reflection-playbooks",
+      "abi": "mcp.stdio",
+      "description": "Run the signed reflection-playbooks command outside the host process.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.reflection.playbooks"
+      ]
+    },
+    {
+      "name": "agent.reflection-verdicts",
+      "abi": "mcp.stdio",
+      "description": "Run the signed reflection-verdicts command outside the host process.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute",
+        "app.agent.reflection.verdicts"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "id": "validate-skill",
+      "tool": "validate_skill",
+      "payload": {
+        "content": "---\nname: example\ndescription: Validate the document structure.\n---\n# Example"
+      },
+      "input_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "tools.execute"
+      ],
+      "accepts_input": true,
+      "output_schema": {
+        "type": "object"
+      },
+      "scope": "shared",
+      "host_capabilities": [],
+      "kind": "tool"
+    },
+    {
+      "id": "chat-list",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.list"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-list",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.list"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-create",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.create"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-create",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.create"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-history",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.history"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-history",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.history"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-turn",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.turn"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-turn",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.turn"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-follow",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.follow"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-follow",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.follow"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-cancel",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.cancel"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-cancel",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.cancel"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-rename",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.rename"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-rename",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.rename"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-interactions",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.interactions"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-interactions",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.interactions"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-respond",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.respond"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-respond",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.respond"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-upload",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.attachments"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-upload",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.attachments"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-attached-turn",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.attachments.turn"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-attached-turn",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.attachments.turn"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "activity-list",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.activity.read"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.activity-list",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.activity.read"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "activity-mark",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.activity.receipts"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.activity-mark",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.activity.receipts"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "review-latest",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.review.latest"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.review-latest",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.review.latest"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "review-details",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.review.details"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.review-details",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.review.details"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "dashboard-read",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "app.agent.dashboard.read"
+      ],
+      "accepts_input": true,
+      "scope": "tenant",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.dashboard-read",
+      "host_capabilities": [
+        "app.agent.dashboard.read"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "dashboard-trace",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "app.agent.dashboard.trace"
+      ],
+      "accepts_input": true,
+      "scope": "tenant",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.dashboard-trace",
+      "host_capabilities": [
+        "app.agent.dashboard.trace"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "dashboard-configure",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "app.agent.dashboard.configure"
+      ],
+      "accepts_input": true,
+      "scope": "tenant",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.dashboard-configure",
+      "host_capabilities": [
+        "app.agent.dashboard.configure"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-composer-read",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.composer.read"
+      ],
+      "scope": "project",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-composer-read",
+      "host_capabilities": [
+        "app.agent.composer.read"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-composer-save",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.composer.save"
+      ],
+      "scope": "project",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-composer-save",
+      "host_capabilities": [
+        "app.agent.composer.save"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-models",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.composer.models"
+      ],
+      "scope": "project",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-models",
+      "host_capabilities": [
+        "app.agent.composer.models"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-project-context",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.composer.context"
+      ],
+      "scope": "project",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-project-context",
+      "host_capabilities": [
+        "app.agent.composer.context"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-save-template",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.templates.save"
+      ],
+      "scope": "project",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-save-template",
+      "host_capabilities": [
+        "app.agent.templates.save"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-canvas-files",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.canvas.files"
+      ],
+      "scope": "project",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-canvas-files",
+      "host_capabilities": [
+        "app.agent.canvas.files"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-welcome",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.composer.welcome"
+      ],
+      "scope": "project",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-welcome",
+      "host_capabilities": [
+        "app.agent.composer.welcome"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-lifecycle-control",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.lifecycle.control"
+      ],
+      "scope": "project",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-lifecycle-control",
+      "host_capabilities": [
+        "app.agent.lifecycle.control"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-voice-authorize",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.voice.authorize"
+      ],
+      "scope": "project",
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-voice-authorize",
+      "host_capabilities": [
+        "app.agent.voice.authorize"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "tenant-session-list",
+      "tool": "agent.tenant-session-list",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.list"
+      ],
+      "scope": "tenant",
+      "output_schema": {
+        "type": "object"
+      },
+      "host_capabilities": [
+        "app.agent.list"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "tenant-session-create",
+      "tool": "agent.tenant-session-create",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.create"
+      ],
+      "scope": "tenant",
+      "output_schema": {
+        "type": "object"
+      },
+      "host_capabilities": [
+        "app.agent.create"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "tenant-session-open",
+      "tool": "agent.tenant-session-open",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.history"
+      ],
+      "scope": "tenant",
+      "output_schema": {
+        "type": "object"
+      },
+      "host_capabilities": [
+        "app.agent.history"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "chat-socket",
+      "subscribes": [
+        "agent.project.status",
+        "agent.project.lifecycle",
+        "agent.project.sandbox"
+      ],
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.chat.socket"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.chat-socket",
+      "scope": "project",
+      "host_capabilities": [
+        "app.agent.chat.socket"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "subagent-control",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.subagent.control"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.subagent-control",
+      "scope": "project",
+      "host_capabilities": [
+        "app.agent.subagent.control"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "sandbox-bytes",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.sandbox.bytes"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.sandbox-bytes",
+      "scope": "project",
+      "host_capabilities": [
+        "app.agent.sandbox.bytes"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "plan-read",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.plan.read"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.plan-read",
+      "scope": "project",
+      "host_capabilities": [
+        "app.agent.plan.read"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "definitions",
+      "payload": {},
+      "input_schema": {
+        "type": "object"
+      },
+      "accepts_input": true,
+      "permissions": [
+        "app.agent.definitions"
+      ],
+      "output_schema": {
+        "type": "object"
+      },
+      "tool": "agent.definitions",
+      "scope": "shared",
+      "host_capabilities": [
+        "app.agent.definitions"
+      ],
+      "kind": "guest"
+    },
+    {
+      "id": "event-replay",
+      "payload": {},
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "conversation_id"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "from_time_us": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "from_counter": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "events",
+          "has_more"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "maxItems": 10000,
+            "items": {
+              "type": "object",
+              "required": [
+                "message_id",
+                "event_time_us",
+                "event_counter",
+                "execution_target"
+              ]
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "permissions": [
+        "app.agent.event_replay.read"
+      ],
+      "host_capabilities": [
+        "app.agent.event_replay.read"
+      ],
+      "accepts_input": true,
+      "kind": "guest",
+      "scope": "project",
+      "tool": "agent.event-replay"
+    },
+    {
+      "id": "execution-status",
+      "payload": {},
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "conversation_id"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "include_recovery": {
+            "type": "boolean"
+          },
+          "from_time_us": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "is_running",
+          "last_event_time_us",
+          "last_event_counter",
+          "current_message_id",
+          "recovery"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "is_running": {
+            "type": "boolean"
+          },
+          "last_event_time_us": {
+            "type": "integer"
+          },
+          "last_event_counter": {
+            "type": "integer"
+          },
+          "current_message_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recovery": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "permissions": [
+        "app.agent.execution_status.read"
+      ],
+      "host_capabilities": [
+        "app.agent.execution_status.read"
+      ],
+      "accepts_input": true,
+      "kind": "guest",
+      "scope": "project",
+      "tool": "agent.execution-status"
+    },
+    {
+      "id": "reflection-playbooks",
+      "payload": {},
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "app.agent.reflection.playbooks"
+      ],
+      "host_capabilities": [
+        "app.agent.reflection.playbooks"
+      ],
+      "accepts_input": true,
+      "kind": "guest",
+      "scope": "project",
+      "tool": "agent.reflection-playbooks"
+    },
+    {
+      "id": "reflection-verdicts",
+      "payload": {},
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "permissions": [
+        "app.agent.reflection.verdicts"
+      ],
+      "host_capabilities": [
+        "app.agent.reflection.verdicts"
+      ],
+      "accepts_input": true,
+      "kind": "guest",
+      "scope": "project",
+      "tool": "agent.reflection-verdicts"
+    }
+  ],
+  "ui": [
+    {
+      "slot": "settings_page",
+      "path": "ui/settings.json",
+      "digest": "sha256:58d59bbfdaa53b34d570201ae5ca87952af68976d2721189349de6dc44f1db6a",
+      "targets": [
+        "web",
+        "desktop-renderer"
+      ],
+      "permissions": [
+        "ui.slot"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "id": "skill",
+      "title": "Agent skills",
+      "routes": [
+        "/agent/skills"
+      ],
+      "targets": [
+        "web",
+        "desktop-renderer"
+      ],
+      "entry": {
+        "path": "ui/skill.js",
+        "digest": "sha256:e23700c885031b17840724f53b4225fd150e340f6566a15023b10b8a8059cb82"
+      },
+      "commands": [
+        "validate-skill"
+      ],
+      "device_tools": []
+    },
+    {
+      "id": "chat",
+      "home": true,
+      "title": "Agent chat",
+      "routes": [
+        "/agent/chat",
+        "/agent/chat/:conversationId",
+        "/tenant/:tenantId/project/:projectId/agent-workspace",
+        "/tenant/:tenantId/project/:projectId/agent-workspace/:conversationId"
+      ],
+      "targets": [
+        "web",
+        "desktop-renderer"
+      ],
+      "entry": {
+        "path": "ui/chat-web.js",
+        "digest": "sha256:8abc554406384406572c3253ca440a065f6e26d16db1f297a5e5719726a9830e"
+      },
+      "commands": [
+        "chat-list",
+        "chat-create",
+        "chat-history",
+        "chat-turn",
+        "chat-follow",
+        "chat-cancel",
+        "chat-rename",
+        "chat-interactions",
+        "chat-respond",
+        "chat-upload",
+        "chat-attached-turn",
+        "activity-list",
+        "activity-mark",
+        "review-latest",
+        "review-details",
+        "chat-composer-read",
+        "chat-composer-save",
+        "chat-models",
+        "chat-project-context",
+        "chat-save-template",
+        "chat-canvas-files",
+        "chat-welcome",
+        "chat-lifecycle-control",
+        "chat-voice-authorize",
+        "chat-socket",
+        "subagent-control",
+        "sandbox-bytes",
+        "plan-read",
+        "definitions"
+      ],
+      "device_tools": [
+        "local_chat"
+      ],
+      "style": {
+        "path": "ui/chat-web.css",
+        "digest": "sha256:3309e6dd8fdc2214604dfa49bf55bc61f80d66dd92435d93e8d77ef14fb5b51f"
+      },
+      "workbench": true,
+      "sidebar": {
+        "rows": {
+          "command": "chat-list",
+          "inputs": {
+            "cursor": "cursor"
+          },
+          "collection": "items",
+          "fields": {
+            "id": "id",
+            "label": "title",
+            "target": "execution_target",
+            "group": "workspace_id",
+            "child": "linked_workspace_task_id",
+            "groupLabel": "workspace_name",
+            "updatedAt": "updated_at",
+            "createdAt": "created_at",
+            "active": "sidebar_active",
+            "role": "sidebar_role",
+            "hidden": "sidebar_hidden"
+          },
+          "route": "/tenant/:tenantId/project/:projectId/agent-workspace",
+          "row_route": "/tenant/:tenantId/project/:projectId/agent-workspace/:conversationId",
+          "row_param": "conversationId",
+          "group_query": "workspaceId",
+          "constants": {
+            "workbench": true,
+            "limit": 10
+          }
+        },
+        "create": {
+          "command": "chat-create",
+          "inputs": {
+            "title": "label",
+            "workspace_id": "group"
+          },
+          "fields": {
+            "id": "id"
+          }
+        },
+        "rename": {
+          "command": "chat-rename",
+          "inputs": {
+            "conversation_id": "id",
+            "title": "label"
+          }
+        }
+      },
+      "query_params": [
+        "workspaceId",
+        "conversationId"
+      ],
+      "page_links": [
+        "memstack-environments/sandbox-interaction",
+        "memstack-workspace/workspace-posts"
+      ],
+      "navigation_actions": [
+        "primary-create"
+      ],
+      "anchored_slots": {
+        "code@1": "memstack-environments/agent-code",
+        "collab@1": "memstack-workspace/agent-collab"
+      },
+      "voice_authorization": "chat-voice-authorize"
+    },
+    {
+      "id": "tenant-chat",
+      "title": "Agent chat",
+      "scope": "tenant",
+      "routes": [
+        "/tenant/:tenantId/agent-workspace",
+        "/tenant/:tenantId/agent-workspace/:conversationId"
+      ],
+      "targets": [
+        "web",
+        "desktop-renderer"
+      ],
+      "commands": [
+        "tenant-session-list",
+        "tenant-session-create",
+        "tenant-session-open"
+      ],
+      "device_tools": [],
+      "entry": {
+        "path": "ui/tenant-scope.js",
+        "digest": "sha256:e4b67445abde8b49bce3f9ea3cc21e57f70a6671d81cc386f33065ed123a0081"
+      },
+      "navigation_routes": [
+        "/tenant/:tenantId/project/:projectId/agent-workspace/:conversationId"
+      ]
+    },
+    {
+      "id": "dashboard",
+      "title": "Multi-agent dashboard",
+      "routes": [
+        "/tenant/:tenantId/agents"
+      ],
+      "targets": [
+        "web",
+        "desktop-renderer"
+      ],
+      "commands": [
+        "dashboard-read",
+        "dashboard-trace",
+        "dashboard-configure"
+      ],
+      "device_tools": [],
+      "scope": "tenant",
+      "workbench": true,
+      "entry": {
+        "path": "ui/web-dashboard.js",
+        "digest": "sha256:cfaa79c67fb3a348bcd835ceef4dce654d3b34b23837e376c023d502ca389d85"
+      },
+      "style": {
+        "path": "ui/web-dashboard.css",
+        "digest": "sha256:1c153220a5fc0802c59501cba9d713f125a870cd19f23224c1d2922032e5d84e"
+      }
+    }
+  ]
+}

@@ -9,13 +9,13 @@ import pytest
 from fastapi import HTTPException, status
 from pydantic import ValidationError
 
-from src.infrastructure.adapters.primary.web.routers import subagents as router
-from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
-from src.infrastructure.plugins.v2.subagent_management_services import (
+from plugins.business.agent.backend.builtin.subagent_management_application import (
     SubAgentAccessDeniedV2,
     SubAgentAccessV2,
     SubAgentAlreadyExistsV2,
 )
+from src.infrastructure.adapters.primary.web.routers import subagents as router
+from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 from src.infrastructure.plugins.v2.subagent_selection_services import (
     SubAgentSelectionResultV2,
 )

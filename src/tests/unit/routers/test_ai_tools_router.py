@@ -7,11 +7,13 @@ import pytest
 from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
 
+from plugins.business.agent.backend.builtin.ai_tool_application import (
+    AiToolApplicationServicesV2,
+)
 from src.infrastructure.adapters.primary.web.ai_tool_application_authority_v2 import (
     ai_tool_application_authority_dependency_v2,
 )
 from src.infrastructure.adapters.primary.web.routers import ai_tools as ai_tools_router
-from src.infrastructure.plugins.v2.ai_tool_services import AiToolApplicationServicesV2
 
 
 @pytest.fixture

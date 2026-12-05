@@ -328,7 +328,7 @@ class TestToolInfoWrapperRunContext:
         """The stub ToolContext must reuse the per-run abort_signal, not a fresh Event."""
         import asyncio
 
-        from src.infrastructure.agent.processor.run_context import (
+        from plugins.business.agent.engine.processor.run_context import (
             RunContext,
             set_current_run_context,
         )
@@ -365,7 +365,7 @@ class TestToolInfoWrapperRunContext:
         """Without an active RunContext (e.g. ad-hoc call) a fresh signal is used."""
         import asyncio
 
-        from src.infrastructure.agent.processor.run_context import (
+        from plugins.business.agent.engine.processor.run_context import (
             RunContext,
             set_current_run_context,
         )
@@ -394,3 +394,37 @@ class TestToolInfoWrapperRunContext:
         assert isinstance(captured["ctx"].abort_signal, asyncio.Event)
         assert not captured["ctx"].abort_signal.is_set()
         assert captured["ctx"].conversation_id == ""
+
+    @pytest.mark.unit
+    def test_convert_tools_preserves_tool_owned_descriptions_and_propagates_category(self):
+        """Tools keep their declared descriptions without central overrides (ADR-0016)."""
+        from src.infrastructure.agent.prompts.tool_summaries import TOOL_SUMMARIES
+        from src.infrastructure.agent.tools.define import ToolInfo
+
+        assert TOOL_SUMMARIES == {}
+
+        async def _noop(ctx: object, **_: object) -> str:
+            return "ok"
+
+        custom_desc = "Custom tool-owned schema description for web_search."
+        web_tool = ToolInfo(
+            name="web_search",
+            description=custom_desc,
+            parameters={"type": "object", "properties": {}},
+            execute=_noop,
+            category="web",
+        )
+        todo_tool = ToolInfo(
+            name="todoread",
+            description="Read tasks.",
+            parameters={"type": "object", "properties": {}},
+            execute=_noop,
+            category="task_management",
+        )
+
+        definitions = convert_tools({"web_search": web_tool, "todoread": todo_tool})
+
+        assert [item.name for item in definitions] == ["todoread", "web_search"]
+        assert definitions[0].category == "task_management"
+        assert definitions[1].description == custom_desc
+        assert definitions[1].category == "web"

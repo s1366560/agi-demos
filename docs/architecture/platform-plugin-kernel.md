@@ -110,3 +110,5 @@ Known V1 HTTP paths return `410 plugin_protocol_v1_retired`. Unknown `/v2/*` des
 normal 404s. V1 packages and schemas are incompatible and are not converted at runtime. The only
 supported desired-state conversion is the audited offline workflow documented in
 `plugin-protocol-v1-to-v2-conversion.md`.
+
+Developer-facing generated catalog: [plugins/README.md](../plugins/README.md).

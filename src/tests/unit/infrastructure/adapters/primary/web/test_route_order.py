@@ -54,6 +54,12 @@ def test_generation_dispatcher_precedes_non_kernel_builtin_routes() -> None:
         if isinstance(route, APIRoute) and route.path == "/api/v1/auth/token"
     )
     assert auth_index < dispatcher_index
+    picker_index = next(
+        index
+        for index, route in enumerate(routes)
+        if isinstance(route, APIRoute) and route.path == "/api/v1/project-packages/projects/"
+    )
+    assert auth_index < picker_index < dispatcher_index
     assert not any(
         isinstance(route, APIRoute) and route.path == "/api/v1/projects/" for route in routes
     )

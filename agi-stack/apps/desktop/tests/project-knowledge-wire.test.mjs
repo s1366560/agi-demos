@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url);
 const {
   requestProjectKnowledgeJson,
   requestProjectKnowledgeNoContent,
-} = require('/tmp/agistack-project-knowledge-test-dist/src/features/project-knowledge/projectKnowledgeClient.js');
+} = require('/tmp/agistack-project-knowledge-test-dist/src/features/project-knowledge/packageContract/projectKnowledgeClient.js');
 const { DesktopApiError } = require('/tmp/agistack-project-knowledge-test-dist/src/api/client.js');
 const config = Object.freeze({
   apiBaseUrl: 'http://127.0.0.1:43117',

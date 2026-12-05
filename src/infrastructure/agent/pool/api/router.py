@@ -28,6 +28,19 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import PlainTextResponse
 
+from plugins.business.agent.backend.builtin.agent_pool_application import (
+    AgentPoolApplicationErrorV2,
+    AgentPoolInstanceNotFoundV2,
+    AgentPoolInstanceViewV2,
+    AgentPoolPaginationInvalidV2,
+    AgentPoolScopeInvalidV2,
+    AgentPoolScopeV2,
+    AgentPoolUnavailableV2,
+)
+from src.infrastructure.adapters.primary.web.agent_pool_application_authority_v2 import (
+    AgentPoolApplicationAuthorityV2,
+    agent_pool_application_authority_dependency_v2,
+)
 from src.infrastructure.adapters.primary.web.dependencies import get_current_user
 from src.infrastructure.adapters.primary.web.routers.agent.access import (
     has_global_admin_access,
@@ -38,12 +51,14 @@ from src.infrastructure.adapters.secondary.persistence.database import get_db
 from src.infrastructure.adapters.secondary.persistence.models import Tenant, User
 from src.infrastructure.audit.audit_log_service import get_audit_service
 from src.infrastructure.i18n import gettext as _
-from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
+from src.infrastructure.plugins.v2.agent_pool_read_provider import (
+    AgentPoolInstanceSnapshotV2,
+    agent_pool_instance_snapshot_v2,
+    agent_pool_manager_optional_v2,
+)
 
-from ..integration.session_adapter import get_global_adapter
 from ..manager import AgentPoolManager
 from ..metrics import get_metrics_collector
-from ..runtime_resolver import agent_pool_manager_v2_from_current_generation
 from ..types import ProjectTier
 
 logger = logging.getLogger(__name__)
@@ -161,30 +176,7 @@ class PoolAuthorityScope:
 
 async def _get_pool_manager_optional() -> AgentPoolManager | None:
     """获取池管理器 (可选，不抛出异常)."""
-    try:
-        return agent_pool_manager_v2_from_current_generation()
-    except RuntimeV2Error as exc:
-        if exc.code == "missing_service":
-            # Disabled pool entries do not publish a service in this generation.
-            # Keep that absence authoritative instead of using the legacy adapter.
-            return None
-        if exc.code != "generation_not_pinned":
-            raise
-
-    # Isolated unit tests and legacy callers without a generation boundary may
-    # temporarily retain the process-global adapter. Production requests are
-    # pinned and therefore never reach this compatibility branch.
-    from src.configuration.config import get_settings
-
-    if not get_settings().agent_pool_enabled:
-        return None
-    try:
-        adapter = await get_global_adapter()
-        return adapter.pool_manager
-    except Exception:
-        pass
-
-    return None
+    return await agent_pool_manager_optional_v2()
 
 
 async def _get_pool_manager() -> AgentPoolManager:
@@ -288,21 +280,43 @@ async def require_pool_read_access(
 
 def _build_instance_info(instance_key: str, instance: Any) -> InstanceInfo:
     """Build an InstanceInfo from a pool instance object."""
+    snapshot = agent_pool_instance_snapshot_v2(instance_key, instance)
+    return _instance_info_from_snapshot(snapshot)
+
+
+def _instance_info_from_snapshot(snapshot: AgentPoolInstanceSnapshotV2) -> InstanceInfo:
+    """Project one host snapshot onto the unchanged public instance schema."""
     return InstanceInfo(
-        instance_key=instance_key,
-        tenant_id=instance.config.tenant_id,
-        project_id=instance.config.project_id,
-        agent_mode=instance.config.agent_mode,
-        tier=instance.config.tier.value,
-        status=instance.status.value,
-        created_at=instance.created_at.isoformat() if instance.created_at else None,
-        last_request_at=(
-            instance.last_request_at.isoformat() if instance.last_request_at else None
-        ),
-        active_requests=instance._metrics.active_requests if instance._metrics else 0,
-        total_requests=instance._metrics.total_requests if instance._metrics else 0,
-        memory_used_mb=instance._metrics.memory_used_mb if instance._metrics else 0.0,
-        health_status=_instance_health_status(instance),
+        instance_key=snapshot.instance_key,
+        tenant_id=snapshot.tenant_id,
+        project_id=snapshot.project_id,
+        agent_mode=snapshot.agent_mode,
+        tier=snapshot.tier,
+        status=snapshot.status,
+        created_at=snapshot.created_at,
+        last_request_at=snapshot.last_request_at,
+        active_requests=snapshot.active_requests,
+        total_requests=snapshot.total_requests,
+        memory_used_mb=snapshot.memory_used_mb,
+        health_status=snapshot.health_status,
+    )
+
+
+def _instance_info_from_view(view: AgentPoolInstanceViewV2) -> InstanceInfo:
+    """Project one package view onto the unchanged public instance schema."""
+    return InstanceInfo(
+        instance_key=view.instance_key,
+        tenant_id=view.tenant_id,
+        project_id=view.project_id,
+        agent_mode=view.agent_mode,
+        tier=view.tier,
+        status=view.status,
+        created_at=view.created_at,
+        last_request_at=view.last_request_at,
+        active_requests=view.active_requests,
+        total_requests=view.total_requests,
+        memory_used_mb=view.memory_used_mb,
+        health_status=view.health_status,
     )
 
 
@@ -377,41 +391,33 @@ async def _audit_lifecycle_operation(
 
 
 # ============================================================================
-# Helper: build a "disabled" or "initializing" PoolStatusResponse
+# Helper: map package read failures onto the unchanged HTTP contract
 # ============================================================================
 
-_EMPTY_PREWARM: dict[str, int] = {"l1": 0, "l2": 0, "l3": 0}
-_EMPTY_RESOURCE: dict[str, Any] = {
-    "total_memory_mb": 0,
-    "used_memory_mb": 0,
-    "total_cpu_cores": 0,
-    "used_cpu_cores": 0,
-}
 
-
-def _empty_pool_status(
-    enabled: bool,
-    status_value: str,
-    resolved_scope: PoolAuthorityScope,
-) -> PoolStatusResponse:
-    """Return a PoolStatusResponse with zero counts."""
-    tenant_scoped = resolved_scope.scope is PoolScope.TENANT
-    return PoolStatusResponse(
-        enabled=enabled,
-        status=status_value,
-        total_instances=0,
-        hot_instances=0,
-        warm_instances=0,
-        cold_instances=0,
-        ready_instances=0,
-        executing_instances=0,
-        unhealthy_instances=0,
-        prewarm_pool=None if tenant_scoped else dict(_EMPTY_PREWARM),
-        resource_usage=None if tenant_scoped else dict(_EMPTY_RESOURCE),
-        resolved_scope=resolved_scope.scope.value,
-        tenant_id=resolved_scope.tenant_id,
-        reason_code="global_pool_capacity_not_available_in_tenant_scope" if tenant_scoped else None,
-    )
+def _pool_read_http_error(exc: AgentPoolApplicationErrorV2) -> HTTPException:
+    """Translate a typed package failure without leaking instance details."""
+    if isinstance(exc, AgentPoolUnavailableV2):
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_("Agent pool manager not available. Enable pool with AGENT_POOL_ENABLED=true"),
+        )
+    if isinstance(exc, AgentPoolInstanceNotFoundV2):
+        return HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=_("Instance not found"),
+        )
+    if isinstance(exc, AgentPoolScopeInvalidV2):
+        return HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=_("Invalid pool scope"),
+        )
+    if isinstance(exc, AgentPoolPaginationInvalidV2):
+        return HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=_("Invalid pool pagination"),
+        )
+    raise exc
 
 
 # ============================================================================
@@ -422,122 +428,90 @@ def _empty_pool_status(
 async def _get_pool_status(
     current_user: User = Depends(require_pool_read_access),
     resolved_scope: PoolAuthorityScope = Depends(resolve_pool_authority_scope),
+    application: AgentPoolApplicationAuthorityV2 = Depends(
+        agent_pool_application_authority_dependency_v2
+    ),
 ) -> PoolStatusResponse:
     """获取池状态概览.
 
     此端点始终返回200，即使池未启用也会返回disabled状态。
     """
-    # 尝试获取池管理器
-    manager = await _get_pool_manager_optional()
-    if not manager:
-        from src.configuration.config import get_settings
-
-        enabled = get_settings().agent_pool_enabled
-        return _empty_pool_status(
-            enabled, "initializing" if enabled else "disabled", resolved_scope
-        )
-
-    if resolved_scope.scope is PoolScope.TENANT:
-        instances = [
-            instance
-            for instance in manager._instances.values()
-            if _instance_matches_scope(instance, resolved_scope)
-        ]
-        return PoolStatusResponse(
-            enabled=True,
-            status="running",
-            total_instances=len(instances),
-            hot_instances=sum(i.config.tier.value == "hot" for i in instances),
-            warm_instances=sum(i.config.tier.value == "warm" for i in instances),
-            cold_instances=sum(i.config.tier.value == "cold" for i in instances),
-            ready_instances=sum(i.status.value == "ready" for i in instances),
-            executing_instances=sum(i.status.value == "executing" for i in instances),
-            unhealthy_instances=sum(_instance_health_status(i) == "unhealthy" for i in instances),
-            prewarm_pool=None,
-            resource_usage=None,
-            resolved_scope=resolved_scope.scope.value,
+    try:
+        view = await application.services.read.pool_status(
+            scope=AgentPoolScopeV2(resolved_scope.scope.value),
             tenant_id=resolved_scope.tenant_id,
-            reason_code="global_pool_capacity_not_available_in_tenant_scope",
         )
-
-    stats = manager.get_stats()
-
+    except AgentPoolApplicationErrorV2 as exc:
+        raise _pool_read_http_error(exc) from exc
     return PoolStatusResponse(
-        enabled=True,
-        status="running",
-        total_instances=stats.total_instances,
-        hot_instances=stats.hot_instances,
-        warm_instances=stats.warm_instances,
-        cold_instances=stats.cold_instances,
-        ready_instances=stats.ready_instances,
-        executing_instances=stats.executing_instances,
-        unhealthy_instances=stats.unhealthy_instances,
-        prewarm_pool={
-            "l1": stats.prewarm_l1_count,
-            "l2": stats.prewarm_l2_count,
-            "l3": stats.prewarm_l3_count,
-        },
-        resource_usage={
-            "total_memory_mb": stats.total_memory_mb,
-            "used_memory_mb": stats.used_memory_mb,
-            "total_cpu_cores": stats.total_cpu_cores,
-            "used_cpu_cores": stats.used_cpu_cores,
-        },
-        resolved_scope=resolved_scope.scope.value,
-        tenant_id=None,
-        reason_code=None,
+        enabled=view.enabled,
+        status=view.status,
+        total_instances=view.total_instances,
+        hot_instances=view.hot_instances,
+        warm_instances=view.warm_instances,
+        cold_instances=view.cold_instances,
+        ready_instances=view.ready_instances,
+        executing_instances=view.executing_instances,
+        unhealthy_instances=view.unhealthy_instances,
+        prewarm_pool=dict(view.prewarm_pool) if view.prewarm_pool is not None else None,
+        resource_usage=dict(view.resource_usage) if view.resource_usage is not None else None,
+        resolved_scope=view.resolved_scope,
+        tenant_id=view.tenant_id,
+        reason_code=view.reason_code,
     )
 
 
 async def _list_instances(
     current_user: User = Depends(require_pool_read_access),
-    manager: AgentPoolManager = Depends(_get_pool_manager),
     resolved_scope: PoolAuthorityScope = Depends(resolve_pool_authority_scope),
     tier: str | None = Query(None, description="按分级筛选"),
     status: str | None = Query(None, description="按状态筛选"),
     page: int = Query(1, ge=1, description="页码"),
     page_size: int = Query(20, ge=1, le=100, description="每页大小"),
+    application: AgentPoolApplicationAuthorityV2 = Depends(
+        agent_pool_application_authority_dependency_v2
+    ),
 ) -> InstanceListResponse:
     """列出所有实例."""
-    all_instances = []
-
-    # 从池管理器获取实例
-    for instance_key, instance in manager._instances.items():
-        if not _instance_matches_scope(instance, resolved_scope):
-            continue
-        if tier and instance.config.tier.value != tier:
-            continue
-        if status and instance.status.value != status:
-            continue
-
-        all_instances.append(_build_instance_info(instance_key, instance))
-
-    # 分页
-    total = len(all_instances)
-    start = (page - 1) * page_size
-    end = start + page_size
-    paginated = all_instances[start:end]
-
+    try:
+        view = await application.services.read.list_instances(
+            scope=AgentPoolScopeV2(resolved_scope.scope.value),
+            tenant_id=resolved_scope.tenant_id,
+            tier=tier,
+            status=status,
+            page=page,
+            page_size=page_size,
+        )
+    except AgentPoolApplicationErrorV2 as exc:
+        raise _pool_read_http_error(exc) from exc
     return InstanceListResponse(
-        instances=paginated,
-        total=total,
-        page=page,
-        page_size=page_size,
-        resolved_scope=resolved_scope.scope.value,
-        tenant_id=resolved_scope.tenant_id,
+        instances=[_instance_info_from_view(item) for item in view.instances],
+        total=view.total,
+        page=view.page,
+        page_size=view.page_size,
+        resolved_scope=view.resolved_scope,
+        tenant_id=view.tenant_id,
     )
 
 
 async def _get_instance(
     instance_key: str,
     current_user: User = Depends(require_pool_read_access),
-    manager: AgentPoolManager = Depends(_get_pool_manager),
     resolved_scope: PoolAuthorityScope = Depends(resolve_pool_authority_scope),
+    application: AgentPoolApplicationAuthorityV2 = Depends(
+        agent_pool_application_authority_dependency_v2
+    ),
 ) -> InstanceInfo:
     """获取实例详情."""
-    instance = _get_scoped_instance(manager, instance_key, resolved_scope)
-
-    return _build_instance_info(instance_key, instance)
+    try:
+        view = await application.services.read.instance(
+            scope=AgentPoolScopeV2(resolved_scope.scope.value),
+            tenant_id=resolved_scope.tenant_id,
+            instance_key=instance_key,
+        )
+    except AgentPoolApplicationErrorV2 as exc:
+        raise _pool_read_http_error(exc) from exc
+    return _instance_info_from_view(view)
 
 
 async def _pause_instance(

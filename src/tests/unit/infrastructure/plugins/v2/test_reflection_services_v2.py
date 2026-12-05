@@ -9,17 +9,17 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.reflection_application import (
+    REFLECTION_APPLICATION_MODULE_V2,
+    REFLECTION_APPLICATION_SERVICE_V2,
+    ReflectionApplicationResolverV2,
+)
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.plugins.v2.boundary import OPERATION_DB_SESSION_SERVICE_V2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
 from src.infrastructure.plugins.v2.composer import compose_profile_v2, load_profile_document_v2
 from src.infrastructure.plugins.v2.protocol import parse_plugin_manifest_v2
-from src.infrastructure.plugins.v2.reflection_services import (
-    REFLECTION_APPLICATION_MODULE_V2,
-    REFLECTION_APPLICATION_SERVICE_V2,
-    REFLECTION_PROVIDER_MODULE_V2,
-    ReflectionApplicationResolverV2,
-)
+from src.infrastructure.plugins.v2.reflection_provider import REFLECTION_PROVIDER_MODULE_V2
 from src.infrastructure.plugins.v2.runtime import LoaderV2, OperationContextV2, RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_host import PlatformPluginRuntimeHostV2
 

@@ -16,6 +16,9 @@ from contextlib import aclosing
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
+from plugins.business.environments.backend.sandbox.sandbox_projection import (
+    current_sandbox_application_services_v2,
+)
 from src.application.services.channels._session import with_session
 from src.domain.model.channels.message import ChannelAdapter, ChatType, Message, MessageType
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
@@ -34,17 +37,14 @@ from src.infrastructure.plugins.v2.boundary import (
     pin_generation_v2,
     pin_operation_context_v2,
 )
-from src.infrastructure.plugins.v2.sandbox_projection import (
-    current_sandbox_application_services_v2,
-)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from plugins.business.agent.backend.builtin.agent_turn_services import AgentTurnStreamProtocolV2
     from src.application.services.channels.media_import_service import MediaImportService
     from src.infrastructure.adapters.secondary.persistence.models import Conversation
     from src.infrastructure.agent.channels.channel_router import ChannelRouter
-    from src.infrastructure.plugins.v2.agent_turn_services import AgentTurnStreamProtocolV2
 
 logger = logging.getLogger(__name__)
 
@@ -882,7 +882,7 @@ class ChannelMessageRouter:
         conversation: Any,
     ) -> str:
         """Resolve an explicit agent ID from the current operation generation."""
-        from src.infrastructure.plugins.v2.agent_routing import (
+        from plugins.business.agent.backend.builtin.agent_routing import (
             AGENT_ROUTE_RESOLVER_SERVICE_V2,
             AgentRouteResolverProtocolV2,
         )

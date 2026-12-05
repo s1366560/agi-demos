@@ -9,6 +9,9 @@ from typing import Any, Protocol, runtime_checkable
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.agent_orchestration_runtime import (
+    AgentOrchestrationRuntimeProtocolV2,
+)
 from src.application.services.agent.runtime_bootstrapper import AgentRuntimeBootstrapper
 from src.domain.events.agent_events import (
     GraphNodeStartedEvent,
@@ -29,7 +32,6 @@ from src.infrastructure.adapters.secondary.persistence.sql_graph_repository impo
 )
 from src.infrastructure.agent.orchestration.graph_orchestrator import GraphOrchestrator
 
-from .agent_orchestration_runtime import AgentOrchestrationRuntimeProtocolV2
 from .runtime import (
     ContextV2,
     OperationContextV2,

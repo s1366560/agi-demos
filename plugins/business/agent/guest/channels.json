@@ -1,0 +1,261 @@
+{
+  "schema": "memstack.guest.channels/1",
+  "plugin_id": "memstack-agent",
+  "operations": {
+    "app.agent.list": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/conversations"},
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}"}
+      ]
+    },
+    "app.agent.create": {
+      "http": [
+        {"method": "POST", "path": "/api/v1/agent/conversations"}
+      ],
+      "writes": ["device.create"]
+    },
+    "app.agent.rename": {
+      "http": [
+        {"method": "PATCH", "path": "/api/v1/agent/conversations/{conversation_id}/title"}
+      ]
+    },
+    "app.agent.history": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/messages"}
+      ]
+    },
+    "app.agent.turn": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/skills/"}
+      ],
+      "writes": ["stream"]
+    },
+    "app.agent.follow": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/active-run"}
+      ]
+    },
+    "app.agent.cancel": {
+      "http": [
+        {"method": "POST", "path": "/api/v1/agent/runs/{run_id}/cancel"}
+      ]
+    },
+    "app.agent.interactions": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/messages"},
+        {"method": "GET", "path": "/api/v1/agent/hitl/conversations/{conversation_id}/pending"},
+        {"method": "GET", "path": "/api/v1/artifacts/{artifact_id}"},
+        {"method": "POST", "path": "/api/v1/artifacts/{artifact_id}/refresh-url"},
+        {"method": "GET", "path": "/api/v1/artifacts/{artifact_id}/content/bytes"}
+      ]
+    },
+    "app.agent.respond": {
+      "http": [
+        {"method": "POST", "path": "/api/v1/agent/hitl/respond"}
+      ]
+    },
+    "app.agent.attachments": {
+      "writes": ["attachment"]
+    },
+    "app.agent.attachments.turn": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/skills/"}
+      ],
+      "writes": ["stream"]
+    },
+    "app.agent.activity.read": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/my-work"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/activity/read-state"}
+      ]
+    },
+    "app.agent.activity.receipts": {
+      "http": [
+        {"method": "PUT", "path": "/api/v1/projects/{project_id}/activity/read-state"}
+      ]
+    },
+    "app.agent.review.latest": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/latest-run"}
+      ]
+    },
+    "app.agent.review.details": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/runs/{run_id}/summary"},
+        {"method": "GET", "path": "/api/v1/agent/runs/{run_id}/changes"}
+      ]
+    },
+    "app.agent.dashboard.read": {},
+    "app.agent.dashboard.trace": {},
+    "app.agent.dashboard.configure": {
+      "writes": ["dashboard.configure"]
+    },
+    "app.agent.composer.read": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}"},
+        {"method": "GET", "path": "/api/v1/agent/plan/mode/{conversation_id}"}
+      ]
+    },
+    "app.agent.composer.save": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}"},
+        {"method": "POST", "path": "/api/v1/agent/plan/mode"},
+        {"method": "PATCH", "path": "/api/v1/agent/conversations/{conversation_id}/config"},
+        {"method": "GET", "path": "/api/v1/agent/plan/mode/{conversation_id}"}
+      ]
+    },
+    "app.agent.composer.models": {},
+    "app.agent.composer.context": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/context-status"},
+        {"method": "GET", "path": "/api/v1/agent/plan/tasks/{conversation_id}"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/sandbox"},
+        {"method": "GET", "path": "/api/v1/agent/commands"},
+        {"method": "GET", "path": "/api/v1/skills/"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/stats"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/trending"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/recent-skills"},
+        {
+          "method": "GET",
+          "path": "/api/v1/tenants/{tenant_id}/projects/{project_id}/pool/instances/chat"
+        }
+      ]
+    },
+    "app.agent.templates.save": {
+      "http": [
+        {"method": "POST", "path": "/api/v1/agent/templates"}
+      ]
+    },
+    "app.agent.canvas.files": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/artifacts"},
+        {"method": "POST", "path": "/api/v1/projects/{project_id}/sandbox/execute"}
+      ]
+    },
+    "app.agent.composer.welcome": {
+      "writes": ["welcome"]
+    },
+    "app.agent.lifecycle.control": {
+      "http": [
+        {
+          "method": "GET",
+          "path": "/api/v1/tenants/{tenant_id}/projects/{project_id}/pool/instances/chat"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/tenants/{tenant_id}/projects/{project_id}/pool/instances/chat/pause"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/tenants/{tenant_id}/projects/{project_id}/pool/instances/chat/resume"
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/v1/tenants/{tenant_id}/projects/{project_id}/pool/instances/chat"
+        }
+      ],
+      "writes": ["actor"]
+    },
+    "app.agent.voice.authorize": {
+      "writes": ["voice"]
+    },
+    "app.agent.chat.socket": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/conversations"},
+        {"method": "POST", "path": "/api/v1/agent/conversations"},
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}"},
+        {"method": "DELETE", "path": "/api/v1/agent/conversations/{conversation_id}"},
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/context-status"},
+        {"method": "PATCH", "path": "/api/v1/agent/conversations/{conversation_id}/title"},
+        {"method": "PATCH", "path": "/api/v1/agent/conversations/{conversation_id}/config"},
+        {"method": "PATCH", "path": "/api/v1/agent/conversations/{conversation_id}/mode"},
+        {"method": "POST", "path": "/api/v1/agent/conversations/{conversation_id}/generate-title"},
+        {"method": "POST", "path": "/api/v1/agent/conversations/{conversation_id}/summary"},
+        {"method": "POST", "path": "/api/v1/agent/conversations/{conversation_id}/tools/{execution_id}/undo"},
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/messages"},
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/execution"},
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/execution/stats"},
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/tool-executions"},
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/events"},
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/execution-status"},
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/active-run"},
+        {"method": "GET", "path": "/api/v1/agent/tools"},
+        {"method": "GET", "path": "/api/v1/agent/hitl/conversations/{conversation_id}/pending"},
+        {"method": "POST", "path": "/api/v1/agent/hitl/respond"},
+        {"method": "POST", "path": "/api/v1/agent/runs/{run_id}/cancel"}
+      ],
+      "writes": ["stream", "actor"]
+    },
+    "app.agent.subagent.control": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/subagents/"},
+        {"method": "POST", "path": "/api/v1/subagents/"},
+        {"method": "GET", "path": "/api/v1/subagents/filesystem"},
+        {"method": "POST", "path": "/api/v1/subagents/filesystem/{name}/import"},
+        {"method": "GET", "path": "/api/v1/subagents/{subagent_id}"},
+        {"method": "PUT", "path": "/api/v1/subagents/{subagent_id}"},
+        {"method": "DELETE", "path": "/api/v1/subagents/{subagent_id}"},
+        {"method": "PATCH", "path": "/api/v1/subagents/{subagent_id}/enable"},
+        {"method": "GET", "path": "/api/v1/subagents/{subagent_id}/stats"},
+        {"method": "GET", "path": "/api/v1/subagents/templates/list"},
+        {"method": "POST", "path": "/api/v1/subagents/templates/{template_id}/install"},
+        {"method": "POST", "path": "/api/v1/subagents/match"},
+        {"method": "POST", "path": "/api/v1/agent/subagent/{execution_id}/cancel"},
+        {"method": "GET", "path": "/api/v1/agent/conversations/{conversation_id}/subagent-controls"},
+        {"method": "POST", "path": "/api/v1/agent/conversations/{conversation_id}/subagents/{run_id}/control"}
+      ]
+    },
+    "app.agent.sandbox.bytes": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/sandbox"},
+        {"method": "POST", "path": "/api/v1/projects/{project_id}/sandbox"},
+        {"method": "DELETE", "path": "/api/v1/projects/{project_id}/sandbox"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/sandbox/health"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/sandbox/stats"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/sandbox/sync"},
+        {"method": "POST", "path": "/api/v1/projects/{project_id}/sandbox/execute"},
+        {"method": "POST", "path": "/api/v1/projects/{project_id}/sandbox/restart"},
+        {"method": "POST", "path": "/api/v1/projects/{project_id}/sandbox/proxy-auth-cookie"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/sandbox/files"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/sandbox/files/content"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/sandbox/files/download"},
+        {"method": "POST", "path": "/api/v1/projects/{project_id}/sandbox/desktop"},
+        {"method": "DELETE", "path": "/api/v1/projects/{project_id}/sandbox/desktop"},
+        {"method": "POST", "path": "/api/v1/projects/{project_id}/sandbox/terminal"},
+        {"method": "DELETE", "path": "/api/v1/projects/{project_id}/sandbox/terminal"},
+        {"method": "GET", "path": "/api/v1/projects/{project_id}/sandbox/http-services"},
+        {"method": "POST", "path": "/api/v1/projects/{project_id}/sandbox/http-services"},
+        {"method": "DELETE", "path": "/api/v1/projects/{project_id}/sandbox/http-services/{service_id}"},
+        {"method": "POST", "path": "/api/v1/projects/{project_id}/sandbox/http-services/{service_id}/preview-session"}
+      ]
+    },
+    "app.agent.plan.read": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/plan/mode/{conversation_id}"},
+        {"method": "GET", "path": "/api/v1/agent/plan/tasks/{conversation_id}"}
+      ]
+    },
+    "app.agent.definitions": {
+      "http": [
+        {"method": "GET", "path": "/api/v1/agent/definitions"},
+        {"method": "POST", "path": "/api/v1/agent/definitions"},
+        {"method": "GET", "path": "/api/v1/agent/definitions/{definition_id}"},
+        {"method": "PUT", "path": "/api/v1/agent/definitions/{definition_id}"},
+        {"method": "DELETE", "path": "/api/v1/agent/definitions/{definition_id}"},
+        {"method": "PATCH", "path": "/api/v1/agent/definitions/{definition_id}/enabled"}
+      ]
+    },
+    "app.agent.tenant.list": {},
+    "app.agent.tenant.create": {
+      "http": [
+        {"method": "POST", "path": "/api/v1/agent/conversations"}
+      ],
+      "writes": ["tenant_sessions.create"]
+    },
+    "app.agent.tenant.open": {},
+    "app.agent.event_replay.read": {"data": ["agent.event-replay"]},
+    "app.agent.execution_status.read": {"data": ["agent.execution-status"]},
+    "app.agent.reflection.playbooks": {},
+    "app.agent.reflection.verdicts": {}
+  }
+}

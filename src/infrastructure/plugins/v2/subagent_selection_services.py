@@ -13,6 +13,10 @@ from typing import Any, Protocol, cast, runtime_checkable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.subagent_management_application import (
+    SubAgentManagementResolverProtocolV2,
+    SubAgentManagementServiceProtocolV2,
+)
 from src.domain.llm_providers.llm_types import LLMClient, Message as LLMMessage
 from src.domain.model.agent.subagent import SubAgent
 from src.domain.model.plugins.generated_v2 import ScopeKindV2
@@ -25,10 +29,6 @@ from .runtime import (
     PluginDefinitionV2,
     RuntimeV2Error,
     generated_contract_digest_v2,
-)
-from .subagent_management_services import (
-    SubAgentManagementResolverProtocolV2,
-    SubAgentManagementServiceProtocolV2,
 )
 
 SUBAGENT_SELECTION_JUDGE_MODULE_V2 = "builtin://memstack/judgment/subagent-selection"

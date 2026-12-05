@@ -9,6 +9,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from plugins.business.agent.backend.builtin.tool_set import (
+    TOOL_SET_CATALOG_SERVICE_V2,
+    TOOL_SET_MODULE_V2,
+)
 from src.application.services.publication_archive_loader_v2 import (
     PublicationArchiveLoaderV2,
     load_agent_generation_archives_v2,
@@ -40,7 +44,6 @@ from src.infrastructure.plugins.v2.protocol import (
 )
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_host import DataPlaneGenerationAdmissionV2
-from src.infrastructure.plugins.v2.tool_set import TOOL_SET_CATALOG_SERVICE_V2, TOOL_SET_MODULE_V2
 from src.tests.unit.infrastructure.plugins.v2.test_external_wasm_admission import (
     FIXTURE,
 )

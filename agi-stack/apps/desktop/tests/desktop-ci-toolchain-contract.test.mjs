@@ -118,7 +118,7 @@ test('all JavaScript projects and delivery paths use one integrity-pinned pnpm t
   assert.match(rootMakefile, /^PNPM\s+\?=\s+corepack pnpm$/mu);
   assert.match(rootMakefile, /cd web && \$\(PNPM\) install --frozen-lockfile/u);
   assert.doesNotMatch(webDockerfile, /npm install -g pnpm/u);
-  assert.match(webDockerfile, /RUN corepack enable && corepack pnpm install --frozen-lockfile/u);
+  assert.match(webDockerfile, /corepack enable && corepack pnpm install --frozen-lockfile/u);
   assert.match(webDockerfile, /RUN corepack pnpm run build/u);
   assert.match(makefile, /^PNPM\s+\?=\s+corepack pnpm$/mu);
 
@@ -180,7 +180,11 @@ test('install roots stay isolated behind pnpm-only lockfiles', () => {
   assert.ok(
     obsoleteLockfiles.every((path) => !existsSync(new URL(path, `file://${repositoryRoot}/`))),
   );
-  assert.equal(rootWorkspace.packages, undefined);
+  assert.deepEqual(rootWorkspace.packages, [
+    "sdk/memstack-plugin-sdk",
+    "plugins/business/agent/ui/page-adapter",
+    "sdk/memstack-plugin-sdk/src/page/core",
+  ]);
   assert.deepEqual(browserExtensionWorkspace.packages, []);
   assert.deepEqual(rootWorkspace.allowBuilds, {});
   assert.equal(prototypeWorkspace.packages, undefined);

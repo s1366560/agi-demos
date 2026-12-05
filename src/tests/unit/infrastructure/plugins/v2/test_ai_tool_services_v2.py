@@ -11,14 +11,16 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.plugins.v2.ai_tool_services import (
+from plugins.business.agent.backend.builtin.ai_tool_application import (
     AI_TOOL_APPLICATION_MODULE_V2,
     AI_TOOL_APPLICATION_SERVICE_V2,
-    AI_TOOL_TENANT_PROVIDER_MODULE_V2,
     AiToolApplicationResolverV2,
     AiToolApplicationServicesV2,
     AiToolClientUnavailableV2,
+)
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.plugins.v2.ai_tool_provider import (
+    AI_TOOL_TENANT_PROVIDER_MODULE_V2,
     SqlAiToolTenantPersistenceV2,
 )
 from src.infrastructure.plugins.v2.boundary import OPERATION_DB_SESSION_SERVICE_V2

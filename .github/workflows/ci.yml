@@ -132,8 +132,8 @@ jobs:
       
       - name: Run linters
         run: |
-          uv run ruff check src/ sdk/
-          uv run mypy src/ --ignore-missing-imports
+          uv run ruff check src/ sdk/ plugins/business plugins/adapters
+          uv run mypy --explicit-package-bases src/ plugins/business/*/backend plugins/business/agent/engine plugins/adapters/channels/*/backend --ignore-missing-imports
       
       - name: Plugin storage and review Postgres
         env:
@@ -155,7 +155,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [plugins-a, plugins-b, plugins-c, plugins-d, plugins-e, plugins-f, plugins-g, plugins-h, plugins-i, plugins-j, plugins-k, plugins-l, plugins-m, plugins-n, plugins-o, plugins-p, adapters-a, adapters-b, agent, rest-a, rest-b, rest-c, rest-d]
+        shard: [plugins-a, plugins-b, plugins-c, plugins-d, plugins-e, plugins-f, plugins-g, plugins-h, plugins-i, plugins-j, plugins-k, plugins-l, plugins-m, plugins-n, plugins-o, plugins-p, adapters-a, adapters-b, agent, rest-a, rest-b, rest-c, rest-d, rest-e, rest-f]
     env:
       UV_DEFAULT_INDEX: https://mirrors.aliyun.com/pypi/simple
       PYTHONUNBUFFERED: "1"
@@ -274,8 +274,10 @@ jobs:
         run: |
           set -euo pipefail
           # Interleave files so one directory's slow cases do not land in one shard.
-          # Local --durations: adapters 11m, plugins 12m, agent 2m. Rest was still
-          # in the router files at 70% after 23m, so it is cut four ways.
+          # Local --durations: adapters 11m, plugins 12m, agent 2m. Rest-d still
+          # held the marketplace recovery cases and finished in about 11 minutes
+          # without coverage, which overruns the 20 minute step once coverage is on.
+          # Six rest shards keep every unit file and leave room for that overhead.
           shard_files() {
             local part="$1" parts="$2"
             shift 2
@@ -294,7 +296,8 @@ jobs:
           }
           case "${{ matrix.shard }}" in
             plugins-a|plugins-b|plugins-c|plugins-d|plugins-e|plugins-f|plugins-g|plugins-h|plugins-i|plugins-j|plugins-k|plugins-l|plugins-m|plugins-n|plugins-o|plugins-p)
-              mapfile -t files < <(find src/tests/unit/infrastructure/plugins -name 'test_*.py' | sort)
+              # The separately diagnosed plugins-g cases have their own named workflow steps.
+              mapfile -t files < <(find src/tests/unit/infrastructure/plugins plugins/business plugins/adapters -name 'test_*.py' -not -path '*/target/*' -not -path '*/sandbox-mcp-server/*' | LC_ALL=C sort | grep -Fvx -f scripts/ci/plugins_g_files.txt)
               ;;
             adapters-a|adapters-b)
               mapfile -t files < <(find src/tests/unit/infrastructure/adapters -name 'test_*.py' | sort)
@@ -302,7 +305,7 @@ jobs:
             agent)
               args=(src/tests/unit/infrastructure/agent)
               ;;
-            rest-a|rest-b|rest-c|rest-d)
+            rest-a|rest-b|rest-c|rest-d|rest-e|rest-f)
               mapfile -t files < <(find src/tests/unit -name 'test_*.py' \
                 -not -path '*/infrastructure/plugins/*' \
                 -not -path '*/infrastructure/adapters/*' \
@@ -310,28 +313,29 @@ jobs:
               ;;
           esac
           case "${{ matrix.shard }}" in
-            plugins-a) shard_files 0 16 "${files[@]}" ;;
-            plugins-b) shard_files 1 16 "${files[@]}" ;;
-            plugins-c) shard_files 2 16 "${files[@]}" ;;
-            plugins-d) shard_files 3 16 "${files[@]}" ;;
-            plugins-e) shard_files 4 16 "${files[@]}" ;;
-            plugins-f) shard_files 5 16 "${files[@]}" ;;
-            plugins-g) shard_files 6 16 "${files[@]}" ;;
-            plugins-h) shard_files 7 16 "${files[@]}" ;;
-            plugins-i) shard_files 8 16 "${files[@]}" ;;
-            plugins-j) shard_files 9 16 "${files[@]}" ;;
-            plugins-k) shard_files 10 16 "${files[@]}" ;;
-            plugins-l) shard_files 11 16 "${files[@]}" ;;
-            plugins-m) shard_files 12 16 "${files[@]}" ;;
-            plugins-n) shard_files 13 16 "${files[@]}" ;;
-            plugins-o) shard_files 14 16 "${files[@]}" ;;
-            plugins-p) shard_files 15 16 "${files[@]}" ;;
+            plugins-a) shard_files 0 15 "${files[@]}" ;;
+            plugins-b) shard_files 1 15 "${files[@]}" ;;
+            plugins-c) shard_files 2 15 "${files[@]}" ;;
+            plugins-d) shard_files 3 15 "${files[@]}" ;;
+            plugins-e) shard_files 4 15 "${files[@]}" ;;
+            plugins-f) shard_files 5 15 "${files[@]}" ;;
+            plugins-h) shard_files 6 15 "${files[@]}" ;;
+            plugins-i) shard_files 7 15 "${files[@]}" ;;
+            plugins-j) shard_files 8 15 "${files[@]}" ;;
+            plugins-k) shard_files 9 15 "${files[@]}" ;;
+            plugins-l) shard_files 10 15 "${files[@]}" ;;
+            plugins-m) shard_files 11 15 "${files[@]}" ;;
+            plugins-n) shard_files 12 15 "${files[@]}" ;;
+            plugins-o) shard_files 13 15 "${files[@]}" ;;
+            plugins-p) shard_files 14 15 "${files[@]}" ;;
             adapters-a) shard_files 0 2 "${files[@]}" ;;
             adapters-b) shard_files 1 2 "${files[@]}" ;;
-            rest-a) shard_files 0 4 "${files[@]}" ;;
-            rest-b) shard_files 1 4 "${files[@]}" ;;
-            rest-c) shard_files 2 4 "${files[@]}" ;;
-            rest-d) shard_files 3 4 "${files[@]}" ;;
+            rest-a) shard_files 0 6 "${files[@]}" ;;
+            rest-b) shard_files 1 6 "${files[@]}" ;;
+            rest-c) shard_files 2 6 "${files[@]}" ;;
+            rest-d) shard_files 3 6 "${files[@]}" ;;
+            rest-e) shard_files 4 6 "${files[@]}" ;;
+            rest-f) shard_files 5 6 "${files[@]}" ;;
           esac
           mkdir -p shard-logs
           pytest_log="shard-logs/${{ matrix.shard }}-pytest.log"
@@ -349,7 +353,7 @@ jobs:
                 --timeout=120 \
                 --timeout-method="$method" \
                 --durations=20 \
-                --cov=src \
+                --cov=src --cov=plugins/business --cov=plugins/adapters \
                 --cov-report= \
                 --cov-fail-under=0 \
                 "$@" \
@@ -789,7 +793,7 @@ jobs:
             uv run pytest src/tests/unit/routers/agent/test_workspace_file_permission_v2.py \
               src/tests/integration/scheduler/test_cron_scripted_provider_turn.py \
               -m integration \
-              --cov=src \
+              --cov=src --cov=plugins/business --cov=plugins/adapters \
               --cov-report= \
               --cov-fail-under=0
 
@@ -799,6 +803,11 @@ jobs:
           name: coverage-containers
           path: coverage-containers
           if-no-files-found: error
+
+  package-deployment:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.web == 'true'
+    uses: ./.github/workflows/independent-package-deployment.yml
 
   coverage:
     name: Backend coverage

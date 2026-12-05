@@ -1,11 +1,20 @@
 import { createRequire } from 'node:module';
+import { loadHostModule } from './transpileHostModule.mjs';
 const require = createRequire(import.meta.url);
-const ROOT = '/tmp/agistack-desktop-test-dist/src/plugins';
+const { PLUGIN_MODULE_CATALOG_V2 } = require('@agistack/plugin-runtime');
+
+function admitCatalog(moduleRef) {
+  const modules = PLUGIN_MODULE_CATALOG_V2.modules;
+  if (!modules.some((item) => item.module_ref === moduleRef)) {
+    modules.push({ module_ref: moduleRef, contract_digest: 'desktop-test-digest' });
+  }
+}
 
 export function createProjectSandboxUploadHttpOperationsV2Fixture(lifecycle = []) {
-  const moduleV2 = require(`${ROOT}/desktopProjectSandboxUploadAuthorityModuleV2.js`);
-  const { createDesktopProjectSandboxUploadHttpProjectionV2 } = require(
-    `${ROOT}/desktopProjectSandboxUploadHttpProjectionV2.js`,
+  admitCatalog('builtin://memstack/desktop/project-sandbox-upload-authority');
+  const moduleV2 = loadHostModule('plugins/desktopProjectSandboxUploadAuthorityModuleV2.ts');
+  const { createDesktopProjectSandboxUploadHttpProjectionV2 } = loadHostModule(
+    'plugins/desktopProjectSandboxUploadHttpProjectionV2.ts',
   );
   const operations = moduleV2.createDesktopProjectSandboxUploadOperationsV2(() => ({
     async acquireServiceOperationLease(input) {
@@ -23,7 +32,8 @@ export function createProjectSandboxUploadHttpOperationsV2Fixture(lifecycle = []
 }
 
 export function createProjectSandboxUploadHttpClientV2Fixture(config, lifecycle = []) {
-  const moduleV2 = require(`${ROOT}/desktopProjectSandboxUploadAuthorityModuleV2.js`);
+  admitCatalog('builtin://memstack/desktop/project-sandbox-upload-authority');
+  const moduleV2 = loadHostModule('plugins/desktopProjectSandboxUploadAuthorityModuleV2.ts');
   return moduleV2.createDesktopProjectSandboxUploadClientV2(
     createProjectSandboxUploadHttpOperationsV2Fixture(lifecycle), config,
   );

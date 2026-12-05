@@ -32,6 +32,30 @@ def _fixture(root: Path) -> tuple[Path, Path, dict[str, Any]]:
     return path, source, module
 
 
+def _drifted_fixture(root: Path) -> Path:
+    directory = root / "manifests"
+    directory.mkdir(exist_ok=True)
+    modules = []
+    for name in ("first", "second"):
+        source = root / f"plugins/{name}.ts"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(f"export const {name} = 1;\n", encoding="utf-8")
+        modules.append(
+            {
+                "module_ref": f"builtin://{name}",
+                "entrypoint": name,
+                "targets": ["desktop-renderer"],
+                "artifact": {
+                    "source": f"repo+typescript://plugins/{name}.ts",
+                    "digest": "sha256:" + "0" * 64,
+                },
+            }
+        )
+    path = directory / "example.json"
+    path.write_text(json.dumps({"modules": modules}) + "\n", encoding="utf-8")
+    return path
+
+
 def test_refresh_records_real_bytes_and_changes_only_selected_digest(tmp_path: Path) -> None:
     path, source, module = _fixture(tmp_path)
     changes = refresh_declared_artifacts_v2(
@@ -132,3 +156,35 @@ def test_symlink_outside_repository_is_rejected(tmp_path: Path) -> None:
             )
     finally:
         outside.unlink()
+
+
+def test_check_mode_reports_every_stale_digest_in_one_failure(tmp_path: Path) -> None:
+    path = _drifted_fixture(tmp_path)
+    before = path.read_bytes()
+
+    with pytest.raises(ValueError) as excinfo:
+        refresh_declared_artifacts_v2(tmp_path, path.parent, frozenset(), check=True)
+
+    message = str(excinfo.value)
+    assert "artifact digest drift in 2 module(s)" in message
+    assert "module builtin://first artifact digest mismatch" in message
+    assert "module builtin://second artifact digest mismatch" in message
+    assert path.read_bytes() == before
+
+
+def test_refresh_mode_names_every_unselected_drifted_module_without_writing(
+    tmp_path: Path,
+) -> None:
+    path = _drifted_fixture(tmp_path)
+    before = path.read_bytes()
+
+    with pytest.raises(ValueError) as excinfo:
+        refresh_declared_artifacts_v2(
+            tmp_path, path.parent, frozenset({"builtin://first"}), check=False
+        )
+
+    message = str(excinfo.value)
+    assert "artifact digest drift in 1 module(s)" in message
+    assert "builtin://second" in message
+    assert "builtin://first" not in message
+    assert path.read_bytes() == before

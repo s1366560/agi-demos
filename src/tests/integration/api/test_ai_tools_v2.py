@@ -14,7 +14,7 @@ from src.infrastructure.adapters.primary.web.startup.plugin_runtime_v2 import (
     initialize_plugin_runtime_v2,
     shutdown_plugin_runtime_v2,
 )
-from src.infrastructure.plugins.v2 import ai_tool_services
+from src.infrastructure.plugins.v2 import ai_tool_provider
 
 pytestmark = pytest.mark.integration
 
@@ -27,7 +27,7 @@ async def _ai_tools_v2_runtime(
     """Exercise AI-tool requests through the production generation dispatcher."""
     llm_client = SimpleNamespace(generate=AsyncMock(return_value={"content": "V2 result"}))
     factory = AsyncMock(return_value=llm_client)
-    monkeypatch.setattr(ai_tool_services, "create_llm_client", factory)
+    monkeypatch.setattr(ai_tool_provider, "create_llm_client", factory)
     try:
         await initialize_plugin_runtime_v2(test_app)
         assert "ai-tools" in test_app.state.platform_plugin_route_graph_v2.v2_owned_row_ids

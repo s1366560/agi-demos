@@ -10,7 +10,7 @@ loader (file I/O) -> persona (structured fields) -> manager (assembly + injectio
 | `manager.py` | `SystemPromptManager` — builds complete system prompt. Resolves model provider, injects tools/skills/memory/persona. 837 lines, central orchestration point. |
 | `persona.py` | `AgentPersona`, `PersonaField`, `PersonaSource` — first-class persona types with source tracking, truncation metadata, diagnostics. Frozen dataclasses. |
 | `loader.py` | `PromptLoader` — file loader with dict cache and `${VAR}` template substitution. Sync + async variants. |
-| `tool_summaries.py` | `TOOL_SUMMARIES` dict + `TOOL_ORDER` list — curated one-line overrides for tool descriptions and preferred presentation order in prompt. |
+| `tool_summaries.py` | `TOOL_ORDER` list — deterministic presentation ordering for tools in prompt (tools own their descriptions in their own schemas per ADR-0016). |
 
 ## Subdirectories
 
@@ -34,7 +34,7 @@ Resolution priority: **Project-level** > **Tenant-level** > **System default (wo
 1. Resolve `ModelProvider` from LLM model name
 2. Load core system prompt (`system/{provider}.txt`)
 3. Load behavioral prompt (`system/{provider}_behavioral.txt`) — overrideable via persona
-4. Build tool definitions section with `TOOL_SUMMARIES` overrides + `TOOL_ORDER` sorting
+4. Build tool definitions section using tool-owned descriptions + `TOOL_ORDER` sorting
 5. Inject skills, subagents, matched_skill context
 6. Load persona fields (SOUL, IDENTITY, USER, AGENTS, TOOLS, HEARTBEAT) via 3-tier resolution
 7. Inject memory context (sanitized against prompt injection)

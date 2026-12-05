@@ -14,12 +14,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure.adapters.primary.web.routers import voice_websocket
-from src.infrastructure.adapters.secondary.persistence import database
-from src.infrastructure.plugins.v2.agent_turn_services import (
+from plugins.business.agent.backend.builtin.agent_turn_services import (
     AGENT_TURN_MODULE_V2,
     AgentTurnResolverV2,
 )
+from src.infrastructure.adapters.primary.web.routers import voice_websocket
+from src.infrastructure.adapters.secondary.persistence import database
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     OPERATION_IDENTITY_SERVICE_V2,

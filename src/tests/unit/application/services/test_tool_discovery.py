@@ -4,8 +4,8 @@ from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
+from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
 from src.application.services.agent.tool_discovery import ToolDiscoveryService
-from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
 
 @pytest.mark.unit

@@ -17,6 +17,9 @@ from datetime import UTC, datetime
 from redis.asyncio import Redis
 from sqlalchemy import select
 
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    agent_worker_redis_runtime_factory_v2,
+)
 from src.domain.model.agent.spawn_record import SpawnRecord
 from src.domain.ports.services.agent_message_bus_port import (
     AgentMessageBusPort,
@@ -33,9 +36,6 @@ from src.infrastructure.adapters.secondary.persistence.models import (
     ToolExecutionRecord,
 )
 from src.infrastructure.agent.orchestration.redis_spawn_manager import RedisSpawnManager
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
-    agent_worker_redis_runtime_factory_v2,
-)
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 
 _PRESERVED = frozenset({"stopped", "cancelled", "completed"})

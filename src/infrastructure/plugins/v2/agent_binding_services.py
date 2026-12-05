@@ -7,11 +7,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from plugins.business.agent.backend.builtin.agent_definition import (
+    AgentDefinitionResolverProtocolV2,
+)
 from src.domain.model.agent.agent_binding import AgentBinding
 from src.domain.model.agent.agent_definition import Agent
 from src.domain.ports.agent.binding_repository import AgentBindingRepositoryPort
 
-from .agent_definition import AgentDefinitionResolverProtocolV2
 from .runtime import (
     ContextV2,
     OperationContextV2,

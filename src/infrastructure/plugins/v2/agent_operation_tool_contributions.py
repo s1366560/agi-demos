@@ -10,12 +10,15 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Protocol, cast, runtime_checkable
 
+from plugins.business.agent.backend.builtin.tool_set import (
+    ToolSetContributionCatalogProtocolV2,
+    ToolSetV2,
+)
+from plugins.business.agent.engine.processor import ToolDefinition
 from src.domain.model.mcp.tool import MCPTool
 from src.infrastructure.agent.mcp.skill_mcp_manager import SkillMCPConfig
-from src.infrastructure.agent.processor import ToolDefinition
 
 from .runtime import OperationContextV2, RuntimeV2Error
-from .tool_set import ToolSetContributionCatalogProtocolV2, ToolSetV2
 
 OPERATION_SKILL_MCP_TOOL_SOURCE_V2 = "operation-skill-mcp-tools"
 OPERATION_SUBAGENT_TOOL_SOURCE_V2 = "operation-subagent-tools"

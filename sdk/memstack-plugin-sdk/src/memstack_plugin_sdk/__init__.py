@@ -6,6 +6,7 @@ It does not import host modules and is not published to an external registry.
 
 from memstack_plugin_sdk.contract import (
     CONTRIBUTION_SCHEMA,
+    CONTRIBUTION_SCHEMA_V2,
     INVOKE_INPUT_OFFSET,
     INVOKE_OUTPUT_OFFSET,
     MAX_INVOKE_OUTPUT_BYTES,
@@ -21,6 +22,7 @@ from memstack_plugin_sdk.contract import (
 
 __all__ = [
     "CONTRIBUTION_SCHEMA",
+    "CONTRIBUTION_SCHEMA_V2",
     "INVOKE_INPUT_OFFSET",
     "INVOKE_OUTPUT_OFFSET",
     "MAX_INVOKE_OUTPUT_BYTES",

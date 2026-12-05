@@ -27,14 +27,18 @@ def refresh_declared_artifacts_v2(
 ) -> list[dict[str, object]]:
     """Validate every source and refresh only explicitly named unsigned artifacts.
 
-    All validation finishes before any write. Check mode rejects drift without
-    writing manifests; callers can then check their generated catalog outputs.
+    All validation finishes before any write. Independently judgeable digest
+    drift is collected across every manifest and reported in one failure;
+    structural, path and trust-metadata violations stay fatal immediately.
+    Check mode rejects drift without writing manifests; callers can then check
+    their generated catalog outputs.
     """
     root = root.resolve()
     documents: list[tuple[Path, dict[str, Any]]] = []
     seen: set[str] = set()
     changes: list[dict[str, object]] = []
     changed_paths: set[Path] = set()
+    drifted: list[str] = []
     for path in sorted(directory.glob("*.json")):
         document = json.loads(path.read_text(encoding="utf-8"))
         documents.append((path, document))
@@ -49,12 +53,13 @@ def refresh_declared_artifacts_v2(
             artifact = module["artifact"]
             if digest == artifact["digest"]:
                 continue
-            if check or module_ref not in module_refs:
-                raise ValueError(f"module {module_ref} artifact digest mismatch: expected {digest}")
             if artifact.get("signature") is not None or artifact.get("provenance") is not None:
                 raise ValueError(
                     f"module {module_ref} artifact trust metadata requires re-attestation"
                 )
+            if check or module_ref not in module_refs:
+                drifted.append(f"module {module_ref} artifact digest mismatch: expected {digest}")
+                continue
             changes.append(
                 {
                     "module_ref": module_ref,
@@ -69,6 +74,10 @@ def refresh_declared_artifacts_v2(
     unknown = module_refs - seen
     if unknown:
         raise ValueError(f"unknown artifact modules: {', '.join(sorted(unknown))}")
+    if drifted:
+        raise ValueError(
+            f"artifact digest drift in {len(drifted)} module(s):\n" + "\n".join(drifted)
+        )
     for path, document in documents:
         if path in changed_paths:
             temporary = path.with_suffix(path.suffix + ".tmp")

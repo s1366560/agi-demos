@@ -36,7 +36,9 @@ use super::{
     ConversationRunMode, LlmRouteTarget, LocalConversation,
 };
 
-const DESKTOP_SESSION_SCHEMA_VERSION: i64 = 30;
+mod schema_v31;
+use schema_v31::DESKTOP_SESSION_SCHEMA_VERSION;
+
 const INSTALLATION_ID_METADATA_KEY: &str = "installation_id";
 const LEGACY_LOCAL_LOGIN_METADATA_KEYS: &[&str] =
     &["local_trusted_session_v1", "local_session_reference"];
@@ -784,10 +786,11 @@ impl DesktopSessionStore {
         super::execution_selection::initialize_schema(&connection)?;
         super::search_projection::initialize_schema(&connection)?;
         crate::local_plugin_installations_v2::initialize(&connection)?;
-        super::computer_use_v2::migrate_schema(&connection)?;
         connection
-            .pragma_update(None, "user_version", DESKTOP_SESSION_SCHEMA_VERSION)
-            .map_err(|error| error.to_string())?;
+            .execute_batch(super::device_plugins::SCHEMA)
+            .map_err(|e| e.to_string())?;
+        super::computer_use_v2::migrate_schema(&connection)?;
+        schema_v31::migrate(&mut connection)?;
         recover_inflight_tool_invocations(&connection, chrono::Utc::now().timestamp_millis())?;
         recover_interrupted_runs(&connection, &super::now_iso())?;
         let legacy_local_login_cleared = delete_legacy_local_login_metadata(&connection)?;

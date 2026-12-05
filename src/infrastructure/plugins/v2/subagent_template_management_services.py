@@ -8,6 +8,10 @@ from typing import Any, Protocol, cast, runtime_checkable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.subagent_management_application import (
+    SubAgentAlreadyExistsV2,
+    SubAgentNotFoundV2,
+)
 from src.domain.model.agent.subagent import AgentModel, SubAgent
 from src.domain.model.plugins.generated_v2 import ScopeKindV2
 from src.domain.ports.repositories.subagent_repository import SubAgentRepositoryPort
@@ -28,9 +32,7 @@ from .runtime import (
     RuntimeV2Error,
     generated_contract_digest_v2,
 )
-from .subagent_management_services import (
-    SubAgentAlreadyExistsV2,
-    SubAgentNotFoundV2,
+from .subagent_management_provider import (
     SubAgentProjectAccessProtocolV2,
     SubAgentRepositoryFactoryProtocolV2,
 )

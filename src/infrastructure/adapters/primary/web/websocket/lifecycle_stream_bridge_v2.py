@@ -113,6 +113,9 @@ async def _relay_lifecycle_v2(
         raise
     except Exception:
         logger.exception("Worker lifecycle stream bridge failed for project %s", project_id)
+        await context.send_error(
+            _("Lifecycle subscription unavailable"), code="runtime_unavailable"
+        )
     finally:
         await context.connection_manager.unsubscribe_lifecycle_state(
             context.session_id, context.tenant_id, project_id

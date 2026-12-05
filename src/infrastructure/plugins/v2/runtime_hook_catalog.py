@@ -6,22 +6,23 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
+from plugins.business.agent.backend.builtin.sisyphus_runtime import (
+    SISYPHUS_AFTER_TOOL_EXECUTE_MODULE_V2,
+    SISYPHUS_BEFORE_REQUEST_MODULE_V2,
+    SISYPHUS_SESSION_START_MODULE_V2,
+)
+from plugins.business.agent.backend.builtin.workspace_runtime import (
+    WORKSPACE_AFTER_TOOL_EXECUTE_MODULE_V2,
+    WORKSPACE_BEFORE_REQUEST_MODULE_V2,
+    WORKSPACE_SESSION_START_MODULE_V2,
+)
+
 from .agent_events import (
     AGENT_BEFORE_REQUEST_EVENT_V2,
     AGENT_SESSION_START_EVENT_V2,
     TOOLS_AFTER_EXECUTE_EVENT_V2,
 )
 from .runtime import RuntimeGenerationV2, RuntimeV2Error
-from .sisyphus_runtime import (
-    SISYPHUS_AFTER_TOOL_EXECUTE_MODULE_V2,
-    SISYPHUS_BEFORE_REQUEST_MODULE_V2,
-    SISYPHUS_SESSION_START_MODULE_V2,
-)
-from .workspace_runtime import (
-    WORKSPACE_AFTER_TOOL_EXECUTE_MODULE_V2,
-    WORKSPACE_BEFORE_REQUEST_MODULE_V2,
-    WORKSPACE_SESSION_START_MODULE_V2,
-)
 
 
 @dataclass(frozen=True, kw_only=True)

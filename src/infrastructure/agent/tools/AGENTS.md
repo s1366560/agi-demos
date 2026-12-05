@@ -33,7 +33,7 @@ async def my_tool(ctx: ToolContext, **kwargs) -> ToolResult: ...
 | Category | Files | Notes |
 |----------|-------|-------|
 | Task management | `todo_tools.py` | Both legacy + new patterns as reference |
-| Sandbox | `src/infrastructure/plugins/v2/agent_sandbox_mcp_tools.py` | Generation-bound shell/UI MCP contributions |
+| Sandbox | `plugins/business/agent/backend/builtin/agent_sandbox_mcp_tools.py` | Generation-bound shell/UI MCP contributions |
 | Interaction | `clarification.py`, `decision.py`, `env_var_tools.py` | HITL triggers |
 | Memory | `memory_tools.py` | Recall/store memories |
 | Environment | `env_var_tools.py` | Get/request env vars |

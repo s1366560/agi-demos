@@ -7,13 +7,23 @@
 //! declarative, level-triggered orchestration (ADR-0004); [`harness`] makes the
 //! *execution loop itself* pluggable (ADR-0008).
 
+pub mod compaction;
 pub mod doom_loop;
 pub mod events;
 pub mod harness;
 pub mod hitl_validation;
+pub mod image_offload;
+pub mod inbox;
 pub mod orchestrator;
 pub mod plan;
 pub mod react;
+pub mod session;
+mod session_types;
+pub mod spill;
+pub mod spill_projection;
+pub mod spill_tools;
+pub mod team_task_board;
+pub mod team_task_commit;
 pub mod types;
 
 pub use doom_loop::{

@@ -11,24 +11,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.application.services.agent.runtime_bootstrapper import AgentRuntimeBootstrapper
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.domain.ports.services.sandbox_port import SandboxConnectionError
-from src.infrastructure.adapters.secondary.sandbox.mcp_sandbox_adapter import MCPSandboxAdapter
-from src.infrastructure.agent.actor import execution, local_chat_worker, project_agent_actor
-from src.infrastructure.agent.canvas.manager import CanvasManager
-from src.infrastructure.agent.canvas.tools import get_canvas_manager
-from src.infrastructure.agent.core import react_agent_profile, react_agent_prompt_mixin
-from src.infrastructure.agent.orchestration.orchestrator import AgentOrchestrator
-from src.infrastructure.agent.state import agent_worker_state
-from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
-from src.infrastructure.plugins.v2 import agent_worker_runtime
-from src.infrastructure.plugins.v2.agent_orchestration_runtime import (
+from plugins.business.agent.backend.builtin import agent_worker_runtime
+from plugins.business.agent.backend.builtin.agent_orchestration_runtime import (
     AGENT_ORCHESTRATION_RUNTIME_MODULE_V2,
     AgentOrchestrationRuntimeProtocolV2,
     AgentOrchestratorResourceV2,
 )
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
     AGENT_OPERATION_ORCHESTRATOR_SERVICE_V2,
     AGENT_WORKER_RUNTIME_MODULE_V2,
     AGENT_WORKER_RUNTIME_SERVICE_V2,
@@ -36,16 +25,27 @@ from src.infrastructure.plugins.v2.agent_worker_runtime import (
     bind_current_agent_orchestrator_v2,
     current_agent_orchestrator_v2,
 )
+from plugins.business.agent.backend.builtin.subagent_run_registry_service import (
+    SUBAGENT_RUN_REGISTRY_MODULE_V2,
+)
+from plugins.business.agent.engine.react import react_agent_profile, react_agent_prompt_mixin
+from plugins.business.environments.backend.sandbox.sandbox_runtime import SANDBOX_RUNTIME_MODULE_V2
+from src.application.services.agent.runtime_bootstrapper import AgentRuntimeBootstrapper
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.domain.ports.services.sandbox_port import SandboxConnectionError
+from src.infrastructure.adapters.secondary.sandbox.mcp_sandbox_adapter import MCPSandboxAdapter
+from src.infrastructure.agent.actor import execution, local_chat_worker, project_agent_actor
+from src.infrastructure.agent.canvas.manager import CanvasManager
+from src.infrastructure.agent.canvas.tools import get_canvas_manager
+from src.infrastructure.agent.orchestration.orchestrator import AgentOrchestrator
+from src.infrastructure.agent.state import agent_worker_state
+from src.infrastructure.agent.subagent.run_registry import SubAgentRunRegistry
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
 from src.infrastructure.plugins.v2.composer import compose_profile_v2, load_profile_document_v2
 from src.infrastructure.plugins.v2.protocol import parse_plugin_manifest_v2
 from src.infrastructure.plugins.v2.runtime import LoaderV2, OperationContextV2, RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_host import PlatformPluginRuntimeHostV2
-from src.infrastructure.plugins.v2.sandbox_runtime import SANDBOX_RUNTIME_MODULE_V2
-from src.infrastructure.plugins.v2.subagent_run_registry_service import (
-    SUBAGENT_RUN_REGISTRY_MODULE_V2,
-)
 
 pytestmark = pytest.mark.unit
 
@@ -183,7 +183,7 @@ async def test_agent_orchestrator_binding_is_published_to_current_operation() ->
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.agent_worker_runtime."
+            "plugins.business.agent.backend.builtin.agent_worker_runtime."
             "current_agent_worker_runtime_services_v2",
             return_value=SimpleNamespace(orchestration_runtime=orchestration_runtime),
         ),
@@ -222,7 +222,7 @@ async def test_agent_orchestrator_binding_rejects_operation_identity_conflict() 
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.agent_worker_runtime."
+            "plugins.business.agent.backend.builtin.agent_worker_runtime."
             "current_agent_worker_runtime_services_v2",
             return_value=SimpleNamespace(
                 orchestration_runtime=SimpleNamespace(bind=AsyncMock(return_value=orchestrator))

@@ -26,7 +26,9 @@ Last checked against code: 2026-06-23.
 | Area | Current docs |
 |---|---|
 | Architecture | [architecture/ARCHITECTURE.md](architecture/ARCHITECTURE.md), [architecture/README.md](architecture/README.md) |
+| Business packages and host boundaries | [Source guide](../plugins/README.md), [independent release architecture](architecture/independent-business-packages.md) |
 | Platform plugin kernel | [architecture/platform-plugin-kernel.md](architecture/platform-plugin-kernel.md), [architecture/plugin-capability-inventory.md](architecture/plugin-capability-inventory.md) |
+| Plugin developer catalog | [plugins/README.md](plugins/README.md) (generated; see `scripts/generate_plugin_docs_v2.py`) |
 | Multi-agent and pool notes | [architecture/AGENT_POOL.md](architecture/AGENT_POOL.md) (see [archive/architecture/MULTI_AGENT.md](archive/architecture/MULTI_AGENT.md) for history) |
 | Plan mode and workspace planning | [architecture/plan-mode.md](architecture/plan-mode.md) (history in [archive/plan-mode/](archive/plan-mode/)) |
 | Sandbox | [sandbox-unified-architecture.md](sandbox-unified-architecture.md), [sandbox-mcp-server/README.md](../sandbox-mcp-server/README.md) |
@@ -90,6 +92,8 @@ Archived clusters (see [archive/README.md](archive/README.md) for the full list)
    loading changes.
 5. Add historical notes to new planning documents instead of presenting them as current
    architecture.
+6. Run `make plugin-docs` after changing a plugin manifest, contract, or target composition.
+   The generated catalog is developer documentation, not acceptance evidence.
 
 ## Quick Consistency Checks
 

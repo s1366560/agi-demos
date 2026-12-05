@@ -14,6 +14,11 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.agent_pool_runtime import (
+    AGENT_POOL_RUNTIME_MODULE_V2,
+    AGENT_POOL_RUNTIME_SERVICE_V2,
+    AgentPoolRuntimeServiceV2,
+)
 from src.domain.model.plugins.artifact_attestation_v2 import artifact_digest_v2
 from src.domain.model.plugins.generated_v2 import (
     DataPlaneTargetV2,
@@ -46,14 +51,13 @@ from src.infrastructure.agent.pool.runtime_resolver import (
 from src.infrastructure.plugins.v2.agent_pool_profile import (
     AGENT_POOL_HTTP_ROUTES_ENTRY_ID_V2,
     AGENT_POOL_HTTP_ROUTES_MODULE_V2,
+    AGENT_POOL_READ_APPLICATION_ENTRY_ID_V2,
+    AGENT_POOL_READ_PROVIDER_ENTRY_ID_V2,
     AGENT_POOL_RUNTIME_ENTRY_ID_V2,
+    agent_pool_profile_matches_v2,
     agent_pool_runtime_matches_v2,
+    compose_agent_pool_profile_upgrade_v2,
     project_agent_pool_runtime_v2,
-)
-from src.infrastructure.plugins.v2.agent_pool_runtime import (
-    AGENT_POOL_RUNTIME_MODULE_V2,
-    AGENT_POOL_RUNTIME_SERVICE_V2,
-    AgentPoolRuntimeServiceV2,
 )
 from src.infrastructure.plugins.v2.boundary import pin_generation_v2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
@@ -161,6 +165,44 @@ def test_agent_pool_runtime_contract_is_exact_and_disabled_by_default() -> None:
     assert entry.config == _CONFIG
 
 
+def test_agent_pool_upgrade_adds_read_provider_and_application_entries() -> None:
+    document = load_profile_document_v2(_PROFILE_PATH)
+    legacy_entries = tuple(
+        entry
+        for entry in document.entries
+        if entry.entry_id
+        not in {
+            AGENT_POOL_RUNTIME_ENTRY_ID_V2,
+            AGENT_POOL_HTTP_ROUTES_ENTRY_ID_V2,
+            AGENT_POOL_READ_PROVIDER_ENTRY_ID_V2,
+            AGENT_POOL_READ_APPLICATION_ENTRY_ID_V2,
+        }
+    )
+    manifest = parse_plugin_manifest_v2(json.loads(_MANIFEST_PATH.read_text(encoding="utf-8")))
+    legacy_snapshot = compose_profile_v2(
+        ProfileDocumentV2(profile_id=document.profile_id, entries=legacy_entries),
+        {manifest.plugin_id: manifest},
+        generation=7,
+    )
+
+    upgraded = compose_agent_pool_profile_upgrade_v2(
+        legacy_snapshot,
+        generation=8,
+        enabled=False,
+        config=_CONFIG,
+    )
+    entries = {entry.entry_id: entry for entry in upgraded.entries}
+
+    provider = entries[AGENT_POOL_READ_PROVIDER_ENTRY_ID_V2]
+    application = entries[AGENT_POOL_READ_APPLICATION_ENTRY_ID_V2]
+    assert provider.enabled is True
+    assert provider.config == {"strategy": "operation-scoped"}
+    assert application.enabled is True
+    assert application.config == {"strategy": "operation-scoped-provider"}
+    assert application.inject == {"provider": "service:persistence.agent-pool-read-provider"}
+    assert agent_pool_profile_matches_v2(upgraded, enabled=False, config=_CONFIG)
+
+
 async def test_disabled_agent_pool_entry_does_not_call_factory_or_publish_service() -> None:
     factory = AsyncMock(return_value=_runtime([]))
     host = PlatformPluginRuntimeHostV2(
@@ -221,7 +263,10 @@ async def test_pinned_generation_missing_pool_never_uses_legacy_global_adapter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     legacy = AsyncMock()
-    monkeypatch.setattr(pool_router, "get_global_adapter", legacy)
+    monkeypatch.setattr(
+        "src.infrastructure.agent.pool.integration.session_adapter.get_global_adapter",
+        legacy,
+    )
     host = PlatformPluginRuntimeHostV2(builtin_runtime_definitions_v2())
     publication = await host.bootstrap(
         profile_path=_PROFILE_PATH,
