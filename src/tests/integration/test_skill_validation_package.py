@@ -158,6 +158,8 @@ async def test_signed_skill_validator_upgrade_changes_project_behavior(
                     "app.agent.list",
                     "app.agent.create",
                     "app.agent.history",
+                    "app.agent.event_replay.read",
+                    "app.agent.execution_status.read",
                     "app.agent.turn",
                     "app.agent.follow",
                     "app.agent.attachments",
