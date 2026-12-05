@@ -130,12 +130,12 @@ impl TeamTaskBoard {
             ));
         }
         if let Some(old) = current {
-            let allowed = match (old.status, next.status) {
+            let allowed = matches!(
+                (old.status, next.status),
                 (Pending, Pending | InProgress | Deleted)
-                | (InProgress, InProgress | Pending | Completed | Deleted)
-                | (Completed, Completed | Deleted) => true,
-                _ => false,
-            };
+                    | (InProgress, InProgress | Pending | Completed | Deleted)
+                    | (Completed, Completed | Deleted)
+            );
             if !allowed {
                 return Err(invalid("unsupported status transition"));
             }
@@ -172,7 +172,7 @@ impl TeamTaskBoard {
         if next.status == Deleted
             && self
                 .visible()
-                .any(|task| task.blocked_by.iter().any(|id| *id == next.id))
+                .any(|task| task.blocked_by.contains(&next.id))
         {
             return Err(invalid("a live task still depends on this prerequisite"));
         }
