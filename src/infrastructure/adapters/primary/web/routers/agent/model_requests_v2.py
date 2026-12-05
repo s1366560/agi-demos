@@ -5,14 +5,15 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.infrastructure.adapters.primary.web.agent_conversation_access import (
+    get_accessible_conversation as _get_accessible_conversation,
+)
 from src.infrastructure.adapters.primary.web.dependencies import get_current_user
 from src.infrastructure.adapters.secondary.persistence.database import get_db
 from src.infrastructure.adapters.secondary.persistence.models import User
 from src.infrastructure.i18n import gettext as _
 from src.infrastructure.plugins.v2.model_request_log import prepared_model_request_v2
 from src.infrastructure.plugins.v2.session_event_log_store import SqlSessionEventLogStoreV2
-
-from .events import _get_accessible_conversation
 
 router = APIRouter()
 

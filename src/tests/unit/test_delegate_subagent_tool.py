@@ -78,7 +78,7 @@ class TestDelegateSubAgentTool:
     def test_init(self):
         self._configure()
         assert delegate_subagent_tool.name == "delegate_to_subagent"
-        assert "SubAgent" in delegate_subagent_tool.description
+        assert "sub-agent" in delegate_subagent_tool.description.lower()
         assert "task" in delegate_subagent_tool.description.lower()
 
     def test_parameters_schema(self):
