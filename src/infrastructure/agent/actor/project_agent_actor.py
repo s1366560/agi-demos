@@ -30,6 +30,11 @@ from src.infrastructure.agent.actor.execution import (
     continue_project_chat,
     execute_project_chat,
 )
+from src.infrastructure.agent.actor.operation_database import admit_ray_plugin_turn
+from src.infrastructure.agent.actor.signed_loop_relay import (
+    SignedLoopActorMixin,
+    bind_signed_loop_relay,
+)
 from src.infrastructure.agent.actor.types import (
     ProjectAgentActorConfig,
     ProjectAgentStatus,
@@ -61,10 +66,11 @@ class _AgentRuntimeEntryV2:
 
 
 @ray.remote(max_restarts=5, max_task_retries=3, max_concurrency=10)  # type: ignore[call-overload]
-class ProjectAgentActor:
+class ProjectAgentActor(SignedLoopActorMixin):
     """Ray Actor that runs a project-level agent instance."""
 
     def __init__(self) -> None:
+        super().__init__()
         self._config: ProjectAgentActorConfig | None = None
         self._agent: ProjectReActAgent | None = None
         self._created_at = datetime.now(UTC)
@@ -329,6 +335,8 @@ class ProjectAgentActor:
                     raise RuntimeError("Actor config not set")
                 await self._initialize_locked(self._config)
 
+            if self.register_signed_loop(request, busy=request.message_id in self._tasks):
+                return {"status": "started", "message_id": request.message_id}
             abort_signal = asyncio.Event()
             task = asyncio.create_task(self._run_chat(request, abort_signal))
             self._tasks[request.message_id] = task
@@ -372,6 +380,7 @@ class ProjectAgentActor:
         self._tasks.pop(task_id, None)
         self._task_conversations.pop(task_id, None)
         self._abort_signals.pop(task_id, None)
+        self.close_signed_loop(task_id)
 
     async def cancel(self, conversation_id: str) -> bool:
         """Cancel running tasks for a conversation."""
@@ -482,45 +491,9 @@ class ProjectAgentActor:
         await self._plugin_admission_v2.close()
 
     def _admit_plugin_turn(
-        self,
-        request: ProjectChatRequest,
+        self, request: ProjectChatRequest
     ) -> AbstractAsyncContextManager[OperationContextV2]:
-        """Build the exact generation admission context for one actor turn."""
-        from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-
-        if self._config is None:
-            raise RuntimeV2Error(
-                "operation_scope_unavailable",
-                "actor configuration is required to scope a plugin turn",
-            )
-        scope = ScopeV2(
-            kind=ScopeKindV2.SESSION,
-            tenant_id=self._config.tenant_id,
-            project_id=self._config.project_id,
-            session_id=request.conversation_id,
-        )
-        services = {
-            OPERATION_IDENTITY_SERVICE_V2: {
-                "tenant_id": self._config.tenant_id,
-                "project_id": self._config.project_id,
-                "user_id": request.user_id,
-            },
-            OPERATION_METADATA_SERVICE_V2: {
-                "kind": "ray-agent-turn",
-                "conversation_id": request.conversation_id,
-                "message_id": request.message_id,
-            },
-        }
-        from src.infrastructure.agent.actor.operation_database import admit_agent_turn_v2
-
-        return admit_agent_turn_v2(
-            self._plugin_admission_v2,
-            descriptor_payload=request.plugin_generation,
-            distribution_payload=request.plugin_distribution,
-            operation_id=f"ray-turn:{request.message_id}",
-            scope=scope,
-            services=services,
-        )
+        return admit_ray_plugin_turn(self._plugin_admission_v2, self._config, request)
 
     async def _run_chat(
         self,
@@ -544,7 +517,13 @@ class ProjectAgentActor:
 
                     await prepare_agent_wasm_tools_v2(operation)
                     await self._ensure_agent_orchestrator_v2()
-                    async with self._lease_agent_runtime_v2(operation) as agent:
+                    mailbox = self._signed_loop_mailboxes.get(request.message_id)
+                    async with (
+                        self._lease_agent_runtime_v2(operation) as agent,
+                        bind_signed_loop_relay(
+                            request.canonical_run_id or request.message_id, operation, mailbox
+                        ),
+                    ):
                         distribution = self._plugin_admission_v2.host.distribution_for_generation(
                             operation.generation
                         )

@@ -561,11 +561,11 @@ class AgentRuntimeBootstrapper:
         )
 
         if actor is not None:
-            from src.infrastructure.adapters.secondary.ray.client import await_ray
+            from src.infrastructure.agent.actor.host_signed_loop import dispatch_ray_chat
 
             async def _fire_and_forget_ray() -> None:
                 try:
-                    await await_ray(actor.chat.remote(chat_request))
+                    await dispatch_ray_chat(actor, chat_request, conversation)
                 except Exception as e:
                     logger.error(
                         "[AgentService] Actor chat failed: conversation=%s error=%s",

@@ -28,6 +28,9 @@ fail() {
   exit 1
 }
 
+step "checking repo-wide source file-size ratchet"
+python3 "$ROOT/../scripts/check_file_size_ratchet.py" --root "$ROOT/.."
+
 step "checking server golden contract files"
 test -d "$GOLDEN_DIR" || fail "missing golden directory: $GOLDEN_DIR"
 golden_count="$(find "$GOLDEN_DIR" -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')"

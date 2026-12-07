@@ -1,0 +1,39 @@
+name: Ray signed loop authorization
+
+on:
+  pull_request:
+    branches: [codex/shared-plugin-runtimes]
+    paths:
+      - '.github/workflows/ray-signed-loop.yml'
+      - 'src/application/services/agent/runtime_bootstrapper.py'
+      - 'src/configuration/ray_config.py'
+      - 'src/infrastructure/agent/actor/**'
+      - 'src/infrastructure/agent/core/project_package_tools.py'
+      - 'src/tests/unit/infrastructure/agent/actor/**'
+
+permissions:
+  contents: read
+
+jobs:
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12.13'
+      - uses: astral-sh/setup-uv@162b8acf397cb069dec09a3f5a9847cf71cfa46a # v1.0.7
+        with:
+          version: '0.12.13'
+          enable-cache: true
+      - run: |
+          printf '%s\n' 'DATABASE_URL=postgresql://unused@127.0.0.1:1/unreachable' > .env
+          uv sync --locked --extra dev --extra neo4j
+          uv run --no-sync pytest -q \
+            src/tests/unit/infrastructure/agent/actor/test_ray_signed_loop_relay.py \
+            src/tests/unit/infrastructure/agent/actor/test_project_agent_actor.py \
+            src/tests/unit/infrastructure/adapters/secondary/ray/test_client.py \
+            src/tests/unit/infrastructure/plugins/v2/test_agent_worker_runtime_v2.py

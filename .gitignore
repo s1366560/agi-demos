@@ -151,10 +151,10 @@ local-sandbox-app/
 .memstack/worktrees/
 agi-stack/apps/run-os-prototype/.npm-cache/
 
-# Runtime project workspace manifests created by sandbox lifecycle hooks.
-# Keep tracked plugin/persona assets under .memstack/, but do not track
-# root-level <project-id>/.memstack/workspace-manifest.json files.
+# Runtime project workspace directories and manifests created by sandbox lifecycle hooks.
+# Keep tracked plugin/persona assets under .memstack/, but ignore root-level UUID workspaces.
 /*/.memstack/workspace-manifest.json
+/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/
 .pnpm-store/
 
 # TypeScript incremental build caches and tsc outputs of vite.config.ts (web/tsconfig.node.json, composite)
