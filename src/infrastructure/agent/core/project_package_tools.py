@@ -91,6 +91,26 @@ class ProjectPackageCapabilities:
                 service = ProjectPluginInstallationService(
                     db, self.scope, self.keys, actor_id=self.actor_id(), run_id=self.run_id
                 )
+                from src.infrastructure.agent.actor.signed_loop_relay import (
+                    SignedLoopCall,
+                    current_signed_loop_relay,
+                )
+
+                relay = current_signed_loop_relay(self.run_id, self.operation)
+                if relay is not None and (await service.pinned_package(pin)).worker is not None:
+                    relay_action = await relay.invoke(
+                        SignedLoopCall.model_validate(
+                            {
+                                "digest": pin.digest,
+                                "phase": phase,
+                                "outcome": outcome,
+                                "steps": steps,
+                            }
+                        )
+                    )
+                    await authorize()
+                    await service.pinned_package(pin)
+                    return relay_action
                 result = await service.invoke_pinned_tool(
                     pin,
                     "react_loop",

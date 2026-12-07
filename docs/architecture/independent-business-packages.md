@@ -148,6 +148,8 @@ memstack-plugin-publish release.mspkg --registry "$REGISTRY_ORIGIN" --repository
 
 执行 worker 的部署必须能访问受控 Docker daemon，并通过 `PLUGIN_WORKER_ALLOWED_REGISTRIES` 显式允许镜像来源。默认列表为空。生产部署宜把该权限交给独立执行节点，应用与用户的凭据均留在控制面。当前 API 中的 provisioner 使用宿主的 Docker 配置；在 Kubernetes 上使用独立远程执行节点前，需要运维配置和验收。
 
+全量开发环境可在 API 进程设置 `RAY_HOST_SIGNED_LOOP_ENABLED=true`，让 Ray 初始根对话通过已有 Actor 连接向 API 宿主请求签名 `react_loop`。此开关默认关闭；Ray 不挂载 Docker socket，也不获得镜像仓库配置。宿主仍必须配置原有镜像 allowlist、签名信任和 OCI provisioner，只运行当前会话和运行所钉住的发布摘要；检查租户、项目、执行身份、权限代次和取消状态。通道在本次对话结束后失效，不提供通用 OCI 代理，不转发用户令牌、消息或普通工具参数，也不覆盖 HITL 恢复和子任务。缺少准入时仍拒绝，不切回本机模式。
+
 ### HTTP、页面与 CLI
 
 项目 Sandbox 的 MCP WebSocket 由 Rust Gateway 在可信边界合并工具。客户端通过云身份连接，`tools/list` 在原沙箱工具之外返回本项目已签名、已批准的工具，`tools/call` 按发现时的作用域、版本摘要与授权代次调用。升级后已准入的调用完成原版本，新调用需要重新发现。撤销凭据、角色或包授权会拒绝继续使用旧句柄。客户端可发送 `notifications/cancelled` 回收该次调用的隔离容器。沙箱进程只接收自己的运行时凭据。直接访问沙箱，以及只携带沙箱 cookie 的嵌入式 MCP App，均保留原有工具范围。[项目 MCP 配置与调用](../../sandbox-mcp-server/README.md#signed-project-tools)

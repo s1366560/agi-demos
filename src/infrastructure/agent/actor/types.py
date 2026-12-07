@@ -66,6 +66,8 @@ class ProjectChatRequest:
     plugin_generation: dict[str, str | int] | None = None
     # Complete validated v2 snapshot/envelope JSON used to admit a remote data plane.
     plugin_distribution: dict[str, Any] | None = field(default=None, repr=False)
+    # Ephemeral host-generated rendezvous for the initial root chat; never a user credential.
+    host_signed_loop_capability: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
