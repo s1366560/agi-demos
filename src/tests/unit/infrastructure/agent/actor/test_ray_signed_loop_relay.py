@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import ValidationError
@@ -25,7 +25,7 @@ from src.infrastructure.agent.actor.signed_loop_relay import (
     current_signed_loop_relay,
 )
 from src.infrastructure.agent.actor.types import ProjectChatRequest
-from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
+from src.infrastructure.plugins.v2.runtime import OperationContextV2, RuntimeV2Error
 
 pytestmark = pytest.mark.unit
 DIGEST = "sha256:" + "1" * 64
@@ -54,9 +54,16 @@ def test_actor_mailbox_matches_run_capability_and_sequence() -> None:
         mailbox = actor._signed_loop_mailboxes["msg"]
         assert await actor.take_host_signed_loop("elsewhere", CAPABILITY) == {"active": False}
         assert await actor.take_host_signed_loop("msg", "b" * 64) == {"active": False}
-        async with bind_signed_loop_relay("msg", mailbox):
-            assert current_signed_loop_relay("elsewhere") is None
-            assert current_signed_loop_relay("msg") is mailbox
+        operation = Mock(spec=OperationContextV2)
+        inherited_child_operation = Mock(spec=OperationContextV2)
+        async with bind_signed_loop_relay("msg", operation, mailbox):
+            assert current_signed_loop_relay("elsewhere", operation) is None
+            assert current_signed_loop_relay("msg", operation) is mailbox
+
+            async def child_cannot_borrow() -> None:
+                assert current_signed_loop_relay("msg", inherited_child_operation) is None
+
+            await asyncio.create_task(child_cannot_borrow())
             pending = asyncio.create_task(mailbox.invoke(CALL))
             delivery = await actor.take_host_signed_loop("msg", CAPABILITY)
             sequence = delivery["delivery"]["sequence"]
@@ -75,7 +82,7 @@ def test_actor_mailbox_matches_run_capability_and_sequence() -> None:
             actor.close_signed_loop("msg")
             with pytest.raises(RuntimeV2Error, match="unavailable"):
                 await pending
-        assert current_signed_loop_relay("msg") is None
+        assert current_signed_loop_relay("msg", operation) is None
 
     asyncio.run(probe())
 
