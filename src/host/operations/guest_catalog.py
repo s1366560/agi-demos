@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from src.host.operations.guest_binding import current_guest_binding
@@ -9,7 +10,7 @@ from src.infrastructure.plugins.sdk_path import ensure_plugin_sdk_path
 
 ensure_plugin_sdk_path()
 
-from memstack_plugin_sdk.legacy_guest_tools import LEGACY_GUEST_TOOLS  # noqa: E402
+from memstack_plugin_sdk import legacy_guest_tools  # noqa: E402
 
 if TYPE_CHECKING:
     from memstack_plugin_sdk.contract import CommandContribution
@@ -18,6 +19,8 @@ if TYPE_CHECKING:
     from src.host.operations.guest_binding import GuestBinding
 
 
+# Preserve the SDK's string-to-string contract when its runtime path is outside mypy's search.
+LEGACY_GUEST_TOOLS: Mapping[str, Mapping[str, str]] = legacy_guest_tools.LEGACY_GUEST_TOOLS
 AGENT_TOOLS = LEGACY_GUEST_TOOLS["memstack-agent"]
 BUSINESS_TOOLS = {
     plugin: tools for plugin, tools in LEGACY_GUEST_TOOLS.items() if plugin != "memstack-agent"
@@ -37,9 +40,8 @@ def declared_guest_operation(plugin_id: str, command: CommandContribution) -> st
     """A v2 adapter executes exactly one operation requested by the signed command."""
     if len(command.host_capabilities) != 1:
         return None
-    operation: str | None = next(iter(command.host_capabilities))
-    if plugin_id == "memstack-agent":
-        operation = _agent_operation(command, operation)
+    requested: str = next(iter(command.host_capabilities))
+    operation = _agent_operation(command, requested) if plugin_id == "memstack-agent" else requested
     if operation is not None and provides_guest_operation(plugin_id, operation):
         return operation
     return None
