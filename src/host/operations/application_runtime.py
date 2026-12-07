@@ -2,7 +2,102 @@
 
 from __future__ import annotations
 
-from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from src.host.operations.guest_binding import current_guest_binding
+from src.infrastructure.plugins.v2.signed_optional_business_v2 import (
+    OptionalBusinessError,
+    ScopeBindingV2,
+)
+
+if TYPE_CHECKING:
+    from src.host.operations.command_binding import CommandBinding
+    from src.infrastructure.plugins.v2.signed_optional_business_v2 import (
+        SignedPackageBytesV2,
+        TenantBindingV2,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class GuestExecutionTarget:
+    """Deployment routes available for signed application commands."""
+
+    origin: str | None = None
+    kernel: bool = False
+    device_operations: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_state(cls, state: object) -> GuestExecutionTarget:
+        origin = getattr(state, "package_application_runtime_origin", None)
+        kernel = bool(getattr(state, "package_kernel_requires_application_runtime", False))
+        if isinstance(origin, str) and origin:
+            return cls(origin=origin, kernel=kernel)
+        registered = getattr(state, "package_operations_v1", {})
+        if kernel and registered:
+            from src.host.operations.device_conversations import DEVICE_HISTORY_OPERATIONS
+
+            return cls(
+                kernel=True,
+                device_operations=frozenset(
+                    name
+                    for name, handler in DEVICE_HISTORY_OPERATIONS.items()
+                    if registered.get(name) is handler
+                ),
+            )
+        return cls(kernel=kernel)
+
+    def application_origin(self) -> str | None:
+        from src.host.operations.guest_lookup import in_process_guest_available
+
+        if self.origin:
+            return self.origin
+        if self.kernel or not in_process_guest_available():
+            raise OptionalBusinessError(
+                "runtime_unavailable", "application runtime is not configured"
+            )
+        return None
+
+    def bind_for_activation(
+        self, package: SignedPackageBytesV2, scope: TenantBindingV2
+    ) -> tuple[CommandBinding, ...]:
+        from src.host.operations.command_binding import bind_command
+        from src.host.operations.guest_catalog import catalog_operation
+
+        commands = package.contribution.commands
+        bindings = tuple(
+            bind_command(package.plugin_id, package.contribution.schema_id, command)
+            for command in commands
+        )
+        if self.origin or (not self.kernel and current_guest_binding() is not None):
+            return bindings
+
+        local_agent = self.device_operations if isinstance(scope, ScopeBindingV2) else frozenset()
+        unavailable = [
+            (command, binding.operation)
+            for command, binding in zip(commands, bindings, strict=True)
+            if binding.executor in {"agent", "business"}
+            and not (binding.executor == "agent" and binding.operation in local_agent)
+        ]
+        # Published multi-command packages can still serve their local commands offline.
+        # Their legacy guest tools already report an unavailable runtime on invocation.
+        has_local = any(
+            binding.uses_package_executable
+            or (binding.executor == "agent" and binding.operation in local_agent)
+            for binding in bindings
+        )
+        for command, operation in unavailable:
+            if (
+                self.kernel
+                and has_local
+                and catalog_operation(package.plugin_id, command.tool, command.host_operation)
+                == operation
+            ):
+                continue
+            raise OptionalBusinessError(
+                "provider_unavailable", f"No application runtime or local provider for {operation}"
+            )
+        return bindings
 
 
 def configured_application_runtime(request: object) -> str | None:
@@ -13,12 +108,4 @@ def configured_application_runtime(request: object) -> str | None:
     plugin tree to import.
     """
     state = getattr(getattr(request, "app", None), "state", None)
-    origin = getattr(state, "package_application_runtime_origin", None)
-    if isinstance(origin, str) and origin:
-        return origin
-    kernel = bool(getattr(state, "package_kernel_requires_application_runtime", False))
-    from src.host.operations.guest_lookup import in_process_guest_available
-
-    if kernel or not in_process_guest_available():
-        raise OptionalBusinessError("runtime_unavailable", "application runtime is not configured")
-    return None
+    return GuestExecutionTarget.from_state(state).application_origin()

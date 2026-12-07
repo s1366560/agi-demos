@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.host.operations.application_runtime import GuestExecutionTarget
 from src.host.operations.application_commands import PackageOperationContext
 from src.configuration.config import get_settings
 from src.host.packages.npm_source import fetch_npm_archive, npm_plugin_id
@@ -103,7 +104,11 @@ def _service(
 ) -> ProjectPluginInstallationService:
     keys = getattr(request.app.state, "plugin_marketplace_trusted_public_keys_v2", ())
     return ProjectPluginInstallationService(
-        db, _binding(tenant_id, project_id), tuple(keys), actor_id=actor_id
+        db,
+        _binding(tenant_id, project_id),
+        tuple(keys),
+        actor_id=actor_id,
+        guest_target=GuestExecutionTarget.from_state(request.app.state),
     )
 
 

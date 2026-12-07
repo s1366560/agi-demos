@@ -1,6 +1,7 @@
 """Provider readiness during upgrades and authorization on a forwarding kernel's receiver."""
 
 import base64
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -23,7 +24,7 @@ from src.tests.unit.routers import test_optional_business_http_v2 as fixtures
 http = fixtures.http
 publisher = fixtures.publisher
 
-pytestmark = [pytest.mark.unit, pytest.mark.parametrize("http", ["full"], indirect=True)]
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
@@ -49,6 +50,7 @@ async def _install(post, raw, capability):
     assert result.is_success, result.text
 
 
+@pytest.mark.parametrize("http", ["full"], indirect=True)
 @pytest.mark.parametrize("legacy_candidate", [False, True], ids=["v2", "v1"])
 async def test_missing_directory_provider_preserves_active_release(
     post, publisher, tmp_path, monkeypatch, legacy_candidate
@@ -108,6 +110,7 @@ def _forwarding_kernel(http, receiver, scope, monkeypatch):
     return kernel
 
 
+@pytest.mark.parametrize("http", ["full"], indirect=True)
 async def test_forwarded_new_agent_operation_uses_receiver_live_grant(
     post, http, publisher, tmp_path, monkeypatch
 ):
@@ -169,3 +172,79 @@ async def test_forwarded_new_agent_operation_uses_receiver_live_grant(
     with pytest.raises(OptionalBusinessError, match="Application runtime returned HTTP 403"):
         await dispatch_project_command(package, scope, "read", {"revoke": True}, application=kernel)
     assert reads == [version_info, version_info]
+
+
+@pytest.mark.parametrize("http", ["package-kernel"], indirect=True)
+@pytest.mark.parametrize("with_local_command", [False, True], ids=["guest-only", "mixed"])
+async def test_standalone_upgrade_requires_an_execution_target(
+    http, post, publisher, tmp_path, monkeypatch, with_local_command
+):
+    from memstack_plugin_sdk.pack import build
+
+    state = http[0]._transport.app.state
+    assert state.package_kernel_requires_application_runtime
+    monkeypatch.delattr(state, "package_application_runtime_origin", raising=False)
+    monkeypatch.setattr(guest_binding, "_binding", None)
+    monkeypatch.setattr("src.host.operations.guest_lookup._plugins_shipped", lambda: False)
+    plugin, operation = "memstack-agent", "app.agent.version.read"
+    _, publish = publisher
+
+    active = _release(tmp_path, publish.signer, "1.0.0", SCOPE_READ, plugin_id=plugin)
+    await _install(post, active, SCOPE_READ)
+    assert (await post(f"{plugin}/enable")).is_success
+    candidate = _release(tmp_path, publish.signer, "2.0.0", operation, plugin_id=plugin)
+    if with_local_command:
+        manifest = tmp_path / "contributions.json"
+        doc = json.loads(manifest.read_bytes())
+        local = {
+            **doc["commands"][0],
+            "id": "inspect-locally",
+            "permissions": ["tools.execute"],
+            "kind": "tool",
+            "host_capabilities": [],
+        }
+        doc["commands"].append(local)
+        manifest.write_text(json.dumps(doc))
+        candidate = build(tmp_path / "package.json", publish.signer)
+    await _install(post, candidate, operation)
+    failed = await post(f"{plugin}/enable")
+    assert failed.status_code == 409 and operation in failed.json()["detail"]
+    served = await post(f"{plugin}/commands", command_id="read")
+    assert served.status_code == 200 and served.json()["build"] == "1.0.0"
+
+    monkeypatch.setattr(
+        state, "package_application_runtime_origin", "https://application.example", raising=False
+    )
+    enabled = await post(f"{plugin}/enable")
+    assert enabled.is_success, enabled.text
+
+
+@pytest.mark.parametrize("http", ["package-kernel"], indirect=True)
+async def test_only_registered_project_journal_can_run_without_an_application(
+    http, post, publisher, tmp_path, monkeypatch
+):
+    from src.host.operations.application_runtime import GuestExecutionTarget
+    from src.host.operations.device_conversations import DEVICE_HISTORY_OPERATIONS
+    from src.host.packages.tenant_installation import tenant_package
+    from src.infrastructure.plugins.v2.signed_optional_business_v2 import TenantBindingV2
+
+    state = http[0]._transport.app.state
+    monkeypatch.delattr(state, "package_application_runtime_origin", raising=False)
+    monkeypatch.setattr(guest_binding, "_binding", None)
+    monkeypatch.setattr("src.host.operations.guest_lookup._plugins_shipped", lambda: False)
+    plugin, operation = "memstack-agent", "app.agent.list"
+    public, publish = publisher
+    raw = _release(tmp_path, publish.signer, "1.0.0", operation, plugin_id=plugin)
+    await _install(post, raw, operation)
+    monkeypatch.setattr(state, "package_operations_v1", {operation: object()}, raising=False)
+    assert (await post(f"{plugin}/enable")).status_code == 409
+    monkeypatch.setattr(state, "package_operations_v1", DEVICE_HISTORY_OPERATIONS)
+    assert (await post(f"{plugin}/enable")).is_success
+    read = await post(f"{plugin}/commands", command_id="read")
+    assert read.status_code == 200 and read.json() == {"items": []}
+
+    tenant = TenantBindingV2(tenant_id="t")
+    with pytest.raises(OptionalBusinessError, match=operation):
+        GuestExecutionTarget.from_state(state).bind_for_activation(
+            tenant_package(raw, (public,), tenant), tenant
+        )
