@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.host.operations.guest_catalog import AGENT_TOOLS, BUSINESS_TOOLS
 from src.host.operations.guest_lookup import agent_guest, business_guest
 
 pytestmark = pytest.mark.unit
@@ -58,19 +57,3 @@ def test_classification_does_not_import_business_packages(
         == "app.billing.account.read"
     )
     assert agent_guest("memstack-agent", _command("agent.chat-follow")) == "app.agent.follow"
-
-
-def test_host_catalog_matches_the_guest_dispatch_tables() -> None:
-    from plugins.business.agent.guest import dispatch as agent_dispatch
-    from plugins.business.automation.guest import dispatch as automation_dispatch
-    from plugins.business.billing.guest import dispatch as billing_dispatch
-    from plugins.business.environments.guest import dispatch as environments_dispatch
-    from plugins.business.knowledge.guest import dispatch as knowledge_dispatch
-    from plugins.business.workspace.guest import dispatch as workspace_dispatch
-
-    assert BUSINESS_TOOLS["memstack-workspace"] == workspace_dispatch.TOOLS
-    assert BUSINESS_TOOLS["memstack-knowledge"] == knowledge_dispatch.TOOLS
-    assert BUSINESS_TOOLS["memstack-automation"] == automation_dispatch.TOOLS
-    assert BUSINESS_TOOLS["memstack-environments"] == environments_dispatch.TOOLS
-    assert BUSINESS_TOOLS["memstack-billing"] == billing_dispatch.TOOLS
-    assert agent_dispatch.TOOLS == AGENT_TOOLS

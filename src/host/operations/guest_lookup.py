@@ -11,17 +11,7 @@ from __future__ import annotations
 import importlib.util
 from typing import Protocol
 
-from src.host.operations.guest_catalog import catalog_operation
-
-_BUSINESS_PLUGINS = frozenset(
-    {
-        "memstack-workspace",
-        "memstack-knowledge",
-        "memstack-automation",
-        "memstack-environments",
-        "memstack-billing",
-    }
-)
+from src.host.operations.guest_catalog import BUSINESS_TOOLS, catalog_operation
 
 
 def _plugins_shipped() -> bool:
@@ -42,7 +32,7 @@ class _Command(Protocol):
 
 
 def business_guest(plugin_id: str, command: _Command) -> str | None:
-    if plugin_id not in _BUSINESS_PLUGINS:
+    if plugin_id not in BUSINESS_TOOLS:
         return None
     return catalog_operation(plugin_id, command.tool, command.host_operation)
 
@@ -56,9 +46,9 @@ def agent_guest(plugin_id: str, command: _Command) -> str | None:
 def runs_outside_process(name: str) -> bool:
     if not _plugins_shipped():
         return False
-    from src.host.operations.guest_catalog import BUSINESS_TOOLS
+    from src.host.operations.business_guest.grant import CHANNELS
 
-    return any(name in table.values() for table in BUSINESS_TOOLS.values())
+    return name in CHANNELS
 
 
 def skips_release_slot(plugin_id: str, command: _Command) -> bool:

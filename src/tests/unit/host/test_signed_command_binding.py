@@ -30,7 +30,12 @@ PLUGIN = "independent.notes"
 
 
 def _release(
-    root: Path, signer: Ed25519PrivateKey, version: str, capability: str = SCOPE_READ
+    root: Path,
+    signer: Ed25519PrivateKey,
+    version: str,
+    capability: str = SCOPE_READ,
+    *,
+    plugin_id: str = PLUGIN,
 ) -> bytes:
     from memstack_plugin_sdk.pack import build
 
@@ -98,7 +103,7 @@ def _release(
     spec.write_text(
         json.dumps(
             {
-                "plugin_id": PLUGIN,
+                "plugin_id": plugin_id,
                 "version": version,
                 "target": "python",
                 "tool_name": "inspect",
@@ -287,3 +292,69 @@ async def test_official_tenant_agent_uses_reviewed_permissions_and_its_tenant_sc
             operation="app.agent.tenant.open",
             approved_permissions=command.permissions,
         )
+
+
+@pytest.mark.parametrize("http", ["full"], indirect=True)
+@pytest.mark.parametrize("legacy", [False, True], ids=["declared-capability", "v1-host-operation"])
+async def test_signed_workspace_command_uses_the_directory_guest(
+    http, publisher, tmp_path, monkeypatch, legacy
+):
+    client, keys = http
+    plugin = "memstack-workspace"
+    operation = "app.workspace.directory.read"
+    if legacy:
+        release, _ = publisher[1](plugin_id=plugin, application_command={"read": operation})
+        archive = release["archive_base64"]
+    else:
+        raw = _release(tmp_path, publisher[1].signer, "1.0.0", operation, plugin_id=plugin)
+        archive = base64.b64encode(raw).decode()
+    headers = {"Authorization": f"Bearer {keys['owner']}"}
+
+    async def post(path, **data):
+        return await client.post(
+            f"{BASE}/{path}", json={"tenant_id": "t", "project_id": "p", **data}, headers=headers
+        )
+
+    calls = []
+
+    async def read_directory(ctx, plugin_id, name, params, progress):
+        calls.append((plugin_id, name, ctx.scope.tenant_id, ctx.scope.project_id))
+        return {
+            "status": 200,
+            "body": [
+                {
+                    "id": "w",
+                    "tenant_id": "t",
+                    "project_id": "p",
+                    "name": "Workspace",
+                    "office_status": "open",
+                    "is_archived": False,
+                    "private": "hidden",
+                }
+            ],
+        }
+
+    monkeypatch.setattr("src.host.operations.business_guest.data_plane.invoke_data", read_directory)
+    denied = await post(
+        "install", archive_base64=archive, approved_permissions=["tools.execute", "ui.slot"]
+    )
+    assert not denied.is_success
+    assert calls == []
+    installed = await post(
+        "install",
+        archive_base64=archive,
+        approved_permissions=["tools.execute", "ui.slot", operation],
+    )
+    assert installed.is_success, installed.text
+    enabled = await post(f"{plugin}/enable")
+    assert enabled.is_success, enabled.text
+    result = await post(f"{plugin}/commands", command_id="read", payload={})
+    assert result.is_success, result.text
+    assert result.json() == {
+        "rows": [{"id": "w", "name": "Workspace", "office_status": "open", "is_archived": False}]
+    }
+    assert calls == [(plugin, "workspace.core", "t", "p")]
+    disabled = await post(f"{plugin}/disable")
+    assert disabled.is_success, disabled.text
+    assert not (await post(f"{plugin}/commands", command_id="read", payload={})).is_success
+    assert len(calls) == 1
