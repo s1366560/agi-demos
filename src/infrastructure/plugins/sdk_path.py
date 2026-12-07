@@ -18,3 +18,11 @@ def invoke_memory_offsets() -> tuple[int, int]:
     from memstack_plugin_sdk.contract import INVOKE_INPUT_OFFSET, INVOKE_OUTPUT_OFFSET
 
     return INVOKE_INPUT_OFFSET, INVOKE_OUTPUT_OFFSET
+
+
+def legacy_guest_tools(plugin_id: str) -> dict[str, str]:
+    """Tool aliases for packages released before signed command capabilities."""
+    ensure_plugin_sdk_path()
+    from memstack_plugin_sdk.legacy_guest_tools import LEGACY_GUEST_TOOLS
+
+    return dict(LEGACY_GUEST_TOOLS.get(plugin_id, {}))

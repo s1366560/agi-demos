@@ -35,6 +35,23 @@ class SubprocessHostError(RuntimeError):
     """Raised for spawn, protocol, timeout, or crash failures."""
 
 
+def _response_result(stdout: bytes, request_id: int) -> object:
+    try:
+        response = json.loads(stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SubprocessHostError(f"invalid JSON-RPC response: {exc}") from exc
+    if not isinstance(response, dict) or response.get("jsonrpc") != "2.0":
+        raise SubprocessHostError("invalid JSON-RPC response: expected a 2.0 response object")
+    reply_id = response.get("id")
+    if isinstance(reply_id, bool) or reply_id != request_id:
+        raise SubprocessHostError("invalid JSON-RPC response: request ID mismatch")
+    if ("result" in response) == ("error" in response):
+        raise SubprocessHostError("invalid JSON-RPC response: expected exactly one result or error")
+    if "error" in response:
+        raise SubprocessHostError(f"subprocess tool error: {response['error']}")
+    return response["result"]
+
+
 @dataclass(frozen=True)
 class SubprocessCallOutcome:
     """One measured subprocess tool invocation."""
@@ -115,10 +132,11 @@ class SubprocessToolHost:
             )
 
     async def _invoke(self, tool_id: str, input_json: str) -> object:
+        request_id = 1  # Each child handles one request on its own pipe.
         request = json.dumps(
             {
                 "jsonrpc": "2.0",
-                "id": 1,
+                "id": request_id,
                 "method": "tool.call",
                 "params": {"tool": tool_id, "input": input_json},
             }
@@ -149,13 +167,7 @@ class SubprocessToolHost:
             raise SubprocessHostError(f"subprocess exited with {process.returncode}: {stderr_text}")
         if len(stdout) > self._max_output:
             raise SubprocessHostError("subprocess output exceeds the byte budget")
-        try:
-            response = json.loads(stdout.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise SubprocessHostError(f"invalid JSON-RPC response: {exc}") from exc
-        if not isinstance(response, dict) or "error" in response:
-            raise SubprocessHostError(f"subprocess tool error: {response.get('error')}")
-        return response.get("result")
+        return _response_result(stdout, request_id)
 
     @staticmethod
     def _log_audit(event: Mapping[str, object]) -> None:

@@ -1,7 +1,7 @@
 """Workspace, Knowledge, Automation, Environments, and Billing leave the host process."""
 
+import asyncio
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -9,43 +9,6 @@ import pytest
 from src.host.operations.business_guest.runtime import run_business_command
 
 pytestmark = pytest.mark.unit
-ROOT = Path(__file__).resolve().parents[4]
-CONTRIBUTIONS = (
-    "plugins/business/workspace/contributions.json",
-    "plugins/business/knowledge/workers/graph_projection/contributions.json",
-    "plugins/business/automation/contributions.json",
-    "plugins/business/environments/contributions.json",
-    "plugins/business/billing/contributions.json",
-)
-
-
-def test_business_contributions_have_no_host_operation() -> None:
-    from types import SimpleNamespace
-
-    from src.host.operations.business_guest.capabilities import CAPABILITIES
-    from src.host.operations.business_guest.runtime import guest_operation
-
-    prefixes = {
-        "workspace": "memstack-workspace",
-        "knowledge": "memstack-knowledge",
-        "automation": "memstack-automation",
-        "environments": "memstack-environments",
-        "billing": "memstack-billing",
-    }
-    for relative in CONTRIBUTIONS:
-        document = json.loads((ROOT / relative).read_text())
-        assert document["commands"]
-        assert all("host_operation" not in command for command in document["commands"])
-        tools = {tool["name"]: tool for tool in document["tools"]}
-        for command in document["commands"]:
-            prefix = command["tool"].split(".", 1)[0]
-            if prefix not in prefixes:
-                continue
-            operation = guest_operation(
-                prefixes[prefix], SimpleNamespace(tool=command["tool"], host_operation=None)
-            )
-            assert operation in CAPABILITIES
-            assert "tools.execute" in tools[command["tool"]]["permissions"]
 
 
 def _application():  # type: ignore[no-untyped-def]
@@ -102,15 +65,13 @@ async def test_guest_process_reads_a_directory_without_a_bearer_or_database_url(
 
     original = bridge_module.HostBridge.data
     bridge_module.HostBridge.data = data  # type: ignore[method-assign]
-    real_spawn = __import__("asyncio").create_subprocess_exec
+    real_spawn = asyncio.get_running_loop().subprocess_exec
 
     async def spy(*args, **kwargs):  # type: ignore[no-untyped-def]
         captured["env"] = kwargs.get("env")
         return await real_spawn(*args, **kwargs)
 
-    monkeypatch.setattr(
-        "src.host.operations.business_guest.runtime.asyncio.create_subprocess_exec", spy
-    )
+    monkeypatch.setattr(asyncio.get_running_loop(), "subprocess_exec", spy)
     try:
         result = await run_business_command(
             _application(),

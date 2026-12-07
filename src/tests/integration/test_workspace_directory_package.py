@@ -215,6 +215,49 @@ async def _project_host(http, db_session, core, public, monkeypatch):
     return app, keys
 
 
+@pytest.mark.parametrize("http", ["full"], indirect=True)
+async def test_new_signed_command_reads_the_workspace_core_directory(
+    http, db_session, core, publisher, tmp_path, monkeypatch
+):
+    from src.tests.unit.host.test_signed_command_binding import _release
+
+    public, release = publisher
+    operation = "app.workspace.directory.read"
+    raw = _release(tmp_path, release.signer, "1.0.0", operation, plugin_id=PACKAGE)
+    app, keys = await _project_host(http, db_session, core, public.encode(), monkeypatch)
+    actor = {"Authorization": "Bearer " + keys["owner"]}
+    scope = {"tenant_id": "t", "project_id": "p"}
+    base = "/api/v1/platform-plugins/v2/optional-business"
+    async with serve_project_api(app) as origin, httpx.AsyncClient(base_url=origin) as api:
+        for project in ("p", "q"):
+            created = await api.post(
+                f"/api/v1/tenants/t/projects/{project}/workspaces",
+                headers={**actor, "Idempotency-Key": uuid4().hex},
+                json={"name": project, "metadata": {"private": "hidden"}},
+            )
+            assert created.status_code == 201, created.text
+        installed = await api.post(
+            base + "/install",
+            headers=actor,
+            json={
+                **scope,
+                "approved_permissions": ["tools.execute", "ui.slot", operation],
+                "archive_base64": base64.b64encode(raw).decode(),
+            },
+        )
+        assert installed.is_success, installed.text
+        enabled = await api.post(f"{base}/{PACKAGE}/enable", headers=actor, json=scope)
+        assert enabled.is_success, enabled.text
+        directory = await api.post(
+            f"{base}/{PACKAGE}/commands",
+            headers=actor,
+            json={**scope, "command_id": "read", "payload": {}},
+        )
+        assert directory.is_success, directory.text
+        assert [row["name"] for row in directory.json()["rows"]] == ["p"]
+        assert "private" not in directory.json()["rows"][0]
+
+
 async def test_directory_exports_only_actual_core_memberships(  # noqa: PLR0915
     http, db_session, core, releases, monkeypatch
 ):

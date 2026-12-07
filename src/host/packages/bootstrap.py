@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.host.identity.initial_owner import create_initial_owner
+from src.host.operations.application_runtime import GuestExecutionTarget
 from src.host.packages.project_plugin_installation import ProjectPluginInstallationService
 from src.infrastructure.adapters.secondary.persistence.models import User
 from src.infrastructure.adapters.secondary.persistence.package_kernel_database import (
@@ -37,7 +38,11 @@ class PackageSelection(BaseModel):
 
 
 async def bootstrap_empty_project(
-    engine: "AsyncEngine", directory: Path, keys: tuple[str, ...]
+    engine: "AsyncEngine",
+    directory: Path,
+    keys: tuple[str, ...],
+    *,
+    guest_target: GuestExecutionTarget = GuestExecutionTarget(),
 ) -> None:
     """Concurrent replicas either observe the whole initial installation or retry it."""
     async with engine.begin() as connection:
@@ -62,7 +67,11 @@ async def bootstrap_empty_project(
                 project_name=owner.project_name,
             )
             service = ProjectPluginInstallationService(
-                db, ScopeBindingV2(tenant_id=tenant, project_id=project), keys, actor_id=user
+                db,
+                ScopeBindingV2(tenant_id=tenant, project_id=project),
+                keys,
+                actor_id=user,
+                guest_target=guest_target,
             )
             for package in packages:
                 path = directory / "archives" / (package.plugin_id + ".mspkg")

@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from plugins.business.agent.guest.dispatch import TOOLS
 from src.host.operations.agent_package.runtime import run_agent_command
 from src.host.operations.business_guest.grant import issue_grant
 
@@ -32,7 +31,6 @@ def test_agent_contributions_have_no_host_operation() -> None:
         if command["id"] == "validate-skill":
             assert command["tool"] == "validate_skill"
             continue
-        assert command["tool"] in TOOLS
         assert command["tool"] in tools
         assert "tools.execute" in next(
             tool["permissions"] for tool in document["tools"] if tool["name"] == command["tool"]

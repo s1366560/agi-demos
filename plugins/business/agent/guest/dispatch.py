@@ -17,6 +17,11 @@ from plugins.business.agent.backend import (
     workbench,
 )
 from plugins.business.agent.guest.binding import CommandContext, CommandError, Progress, current
+from src.infrastructure.plugins.sdk_path import legacy_guest_tools
+
+TOOLS = legacy_guest_tools("memstack-agent")
+
+__all__ = ["OPERATIONS", "TOOLS"]
 
 Handler = Callable[[Any, dict[str, Any], Progress | None], Awaitable[dict[str, Any]]]
 
@@ -100,46 +105,3 @@ OPERATIONS["app.agent.execution_status.read"] = execution_status
 OPERATIONS["app.agent.tenant.list"] = tenant_list
 OPERATIONS["app.agent.tenant.create"] = tenant_create
 OPERATIONS["app.agent.tenant.open"] = tenant_open
-
-
-TOOLS = {
-    "agent.chat-list": "app.agent.list",
-    "agent.chat-create": "app.agent.create",
-    "agent.chat-history": "app.agent.history",
-    "agent.chat-turn": "app.agent.turn",
-    "agent.chat-follow": "app.agent.follow",
-    "agent.chat-cancel": "app.agent.cancel",
-    "agent.chat-rename": "app.agent.rename",
-    "agent.chat-interactions": "app.agent.interactions",
-    "agent.chat-respond": "app.agent.respond",
-    "agent.chat-upload": "app.agent.attachments",
-    "agent.chat-attached-turn": "app.agent.attachments.turn",
-    "agent.activity-list": "app.agent.activity.read",
-    "agent.activity-mark": "app.agent.activity.receipts",
-    "agent.review-latest": "app.agent.review.latest",
-    "agent.review-details": "app.agent.review.details",
-    "agent.dashboard-read": "app.agent.dashboard.read",
-    "agent.dashboard-trace": "app.agent.dashboard.trace",
-    "agent.dashboard-configure": "app.agent.dashboard.configure",
-    "agent.chat-composer-read": "app.agent.composer.read",
-    "agent.chat-composer-save": "app.agent.composer.save",
-    "agent.chat-models": "app.agent.composer.models",
-    "agent.chat-project-context": "app.agent.composer.context",
-    "agent.chat-save-template": "app.agent.templates.save",
-    "agent.chat-canvas-files": "app.agent.canvas.files",
-    "agent.chat-welcome": "app.agent.composer.welcome",
-    "agent.chat-lifecycle-control": "app.agent.lifecycle.control",
-    "agent.chat-voice-authorize": "app.agent.voice.authorize",
-    "agent.chat-socket": "app.agent.chat.socket",
-    "agent.subagent-control": "app.agent.subagent.control",
-    "agent.sandbox-bytes": "app.agent.sandbox.bytes",
-    "agent.plan-read": "app.agent.plan.read",
-    "agent.definitions": "app.agent.definitions",
-    "agent.tenant-session-list": "app.agent.tenant.list",
-    "agent.tenant-session-create": "app.agent.tenant.create",
-    "agent.tenant-session-open": "app.agent.tenant.open",
-    "agent.event-replay": "app.agent.event_replay.read",
-    "agent.execution-status": "app.agent.execution_status.read",
-    "agent.reflection-playbooks": "app.agent.reflection.playbooks",
-    "agent.reflection-verdicts": "app.agent.reflection.verdicts",
-}

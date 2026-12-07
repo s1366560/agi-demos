@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
-import os
-import sys
 from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
+from src.host.operations import guest_transport
 from src.host.operations.agent_package.bridge import HostBridge
 from src.host.operations.application_commands import PackageOperationContext
 from src.host.operations.business_guest.grant import (
@@ -64,6 +62,8 @@ async def run_agent_command(
     grant: GuestInvocationGrant | None = None,
     witness: GrantWitness | None = None,
 ) -> dict[str, Any]:
+    from src.host.operations.business_guest.runtime import subprocess_env
+
     if grant is None:
         raise OptionalBusinessError("forbidden", "guest grant is required")
     if witness is None:
@@ -77,28 +77,6 @@ async def run_agent_command(
         if operation in {"app.agent.execution_status.read", "app.agent.event_replay.read"}
         else None,
     )
-    env = {
-        "PATH": os.environ.get("PATH", ""),
-        "PYTHONPATH": os.pathsep.join(
-            [str(_ROOT), *os.environ.get("PYTHONPATH", "").split(os.pathsep)]
-        ),
-        "PYTHONNOUSERSITE": "1",
-        "PYTHONDONTWRITEBYTECODE": "1",
-        "LANG": os.environ.get("LANG", "C.UTF-8"),
-    }
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "plugins.business.agent.guest.stdio",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        cwd=str(_ROOT),
-        env=env,
-        limit=RPC_LINE_LIMIT,
-    )
-    assert process.stdin is not None
-    assert process.stdout is not None
     start = {
         "operation": operation,
         "payload": payload,
@@ -106,41 +84,16 @@ async def run_agent_command(
         "tenant_id": bridge.tenant_id,
         "project_id": bridge.project_id,
     }
-    process.stdin.write(json.dumps(start, separators=(",", ":")).encode() + b"\n")
-    await process.stdin.drain()
-    result: dict[str, Any] | None = None
-    try:
-        while True:
-            line = await asyncio.wait_for(process.stdout.readline(), 60)
-            if not line:
-                break
-            message = json.loads(line)
-            kind = message.get("type")
-            if kind == "progress" and on_progress is not None:
-                await on_progress(message["data"])
-            elif kind == "call":
-                output, code, text = await _serve(bridge, message, on_progress)
-                reply = {"id": message["id"], "ok": code is None, "output": output}
-                if code is not None:
-                    reply["code"] = code
-                    reply["message"] = text
-                process.stdin.write(json.dumps(reply, separators=(",", ":")).encode() + b"\n")
-                await process.stdin.drain()
-            elif kind == "result":
-                result = message
-                break
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-    if result is None or not result.get("ok", False):
-        code = "runtime_unavailable" if result is None else str(result.get("code"))
-        text = "agent command guest failed" if result is None else str(result.get("message"))
-        raise OptionalBusinessError(code, text)
-    output = result.get("output")
-    if not isinstance(output, dict):
-        raise OptionalBusinessError("runtime_unavailable", "agent command guest returned no object")
-    return output
+    return await guest_transport.invoke_guest(
+        "plugins.business.agent.guest.stdio",
+        start,
+        partial(_serve, bridge),
+        on_progress,
+        root=_ROOT,
+        env=subprocess_env(),
+        line_limit=RPC_LINE_LIMIT,
+        relay_events=False,
+    )
 
 
 async def _serve(  # noqa: C901, PLR0912, PLR0915
