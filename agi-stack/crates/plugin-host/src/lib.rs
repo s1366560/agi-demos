@@ -67,16 +67,19 @@ pub use protocol_v2::{
     DesktopSidecarHttpRouteContributionV2, FiberPhaseV2, FiberV2, GenerationLeaseV2,
     GenerationManagerV2, GenerationRetirementV2, LoaderV2, PluginDefinitionV2,
     PluginGenerationDescriptorV2, PluginModuleRuntimeV2, PluginProtocolV2Error,
-    PluginSnapshotReconcilerV2, PreparedSnapshotApplyV2, RuntimeGenerationV2, RuntimeV2Error,
-    RustServerHttpRouteContributionV2, ScopeKindV2, ScopeV2, SnapshotApplyReceiptV2,
-    SnapshotPreparationV2, TargetHostDescriptorV2,
+    PluginSnapshotReconcilerV2, PreparedSnapshotApplyV2, ProtocolV2ToolSeam, RuntimeGenerationV2,
+    RuntimeV2Error, RustServerHttpRouteContributionV2, ScopeKindV2, ScopeV2, SerialChain,
+    SerialObserver, SnapshotApplyReceiptV2, SnapshotPreparationV2, TargetHostDescriptorV2,
+    WaterfallChain, WaterfallControl, WaterfallStep, CANONICAL_SEAM_SERVICES,
     DESKTOP_SIDECAR_DEFAULT_HTTP_ROUTE_CONTRIBUTION_ID_V2, DESKTOP_SIDECAR_HOST_MODULE_REF_V2,
     DESKTOP_SIDECAR_HOST_SERVICE_V2, DESKTOP_SIDECAR_HTTP_ROUTES_MODULE_REF_V2,
     DESKTOP_SIDECAR_HTTP_ROUTES_SERVICE_V2, DESKTOP_SIDECAR_HTTP_ROUTES_SERVICE_VERSION_V2,
     DESKTOP_SIDECAR_HTTP_ROUTE_STRATEGY_V2, PLATFORM_PLUGIN_SNAPSHOT_TYPE_URL_V2,
     RUST_SERVER_DEFAULT_HTTP_ROUTE_CONTRIBUTION_ID_V2, RUST_SERVER_HOST_MODULE_REF_V2,
     RUST_SERVER_HOST_SERVICE_V2, RUST_SERVER_HTTP_ROUTES_MODULE_REF_V2,
-    RUST_SERVER_HTTP_ROUTES_SERVICE_V2, RUST_SERVER_HTTP_ROUTE_STRATEGY_V2,
+    RUST_SERVER_HTTP_ROUTES_SERVICE_V2, RUST_SERVER_HTTP_ROUTE_STRATEGY_V2, SEAM_AGENT_LOOP,
+    SEAM_COMPACTION, SEAM_INBOX, SEAM_PTC, SEAM_SESSION, SEAM_SPILL, SEAM_SUBAGENT,
+    SEAM_SYSTEM_PROMPT, SEAM_TEAM_TASK, SEAM_TOOLS,
 };
 pub use reconcile::{DataPlaneReconciler, ReconcileOutcome};
 pub use registry::{HotPlugRegistry, ToolRegistry};
