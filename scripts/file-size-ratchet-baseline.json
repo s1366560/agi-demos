@@ -17,7 +17,7 @@
     "agi-stack/apps/desktop/sidecar/src/local_runtime/mcp_supervisor/mod.rs": 1256,
     "agi-stack/apps/desktop/sidecar/src/local_runtime/mcp_supervisor/remote_common.rs": 881,
     "agi-stack/apps/desktop/sidecar/src/local_runtime/mcp_supervisor/store.rs": 983,
-    "agi-stack/apps/desktop/sidecar/src/local_runtime/mod.rs": 22546,
+    "agi-stack/apps/desktop/sidecar/src/local_runtime/mod.rs": 20914,
     "agi-stack/apps/desktop/sidecar/src/local_runtime/parity_routes/mcp_apps.rs": 1324,
     "agi-stack/apps/desktop/sidecar/src/local_runtime/platform_plugin_authority_v2.rs": 840,
     "agi-stack/apps/desktop/sidecar/src/local_runtime/platform_plugin_marketplace_v2.rs": 825,
