@@ -306,7 +306,12 @@ class ProjectPluginInstallationService:
             await self.resolve_service_pins(package)
             if state.active and state.active != candidate:
                 await self._check_service_replacement(state.active, package)
-            await prepare_project_guest(package, self.scope, self.guest_target)
+            current = (
+                await self.reviewed_release(state.plugin_id, state.active)
+                if state.active is not None
+                else None
+            )
+            await prepare_project_guest(package, self.scope, self.guest_target, active=current)
         except (ValueError, OptionalBusinessError, WasmHostError) as exc:
             state.failure = str(exc)[:512]
             state.enabled = True

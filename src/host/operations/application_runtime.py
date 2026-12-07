@@ -59,7 +59,10 @@ class GuestExecutionTarget:
         return None
 
     def bind_for_activation(
-        self, package: SignedPackageBytesV2, scope: TenantBindingV2
+        self,
+        package: SignedPackageBytesV2,
+        scope: TenantBindingV2,
+        active: SignedPackageBytesV2 | None = None,
     ) -> tuple[CommandBinding, ...]:
         from src.host.operations.command_binding import bind_command
         from src.host.operations.guest_catalog import catalog_operation
@@ -86,10 +89,17 @@ class GuestExecutionTarget:
             or (binding.executor == "agent" and binding.operation in local_agent)
             for binding in bindings
         )
+        served_before = (
+            _locally_served_commands(active, local_agent) if active is not None else frozenset()
+        )
         for command, operation in unavailable:
+            # A command id the active release already serves locally must stay served:
+            # a candidate reusing a legacy tool name for it would replace a working
+            # command with one whose only execution end is unavailable.
             if (
                 self.kernel
                 and has_local
+                and command.command_id not in served_before
                 and catalog_operation(package.plugin_id, command.tool, command.host_operation)
                 == operation
             ):
@@ -109,3 +119,22 @@ def configured_application_runtime(request: object) -> str | None:
     """
     state = getattr(getattr(request, "app", None), "state", None)
     return GuestExecutionTarget.from_state(state).application_origin()
+
+
+def _locally_served_commands(
+    active: SignedPackageBytesV2, local_agent: frozenset[str]
+) -> frozenset[str]:
+    """Command ids the active release keeps executable without an application runtime."""
+    from src.host.operations.command_binding import bind_command
+
+    served: list[str] = []
+    for command in active.contribution.commands:
+        try:
+            binding = bind_command(active.plugin_id, active.contribution.schema_id, command)
+        except OptionalBusinessError:
+            continue
+        if binding.uses_package_executable or (
+            binding.executor == "agent" and binding.operation in local_agent
+        ):
+            served.append(command.command_id)
+    return frozenset(served)

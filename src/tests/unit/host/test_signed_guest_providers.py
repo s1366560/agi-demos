@@ -220,6 +220,53 @@ async def test_standalone_upgrade_requires_an_execution_target(
 
 
 @pytest.mark.parametrize("http", ["package-kernel"], indirect=True)
+@pytest.mark.parametrize(
+    "tool", ["read-activity", "agent.activity-list"], ids=["renamed", "legacy-named"]
+)
+async def test_standalone_upgrade_with_renamed_read_preserves_active_release(
+    http, post, publisher, tmp_path, monkeypatch, tool
+):
+    from memstack_plugin_sdk.pack import build
+
+    state = http[0]._transport.app.state
+    assert state.package_kernel_requires_application_runtime
+    monkeypatch.delattr(state, "package_application_runtime_origin", raising=False)
+    monkeypatch.setattr(guest_binding, "_binding", None)
+    plugin, operation = "memstack-agent", "app.agent.activity.read"
+    assert operation not in state.package_operations_v1
+    signer = publisher[1].signer
+    current = _release(tmp_path, signer, "1.0.0", SCOPE_READ, plugin_id=plugin)
+    await _install(post, current, SCOPE_READ)
+    assert (await post(f"{plugin}/enable")).status_code == 200
+    assert (await post(f"{plugin}/commands", command_id="read")).json()["build"] == "1.0.0"
+
+    _release(tmp_path, signer, "2.0.0", operation, plugin_id=plugin)
+    manifest = tmp_path / "contributions.json"
+    doc = json.loads(manifest.read_text())
+    doc["tools"].append({**doc["tools"][0], "name": tool})
+    read = doc["commands"][0]
+    doc["commands"].append(
+        {
+            **read,
+            "id": "inspect-locally",
+            "kind": "tool",
+            "permissions": ["tools.execute"],
+            "host_capabilities": [],
+        }
+    )
+    read["tool"] = tool
+    manifest.write_text(json.dumps(doc))
+    await _install(post, build(tmp_path / "package.json", signer), operation)
+    enabled = await post(f"{plugin}/enable")
+    served = await post(f"{plugin}/commands", command_id="read")
+    assert (enabled.status_code, served.status_code, served.json().get("build")) == (
+        409,
+        200,
+        "1.0.0",
+    )
+
+
+@pytest.mark.parametrize("http", ["package-kernel"], indirect=True)
 async def test_only_registered_project_journal_can_run_without_an_application(
     http, post, publisher, tmp_path, monkeypatch
 ):

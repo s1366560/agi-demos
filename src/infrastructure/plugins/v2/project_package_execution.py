@@ -81,8 +81,9 @@ async def prepare_project_guest(
     package: SignedPackageBytesV2,
     scope: ScopeBindingV2,
     target: GuestExecutionTarget = GuestExecutionTarget(),
+    active: SignedPackageBytesV2 | None = None,
 ) -> None:
-    target.bind_for_activation(package, scope)
+    target.bind_for_activation(package, scope, active=active)
     if package.worker is None:
         await with_wasm_runtime(package, lambda _: None)
         return
