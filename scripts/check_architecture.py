@@ -23,29 +23,29 @@ class Colors:
     BOLD = "\033[1m"
 
 
-def print_success(msg: str):
-    print(f"{Colors.GREEN}✅ {msg}{Colors.RESET}")
+def print_success(msg: str) -> None:
+    print(f"{Colors.GREEN}[PASS] {msg}{Colors.RESET}")
 
 
-def print_error(msg: str):
-    print(f"{Colors.RED}❌ {msg}{Colors.RESET}")
+def print_error(msg: str) -> None:
+    print(f"{Colors.RED}[FAIL] {msg}{Colors.RESET}")
 
 
-def print_warning(msg: str):
-    print(f"{Colors.YELLOW}⚠️  {msg}{Colors.RESET}")
+def print_warning(msg: str) -> None:
+    print(f"{Colors.YELLOW}[WARN] {msg}{Colors.RESET}")
 
 
-def print_info(msg: str):
-    print(f"{Colors.BLUE}ℹ️  {msg}{Colors.RESET}")
+def print_info(msg: str) -> None:
+    print(f"{Colors.BLUE}[INFO] {msg}{Colors.RESET}")
 
 
-def print_header(msg: str):
+def print_header(msg: str) -> None:
     print(f"\n{Colors.BOLD}{msg}{Colors.RESET}")
     print("=" * len(msg))
 
 
 class ArchitectureChecker:
-    def __init__(self, project_root: str):
+    def __init__(self, project_root: str) -> None:
         self.project_root = Path(project_root)
         self.src_dir = self.project_root / "src"
         self.violations = []
@@ -81,10 +81,15 @@ class ArchitectureChecker:
         if not self.check_primary_adapters():
             all_passed = False
 
+        # 5. 全仓文件行数棘轮门禁检查 (ADR-0016)
+        print_header("5. 全仓源码文件行数棘轮检查 (ADR-0016)")
+        if not self.check_file_size_ratchet():
+            all_passed = False
+
         # 总结
         print_header("检查结果")
         if all_passed:
-            print_success("所有架构检查通过！✨")
+            print_success("所有架构检查通过")
             return True
         else:
             print_error(f"发现 {len(self.violations)} 个架构违规！")
@@ -259,8 +264,31 @@ class ArchitectureChecker:
             print_success("Routers 检查通过")
             return True
 
+    def check_file_size_ratchet(self) -> bool:
+        """检查全仓一等生产源码是否满足 800 行上限及历史棘轮水位 (ADR-0016)"""
+        from scripts.check_file_size_ratchet import (
+            DEFAULT_BASELINE_REL_PATH,
+            MAX_FILE_LINES,
+            check_ratchet,
+            load_baseline,
+        )
 
-def main():
+        baseline_path = self.project_root / DEFAULT_BASELINE_REL_PATH
+        baseline = load_baseline(baseline_path)
+        violations = check_ratchet(self.project_root, baseline, max_lines=MAX_FILE_LINES)
+        if violations:
+            print_error(f"文件行数棘轮门禁有 {len(violations)} 个违规:")
+            for item in violations:
+                print(f"  - {item}")
+                self.violations.append((baseline_path, item))
+            return False
+        print_success(
+            f"文件行数棘轮门禁通过 (默认上限={MAX_FILE_LINES}, 存量棘轮基线={len(baseline)} 项)"
+        )
+        return True
+
+
+def main() -> None:
     """主函数"""
 
     # 默认检查当前目录
