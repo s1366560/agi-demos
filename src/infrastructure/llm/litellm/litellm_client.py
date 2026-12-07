@@ -35,7 +35,7 @@ from src.domain.llm_providers.llm_types import (
     ModelSize,
     RateLimitError,
 )
-from src.domain.llm_providers.models import ProviderConfig
+from src.domain.llm_providers.models import ProviderAuthMethod, ProviderConfig
 from src.infrastructure.agent.native_computer_use.audio_messages import (
     PreparedAudioInput,
     prepare_audio_input,
@@ -53,7 +53,11 @@ from src.infrastructure.llm.model_registry import (
     get_model_max_input_tokens,
 )
 from src.infrastructure.llm.param_resolver import resolve_llm_params
-from src.infrastructure.llm.provider_credentials import from_decrypted_api_key
+from src.infrastructure.llm.provider_credentials import (
+    configured_provider_auth_method,
+    from_decrypted_api_key,
+    resolve_persisted_provider_credential,
+)
 from src.infrastructure.llm.resilience import (
     get_circuit_breaker_registry,
     get_provider_rate_limiter,
@@ -216,15 +220,7 @@ class LiteLLMClient(LLMClient):
         cache: bool | None = None,
         catalog: ModelCatalogService | None = None,
     ) -> None:
-        """
-        Initialize LiteLLM client.
-
-        Args:
-            config: LLM configuration (model, temperature, etc.)
-            provider_config: Provider configuration from database
-            cache: Enable response caching (defaults to LLM_CACHE_ENABLED setting)
-            catalog: Optional model catalog for parameter defaults resolution
-        """
+        """Initialize a client from its runtime configuration and persisted provider."""
         # Use settings default if cache not explicitly provided
         if cache is None:
             settings = get_settings()
@@ -233,15 +229,25 @@ class LiteLLMClient(LLMClient):
         super().__init__(config, cache)
         self.provider_config = provider_config
         self._catalog = catalog
-        self.encryption_service = get_encryption_service()
-
-        # Decrypt and store API key for per-request passing (multi-tenant safe)
-        self._api_key = self.config.api_key or self.encryption_service.decrypt(
-            self.provider_config.api_key_encrypted
+        auth = configured_provider_auth_method(
+            provider_config.provider_type, provider_config.config
         )
-        self._api_key = from_decrypted_api_key(self._api_key)
 
-        # Resolve base URL for this provider
+        def decrypt_key(encrypted: str) -> str:
+            return get_encryption_service().decrypt(encrypted)
+
+        if auth == ProviderAuthMethod.NONE and not config.api_key:
+            self._api_key = resolve_persisted_provider_credential(
+                provider_type=provider_config.provider_type,
+                config=provider_config.config,
+                base_url=provider_config.base_url,
+                api_key_encrypted=provider_config.api_key_encrypted,
+                decrypt=decrypt_key,
+            )
+        else:
+            self._api_key = from_decrypted_api_key(
+                config.api_key or decrypt_key(provider_config.api_key_encrypted)
+            )
         self._api_base = self._resolve_api_base()
 
         # Set LiteLLM environment variable for this provider (fallback)
@@ -1261,16 +1267,10 @@ def create_litellm_client(
     Returns:
         Configured LiteLLMClient instance
     """
-    # Decrypt API key
-    encryption_service = get_encryption_service()
-    api_key = encryption_service.decrypt(provider_config.api_key_encrypted)
-
-    # Create LLM config
     if provider_config.llm_model is None:
         raise ValueError("LLM model is not configured for provider")
 
     config = LLMConfig(
-        api_key=api_key,
         model=provider_config.llm_model,
         small_model=provider_config.llm_small_model,
         temperature=0,
