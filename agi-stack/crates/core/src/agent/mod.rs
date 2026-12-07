@@ -14,17 +14,25 @@ pub mod harness;
 pub mod hitl_validation;
 pub mod image_offload;
 pub mod inbox;
+pub mod loop_driver;
 pub mod orchestrator;
 pub mod plan;
+pub mod projections;
+pub mod ptc;
+pub mod ptc_js;
+mod ptc_js_syntax;
 pub mod react;
 pub mod session;
 mod session_types;
 pub mod spill;
 pub mod spill_projection;
 pub mod spill_tools;
+pub mod subagent;
 pub mod team_task_board;
 pub mod team_task_commit;
+pub mod tool_pipeline;
 pub mod types;
+pub mod ws_compat;
 
 pub use doom_loop::{
     CostBudget, CostTracker, DoomLoopDetector, Health, NextAction, SupervisorPort,
@@ -35,11 +43,45 @@ pub use harness::{
     EmbeddedHarness, HarnessCtx, HarnessPolicy, HarnessRegistry, OutcomeKind, PreparedAttempt,
     RuntimeHarness, RuntimePlan, SelectionReason, TurnOutcome,
 };
+pub use loop_driver::{
+    AgentLoopDriver, LoopHookPort, LoopTurnResult, ModelStepOutput, NoopLoopHook, PreStepAdmission,
+    SurfaceModelPort,
+};
 pub use orchestrator::{MiniOrchestrator, PlanStore, StepOutcome, StepRunner};
 pub use plan::{Plan, PlanStep, StepStatus};
+pub use projections::{
+    claim_session_step_batch, enqueue_session_input, fold_session_inbox, AssistantStreamFrame,
+    PtcDispatchProjection, SessionInboxSnapshot, SessionProjectionRegistry,
+    SessionProjectionsSnapshot, ToolCardProjection, ToolCardStatus,
+};
+pub use ptc::{
+    cap_ptc_output, PtcOutcome, PtcQuota, PtcRequest, PtcRuntimePort, PtcToolCallRecord,
+    PtcToolInvoker, ToolPtcDispatch,
+};
+pub use ptc_js::PortableJsPtcRuntime;
 pub use react::{
     pending_request, ReActControl, ReActEngine, ReActObserver, RunDirective, SteeringInstruction,
     ToolControlResolution,
+};
+pub use session::{
+    CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, HeaderReason,
+    InboxTarget, MessageSource, QueuedInput, SessionEventEnvelope, SessionEventPayload, SessionLog,
+    SessionPersistencePort, SessionSeq, SessionSurface, SubagentCatalogEntry, SurfaceOp,
+    TeamTaskSnapshot, TeamTaskStatus, TokenUsage, ToolCallSpec, ToolErrorInfo, TurnEndReason,
+};
+pub use spill::{
+    spill_find, spill_if_needed, spill_read, validate_spill_key, SpillMatch, SpillPage,
+    SpillSearch, SpillStorePort, ToolText,
+};
+pub use subagent::{
+    SubagentActivationSpec, SubagentCapabilities, SubagentMode, SubagentRecord,
+    SubagentSettledEvent, SubagentStatus, SubagentTree,
+};
+pub use team_task_board::TeamTaskBoard;
+pub use tool_pipeline::{
+    partition_tool_batch, serialize_core_error, PreExecutePolicy, PreToolDecision,
+    SpillPolicyConfig, ToolCardView, ToolExecutionMode, ToolExecutionPipeline, ToolExecutionToken,
+    ToolExecutionView, ToolGuard, ToolGuardDenial, ToolPipelineOutcome, ToolStep,
 };
 pub use types::{
     A2uiActionAuthority, A2uiAllowedAction, AgentAction, CompletedCall, DecisionAction,
@@ -47,5 +89,6 @@ pub use types::{
     DecisionReversibilityMode, DecisionRisk, DecisionRiskLevel, DecisionScope, DecisionTarget,
     HitlKind, HitlRequest, HitlResponse, Role, SessionState, SessionStatus, TranscriptEntry,
 };
+pub use ws_compat::{project_session_event_to_ws_envelopes, project_stream_frame_to_ws_envelope};
 
 pub mod tool_policy;

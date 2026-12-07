@@ -15,9 +15,9 @@ wasmtime = "46"
 agistack-core = { path = "../core" }
 agistack-plugin-host = { path = "../plugin-host" }
 async-trait.workspace = true
+futures.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 # Single-threaded executor to drive the async Tool::invoke in tests (no tokio,
 # mirroring the core's runtime-agnostic contract).
-futures.workspace = true
