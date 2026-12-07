@@ -22,6 +22,12 @@ import type { TranscriptEntry } from "./foldTurns";
 import { hasBubble, type TranscriptRow } from "./transcriptRows";
 import { WebChatMessage, type MessageFold } from "./WebChatMessage";
 import { SignedArtifactCard } from "./SignedArtifactCard";
+export { SignedToolCard } from "./SignedToolCard";
+export {
+  applyAssistantStreamFrame,
+  applySessionSnapshot,
+  INITIAL_SIGNED_PROJECTION_STATE,
+} from "./sessionProjections";
 
 /** The text column of a message, without its avatar, so that steps align with message text. */
 function TextColumn({ children }: { children: ReactNode }) {
