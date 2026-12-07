@@ -521,7 +521,7 @@ class ProjectAgentActor(SignedLoopActorMixin):
                     async with (
                         self._lease_agent_runtime_v2(operation) as agent,
                         bind_signed_loop_relay(
-                            request.canonical_run_id or request.message_id, mailbox
+                            request.canonical_run_id or request.message_id, operation, mailbox
                         ),
                     ):
                         distribution = self._plugin_admission_v2.host.distribution_for_generation(

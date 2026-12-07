@@ -96,7 +96,7 @@ class ProjectPackageCapabilities:
                     current_signed_loop_relay,
                 )
 
-                relay = current_signed_loop_relay(self.run_id)
+                relay = current_signed_loop_relay(self.run_id, self.operation)
                 if relay is not None and (await service.pinned_package(pin)).worker is not None:
                     relay_action = await relay.invoke(
                         SignedLoopCall.model_validate(

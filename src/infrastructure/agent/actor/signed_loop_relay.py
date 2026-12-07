@@ -16,6 +16,7 @@ from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 
 if TYPE_CHECKING:
     from src.infrastructure.agent.actor.types import ProjectChatRequest
+    from src.infrastructure.plugins.v2.runtime import OperationContextV2
 
 
 class SignedLoopCall(BaseModel):
@@ -116,6 +117,7 @@ class SignedLoopMailbox:
 @dataclass(frozen=True)
 class ActiveSignedLoopRelay:
     run_id: str
+    operation: OperationContextV2
     mailbox: SignedLoopMailbox
 
 
@@ -126,18 +128,24 @@ _active_relay: ContextVar[ActiveSignedLoopRelay | None] = ContextVar(
 
 @asynccontextmanager
 async def bind_signed_loop_relay(
-    run_id: str, mailbox: SignedLoopMailbox | None
+    run_id: str, operation: OperationContextV2, mailbox: SignedLoopMailbox | None
 ) -> AsyncIterator[None]:
-    token = _active_relay.set(ActiveSignedLoopRelay(run_id, mailbox) if mailbox else None)
+    token = _active_relay.set(
+        ActiveSignedLoopRelay(run_id, operation, mailbox) if mailbox else None
+    )
     try:
         yield
     finally:
         _active_relay.reset(token)
 
 
-def current_signed_loop_relay(run_id: str) -> SignedLoopMailbox | None:
+def current_signed_loop_relay(
+    run_id: str, operation: OperationContextV2
+) -> SignedLoopMailbox | None:
     relay = _active_relay.get()
-    return relay.mailbox if relay is not None and relay.run_id == run_id else None
+    if relay is None or relay.run_id != run_id or relay.operation is not operation:
+        return None
+    return relay.mailbox
 
 
 class SignedLoopActorMixin:
