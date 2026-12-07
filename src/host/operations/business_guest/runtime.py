@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 import os
-import sys
 from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
 from fastapi import HTTPException
 
+from src.host.operations import guest_transport
 from src.host.operations.application_commands import PackageOperationContext
 from src.host.operations.business_guest.bridge import HostBridge
 from src.host.operations.business_guest.grant import (
@@ -79,86 +78,6 @@ def subprocess_env() -> dict[str, str]:
     }
 
 
-async def _pump_stdout(
-    process: asyncio.subprocess.Process,
-    messages: asyncio.Queue[dict[str, Any] | None],
-    on_progress: Progress | None,
-) -> None:
-    assert process.stdout is not None
-    while True:
-        line = await process.stdout.readline()
-        if not line:
-            await messages.put(None)
-            return
-        message = json.loads(line)
-        if message.get("type") == "progress":
-            if on_progress is not None:
-                await on_progress(message.get("data") or {})
-            continue
-        await messages.put(message)
-
-
-async def _read_guest(
-    process: asyncio.subprocess.Process,
-    bridge: HostBridge,
-    on_progress: Progress | None,
-) -> dict[str, Any] | None:
-    messages: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-
-    pumping = asyncio.create_task(_pump_stdout(process, messages, on_progress))
-    result: dict[str, Any] | None = None
-    try:
-        while True:
-            message = await asyncio.wait_for(messages.get(), 60)
-            if message is None:
-                break
-            kind = message.get("type")
-            if kind == "call":
-                await _reply(process, bridge, message)
-            elif kind == "result":
-                result = message
-                break
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-        pumping.cancel()
-        if result is None and process.stderr is not None:
-            error = await process.stderr.read()
-            if error:
-                result = {
-                    "ok": False,
-                    "code": "runtime_unavailable",
-                    "message": error.decode(errors="replace")[-2000:],
-                }
-    return result
-
-
-async def _reply(
-    process: asyncio.subprocess.Process, bridge: HostBridge, message: dict[str, Any]
-) -> None:
-    call_id = message["id"]
-
-    async def relay(frame: dict[str, Any], reply_id: object = call_id) -> None:
-        assert process.stdin is not None
-        process.stdin.write(
-            json.dumps(
-                {"type": "event", "id": reply_id, "data": frame}, separators=(",", ":")
-            ).encode()
-            + b"\n"
-        )
-        await process.stdin.drain()
-
-    output, code, text = await _serve(bridge, message, relay)
-    reply: dict[str, Any] = {"id": call_id, "ok": code is None, "output": output}
-    if code is not None:
-        reply["code"] = code
-        reply["message"] = text
-    assert process.stdin is not None
-    process.stdin.write(json.dumps(reply, separators=(",", ":")).encode() + b"\n")
-    await process.stdin.drain()
-
-
 async def run_business_command(
     application: PackageOperationContext | TenantPackageContext,
     plugin_id: str,
@@ -177,19 +96,6 @@ async def run_business_command(
     if witness is None:
         witness = snapshot_witness(grant)
     bridge = HostBridge(application, grant, witness)
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        module,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        cwd=str(_ROOT),
-        env=subprocess_env(),
-        limit=RPC_LINE_LIMIT,
-    )
-    assert process.stdin is not None
-    assert process.stdout is not None
     start = {
         "operation": operation,
         "payload": payload,
@@ -197,20 +103,16 @@ async def run_business_command(
         "tenant_id": bridge.tenant_id,
         "project_id": bridge.project_id,
     }
-    process.stdin.write(json.dumps(start, separators=(",", ":")).encode() + b"\n")
-    await process.stdin.drain()
-    result = await _read_guest(process, bridge, on_progress)
-
-    if result is None or not result.get("ok", False):
-        code = "runtime_unavailable" if result is None else str(result.get("code"))
-        text = "business command guest failed" if result is None else str(result.get("message"))
-        raise OptionalBusinessError(code, text)
-    output = result.get("output")
-    if not isinstance(output, dict):
-        raise OptionalBusinessError(
-            "runtime_unavailable", "business command guest returned no object"
-        )
-    return output
+    return await guest_transport.invoke_guest(
+        module,
+        start,
+        partial(_serve, bridge),
+        on_progress,
+        root=_ROOT,
+        env=subprocess_env(),
+        line_limit=RPC_LINE_LIMIT,
+        relay_events=True,
+    )
 
 
 async def _serve(

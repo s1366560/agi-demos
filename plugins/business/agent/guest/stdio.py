@@ -3,69 +3,26 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import sys
-from collections.abc import Awaitable, Callable  # noqa: TC003
 from typing import Any
 
 from plugins.business.agent.guest.binding import RPC_LINE_LIMIT, CommandError, Progress, bind, reset
 from plugins.business.agent.guest.dispatch import OPERATIONS, TOOLS
-
-_PROGRESS: Callable[[dict[str, Any]], Awaitable[None]] | None = None
-
-
-def _write(payload: dict[str, Any]) -> None:
-    sys.stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
+from plugins.business.guest_runtime.channel import GuestChannel, serve
 
 
 class RpcPort:
     def __init__(
-        self, reader: asyncio.StreamReader, user_id: str, tenant_id: str, project_id: str | None
+        self, channel: GuestChannel, user_id: str, tenant_id: str, project_id: str | None
     ) -> None:
-        self.reader = reader
+        self.channel = channel
         self.user_id = user_id
         self.tenant_id = tenant_id
         self.project_id = project_id
-        self._next = 1
-        self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
-
-    def feed(self, message: dict[str, Any]) -> None:
-        if message.get("type") == "event":
-            future = self._pending.get(message["id"])
-            if future is not None and not future.done():
-                events: list[dict[str, Any]] = getattr(future, "events", [])
-                events.append(message["data"])
-                future.events = events  # type: ignore[attr-defined]
-            return
-        future = self._pending.pop(message["id"], None)
-        if future is not None and not future.done():
-            future.set_result(message)
 
     async def _call(
         self, method: str, params: dict[str, Any], progress: Progress | None = None
     ) -> object:
-        call_id = self._next
-        self._next += 1
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[dict[str, Any]] = loop.create_future()
-        future.events = []  # type: ignore[attr-defined]
-        self._pending[call_id] = future
-        _write({"type": "call", "id": call_id, "method": method, "params": params})
-        while not future.done():
-            events = list(getattr(future, "events", []))
-            future.events = []  # type: ignore[attr-defined]
-            for event in events:
-                if progress is not None:
-                    await progress(event)
-                elif _PROGRESS is not None:
-                    await _PROGRESS(event)
-            if future.done():
-                break
-            await asyncio.sleep(0)
-            if not future.done():
-                await asyncio.wait({future}, timeout=0.01)
-        message = future.result()
+        message = await self.channel.call(method, params, progress or self.channel.publish)
         if not message.get("ok", False):
             raise CommandError(
                 str(message.get("code") or "runtime_unavailable"),
@@ -178,30 +135,23 @@ class RpcPort:
         )
 
 
-async def _run(start: dict[str, Any], reader: asyncio.StreamReader) -> None:
-    global _PROGRESS
+async def _run(start: dict[str, Any], channel: GuestChannel) -> None:
     operation = start.get("operation")
-    if start.get("tool"):
+    if channel.request_id is None and start.get("tool"):
         operation = TOOLS.get(start["tool"], operation)
     handler = OPERATIONS.get(operation or "")
     if handler is None:
-        _write({"type": "result", "ok": False, "code": "forbidden", "message": "unknown command"})
+        channel.write(
+            {"type": "result", "ok": False, "code": "forbidden", "message": "unknown command"}
+        )
         return
     port = RpcPort(
-        reader,
+        channel,
         user_id=str(start["user_id"]),
         tenant_id=str(start["tenant_id"]),
         project_id=start.get("project_id"),
     )
 
-    async def pump() -> None:
-        while True:
-            line = await reader.readline()
-            if not line:
-                return
-            port.feed(json.loads(line))
-
-    pumping = asyncio.create_task(pump())
     scope = type(
         "Scope",
         (),
@@ -215,32 +165,22 @@ async def _run(start: dict[str, Any], reader: asyncio.StreamReader) -> None:
     ctx = type("Ctx", (), {"scope": scope, "user": scope})()
     token = bind(port)
 
-    async def publish(frame: dict[str, Any]) -> None:
-        _write({"type": "progress", "data": frame})
-
-    _PROGRESS = publish
     try:
-        output = await handler(ctx, start.get("payload") or {}, publish)
+        output = await channel.run(handler(ctx, start.get("payload") or {}, channel.publish))
     except CommandError as exc:
-        _write({"type": "result", "ok": False, "code": exc.code, "message": str(exc)})
+        channel.write({"type": "result", "ok": False, "code": exc.code, "message": str(exc)})
     except Exception as exc:
-        _write({"type": "result", "ok": False, "code": "runtime_unavailable", "message": str(exc)})
+        channel.write(
+            {"type": "result", "ok": False, "code": "runtime_unavailable", "message": str(exc)}
+        )
     else:
-        _write({"type": "result", "ok": True, "output": output})
+        channel.write({"type": "result", "ok": True, "output": output})
     finally:
         reset(token)
-        _PROGRESS = None
-        pumping.cancel()
 
 
-async def main() -> None:
-    loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader(limit=RPC_LINE_LIMIT)
-    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
-    line = await reader.readline()
-    if not line:
-        return
-    await _run(json.loads(line), reader)
+async def main(*, negotiate: bool = False) -> None:
+    await serve(_run, RPC_LINE_LIMIT, negotiate=negotiate)
 
 
 if __name__ == "__main__":
