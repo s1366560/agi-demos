@@ -182,7 +182,12 @@ class TenantPackageService:
                     raise OptionalBusinessError(
                         "conflict", "Tenant page route is already installed"
                     )
-            bindings = self.guest_target.bind_for_activation(pkg, self.scope)
+            current = (
+                await self.reviewed_release(pkg.plugin_id, state.active)
+                if state.active is not None
+                else None
+            )
+            bindings = self.guest_target.bind_for_activation(pkg, self.scope, active=current)
             if any(binding.uses_package_executable for binding in bindings):
                 if pkg.worker:
                     raise OptionalBusinessError(
