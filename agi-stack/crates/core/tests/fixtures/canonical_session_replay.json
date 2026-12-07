@@ -1,0 +1,17 @@
+{
+  "session_id": "replay-canonical-v1",
+  "user_prompt": "Inspect logs, batch-check symbols via PTC, compact history, and coordinate subagent fork.",
+  "steer_prompt": "Verify trailing traceback via spill_grep before finishing.",
+  "ptc_script": "async function main(args) { const s = await tools.grep({ q: args.needle }); const batch = await Promise.all([tools.read({ path: 'a.rs' }), tools.read({ path: 'b.rs' })]); return { matched: s.hit, batchCount: batch.length }; }",
+  "expected_ptc_calls": 3,
+  "expected_ws_event_types": [
+    "start",
+    "user_message",
+    "assistant_message",
+    "act",
+    "observe",
+    "complete",
+    "status",
+    "workspace_plan_updated"
+  ]
+}

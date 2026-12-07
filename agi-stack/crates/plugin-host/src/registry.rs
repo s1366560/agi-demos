@@ -80,6 +80,10 @@ impl ToolRegistry {
 ///
 /// `Clone` is cheap (shared `Arc`), so the same registry can be handed to every
 /// runner/worker.
+///
+/// Legacy bridge note (ADR-0016): new hosts and seams should register tools
+/// through [`crate::ProtocolV2ToolSeam`] under `ContextV2` (`SEAM_TOOLS`) so
+/// generation unload disposes tool bindings automatically.
 #[derive(Clone)]
 pub struct HotPlugRegistry {
     inner: Arc<ArcSwap<ToolRegistry>>,

@@ -43,6 +43,9 @@ use agistack_plugin_host::manifest::ToolDecl;
 use agistack_plugin_host::tool::{Tool, ToolAccessClass, Trust};
 use agistack_plugin_host::ToolFactory;
 
+pub mod ptc;
+pub use ptc::WasmtimePtcRuntime;
+
 /// Default per-call fuel budget. The sample scorers execute a handful of
 /// instructions, so this is effectively unbounded for honest tools while still
 /// trapping a runaway (e.g. an infinite loop) in well under a millisecond.

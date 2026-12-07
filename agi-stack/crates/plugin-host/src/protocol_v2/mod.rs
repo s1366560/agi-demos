@@ -8,6 +8,7 @@ mod generated;
 mod generated_catalog;
 mod reconciler;
 mod runtime;
+pub mod seams;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod signed_archive;
 mod target_modules;
@@ -30,6 +31,11 @@ pub use runtime::{
     project_snapshot_entries_v2, ContextV2, FiberPhaseV2, FiberV2, GenerationLeaseV2,
     GenerationManagerV2, GenerationRetirementV2, LoaderV2, PluginDefinitionV2,
     PluginModuleRuntimeV2, RuntimeGenerationV2, RuntimeV2Error,
+};
+pub use seams::{
+    ProtocolV2ToolSeam, SerialChain, SerialObserver, WaterfallChain, WaterfallControl,
+    WaterfallStep, CANONICAL_SEAM_SERVICES, SEAM_AGENT_LOOP, SEAM_COMPACTION, SEAM_INBOX, SEAM_PTC,
+    SEAM_SESSION, SEAM_SPILL, SEAM_SUBAGENT, SEAM_SYSTEM_PROMPT, SEAM_TEAM_TASK, SEAM_TOOLS,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
