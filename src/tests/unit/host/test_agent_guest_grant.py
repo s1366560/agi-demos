@@ -1,5 +1,6 @@
 """Agent host calls stay inside the command grant, including after it is revoked."""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -223,7 +224,7 @@ async def test_missing_grant_is_rejected(monkeypatch: pytest.MonkeyPatch) -> Non
     async def spawned(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("guest started without a grant")
 
-    monkeypatch.setattr("asyncio.create_subprocess_exec", spawned)
+    monkeypatch.setattr(asyncio.get_running_loop(), "subprocess_exec", spawned)
     application = _context()
     with pytest.raises(OptionalBusinessError, match="grant is required") as agent:
         await run_agent_command(application, "app.agent.list", {}, None)  # type: ignore[arg-type]

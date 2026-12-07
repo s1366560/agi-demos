@@ -5,6 +5,7 @@ import json
 import sys
 
 import pytest
+import pytest_asyncio
 
 from src.host.operations import guest_transport
 
@@ -56,8 +57,8 @@ async def _no_bridge(*_args):
     pytest.fail("unexpected bridge call")
 
 
-@pytest.fixture
-def launch_guest(tmp_path, monkeypatch):
+@pytest_asyncio.fixture(loop_scope="function")
+async def launch_guest(tmp_path, monkeypatch):
     """Select the installed test reader through the normal command entrypoints."""
     from types import SimpleNamespace
 
@@ -96,17 +97,19 @@ def launch_guest(tmp_path, monkeypatch):
         return await run_business_command(app, plugin_id, operation, {}, progress, grant=grant)
 
     children = []
-    spawn = asyncio.create_subprocess_exec
+    loop = asyncio.get_running_loop()
+    spawn = loop.subprocess_exec
 
     async def capture(*args, **kwargs):
-        child = await spawn(*args, **kwargs)
-        children.append(child)
-        return child
+        transport, protocol = await spawn(*args, **kwargs)
+        children.append(transport)
+        return transport, protocol
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", capture)
+    monkeypatch.setattr(loop, "subprocess_exec", capture)
     yield run
     assert len(children) == 1
-    assert children[0].returncode is not None
+    assert children[0].get_returncode() is not None
+    assert children[0].is_closing()
 
 
 _LEGACY = """
@@ -168,25 +171,31 @@ Path("cancelled").touch()
 
 
 @pytest.mark.parametrize("package", ["workspace", "agent"])
-@pytest.mark.parametrize("expire", [True, False], ids=["deadline", "caller-cancel"])
+@pytest.mark.parametrize("trigger", ["deadline", "caller-cancel", "repeated-cancel"])
 async def test_blocked_bridge_unwinds_and_ignoring_guest_is_reaped(
-    package, expire, launch_guest, monkeypatch, tmp_path
+    package, trigger, launch_guest, monkeypatch, tmp_path
 ):
     from src.host.operations.agent_package import runtime as agent
     from src.host.operations.business_guest import runtime as business
     from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
-    entered, released = asyncio.Event(), asyncio.Event()
+    entered, releasing, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    finish_release = asyncio.Event()
+    if trigger != "repeated-cancel":
+        finish_release.set()
 
     async def bridge(_bridge, _message, _progress):
         entered.set()
         try:
             await asyncio.Future()
         finally:
+            releasing.set()
+            await finish_release.wait()
+            await asyncio.sleep(0.01)
             released.set()
 
     monkeypatch.setattr(agent if package == "agent" else business, "_serve", bridge)
-    monkeypatch.setattr(guest_transport, "_CALL_SECONDS", 0.65 if expire else 10)
+    monkeypatch.setattr(guest_transport, "_CALL_SECONDS", 0.65 if trigger == "deadline" else 10)
     source = (
         _V2
         + """
@@ -201,11 +210,16 @@ Event().wait()
     async with asyncio.timeout(4):
         call = asyncio.create_task(launch_guest(package, source))
         await entered.wait()
-        if expire:
+        if trigger == "deadline":
             with pytest.raises(OptionalBusinessError, match="deadline exceeded"):
                 await call
         else:
             call.cancel()
+            if trigger == "repeated-cancel":
+                await releasing.wait()
+                await asyncio.sleep(0)
+                call.cancel()
+                finish_release.set()
             with pytest.raises(asyncio.CancelledError):
                 await call
     assert released.is_set() and (tmp_path / "cancelled").is_file()
@@ -243,13 +257,14 @@ if input():
 async def test_startup_and_execution_share_one_budget(launch_guest, monkeypatch):
     from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
 
-    spawn = asyncio.create_subprocess_exec
+    loop = asyncio.get_running_loop()
+    spawn = loop.subprocess_exec
 
     async def delayed_spawn(*args, **kwargs):
         await asyncio.sleep(0.35)
         return await spawn(*args, **kwargs)
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", delayed_spawn)
+    monkeypatch.setattr(loop, "subprocess_exec", delayed_spawn)
     monkeypatch.setattr(guest_transport, "_CALL_SECONDS", 0.6)
     source = (
         _V2
@@ -342,3 +357,46 @@ sys.stderr.write("x" * 100000 + "reader stopped")
         await launch_guest("workspace", source, versioned=False)
     assert failure.value.code == "runtime_unavailable"
     assert len(str(failure.value)) <= 2000
+
+
+@pytest.mark.parametrize("pipe_fd", [1, 2], ids=["stdout", "stderr"])
+async def test_completed_guest_is_reaped_without_waiting_for_pipe_eof(
+    launch_guest, monkeypatch, pipe_fd
+):
+    loop = asyncio.get_running_loop()
+    spawn = loop.subprocess_exec
+    held = []
+    withheld = asyncio.Event()
+    defer = True
+
+    async def delay_eof(factory, *args, **kwargs):
+        def protocol_factory():
+            protocol = factory()
+            deliver = protocol.pipe_connection_lost
+
+            def pipe_closed(fd, exc):
+                if fd == pipe_fd and defer:
+                    held.append(lambda: deliver(fd, exc))
+                    withheld.set()
+                else:
+                    deliver(fd, exc)
+
+            protocol.pipe_connection_lost = pipe_closed
+            return protocol
+
+        return await spawn(protocol_factory, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "subprocess_exec", delay_eof)
+    monkeypatch.setattr(guest_transport, "_CALL_SECONDS", 0.3)
+    call = asyncio.create_task(launch_guest("workspace", _LEGACY, versioned=False))
+    try:
+        # Keep EOF withheld until after observing the caller; the child itself can exit normally.
+        await asyncio.wait_for(withheld.wait(), 2)
+        done, _ = await asyncio.wait({call}, timeout=0.45)
+        assert call in done
+        assert call.result() == {"legacy": True}
+    finally:
+        defer = False
+        for deliver in held:
+            deliver()
+        await asyncio.wait_for(call, 2)

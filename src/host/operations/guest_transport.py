@@ -22,17 +22,11 @@ type Serve = Callable[[Frame, Progress | None], Awaitable[tuple[Any, str | None,
 
 _CALL_SECONDS = 60.0
 _CANCEL_GRACE_SECONDS = 0.25
+_REAP_SECONDS = 1.0
 
 
 class _GuestEOF(EOFError):
     pass
-
-
-async def _stderr_tail(reader: asyncio.StreamReader) -> bytes:
-    tail = b""
-    while data := await reader.read(8192):
-        tail = (tail + data)[-2000:]
-    return tail
 
 
 async def _read(reader: asyncio.StreamReader) -> Frame:
@@ -48,23 +42,35 @@ async def _read(reader: asyncio.StreamReader) -> Frame:
     return frame
 
 
-class _Channel:
-    def __init__(self, process: asyncio.subprocess.Process) -> None:
-        assert process.stdin is not None
-        assert process.stdout is not None
-        self.process = process
-        self.stdin = process.stdin
-        self.stdout = process.stdout
+class _Channel(asyncio.subprocess.SubprocessStreamProtocol):
+    def __init__(self, limit: int, loop: asyncio.AbstractEventLoop) -> None:
+        super().__init__(limit, loop)
         self.request_id: str | None = None
+        self.exited = asyncio.Event()
+        self.stderr_tail = b""
+
+    def pipe_data_received(self, fd: int, data: bytes | str) -> None:
+        if fd == 2:
+            chunk = data.encode() if isinstance(data, str) else data
+            self.stderr_tail = (self.stderr_tail + chunk)[-2000:]
+        else:
+            super().pipe_data_received(fd, data)
+
+    def process_exited(self) -> None:
+        # asyncio reports waitpid independently of connection_lost on either pipe.
+        self.exited.set()
+        super().process_exited()
 
     async def write(self, frame: Frame) -> None:
         if self.request_id is not None:
             frame = {**frame, "protocol_version": 2, "request_id": self.request_id}
+        assert self.stdin is not None
         self.stdin.write(json.dumps(frame, separators=(",", ":")).encode() + b"\n")
         await self.stdin.drain()
 
     async def start(self, start: Frame, *, negotiate: bool) -> None:
         if negotiate:
+            assert self.stdout is not None
             hello = await _read(self.stdout)
             versions = hello.get("versions")
             if (
@@ -78,6 +84,7 @@ class _Channel:
         await self.write(start)
 
     async def receive(self) -> Frame:
+        assert self.stdout is not None
         frame = await _read(self.stdout)
         if self.request_id is not None and (
             frame.get("request_id") != self.request_id
@@ -125,34 +132,52 @@ async def _exchange(
                 reply.update(code=code, message=detail)
             await channel.write(reply)
 
-    reading = asyncio.create_task(receive())
-    serving = asyncio.create_task(dispatch())
+    return await _await_exchange(asyncio.create_task(receive()), asyncio.create_task(dispatch()))
+
+
+async def _await_exchange(reading: asyncio.Task[None], serving: asyncio.Task[Frame]) -> Frame:
     try:
-        _, result = await asyncio.gather(reading, serving)
-        return result
+        done, _ = await asyncio.wait((reading, serving), return_when=asyncio.FIRST_COMPLETED)
+        if reading in done:
+            reading.result()  # Propagate a reader failure even if the bridge is blocked.
+        return await asyncio.shield(serving)
     finally:
+        # Only this block forwards cancellation to the children. Wait for async
+        # bridge release even if the caller cancels again during teardown.
         reading.cancel()
         serving.cancel()
-        await asyncio.gather(reading, serving, return_exceptions=True)
+        joined = asyncio.gather(reading, serving, return_exceptions=True)
+        interrupted = False
+        while not joined.done():
+            try:
+                await asyncio.shield(joined)
+            except asyncio.CancelledError:
+                interrupted = True
+        if interrupted:
+            raise asyncio.CancelledError
 
 
-async def _reap(channel: _Channel, *, cancel: bool) -> None:
-    process = channel.process
+async def _reap(transport: asyncio.SubprocessTransport, channel: _Channel) -> None:
     try:
-        if cancel and channel.request_id is not None and process.returncode is None:
+        if (
+            not transport.is_closing()
+            and channel.request_id is not None
+            and not channel.exited.is_set()
+        ):
             with suppress(TimeoutError, BrokenPipeError, ConnectionResetError):
                 async with asyncio.timeout(_CANCEL_GRACE_SECONDS):
                     await channel.write({"type": "cancel"})
-                    await process.wait()
+                    await channel.exited.wait()
     finally:
-        if process.returncode is None:
-            with suppress(ProcessLookupError):
-                process.kill()
-        # Flush paused stdout transports too. A bare wait() can deadlock on a full pipe.
-        channel.stdin.close()
-        while await channel.stdout.read(65536):
-            pass
-        await process.wait()
+        # Closing the owning transport closes all parent pipe endpoints and kills
+        # a live guest. Other writers may keep a pipe open beyond this invocation.
+        transport.close()
+        if not channel.exited.is_set():
+            # The loop's child watcher still owns reaping after a delayed exit
+            # notification. Preserve the original error or caller cancellation.
+            with suppress(TimeoutError):
+                async with asyncio.timeout(_REAP_SECONDS):
+                    await channel.exited.wait()
 
 
 async def invoke_guest(
@@ -171,13 +196,14 @@ async def invoke_guest(
     versioned = module + "_v2"
     negotiate = root.joinpath(*versioned.split(".")).with_suffix(".py").is_file()
     deadline = asyncio.timeout(_CALL_SECONDS)
-    channel = None
-    diagnostics = None
-    complete = False
+    loop = asyncio.get_running_loop()
+    channel = _Channel(line_limit, loop)
+    transport = None
     try:
         try:
             async with deadline:
-                process = await asyncio.create_subprocess_exec(
+                transport, _ = await loop.subprocess_exec(
+                    lambda: channel,
                     sys.executable,
                     "-m",
                     versioned if negotiate else module,
@@ -186,21 +212,16 @@ async def invoke_guest(
                     stderr=asyncio.subprocess.PIPE if relay_events else asyncio.subprocess.DEVNULL,
                     cwd=root,
                     env=env,
-                    limit=line_limit,
                 )
-                channel = _Channel(process)
-                if process.stderr is not None:
-                    diagnostics = asyncio.create_task(_stderr_tail(process.stderr))
                 await channel.start(start, negotiate=negotiate)
                 result = await _exchange(channel, serve, progress, relay_events=relay_events)
-                complete = True
+                transport.close()
+                await channel.exited.wait()
         finally:
-            if channel is not None:
-                await _reap(channel, cancel=not complete)
-            if diagnostics is not None:
-                await diagnostics
+            if transport is not None:
+                await _reap(transport, channel)
     except _GuestEOF as exc:
-        tail = diagnostics.result().decode(errors="replace") if diagnostics is not None else ""
+        tail = channel.stderr_tail.decode(errors="replace")
         raise OptionalBusinessError(
             "runtime_unavailable", tail or "command guest closed stdout"
         ) from exc
