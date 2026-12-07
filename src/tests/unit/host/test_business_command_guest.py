@@ -1,5 +1,6 @@
 """Workspace, Knowledge, Automation, Environments, and Billing leave the host process."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -64,13 +65,13 @@ async def test_guest_process_reads_a_directory_without_a_bearer_or_database_url(
 
     original = bridge_module.HostBridge.data
     bridge_module.HostBridge.data = data  # type: ignore[method-assign]
-    real_spawn = __import__("asyncio").create_subprocess_exec
+    real_spawn = asyncio.get_running_loop().subprocess_exec
 
     async def spy(*args, **kwargs):  # type: ignore[no-untyped-def]
         captured["env"] = kwargs.get("env")
         return await real_spawn(*args, **kwargs)
 
-    monkeypatch.setattr("asyncio.create_subprocess_exec", spy)
+    monkeypatch.setattr(asyncio.get_running_loop(), "subprocess_exec", spy)
     try:
         result = await run_business_command(
             _application(),
