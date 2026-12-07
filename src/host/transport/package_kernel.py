@@ -20,6 +20,7 @@ from src.host.identity.project_package_scope import (
     router as project_package_scope_router,
 )
 from src.host.identity.workspace_context import router as workspace_context_router
+from src.host.operations.application_runtime import GuestExecutionTarget
 from src.host.operations.device_conversations import DEVICE_HISTORY_OPERATIONS
 from src.host.operations.project_package_audit import configure_project_package_audit
 from src.host.operations.project_package_readiness import (
@@ -105,7 +106,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with worker_recovery(bool(settings.plugin_worker_allowed_registries)):
             if directory := settings.package_kernel_bootstrap_directory:
                 await bootstrap_empty_project(
-                    engine, directory, app.state.plugin_marketplace_trusted_public_keys_v2
+                    engine,
+                    directory,
+                    app.state.plugin_marketplace_trusted_public_keys_v2,
+                    guest_target=GuestExecutionTarget.from_state(app.state),
                 )
             yield
     finally:

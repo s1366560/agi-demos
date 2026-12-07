@@ -11,6 +11,7 @@ from sqlalchemy import BigInteger, bindparam, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.domain.model.plugins.chat_adapter_scope import chat_adapter_pin
+from src.host.operations.application_runtime import GuestExecutionTarget
 from src.host.operations.project_package_audit import PackageAudit, project_operation
 from src.host.packages.project_installation_view import installation_view, market_installation
 from src.host.packages.release_governance import check_catalog_governance, check_catalog_release
@@ -64,12 +65,14 @@ class ProjectPluginInstallationService:
         *,
         actor_id: str | None = None,
         run_id: str | None = None,
+        guest_target: GuestExecutionTarget = GuestExecutionTarget(),
     ) -> None:
         self.db = db
         self.scope = scope
         self.keys = keys
         self.actor_id = actor_id
         self.run_id = run_id
+        self.guest_target = guest_target
 
     def _audit(
         self, operation: str, actor_id: str | None = None
@@ -303,7 +306,7 @@ class ProjectPluginInstallationService:
             await self.resolve_service_pins(package)
             if state.active and state.active != candidate:
                 await self._check_service_replacement(state.active, package)
-            await prepare_project_guest(package, self.scope)
+            await prepare_project_guest(package, self.scope, self.guest_target)
         except (ValueError, OptionalBusinessError, WasmHostError) as exc:
             state.failure = str(exc)[:512]
             state.enabled = True

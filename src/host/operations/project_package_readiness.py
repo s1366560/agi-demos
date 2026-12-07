@@ -8,6 +8,7 @@ from fastapi import Request
 from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.host.operations.application_runtime import GuestExecutionTarget
 from src.infrastructure.adapters.secondary.persistence.models import PlatformPluginPackageModel
 from src.infrastructure.adapters.secondary.persistence.project_plugin_installation import (
     ProjectPluginInstallation as Installation,
@@ -89,7 +90,9 @@ class _Prepared:
     imports: frozenset[tuple[str, str]]
 
 
-async def _prepare(db: AsyncSession, target: _Target, keys: tuple[str, ...]) -> _Prepared:
+async def _prepare(
+    db: AsyncSession, target: _Target, keys: tuple[str, ...], guest_target: GuestExecutionTarget
+) -> _Prepared:
     archive = await db.scalar(
         select(Release.archive).where(
             Release.project_id == target.scope.project_id,
@@ -110,7 +113,7 @@ async def _prepare(db: AsyncSession, target: _Target, keys: tuple[str, ...]) -> 
         target.digest,
     ):
         raise ValueError("selected release does not match its archive")
-    await prepare_project_guest(package, target.scope)
+    await prepare_project_guest(package, target.scope, guest_target)
     return _Prepared(
         package.worker.image if package.worker else None,
         frozenset((s.service, s.version) for s in package.services.provides),
@@ -122,12 +125,17 @@ class ProjectPackageReplicaReadiness:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._prepared: dict[_Target, _Prepared] = {}
-        self._authority: tuple[tuple[str, ...], frozenset[str]] | None = None
+        self._authority: tuple[tuple[str, ...], frozenset[str], GuestExecutionTarget] | None = None
 
-    async def ready(self, db: AsyncSession, keys: tuple[str, ...]) -> bool:
+    async def ready(
+        self,
+        db: AsyncSession,
+        keys: tuple[str, ...],
+        guest_target: GuestExecutionTarget = GuestExecutionTarget(),
+    ) -> bool:
         async with self._lock:
             targets = await _targets(db)
-            authority = (keys, allowed_worker_registries())
+            authority = (keys, allowed_worker_registries(), guest_target)
             if self._authority != authority:
                 self._prepared.clear()
                 self._authority = authority
@@ -143,7 +151,7 @@ class ProjectPackageReplicaReadiness:
                 }
             pending = targets - self._prepared.keys()
             for target in pending:
-                self._prepared[target] = await _prepare(db, target, keys)
+                self._prepared[target] = await _prepare(db, target, keys, guest_target)
             offered = {
                 (target.scope, service)
                 for target, prepared in self._prepared.items()
@@ -165,7 +173,7 @@ async def project_packages_ready(request: Request, db: AsyncSession) -> bool:
     verifier: ProjectPackageReplicaReadiness = state.package_readiness
     keys = tuple(getattr(state, "plugin_marketplace_trusted_public_keys_v2", ()))
     try:
-        return await verifier.ready(db, keys)
+        return await verifier.ready(db, keys, GuestExecutionTarget.from_state(state))
     except Exception as error:
         logger.debug("Project package readiness failed (%s)", type(error).__name__)
         return False

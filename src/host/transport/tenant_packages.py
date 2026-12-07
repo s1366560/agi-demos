@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from src.configuration.config import get_settings
+from src.host.operations.application_runtime import GuestExecutionTarget
 from src.host.operations.tenant_commands import TenantPackageContext, tenant_command
 from src.host.packages.catalog_directory import installed_directory
 from src.host.packages.npm_source import fetch_npm_archive, npm_plugin_id
@@ -93,6 +94,7 @@ def service(req: Request, db: Db, tenant: str, actor: Actor) -> TenantPackageSer
         tenant,
         tuple(getattr(req.app.state, "plugin_marketplace_trusted_public_keys_v2", ())),
         actor.id,
+        guest_target=GuestExecutionTarget.from_state(req.app.state),
     )
 
 

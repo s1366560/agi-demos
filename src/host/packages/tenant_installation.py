@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.host.operations.command_binding import bind_command
+from src.host.operations.application_runtime import GuestExecutionTarget
 from src.host.operations.project_package_audit import project_operation
 from src.host.packages.project_installation_view import release_projection
 from src.host.packages.release_governance import check_catalog_release
@@ -63,11 +63,20 @@ def tenant_package(
 
 
 class TenantPackageService:
-    def __init__(self, db: AsyncSession, tenant_id: str, keys: tuple[str, ...], actor_id: str):
+    def __init__(
+        self,
+        db: AsyncSession,
+        tenant_id: str,
+        keys: tuple[str, ...],
+        actor_id: str,
+        *,
+        guest_target: GuestExecutionTarget = GuestExecutionTarget(),
+    ):
         self.db = db
         self.scope = TenantBindingV2(tenant_id=tenant_id)
         self.keys = keys
         self.actor_id = actor_id
+        self.guest_target = guest_target
 
     async def lock(self) -> None:
         if (
@@ -173,10 +182,7 @@ class TenantPackageService:
                     raise OptionalBusinessError(
                         "conflict", "Tenant page route is already installed"
                     )
-            bindings = [
-                bind_command(pkg.plugin_id, pkg.contribution.schema_id, command)
-                for command in pkg.contribution.commands
-            ]
+            bindings = self.guest_target.bind_for_activation(pkg, self.scope)
             if any(binding.uses_package_executable for binding in bindings):
                 if pkg.worker:
                     raise OptionalBusinessError(
