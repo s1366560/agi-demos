@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from src.host.operations.capability_providers import PROVIDERS, CapabilityProvider
-from src.host.operations.guest_catalog import catalog_operation, declared_guest_operation
+from src.host.operations.guest_catalog import (
+    catalog_operation,
+    declared_guest_operation,
+    provides_guest_operation,
+)
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import (
     OptionalBusinessError,
     TenantBindingV2,
@@ -43,6 +47,11 @@ def bind_command(plugin: str, schema: str, command: CommandContribution) -> Comm
     if schema == CONTRIBUTION_SCHEMA:
         operation = catalog_operation(plugin, command.tool, command.host_operation)
         if operation:
+            if not provides_guest_operation(plugin, operation):
+                raise OptionalBusinessError(
+                    "provider_unavailable",
+                    f"no trusted provider for command {command.command_id}: {operation}",
+                )
             return CommandBinding("agent" if plugin == "memstack-agent" else "business", operation)
         if command.host_operation:
             return CommandBinding("legacy_application", command.host_operation)

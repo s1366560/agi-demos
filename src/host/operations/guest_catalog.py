@@ -14,6 +14,9 @@ from memstack_plugin_sdk.legacy_guest_tools import LEGACY_GUEST_TOOLS  # noqa: E
 if TYPE_CHECKING:
     from memstack_plugin_sdk.contract import CommandContribution
 
+    from src.host.operations.business_guest.grant import CommandChannel
+    from src.host.operations.guest_binding import GuestBinding
+
 
 AGENT_TOOLS = LEGACY_GUEST_TOOLS["memstack-agent"]
 BUSINESS_TOOLS = {
@@ -37,7 +40,7 @@ def declared_guest_operation(plugin_id: str, command: CommandContribution) -> st
     operation: str | None = next(iter(command.host_capabilities))
     if plugin_id == "memstack-agent":
         operation = _agent_operation(command, operation)
-    if operation is not None and _provides_operation(plugin_id, operation):
+    if operation is not None and provides_guest_operation(plugin_id, operation):
         return operation
     return None
 
@@ -57,22 +60,38 @@ def _agent_operation(command: CommandContribution, requested: str) -> str | None
     return requested
 
 
-def _provides_operation(plugin_id: str, operation: str) -> bool:
+def _bound_channel_available(
+    binding: GuestBinding, operation: str, channel: CommandChannel
+) -> bool:
+    from src.host.operations.business_guest.data_plane import data_registered
+
+    if binding.capabilities.get(operation) != channel.plugin_id:
+        return False
+    # Agent data is validated by its own channel loader and served by its bridge.
+    return channel.plugin_id == "memstack-agent" or all(
+        data_registered(channel.plugin_id, name) for name in channel.data
+    )
+
+
+def provides_guest_operation(plugin_id: str, operation: str) -> bool:
     from src.host.operations.business_guest.grant import CHANNELS
 
     binding = current_guest_binding()
-    if binding is not None and binding.capabilities.get(operation) != plugin_id:
-        return False
     if plugin_id == "memstack-agent":
         if binding is None:
-            # A package-free kernel can forward published operations. The application
-            # runtime checks its actual channel and issues the grant on receipt.
-            return operation in AGENT_TOOLS.values()
+            # Route a signed request to its Agent runtime. Only the receiver can
+            # resolve the implementation and grant its reviewed channel.
+            return operation.startswith("app.agent.")
         from src.host.operations.agent_package.channels import channel_for
 
-        return channel_for(operation) is not None
-    channel = CHANNELS.get(operation)
-    return channel is not None and channel.plugin_id == plugin_id
+        channel = channel_for(operation)
+    else:
+        channel = CHANNELS.get(operation)
+    return (
+        channel is not None
+        and channel.plugin_id == plugin_id
+        and (binding is None or _bound_channel_available(binding, operation, channel))
+    )
 
 
 def host_capabilities() -> frozenset[str]:
@@ -88,7 +107,7 @@ def host_capabilities() -> frozenset[str]:
     return frozenset(PROVIDERS) | {
         name
         for name, channel in channels.items()
-        if binding.capabilities.get(name) == channel.plugin_id
+        if _bound_channel_available(binding, name, channel)
     }
 
 
