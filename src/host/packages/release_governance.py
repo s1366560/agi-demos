@@ -1,12 +1,16 @@
 """Check immutable publisher bytes against live platform revocations and scan results."""
 
 import hashlib
+from collections.abc import Awaitable, Callable
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infrastructure.adapters.secondary.persistence.models import PlatformPluginPackageModel
-from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBusinessError
+from src.infrastructure.plugins.v2.signed_optional_business_v2 import (
+    OptionalBusinessError,
+    SignedPackageBytesV2,
+)
 
 
 def require_catalog_state(revoked: bool, scan_status: str) -> None:
@@ -58,3 +62,21 @@ async def check_catalog_release(
     require_catalog_state(bool(governance.revoked), str(governance.security_scan_status))
     if hashlib.sha256(archive).hexdigest() != governance.artifact_digest:
         raise OptionalBusinessError("conflict", "release bytes differ from the marketplace version")
+
+
+async def activation_predecessor(
+    reviewed_release: Callable[[str, str], Awaitable[SignedPackageBytesV2]],
+    plugin: str,
+    version: str | None,
+) -> SignedPackageBytesV2 | None:
+    """Consider only a still-eligible predecessor when preserving local commands."""
+    if version is None:
+        return None
+    try:
+        return await reviewed_release(plugin, version)
+    except OptionalBusinessError as error:
+        # A withdrawn predecessor cannot execute; do not block a separately reviewed
+        # candidate on its account. Missing bytes and other integrity failures still fail.
+        if error.code not in {"revoked", "scan_failed"}:
+            raise
+        return None

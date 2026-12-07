@@ -14,13 +14,18 @@ from src.domain.model.plugins.chat_adapter_scope import chat_adapter_pin
 from src.host.operations.application_runtime import GuestExecutionTarget
 from src.host.operations.project_package_audit import PackageAudit, project_operation
 from src.host.packages.project_installation_view import installation_view, market_installation
-from src.host.packages.release_governance import check_catalog_governance, check_catalog_release
+from src.host.packages.release_governance import (
+    activation_predecessor,
+    check_catalog_governance,
+    check_catalog_release,
+)
 from src.host.packages.release_pin import (
     ACTIVE_APPLICATION_PIN,
     AGENT_PACKAGE_PINS,
     AgentPackagePin as AgentPackagePin,
 )
 from src.host.packages.rich_pages import check_page_routes
+from src.host.packages.service_replacement import check_service_replacement
 from src.host.runtime.admission_ticket import AdmissionTicket, open_admitted_release
 from src.host.runtime.guest_commands import admit_guest_command
 from src.host.runtime.package_call import admit_package_call
@@ -237,55 +242,6 @@ class ProjectPluginInstallationService:
     async def reviewed_release(self, plugin: str, version: str) -> SignedPackageBytesV2:
         return await self._verified(plugin, version)
 
-    async def _check_service_replacement(
-        self, active: str, candidate: SignedPackageBytesV2
-    ) -> None:
-        previous = await self._release(candidate.plugin_id, active)
-        # An independently withdrawn release can still describe the contract being replaced.
-        try:
-            original = await asyncio.to_thread(
-                admit_package,
-                previous.archive,
-                self.keys,
-                frozenset(previous.permissions),
-                self.scope,
-            )
-        except (ValueError, OptionalBusinessError):
-            # A release that no longer passes trust/ABI checks cannot supply a live service.
-            return
-        dropped = {(r.service, r.version) for r in original.services.provides} - {
-            (r.service, r.version) for r in candidate.services.provides
-        }
-        if not dropped:
-            return
-        rows = await self.db.execute(
-            select(Release.archive, Release.permissions)
-            .join(
-                Installation,
-                (Installation.project_id == Release.project_id)
-                & (Installation.plugin_id == Release.plugin_id)
-                & (Installation.active == Release.version),
-            )
-            .where(
-                Release.project_id == self.scope.project_id,
-                Release.tenant_id == self.scope.tenant_id,
-                Installation.enabled.is_(True),
-                Release.plugin_id != candidate.plugin_id,
-            )
-            .execution_options(populate_existing=True)
-        )
-        for raw, permissions in rows:
-            try:
-                consumer = await asyncio.to_thread(
-                    admit_package, raw, self.keys, frozenset(permissions), self.scope
-                )
-            except (ValueError, OptionalBusinessError):
-                continue
-            if any((r.service, r.version) in dropped for r in consumer.services.requires):
-                raise OptionalBusinessError(
-                    "conflict", "an enabled project package requires the previous service contract"
-                )
-
     async def _activate(self, state: Installation, candidate: str) -> None:
         try:
             package = await self._verified(state.plugin_id, candidate)
@@ -305,11 +261,10 @@ class ProjectPluginInstallationService:
             await check_page_routes(self, package)
             await self.resolve_service_pins(package)
             if state.active and state.active != candidate:
-                await self._check_service_replacement(state.active, package)
-            current = (
-                await self.reviewed_release(state.plugin_id, state.active)
-                if state.active is not None
-                else None
+                previous = await self._release(state.plugin_id, state.active)
+                await check_service_replacement(self.db, self.scope, self.keys, previous, package)
+            current = await activation_predecessor(
+                self.reviewed_release, state.plugin_id, state.active
             )
             await prepare_project_guest(package, self.scope, self.guest_target, active=current)
         except (ValueError, OptionalBusinessError, WasmHostError) as exc:

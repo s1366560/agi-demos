@@ -10,6 +10,8 @@ on:
       - 'src/infrastructure/agent/actor/**'
       - 'src/infrastructure/agent/core/project_package_tools.py'
       - 'src/tests/unit/infrastructure/agent/actor/**'
+      - 'src/infrastructure/llm/litellm/litellm_client.py'
+      - 'src/tests/unit/llm/litellm/test_provider_credential_resolution.py'
 
 permissions:
   contents: read
@@ -36,4 +38,7 @@ jobs:
             src/tests/unit/infrastructure/agent/actor/test_ray_signed_loop_relay.py \
             src/tests/unit/infrastructure/agent/actor/test_project_agent_actor.py \
             src/tests/unit/infrastructure/adapters/secondary/ray/test_client.py \
-            src/tests/unit/infrastructure/plugins/v2/test_agent_worker_runtime_v2.py
+            src/tests/unit/infrastructure/plugins/v2/test_agent_worker_runtime_v2.py \
+            src/tests/unit/application/services/test_agent_runtime_bootstrapper.py \
+            src/tests/unit/llm/litellm/test_provider_credential_resolution.py \
+            src/tests/unit/llm/litellm/test_litellm_client.py
