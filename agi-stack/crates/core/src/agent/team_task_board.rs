@@ -179,4 +179,95 @@ impl TeamTaskBoard {
         self.tasks.insert(next.id.clone(), next);
         Ok(())
     }
+
+    /// Detect deterministic write-scope overlaps across active (pending/in_progress)
+    /// tasks that are not ordered by a `blocked_by` dependency chain (ADR-0017).
+    pub fn write_scope_warnings(&self) -> Vec<WriteScopeWarning> {
+        let active: Vec<&TeamTaskSnapshot> = self
+            .tasks
+            .values()
+            .filter(|t| {
+                matches!(
+                    t.status,
+                    TeamTaskStatus::Pending | TeamTaskStatus::InProgress
+                )
+            })
+            .collect();
+        let mut warnings = Vec::new();
+        for i in 0..active.len() {
+            for j in (i + 1)..active.len() {
+                let a = active[i];
+                let b = active[j];
+                if self.depends_on(&a.id, &b.id) || self.depends_on(&b.id, &a.id) {
+                    continue;
+                }
+                for sa in &a.write_scopes {
+                    for sb in &b.write_scopes {
+                        if scopes_overlap(sa, sb) {
+                            warnings.push(WriteScopeWarning {
+                                task_a: a.id.clone(),
+                                task_b: b.id.clone(),
+                                scope_a: sa.clone(),
+                                scope_b: sb.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        warnings
+    }
+
+    fn depends_on(&self, task_id: &str, ancestor_id: &str) -> bool {
+        let mut stack: Vec<&str> = self
+            .tasks
+            .get(task_id)
+            .map(|t| t.blocked_by.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        while let Some(cur) = stack.pop() {
+            if cur == ancestor_id {
+                return true;
+            }
+            if seen.insert(cur) {
+                if let Some(t) = self.tasks.get(cur) {
+                    stack.extend(t.blocked_by.iter().map(String::as_str));
+                }
+            }
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WriteScopeWarning {
+    pub task_a: String,
+    pub task_b: String,
+    pub scope_a: String,
+    pub scope_b: String,
+}
+
+fn normalize_scope_path(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_matches('/')
+        .to_string();
+    trimmed
+}
+
+fn scopes_overlap(a: &str, b: &str) -> bool {
+    let na = normalize_scope_path(a);
+    let nb = normalize_scope_path(b);
+    if na.is_empty() || nb.is_empty() {
+        return false;
+    }
+    na == nb
+        || na
+            .strip_prefix(&nb)
+            .is_some_and(|rest| rest.starts_with('/'))
+        || nb
+            .strip_prefix(&na)
+            .is_some_and(|rest| rest.starts_with('/'))
 }

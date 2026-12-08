@@ -28,6 +28,9 @@ jobs:
         working-directory: plugins/business/agent/ui/signed
         run: npm ci --no-audit --no-fund
 
+      - name: Run signed UI projection and tool card unit tests
+        run: node --test plugins/business/agent/ui/signed/tests/projections_and_cards.test.mjs
+
       - name: Rebuild from source and compare the signed digest
         run: |
           set -euo pipefail

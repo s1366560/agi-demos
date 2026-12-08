@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::projections::enqueue_session_input;
@@ -12,6 +13,23 @@ use crate::agent::session::{
     SessionSeq, SubagentCatalogEntry,
 };
 use crate::ports::{CoreError, CoreResult};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentCapacity {
+    pub running: usize,
+    pub limit: usize,
+}
+
+#[async_trait]
+pub trait SubagentProvider: Send + Sync {
+    fn provider_name(&self) -> &str;
+    async fn run_external(
+        &self,
+        child_session_id: &str,
+        prompt: &[ContentBlock],
+        capabilities: &SubagentCapabilities,
+    ) -> CoreResult<(String, String)>;
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,15 +131,47 @@ pub struct SubagentTree {
     lead_session_id: String,
     records: BTreeMap<String, SubagentRecord>,
     seq: u64,
+    capacity_limit: usize,
 }
 
 impl SubagentTree {
+    pub const DEFAULT_CAPACITY_LIMIT: usize = 8;
+
     pub fn new(lead_session_id: impl Into<String>) -> Self {
         Self {
             lead_session_id: lead_session_id.into(),
             records: BTreeMap::new(),
             seq: 0,
+            capacity_limit: Self::DEFAULT_CAPACITY_LIMIT,
         }
+    }
+
+    pub fn with_capacity_limit(mut self, limit: usize) -> Self {
+        self.capacity_limit = limit.max(1);
+        self
+    }
+
+    pub fn capacity(&self) -> SubagentCapacity {
+        let running = self
+            .records
+            .values()
+            .filter(|rec| rec.status == SubagentStatus::Active)
+            .count();
+        SubagentCapacity {
+            running,
+            limit: self.capacity_limit,
+        }
+    }
+
+    fn ensure_capacity(&self) -> CoreResult<()> {
+        let cap = self.capacity();
+        if cap.running >= cap.limit {
+            return Err(CoreError::Plan(format!(
+                "subagent capacity reached: running={} limit={}",
+                cap.running, cap.limit
+            )));
+        }
+        Ok(())
     }
 
     pub fn lead_session_id(&self) -> &str {
@@ -214,6 +264,7 @@ impl SubagentTree {
             .filter(|b| !b.trim().is_empty())
             .ok_or_else(|| CoreError::Plan("external subagent requires external_backend".into()))?;
         let (path, parent_path, child_id) = self.prepare_slot(&spec, SubagentMode::External)?;
+        let session = SessionLog::new(&child_id);
         let rec = SubagentRecord {
             path: path.clone(),
             child_session_id: child_id,
@@ -226,7 +277,7 @@ impl SubagentTree {
             preset_id: spec.preset_id,
             external_backend: Some(backend),
             capabilities: spec.capabilities,
-            session: SessionLog::new(format!("ext-{}", self.seq)),
+            session,
             summary: None,
             stop_reason: None,
         };
@@ -258,16 +309,25 @@ impl SubagentTree {
         content: Vec<ContentBlock>,
         timestamp_ms: u64,
     ) -> CoreResult<bool> {
+        let cold_resumed = {
+            let rec = self
+                .records
+                .get(target_path)
+                .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {target_path}")))?;
+            if matches!(rec.status, SubagentStatus::Settled | SubagentStatus::Failed) {
+                return Err(CoreError::Plan(format!(
+                    "cannot message settled subagent: {target_path}"
+                )));
+            }
+            rec.status == SubagentStatus::Idle
+        };
+        if cold_resumed {
+            self.ensure_capacity()?;
+        }
         let rec = self
             .records
             .get_mut(target_path)
             .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {target_path}")))?;
-        if matches!(rec.status, SubagentStatus::Settled | SubagentStatus::Failed) {
-            return Err(CoreError::Plan(format!(
-                "cannot message settled subagent: {target_path}"
-            )));
-        }
-        let cold_resumed = rec.status == SubagentStatus::Idle;
         rec.status = SubagentStatus::Active;
         enqueue_session_input(
             &mut rec.session,
@@ -303,6 +363,13 @@ impl SubagentTree {
             .records
             .get_mut(target_path)
             .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {target_path}")))?;
+        if parent.id() != rec.parent_session_id {
+            return Err(CoreError::Plan(format!(
+                "subagent {target_path} belongs to parent session {}, not {}",
+                rec.parent_session_id,
+                parent.id()
+            )));
+        }
         rec.status = if failed {
             SubagentStatus::Failed
         } else {
@@ -345,6 +412,7 @@ impl SubagentTree {
         spec: &SubagentActivationSpec,
         expected_mode: SubagentMode,
     ) -> CoreResult<(String, String, String)> {
+        self.ensure_capacity()?;
         if spec.mode != expected_mode {
             return Err(CoreError::Plan(format!(
                 "subagent spec mode mismatch: expected {}, got {}",

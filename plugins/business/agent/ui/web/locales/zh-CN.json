@@ -1039,7 +1039,9 @@
         "evidence": "证据",
         "artifacts_other": "{{count}} 个产物",
         "artifacts": "{{count}} 个产物",
-        "evidenceHint": "打开证据抽屉查看截图、差异、测试运行和日志"
+        "evidenceHint": "打开证据抽屉查看截图、差异、测试运行和日志",
+        "artifacts_one": "{{count}} 个产物",
+        "suggestions_one": "{{count}} 条建议"
       }
     },
     "projectSelector": {
@@ -4365,17 +4367,17 @@
   },
   "comparison": {
     "compare": "对比",
-      "exitCompare": "退出对比",
-      "loadFailed": "加载消息失败",
-      "loading": "加载中…",
-      "messageCount": "{{count}} 条消息",
-      "messageCount_one": "{{count}} 条消息",
-      "messageCount_other": "{{count}} 条消息",
-      "noMessages": "暂无消息",
-      "noResults": "未找到对话",
-      "search": "搜索对话…",
-      "selectConversation": "选择要对比的对话",
-      "title": "对话对比"
+    "exitCompare": "退出对比",
+    "loadFailed": "加载消息失败",
+    "loading": "加载中…",
+    "messageCount": "{{count}} 条消息",
+    "messageCount_one": "{{count}} 条消息",
+    "messageCount_other": "{{count}} 条消息",
+    "noMessages": "暂无消息",
+    "noResults": "未找到对话",
+    "search": "搜索对话…",
+    "selectConversation": "选择要对比的对话",
+    "title": "对话对比"
   },
   "nav": {
     "agentBindings": "智能体绑定",

@@ -531,7 +531,13 @@
       "trend_down": "Declining vs previous period",
       "trend_flat": "Flat vs previous period",
       "trend_unavailable": "No trend data",
-      "trend_up": "Growing vs previous period"
+      "trend_up": "Growing vs previous period",
+      "loading": "Loading analytics...",
+      "memories_count": "{{count}} memories",
+      "name": "Name",
+      "no_workspace": "Select a workspace first",
+      "project": "Project {{name}}",
+      "used": "{{percent}}% used"
     },
     "auditLogs": {
       "title": "Audit Logs",
@@ -1410,7 +1416,8 @@
       "planEnterprise": "Enterprise",
       "cancel": "Cancel",
       "creating": "Creating…",
-      "submit": "Create"
+      "submit": "Create",
+      "action": "Create tenant"
     },
     "create_page": {
       "header_cancel": "Cancel",
@@ -1468,7 +1475,8 @@
       "resumePending": "Resume pending",
       "resumePendingHint": "Resumes up to 5 pending tasks per run",
       "viewDeadLetterQueue": "View dead letter queue",
-      "lastUpdated": "Updated {{time}}"
+      "lastUpdated": "Updated {{time}}",
+      "new_task": "New task"
     },
     "runtimes": {
       "title": "Runtimes",

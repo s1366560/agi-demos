@@ -181,12 +181,15 @@ def check_ratchet(
     baseline: dict[str, int],
     *,
     max_lines: int = MAX_FILE_LINES,
+    strict_baseline: bool = False,
 ) -> list[str]:
     """Validate all production source files against *max_lines* and *baseline*."""
     violations: list[str] = []
+    seen_files: dict[str, int] = {}
     for rel in iter_production_source_files(repo_root):
         key = rel.as_posix()
         lines = count_lines(repo_root / rel)
+        seen_files[key] = lines
         ceiling = baseline.get(key, max_lines)
         if lines > ceiling:
             if key in baseline:
@@ -198,6 +201,24 @@ def check_ratchet(
                 violations.append(
                     f"{key}: {lines} lines exceeds repository maximum {max_lines} "
                     "(split into focused <400-line modules per ADR-0016)"
+                )
+    if strict_baseline:
+        for key, ceiling in sorted(baseline.items()):
+            actual = seen_files.get(key)
+            if actual is None:
+                violations.append(
+                    f"{key}: stale baseline entry for removed/excluded file "
+                    "(run `python3 scripts/check_file_size_ratchet.py --tighten`)"
+                )
+            elif actual <= max_lines:
+                violations.append(
+                    f"{key}: {actual} lines is now <= {max_lines} but still baselined at {ceiling} "
+                    "(run `python3 scripts/check_file_size_ratchet.py --tighten`)"
+                )
+            elif actual < ceiling:
+                violations.append(
+                    f"{key}: {actual} lines is below baseline ceiling {ceiling} "
+                    "(run `python3 scripts/check_file_size_ratchet.py --tighten`)"
                 )
     return violations
 
@@ -253,6 +274,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--base-ref", help="Reject new or increased baseline exceptions versus this Git commit."
     )
+    parser.add_argument(
+        "--strict-baseline",
+        action="store_true",
+        help="Reject stale or loose baseline entries so ceilings only shrink (DSH G.3).",
+    )
     args = parser.parse_args(argv)
     if args.init_baseline and (args.tighten or args.base_ref):
         parser.error("--init-baseline may not be combined with --tighten or --base-ref")
@@ -286,7 +312,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Tightened baseline to {len(tightened)} entries at {baseline_path}")
         existing = tightened
 
-    violations = check_ratchet(repo_root, existing, max_lines=MAX_FILE_LINES)
+    violations = check_ratchet(
+        repo_root,
+        existing,
+        max_lines=MAX_FILE_LINES,
+        strict_baseline=args.strict_baseline,
+    )
     if args.base_ref:
         prior = read_git_baseline(repo_root, args.base_ref)
         if prior is not None:

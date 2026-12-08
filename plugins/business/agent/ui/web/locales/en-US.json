@@ -91,12 +91,35 @@
       "dispatchFailed": "Delivery failed: {{reason}}"
     },
     "activity": {
-      "usage": "{{tokens}} tokens · {{cost}} {{currency}}"
+      "usage": "{{tokens}} tokens · {{cost}} {{currency}}",
+      "empty": "Nothing needs attention right now.",
+      "group": {
+        "needs_approval": "Needs approval",
+        "needs_input": "Needs input",
+        "ready_review": "Ready for review",
+        "running": "Running"
+      },
+      "loadFailed": "Failed to load activity.",
+      "markAllRead": "Mark all as read",
+      "open": "Open activity and My Work",
+      "syncPending": "Read status will sync when reconnected.",
+      "title": "Activity & My Work"
     },
     "runReview": {
       "tokens": "{{count}} tokens",
       "changeCount": "{{count}} files changed",
-      "checkCount": "{{passed}} passed · {{failed}} failed"
+      "checkCount": "{{passed}} passed · {{failed}} failed",
+      "changes": "Changes",
+      "loadFailed": "Failed to load run review.",
+      "scope": {
+        "run": "This run",
+        "session": "Session",
+        "turn": "Current turn"
+      },
+      "summary": "Completion summary",
+      "summaryUnavailable": "No authoritative summary was recorded for this run.",
+      "title": "Run review",
+      "unattributed": "No changes attributed to this run were recorded."
     },
     "taskList": {
       "empty": "No tasks yet. The agent will create tasks when working on complex requests.",
@@ -4344,17 +4367,17 @@
   },
   "comparison": {
     "compare": "Compare",
-      "exitCompare": "Exit comparison",
-      "loadFailed": "Failed to load messages",
-      "loading": "Loading…",
-      "messageCount": "{{count}} messages",
-      "messageCount_one": "{{count}} message",
-      "messageCount_other": "{{count}} messages",
-      "noMessages": "No messages",
-      "noResults": "No conversations found",
-      "search": "Search conversations…",
-      "selectConversation": "Select conversation to compare",
-      "title": "Compare Conversations"
+    "exitCompare": "Exit comparison",
+    "loadFailed": "Failed to load messages",
+    "loading": "Loading…",
+    "messageCount": "{{count}} messages",
+    "messageCount_one": "{{count}} message",
+    "messageCount_other": "{{count}} messages",
+    "noMessages": "No messages",
+    "noResults": "No conversations found",
+    "search": "Search conversations…",
+    "selectConversation": "Select conversation to compare",
+    "title": "Compare Conversations"
   },
   "nav": {
     "agentBindings": "Agent Bindings",

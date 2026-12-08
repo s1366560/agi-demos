@@ -208,3 +208,98 @@ pub async fn spill_find(
         next_byte: found.next().map(|(relative, _)| start_byte + relative),
     })
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SpillLinePage {
+    pub text: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub total_lines: usize,
+    pub truncated_by_bytes: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SpillLineMatch {
+    pub line_number: usize,
+    pub excerpt: String,
+}
+
+/// Line-oriented bounded read matching ADR-0015 `spill_read(offset_line, limit_lines)`.
+pub async fn spill_read_lines(
+    store: &dyn SpillStorePort,
+    session_id: &str,
+    spill_id: &str,
+    offset_line: usize,
+    limit_lines: usize,
+) -> CoreResult<SpillLinePage> {
+    if !(1..=MAX_PAGE_LINES).contains(&limit_lines) {
+        return Err(CoreError::Tool("spill line limit out of bounds".into()));
+    }
+    let content = load_at(store, session_id, spill_id, 0).await?;
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let total_lines = lines.len();
+    let start_idx = offset_line.min(total_lines);
+    let mut out = String::new();
+    let mut taken = 0usize;
+    let mut truncated_by_bytes = false;
+    for line in lines.iter().skip(start_idx).take(limit_lines) {
+        if out.len() + line.len() > MAX_PAGE_BYTES {
+            if out.is_empty() {
+                let end = floor_boundary(line, MAX_PAGE_BYTES);
+                out.push_str(&line[..end]);
+                taken += 1;
+            }
+            truncated_by_bytes = true;
+            break;
+        }
+        out.push_str(line);
+        taken += 1;
+    }
+    Ok(SpillLinePage {
+        text: out,
+        start_line: start_idx,
+        end_line: start_idx + taken,
+        total_lines,
+        truncated_by_bytes,
+    })
+}
+
+/// Line-oriented literal grep with surrounding context lines (ADR-0015).
+pub async fn spill_grep_lines(
+    store: &dyn SpillStorePort,
+    session_id: &str,
+    spill_id: &str,
+    pattern: &str,
+    context_lines: usize,
+    max_matches: usize,
+) -> CoreResult<Vec<SpillLineMatch>> {
+    if pattern.is_empty()
+        || pattern.len() > MAX_PATTERN_BYTES
+        || !(1..=MAX_MATCHES).contains(&max_matches)
+        || context_lines > 8
+    {
+        return Err(CoreError::Tool("spill grep limits out of bounds".into()));
+    }
+    let content = load_at(store, session_id, spill_id, 0).await?;
+    let lines: Vec<&str> = content.lines().collect();
+    let mut out = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if line.contains(pattern) {
+            let from = idx.saturating_sub(context_lines);
+            let to = (idx + context_lines + 1).min(lines.len());
+            let mut excerpt = lines[from..to].join("\n");
+            if excerpt.len() > MAX_SNIPPET_BYTES * 2 {
+                let end = floor_boundary(&excerpt, MAX_SNIPPET_BYTES * 2);
+                excerpt.truncate(end);
+            }
+            out.push(SpillLineMatch {
+                line_number: idx + 1,
+                excerpt,
+            });
+            if out.len() >= max_matches {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}

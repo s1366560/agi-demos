@@ -12,10 +12,33 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::agent::session::{ContentBlock, ToolCallSpec};
+use crate::agent::session::{ContentBlock, SessionEventPayload, SessionLog, ToolCallSpec};
 use crate::agent::spill::SpillStorePort;
-use crate::agent::tool_pipeline::{ToolExecutionPipeline, ToolStep};
+use crate::agent::tool_pipeline::{ToolExecutionPipeline, ToolExecutionToken, ToolStep};
 use crate::ports::{CoreError, CoreResult, ToolHost};
+
+const fn default_max_wall_ms() -> u64 {
+    15_000
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PtcFailureKind {
+    Exception,
+    Timeout,
+    Abort,
+    WorkerExit,
+    InvalidOutput,
+    OutputLimit,
+    Protocol,
+    SandboxUnavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtcRunFailure {
+    pub kind: PtcFailureKind,
+    pub message: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PtcQuota {
@@ -23,15 +46,18 @@ pub struct PtcQuota {
     pub max_tool_calls: usize,
     pub max_memory_bytes: usize,
     pub max_output_bytes: usize,
+    #[serde(default = "default_max_wall_ms")]
+    pub max_wall_ms: u64,
 }
 
 impl Default for PtcQuota {
     fn default() -> Self {
         Self {
-            max_fuel: 100_000,
+            max_fuel: 100_000_000,
             max_tool_calls: 32,
             max_memory_bytes: 16 * 1024 * 1024,
             max_output_bytes: 64 * 1024,
+            max_wall_ms: default_max_wall_ms(),
         }
     }
 }
@@ -100,6 +126,7 @@ pub struct ToolPtcDispatch<'a> {
     spill: Option<&'a dyn SpillStorePort>,
     allowed_tools: BTreeSet<String>,
     max_tool_calls: usize,
+    parent_token: Option<ToolExecutionToken>,
     calls_used: AtomicUsize,
     seq: AtomicU64,
 }
@@ -122,9 +149,15 @@ impl<'a> ToolPtcDispatch<'a> {
             spill,
             allowed_tools: allowed_tools.iter().cloned().collect(),
             max_tool_calls,
+            parent_token: None,
             calls_used: AtomicUsize::new(0),
             seq: AtomicU64::new(1),
         }
+    }
+
+    pub fn with_parent_token(mut self, token: ToolExecutionToken) -> Self {
+        self.parent_token = Some(token);
+        self
     }
 
     pub fn next_call_id(&self, prefix: &str) -> String {
@@ -141,7 +174,8 @@ impl<'a> PtcToolInvoker for ToolPtcDispatch<'a> {
         tool: &str,
         arguments: Value,
     ) -> CoreResult<PtcToolCallRecord> {
-        if !self.allowed_tools.is_empty() && !self.allowed_tools.contains(tool) {
+        // Strict fail-closed: an empty allowlist denies every tool call.
+        if !self.allowed_tools.contains(tool) {
             return Err(CoreError::Tool(format!("PTC_TOOL_NOT_ALLOWED: {tool}")));
         }
         let prior = self.calls_used.fetch_add(1, Ordering::Relaxed);
@@ -169,7 +203,7 @@ impl<'a> PtcToolInvoker for ToolPtcDispatch<'a> {
                 self.step,
                 self.host,
                 self.spill,
-                None,
+                self.parent_token,
             )
             .await;
 
@@ -243,4 +277,34 @@ pub fn cap_ptc_output(output: Value, max_output_bytes: usize) -> (Value, bool) {
         }),
         true,
     )
+}
+
+/// Append durable `tool_ptc_dispatch` audit events for every nested PTC tool
+/// invocation so projections and replay preserve inner tool telemetry (ADR-0014).
+pub fn record_ptc_dispatches(
+    session: &mut SessionLog,
+    parent_call_id: &str,
+    records: &[PtcToolCallRecord],
+    timestamp_ms: u64,
+    generation_digest: &str,
+) -> CoreResult<()> {
+    for rec in records {
+        session.append(
+            SessionEventPayload::ToolPtcDispatch {
+                parent_call_id: parent_call_id.to_string(),
+                sub_call_id: rec.call_id.clone(),
+                name: rec.tool.clone(),
+                is_error: rec.is_error,
+                content: vec![ContentBlock::Text {
+                    text: rec.result_preview.clone(),
+                }],
+            },
+            timestamp_ms,
+            None,
+            vec![],
+            generation_digest,
+            false,
+        )?;
+    }
+    Ok(())
 }

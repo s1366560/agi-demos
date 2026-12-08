@@ -22,7 +22,7 @@ fn wire_values_round_trip_for_every_variant() {
         let de: AgentEventType = serde_json::from_str(&ser).unwrap();
         assert_eq!(de, t);
     }
-    assert_eq!(AgentEventType::ALL.len(), 165);
+    assert_eq!(AgentEventType::ALL.len(), 166);
     assert_eq!(AgentEventType::from_wire("not_a_real_event"), None);
 }
 

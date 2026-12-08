@@ -169,6 +169,7 @@ impl AgentEventType {
             AgentEventType::TaskExecutionIncidentOpened => "task_execution_incident_opened",
             AgentEventType::TaskRecoveryActionStarted => "task_recovery_action_started",
             AgentEventType::TaskRecoveryActionCompleted => "task_recovery_action_completed",
+            AgentEventType::RunInputApplied => "run_input_applied",
         }
     }
 
@@ -348,6 +349,7 @@ impl AgentEventType {
             "task_execution_incident_opened" => Some(AgentEventType::TaskExecutionIncidentOpened),
             "task_recovery_action_started" => Some(AgentEventType::TaskRecoveryActionStarted),
             "task_recovery_action_completed" => Some(AgentEventType::TaskRecoveryActionCompleted),
+            "run_input_applied" => Some(AgentEventType::RunInputApplied),
             _ => None,
         }
     }

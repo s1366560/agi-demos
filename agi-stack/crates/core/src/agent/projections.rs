@@ -3,13 +3,15 @@
 //! alongside the transient AssistantStreamFrame (ADR-0018).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::agent::compaction::open_compaction;
 use crate::agent::session::{
-    CompactStreamFrame, ContentBlock, EpochHeader, InboxTarget, QueuedInput, SessionEventPayload,
-    SessionLog, SubagentCatalogEntry, TeamTaskSnapshot, TokenUsage, TurnEndReason,
+    CompactStreamFrame, ContentBlock, EpochHeader, InboxTarget, QueuedInput, SessionEventEnvelope,
+    SessionEventPayload, SessionLog, SessionSeq, SubagentCatalogEntry, TeamTaskSnapshot,
+    TokenUsage, TurnEndReason,
 };
 use crate::agent::tool_pipeline::ToolCardView;
 use crate::ports::{CoreError, CoreResult};
@@ -81,6 +83,37 @@ pub struct SessionProjectionsSnapshot {
     pub interrupted_compaction: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_end_reason: Option<TurnEndReason>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_hitl_calls: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_views: BTreeMap<String, Value>,
+}
+
+/// Pluggable pure projection unit mirroring DSH `ProjectionDefinition<K, S>`.
+pub trait ProjectionUnit: Send + Sync {
+    fn key(&self) -> &str;
+    fn state_version(&self) -> u32;
+    fn include_in_summary(&self) -> bool {
+        true
+    }
+    fn init(&self, session_id: &str, inherited_event_count: u64) -> Value;
+    fn apply_event(&self, state: Value, event: &SessionEventEnvelope) -> Value;
+    fn view(&self, state: &Value) -> Value {
+        state.clone()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectionCheckpointRow {
+    pub state_version: u32,
+    pub as_of_seq: SessionSeq,
+    pub state: Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectionCheckpoint {
+    pub session_id: String,
+    pub rows: BTreeMap<String, ProjectionCheckpointRow>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,28 +124,36 @@ pub struct SessionInboxSnapshot {
 
 pub fn fold_session_inbox(session: &SessionLog) -> CoreResult<SessionInboxSnapshot> {
     let mut snap = SessionInboxSnapshot::default();
-    for event in session.events() {
-        if let SessionEventPayload::InboxSpliced {
-            target,
-            start,
-            delete_count,
-            inserted,
-        } = &event.payload
-        {
-            let lane = match target {
-                InboxTarget::NextTurn => &mut snap.next_turn,
-                InboxTarget::NextStep => &mut snap.next_step,
-            };
-            let end = start.saturating_add(*delete_count);
-            if *start > lane.len() || end > lane.len() {
-                return Err(CoreError::Storage(
-                    "inbox splice bounds exceed active lane".into(),
-                ));
-            }
-            lane.splice(*start..end, inserted.iter().cloned());
-        }
+    for event in session.iter_events() {
+        apply_inbox_event(&mut snap, event)?;
     }
     Ok(snap)
+}
+
+fn apply_inbox_event(
+    snap: &mut SessionInboxSnapshot,
+    event: &SessionEventEnvelope,
+) -> CoreResult<()> {
+    if let SessionEventPayload::InboxSpliced {
+        target,
+        start,
+        delete_count,
+        inserted,
+    } = &event.payload
+    {
+        let lane = match target {
+            InboxTarget::NextTurn => &mut snap.next_turn,
+            InboxTarget::NextStep => &mut snap.next_step,
+        };
+        let end = start.saturating_add(*delete_count);
+        if *start > lane.len() || end > lane.len() {
+            return Err(CoreError::Storage(
+                "inbox splice bounds exceed active lane".into(),
+            ));
+        }
+        lane.splice(*start..end, inserted.iter().cloned());
+    }
+    Ok(())
 }
 
 pub fn enqueue_session_input(
@@ -186,122 +227,305 @@ pub fn claim_session_step_batch(
     Ok(batch)
 }
 
-#[derive(Debug, Default)]
-pub struct SessionProjectionRegistry;
+#[derive(Debug, Default, Clone)]
+struct BuiltinFoldState {
+    next_seq: SessionSeq,
+    current_turn: u32,
+    active_header: Option<EpochHeader>,
+    total_usage: TokenUsage,
+    tasks_by_id: BTreeMap<String, TeamTaskSnapshot>,
+    subagent_catalog: Vec<SubagentCatalogEntry>,
+    cards: Vec<ToolCardProjection>,
+    card_index: BTreeMap<String, usize>,
+    inbox: SessionInboxSnapshot,
+    open_compaction: Option<String>,
+    last_turn_end_reason: Option<TurnEndReason>,
+    pending_hitl_calls: Vec<String>,
+}
 
-impl SessionProjectionRegistry {
-    pub fn project(session: &SessionLog) -> CoreResult<SessionProjectionsSnapshot> {
-        let mut current_turn = 0u32;
-        let mut active_header = None;
-        let mut total_usage = TokenUsage::default();
-        let mut tasks_by_id: BTreeMap<String, TeamTaskSnapshot> = BTreeMap::new();
-        let mut subagent_catalog = Vec::new();
-        let mut cards: Vec<ToolCardProjection> = Vec::new();
-        let mut card_index: BTreeMap<String, usize> = BTreeMap::new();
-        let mut last_turn_end_reason = None;
+impl BuiltinFoldState {
+    fn advance(&mut self, session: &SessionLog) -> CoreResult<()> {
+        let len = session.next_seq();
+        if self.next_seq > len {
+            *self = Self::default();
+        }
+        while self.next_seq < len {
+            let seq = self.next_seq;
+            if let Some(event) = session.event(seq) {
+                self.apply_one(event)?;
+            }
+            self.next_seq += 1;
+        }
+        Ok(())
+    }
 
-        for event in session.events() {
-            match &event.payload {
-                SessionEventPayload::TurnStart { turn } => current_turn = (*turn).max(current_turn),
-                SessionEventPayload::TurnEnd { reason, .. } => {
-                    last_turn_end_reason = Some(*reason);
-                }
-                SessionEventPayload::RequestHeader { header, .. } => {
-                    active_header = Some(header.clone());
-                }
-                SessionEventPayload::AssistantMessage { usage: Some(u), .. }
-                | SessionEventPayload::AssistantAttempt { usage: Some(u), .. } => {
-                    total_usage.prompt_tokens =
-                        total_usage.prompt_tokens.saturating_add(u.prompt_tokens);
-                    total_usage.completion_tokens = total_usage
-                        .completion_tokens
-                        .saturating_add(u.completion_tokens);
-                    total_usage.cached_tokens =
-                        total_usage.cached_tokens.saturating_add(u.cached_tokens);
-                }
-                SessionEventPayload::ToolCall {
-                    turn,
-                    step,
-                    call_id,
-                    name,
-                    ..
-                } => {
-                    let idx = cards.len();
-                    card_index.insert(call_id.clone(), idx);
-                    cards.push(ToolCardProjection {
-                        call_id: call_id.clone(),
-                        name: name.clone(),
-                        turn: *turn,
-                        step: *step,
-                        status: ToolCardStatus::Running,
-                        is_error: false,
-                        view: None,
-                        ptc_dispatches: Vec::new(),
-                    });
-                }
-                SessionEventPayload::ToolResult {
-                    call_id,
-                    is_error,
-                    meta,
-                    ..
-                } => {
-                    if let Some(&idx) = card_index.get(call_id) {
-                        cards[idx].is_error = *is_error;
-                        cards[idx].status = if *is_error {
-                            ToolCardStatus::Failed
-                        } else {
-                            ToolCardStatus::Succeeded
-                        };
-                        if let Some(m) = meta {
-                            if let Ok(view) = serde_json::from_value::<ToolCardView>(m.clone()) {
-                                cards[idx].view = Some(view);
-                            }
+    fn apply_one(&mut self, event: &SessionEventEnvelope) -> CoreResult<()> {
+        apply_inbox_event(&mut self.inbox, event)?;
+        match &event.payload {
+            SessionEventPayload::TurnStart { turn } => {
+                self.current_turn = (*turn).max(self.current_turn);
+            }
+            SessionEventPayload::TurnEnd { reason, .. } => {
+                self.last_turn_end_reason = Some(*reason);
+            }
+            SessionEventPayload::RequestHeader { header, .. } => {
+                self.active_header = Some(header.clone());
+            }
+            SessionEventPayload::AssistantMessage { usage: Some(u), .. }
+            | SessionEventPayload::AssistantAttempt { usage: Some(u), .. } => {
+                self.total_usage.prompt_tokens = self
+                    .total_usage
+                    .prompt_tokens
+                    .saturating_add(u.prompt_tokens);
+                self.total_usage.completion_tokens = self
+                    .total_usage
+                    .completion_tokens
+                    .saturating_add(u.completion_tokens);
+                self.total_usage.cached_tokens = self
+                    .total_usage
+                    .cached_tokens
+                    .saturating_add(u.cached_tokens);
+            }
+            SessionEventPayload::ToolCall {
+                turn,
+                step,
+                call_id,
+                name,
+                ..
+            } => {
+                let idx = self.cards.len();
+                self.card_index.insert(call_id.clone(), idx);
+                self.cards.push(ToolCardProjection {
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    turn: *turn,
+                    step: *step,
+                    status: ToolCardStatus::Running,
+                    is_error: false,
+                    view: None,
+                    ptc_dispatches: Vec::new(),
+                });
+            }
+            SessionEventPayload::ToolResult {
+                call_id,
+                is_error,
+                error,
+                meta,
+                ..
+            } => {
+                if let Some(&idx) = self.card_index.get(call_id) {
+                    self.cards[idx].is_error = *is_error;
+                    self.cards[idx].status = if *is_error {
+                        ToolCardStatus::Failed
+                    } else {
+                        ToolCardStatus::Succeeded
+                    };
+                    if let Some(m) = meta {
+                        if let Ok(view) = serde_json::from_value::<ToolCardView>(m.clone()) {
+                            self.cards[idx].view = Some(view);
                         }
                     }
                 }
-                SessionEventPayload::ToolPtcDispatch {
-                    parent_call_id,
-                    sub_call_id,
-                    name,
-                    is_error,
-                    content,
-                } => {
-                    if let Some(&idx) = card_index.get(parent_call_id) {
-                        let preview = first_block_preview(content);
-                        cards[idx].ptc_dispatches.push(PtcDispatchProjection {
-                            sub_call_id: sub_call_id.clone(),
-                            name: name.clone(),
-                            is_error: *is_error,
-                            preview,
-                        });
+                if error
+                    .as_ref()
+                    .is_some_and(|e| e.code == "APPROVAL_REQUIRED")
+                {
+                    if !self.pending_hitl_calls.contains(call_id) {
+                        self.pending_hitl_calls.push(call_id.clone());
                     }
+                } else {
+                    self.pending_hitl_calls.retain(|c| c != call_id);
                 }
-                SessionEventPayload::SubagentCatalogAdded { entry } => {
-                    subagent_catalog.push(entry.clone());
+            }
+            SessionEventPayload::ToolPtcDispatch {
+                parent_call_id,
+                sub_call_id,
+                name,
+                is_error,
+                content,
+            } => {
+                if let Some(&idx) = self.card_index.get(parent_call_id) {
+                    let preview = first_block_preview(content);
+                    self.cards[idx].ptc_dispatches.push(PtcDispatchProjection {
+                        sub_call_id: sub_call_id.clone(),
+                        name: name.clone(),
+                        is_error: *is_error,
+                        preview,
+                    });
                 }
-                SessionEventPayload::TeamTaskUpdated { snapshot } => {
-                    tasks_by_id.insert(snapshot.id.clone(), snapshot.clone());
+            }
+            SessionEventPayload::SubagentCatalogAdded { entry } => {
+                self.subagent_catalog.push(entry.clone());
+            }
+            SessionEventPayload::TeamTaskUpdated { snapshot } => {
+                self.tasks_by_id
+                    .insert(snapshot.id.clone(), snapshot.clone());
+            }
+            SessionEventPayload::CompactionStart { compaction_id, .. } => {
+                self.open_compaction = Some(compaction_id.clone());
+            }
+            SessionEventPayload::CompactionEnd { compaction_id, .. } => {
+                if self.open_compaction.as_deref() == Some(compaction_id.as_str()) {
+                    self.open_compaction = None;
                 }
-                _ => {}
+            }
+            SessionEventPayload::SessionEndSeed { .. } => {
+                self.open_compaction = None;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct UnitCell {
+    state_version: u32,
+    next_seq: SessionSeq,
+    state: Value,
+}
+
+/// Incremental, watermark-cached session projection registry supporting
+/// plugin-registered `ProjectionUnit`s and persisted checkpoints (ADR-0018).
+#[derive(Default)]
+pub struct SessionProjectionRegistry {
+    units: BTreeMap<String, Arc<dyn ProjectionUnit>>,
+    builtin_cache: BTreeMap<String, BuiltinFoldState>,
+    unit_cache: BTreeMap<String, BTreeMap<String, UnitCell>>,
+}
+
+impl SessionProjectionRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_unit(&mut self, unit: Arc<dyn ProjectionUnit>) -> CoreResult<()> {
+        let key = unit.key().trim().to_string();
+        if key.is_empty() {
+            return Err(CoreError::Plan(
+                "projection unit key cannot be empty".into(),
+            ));
+        }
+        if let Some(existing) = self.units.get(&key) {
+            if existing.state_version() != unit.state_version() {
+                return Err(CoreError::Plan(format!(
+                    "projection unit {key} version mismatch: existing={} new={}",
+                    existing.state_version(),
+                    unit.state_version()
+                )));
             }
         }
+        self.units.insert(key, unit);
+        Ok(())
+    }
 
-        let inbox = fold_session_inbox(session)?;
+    pub fn unregister_unit(&mut self, key: &str) -> bool {
+        self.units.remove(key).is_some()
+    }
+
+    pub fn summary_keys(&self) -> Vec<String> {
+        self.units
+            .values()
+            .filter(|u| u.include_in_summary())
+            .map(|u| u.key().to_string())
+            .collect()
+    }
+
+    /// Incremental O(new) snapshot folding only events appended since the last
+    /// watermark for `session.id()` without flattening `EventJournal` segments.
+    pub fn snapshot(&mut self, session: &SessionLog) -> CoreResult<SessionProjectionsSnapshot> {
+        let sid = session.id().to_string();
+        let state = self.builtin_cache.entry(sid.clone()).or_default();
+        state.advance(session)?;
+
+        let mut custom_views = BTreeMap::new();
+        let unit_cells = self.unit_cache.entry(sid.clone()).or_default();
+        for (key, unit) in &self.units {
+            let cell = unit_cells.entry(key.clone()).or_insert_with(|| UnitCell {
+                state_version: unit.state_version(),
+                next_seq: 0,
+                state: unit.init(session.id(), session.inherited_event_count()),
+            });
+            if cell.state_version != unit.state_version() || cell.next_seq > session.next_seq() {
+                *cell = UnitCell {
+                    state_version: unit.state_version(),
+                    next_seq: 0,
+                    state: unit.init(session.id(), session.inherited_event_count()),
+                };
+            }
+            while cell.next_seq < session.next_seq() {
+                if let Some(ev) = session.event(cell.next_seq) {
+                    let prev = std::mem::replace(&mut cell.state, Value::Null);
+                    cell.state = unit.apply_event(prev, ev);
+                }
+                cell.next_seq += 1;
+            }
+            custom_views.insert(key.clone(), unit.view(&cell.state));
+        }
+
+        let state = &self.builtin_cache[&sid];
         Ok(SessionProjectionsSnapshot {
-            session_id: session.id().to_string(),
-            event_count: session.events().len(),
+            session_id: sid,
+            event_count: session.next_seq() as usize,
             active_surface_count: session.surface().nodes().len(),
-            current_turn,
-            active_header,
-            total_usage,
-            team_tasks: tasks_by_id.into_values().collect(),
-            subagent_catalog,
-            tool_cards: cards,
-            pending_inbox_next_turn: inbox.next_turn.len(),
-            pending_inbox_next_step: inbox.next_step.len(),
-            interrupted_compaction: open_compaction(session).map(str::to_owned),
-            last_turn_end_reason,
+            current_turn: state.current_turn,
+            active_header: state.active_header.clone(),
+            total_usage: state.total_usage.clone(),
+            team_tasks: state.tasks_by_id.values().cloned().collect(),
+            subagent_catalog: state.subagent_catalog.clone(),
+            tool_cards: state.cards.clone(),
+            pending_inbox_next_turn: state.inbox.next_turn.len(),
+            pending_inbox_next_step: state.inbox.next_step.len(),
+            interrupted_compaction: state.open_compaction.clone(),
+            last_turn_end_reason: state.last_turn_end_reason,
+            pending_hitl_calls: state.pending_hitl_calls.clone(),
+            custom_views,
         })
+    }
+
+    pub fn checkpoint(&mut self, session: &SessionLog) -> CoreResult<ProjectionCheckpoint> {
+        let _ = self.snapshot(session)?;
+        let mut rows = BTreeMap::new();
+        if let Some(cells) = self.unit_cache.get(session.id()) {
+            for (key, cell) in cells {
+                if cell.next_seq > 0 {
+                    rows.insert(
+                        key.clone(),
+                        ProjectionCheckpointRow {
+                            state_version: cell.state_version,
+                            as_of_seq: cell.next_seq - 1,
+                            state: cell.state.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        Ok(ProjectionCheckpoint {
+            session_id: session.id().to_string(),
+            rows,
+        })
+    }
+
+    /// Lowest seq offset required to restore all registered units from `checkpoint`
+    /// using the one-below anchor invariant (DSH `restoreFloor`).
+    pub fn restore_floor(&self, checkpoint: &ProjectionCheckpoint) -> SessionSeq {
+        let mut floor: Option<SessionSeq> = None;
+        for (key, unit) in &self.units {
+            match checkpoint.rows.get(key) {
+                Some(row) if row.state_version == unit.state_version() => {
+                    let anchor = row.as_of_seq;
+                    floor = Some(floor.map_or(anchor, |f| f.min(anchor)));
+                }
+                _ => return 0,
+            }
+        }
+        floor.unwrap_or(0)
+    }
+
+    /// Stateless one-shot convenience wrapper over a fresh registry.
+    pub fn project(session: &SessionLog) -> CoreResult<SessionProjectionsSnapshot> {
+        let mut reg = Self::new();
+        reg.snapshot(session)
     }
 }
 

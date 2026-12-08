@@ -23,11 +23,27 @@ fn next_token() -> ToolExecutionToken {
     ToolExecutionToken(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed))
 }
 
+pub type ConcurrencyPredicate = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
+
 /// Immutable snapshot of tools declared for one model step (ADR-0016).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ToolStep {
     definitions: BTreeMap<String, ToolDefinition>,
     concurrency_safe: BTreeMap<String, bool>,
+    concurrency_predicates: BTreeMap<String, ConcurrencyPredicate>,
+}
+
+impl std::fmt::Debug for ToolStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolStep")
+            .field("definitions", &self.definitions)
+            .field("concurrency_safe", &self.concurrency_safe)
+            .field(
+                "predicate_tools",
+                &self.concurrency_predicates.keys().collect::<Vec<_>>(),
+            )
+            .finish()
+    }
 }
 
 impl ToolStep {
@@ -44,7 +60,19 @@ impl ToolStep {
         Self {
             definitions: map,
             concurrency_safe: safe,
+            concurrency_predicates: BTreeMap::new(),
         }
+    }
+
+    /// Attach an argument-aware `is_concurrency_safe(args)` classifier for a tool.
+    /// Overrides the static name flag for that tool (ADR-0016).
+    pub fn with_concurrency_predicate<F>(mut self, name: impl Into<String>, predicate: F) -> Self
+    where
+        F: Fn(&Value) -> bool + Send + Sync + 'static,
+    {
+        self.concurrency_predicates
+            .insert(name.into(), Arc::new(predicate));
+        self
     }
 
     pub fn get(&self, name: &str) -> Option<&ToolDefinition> {
@@ -58,6 +86,13 @@ impl ToolStep {
     pub fn is_concurrency_safe(&self, name: &str) -> bool {
         self.concurrency_safe.get(name).copied().unwrap_or(false)
     }
+
+    pub fn is_concurrency_safe_for(&self, name: &str, args: &Value) -> bool {
+        if let Some(pred) = self.concurrency_predicates.get(name) {
+            return pred(args);
+        }
+        self.is_concurrency_safe(name)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,13 +102,18 @@ pub enum ToolExecutionMode {
 }
 
 /// Partition pending tool calls into rolling parallel batches separated by exclusive barriers.
+/// Uses argument-aware `is_concurrency_safe_for(name, parsed_args)` when arguments parse as JSON;
+/// unparseable arguments default to `Exclusive` (fail-closed).
 pub fn partition_tool_batch<'a>(
     calls: &'a [ToolCallSpec],
     step: &ToolStep,
 ) -> Vec<(ToolExecutionMode, Vec<&'a ToolCallSpec>)> {
     let mut batches: Vec<(ToolExecutionMode, Vec<&'a ToolCallSpec>)> = Vec::new();
     for call in calls {
-        if step.is_concurrency_safe(&call.name) {
+        let safe = serde_json::from_str::<Value>(&call.raw_arguments)
+            .map(|parsed| step.is_concurrency_safe_for(&call.name, &parsed))
+            .unwrap_or(false);
+        if safe {
             if let Some((ToolExecutionMode::Parallel, group)) = batches.last_mut() {
                 group.push(call);
             } else {
@@ -120,6 +160,40 @@ pub trait ToolGuard: Send + Sync {
 #[async_trait]
 pub trait PreExecutePolicy: Send + Sync {
     async fn evaluate(&self, exec: &ToolExecutionView) -> PreToolDecision;
+}
+
+/// Pluggable post-execution policy (`tools/post-execute`) for redaction,
+/// metadata enrichment, or content transforms after execution settles.
+#[async_trait]
+pub trait PostExecutePolicy: Send + Sync {
+    async fn transform(
+        &self,
+        exec: &ToolExecutionView,
+        outcome: ToolPipelineOutcome,
+    ) -> ToolPipelineOutcome;
+}
+
+/// Host approval seam invoked when a `PreExecutePolicy` returns `PreToolDecision::Ask`.
+#[async_trait]
+pub trait ApprovalPort: Send + Sync {
+    async fn request_approval(&self, exec: &ToolExecutionView, reason: &str) -> PreToolDecision;
+}
+
+/// Pure, side-effect-free UI presenter for declarative tool cards (ADR-0018).
+pub trait ToolPresenter: Send + Sync {
+    fn present_call(&self, _name: &str, _args: &Value) -> Option<ToolCardView> {
+        None
+    }
+
+    fn present_result(
+        &self,
+        _name: &str,
+        _args: &Value,
+        _output_json: &str,
+        _is_error: bool,
+    ) -> Option<ToolCardView> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +253,9 @@ pub struct ToolPipelineOutcome {
 pub struct ToolExecutionPipeline {
     pre_policies: Vec<Arc<dyn PreExecutePolicy>>,
     guards: Vec<Arc<dyn ToolGuard>>,
+    post_policies: Vec<Arc<dyn PostExecutePolicy>>,
+    presenters: Vec<Arc<dyn ToolPresenter>>,
+    approval: Option<Arc<dyn ApprovalPort>>,
     spill_config: SpillPolicyConfig,
 }
 
@@ -193,6 +270,9 @@ impl ToolExecutionPipeline {
         Self {
             pre_policies: Vec::new(),
             guards: Vec::new(),
+            post_policies: Vec::new(),
+            presenters: Vec::new(),
+            approval: None,
             spill_config,
         }
     }
@@ -203,6 +283,30 @@ impl ToolExecutionPipeline {
 
     pub fn add_guard(&mut self, guard: Arc<dyn ToolGuard>) {
         self.guards.push(guard);
+    }
+
+    pub fn add_post_policy(&mut self, policy: Arc<dyn PostExecutePolicy>) {
+        self.post_policies.push(policy);
+    }
+
+    pub fn add_presenter(&mut self, presenter: Arc<dyn ToolPresenter>) {
+        self.presenters.push(presenter);
+    }
+
+    pub fn set_approval_port(&mut self, approval: Arc<dyn ApprovalPort>) {
+        self.approval = Some(approval);
+    }
+
+    pub fn present_pending_call(&self, name: &str, args: &Value) -> ToolCardView {
+        for presenter in &self.presenters {
+            if let Some(view) = presenter.present_call(name, args) {
+                return view;
+            }
+        }
+        ToolCardView::Generic {
+            title: name.to_string(),
+            summary: None,
+        }
     }
 
     pub async fn execute_call(
@@ -246,7 +350,14 @@ impl ToolExecutionPipeline {
         };
 
         for policy in &self.pre_policies {
-            match policy.evaluate(&view).await {
+            let decision = match policy.evaluate(&view).await {
+                PreToolDecision::Ask { reason } => match &self.approval {
+                    Some(port) => port.request_approval(&view, &reason).await,
+                    None => PreToolDecision::Ask { reason },
+                },
+                other => other,
+            };
+            match decision {
                 PreToolDecision::Allow => {}
                 PreToolDecision::Deny { reason, code } => {
                     return self.err_outcome(call, "PolicyError", &code, reason);
@@ -272,16 +383,33 @@ impl ToolExecutionPipeline {
         }
 
         let raw_args_str = view.arguments.to_string();
-        match host.call_with_content(&call.name, &raw_args_str).await {
-            Ok(result) => self.finalize_success(session_id, call, result, spill).await,
-            Err(err) => self.err_outcome(call, "ToolError", "EXECUTION_FAILED", err.to_string()),
+        let mut outcome = match host.call_with_content(&call.name, &raw_args_str).await {
+            Ok(result) => {
+                self.finalize_success(session_id, call, &view.arguments, result, spill)
+                    .await
+            }
+            Err(err) => {
+                let mut err_out =
+                    self.err_outcome(call, "ToolError", "EXECUTION_FAILED", err.to_string());
+                if let Some(card) = self.presenters.iter().find_map(|p| {
+                    p.present_result(&call.name, &view.arguments, &err.to_string(), true)
+                }) {
+                    err_out.meta = serde_json::to_value(card).ok();
+                }
+                err_out
+            }
+        };
+        for post in &self.post_policies {
+            outcome = post.transform(&view, outcome).await;
         }
+        outcome
     }
 
     async fn finalize_success(
         &self,
         session_id: &str,
         call: &ToolCallSpec,
+        parsed_args: &Value,
         result: ToolResult,
         spill: Option<&dyn SpillStorePort>,
     ) -> ToolPipelineOutcome {
@@ -321,10 +449,14 @@ impl ToolExecutionPipeline {
             }]
         };
 
-        let card = ToolCardView::Generic {
-            title: call.name.clone(),
-            summary: Some(format!("{} bytes", result.output_json.len())),
-        };
+        let card = self
+            .presenters
+            .iter()
+            .find_map(|p| p.present_result(&call.name, parsed_args, &result.output_json, false))
+            .unwrap_or_else(|| ToolCardView::Generic {
+                title: call.name.clone(),
+                summary: Some(format!("{} bytes", result.output_json.len())),
+            });
         let meta = serde_json::to_value(card).ok();
 
         ToolPipelineOutcome {

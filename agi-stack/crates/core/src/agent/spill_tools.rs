@@ -14,8 +14,9 @@ use crate::{
 use super::{
     session::{ContentBlock, SessionEventPayload, SessionLog, SurfaceOp},
     spill::{
-        spill_find, spill_read, validate_spill_key, SpillStorePort, MAX_BLOB_BYTES, MAX_MATCHES,
-        MAX_PAGE_BYTES, MAX_PAGE_LINES, MAX_PATTERN_BYTES,
+        spill_find, spill_grep_lines, spill_read, spill_read_lines, validate_spill_key,
+        SpillStorePort, MAX_BLOB_BYTES, MAX_MATCHES, MAX_PAGE_BYTES, MAX_PAGE_LINES,
+        MAX_PATTERN_BYTES,
     },
 };
 
@@ -42,9 +43,15 @@ pub struct SessionSpillTools<'a> {
 struct ReadArgs {
     spill_id: String,
     #[serde(default)]
-    start_byte: usize,
-    max_bytes: usize,
-    max_lines: usize,
+    start_byte: Option<usize>,
+    #[serde(default)]
+    max_bytes: Option<usize>,
+    #[serde(default)]
+    max_lines: Option<usize>,
+    #[serde(default)]
+    offset_line: Option<usize>,
+    #[serde(default)]
+    limit_lines: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -54,7 +61,14 @@ struct GrepArgs {
     #[serde(default)]
     start_byte: usize,
     pattern: String,
+    #[serde(default = "default_max_matches")]
     max_matches: usize,
+    #[serde(default)]
+    context_lines: Option<usize>,
+}
+
+fn default_max_matches() -> usize {
+    MAX_MATCHES
 }
 
 fn invalid_input() -> CoreError {
@@ -123,52 +137,72 @@ impl<'a> SessionSpillTools<'a> {
     }
 
     fn trace_spill(&self, mut seq: u64, block: usize, spill_id: &str) -> bool {
-        // A later single-result replacement can spill a second block while
-        // retaining the first preview. Trace only these decreasing source links.
+        // Accept both:
+        // (a) direct pipeline-spilled ToolResult (`SurfaceOp::Append`) whose
+        //     trusted host emitted `ContentBlock::SpillPreview` keyed by `call_id`,
+        // (b) Stage-1 replacement spills (`SurfaceOp::Replace`) emitted by
+        //     `spill_tool_result` with deterministic `tool-{start_seq}-{block}` IDs.
+        // In both cases, `seq >= inherited_event_count()` prevents forked children
+        // from reading parent-owned spill blobs.
         while seq >= self.durable.inherited_event_count() {
             let Some(event) = self.durable.event(seq) else {
                 return false;
             };
-            let (
-                Some(SurfaceOp::Replace {
-                    start_seq,
-                    end_seq,
-                    shadowed_seqs,
-                }),
-                SessionEventPayload::ToolResult { call_id, .. },
-            ) = (&event.surface_op, &event.payload)
-            else {
-                return false;
-            };
-            if *start_seq >= seq
-                || start_seq != end_seq
-                || shadowed_seqs.as_slice() != [*start_seq]
-                || event.source_event_seqs.as_slice() != [*start_seq]
-            {
-                return false;
-            }
-            let Some(source) = self.durable.event(*start_seq) else {
-                return false;
-            };
-            let SessionEventPayload::ToolResult {
-                call_id: original_id,
-                content,
-                ..
-            } = &source.payload
-            else {
-                return false;
-            };
-            if original_id != call_id {
-                return false;
-            }
-            match content.get(block) {
-                Some(ContentBlock::Text { .. }) => {
-                    return spill_id == format!("tool-{start_seq}-{block}")
+            match (&event.surface_op, &event.payload) {
+                (
+                    Some(SurfaceOp::Append),
+                    SessionEventPayload::ToolResult {
+                        call_id, content, ..
+                    },
+                ) => {
+                    return matches!(
+                        content.get(block),
+                        Some(ContentBlock::SpillPreview { spill_id: id, .. })
+                            if id == spill_id
+                                && (spill_id == format!("spill-{call_id}")
+                                    || spill_id == format!("spill-{call_id}-{block}"))
+                    );
                 }
-                Some(ContentBlock::SpillPreview {
-                    spill_id: previous, ..
-                }) if previous == spill_id => {
-                    seq = *start_seq;
+                (
+                    Some(SurfaceOp::Replace {
+                        start_seq,
+                        end_seq,
+                        shadowed_seqs,
+                    }),
+                    SessionEventPayload::ToolResult { call_id, .. },
+                ) => {
+                    if *start_seq >= seq
+                        || start_seq != end_seq
+                        || shadowed_seqs.as_slice() != [*start_seq]
+                        || event.source_event_seqs.as_slice() != [*start_seq]
+                    {
+                        return false;
+                    }
+                    let Some(source) = self.durable.event(*start_seq) else {
+                        return false;
+                    };
+                    let SessionEventPayload::ToolResult {
+                        call_id: original_id,
+                        content,
+                        ..
+                    } = &source.payload
+                    else {
+                        return false;
+                    };
+                    if original_id != call_id {
+                        return false;
+                    }
+                    match content.get(block) {
+                        Some(ContentBlock::Text { .. }) => {
+                            return spill_id == format!("tool-{start_seq}-{block}");
+                        }
+                        Some(ContentBlock::SpillPreview {
+                            spill_id: previous, ..
+                        }) if previous == spill_id => {
+                            seq = *start_seq;
+                        }
+                        _ => return false,
+                    }
                 }
                 _ => return false,
             }
@@ -200,19 +234,51 @@ impl<'a> SessionSpillTools<'a> {
     }
 
     async fn read(&self, args: ReadArgs) -> CoreResult<Value> {
-        if !(4..=MAX_PAGE_BYTES).contains(&args.max_bytes)
-            || !(1..=MAX_PAGE_LINES).contains(&args.max_lines)
+        if let (Some(offset_line), Some(limit_lines)) = (args.offset_line, args.limit_lines) {
+            if args.start_byte.is_some() || args.max_bytes.is_some() || args.max_lines.is_some() {
+                return Err(invalid_input());
+            }
+            if !(1..=MAX_PAGE_LINES).contains(&limit_lines) {
+                return Err(invalid_input());
+            }
+            self.admit(&args.spill_id, 0).await?;
+            let result = spill_read_lines(
+                self.store,
+                self.durable.id(),
+                &args.spill_id,
+                offset_line,
+                limit_lines,
+            )
+            .await;
+            self.check_authority(&args.spill_id).await?;
+            let page = result.map_err(sanitized_result)?;
+            return Ok(json!({
+                "text": page.text,
+                "start_line": page.start_line,
+                "end_line": page.end_line,
+                "total_lines": page.total_lines,
+                "truncated_by_bytes": page.truncated_by_bytes,
+            }));
+        }
+        let Some(max_bytes) = args.max_bytes else {
+            return Err(invalid_input());
+        };
+        let Some(max_lines) = args.max_lines else {
+            return Err(invalid_input());
+        };
+        let start_byte = args.start_byte.unwrap_or(0);
+        if !(4..=MAX_PAGE_BYTES).contains(&max_bytes) || !(1..=MAX_PAGE_LINES).contains(&max_lines)
         {
             return Err(invalid_input());
         }
-        self.admit(&args.spill_id, args.start_byte).await?;
+        self.admit(&args.spill_id, start_byte).await?;
         let result = spill_read(
             self.store,
             self.durable.id(),
             &args.spill_id,
-            args.start_byte,
-            args.max_bytes,
-            args.max_lines,
+            start_byte,
+            max_bytes,
+            max_lines,
         )
         .await;
         self.check_authority(&args.spill_id).await?;
@@ -226,6 +292,25 @@ impl<'a> SessionSpillTools<'a> {
             || !(1..=MAX_MATCHES).contains(&args.max_matches)
         {
             return Err(invalid_input());
+        }
+        if let Some(context_lines) = args.context_lines {
+            self.admit(&args.spill_id, 0).await?;
+            let result = spill_grep_lines(
+                self.store,
+                self.durable.id(),
+                &args.spill_id,
+                &args.pattern,
+                context_lines,
+                args.max_matches,
+            )
+            .await;
+            self.check_authority(&args.spill_id).await?;
+            let hits = result.map_err(sanitized_result)?;
+            let matches: Vec<_> = hits
+                .iter()
+                .map(|hit| json!({"line_number": hit.line_number, "excerpt": hit.excerpt}))
+                .collect();
+            return Ok(json!({"matches": matches}));
         }
         self.admit(&args.spill_id, args.start_byte).await?;
         let result = spill_find(

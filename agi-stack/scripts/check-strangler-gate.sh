@@ -55,11 +55,19 @@ step "checking Rust formatting"
 "$CARGO" fmt --all --check
 
 if [ "$RUN_CLIPPY" = "1" ]; then
-  step "checking clippy"
+  step "checking strict clippy on core, plugin-host, and adapters-wasmtime (no dead_code / unused_imports / await_holding_lock)"
+  "$CARGO" clippy -p agistack-core -p agistack-plugin-host -p agistack-adapters-wasmtime --all-targets -- -D warnings \
+    -A clippy::double_must_use \
+    -A clippy::result_large_err \
+    -A clippy::incompatible_msrv \
+    -A clippy::too_many_arguments
+
+  step "checking workspace clippy"
   # async_trait emits an empty #[must_use] that clippy 1.99 reports as double_must_use.
   # The remaining allows are pre-existing clippy 1.99 findings that appear once
   # adapters-cua compiles. They are not introduced by the plugin route work.
   "$CARGO" clippy --workspace --all-targets -- -D warnings \
+    -A unknown_lints \
     -A clippy::double_must_use \
     -A clippy::result_large_err \
     -A clippy::incompatible_msrv \

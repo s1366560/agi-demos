@@ -359,6 +359,8 @@ pub enum AgentEventType {
     TaskRecoveryActionStarted,
     #[serde(rename = "task_recovery_action_completed")]
     TaskRecoveryActionCompleted,
+    #[serde(rename = "run_input_applied")]
+    RunInputApplied,
 }
 
 impl AgentEventType {

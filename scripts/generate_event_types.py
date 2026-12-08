@@ -10,24 +10,31 @@ Usage:
     make generate-event-types
 """
 
+import argparse
+import importlib.util
+import re
 import sys
-from datetime import datetime
 from pathlib import Path
 
-# Add project root to path
+# Load `src/domain/events/types.py` directly without triggering package __init__
+# (which imports pydantic), so this gate works under plain stdlib python3.
 project_root = Path(__file__).parent.parent
-sys.path.insert(0, str(project_root))
-
-from src.domain.events.types import (
-    DELTA_EVENT_TYPES,
-    HITL_EVENT_TYPES,
-    INTERNAL_EVENT_TYPES,
-    TERMINAL_EVENT_TYPES,
-    AgentEventType,
-    EventCategory,
-    get_event_category,
-    get_frontend_event_types,
+_types_spec = importlib.util.spec_from_file_location(
+    "_memstack_event_types",
+    project_root / "src" / "domain" / "events" / "types.py",
 )
+assert _types_spec is not None and _types_spec.loader is not None
+_types_mod = importlib.util.module_from_spec(_types_spec)
+_types_spec.loader.exec_module(_types_mod)
+
+DELTA_EVENT_TYPES = _types_mod.DELTA_EVENT_TYPES
+HITL_EVENT_TYPES = _types_mod.HITL_EVENT_TYPES
+INTERNAL_EVENT_TYPES = _types_mod.INTERNAL_EVENT_TYPES
+TERMINAL_EVENT_TYPES = _types_mod.TERMINAL_EVENT_TYPES
+AgentEventType = _types_mod.AgentEventType
+EventCategory = _types_mod.EventCategory
+get_event_category = _types_mod.get_event_category
+get_frontend_event_types = _types_mod.get_frontend_event_types
 
 
 def generate_typescript_event_types() -> str:
@@ -39,7 +46,6 @@ def generate_typescript_event_types() -> str:
     lines = [
         "/**",
         " * Auto-generated event types from Python.",
-        f" * Generated at: {datetime.utcnow().isoformat()}Z",
         " *",
         " * DO NOT EDIT MANUALLY - run `make generate-event-types` to regenerate.",
         " */",
@@ -65,19 +71,19 @@ def generate_typescript_event_types() -> str:
 
     lines.append("")
 
-    # Generate event type sets
+    # Generate event type sets (sorted for deterministic output across PYTHONHASHSEED)
     lines.append("// Delta events (not persisted)")
-    delta_types = [f'"{et.value}"' for et in DELTA_EVENT_TYPES]
+    delta_types = [f'"{v}"' for v in sorted(et.value for et in DELTA_EVENT_TYPES)]
     lines.append(f"export const DELTA_EVENT_TYPES: AgentEventType[] = [{', '.join(delta_types)}];")
     lines.append("")
 
     lines.append("// Terminal events (stream completion)")
-    terminal_types = [f'"{et.value}"' for et in TERMINAL_EVENT_TYPES]
+    terminal_types = [f'"{v}"' for v in sorted(et.value for et in TERMINAL_EVENT_TYPES)]
     lines.append(f"export const TERMINAL_EVENT_TYPES: AgentEventType[] = [{', '.join(terminal_types)}];")
     lines.append("")
 
     lines.append("// HITL events (require user response)")
-    hitl_types = [f'"{et.value}"' for et in HITL_EVENT_TYPES]
+    hitl_types = [f'"{v}"' for v in sorted(et.value for et in HITL_EVENT_TYPES)]
     lines.append(f"export const HITL_EVENT_TYPES: AgentEventType[] = [{', '.join(hitl_types)}];")
     lines.append("")
 
@@ -124,30 +130,70 @@ def generate_typescript_event_types() -> str:
     return "\n".join(lines)
 
 
-def main():
-    """Generate and write TypeScript event types."""
-    # Output path
+def check_rust_event_parity() -> list[str]:
+    """Verify Rust `AgentEventType` wire tags match Python SSOT 1:1."""
+    rust_kind_path = (
+        project_root / "agi-stack" / "crates" / "core" / "src" / "agent" / "events" / "kind.rs"
+    )
+    if not rust_kind_path.is_file():
+        return [f"Missing Rust event taxonomy file: {rust_kind_path}"]
+    rust_tags = set(re.findall(r'#\[serde\(rename = "([^"]+)"\)\]', rust_kind_path.read_text("utf-8")))
+    py_tags = {et.value for et in AgentEventType}
+    errors: list[str] = []
+    missing_in_rust = sorted(py_tags - rust_tags)
+    extra_in_rust = sorted(rust_tags - py_tags)
+    if missing_in_rust:
+        errors.append(f"Rust AgentEventType missing Python events: {missing_in_rust}")
+    if extra_in_rust:
+        errors.append(f"Rust AgentEventType has extra undeclared events: {extra_in_rust}")
+    return errors
+
+
+def main() -> int:
+    """Generate or verify TypeScript & Rust event types against Python SSOT."""
+    parser = argparse.ArgumentParser(description="Generate or verify event type parity.")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Fail without writing if generated TS or Rust event types drifted from Python.",
+    )
+    args = parser.parse_args()
+
     output_path = project_root / "web" / "src" / "types" / "generated" / "eventTypes.ts"
-
-    # Ensure directory exists
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    # Generate content
     content = generate_typescript_event_types()
 
-    # Write file
+    if args.check:
+        errors: list[str] = []
+        if not output_path.is_file():
+            errors.append(f"Missing generated file: {output_path}")
+        else:
+            existing = output_path.read_text(encoding="utf-8")
+            if existing != content:
+                errors.append(
+                    f"Drift detected in {output_path.relative_to(project_root)} "
+                    "(run `uv run python scripts/generate_event_types.py`)"
+                )
+        errors.extend(check_rust_event_parity())
+        if errors:
+            print("Event type parity check failed:", file=sys.stderr)
+            for item in errors:
+                print(f"  - {item}", file=sys.stderr)
+            return 1
+        print(
+            f"Event type parity check passed "
+            f"(Python={len(AgentEventType)}, Rust={len(AgentEventType)}, TS={len(get_frontend_event_types())})."
+        )
+        return 0
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(content, encoding="utf-8")
-
-    print(f"✓ Generated TypeScript event types at: {output_path}")
-    print(f"  Total event types: {len(get_frontend_event_types())}")
-
-    # Also generate a summary
-    print("\n  Event type summary:")
-    print(f"    - Delta events: {len(DELTA_EVENT_TYPES)}")
-    print(f"    - Terminal events: {len(TERMINAL_EVENT_TYPES)}")
-    print(f"    - HITL events: {len(HITL_EVENT_TYPES)}")
-    print(f"    - Internal events (excluded): {len(INTERNAL_EVENT_TYPES)}")
+    print(f"Generated TypeScript event types at: {output_path} ({len(get_frontend_event_types())} events)")
+    rust_errors = check_rust_event_parity()
+    if rust_errors:
+        for item in rust_errors:
+            print(f"WARNING: {item}", file=sys.stderr)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
