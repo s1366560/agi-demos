@@ -12,8 +12,10 @@ agistack-core = { path = "../../crates/core" }
 agistack-harness = { path = "../../crates/harness" }
 agistack-storage-sqlite = { path = "../../crates/storage-sqlite" }
 agistack-ptc-wasm = { path = "../../crates/ptc-wasm" }
+agistack-schedule = { path = "../../crates/schedule" }
 agistack-tools-builtin = { path = "../../crates/tools-builtin" }
 async-trait.workspace = true
+chrono = "0.4"
 serde_json.workspace = true
 tokio.workspace = true
 tempfile = "3"

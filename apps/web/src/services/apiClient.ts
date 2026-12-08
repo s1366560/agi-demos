@@ -1,3 +1,4 @@
+import type { AddMcpServerRequest } from '@/generated/AddMcpServerRequest';
 import type { ClientWireCommand } from '@/generated/ClientWireCommand';
 import type { CreateMemoryRequest } from '@/generated/CreateMemoryRequest';
 import type { CreateSessionRequest } from '@/generated/CreateSessionRequest';
@@ -7,7 +8,10 @@ import type { GraphSliceDto } from '@/generated/GraphSliceDto';
 import type { HealthResponse } from '@/generated/HealthResponse';
 import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
 import type { MemoryItemDto } from '@/generated/MemoryItemDto';
+import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
+import type { PermissionPresetDto } from '@/generated/PermissionPresetDto';
 import type { PresetSummaryDto } from '@/generated/PresetSummaryDto';
+import type { ResolveApprovalRequest } from '@/generated/ResolveApprovalRequest';
 import type { ScheduleDto } from '@/generated/ScheduleDto';
 import type { SendMessageRequest } from '@/generated/SendMessageRequest';
 import type { SendMessageResponse } from '@/generated/SendMessageResponse';
@@ -40,6 +44,15 @@ export const apiClient = {
   listPresets: (): Promise<PresetSummaryDto[]> =>
     requestJson<PresetSummaryDto[]>(`${API_BASE}/presets`),
 
+  getPermissionPreset: (): Promise<PermissionPresetDto> =>
+    requestJson<PermissionPresetDto>(`${API_BASE}/permissions`),
+
+  setPermissionPreset: (req: PermissionPresetDto): Promise<PermissionPresetDto> =>
+    requestJson<PermissionPresetDto>(`${API_BASE}/permissions`, {
+      method: 'PUT',
+      body: JSON.stringify(req),
+    }),
+
   listSessions: (): Promise<string[]> => requestJson<string[]>(`${API_BASE}/sessions`),
 
   createSession: (req: CreateSessionRequest = { title: null, preset_id: null }): Promise<CreateSessionResponse> =>
@@ -53,6 +66,21 @@ export const apiClient = {
 
   getEvents: (sessionId: string): Promise<SessionEventDto[]> =>
     requestJson<SessionEventDto[]>(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/events`),
+
+  listApprovals: (sessionId: string): Promise<PendingApprovalDto[]> =>
+    requestJson<PendingApprovalDto[]>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/approvals`,
+    ),
+
+  resolveApproval: (
+    sessionId: string,
+    callId: string,
+    req: ResolveApprovalRequest,
+  ): Promise<SendMessageResponse> =>
+    requestJson<SendMessageResponse>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(callId)}`,
+      { method: 'POST', body: JSON.stringify(req) },
+    ),
 
   sendMessage: (sessionId: string, req: SendMessageRequest): Promise<SendMessageResponse> =>
     requestJson<SendMessageResponse>(
@@ -119,6 +147,24 @@ export const apiClient = {
 
   listMcpServers: (): Promise<McpServerSummaryDto[]> =>
     requestJson<McpServerSummaryDto[]>(`${API_BASE}/mcp/servers`),
+
+  addMcpServer: (req: AddMcpServerRequest): Promise<McpServerSummaryDto> =>
+    requestJson<McpServerSummaryDto>(`${API_BASE}/mcp/servers`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  deleteMcpServer: (name: string): Promise<{ removed: boolean; name: string }> =>
+    requestJson<{ removed: boolean; name: string }>(
+      `${API_BASE}/mcp/servers/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
+
+  reloadMcpServer: (name: string): Promise<{ reloaded: boolean; name: string; tool_count: number }> =>
+    requestJson<{ reloaded: boolean; name: string; tool_count: number }>(
+      `${API_BASE}/mcp/servers/${encodeURIComponent(name)}/reload`,
+      { method: 'POST' },
+    ),
 
   listSettings: (): Promise<SettingsNamespaceDto[]> =>
     requestJson<SettingsNamespaceDto[]>(`${API_BASE}/settings`),

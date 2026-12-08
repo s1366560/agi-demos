@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import type { HealthResponse } from '@/generated/HealthResponse';
+import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
 import type { PresetSummaryDto } from '@/generated/PresetSummaryDto';
 import type { ServerWireFrame } from '@/generated/ServerWireFrame';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
@@ -87,8 +88,10 @@ export interface SessionStoreState {
   activeSessionId: string | null;
   presets: PresetSummaryDto[];
   selectedPresetId: string | null;
+  permissionPreset: string;
   eventsBySession: Record<string, SessionEventDto[]>;
   snapshotsBySession: Record<string, SessionSnapshotDto>;
+  approvalsBySession: Record<string, PendingApprovalDto[]>;
   streamingBySession: Record<string, ActiveStreamState>;
   lastError: string | null;
 
@@ -99,6 +102,8 @@ export interface SessionStoreState {
   setActiveSession: (sessionId: string | null) => void;
   setPresets: (presets: PresetSummaryDto[]) => void;
   setSelectedPresetId: (presetId: string | null) => void;
+  setPermissionPreset: (preset: string) => void;
+  setApprovals: (sessionId: string, approvals: PendingApprovalDto[]) => void;
   hydrateSession: (
     sessionId: string,
     events: SessionEventDto[],
@@ -117,8 +122,10 @@ const initialState = {
   activeSessionId: null as string | null,
   presets: [] as PresetSummaryDto[],
   selectedPresetId: null as string | null,
+  permissionPreset: 'full_access',
   eventsBySession: {} as Record<string, SessionEventDto[]>,
   snapshotsBySession: {} as Record<string, SessionSnapshotDto>,
+  approvalsBySession: {} as Record<string, PendingApprovalDto[]>,
   streamingBySession: {} as Record<string, ActiveStreamState>,
   lastError: null as string | null,
 };
@@ -146,6 +153,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     })),
 
   setSelectedPresetId: (selectedPresetId) => set({ selectedPresetId }),
+
+  setPermissionPreset: (permissionPreset) => set({ permissionPreset }),
+
+  setApprovals: (sessionId, approvals) =>
+    set((s) => ({
+      approvalsBySession: { ...s.approvalsBySession, [sessionId]: approvals },
+    })),
 
   hydrateSession: (sessionId, events, snapshot) =>
     set((s) => ({

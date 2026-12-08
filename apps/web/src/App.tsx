@@ -40,6 +40,8 @@ export function App(): React.JSX.Element {
     addSession,
     setActiveSession,
     setPresets,
+    setPermissionPreset,
+    setApprovals,
     hydrateSession,
     ingestWireFrame,
     clearError,
@@ -58,6 +60,8 @@ export function App(): React.JSX.Element {
       addSession: s.addSession,
       setActiveSession: s.setActiveSession,
       setPresets: s.setPresets,
+      setPermissionPreset: s.setPermissionPreset,
+      setApprovals: s.setApprovals,
       hydrateSession: s.hydrateSession,
       ingestWireFrame: s.ingestWireFrame,
       clearError: s.clearError,
@@ -69,17 +73,32 @@ export function App(): React.JSX.Element {
       setActiveSession(sessionId);
       wsRef.current?.send({ type: 'subscribe', session_id: sessionId });
       try {
-        const [events, snapshot] = await Promise.all([
+        const [events, snapshot, approvals] = await Promise.all([
           apiClient.getEvents(sessionId),
           apiClient.getSnapshot(sessionId),
+          apiClient.listApprovals(sessionId),
         ]);
         hydrateSession(sessionId, events, snapshot);
+        setApprovals(sessionId, approvals);
       } catch {
         // Fresh session with no persisted events yet
       }
     },
-    [hydrateSession, setActiveSession],
+    [hydrateSession, setActiveSession, setApprovals],
   );
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+    if (
+      activeSnapshot?.last_turn_end_reason === 'awaiting_human' ||
+      (activeSnapshot?.pending_hitl_calls.length ?? 0) > 0
+    ) {
+      void apiClient
+        .listApprovals(activeSessionId)
+        .then((items) => setApprovals(activeSessionId, items))
+        .catch(() => {});
+    }
+  }, [activeSessionId, activeSnapshot?.last_turn_end_reason, activeSnapshot?.pending_hitl_calls.length, setApprovals]);
 
   useEffect(() => {
     const ws = new AgiStackWsClient(ingestWireFrame, setWsConnected);
@@ -88,14 +107,16 @@ export function App(): React.JSX.Element {
 
     void (async () => {
       try {
-        const [h, presets, existing] = await Promise.all([
+        const [h, presets, existing, perm] = await Promise.all([
           apiClient.getHealth(),
           apiClient.listPresets(),
           apiClient.listSessions(),
+          apiClient.getPermissionPreset(),
         ]);
         setHealth(h);
         setPresets(presets);
         setSessions(existing);
+        setPermissionPreset(perm.preset);
         if (existing.length > 0) {
           await selectAndHydrate(existing[0]);
         } else {
@@ -112,7 +133,16 @@ export function App(): React.JSX.Element {
       ws.close();
       wsRef.current = null;
     };
-  }, [addSession, ingestWireFrame, selectAndHydrate, setHealth, setPresets, setSessions, setWsConnected]);
+  }, [
+    addSession,
+    ingestWireFrame,
+    selectAndHydrate,
+    setHealth,
+    setPermissionPreset,
+    setPresets,
+    setSessions,
+    setWsConnected,
+  ]);
 
   const handleNewSession = async (): Promise<void> => {
     const created = await apiClient.createSession({
@@ -156,6 +186,25 @@ export function App(): React.JSX.Element {
     const forked = await apiClient.forkSession(activeSessionId);
     addSession(forked.session_id);
     await selectAndHydrate(forked.session_id);
+  };
+
+  const handleResolveApproval = async (
+    callId: string,
+    decision: string,
+    text?: string,
+  ): Promise<void> => {
+    if (!activeSessionId) return;
+    await apiClient.resolveApproval(activeSessionId, callId, {
+      decision,
+      text: text ?? null,
+    });
+    const remaining = await apiClient.listApprovals(activeSessionId);
+    setApprovals(activeSessionId, remaining);
+  };
+
+  const handleChangePermissionPreset = async (preset: string): Promise<void> => {
+    const updated = await apiClient.setPermissionPreset({ preset });
+    setPermissionPreset(updated.preset);
   };
 
   return (
@@ -279,6 +328,10 @@ export function App(): React.JSX.Element {
             onSteer={handleSteer}
             onCancel={handleCancel}
             onFork={() => void handleFork()}
+            onResolveApproval={(callId, decision, text) =>
+              void handleResolveApproval(callId, decision, text)
+            }
+            onChangePermissionPreset={(preset) => void handleChangePermissionPreset(preset)}
           />
         )}
 

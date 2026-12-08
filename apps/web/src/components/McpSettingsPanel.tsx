@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plug, Save, Sliders } from 'lucide-react';
+import { Plug, Plus, RefreshCw, Save, Sliders, Trash2 } from 'lucide-react';
 
 import { apiClient } from '@/services/apiClient';
 
@@ -18,6 +18,14 @@ export function McpSettingsPanel(): React.JSX.Element {
   const [namespaces, setNamespaces] = useState<SettingsNamespaceDto[]>([]);
   const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>({});
   const [status, setStatus] = useState<string | null>(null);
+
+  const [mcpName, setMcpName] = useState('');
+  const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http' | 'ws'>('stdio');
+  const [mcpCommand, setMcpCommand] = useState('');
+  const [mcpArgs, setMcpArgs] = useState('');
+  const [mcpUrl, setMcpUrl] = useState('');
+  const [mcpToken, setMcpToken] = useState('');
+  const [mcpBusy, setMcpBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -61,6 +69,57 @@ export function McpSettingsPanel(): React.JSX.Element {
     }
   };
 
+  const handleAddMcp = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!mcpName.trim()) return;
+    setMcpBusy(true);
+    try {
+      const added = await apiClient.addMcpServer({
+        name: mcpName.trim(),
+        transport: mcpTransport,
+        command: mcpTransport === 'stdio' ? mcpCommand.trim() : null,
+        args:
+          mcpTransport === 'stdio' && mcpArgs.trim()
+            ? mcpArgs.trim().split(/\s+/)
+            : [],
+        url: mcpTransport !== 'stdio' ? mcpUrl.trim() : null,
+        bearer_token: mcpToken.trim() ? mcpToken.trim() : null,
+        call_timeout_ms: 30000,
+      });
+      setStatus(`Connected MCP server "${added.name}" (${added.tool_count} tools).`);
+      setMcpName('');
+      setMcpCommand('');
+      setMcpArgs('');
+      setMcpUrl('');
+      setMcpToken('');
+      await load();
+    } catch (err) {
+      setStatus(`Failed to connect MCP server: ${String(err)}`);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const handleReloadMcp = async (name: string): Promise<void> => {
+    try {
+      const res = await apiClient.reloadMcpServer(name);
+      setStatus(`Reloaded "${res.name}" (${res.tool_count} tools).`);
+      await load();
+    } catch (err) {
+      setStatus(`Reload failed for "${name}": ${String(err)}`);
+    }
+  };
+
+  const handleDeleteMcp = async (name: string): Promise<void> => {
+    try {
+      await apiClient.deleteMcpServer(name);
+      setStatus(`Disconnected MCP server "${name}".`);
+      await load();
+    } catch (err) {
+      setStatus(`Disconnect failed for "${name}": ${String(err)}`);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {status && <div className="pill ok">{status}</div>}
@@ -73,22 +132,119 @@ export function McpSettingsPanel(): React.JSX.Element {
           </span>
           <span className="pill">{servers.length}</span>
         </div>
+
+        <form
+          onSubmit={(e) => void handleAddMcp(e)}
+          style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}
+        >
+          <input
+            aria-label="MCP server name"
+            className="text-input"
+            placeholder="Server name (e.g. github)"
+            value={mcpName}
+            onChange={(e) => setMcpName(e.target.value)}
+            required
+          />
+          <select
+            aria-label="MCP transport"
+            className="select-input"
+            value={mcpTransport}
+            onChange={(e) => setMcpTransport(e.target.value as 'stdio' | 'http' | 'ws')}
+          >
+            <option value="stdio">stdio</option>
+            <option value="http">Streamable HTTP</option>
+            <option value="ws">WebSocket</option>
+          </select>
+          {mcpTransport === 'stdio' ? (
+            <>
+              <input
+                aria-label="MCP command"
+                className="text-input mono"
+                placeholder="Command (e.g. npx)"
+                value={mcpCommand}
+                onChange={(e) => setMcpCommand(e.target.value)}
+                required
+              />
+              <input
+                aria-label="MCP args"
+                className="text-input mono"
+                placeholder="Args (space separated)"
+                value={mcpArgs}
+                onChange={(e) => setMcpArgs(e.target.value)}
+              />
+            </>
+          ) : (
+            <>
+              <input
+                aria-label="MCP URL"
+                className="text-input mono"
+                placeholder={mcpTransport === 'http' ? 'https://.../mcp' : 'wss://.../mcp'}
+                value={mcpUrl}
+                onChange={(e) => setMcpUrl(e.target.value)}
+                required
+              />
+              <input
+                aria-label="MCP bearer token"
+                className="text-input"
+                type="password"
+                placeholder="Bearer token (optional)"
+                value={mcpToken}
+                onChange={(e) => setMcpToken(e.target.value)}
+              />
+            </>
+          )}
+          <button type="submit" className="btn primary" disabled={mcpBusy || !mcpName.trim()}>
+            <Plus size={14} />
+            Connect MCP
+          </button>
+        </form>
+
         {servers.length === 0 ? (
           <div style={{ color: 'var(--text-muted)' }}>
-            No external MCP servers configured. Built-in first-party tools are active locally.
+            No external MCP servers connected yet. Built-in first-party tools are active locally.
           </div>
         ) : (
           <div className="panel-grid">
             {servers.map((s) => (
-              <div key={s.name} style={{ padding: 10, borderRadius: 8, background: 'var(--bg-elevated)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <div
+                key={s.name}
+                style={{
+                  padding: 10,
+                  borderRadius: 8,
+                  background: 'var(--bg-elevated)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <strong>{s.name}</strong>
                   <span className={s.enabled ? 'pill ok' : 'pill'}>
-                    {s.enabled ? 'enabled' : 'disabled'}
+                    {s.transport} · {s.tool_count} tools
                   </span>
                 </div>
                 <div className="mono" style={{ color: 'var(--text-muted)', fontSize: 12 }}>
                   timeout: {s.call_timeout_ms}ms
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: '4px 8px', fontSize: 12 }}
+                    onClick={() => void handleReloadMcp(s.name)}
+                  >
+                    <RefreshCw size={12} />
+                    Reload
+                  </button>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    style={{ padding: '4px 8px', fontSize: 12 }}
+                    onClick={() => void handleDeleteMcp(s.name)}
+                  >
+                    <Trash2 size={12} />
+                    Remove
+                  </button>
                 </div>
               </div>
             ))}

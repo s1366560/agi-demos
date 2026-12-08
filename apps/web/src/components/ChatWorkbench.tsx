@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import { AlertTriangle, CornerDownLeft, GitFork, Send, Square, Zap } from 'lucide-react';
+import { AlertTriangle, CornerDownLeft, GitFork, Send, Shield, Square, Zap } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
+import { ApprovalCard } from '@/components/ApprovalCard';
 import { ToolCard } from '@/components/ToolCard';
 import { SlotHost } from '@/slots/SlotRegistry';
 import { useSessionStore } from '@/stores/sessionStore';
 
+import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
 
 export interface ChatWorkbenchProps {
@@ -13,6 +15,8 @@ export interface ChatWorkbenchProps {
   onSteer: (message: string) => void;
   onCancel: () => void;
   onFork: () => void;
+  onResolveApproval?: (callId: string, decision: string, text?: string) => void;
+  onChangePermissionPreset?: (preset: string) => void;
 }
 
 function isRenderableMessage(ev: SessionEventDto): boolean {
@@ -24,35 +28,50 @@ function isRenderableMessage(ev: SessionEventDto): boolean {
 }
 
 const EMPTY_EVENTS: SessionEventDto[] = [];
+const EMPTY_APPROVALS: PendingApprovalDto[] = [];
 
 export function ChatWorkbench({
   onSend,
   onSteer,
   onCancel,
   onFork,
+  onResolveApproval,
+  onChangePermissionPreset,
 }: ChatWorkbenchProps): React.JSX.Element {
   const [draft, setDraft] = useState('');
 
-  const { activeSessionId, events, snapshot, streaming, presets, selectedPresetId, setSelectedPresetId } =
-    useSessionStore(
-      useShallow((s) => {
-        const sid = s.activeSessionId;
-        return {
-          activeSessionId: sid,
-          events: sid ? (s.eventsBySession[sid] ?? EMPTY_EVENTS) : EMPTY_EVENTS,
-          snapshot: sid ? s.snapshotsBySession[sid] : undefined,
-          streaming: sid ? s.streamingBySession[sid] : undefined,
-          presets: s.presets,
-          selectedPresetId: s.selectedPresetId,
-          setSelectedPresetId: s.setSelectedPresetId,
-        };
-      }),
-    );
+  const {
+    activeSessionId,
+    events,
+    snapshot,
+    approvals,
+    streaming,
+    presets,
+    selectedPresetId,
+    permissionPreset,
+    setSelectedPresetId,
+  } = useSessionStore(
+    useShallow((s) => {
+      const sid = s.activeSessionId;
+      return {
+        activeSessionId: sid,
+        events: sid ? (s.eventsBySession[sid] ?? EMPTY_EVENTS) : EMPTY_EVENTS,
+        snapshot: sid ? s.snapshotsBySession[sid] : undefined,
+        approvals: sid ? (s.approvalsBySession[sid] ?? EMPTY_APPROVALS) : EMPTY_APPROVALS,
+        streaming: sid ? s.streamingBySession[sid] : undefined,
+        presets: s.presets,
+        selectedPresetId: s.selectedPresetId,
+        permissionPreset: s.permissionPreset,
+        setSelectedPresetId: s.setSelectedPresetId,
+      };
+    }),
+  );
 
   const isStreaming = Boolean(streaming?.active);
   const awaitingHuman =
     snapshot?.last_turn_end_reason === 'awaiting_human' ||
-    (snapshot?.pending_hitl_calls.length ?? 0) > 0;
+    (snapshot?.pending_hitl_calls.length ?? 0) > 0 ||
+    approvals.length > 0;
 
   const submit = (): void => {
     const trimmed = draft.trim();
@@ -84,6 +103,22 @@ export function ChatWorkbench({
         </div>
 
         <div className="topbar-right">
+          <label
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            title="Live tool execution permission tier"
+          >
+            <Shield size={14} style={{ color: 'var(--text-muted)' }} />
+            <select
+              aria-label="Permission preset"
+              className="select-input"
+              value={permissionPreset}
+              onChange={(e) => onChangePermissionPreset?.(e.target.value)}
+            >
+              <option value="read_only">Read Only</option>
+              <option value="workspace_write">Workspace Write</option>
+              <option value="full_access">Full Access</option>
+            </select>
+          </label>
           {presets.length > 0 && (
             <select
               aria-label="Agent preset"
@@ -113,18 +148,32 @@ export function ChatWorkbench({
       </div>
 
       <div className="workspace-body">
-        {awaitingHuman && (
-          <div className="hitl-banner" role="alert">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-              <AlertTriangle size={16} />
-              <span>
-                Session paused awaiting human decision
-                {snapshot && snapshot.pending_hitl_calls.length > 0
-                  ? ` (${snapshot.pending_hitl_calls.join(', ')})`
-                  : ''}. Send a response below to resume.
-              </span>
-            </span>
+        {approvals.length > 0 ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {approvals.map((item) => (
+              <ApprovalCard
+                key={item.call_id}
+                approval={item}
+                onResolve={(callId, decision, text) =>
+                  onResolveApproval?.(callId, decision, text)
+                }
+              />
+            ))}
           </div>
+        ) : (
+          awaitingHuman && (
+            <div className="hitl-banner" role="alert">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <AlertTriangle size={16} />
+                <span>
+                  Session paused awaiting human decision
+                  {snapshot && snapshot.pending_hitl_calls.length > 0
+                    ? ` (${snapshot.pending_hitl_calls.join(', ')})`
+                    : ''}. Send a response below to resume.
+                </span>
+              </span>
+            </div>
+          )
         )}
 
         <div className="message-list">

@@ -80,4 +80,44 @@ describe('ChatWorkbench', () => {
 
     expect(onSend).toHaveBeenCalledWith('Approved, proceed');
   });
+
+  it('renders interactive ApprovalCard actions and live permission switcher', () => {
+    const onResolveApproval = vi.fn();
+    const onChangePermissionPreset = vi.fn();
+
+    const store = useSessionStore.getState();
+    store.setActiveSession('sess-approve');
+    store.setPermissionPreset('workspace_write');
+    store.setApprovals('sess-approve', [
+      {
+        call_id: 'c-bash-42',
+        session_id: 'sess-approve',
+        tool_name: 'bash',
+        kind: 'tool_approval',
+        reason: 'Approval required to run bash under workspace_write preset',
+        raw_arguments: '{"command":"cargo test"}',
+        options: ['Approve once', 'Approve for session', 'Deny'],
+        created_at_ms: 1700000000000,
+      },
+    ]);
+
+    render(
+      <ChatWorkbench
+        onSend={vi.fn()}
+        onSteer={vi.fn()}
+        onCancel={vi.fn()}
+        onFork={vi.fn()}
+        onResolveApproval={onResolveApproval}
+        onChangePermissionPreset={onChangePermissionPreset}
+      />,
+    );
+
+    expect(screen.getByText(/Approval Required: bash/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Approve Once/i }));
+    expect(onResolveApproval).toHaveBeenCalledWith('c-bash-42', 'approve_once', undefined);
+
+    const permSelect = screen.getByLabelText('Permission preset');
+    fireEvent.change(permSelect, { target: { value: 'read_only' } });
+    expect(onChangePermissionPreset).toHaveBeenCalledWith('read_only');
+  });
 });
