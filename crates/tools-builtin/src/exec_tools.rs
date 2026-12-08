@@ -22,13 +22,18 @@ struct BashArgs {
 }
 
 /// Execute a shell command inside `LocalSandboxRunner` (OS confinement + env allowlist + process-group kill).
-pub async fn tool_bash(workspace: &Path, input_json: &str) -> CoreResult<String> {
+pub async fn tool_bash(
+    workspace: &Path,
+    input_json: &str,
+    allow_network: bool,
+) -> CoreResult<String> {
     let args: BashArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid bash args: {e}")))?;
     if args.command.trim().is_empty() {
         return Err(CoreError::Tool("bash command must not be empty".into()));
     }
     let mut policy = SandboxPolicy::for_workspace(workspace);
+    policy.allow_network = allow_network;
     if let Some(ms) = args.timeout_ms {
         policy.timeout_ms = ms.clamp(500, 120_000);
     }

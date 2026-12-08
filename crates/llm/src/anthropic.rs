@@ -8,6 +8,7 @@
 //! and the last user turn.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use agistack_core::agent::loop_driver::{
@@ -22,7 +23,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde_json::{json, Value};
 
-use crate::config::{LlmProviderConfig, DEFAULT_CONNECT_TIMEOUT_SECS};
+use crate::config::{ImageBlobResolver, LlmProviderConfig, DEFAULT_CONNECT_TIMEOUT_SECS};
 use crate::error::{
     aborted_error, classify_http_error, empty_response_error, stream_idle_timeout_error,
 };
@@ -33,6 +34,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 pub struct AnthropicClient {
     http: reqwest::Client,
     config: LlmProviderConfig,
+    image_resolver: Option<Arc<dyn ImageBlobResolver>>,
 }
 
 impl AnthropicClient {
@@ -41,7 +43,16 @@ impl AnthropicClient {
             .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
             .build()
             .map_err(|e| CoreError::Llm(format!("failed to build HTTP client: {e}")))?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            config,
+            image_resolver: None,
+        })
+    }
+
+    pub fn with_image_resolver(mut self, resolver: Arc<dyn ImageBlobResolver>) -> Self {
+        self.image_resolver = Some(resolver);
+        self
     }
 
     pub fn build_messages_request_body(&self, req: &ModelStepRequest<'_>) -> Value {
@@ -60,6 +71,7 @@ impl AnthropicClient {
         let cache_tools = req.cache_hints.contains(&CacheControlHint::ToolDefinitions);
         let cache_last_user = req.cache_hints.contains(&CacheControlHint::LastUserTurn);
 
+        let resolver = self.image_resolver.as_deref();
         let mut system_blocks: Vec<Value> = Vec::new();
         let mut messages: Vec<Value> = Vec::new();
 
@@ -74,11 +86,11 @@ impl AnthropicClient {
                     }
                 }
                 DerivedRole::User => {
-                    let blocks = encode_anthropic_blocks(&msg.content);
+                    let blocks = encode_anthropic_blocks(&msg.content, resolver);
                     append_merged_message(&mut messages, "user", blocks);
                 }
                 DerivedRole::Assistant => {
-                    let mut blocks = encode_anthropic_blocks(&msg.content);
+                    let mut blocks = encode_anthropic_blocks(&msg.content, resolver);
                     for tc in &msg.tool_calls {
                         let input: Value =
                             serde_json::from_str(&tc.raw_arguments).unwrap_or_else(|_| json!({}));
@@ -92,7 +104,7 @@ impl AnthropicClient {
                     append_merged_message(&mut messages, "assistant", blocks);
                 }
                 DerivedRole::Tool => {
-                    let content = encode_anthropic_blocks(&msg.content);
+                    let content = encode_anthropic_blocks(&msg.content, resolver);
                     let block = json!({
                         "type": "tool_result",
                         "tool_use_id": msg.call_id.clone().unwrap_or_default(),
@@ -173,7 +185,10 @@ fn content_block_text(block: &ContentBlock) -> String {
     }
 }
 
-fn encode_anthropic_blocks(blocks: &[ContentBlock]) -> Vec<Value> {
+fn encode_anthropic_blocks(
+    blocks: &[ContentBlock],
+    image_resolver: Option<&dyn ImageBlobResolver>,
+) -> Vec<Value> {
     blocks
         .iter()
         .map(|block| match block {
@@ -191,6 +206,17 @@ fn encode_anthropic_blocks(blocks: &[ContentBlock]) -> Vec<Value> {
             } => {
                 if *offloaded {
                     json!({ "type": "text", "text": "[Earlier image omitted]" })
+                } else if let Some((resolved_mime, b64)) =
+                    image_resolver.and_then(|r| r.resolve_image_base64(media_id).ok().flatten())
+                {
+                    json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": resolved_mime,
+                            "data": b64,
+                        }
+                    })
                 } else {
                     json!({
                         "type": "image",
@@ -598,5 +624,59 @@ mod tests {
         assert_eq!(u.completion_tokens, 33);
         assert_eq!(u.cached_tokens, 1000);
         assert_eq!(u.cache_write_tokens, 200);
+    }
+
+    struct MockAnthropicBlobResolver;
+    impl ImageBlobResolver for MockAnthropicBlobResolver {
+        fn resolve_image_base64(&self, media_id: &str) -> CoreResult<Option<(String, String)>> {
+            if media_id == "att-shot-7" {
+                Ok(Some(("image/webp".into(), "UklGRg==".into())))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn anthropic_hydrates_local_image_blob_base64() {
+        let client = AnthropicClient::new(LlmProviderConfig::anthropic("k", "claude-sonnet-4"))
+            .unwrap()
+            .with_image_resolver(Arc::new(MockAnthropicBlobResolver));
+        let header = EpochHeader {
+            provider: "anthropic".into(),
+            model: "claude-sonnet-4".into(),
+            reasoning_effort: None,
+            max_tokens: Some(1024),
+            tool_names: vec![],
+        };
+        let messages = vec![DerivedModelMessage {
+            seq: 1,
+            role: DerivedRole::User,
+            content: vec![ContentBlock::ImageRef {
+                media_id: "att-shot-7".into(),
+                mime_type: "image/png".into(),
+                offloaded: false,
+            }],
+            tool_calls: vec![],
+            call_id: None,
+            is_error: false,
+        }];
+        let req = ModelStepRequest {
+            header: &header,
+            messages: &messages,
+            tools: &[],
+            cache_hints: vec![],
+            turn: 1,
+            step: 1,
+        };
+        let body = client.build_messages_request_body(&req);
+        assert_eq!(
+            body["messages"][0]["content"][0]["source"]["media_type"],
+            "image/webp"
+        );
+        assert_eq!(
+            body["messages"][0]["content"][0]["source"]["data"],
+            "UklGRg=="
+        );
     }
 }

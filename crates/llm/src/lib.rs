@@ -2,8 +2,8 @@
 //! `agistack_core::agent::loop_driver::SurfaceModelPort`.
 //!
 //! Supports OpenAI (Chat Completions + Responses), Anthropic Messages (with
-//! ephemeral `cache_control` breakpoints), DeepSeek, and Gemini without any
-//! Python LiteLLM hop.
+//! ephemeral `cache_control` breakpoints), DeepSeek, Gemini, Ollama, and custom
+//! OpenAI-compatible gateways with local multimodal image blob hydration.
 
 pub mod anthropic;
 pub mod broker;
@@ -20,7 +20,8 @@ use agistack_core::ports::CoreResult;
 pub use anthropic::{AnthropicClient, AnthropicStreamAccumulator};
 pub use broker::{AutoBroker, ModelTarget, ModelTargetMeta, RoutingAuditRecord};
 pub use config::{
-    LlmProviderConfig, ProviderKind, DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
+    ImageBlobResolver, LlmProviderConfig, ProviderKind, DEFAULT_CONNECT_TIMEOUT_SECS,
+    DEFAULT_OLLAMA_BASE_URL, DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
 };
 pub use error::LlmErrorCode;
 pub use openai::{OpenAiCompatibleClient, OpenAiStreamAccumulator};
@@ -28,11 +29,49 @@ pub use sse::{SseEvent, SseParser};
 
 /// Construct a concrete streaming `SurfaceModelPort` from `LlmProviderConfig`.
 pub fn build_surface_model(config: LlmProviderConfig) -> CoreResult<Arc<dyn SurfaceModelPort>> {
+    build_surface_model_with_media(config, None)
+}
+
+/// Construct a streaming `SurfaceModelPort` wired with a local `ImageBlobResolver`
+/// so local `data_dir/blobs/<sha256>` screenshots hydrate into real Vision payloads.
+pub fn build_surface_model_with_media(
+    config: LlmProviderConfig,
+    image_resolver: Option<Arc<dyn ImageBlobResolver>>,
+) -> CoreResult<Arc<dyn SurfaceModelPort>> {
     match config.kind {
-        ProviderKind::Anthropic => Ok(Arc::new(AnthropicClient::new(config)?)),
+        ProviderKind::Anthropic => {
+            let mut client = AnthropicClient::new(config)?;
+            if let Some(resolver) = image_resolver {
+                client = client.with_image_resolver(resolver);
+            }
+            Ok(Arc::new(client))
+        }
         ProviderKind::OpenAi
         | ProviderKind::OpenAiResponses
         | ProviderKind::DeepSeek
-        | ProviderKind::Gemini => Ok(Arc::new(OpenAiCompatibleClient::new(config)?)),
+        | ProviderKind::Gemini
+        | ProviderKind::Ollama
+        | ProviderKind::OpenAiCompatible => {
+            let mut client = OpenAiCompatibleClient::new(config)?;
+            if let Some(resolver) = image_resolver {
+                client = client.with_image_resolver(resolver);
+            }
+            Ok(Arc::new(client))
+        }
+    }
+}
+
+/// Probe connectivity and list available models for OpenAI-compatible/Ollama endpoints.
+pub async fn probe_provider_models(config: &LlmProviderConfig) -> CoreResult<Vec<String>> {
+    match config.kind {
+        ProviderKind::Anthropic => Ok(vec![
+            "claude-sonnet-4-20250514".into(),
+            "claude-3-7-sonnet-20250219".into(),
+            "claude-3-5-haiku-20241022".into(),
+        ]),
+        _ => {
+            let client = OpenAiCompatibleClient::new(config.clone())?;
+            client.list_models().await
+        }
     }
 }

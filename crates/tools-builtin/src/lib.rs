@@ -8,6 +8,7 @@ pub mod path_guard;
 pub mod presenters;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use agistack_core::ports::{CoreError, CoreResult, GraphStore, MemoryRepository, ToolHost};
@@ -36,6 +37,7 @@ pub struct BuiltinToolsHost {
     project_id: String,
     memories: Option<Arc<dyn MemoryRepository>>,
     graph: Option<Arc<dyn GraphStore>>,
+    allow_network: Arc<AtomicBool>,
 }
 
 impl BuiltinToolsHost {
@@ -45,6 +47,7 @@ impl BuiltinToolsHost {
             project_id: project_id.into(),
             memories: None,
             graph: None,
+            allow_network: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -56,6 +59,19 @@ impl BuiltinToolsHost {
     pub fn with_graph_store(mut self, graph: Arc<dyn GraphStore>) -> Self {
         self.graph = Some(graph);
         self
+    }
+
+    pub fn with_allow_network(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.allow_network = flag;
+        self
+    }
+
+    pub fn set_allow_network(&self, enabled: bool) {
+        self.allow_network.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn allow_network(&self) -> bool {
+        self.allow_network.load(Ordering::Relaxed)
     }
 
     pub fn workspace_root(&self) -> &std::path::Path {
@@ -282,7 +298,9 @@ impl ToolHost for BuiltinToolsHost {
             "glob" => fs_tools::tool_glob(&self.workspace_root, input_json),
             "grep" => fs_tools::tool_grep(&self.workspace_root, input_json),
             "patch" => fs_tools::tool_patch(&self.workspace_root, input_json),
-            "bash" => exec_tools::tool_bash(&self.workspace_root, input_json).await,
+            "bash" => {
+                exec_tools::tool_bash(&self.workspace_root, input_json, self.allow_network()).await
+            }
             "worktree" => exec_tools::tool_worktree(&self.workspace_root, input_json).await,
             "web_fetch" => exec_tools::tool_web_fetch(input_json).await,
             "memory_save" => {

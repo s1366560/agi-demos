@@ -7,6 +7,7 @@
 //! `TokenUsage` (`prompt_tokens`, `completion_tokens`, `cached_tokens`).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use agistack_core::agent::loop_driver::{
@@ -22,7 +23,9 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde_json::{json, Value};
 
-use crate::config::{LlmProviderConfig, ProviderKind, DEFAULT_CONNECT_TIMEOUT_SECS};
+use crate::config::{
+    ImageBlobResolver, LlmProviderConfig, ProviderKind, DEFAULT_CONNECT_TIMEOUT_SECS,
+};
 use crate::error::{
     aborted_error, classify_http_error, empty_response_error, stream_idle_timeout_error,
 };
@@ -31,6 +34,7 @@ use crate::sse::SseParser;
 pub struct OpenAiCompatibleClient {
     http: reqwest::Client,
     config: LlmProviderConfig,
+    image_resolver: Option<Arc<dyn ImageBlobResolver>>,
 }
 
 impl OpenAiCompatibleClient {
@@ -39,11 +43,67 @@ impl OpenAiCompatibleClient {
             .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
             .build()
             .map_err(|e| CoreError::Llm(format!("failed to build HTTP client: {e}")))?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            config,
+            image_resolver: None,
+        })
+    }
+
+    pub fn with_image_resolver(mut self, resolver: Arc<dyn ImageBlobResolver>) -> Self {
+        self.image_resolver = Some(resolver);
+        self
     }
 
     pub fn config(&self) -> &LlmProviderConfig {
         &self.config
+    }
+
+    /// Probe `GET {base_url}/models` to verify connectivity and discover available model IDs.
+    pub async fn list_models(&self) -> CoreResult<Vec<String>> {
+        let base = self.config.base_url.trim_end_matches('/');
+        let url = format!("{base}/models");
+        let mut req = self.http.get(&url).timeout(Duration::from_secs(8));
+        if !self.config.api_key.trim().is_empty() {
+            req = req.bearer_auth(&self.config.api_key);
+        }
+        for (k, v) in &self.config.extra_headers {
+            req = req.header(k, v);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| CoreError::Llm(format!("model probe failed: {e}")))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(classify_http_error(status, &err_body));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| CoreError::Llm(format!("invalid /models json: {e}")))?;
+        let mut models = Vec::new();
+        if let Some(arr) = body.get("data").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(id) = item.get("id").and_then(Value::as_str) {
+                    models.push(id.to_string());
+                }
+            }
+        } else if let Some(arr) = body.get("models").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(name) = item
+                    .get("name")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str)
+                {
+                    models.push(name.to_string());
+                }
+            }
+        }
+        models.sort();
+        models.dedup();
+        Ok(models)
     }
 
     /// Encode `DerivedModelMessage`s and `ToolDefinition`s into the Chat Completions wire body.
@@ -54,7 +114,12 @@ impl OpenAiCompatibleClient {
             req.header.model.clone()
         };
 
-        let messages: Vec<Value> = req.messages.iter().map(encode_openai_message).collect();
+        let resolver = self.image_resolver.as_deref();
+        let messages: Vec<Value> = req
+            .messages
+            .iter()
+            .map(|m| encode_openai_message(m, resolver))
+            .collect();
 
         let mut body = json!({
             "model": model,
@@ -101,7 +166,10 @@ fn encode_openai_tool(tool: &ToolDefinition) -> Value {
     })
 }
 
-fn encode_openai_message(msg: &DerivedModelMessage) -> Value {
+fn encode_openai_message(
+    msg: &DerivedModelMessage,
+    image_resolver: Option<&dyn ImageBlobResolver>,
+) -> Value {
     let role = match msg.role {
         DerivedRole::System => "system",
         DerivedRole::User => "user",
@@ -143,6 +211,13 @@ fn encode_openai_message(msg: &DerivedModelMessage) -> Value {
                         || media_id.starts_with("data:")
                     {
                         json!({ "type": "image_url", "image_url": { "url": media_id } })
+                    } else if let Some((resolved_mime, b64)) =
+                        image_resolver.and_then(|r| r.resolve_image_base64(media_id).ok().flatten())
+                    {
+                        json!({
+                            "type": "image_url",
+                            "image_url": { "url": format!("data:{resolved_mime};base64,{b64}") }
+                        })
                     } else {
                         json!({
                             "type": "image_url",
@@ -401,11 +476,10 @@ impl SurfaceModelPort for OpenAiCompatibleClient {
         let url = self.endpoint_url();
         let body = self.build_chat_request_body(request);
 
-        let mut req_builder = self
-            .http
-            .post(&url)
-            .bearer_auth(&self.config.api_key)
-            .json(&body);
+        let mut req_builder = self.http.post(&url).json(&body);
+        if !self.config.api_key.trim().is_empty() {
+            req_builder = req_builder.bearer_auth(&self.config.api_key);
+        }
 
         for (k, v) in &self.config.extra_headers {
             req_builder = req_builder.header(k, v);
@@ -468,6 +542,73 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    struct StaticBlobResolver;
+    impl ImageBlobResolver for StaticBlobResolver {
+        fn resolve_image_base64(&self, media_id: &str) -> CoreResult<Option<(String, String)>> {
+            if media_id == "att-local-1" {
+                Ok(Some(("image/png".into(), "iVBORw0KGgo=".into())))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn openai_hydrates_local_image_blob_and_supports_ollama_config() {
+        let cfg = LlmProviderConfig::ollama(Some("http://127.0.0.1:11434/v1"), "qwen2.5-vl");
+        assert!(cfg.api_key.is_empty());
+        let client = OpenAiCompatibleClient::new(cfg)
+            .unwrap()
+            .with_image_resolver(Arc::new(StaticBlobResolver));
+        let header = EpochHeader {
+            provider: "ollama".into(),
+            model: "qwen2.5-vl".into(),
+            reasoning_effort: None,
+            max_tokens: Some(1024),
+            tool_names: vec![],
+        };
+        let messages = vec![DerivedModelMessage {
+            seq: 1,
+            role: DerivedRole::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: "Describe screenshot".into(),
+                },
+                ContentBlock::ImageRef {
+                    media_id: "att-local-1".into(),
+                    mime_type: "image/png".into(),
+                    offloaded: false,
+                },
+                ContentBlock::ImageRef {
+                    media_id: "att-old".into(),
+                    mime_type: "image/png".into(),
+                    offloaded: true,
+                },
+            ],
+            tool_calls: vec![],
+            call_id: None,
+            is_error: false,
+        }];
+        let req = ModelStepRequest {
+            header: &header,
+            messages: &messages,
+            tools: &[],
+            cache_hints: vec![],
+            turn: 1,
+            step: 1,
+        };
+        let body = client.build_chat_request_body(&req);
+        assert_eq!(body["model"], "qwen2.5-vl");
+        assert_eq!(
+            body["messages"][0]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw0KGgo="
+        );
+        assert_eq!(
+            body["messages"][0]["content"][2]["text"],
+            "[Earlier image omitted]"
+        );
+    }
 
     #[test]
     fn openai_accumulator_merges_parallel_tool_calls_thinking_and_usage() {
