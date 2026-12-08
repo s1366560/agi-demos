@@ -1,22 +1,27 @@
-import { SignedSlotMountV2, type SignedSlotMountResourceV2 } from '@agistack/plugin-slots';
+import { SignedSlotMountV2, type SignedMountProps } from '@agistack/plugin-slots';
+import { marketText } from '../../../../packages/plugin-marketplace-ui/src/pluginMarketText';
 
-type Resource = SignedSlotMountResourceV2 | null;
-
-/** Desktop mount for a digest-checked slot document. A null resource clears the frame. */
 export function DesktopSignedBusinessMount({
   resource,
+  generationId,
+  locale,
   onAction,
-}: {
-  resource: Resource;
-  onAction?: (id: string, payload?: Record<string, unknown>) => void;
-}) {
+}: Pick<SignedMountProps, 'resource' | 'locale' | 'onAction'> & { generationId?: string }) {
+  if (!resource) return null;
+  const labels = marketText(locale || document.documentElement.lang || navigator.language);
   return (
     <SignedSlotMountV2
-      resource={resource}
-      target="desktop-renderer"
       slotId="desktop-signed"
       title="desktop-signed-business"
+      testId="desktop-signed-business"
+      resource={resource}
+      target="desktop-renderer"
+      generationId={generationId ?? resource.digest}
+      locale={locale}
       onAction={onAction}
+      loading={labels.loadingDetail}
+      unavailable={labels.rendererUnavailable}
+      retry={labels.retry}
     />
   );
 }

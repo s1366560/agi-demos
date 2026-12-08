@@ -11,7 +11,9 @@ const bytes = new TextEncoder().encode(
 
 async function digest(value: Uint8Array): Promise<string> {
   const hashed = await crypto.subtle.digest('SHA-256', value);
-  const hex = [...new Uint8Array(hashed)].map((item) => item.toString(16).padStart(2, '0')).join('');
+  const hex = [...new Uint8Array(hashed)]
+    .map((item) => item.toString(16).padStart(2, '0'))
+    .join('');
   return `sha256:${hex}`;
 }
 
@@ -58,4 +60,18 @@ describe('signed slot documents', () => {
       )
     ).toBeNull();
   });
+});
+
+it('renders the exact snapshot that was hashed if the caller reuses its buffer', async () => {
+  const mutable = bytes.slice();
+  const resource = {
+    moduleRef: 'signed:sample.notes/settings',
+    digest: await digest(mutable),
+    source: 'bundle://sample.notes/ui.json',
+    target: 'web' as const,
+    bytes: mutable,
+  };
+  const pending = createVerifiedSignedSlotDocumentV2(resource, 'test-nonce');
+  mutable.fill(0);
+  expect(await pending).toContain('Save note');
 });

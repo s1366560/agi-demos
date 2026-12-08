@@ -1,79 +1,87 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { SlotFrame } from './SlotFrame';
+import type { SlotBridgeIdentityV2 } from './portProtocol';
+import {
+  createVerifiedSignedSlotDocumentV2,
+  type SignedSlotResourceV2,
+} from './signedSlotDocument';
 
-import { createVerifiedSignedSlotDocumentV2 } from './signedSlotDocument';
+export type SignedSlotMountResourceV2 = Omit<SignedSlotResourceV2, 'target'>;
 
-/** A signed slot resource without the renderer target, supplied by each host. */
-export interface SignedSlotMountResourceV2 {
-  readonly moduleRef: string;
-  readonly digest: string;
-  readonly source: string;
-  readonly bytes: Uint8Array;
+function subscribeAppearance(notify: () => void) {
+  const observer = new MutationObserver(notify);
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['lang', 'class', 'data-theme'],
+  });
+  return () => observer.disconnect();
+}
+function hostLocale() {
+  return document.documentElement.lang || navigator.language;
+}
+function hostTheme() {
+  const root = document.documentElement;
+  return root.dataset.theme === 'dark' || root.classList.contains('dark') ? 'dark' : 'light';
 }
 
 export type SignedSlotActionHandlerV2 = (id: string, payload?: Record<string, unknown>) => void;
 
-/** Mount one digest-verified signed slot document; a null resource clears the frame. */
+export interface SignedMountProps {
+  resource: SignedSlotMountResourceV2 | null;
+  target: SignedSlotResourceV2['target'];
+  slotId: string;
+  title: string;
+  testId?: string | undefined;
+  generationId?: string;
+  locale?: string | undefined;
+  onAction?: SignedSlotActionHandlerV2 | undefined;
+  loading?: string;
+  unavailable?: string;
+  retry?: string;
+}
+
 export function SignedSlotMountV2({
   resource,
   target,
   slotId,
   title,
-  onAction,
   testId,
-}: {
-  readonly resource: SignedSlotMountResourceV2 | null;
-  readonly target: 'web' | 'desktop-renderer';
-  readonly slotId: string;
-  readonly title: string;
-  readonly onAction?: SignedSlotActionHandlerV2 | undefined;
-  readonly testId?: string | undefined;
-}) {
-  const [verified, setVerified] = useState<{
-    resource: SignedSlotMountResourceV2;
-    html: string;
-  } | null>(null);
-  const frame = useRef<HTMLIFrameElement>(null);
-  useEffect(() => {
-    if (!resource || !onAction) return;
-    const receive = (event: MessageEvent) => {
-      if (!frame.current || event.source !== frame.current.contentWindow || event.origin !== 'null')
-        return;
-      const message = event.data;
-      if (
-        message?.source === 'memstack-plugin-slot' &&
-        message.type === 'slot:action' &&
-        message.action?.type === 'plugin.ui' &&
-        typeof message.action.id === 'string' &&
-        (message.action.payload === undefined ||
-          (message.action.payload !== null &&
-            typeof message.action.payload === 'object' &&
-            !Array.isArray(message.action.payload)))
-      ) {
-        if (message.action.payload === undefined) onAction(message.action.id);
-        else onAction(message.action.id, message.action.payload);
-      }
-    };
-    window.addEventListener('message', receive);
-    return () => window.removeEventListener('message', receive);
-  }, [resource, onAction]);
-  useEffect(() => {
-    let cancelled = false;
-    if (resource === null) return;
-    void createVerifiedSignedSlotDocumentV2({ ...resource, target }, slotId).then((html) => {
-      if (!cancelled && html !== null) setVerified({ resource, html });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [resource, target, slotId]);
-  if (!verified || verified.resource !== resource) return null;
+  generationId,
+  locale,
+  onAction,
+  loading,
+  unavailable,
+  retry,
+}: SignedMountProps) {
+  const language = useSyncExternalStore(subscribeAppearance, hostLocale);
+  const theme = useSyncExternalStore(subscribeAppearance, hostTheme);
+  const appearance = useMemo(
+    () => ({ locale: locale || language, theme }),
+    [locale, language, theme]
+  );
+  const loadDocument = useCallback(
+    (identity: SlotBridgeIdentityV2) =>
+      resource && createVerifiedSignedSlotDocumentV2({ ...resource, target }, identity),
+    [resource, target]
+  );
+  if (!resource) return null;
   return (
-    <iframe
-      ref={frame}
+    <SlotFrame
+      slotId={resource.moduleRef}
+      mountId={slotId}
+      generationId={generationId ?? resource.digest}
+      loadDocument={loadDocument}
       title={title}
-      data-testid={testId}
-      sandbox="allow-scripts"
-      srcDoc={verified.html}
+      testId={testId}
+      initPayload={appearance}
+      loading={loading}
+      fallback={unavailable ?? title}
+      retryLabel={retry}
+      onAction={(action) => {
+        if (action.type !== 'plugin.ui') return;
+        if (action.payload === undefined) onAction?.(action.id);
+        else onAction?.(action.id, action.payload);
+      }}
     />
   );
 }
