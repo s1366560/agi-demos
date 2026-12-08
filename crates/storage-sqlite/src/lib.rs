@@ -21,8 +21,8 @@ pub use schedule_store::{SqliteScheduleStore, StoredScheduleRow};
 pub use session_store::{SessionSearchHit, SqliteSessionHeader, SqliteSessionStore};
 pub use spill_store::SqliteSpillStore;
 pub use state_store::{
-    SqliteStateStore, StoredDeliverableRow, StoredGoalRow, StoredPlanRow, StoredSettingRow,
-    StoredTodosRow, StoredWorkflowRow, StoredWorkflowRunRow,
+    SqliteStateStore, StoredAuditRow, StoredDeliverableRow, StoredGoalRow, StoredPlanRow,
+    StoredSettingRow, StoredTodosRow, StoredWorkflowRow, StoredWorkflowRunRow,
 };
 
 /// Single-file embedded SQLite database exposing every core storage port.

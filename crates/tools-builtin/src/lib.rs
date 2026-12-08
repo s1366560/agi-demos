@@ -7,15 +7,18 @@ pub mod memory_tools;
 pub mod path_guard;
 pub mod presenters;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
-use agistack_core::ports::{CoreError, CoreResult, GraphStore, MemoryRepository, ToolHost};
+use agistack_core::ports::{
+    CoreError, CoreResult, EmbeddingPort, GraphStore, MemoryRepository, ToolHost, VectorIndexPort,
+};
 use agistack_core::tool_definition::ToolDefinition;
 use async_trait::async_trait;
 use serde_json::json;
 
+pub use exec_tools::{SandboxBackendMode, DEFAULT_DOCKER_SANDBOX_IMAGE};
 pub use presenters::BuiltinToolPresenter;
 
 /// Strictly read-only tools safe for concurrent parallel execution.
@@ -30,29 +33,47 @@ pub const CONCURRENCY_SAFE_BUILTIN_TOOLS: &[&str] = &[
     "graph_query",
 ];
 
-/// First-party `ToolHost` rooted at `workspace_root` with optional Memory/Graph stores.
+/// First-party `ToolHost` rooted at `workspace_root` with optional Memory/Vector/Graph stores.
 #[derive(Clone)]
 pub struct BuiltinToolsHost {
-    workspace_root: PathBuf,
+    workspace_root: Arc<RwLock<PathBuf>>,
     project_id: String,
     memories: Option<Arc<dyn MemoryRepository>>,
+    vectors: Option<Arc<dyn VectorIndexPort>>,
+    embedder: Option<Arc<dyn EmbeddingPort>>,
     graph: Option<Arc<dyn GraphStore>>,
     allow_network: Arc<AtomicBool>,
+    sandbox_backend: Arc<RwLock<SandboxBackendMode>>,
+    docker_image: Arc<RwLock<String>>,
 }
 
 impl BuiltinToolsHost {
     pub fn new(workspace_root: impl Into<PathBuf>, project_id: impl Into<String>) -> Self {
         Self {
-            workspace_root: workspace_root.into(),
+            workspace_root: Arc::new(RwLock::new(workspace_root.into())),
             project_id: project_id.into(),
             memories: None,
+            vectors: None,
+            embedder: None,
             graph: None,
             allow_network: Arc::new(AtomicBool::new(false)),
+            sandbox_backend: Arc::new(RwLock::new(SandboxBackendMode::Local)),
+            docker_image: Arc::new(RwLock::new(DEFAULT_DOCKER_SANDBOX_IMAGE.to_string())),
         }
     }
 
     pub fn with_memory_repo(mut self, repo: Arc<dyn MemoryRepository>) -> Self {
         self.memories = Some(repo);
+        self
+    }
+
+    pub fn with_vector_index(mut self, vectors: Arc<dyn VectorIndexPort>) -> Self {
+        self.vectors = Some(vectors);
+        self
+    }
+
+    pub fn with_embedder(mut self, embedder: Arc<dyn EmbeddingPort>) -> Self {
+        self.embedder = Some(embedder);
         self
     }
 
@@ -74,8 +95,46 @@ impl BuiltinToolsHost {
         self.allow_network.load(Ordering::Relaxed)
     }
 
-    pub fn workspace_root(&self) -> &std::path::Path {
-        &self.workspace_root
+    pub fn set_sandbox_backend(&self, mode: SandboxBackendMode) {
+        if let Ok(mut guard) = self.sandbox_backend.write() {
+            *guard = mode;
+        }
+    }
+
+    pub fn sandbox_backend(&self) -> SandboxBackendMode {
+        self.sandbox_backend
+            .read()
+            .map(|g| *g)
+            .unwrap_or(SandboxBackendMode::Local)
+    }
+
+    pub fn set_docker_image(&self, image: impl Into<String>) {
+        let trimmed = image.into().trim().to_string();
+        if !trimmed.is_empty() {
+            if let Ok(mut guard) = self.docker_image.write() {
+                *guard = trimmed;
+            }
+        }
+    }
+
+    pub fn docker_image(&self) -> String {
+        self.docker_image
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| DEFAULT_DOCKER_SANDBOX_IMAGE.to_string())
+    }
+
+    pub fn set_workspace_root(&self, root: impl AsRef<Path>) {
+        if let Ok(mut guard) = self.workspace_root.write() {
+            *guard = root.as_ref().to_path_buf();
+        }
+    }
+
+    pub fn workspace_root(&self) -> PathBuf {
+        self.workspace_root
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| PathBuf::from("."))
     }
 
     pub fn presenter() -> Arc<BuiltinToolPresenter> {
@@ -104,6 +163,7 @@ impl ToolHost for BuiltinToolsHost {
         }
         if self.graph.is_some() {
             names.push("graph_query".into());
+            names.push("graph_upsert".into());
         }
         names
     }
@@ -285,37 +345,78 @@ impl ToolHost for BuiltinToolsHost {
                     }
                 }),
             )),
+            "graph_upsert" if self.graph.is_some() => Some(ToolDefinition::new(
+                "graph_upsert",
+                "Upsert a directed entity relationship into the project knowledge graph.",
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["source", "relation", "target"],
+                    "properties": {
+                        "source": { "type": "string", "minLength": 1 },
+                        "relation": { "type": "string", "minLength": 1 },
+                        "target": { "type": "string", "minLength": 1 },
+                        "source_type": { "type": "string" },
+                        "target_type": { "type": "string" },
+                        "fact": { "type": "string" }
+                    }
+                }),
+            )),
             _ => None,
         }
     }
 
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
+        let ws = self.workspace_root();
         match tool {
-            "read" => fs_tools::tool_read(&self.workspace_root, input_json),
-            "write" => fs_tools::tool_write(&self.workspace_root, input_json),
-            "edit" => fs_tools::tool_edit(&self.workspace_root, input_json),
-            "list" => fs_tools::tool_list(&self.workspace_root, input_json),
-            "glob" => fs_tools::tool_glob(&self.workspace_root, input_json),
-            "grep" => fs_tools::tool_grep(&self.workspace_root, input_json),
-            "patch" => fs_tools::tool_patch(&self.workspace_root, input_json),
+            "read" => fs_tools::tool_read(&ws, input_json),
+            "write" => fs_tools::tool_write(&ws, input_json),
+            "edit" => fs_tools::tool_edit(&ws, input_json),
+            "list" => fs_tools::tool_list(&ws, input_json),
+            "glob" => fs_tools::tool_glob(&ws, input_json),
+            "grep" => fs_tools::tool_grep(&ws, input_json),
+            "patch" => fs_tools::tool_patch(&ws, input_json),
             "bash" => {
-                exec_tools::tool_bash(&self.workspace_root, input_json, self.allow_network()).await
+                let backend = self.sandbox_backend();
+                let image = self.docker_image();
+                exec_tools::tool_bash_with_backend(
+                    &ws,
+                    input_json,
+                    self.allow_network(),
+                    backend,
+                    &image,
+                )
+                .await
             }
-            "worktree" => exec_tools::tool_worktree(&self.workspace_root, input_json).await,
+            "worktree" => exec_tools::tool_worktree(&ws, input_json).await,
             "web_fetch" => exec_tools::tool_web_fetch(input_json).await,
             "memory_save" => {
                 let repo = self
                     .memories
                     .as_ref()
                     .ok_or_else(|| CoreError::Tool("memory store not mounted".into()))?;
-                memory_tools::tool_memory_save(&self.project_id, repo, input_json).await
+                memory_tools::tool_memory_save(
+                    &self.project_id,
+                    repo,
+                    self.vectors.as_ref(),
+                    self.embedder.as_ref(),
+                    input_json,
+                )
+                .await
             }
             "memory_search" => {
                 let repo = self
                     .memories
                     .as_ref()
                     .ok_or_else(|| CoreError::Tool("memory store not mounted".into()))?;
-                memory_tools::tool_memory_search(&self.project_id, repo, input_json).await
+                memory_tools::tool_memory_search(
+                    &self.project_id,
+                    repo,
+                    self.vectors.as_ref(),
+                    self.embedder.as_ref(),
+                    input_json,
+                )
+                .await
             }
             "graph_query" => {
                 let graph = self
@@ -323,6 +424,13 @@ impl ToolHost for BuiltinToolsHost {
                     .as_ref()
                     .ok_or_else(|| CoreError::Tool("graph store not mounted".into()))?;
                 memory_tools::tool_graph_query(&self.project_id, graph, input_json).await
+            }
+            "graph_upsert" => {
+                let graph = self
+                    .graph
+                    .as_ref()
+                    .ok_or_else(|| CoreError::Tool("graph store not mounted".into()))?;
+                memory_tools::tool_graph_upsert(&self.project_id, graph, input_json).await
             }
             _ => Err(CoreError::Tool(format!("unknown builtin tool: {tool}"))),
         }

@@ -119,16 +119,29 @@ impl Drop for TerminalInstance {
 /// Thread-safe registry of interactive local PTY terminals.
 #[derive(Clone)]
 pub struct TerminalManager {
-    workspace_root: PathBuf,
+    workspace_root: Arc<RwLock<PathBuf>>,
     sessions: Arc<RwLock<BTreeMap<String, Arc<TerminalInstance>>>>,
 }
 
 impl TerminalManager {
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
-            workspace_root: workspace_root.into(),
+            workspace_root: Arc::new(RwLock::new(workspace_root.into())),
             sessions: Arc::new(RwLock::new(BTreeMap::new())),
         }
+    }
+
+    pub fn set_workspace_root(&self, workspace_root: impl AsRef<Path>) {
+        if let Ok(mut guard) = self.workspace_root.write() {
+            *guard = workspace_root.as_ref().to_path_buf();
+        }
+    }
+
+    pub fn workspace_root(&self) -> PathBuf {
+        self.workspace_root
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| PathBuf::from("."))
     }
 
     pub fn list(&self) -> Vec<TerminalSessionInfo> {
@@ -144,7 +157,8 @@ impl TerminalManager {
         cols: u16,
         rows: u16,
     ) -> CoreResult<TerminalSessionInfo> {
-        let cwd = resolve_terminal_cwd(&self.workspace_root, cwd_override)?;
+        let ws = self.workspace_root();
+        let cwd = resolve_terminal_cwd(&ws, cwd_override)?;
         let shell = std::env::var("SHELL")
             .ok()
             .filter(|s| Path::new(s).is_file())

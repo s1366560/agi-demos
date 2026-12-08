@@ -11,6 +11,8 @@ name = "agistack-host"
 path = "src/main.rs"
 
 [dependencies]
+agistack-adapters-browser = { path = "../../crates/adapters-browser" }
+agistack-adapters-cua = { path = "../../crates/adapters-cua" }
 agistack-api = { path = "../../crates/api" }
 agistack-core = { path = "../../crates/core" }
 agistack-harness = { path = "../../crates/harness" }
@@ -19,6 +21,7 @@ agistack-lsp = { path = "../../crates/lsp" }
 agistack-mcp = { path = "../../crates/mcp" }
 agistack-ptc-wasm = { path = "../../crates/ptc-wasm" }
 agistack-runtime = { path = "../../crates/runtime" }
+agistack-sandbox-docker = { path = "../../crates/sandbox-docker" }
 agistack-schedule = { path = "../../crates/schedule" }
 agistack-storage-graph = { path = "../../crates/storage-graph" }
 agistack-storage-pg = { path = "../../crates/storage-pg" }

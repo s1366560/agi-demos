@@ -13,6 +13,7 @@ agistack-harness = { path = "../harness" }
 agistack-llm = { path = "../llm" }
 agistack-mcp = { path = "../mcp" }
 agistack-vault-auth = { path = "../vault-auth" }
+async-trait.workspace = true
 axum = { version = "0.8", features = ["ws", "macros"] }
 base64 = "0.22"
 futures.workspace = true
@@ -26,6 +27,5 @@ ts-rs = { version = "10", features = ["serde-json-impl"] }
 uuid.workspace = true
 
 [dev-dependencies]
-async-trait.workspace = true
 agistack-adapters-mem = { path = "../adapters-mem" }
 tower = { version = "0.5", features = ["util"] }

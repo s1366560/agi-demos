@@ -24,6 +24,19 @@ struct VerdictArgs {
     rationale: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct SupervisorAuditRecord {
+    pub agent_id: String,
+    pub trigger_reason: String,
+    pub round: u64,
+    pub health: Health,
+    pub next: NextAction,
+    pub rationale: String,
+    pub latency_ms: u64,
+}
+
+pub type SupervisorAuditHook = Arc<dyn Fn(&SupervisorAuditRecord) + Send + Sync>;
+
 /// Agent-First supervisor that delegates every semantic verdict (`healthy |
 /// stalled | looping | goal_drift`) and next action (`continue | reassign |
 /// escalate`) to a structured LLM tool-call rather than hardcoded heuristics.
@@ -31,6 +44,7 @@ pub struct LlmSupervisor {
     agent_id: String,
     model: Arc<dyn SurfaceModelPort>,
     header: EpochHeader,
+    audit_hook: Option<SupervisorAuditHook>,
 }
 
 impl LlmSupervisor {
@@ -43,7 +57,13 @@ impl LlmSupervisor {
             agent_id: agent_id.into(),
             model,
             header,
+            audit_hook: None,
         }
+    }
+
+    pub fn with_audit_hook(mut self, hook: SupervisorAuditHook) -> Self {
+        self.audit_hook = Some(hook);
+        self
     }
 
     pub fn verdict_tool_definition() -> ToolDefinition {
@@ -153,6 +173,17 @@ impl SupervisorPort for LlmSupervisor {
             latency_ms = latency_ms,
             "supervisor judgment recorded"
         );
+        if let Some(hook) = &self.audit_hook {
+            hook(&SupervisorAuditRecord {
+                agent_id: self.agent_id.clone(),
+                trigger_reason: format!("{reason:?}"),
+                round,
+                health: verdict.health,
+                next: verdict.next,
+                rationale: verdict.rationale.clone(),
+                latency_ms,
+            });
+        }
 
         Ok(verdict)
     }

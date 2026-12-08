@@ -107,8 +107,9 @@ async fn search_workspace_files(
     let Some(svc) = &state.workspace_changes else {
         return Json(Vec::new());
     };
+    let ws = svc.workspace_root();
     let rows = list_workspace_files(
-        svc.workspace_root(),
+        &ws,
         query.q.as_deref().unwrap_or(""),
         query.limit.unwrap_or(50),
     );
@@ -163,7 +164,8 @@ async fn test_llm_connection(
         });
     }
 
-    let vault_key = format!("llm.{provider}.api_key");
+    let vault_key_primary = format!("provider:{provider}:api_key");
+    let vault_key_legacy = format!("llm.{provider}.api_key");
     let key = req
         .api_key
         .as_deref()
@@ -174,7 +176,12 @@ async fn test_llm_connection(
             state
                 .vault
                 .as_deref()
-                .and_then(|v| v.get(&vault_key).ok().flatten())
+                .and_then(|v| {
+                    v.get(&vault_key_primary)
+                        .ok()
+                        .flatten()
+                        .or_else(|| v.get(&vault_key_legacy).ok().flatten())
+                })
                 .filter(|k| !k.trim().is_empty())
         })
         .or_else(|| match provider.as_str() {

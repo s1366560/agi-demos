@@ -1,0 +1,318 @@
+//! Agent-First Session Memory & Knowledge Graph Distillation + Telemetry Aggregation.
+//!
+//! Strictly obeys the Agent-First invariant: subjective extraction of what facts
+//! or relationships merit long-term storage is NEVER performed by regex or
+//! keyword heuristics — it is delegated to the active model via structured tool
+//! calls (`memory_save`, `graph_upsert`, `skip_distillation`) with full audit logging.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use agistack_core::agent::loop_driver::ModelStepRequest;
+use agistack_core::agent::session::{
+    ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, SessionEventPayload,
+};
+use agistack_core::ports::{CoreResult, ToolHost};
+use agistack_core::tool_definition::ToolDefinition;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::audit_log::AuditRecordInput;
+use crate::session_actor::HarnessRuntime;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DistillOutcome {
+    pub session_id: String,
+    pub memories_saved: usize,
+    pub graph_edges_upserted: usize,
+    pub skipped: bool,
+    pub rationale: String,
+    pub latency_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetrySummary {
+    pub total_sessions: usize,
+    pub total_turns: u32,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub kv_cache_hit_rate: f64,
+    pub audit_events_count: usize,
+    pub dynamic_providers: Vec<String>,
+}
+
+fn skip_distillation_tool() -> ToolDefinition {
+    ToolDefinition::new(
+        "skip_distillation",
+        "Explicitly declare that this transcript contains no durable facts worth saving to long-term memory.",
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rationale"],
+            "properties": {
+                "rationale": { "type": "string", "minLength": 1 }
+            }
+        }),
+    )
+}
+
+impl HarnessRuntime {
+    /// Invoke the active model with structured `memory_save`, `graph_upsert`, and
+    /// `skip_distillation` tools to distill durable facts from `session_id` into
+    /// project memory & knowledge graph, recording an Agent-First audit entry.
+    pub async fn distill_session_memory(&self, session_id: &str) -> CoreResult<DistillOutcome> {
+        let started = Instant::now();
+        let log = self.load_session(session_id).await?;
+
+        let mut lines = Vec::new();
+        for ev in log.iter_events() {
+            match &ev.payload {
+                SessionEventPayload::UserMessage { content, .. } => {
+                    let txt = flatten_text(content);
+                    if !txt.is_empty() {
+                        lines.push(format!("[User #{}] {txt}", ev.seq));
+                    }
+                }
+                SessionEventPayload::AssistantMessage { content, .. } => {
+                    let txt = flatten_text(content);
+                    if !txt.is_empty() {
+                        lines.push(format!("[Assistant #{}] {txt}", ev.seq));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if lines.len() > 24 {
+            let start = lines.len() - 24;
+            lines = lines.split_off(start);
+        }
+        if lines.is_empty() {
+            let outcome = DistillOutcome {
+                session_id: session_id.to_string(),
+                memories_saved: 0,
+                graph_edges_upserted: 0,
+                skipped: true,
+                rationale: "Session transcript has no user/assistant messages to distill.".into(),
+                latency_ms: started.elapsed().as_millis() as u64,
+            };
+            self.audit.record(AuditRecordInput {
+                kind: "memory_distill".into(),
+                session_id: Some(session_id.to_string()),
+                agent_id: "memory-distiller".into(),
+                tool_name: "skip_distillation".into(),
+                verdict: "skipped_empty".into(),
+                rationale: outcome.rationale.clone(),
+                latency_ms: outcome.latency_ms,
+                payload: json!({ "memories_saved": 0, "graph_edges_upserted": 0 }),
+            });
+            return Ok(outcome);
+        }
+
+        // Gather real `memory_save` and `graph_upsert` definitions from mounted providers.
+        let providers = self.all_tool_providers();
+        let mut tools = Vec::new();
+        let mut mem_provider: Option<Arc<dyn ToolHost>> = None;
+        let mut graph_provider: Option<Arc<dyn ToolHost>> = None;
+
+        for p in &providers {
+            if mem_provider.is_none() {
+                if let Some(def) = p.tool_definition("memory_save") {
+                    tools.push(def);
+                    mem_provider = Some(Arc::clone(p));
+                }
+            }
+            if graph_provider.is_none() {
+                if let Some(def) = p.tool_definition("graph_upsert") {
+                    tools.push(def);
+                    graph_provider = Some(Arc::clone(p));
+                }
+            }
+        }
+        tools.push(skip_distillation_tool());
+
+        let (provider, model_name) = self.current_provider_model();
+        let model = self.active_model();
+        let header = EpochHeader {
+            provider,
+            model: model_name,
+            reasoning_effort: None,
+            max_tokens: Some(1024),
+            tool_names: tools.iter().map(|t| t.name.clone()).collect(),
+        };
+
+        let messages = vec![
+            DerivedModelMessage {
+                seq: 0,
+                role: DerivedRole::System,
+                content: vec![ContentBlock::Text {
+                    text: "You are an Agent-First memory distiller. Inspect the session transcript and call `memory_save` for durable architectural decisions, preferences, or facts, and `graph_upsert` for structured entity relationships. If nothing merits long-term storage, call `skip_distillation` with your rationale.".into(),
+                }],
+                tool_calls: vec![],
+                call_id: None,
+                is_error: false,
+            },
+            DerivedModelMessage {
+                seq: 1,
+                role: DerivedRole::User,
+                content: vec![ContentBlock::Text {
+                    text: format!("Session `{session_id}` transcript:\n\n{}", lines.join("\n")),
+                }],
+                tool_calls: vec![],
+                call_id: None,
+                is_error: false,
+            },
+        ];
+
+        let req = ModelStepRequest {
+            header: &header,
+            messages: &messages,
+            tools: &tools,
+            cache_hints: Vec::new(),
+            turn: 1,
+            step: 1,
+        };
+        let step_out = model.stream_step(&req, &|_| {}, None).await?;
+
+        let mut memories_saved = 0usize;
+        let mut graph_edges_upserted = 0usize;
+        let mut skipped = false;
+        let mut rationale = String::new();
+
+        for call in &step_out.tool_calls {
+            match call.name.as_str() {
+                "memory_save" => {
+                    if let Some(host) = &mem_provider {
+                        if host.call("memory_save", &call.raw_arguments).await.is_ok() {
+                            memories_saved += 1;
+                        }
+                    }
+                }
+                "graph_upsert" => {
+                    if let Some(host) = &graph_provider {
+                        if host.call("graph_upsert", &call.raw_arguments).await.is_ok() {
+                            graph_edges_upserted += 1;
+                        }
+                    }
+                }
+                "skip_distillation" => {
+                    skipped = true;
+                    if let Ok(v) = serde_json::from_str::<Value>(&call.raw_arguments) {
+                        if let Some(r) = v.get("rationale").and_then(Value::as_str) {
+                            rationale = r.to_string();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if rationale.is_empty() {
+            if memories_saved > 0 || graph_edges_upserted > 0 {
+                rationale = format!(
+                    "Distilled {memories_saved} memories and {graph_edges_upserted} graph relationships via structured tool calls."
+                );
+            } else {
+                skipped = true;
+                rationale = flatten_text(&step_out.content);
+                if rationale.is_empty() {
+                    rationale = "Model emitted no distillation tool calls.".into();
+                }
+            }
+        }
+
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let verdict = if skipped && memories_saved == 0 && graph_edges_upserted == 0 {
+            "skipped".to_string()
+        } else {
+            format!("saved:{memories_saved},edges:{graph_edges_upserted}")
+        };
+        self.audit.record(AuditRecordInput {
+            kind: "memory_distill".into(),
+            session_id: Some(session_id.to_string()),
+            agent_id: "memory-distiller".into(),
+            tool_name: if skipped && memories_saved == 0 && graph_edges_upserted == 0 {
+                "skip_distillation".into()
+            } else {
+                "memory_save+graph_upsert".into()
+            },
+            verdict,
+            rationale: rationale.clone(),
+            latency_ms,
+            payload: json!({
+                "memories_saved": memories_saved,
+                "graph_edges_upserted": graph_edges_upserted,
+                "skipped": skipped,
+            }),
+        });
+
+        Ok(DistillOutcome {
+            session_id: session_id.to_string(),
+            memories_saved,
+            graph_edges_upserted,
+            skipped,
+            rationale,
+            latency_ms,
+        })
+    }
+
+    /// Aggregate KV-cache hit rate, token consumption, audit count, and mounted
+    /// optional tool providers across persisted sessions.
+    pub async fn telemetry_summary(&self) -> CoreResult<TelemetrySummary> {
+        let session_ids = self.persistence.list_session_ids().await?;
+        let mut total_turns = 0u32;
+        let mut prompt_tokens = 0u64;
+        let mut completion_tokens = 0u64;
+        let mut cached_tokens = 0u64;
+        let mut cache_write_tokens = 0u64;
+
+        for sid in session_ids.iter().take(100) {
+            if let Ok(snap) = self.snapshot(sid).await {
+                total_turns = total_turns.saturating_add(snap.current_turn);
+                prompt_tokens = prompt_tokens.saturating_add(snap.total_usage.prompt_tokens);
+                completion_tokens =
+                    completion_tokens.saturating_add(snap.total_usage.completion_tokens);
+                cached_tokens = cached_tokens.saturating_add(snap.total_usage.cached_tokens);
+                cache_write_tokens =
+                    cache_write_tokens.saturating_add(snap.total_usage.cache_write_tokens);
+            }
+        }
+
+        let denom = if cached_tokens > prompt_tokens {
+            prompt_tokens.saturating_add(cached_tokens)
+        } else {
+            prompt_tokens
+        };
+        let kv_cache_hit_rate = if denom == 0 {
+            0.0
+        } else {
+            (cached_tokens as f64 / denom as f64).clamp(0.0, 1.0)
+        };
+
+        Ok(TelemetrySummary {
+            total_sessions: session_ids.len(),
+            total_turns,
+            prompt_tokens,
+            completion_tokens,
+            cached_tokens,
+            cache_write_tokens,
+            kv_cache_hit_rate,
+            audit_events_count: self.audit.count(),
+            dynamic_providers: self.list_dynamic_tool_providers(),
+        })
+    }
+}
+
+fn flatten_text(blocks: &[ContentBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}

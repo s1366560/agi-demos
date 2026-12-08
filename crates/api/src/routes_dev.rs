@@ -63,6 +63,7 @@ pub fn dev_api_routes() -> Router<ApiState> {
         .route("/workflows", get(list_workflows).post(register_workflow))
         .route("/workflows/{id}/run", post(run_workflow))
         .merge(workspace_api_routes())
+        .merge(crate::routes_stage5::stage5_api_routes())
 }
 
 async fn get_session_mode(

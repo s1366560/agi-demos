@@ -95,6 +95,7 @@ pub struct HarnessRuntime {
     pub(crate) ptc: Option<Arc<dyn PtcRuntimePort>>,
     supervisor: Arc<Volatile<Option<Arc<dyn SupervisorPort>>>>,
     pub(crate) tool_providers: Vec<Arc<dyn ToolHost>>,
+    pub(crate) dynamic_tool_providers: Arc<RwLock<BTreeMap<String, Arc<dyn ToolHost>>>>,
     pub(crate) pipeline: Arc<ToolExecutionPipeline>,
     presets: Arc<PresetCatalog>,
     pub(crate) goals: GoalService,
@@ -107,6 +108,7 @@ pub struct HarnessRuntime {
     attachments: Option<Arc<dyn AttachmentStorePort>>,
     pub(crate) workflows: WorkflowService,
     pub(crate) project_rules: ProjectRulesCatalog,
+    pub(crate) audit: crate::audit_log::AuditLogService,
     events_tx: broadcast::Sender<HarnessEvent>,
     slots: Mutex<BTreeMap<String, Arc<SessionSlot>>>,
     self_weak: RwLock<Weak<Self>>,
@@ -151,6 +153,7 @@ impl HarnessRuntime {
             ptc: None,
             supervisor: Arc::new(Volatile::new(None)),
             tool_providers: Vec::new(),
+            dynamic_tool_providers: Arc::new(RwLock::new(BTreeMap::new())),
             pipeline: Arc::new(base_pipeline),
             presets: Arc::new(PresetCatalog::builtin_default()),
             goals: GoalService::new(),
@@ -163,6 +166,7 @@ impl HarnessRuntime {
             attachments: None,
             workflows: WorkflowService::new(),
             project_rules: ProjectRulesCatalog::new(),
+            audit: crate::audit_log::AuditLogService::new(),
             events_tx,
             slots: Mutex::new(BTreeMap::new()),
             self_weak: RwLock::new(Weak::new()),
@@ -259,6 +263,55 @@ impl HarnessRuntime {
         Ok(self)
     }
 
+    pub fn with_audit_persistence(
+        self,
+        store: Arc<dyn crate::audit_log::AuditPersistencePort>,
+    ) -> CoreResult<Self> {
+        self.audit.attach_persistence(store)?;
+        Ok(self)
+    }
+
+    /// Register or replace a named optional tool provider (`"lsp"`, `"browser"`,
+    /// `"cua"`, etc.) live without restarting the host.
+    pub fn register_dynamic_tool_provider(&self, name: impl Into<String>, host: Arc<dyn ToolHost>) {
+        if let Ok(mut guard) = self.dynamic_tool_providers.write() {
+            guard.insert(name.into(), host);
+        }
+    }
+
+    /// Unmount a previously registered dynamic tool provider by name.
+    pub fn remove_dynamic_tool_provider(&self, name: &str) -> bool {
+        self.dynamic_tool_providers
+            .write()
+            .map(|mut guard| guard.remove(name).is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn list_dynamic_tool_providers(&self) -> Vec<String> {
+        self.dynamic_tool_providers
+            .read()
+            .map(|g| g.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn all_tool_providers(&self) -> Vec<Arc<dyn ToolHost>> {
+        let mut all = self.tool_providers.clone();
+        if let Ok(guard) = self.dynamic_tool_providers.read() {
+            for host in guard.values() {
+                all.push(Arc::clone(host));
+            }
+        }
+        all
+    }
+
+    pub(crate) fn active_model(&self) -> Arc<dyn SurfaceModelPort> {
+        Arc::clone(self.model.get().as_ref())
+    }
+
+    pub fn audit(&self) -> &crate::audit_log::AuditLogService {
+        &self.audit
+    }
+
     /// Live hot-swap of active model provider, compaction summarizer mode, and
     /// Agent-First `LlmSupervisor` without restarting the host process.
     pub fn rebind_model(
@@ -282,11 +335,24 @@ impl HarnessRuntime {
                 max_tokens: Some(512),
                 tool_names: vec!["submit_supervisor_verdict".into()],
             };
-            self.supervisor.set(Some(Arc::new(LlmSupervisor::new(
-                "runtime-supervisor",
-                model,
-                header,
-            ))));
+            let audit = self.audit.clone();
+            let supervisor = LlmSupervisor::new("runtime-supervisor", model, header)
+                .with_audit_hook(Arc::new(move |rec| {
+                    audit.record(crate::audit_log::AuditRecordInput {
+                        kind: "supervisor_verdict".into(),
+                        session_id: None,
+                        agent_id: rec.agent_id.clone(),
+                        tool_name: "submit_supervisor_verdict".into(),
+                        verdict: format!("{:?}:{:?}", rec.health, rec.next),
+                        rationale: rec.rationale.clone(),
+                        latency_ms: rec.latency_ms,
+                        payload: serde_json::json!({
+                            "trigger": rec.trigger_reason,
+                            "round": rec.round,
+                        }),
+                    });
+                }));
+            self.supervisor.set(Some(Arc::new(supervisor)));
         } else {
             self.supervisor.set(None);
         }
@@ -834,8 +900,8 @@ impl HarnessRuntime {
             CompositeToolHost::new(session_id, session.clone(), Arc::clone(&self.pipeline))
                 .with_allowed_patterns(preset.allowed_tools.clone());
 
-        for provider in &self.tool_providers {
-            composite = composite.with_provider(Arc::clone(provider));
+        for provider in self.all_tool_providers() {
+            composite = composite.with_provider(provider);
         }
         composite = composite
             .with_provider(Arc::new(OrchestrationTools::new(

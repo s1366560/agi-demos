@@ -1,4 +1,13 @@
-import { app, BrowserWindow, ipcMain, session, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  type MenuItemConstructorOptions,
+  session,
+  shell,
+} from 'electron';
 import { ChildProcess, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -214,12 +223,75 @@ function createWindow(handshake: HostHandshake): void {
   mainWindow = win;
 }
 
+async function pickWorkspaceFolder(): Promise<string | null> {
+  const opts = {
+    title: 'Open AGI Stack Workspace',
+    properties: ['openDirectory' as const],
+  };
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, opts)
+    : await dialog.showOpenDialog(opts);
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+  return result.filePaths[0] ?? null;
+}
+
+function installAppMenu(): void {
+  const isMac = process.platform === 'darwin';
+  const template: MenuItemConstructorOptions[] = [
+    ...(isMac ? [{ role: 'appMenu' as const }] : []),
+    {
+      label: 'File',
+      submenu: [
+        {
+          label: 'Open Workspace...',
+          accelerator: 'CmdOrCtrl+O',
+          click: () => {
+            void pickWorkspaceFolder().then((chosen) => {
+              if (chosen && mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('desktop:workspace-picked', chosen);
+              }
+            });
+          },
+        },
+        {
+          label: 'New Session',
+          accelerator: 'CmdOrCtrl+N',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('desktop:menu-command', 'new-session');
+            }
+          },
+        },
+        {
+          label: 'Command Palette',
+          accelerator: 'CmdOrCtrl+K',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('desktop:menu-command', 'command-palette');
+            }
+          },
+        },
+        { type: 'separator' },
+        isMac ? { role: 'close' } : { role: 'quit' },
+      ],
+    },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 ipcMain.handle('desktop:get-info', (): DesktopInfo => ({
   platform: process.platform,
   appVersion: app.getVersion(),
   hostUrl: activeHandshake?.url ?? '',
   profile: activeHandshake?.profile ?? 'desktop',
 }));
+
+ipcMain.handle('desktop:pick-workspace', async (): Promise<string | null> => pickWorkspaceFolder());
 
 ipcMain.handle('desktop:open-external', async (_event, rawUrl: unknown) => {
   if (typeof rawUrl !== 'string') {
@@ -238,6 +310,7 @@ app.whenReady().then(async () => {
     const handshake = await spawnHost(ipcSecret);
     activeHandshake = handshake;
     attachIpcSecretInjector(handshake.port, ipcSecret);
+    installAppMenu();
     createWindow(handshake);
 
     app.on('activate', () => {

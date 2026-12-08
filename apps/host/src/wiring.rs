@@ -3,26 +3,25 @@
 //! full workbench state persistence), live LLM / Ollama / custom endpoint
 //! resolution (with encrypted vault persistence), and optional seams (LSP, Neo4j).
 
-use std::path::Path;
 use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_core::agent::session::EpochHeader;
-use agistack_core::ports::{CoreError, CoreResult, GraphStore, ToolHost};
+use agistack_core::ports::{CoreError, CoreResult, EmbeddingPort, GraphStore};
 use agistack_harness::{
-    AttachmentMeta, AttachmentStorePort, DeliverableItem, ExecutionMode, ManagedSchedule,
-    PersistedPlanState, PlanDocument, PlanStatus, RuntimeProfileConfig, SchedulePersistencePort,
-    SessionGoal, StatePersistencePort, TodoItem, WorkflowDefinition, WorkflowRunResult,
+    AttachmentMeta, AttachmentStorePort, AuditEntry, AuditLogService, AuditPersistencePort,
+    DeliverableItem, ExecutionMode, ManagedSchedule, PersistedPlanState, PlanDocument, PlanStatus,
+    RuntimeProfileConfig, SchedulePersistencePort, SessionGoal, StatePersistencePort, TodoItem,
+    WorkflowDefinition, WorkflowRunResult,
 };
 use agistack_llm::{
-    build_surface_model_with_media, AutoBroker, ImageBlobResolver, LlmProviderConfig, ModelTarget,
-    ModelTargetMeta,
+    build_surface_model_with_media, AutoBroker, HttpEmbeddingClient, ImageBlobResolver,
+    LlmProviderConfig, LocalHashEmbedder, ModelTarget, ModelTargetMeta,
 };
-use agistack_lsp::{LspHost, LspServerConfig};
 use agistack_schedule::ScheduleSpec;
 use agistack_storage_graph::Neo4jGraphStore;
 use agistack_storage_sqlite::{
-    SqliteAttachmentStore, SqliteScheduleStore, SqliteStateStore, StoredAttachment,
+    SqliteAttachmentStore, SqliteScheduleStore, SqliteStateStore, StoredAttachment, StoredAuditRow,
     StoredDeliverableRow, StoredGoalRow, StoredPlanRow, StoredScheduleRow, StoredWorkflowRow,
     StoredWorkflowRunRow,
 };
@@ -421,6 +420,7 @@ pub fn resolve_initial_model(
             None,
             vault,
             image_resolver.clone(),
+            None,
         ) {
             return sel;
         }
@@ -485,6 +485,7 @@ pub fn build_model_from_settings(
     supplied_api_key: Option<&str>,
     vault: Option<&ApplicationCredentialVault>,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
+    audit_log: Option<AuditLogService>,
 ) -> Result<ModelSelection, String> {
     let provider_norm = provider.trim().to_ascii_lowercase();
     let fresh_key = supplied_api_key
@@ -604,7 +605,7 @@ pub fn build_model_from_settings(
             .map_err(|e| e.to_string())?;
             Ok(("gemini".into(), model, port, true))
         }
-        "auto" => build_auto_broker(vault, image_resolver),
+        "auto" => build_auto_broker(vault, image_resolver, audit_log),
         other => Err(format!("unsupported provider '{other}'")),
     }
 }
@@ -612,6 +613,7 @@ pub fn build_model_from_settings(
 fn build_auto_broker(
     vault: Option<&ApplicationCredentialVault>,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
+    audit_log: Option<AuditLogService>,
 ) -> Result<ModelSelection, String> {
     let mut targets = Vec::new();
     let specs = [
@@ -674,34 +676,89 @@ fn build_auto_broker(
         max_tokens: Some(256),
         tool_names: vec!["route_request".into()],
     };
-    let broker = AutoBroker::new(targets, default_id)
+    let mut broker = AutoBroker::new(targets, default_id)
         .map_err(|e| e.to_string())?
         .with_router_agent(router_port, router_header);
+    if let Some(audit) = audit_log {
+        broker = broker.with_audit_hook(Arc::new(move |rec| {
+            audit.record_routing(
+                &rec.chosen_target_id,
+                &rec.rationale,
+                rec.delegated_to_router_agent,
+                rec.latency_ms,
+            );
+        }));
+    }
     Ok(("auto".into(), "auto-broker".into(), Arc::new(broker), true))
 }
 
-pub fn maybe_connect_lsp(workspace: &Path) -> Option<Arc<dyn ToolHost>> {
-    let command = std::env::var("AGISTACK_LSP_COMMAND")
-        .ok()
-        .filter(|s| !s.trim().is_empty())?;
-    let args = std::env::var("AGISTACK_LSP_ARGS")
-        .ok()
-        .map(|raw| raw.split_whitespace().map(str::to_string).collect())
-        .unwrap_or_default();
-    let language_id = std::env::var("AGISTACK_LSP_LANGUAGE").unwrap_or_else(|_| "rust".to_string());
-    match LspHost::new(LspServerConfig {
-        language_id,
-        command,
-        args,
-        workspace_root: workspace.to_path_buf(),
-        request_timeout_ms: 15_000,
-    }) {
-        Ok(host) => Some(Arc::new(host) as Arc<dyn ToolHost>),
-        Err(err) => {
-            tracing::warn!(error = %err, "LSP host initialization skipped");
-            None
+/// Bridges `SqliteStateStore::insert_audit_event/load_audit_events` into
+/// `agistack_harness::AuditPersistencePort`.
+pub struct SqliteAuditAdapter(pub SqliteStateStore);
+
+impl AuditPersistencePort for SqliteAuditAdapter {
+    fn save_audit_entry(&self, entry: &AuditEntry) -> CoreResult<()> {
+        self.0.insert_audit_event(&StoredAuditRow {
+            id: entry.id.clone(),
+            kind: entry.kind.clone(),
+            session_id: entry.session_id.clone(),
+            agent_id: entry.agent_id.clone(),
+            tool_name: entry.tool_name.clone(),
+            verdict: entry.verdict.clone(),
+            rationale: entry.rationale.clone(),
+            latency_ms: entry.latency_ms,
+            payload_json: entry.payload.to_string(),
+            created_at_ms: entry.created_at_ms,
+        })
+    }
+
+    fn load_audit_entries(&self, limit: usize) -> CoreResult<Vec<AuditEntry>> {
+        let rows = self.0.load_audit_events(None, None, limit)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| AuditEntry {
+                id: r.id,
+                kind: r.kind,
+                session_id: r.session_id,
+                agent_id: r.agent_id,
+                tool_name: r.tool_name,
+                verdict: r.verdict,
+                rationale: r.rationale,
+                latency_ms: r.latency_ms,
+                payload: serde_json::from_str(&r.payload_json)
+                    .unwrap_or_else(|_| serde_json::json!({})),
+                created_at_ms: r.created_at_ms,
+            })
+            .collect())
+    }
+}
+
+/// Construct the local-first `EmbeddingPort`: uses Ollama/OpenAI HTTP embeddings
+/// when `AGISTACK_EMBED_URL` or `OLLAMA_EMBED_MODEL` is configured (falling back
+/// seamlessly to `LocalHashEmbedder`), or pure offline `LocalHashEmbedder` by default.
+pub fn build_local_embedder() -> Arc<dyn EmbeddingPort> {
+    let local: Arc<dyn EmbeddingPort> = Arc::new(LocalHashEmbedder::default());
+    if let Ok(model) = std::env::var("OLLAMA_EMBED_MODEL") {
+        if !model.trim().is_empty() {
+            let base = std::env::var("OLLAMA_BASE_URL").ok();
+            if let Ok(client) = HttpEmbeddingClient::ollama(base.as_deref(), model) {
+                return Arc::new(client.with_fallback(local));
+            }
         }
     }
+    if let Ok(url) = std::env::var("AGISTACK_EMBED_URL") {
+        if !url.trim().is_empty() {
+            let key = std::env::var("AGISTACK_EMBED_API_KEY")
+                .or_else(|_| std::env::var("OPENAI_API_KEY"))
+                .unwrap_or_default();
+            let model = std::env::var("AGISTACK_EMBED_MODEL")
+                .unwrap_or_else(|_| "text-embedding-3-small".into());
+            if let Ok(client) = HttpEmbeddingClient::openai_compatible(url, key, model) {
+                return Arc::new(client.with_fallback(local));
+            }
+        }
+    }
+    local
 }
 
 pub async fn maybe_connect_neo4j() -> Option<Arc<dyn GraphStore>> {

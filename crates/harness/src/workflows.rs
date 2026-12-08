@@ -112,6 +112,14 @@ impl WorkflowService {
         svc
     }
 
+    /// Switch the workspace workflows root and rescan `.agents/workflows/*.yaml` live.
+    pub fn set_workspace_root(&self, workspace_root: &Path) -> usize {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.workspace_root = Some(workspace_root.to_path_buf());
+        }
+        self.reload()
+    }
+
     pub fn attach_persistence(
         &self,
         store: Arc<dyn crate::state_ports::StatePersistencePort>,

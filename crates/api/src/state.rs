@@ -9,6 +9,47 @@ use agistack_runtime::Context;
 use agistack_vault_auth::{
     verify_api_key_hash, verify_session_token, ApplicationCredentialVault, TenantRole,
 };
+use async_trait::async_trait;
+
+#[derive(Debug, Clone, Default)]
+pub struct HostCapabilitiesSnapshot {
+    pub lsp_active: bool,
+    pub lsp_language: Option<String>,
+    pub lsp_command: Option<String>,
+    pub detected_languages: Vec<String>,
+    pub docker_available: bool,
+    pub sandbox_backend: String,
+    pub browser_mounted: bool,
+    pub cua_mounted: bool,
+    pub vector_index_enabled: bool,
+    pub dynamic_providers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceInfoSnapshot {
+    pub current_root: String,
+    pub recent_workspaces: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkspaceSwitchOutcome {
+    pub current_root: String,
+    pub recent_workspaces: Vec<String>,
+    pub skills_count: usize,
+    pub workflows_count: usize,
+    pub rules_count: usize,
+    pub lsp_active: bool,
+    pub lsp_language: Option<String>,
+}
+
+/// Host-level control hook bridging `agistack-api` to runtime capabilities
+/// (LSP auto-detect, Docker daemon check, Browser/CUA mount state, multi-workspace switch).
+#[async_trait]
+pub trait HostControlPort: Send + Sync {
+    async fn capabilities(&self) -> HostCapabilitiesSnapshot;
+    fn workspace_info(&self) -> WorkspaceInfoSnapshot;
+    async fn switch_workspace(&self, path: &str) -> Result<WorkspaceSwitchOutcome, String>;
+}
 
 #[derive(Clone)]
 pub struct ApiState {
@@ -22,6 +63,7 @@ pub struct ApiState {
     pub worktrees: Option<WorktreeService>,
     pub terminals: Option<TerminalManager>,
     pub vault: Option<Arc<ApplicationCredentialVault>>,
+    pub host_control: Option<Arc<dyn HostControlPort>>,
     /// Required bearer/IPC token for desktop mode (`--profile desktop`).
     pub ipc_secret: Option<String>,
     /// When true in cloud mode, enforces signed HMAC session tokens or `as_sk_` API keys.
@@ -43,6 +85,7 @@ impl ApiState {
             worktrees: None,
             terminals: None,
             vault: None,
+            host_control: None,
             ipc_secret: None,
             require_auth: false,
             jwt_secret: b"agistack-dev-signing-secret-change-me".to_vec(),
@@ -82,6 +125,11 @@ impl ApiState {
 
     pub fn with_vault(mut self, vault: Arc<ApplicationCredentialVault>) -> Self {
         self.vault = Some(vault);
+        self
+    }
+
+    pub fn with_host_control(mut self, ctrl: Arc<dyn HostControlPort>) -> Self {
+        self.host_control = Some(ctrl);
         self
     }
 

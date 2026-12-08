@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
+  Cpu,
   FileCode2,
   Plug,
   Plus,
@@ -13,6 +14,7 @@ import {
 
 import { apiClient } from '@/services/apiClient';
 
+import type { CapabilitiesStatusDto } from '@/generated/CapabilitiesStatusDto';
 import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
 import type { ProjectRuleDto } from '@/generated/ProjectRuleDto';
 import type { SettingsNamespaceDto } from '@/generated/SettingsNamespaceDto';
@@ -31,6 +33,7 @@ export function McpSettingsPanel(): React.JSX.Element {
   const [namespaces, setNamespaces] = useState<SettingsNamespaceDto[]>([]);
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
   const [rules, setRules] = useState<ProjectRuleDto[]>([]);
+  const [capabilities, setCapabilities] = useState<CapabilitiesStatusDto | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>({});
   const [status, setStatus] = useState<string | null>(null);
   const [rescanBusy, setRescanBusy] = useState(false);
@@ -47,16 +50,18 @@ export function McpSettingsPanel(): React.JSX.Element {
 
   const load = useCallback(async () => {
     try {
-      const [srv, cfg, sk, rl] = await Promise.all([
+      const [srv, cfg, sk, rl, cap] = await Promise.all([
         apiClient.listMcpServers(),
         apiClient.listSettings(),
         apiClient.listSkills().catch(() => [] as SkillSummaryDto[]),
         apiClient.listProjectRules().catch(() => [] as ProjectRuleDto[]),
+        apiClient.getCapabilities().catch(() => null),
       ]);
       setServers(srv);
       setNamespaces(cfg);
       setSkills(sk);
       setRules(rl);
+      setCapabilities(cap);
       const initialDrafts: Record<string, Record<string, unknown>> = {};
       for (const ns of cfg) {
         initialDrafts[ns.namespace] = { ...ns.current_value };
@@ -86,6 +91,7 @@ export function McpSettingsPanel(): React.JSX.Element {
       const updated = await apiClient.updateSettings(namespace, drafts[namespace] ?? {});
       setDrafts((prev) => ({ ...prev, [namespace]: updated }));
       setStatus(`Updated "${namespace}" live without restart.`);
+      apiClient.getCapabilities().then(setCapabilities).catch(() => null);
     } catch (err) {
       setStatus(`Update failed: ${String(err)}`);
     }
@@ -193,6 +199,35 @@ export function McpSettingsPanel(): React.JSX.Element {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {status && <div className="pill ok">{status}</div>}
+
+      {capabilities && (
+        <div className="card" data-testid="capabilities-summary">
+          <div className="card-title">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Cpu size={15} />
+              Runtime Capabilities &amp; Sandbox Status
+            </span>
+            <span className="pill">{capabilities.sandbox_backend} sandbox</span>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <span className={capabilities.lsp_active ? 'pill ok' : 'pill'}>
+              LSP: {capabilities.lsp_active ? (capabilities.lsp_language ?? 'active') : 'idle'}
+            </span>
+            <span className={capabilities.docker_available ? 'pill ok' : 'pill'}>
+              Docker: {capabilities.docker_available ? 'available' : 'unavailable'}
+            </span>
+            <span className={capabilities.browser_mounted ? 'pill ok' : 'pill'}>
+              Browser: {capabilities.browser_mounted ? 'mounted' : 'off'}
+            </span>
+            <span className={capabilities.cua_mounted ? 'pill ok' : 'pill'}>
+              CUA: {capabilities.cua_mounted ? 'mounted' : 'off'}
+            </span>
+            <span className={capabilities.vector_index_enabled ? 'pill ok' : 'pill'}>
+              Hybrid Vector Index: {capabilities.vector_index_enabled ? 'on' : 'off'}
+            </span>
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <div className="card-title">

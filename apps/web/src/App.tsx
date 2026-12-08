@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Brain,
   CalendarClock,
   FileDiff,
@@ -19,10 +20,12 @@ import { ChatWorkbench } from '@/components/ChatWorkbench';
 import { CommandPalette, type CommandAction } from '@/components/CommandPalette';
 import { McpSettingsPanel } from '@/components/McpSettingsPanel';
 import { MemoryGraphPanel } from '@/components/MemoryGraphPanel';
+import { ObservabilityPanel } from '@/components/ObservabilityPanel';
 import { SchedulesPanel } from '@/components/SchedulesPanel';
 import { SessionSidebarList } from '@/components/SessionSidebarList';
 import { TeamBoardPanel } from '@/components/TeamBoardPanel';
 import { TerminalWorkspacesPanel } from '@/components/TerminalWorkspacesPanel';
+import { WorkspaceSwitcher } from '@/components/WorkspaceSwitcher';
 import { apiClient, AgiStackWsClient } from '@/services/apiClient';
 import { SlotHost } from '@/slots/SlotRegistry';
 import { useSessionStore } from '@/stores/sessionStore';
@@ -30,7 +33,15 @@ import { useSessionStore } from '@/stores/sessionStore';
 import type { SessionSearchHitDto } from '@/generated/SessionSearchHitDto';
 import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 
-type ActiveTab = 'chat' | 'changes' | 'terminal' | 'team' | 'memory' | 'schedules' | 'settings';
+type ActiveTab =
+  | 'chat'
+  | 'changes'
+  | 'terminal'
+  | 'team'
+  | 'memory'
+  | 'schedules'
+  | 'observability'
+  | 'settings';
 
 export function App(): React.JSX.Element {
   const [tab, setTab] = useState<ActiveTab>('chat');
@@ -257,6 +268,19 @@ export function App(): React.JSX.Element {
     setTab('chat');
   }, [addSession, refreshSummaries, selectAndHydrate, selectedPresetId]);
 
+  useEffect(() => {
+    const unsub = window.agistackDesktop?.onMenuCommand?.((cmd) => {
+      if (cmd === 'new-session') {
+        void handleNewSession();
+      } else if (cmd === 'command-palette') {
+        setPaletteOpen(true);
+      }
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [handleNewSession]);
+
   const handleRenameSession = async (sessionId: string, nextTitle: string): Promise<void> => {
     try {
       await apiClient.renameSession(sessionId, { title: nextTitle });
@@ -448,6 +472,13 @@ export function App(): React.JSX.Element {
         run: () => setTab('schedules'),
       },
       {
+        id: 'tab-observability',
+        group: 'Navigate',
+        label: 'Observability & Audit Ledger',
+        keywords: 'telemetry cache audit capabilities distill',
+        run: () => setTab('observability'),
+      },
+      {
         id: 'tab-settings',
         group: 'Navigate',
         label: 'Skills, MCP & Settings',
@@ -490,6 +521,16 @@ export function App(): React.JSX.Element {
             {health?.profile ?? (wsConnected ? 'live' : 'offline')}
           </span>
         </div>
+
+        <WorkspaceSwitcher
+          onSwitched={(res) => {
+            setNotice(
+              `Switched workspace to ${res.current_root} (${res.skills_count} skills, ${res.workflows_count} workflows, ${res.rules_count} rules${res.lsp_active ? `, LSP: ${res.lsp_language ?? 'active'}` : ''}).`,
+            );
+            setTimeout(() => setNotice(null), 5000);
+          }}
+          onError={(msg) => setNotice(msg)}
+        />
 
         <nav className="nav-group" aria-label="Primary navigation">
           <button
@@ -539,6 +580,14 @@ export function App(): React.JSX.Element {
           >
             <CalendarClock size={15} />
             Schedules &amp; Workflows
+          </button>
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'observability' ? 'active' : ''}`}
+            onClick={() => setTab('observability')}
+          >
+            <Activity size={15} />
+            Observability &amp; Audit
           </button>
           <button
             type="button"
@@ -692,6 +741,12 @@ export function App(): React.JSX.Element {
         {tab === 'schedules' && (
           <div className="workspace-body">
             <SchedulesPanel />
+          </div>
+        )}
+
+        {tab === 'observability' && (
+          <div className="workspace-body">
+            <ObservabilityPanel />
           </div>
         )}
 

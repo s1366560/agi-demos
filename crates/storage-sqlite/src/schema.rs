@@ -210,6 +210,23 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
 
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_created
     ON workflow_runs (created_at_ms DESC);
+
+-- Durable Agent-First Audit Ledger (AutoBroker routing, LlmSupervisor verdicts, distillation, workspace switches)
+CREATE TABLE IF NOT EXISTS audit_events (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL,
+    session_id TEXT,
+    agent_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    rationale TEXT NOT NULL,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_events_created
+    ON audit_events (created_at_ms DESC);
 "#;
 
 pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {

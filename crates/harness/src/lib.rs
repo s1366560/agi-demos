@@ -1,11 +1,15 @@
 //! `agistack-harness`: unified agent orchestration harness shared across
 //! `--profile cloud`, `--profile desktop`, `--profile headless`, and `--profile acp`.
 
+pub mod acp;
 pub mod attachments;
+pub mod audit_log;
 pub mod composite_tools;
 pub mod deliverables;
+pub mod distill;
 pub mod execd_transport;
 pub mod guards;
+pub mod lsp_detect;
 pub mod orchestration;
 pub mod plan_todo;
 pub mod preset;
@@ -25,11 +29,13 @@ pub use attachments::{
     AttachmentMeta, AttachmentStorePort, LocalImageOffloadAuthority, SessionQueryTools,
     SESSION_SEARCH_TOOL,
 };
+pub use audit_log::{AuditEntry, AuditLogService, AuditPersistencePort, AuditRecordInput};
 pub use composite_tools::{CompositeToolHost, RUN_CODE_TOOL, SPILL_GREP_TOOL, SPILL_READ_TOOL};
 pub use deliverables::{
     DeliverableItem, DeliverablesService, DeliverablesTools, WorkspaceChangeEntry,
     WorkspaceChangesService, PRESENT_DELIVERABLE_TOOL,
 };
+pub use distill::{DistillOutcome, TelemetrySummary};
 pub use execd_transport::{
     build_execd_mcp_config, resolve_local_execd_binary, ExecdMountSpec, ExecdTransportMode,
     WorktreeInfo, WorktreeService,
@@ -38,6 +44,7 @@ pub use guards::{
     ApprovalDecision, ApprovalLedger, PendingApproval, PermissionPreset, PermissionPresetPolicy,
     RepeatToolReminderPolicy, TimeoutAroundMiddleware, ASK_USER_TOOL,
 };
+pub use lsp_detect::{detect_workspace_lsps, find_executable_in_path, DetectedLspSpec};
 pub use orchestration::{
     BackgroundJobInfo, GoalService, JobStatus, JobsService, ManagedSchedule, OrchestrationTools,
     SchedulePersistencePort, ScheduleService, SessionGoal,
@@ -61,7 +68,7 @@ pub use subagent_tools::{
     CoordinationTools, SubagentRunnerPort, SubagentSpawnOutcome, SPAWN_SUBAGENT_TOOL,
     TEAM_TASK_CREATE_TOOL, TEAM_TASK_LIST_TOOL, TEAM_TASK_UPDATE_TOOL,
 };
-pub use supervisor::LlmSupervisor;
+pub use supervisor::{LlmSupervisor, SupervisorAuditHook, SupervisorAuditRecord};
 pub use terminal::{TerminalManager, TerminalSessionInfo};
 pub use workflows::{
     WorkflowDefinition, WorkflowExecutorPort, WorkflowRunResult, WorkflowService, WorkflowStep,

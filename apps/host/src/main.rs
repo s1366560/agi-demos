@@ -1,20 +1,24 @@
 //! `agistack-host`: the single unified AGI Stack Rust backend binary powering
 //! `--profile cloud`, `--profile desktop`, `--profile headless`, and `--profile acp`.
 
+mod capabilities;
 mod cli;
 mod mock_model;
 mod wiring;
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agistack_api::state::HostControlPort;
 use agistack_api::{build_router, ApiState};
 use agistack_core::agent::session::SessionPersistencePort;
 use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
 use agistack_core::ports::{GraphStore, MemoryRepository, ToolHost};
+use agistack_harness::acp::run_acp_stdio;
 use agistack_harness::{
     HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog, ProjectRulesCatalog,
     ScheduleService, SkillCatalog, TerminalManager, WorkflowService, WorkspaceChangesService,
@@ -29,16 +33,20 @@ use agistack_runtime::{
 };
 use agistack_storage_pg::PgStore;
 use agistack_storage_sqlite::SqliteStore;
-use agistack_tools_builtin::{BuiltinToolsHost, CONCURRENCY_SAFE_BUILTIN_TOOLS};
+use agistack_tools_builtin::{
+    BuiltinToolsHost, SandboxBackendMode, CONCURRENCY_SAFE_BUILTIN_TOOLS,
+    DEFAULT_DOCKER_SANDBOX_IMAGE,
+};
 use agistack_vault_auth::ApplicationCredentialVault;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
+use crate::capabilities::{HostCapabilitiesController, HostCapabilitiesInit};
 use crate::cli::{HostCli, HostProfile};
 use crate::wiring::{
-    build_model_from_settings, load_runtime_profile, maybe_connect_lsp, maybe_connect_neo4j,
-    resolve_initial_model, SqliteAttachmentAdapter, SqliteScheduleAdapter, SqliteStateAdapter,
+    build_local_embedder, build_model_from_settings, load_runtime_profile, maybe_connect_neo4j,
+    resolve_initial_model, SqliteAttachmentAdapter, SqliteAuditAdapter, SqliteScheduleAdapter,
+    SqliteStateAdapter,
 };
 
 type StorageBundle = (
@@ -145,6 +153,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
             vault.as_deref(),
             Some(Arc::clone(&image_resolver)),
+            None,
         )
         .unwrap_or_else(|_| {
             resolve_initial_model(vault.as_deref(), Some(Arc::clone(&image_resolver)))
@@ -163,12 +172,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|v| v.get("timeout_ms"))
         .and_then(Value::as_u64)
         .unwrap_or(profile_cfg.sandbox.timeout_ms);
+    let initial_sandbox_backend = saved_settings
+        .get("sandbox")
+        .and_then(|v| v.get("backend"))
+        .and_then(Value::as_str)
+        .unwrap_or("local")
+        .to_string();
+    let initial_docker_image = saved_settings
+        .get("sandbox")
+        .and_then(|v| v.get("docker_image"))
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_DOCKER_SANDBOX_IMAGE)
+        .to_string();
     let initial_perm_preset = saved_settings
         .get("permissions")
         .and_then(|v| v.get("preset"))
         .and_then(Value::as_str)
         .and_then(PermissionPreset::parse)
         .unwrap_or(PermissionPreset::FullAccess);
+
+    let initial_extensions = saved_settings
+        .get("extensions")
+        .cloned()
+        .unwrap_or_else(|| {
+            json!({
+                "lsp_auto_detect": true,
+                "browser_enabled": false,
+                "browser_bridge_url": "ws://127.0.0.1:9229/api/v1/browser-bridge/ws",
+                "cua_enabled": false,
+                "cua_helper_bin": ""
+            })
+        });
+    let initial_recent_workspaces: Vec<String> = saved_settings
+        .get("workspaces")
+        .and_then(|v| v.get("recent"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
 
     // Register live Volatile<T> runtime settings exposed to Web/Desktop UI.
     let llm_cell = runtime.register_settings(SettingsNamespaceSpec {
@@ -195,16 +239,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox_cell = runtime.register_settings(SettingsNamespaceSpec {
         namespace: "sandbox".into(),
         title: "Sandbox Policy".into(),
-        description: "Local OS confinement network access and live tool execution timeout budget."
-            .into(),
+        description: "Execution sandbox backend (local OS confinement or hardened Docker), network access, Docker image, and live tool timeout budget.".into(),
         json_schema: json!({
             "type": "object",
             "properties": {
+                "backend": { "type": "string", "enum": ["local", "docker"] },
+                "docker_image": { "type": "string" },
                 "allow_network": { "type": "boolean" },
                 "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 300000 }
             }
         }),
         default_value: json!({
+            "backend": initial_sandbox_backend,
+            "docker_image": initial_docker_image,
             "allow_network": initial_allow_network,
             "timeout_ms": initial_timeout_ms
         }),
@@ -225,13 +272,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }),
         secret_fields: vec![],
     });
+    let extensions_cell = runtime.register_settings(SettingsNamespaceSpec {
+        namespace: "extensions".into(),
+        title: "Capabilities & Extensions".into(),
+        description: "On-demand LSP auto-detection, Browser Bridge adapter, and Desktop CUA helper (default OFF to keep idle RSS low).".into(),
+        json_schema: json!({
+            "type": "object",
+            "properties": {
+                "lsp_auto_detect": { "type": "boolean" },
+                "browser_enabled": { "type": "boolean" },
+                "browser_bridge_url": { "type": "string" },
+                "cua_enabled": { "type": "boolean" },
+                "cua_helper_bin": { "type": "string" }
+            }
+        }),
+        default_value: initial_extensions.clone(),
+        secret_fields: vec![],
+    });
 
+    let vector_index = Arc::new(sqlite.vectors());
+    let embedder = build_local_embedder();
     let builtin_tools = Arc::new(
         BuiltinToolsHost::new(&cli.workspace, "default")
             .with_memory_repo(Arc::clone(&memories))
-            .with_graph_store(Arc::clone(&graph)),
+            .with_graph_store(Arc::clone(&graph))
+            .with_vector_index(vector_index)
+            .with_embedder(embedder),
     );
     builtin_tools.set_allow_network(initial_allow_network);
+    builtin_tools.set_sandbox_backend(
+        SandboxBackendMode::parse(&initial_sandbox_backend).unwrap_or(SandboxBackendMode::Local),
+    );
+    builtin_tools.set_docker_image(&initial_docker_image);
 
     let mcp_manager =
         Arc::new(McpManager::new().with_config_file(cli.data_dir.join("mcp_servers.json")));
@@ -298,6 +370,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let workflows = WorkflowService::discover(&cli.workspace);
     let project_rules = ProjectRulesCatalog::discover(&cli.workspace);
 
+    let workspace_changes = WorkspaceChangesService::new(&cli.workspace);
+    let worktrees = WorktreeService::new(&cli.workspace);
+    let terminals = TerminalManager::new(&cli.workspace);
+
     let mut builder = HarnessRuntime::new(cfg, Arc::clone(&sessions), Arc::clone(&model_port))
         .with_spill(spills)
         .with_schedules(schedules)
@@ -306,6 +382,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_workflows(workflows)
         .with_project_rules(project_rules)
         .with_state_persistence(Arc::new(SqliteStateAdapter(state_store.clone())))?
+        .with_audit_persistence(Arc::new(SqliteAuditAdapter(state_store.clone())))?
         .with_tool_provider(Arc::clone(&builtin_tools) as Arc<dyn ToolHost>)
         .with_tool_provider(Arc::clone(&mcp_manager) as Arc<dyn ToolHost>)
         .with_pipeline(Arc::new(pipeline))
@@ -314,14 +391,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if profile_cfg.harness.ptc_enabled {
         builder = builder.with_ptc(ptc_runtime);
     }
-    if let Some(lsp_host) = maybe_connect_lsp(&cli.workspace) {
-        builder = builder.with_tool_provider(lsp_host);
-    }
 
     let harness = builder.into_arc();
-    if enable_llm_intel {
+    if provider_name == "auto" {
+        if let Ok((p, m, port, intel)) = build_model_from_settings(
+            "auto",
+            &model_name,
+            Some(&saved_base_url),
+            None,
+            vault.as_deref(),
+            Some(Arc::clone(&image_resolver)),
+            Some(harness.audit().clone()),
+        ) {
+            harness.rebind_model(p, m, port, intel);
+        }
+    } else if enable_llm_intel {
         harness.rebind_model(provider_name, model_name, model_port, true);
     }
+
+    let lsp_auto_init = initial_extensions
+        .get("lsp_auto_detect")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let capabilities = Arc::new(HostCapabilitiesController::new(HostCapabilitiesInit {
+        harness: Arc::clone(&harness),
+        builtin_tools: Arc::clone(&builtin_tools),
+        workspace_changes: workspace_changes.clone(),
+        worktrees: worktrees.clone(),
+        terminals: terminals.clone(),
+        state_store: state_store.clone(),
+        initial_recent: initial_recent_workspaces,
+        lsp_auto_detect: lsp_auto_init,
+        vector_index_enabled: true,
+    }));
+    capabilities.apply_extensions(&initial_extensions).await;
 
     // Bind live Volatile<T> Settings callbacks to HarnessRuntime + SQLite durability (zero restart!).
     {
@@ -344,6 +447,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 api_key,
                 v.as_deref(),
                 Some(Arc::clone(&resolver)),
+                Some(h.audit().clone()),
             ) {
                 Ok((p, m, port, intel)) => {
                     h.rebind_model(p.clone(), m.clone(), port, intel);
@@ -376,6 +480,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(allow_net) = val.get("allow_network").and_then(Value::as_bool) {
                 bt.set_allow_network(allow_net);
             }
+            if let Some(backend) = val.get("backend").and_then(Value::as_str) {
+                if let Some(mode) = SandboxBackendMode::parse(backend) {
+                    bt.set_sandbox_backend(mode);
+                }
+            }
+            if let Some(image) = val.get("docker_image").and_then(Value::as_str) {
+                bt.set_docker_image(image);
+            }
             let _ = st.save_setting(
                 "sandbox",
                 &val.to_string(),
@@ -399,10 +511,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         });
     }
+    {
+        let ctrl = Arc::clone(&capabilities);
+        let st = state_store.clone();
+        extensions_cell.subscribe(runtime.effects(), move |val| {
+            let val_owned = val.clone();
+            let _ = st.save_setting(
+                "extensions",
+                &val_owned.to_string(),
+                chrono::Utc::now().timestamp_millis(),
+            );
+            let ctrl_bg = Arc::clone(&ctrl);
+            tokio::spawn(async move {
+                ctrl_bg.apply_extensions(&val_owned).await;
+            });
+        });
+    }
 
     match cli.profile {
         HostProfile::Headless => run_headless(&cli, &harness).await?,
-        HostProfile::Acp => run_acp(&harness).await?,
+        HostProfile::Acp => run_acp_stdio(&harness).await?,
         HostProfile::Desktop | HostProfile::Cloud => {
             let _scheduler_handle = harness.start_scheduler_loop(Duration::from_secs(1));
 
@@ -417,9 +545,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .with_memories(memories)
                     .with_graph(graph)
                     .with_mcp(mcp_manager)
-                    .with_workspace_changes(WorkspaceChangesService::new(&cli.workspace))
-                    .with_worktrees(WorktreeService::new(&cli.workspace))
-                    .with_terminals(TerminalManager::new(&cli.workspace));
+                    .with_workspace_changes(workspace_changes)
+                    .with_worktrees(worktrees)
+                    .with_terminals(terminals)
+                    .with_host_control(Arc::clone(&capabilities) as Arc<dyn HostControlPort>);
             if let Some(v) = vault.clone() {
                 state = state.with_vault(v);
             }
@@ -503,71 +632,6 @@ async fn run_headless(
         if let Some(text) = res.final_text {
             println!("{text}");
         }
-    }
-    Ok(())
-}
-
-/// Minimal Agent Client Protocol (ACP) JSON-RPC stdio host mode.
-async fn run_acp(harness: &Arc<HarnessRuntime>) -> Result<(), Box<dyn std::error::Error>> {
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut stdout = tokio::io::stdout();
-
-    while let Some(line) = lines.next_line().await? {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        let Some(id) = req.get("id").cloned() else {
-            continue;
-        };
-        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-
-        let resp = match method {
-            "initialize" => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "protocolVersion": "1",
-                    "agentInfo": { "name": "agistack-host", "version": env!("CARGO_PKG_VERSION") }
-                }
-            }),
-            "session/prompt" => {
-                let sid = params
-                    .get("session_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("acp-default");
-                let text = params.get("prompt").and_then(Value::as_str).unwrap_or("");
-                match harness.send_message(sid, text, None).await {
-                    Ok(res) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "turn": res.turn,
-                            "steps_executed": res.steps_executed,
-                            "text": res.final_text,
-                        }
-                    }),
-                    Err(err) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": -32000, "message": err.to_string() }
-                    }),
-                }
-            }
-            other => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": -32601, "message": format!("unknown ACP method: {other}") }
-            }),
-        };
-        let out = serde_json::to_string(&resp)?;
-        stdout.write_all(out.as_bytes()).await?;
-        stdout.write_all(b"\n").await?;
-        stdout.flush().await?;
     }
     Ok(())
 }

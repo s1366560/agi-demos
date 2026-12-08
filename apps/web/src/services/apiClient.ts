@@ -1,6 +1,8 @@
 import type { AddMcpServerRequest } from '@/generated/AddMcpServerRequest';
 import type { ApprovePlanRequest } from '@/generated/ApprovePlanRequest';
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
+import type { AuditEntryDto } from '@/generated/AuditEntryDto';
+import type { CapabilitiesStatusDto } from '@/generated/CapabilitiesStatusDto';
 import type { ClientWireCommand } from '@/generated/ClientWireCommand';
 import type { ConnectExecdRequest } from '@/generated/ConnectExecdRequest';
 import type { CreateMemoryRequest } from '@/generated/CreateMemoryRequest';
@@ -9,6 +11,7 @@ import type { CreateSessionResponse } from '@/generated/CreateSessionResponse';
 import type { CreateTerminalRequest } from '@/generated/CreateTerminalRequest';
 import type { CreateWorktreeRequest } from '@/generated/CreateWorktreeRequest';
 import type { DeliverableDto } from '@/generated/DeliverableDto';
+import type { DistillSessionResponse } from '@/generated/DistillSessionResponse';
 import type { ExecutionModeDto } from '@/generated/ExecutionModeDto';
 import type { ForkSessionRequest } from '@/generated/ForkSessionRequest';
 import type { GraphSliceDto } from '@/generated/GraphSliceDto';
@@ -37,6 +40,9 @@ import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 import type { SettingsNamespaceDto } from '@/generated/SettingsNamespaceDto';
 import type { SkillSummaryDto } from '@/generated/SkillSummaryDto';
 import type { SteerRequest } from '@/generated/SteerRequest';
+import type { SwitchWorkspaceRequest } from '@/generated/SwitchWorkspaceRequest';
+import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
+import type { TelemetrySummaryDto } from '@/generated/TelemetrySummaryDto';
 import type { TerminalClientFrame } from '@/generated/TerminalClientFrame';
 import type { TerminalServerFrame } from '@/generated/TerminalServerFrame';
 import type { TerminalSessionDto } from '@/generated/TerminalSessionDto';
@@ -49,6 +55,7 @@ import type { WorkflowRunDto } from '@/generated/WorkflowRunDto';
 import type { WorkflowSummaryDto } from '@/generated/WorkflowSummaryDto';
 import type { WorkspaceChangeDto } from '@/generated/WorkspaceChangeDto';
 import type { WorkspaceFileEntryDto } from '@/generated/WorkspaceFileEntryDto';
+import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 import type { WorkspaceReloadResponse } from '@/generated/WorkspaceReloadResponse';
 import type { WorktreeDto } from '@/generated/WorktreeDto';
 
@@ -381,6 +388,40 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(req),
     }),
+
+  getCapabilities: (): Promise<CapabilitiesStatusDto> =>
+    requestJson<CapabilitiesStatusDto>(`${API_BASE}/capabilities`),
+
+  getWorkspaceInfo: (): Promise<WorkspaceInfoDto> =>
+    requestJson<WorkspaceInfoDto>(`${API_BASE}/workspace/info`),
+
+  switchWorkspace: (req: SwitchWorkspaceRequest): Promise<SwitchWorkspaceResponse> =>
+    requestJson<SwitchWorkspaceResponse>(`${API_BASE}/workspace/switch`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  distillSession: (sessionId: string): Promise<DistillSessionResponse> =>
+    requestJson<DistillSessionResponse>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/distill`,
+      { method: 'POST' },
+    ),
+
+  listAuditEntries: (opts?: {
+    kind?: string;
+    session_id?: string;
+    limit?: number;
+  }): Promise<AuditEntryDto[]> => {
+    const params = new URLSearchParams();
+    if (opts?.kind) params.set('kind', opts.kind);
+    if (opts?.session_id) params.set('session_id', opts.session_id);
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return requestJson<AuditEntryDto[]>(`${API_BASE}/audit${qs ? `?${qs}` : ''}`);
+  },
+
+  getTelemetrySummary: (): Promise<TelemetrySummaryDto> =>
+    requestJson<TelemetrySummaryDto>(`${API_BASE}/telemetry/summary`),
 };
 
 export class AgiStackWsClient {

@@ -8,6 +8,7 @@
 pub mod anthropic;
 pub mod broker;
 pub mod config;
+pub mod embeddings;
 pub mod error;
 pub mod openai;
 pub mod sse;
@@ -18,11 +19,12 @@ use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_core::ports::CoreResult;
 
 pub use anthropic::{AnthropicClient, AnthropicStreamAccumulator};
-pub use broker::{AutoBroker, ModelTarget, ModelTargetMeta, RoutingAuditRecord};
+pub use broker::{AutoBroker, ModelTarget, ModelTargetMeta, RoutingAuditHook, RoutingAuditRecord};
 pub use config::{
     ImageBlobResolver, LlmProviderConfig, ProviderKind, DEFAULT_CONNECT_TIMEOUT_SECS,
     DEFAULT_OLLAMA_BASE_URL, DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
 };
+pub use embeddings::{EmbeddingApiFlavor, HttpEmbeddingClient, LocalHashEmbedder};
 pub use error::LlmErrorCode;
 pub use openai::{OpenAiCompatibleClient, OpenAiStreamAccumulator};
 pub use sse::{SseEvent, SseParser};

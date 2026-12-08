@@ -265,6 +265,36 @@ impl HarnessRuntime {
     ) -> CoreResult<WorkflowRunResult> {
         self.workflows.run(workflow_id, session_id, self).await
     }
+
+    /// Rebind workspace-scoped extensions (`SkillCatalog`, `WorkflowService`,
+    /// `ProjectRulesCatalog`) to `new_root` live and log an audit record.
+    pub fn switch_workspace(&self, new_root: &std::path::Path) -> WorkspaceReloadSummary {
+        let skills_count = self.skills.set_workspace_root(new_root);
+        let workflows_count = self.workflows.set_workspace_root(new_root);
+        let rules_count = self.project_rules.set_workspace_root(new_root);
+        self.audit.record(crate::audit_log::AuditRecordInput {
+            kind: "workspace_switch".into(),
+            session_id: None,
+            agent_id: "runtime".into(),
+            tool_name: "workspace_switch".into(),
+            verdict: new_root.to_string_lossy().into_owned(),
+            rationale: format!(
+                "Switched workspace root ({skills_count} skills, {workflows_count} workflows, {rules_count} project rules)."
+            ),
+            latency_ms: 0,
+            payload: serde_json::json!({
+                "path": new_root.to_string_lossy(),
+                "skills_count": skills_count,
+                "workflows_count": workflows_count,
+                "rules_count": rules_count,
+            }),
+        });
+        WorkspaceReloadSummary {
+            skills_count,
+            workflows_count,
+            rules_count,
+        }
+    }
 }
 
 #[async_trait]

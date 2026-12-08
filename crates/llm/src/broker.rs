@@ -54,6 +54,8 @@ struct RouteToolArgs {
     rationale: String,
 }
 
+pub type RoutingAuditHook = Arc<dyn Fn(&RoutingAuditRecord) + Send + Sync>;
+
 /// Multi-provider model broker supporting explicit targeting, static capability
 /// filtering, and Agent-First router-agent selection via `route_request`.
 pub struct AutoBroker {
@@ -61,6 +63,7 @@ pub struct AutoBroker {
     default_target_id: String,
     router_agent: Option<Arc<dyn SurfaceModelPort>>,
     router_header: Option<EpochHeader>,
+    audit_hook: Option<RoutingAuditHook>,
 }
 
 impl AutoBroker {
@@ -79,6 +82,7 @@ impl AutoBroker {
             default_target_id,
             router_agent: None,
             router_header: None,
+            audit_hook: None,
         })
     }
 
@@ -89,6 +93,11 @@ impl AutoBroker {
     ) -> Self {
         self.router_agent = Some(router);
         self.router_header = Some(header);
+        self
+    }
+
+    pub fn with_audit_hook(mut self, hook: RoutingAuditHook) -> Self {
+        self.audit_hook = Some(hook);
         self
     }
 
@@ -323,7 +332,10 @@ impl SurfaceModelPort for AutoBroker {
         on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
         cancel: Option<&LoopCancellation>,
     ) -> CoreResult<ModelStepOutput> {
-        let (target, _audit) = self.select_target(request).await?;
+        let (target, audit) = self.select_target(request).await?;
+        if let Some(hook) = &self.audit_hook {
+            hook(&audit);
+        }
         let mut routed_header = request.header.clone();
         routed_header.provider = target.meta.provider.clone();
         routed_header.model = target.meta.model.clone();

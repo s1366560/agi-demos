@@ -35,7 +35,7 @@ struct LoadedRule {
 
 #[derive(Clone, Default)]
 pub struct ProjectRulesCatalog {
-    workspace_root: Option<PathBuf>,
+    workspace_root: Arc<RwLock<Option<PathBuf>>>,
     rules: Arc<RwLock<Vec<LoadedRule>>>,
 }
 
@@ -49,15 +49,23 @@ impl ProjectRulesCatalog {
     /// `.agistack/rules/*.md` in `workspace_root`.
     pub fn discover(workspace_root: &Path) -> Self {
         let catalog = Self {
-            workspace_root: Some(workspace_root.to_path_buf()),
+            workspace_root: Arc::new(RwLock::new(Some(workspace_root.to_path_buf()))),
             rules: Arc::new(RwLock::new(Vec::new())),
         };
         catalog.reload();
         catalog
     }
 
+    pub fn set_workspace_root(&self, workspace_root: &Path) -> usize {
+        if let Ok(mut guard) = self.workspace_root.write() {
+            *guard = Some(workspace_root.to_path_buf());
+        }
+        self.reload()
+    }
+
     pub fn reload(&self) -> usize {
-        let Some(root) = &self.workspace_root else {
+        let root_opt = self.workspace_root.read().ok().and_then(|g| g.clone());
+        let Some(root) = root_opt.as_deref() else {
             return 0;
         };
         let mut seen_canon = BTreeSet::<PathBuf>::new();

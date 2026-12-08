@@ -2,14 +2,41 @@
 
 use std::net::IpAddr;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agistack_core::ports::{CoreError, CoreResult};
 use agistack_sandbox_local::{LocalSandboxRunner, SandboxPolicy};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::path_guard::resolve_write_in_workspace;
+
+pub const DEFAULT_DOCKER_SANDBOX_IMAGE: &str = "alpine:3.20";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxBackendMode {
+    #[default]
+    Local,
+    Docker,
+}
+
+impl SandboxBackendMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "local" | "os" | "bwrap" | "seatbelt" => Some(Self::Local),
+            "docker" | "container" => Some(Self::Docker),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Docker => "docker",
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,15 +54,48 @@ pub async fn tool_bash(
     input_json: &str,
     allow_network: bool,
 ) -> CoreResult<String> {
+    tool_bash_with_backend(
+        workspace,
+        input_json,
+        allow_network,
+        SandboxBackendMode::Local,
+        DEFAULT_DOCKER_SANDBOX_IMAGE,
+    )
+    .await
+}
+
+/// Execute a shell command using either the local OS sandbox (`bwrap`/Landlock/Seatbelt)
+/// or an ephemeral hardened Docker container (`--cap-drop ALL`, `no-new-privileges`, `pids-limit`).
+pub async fn tool_bash_with_backend(
+    workspace: &Path,
+    input_json: &str,
+    allow_network: bool,
+    backend: SandboxBackendMode,
+    docker_image: &str,
+) -> CoreResult<String> {
     let args: BashArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid bash args: {e}")))?;
     if args.command.trim().is_empty() {
         return Err(CoreError::Tool("bash command must not be empty".into()));
     }
+    let timeout_ms = args.timeout_ms.map(|ms| ms.clamp(500, 120_000));
+
+    if backend == SandboxBackendMode::Docker {
+        return run_docker_sandbox(
+            workspace,
+            &args.command,
+            args.cwd.as_deref(),
+            allow_network,
+            timeout_ms.unwrap_or(30_000),
+            docker_image,
+        )
+        .await;
+    }
+
     let mut policy = SandboxPolicy::for_workspace(workspace);
     policy.allow_network = allow_network;
-    if let Some(ms) = args.timeout_ms {
-        policy.timeout_ms = ms.clamp(500, 120_000);
+    if let Some(ms) = timeout_ms {
+        policy.timeout_ms = ms;
     }
     let runner = LocalSandboxRunner::new(policy)
         .map_err(|e| CoreError::Tool(format!("sandbox init failed: {e}")))?;
@@ -57,6 +117,93 @@ pub async fn tool_bash(
         "sandbox_backend": out.backend,
     })
     .to_string())
+}
+
+async fn run_docker_sandbox(
+    workspace: &Path,
+    command: &str,
+    cwd: Option<&str>,
+    allow_network: bool,
+    timeout_ms: u64,
+    docker_image: &str,
+) -> CoreResult<String> {
+    let ws_canon = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
+    let container_workdir = match cwd {
+        Some(rel) if !rel.trim().is_empty() => {
+            let clean = rel.trim().trim_start_matches('/');
+            if clean.contains("..") {
+                return Err(CoreError::Tool(
+                    "docker sandbox cwd must stay within workspace".into(),
+                ));
+            }
+            format!("/workspace/{clean}")
+        }
+        _ => "/workspace".to_string(),
+    };
+    let image = if docker_image.trim().is_empty() {
+        DEFAULT_DOCKER_SANDBOX_IMAGE
+    } else {
+        docker_image.trim()
+    };
+
+    let started = Instant::now();
+    let mut cmd = tokio::process::Command::new("docker");
+    cmd.args([
+        "run",
+        "--rm",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--pids-limit",
+        "256",
+        "--network",
+        if allow_network { "bridge" } else { "none" },
+        "-v",
+        &format!("{}:/workspace", ws_canon.display()),
+        "-w",
+        &container_workdir,
+        image,
+        "sh",
+        "-c",
+        command,
+    ]);
+
+    let run = tokio::time::timeout(Duration::from_millis(timeout_ms), cmd.output()).await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    match run {
+        Ok(Ok(output)) => {
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            Ok(json!({
+                "exit_code": output.status.code().unwrap_or(-1),
+                "stdout": stdout,
+                "stderr": stderr,
+                "stdout_truncated": false,
+                "stderr_truncated": false,
+                "timed_out": false,
+                "duration_ms": duration_ms,
+                "sandbox_backend": format!("docker:{image}"),
+            })
+            .to_string())
+        }
+        Ok(Err(err)) => Err(CoreError::Tool(format!(
+            "docker sandbox launch failed (is Docker daemon running?): {err}"
+        ))),
+        Err(_) => Ok(json!({
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": format!("docker sandbox command timed out after {timeout_ms}ms"),
+            "stdout_truncated": false,
+            "stderr_truncated": false,
+            "timed_out": true,
+            "duration_ms": duration_ms,
+            "sandbox_backend": format!("docker:{image}"),
+        })
+        .to_string()),
+    }
 }
 
 #[derive(Deserialize)]

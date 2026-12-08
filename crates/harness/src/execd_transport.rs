@@ -164,20 +164,34 @@ pub struct WorktreeInfo {
 
 #[derive(Clone)]
 pub struct WorktreeService {
-    workspace_root: PathBuf,
+    workspace_root: std::sync::Arc<std::sync::RwLock<PathBuf>>,
 }
 
 impl WorktreeService {
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
-            workspace_root: workspace_root.into(),
+            workspace_root: std::sync::Arc::new(std::sync::RwLock::new(workspace_root.into())),
         }
     }
 
+    pub fn set_workspace_root(&self, workspace_root: impl AsRef<Path>) {
+        if let Ok(mut guard) = self.workspace_root.write() {
+            *guard = workspace_root.as_ref().to_path_buf();
+        }
+    }
+
+    pub fn workspace_root(&self) -> PathBuf {
+        self.workspace_root
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| PathBuf::from("."))
+    }
+
     pub fn list(&self) -> CoreResult<Vec<WorktreeInfo>> {
+        let ws = self.workspace_root();
         let out = Command::new("git")
             .args(["worktree", "list", "--porcelain"])
-            .current_dir(&self.workspace_root)
+            .current_dir(&ws)
             .output()
             .map_err(|e| CoreError::Tool(format!("git worktree list failed: {e}")))?;
         if !out.status.success() {
@@ -233,8 +247,8 @@ impl WorktreeService {
             ));
         }
 
-        let worktrees_parent = self
-            .workspace_root
+        let ws = self.workspace_root();
+        let worktrees_parent = ws
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(".agistack-worktrees");
@@ -245,7 +259,7 @@ impl WorktreeService {
 
         let out = Command::new("git")
             .args(["worktree", "add", "-b", branch, &target_str])
-            .current_dir(&self.workspace_root)
+            .current_dir(&ws)
             .output()
             .map_err(|e| CoreError::Tool(format!("git worktree add failed: {e}")))?;
         if !out.status.success() {

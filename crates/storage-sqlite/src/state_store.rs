@@ -443,6 +443,90 @@ impl SqliteStateStore {
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         Ok(rows)
     }
+
+    pub fn insert_audit_event(&self, row: &StoredAuditRow) -> CoreResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO audit_events
+             (id, kind, session_id, agent_id, tool_name, verdict, rationale, latency_ms, payload_json, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                row.id,
+                row.kind,
+                row.session_id,
+                row.agent_id,
+                row.tool_name,
+                row.verdict,
+                row.rationale,
+                row.latency_ms as i64,
+                row.payload_json,
+                row.created_at_ms
+            ],
+        )
+        .map_err(|e| CoreError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn load_audit_events(
+        &self,
+        kind_filter: Option<&str>,
+        session_filter: Option<&str>,
+        limit: usize,
+    ) -> CoreResult<Vec<StoredAuditRow>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, kind, session_id, agent_id, tool_name, verdict, rationale, latency_ms, payload_json, created_at_ms
+                 FROM audit_events
+                 WHERE (?1 IS NULL OR kind = ?1)
+                   AND (?2 IS NULL OR session_id = ?2)
+                 ORDER BY created_at_ms DESC
+                 LIMIT ?3",
+            )
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                params![kind_filter, session_filter, limit.clamp(1, 500) as i64],
+                |r| {
+                    Ok(StoredAuditRow {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        session_id: r.get(2)?,
+                        agent_id: r.get(3)?,
+                        tool_name: r.get(4)?,
+                        verdict: r.get(5)?,
+                        rationale: r.get(6)?,
+                        latency_ms: r.get::<_, i64>(7)?.max(0) as u64,
+                        payload_json: r.get(8)?,
+                        created_at_ms: r.get(9)?,
+                    })
+                },
+            )
+            .map_err(|e| CoreError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        Ok(rows)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredAuditRow {
+    pub id: String,
+    pub kind: String,
+    pub session_id: Option<String>,
+    pub agent_id: String,
+    pub tool_name: String,
+    pub verdict: String,
+    pub rationale: String,
+    pub latency_ms: u64,
+    pub payload_json: String,
+    pub created_at_ms: i64,
 }
 
 #[cfg(test)]

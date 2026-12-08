@@ -73,6 +73,18 @@ impl SkillCatalog {
         catalog
     }
 
+    /// Rebind the workspace skills root and immediately rescan skills live.
+    pub fn set_workspace_root(&self, workspace_root: &Path) -> usize {
+        if let Ok(mut roots) = self.roots.write() {
+            roots.retain(|(_, scope)| scope != "workspace");
+            roots.push((
+                workspace_root.join(".agents").join("skills"),
+                "workspace".to_string(),
+            ));
+        }
+        self.reload()
+    }
+
     /// Re-scan configured skill directories live without restarting the host,
     /// preserving any existing enabled/disabled toggles.
     pub fn reload(&self) -> usize {

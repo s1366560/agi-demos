@@ -27,26 +27,36 @@ pub struct WorkspaceChangeEntry {
 
 #[derive(Clone)]
 pub struct WorkspaceChangesService {
-    workspace_root: PathBuf,
+    workspace_root: Arc<RwLock<PathBuf>>,
 }
 
 impl WorkspaceChangesService {
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
-            workspace_root: workspace_root.into(),
+            workspace_root: Arc::new(RwLock::new(workspace_root.into())),
         }
     }
 
-    pub fn workspace_root(&self) -> &Path {
-        &self.workspace_root
+    pub fn set_workspace_root(&self, workspace_root: impl AsRef<Path>) {
+        if let Ok(mut guard) = self.workspace_root.write() {
+            *guard = workspace_root.as_ref().to_path_buf();
+        }
+    }
+
+    pub fn workspace_root(&self) -> PathBuf {
+        self.workspace_root
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| PathBuf::from("."))
     }
 
     /// Inspect uncommitted workspace modifications via `git status` + `git diff`.
     /// Returns an empty list cleanly if the workspace is not a Git repository.
     pub fn list_changes(&self) -> CoreResult<Vec<WorkspaceChangeEntry>> {
+        let ws = self.workspace_root();
         let status_out = Command::new("git")
             .args(["status", "--porcelain=v1", "-uall"])
-            .current_dir(&self.workspace_root)
+            .current_dir(&ws)
             .output()
             .map_err(|e| CoreError::Tool(format!("git status failed: {e}")))?;
         if !status_out.status.success() {
@@ -70,12 +80,12 @@ impl WorkspaceChangesService {
                 .to_string();
 
             let (status, diff) = if code == "??" {
-                let preview = read_untracked_diff(&self.workspace_root.join(&rel_path), &rel_path);
+                let preview = read_untracked_diff(&ws.join(&rel_path), &rel_path);
                 ("untracked".to_string(), preview)
             } else {
                 let diff_out = Command::new("git")
                     .args(["diff", "HEAD", "--", &rel_path])
-                    .current_dir(&self.workspace_root)
+                    .current_dir(&ws)
                     .output()
                     .ok()
                     .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -83,7 +93,7 @@ impl WorkspaceChangesService {
                 let final_diff = if diff_out.is_empty() {
                     Command::new("git")
                         .args(["diff", "--", &rel_path])
-                        .current_dir(&self.workspace_root)
+                        .current_dir(&ws)
                         .output()
                         .ok()
                         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -122,8 +132,8 @@ impl WorkspaceChangesService {
             )));
         }
 
-        let root_canon = self
-            .workspace_root
+        let ws = self.workspace_root();
+        let root_canon = ws
             .canonicalize()
             .map_err(|e| CoreError::Tool(format!("canonicalize workspace: {e}")))?;
         let candidate = root_canon.join(trimmed);
@@ -141,14 +151,14 @@ impl WorkspaceChangesService {
         // Check if path is tracked in git.
         let tracked = Command::new("git")
             .args(["ls-files", "--error-unmatch", "--", trimmed])
-            .current_dir(&self.workspace_root)
+            .current_dir(&ws)
             .output()
             .is_ok_and(|o| o.status.success());
 
         if tracked {
             let out = Command::new("git")
                 .args(["checkout", "HEAD", "--", trimmed])
-                .current_dir(&self.workspace_root)
+                .current_dir(&ws)
                 .output()
                 .map_err(|e| CoreError::Tool(format!("git checkout failed: {e}")))?;
             if !out.status.success() {

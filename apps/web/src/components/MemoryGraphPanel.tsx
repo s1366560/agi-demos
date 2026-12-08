@@ -1,18 +1,27 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Network, Plus, Search, Trash2 } from 'lucide-react';
+import { Network, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 
 import { apiClient } from '@/services/apiClient';
+import { useSessionStore } from '@/stores/sessionStore';
 
 import type { GraphSliceDto } from '@/generated/GraphSliceDto';
 import type { MemoryItemDto } from '@/generated/MemoryItemDto';
 
 export function MemoryGraphPanel(): React.JSX.Element {
+  const { activeSessionId } = useSessionStore(
+    useShallow((s) => ({
+      activeSessionId: s.activeSessionId,
+    })),
+  );
   const [memories, setMemories] = useState<MemoryItemDto[]>([]);
   const [graph, setGraph] = useState<GraphSliceDto | null>(null);
   const [query, setQuery] = useState('');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [tags, setTags] = useState('');
+  const [distilling, setDistilling] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (search?: string) => {
@@ -64,12 +73,44 @@ export function MemoryGraphPanel(): React.JSX.Element {
     }
   };
 
+  const handleDistill = async (): Promise<void> => {
+    if (!activeSessionId) return;
+    setDistilling(true);
+    try {
+      setError(null);
+      const res = await apiClient.distillSession(activeSessionId);
+      setNotice(
+        res.skipped
+          ? `Distillation skipped: ${res.rationale}`
+          : `Distilled ${res.memories_saved} memories & ${res.graph_edges_upserted} graph facts (${res.latency_ms}ms).`,
+      );
+      await load(query);
+    } catch (err) {
+      setError(`Distillation failed: ${String(err)}`);
+    } finally {
+      setDistilling(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {notice && <div className="pill ok">{notice}</div>}
       {error && <div className="pill err">{error}</div>}
 
       <div className="card">
-        <div className="card-title">Save Memory</div>
+        <div className="card-title">
+          <span>Save Memory (Hybrid Vector + FTS5)</span>
+          <button
+            type="button"
+            className="btn"
+            style={{ padding: '4px 9px', fontSize: 12 }}
+            disabled={!activeSessionId || distilling}
+            onClick={() => void handleDistill()}
+          >
+            <Sparkles size={12} />
+            {distilling ? 'Distilling...' : 'Distill Active Session'}
+          </button>
+        </div>
         <form onSubmit={(e) => void handleCreate(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <input
             className="text-input"
