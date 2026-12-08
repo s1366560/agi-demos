@@ -1,0 +1,39 @@
+# MemStack Desktop Profile — single-file SQLite + AES-GCM Vault + OS sandbox
+profile: desktop
+host:
+  bind: "127.0.0.1:0"
+  require_ipc_secret: true
+  telemetry:
+    otel_enabled: false
+    redact_secrets: true
+
+storage:
+  sessions: sqlite
+  memories: sqlite
+  vectors: sqlite
+  spills: sqlite
+  graph: sqlite_petgraph
+  vault: application_credential_vault
+
+sandbox:
+  mode: os_local
+  allow_network: false
+  timeout_ms: 30000
+  max_output_bytes: 262144
+  scrub_env: true
+
+auth:
+  mode: local_ipc_session
+
+harness:
+  default_preset: "builtin:all-access"
+  max_steps_per_turn: 32
+  max_parallel_tool_calls: 8
+  ptc_enabled: true
+  cua_browser_optional: true
+  compaction:
+    max_context_tokens: 128000
+    pressure_threshold_tokens: 96000
+    target_tokens: 64000
+    protect_recent_nodes: 6
+    stage1_inline_bytes: 2048

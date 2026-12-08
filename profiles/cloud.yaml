@@ -1,0 +1,40 @@
+# MemStack Cloud Profile — multi-tenant server deployment
+profile: cloud
+host:
+  bind: "0.0.0.0:8000"
+  cors_origins:
+    - "http://localhost:3000"
+  telemetry:
+    otel_enabled: true
+    redact_secrets: true
+
+storage:
+  sessions: postgres
+  memories: postgres
+  vectors: postgres
+  spills: s3
+  graph: neo4j_optional
+
+sandbox:
+  mode: docker
+  default_image: "memstack/execd:latest"
+  cap_drop: ["ALL"]
+  no_new_privileges: true
+  pids_limit: 512
+  bind_loopback_only: true
+
+auth:
+  mode: multi_tenant_jwt_and_api_key
+  api_key_prefix: "ms_sk_"
+
+harness:
+  default_preset: "builtin:all-access"
+  max_steps_per_turn: 32
+  max_parallel_tool_calls: 8
+  ptc_enabled: true
+  compaction:
+    max_context_tokens: 128000
+    pressure_threshold_tokens: 96000
+    target_tokens: 64000
+    protect_recent_nodes: 6
+    stage1_inline_bytes: 2048

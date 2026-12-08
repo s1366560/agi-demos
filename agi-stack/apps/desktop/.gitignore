@@ -1,8 +1,0 @@
-# electron-vite build output. Electron runs from out/ for preview and packaging.
-out/
-out-compat/
-release/
-build/sidecar/
-browser-qa/report/
-browser-qa/results/
-browser-qa/browser-extension-accessibility-results/

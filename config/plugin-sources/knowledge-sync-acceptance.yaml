@@ -1,5 +1,0 @@
-schema: memstack.qa-profile-source/1
-profile_id: memstack-knowledge-sync-acceptance-v2
-replace:
-  entry_id: builtin-desktop-sidecar-knowledge-authority
-  acceptance_contract: knowledge-sync-acceptance-v1

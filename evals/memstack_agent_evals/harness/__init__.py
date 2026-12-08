@@ -1,1 +1,0 @@
-"""Workspace and verification harness."""

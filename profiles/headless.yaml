@@ -1,0 +1,36 @@
+# MemStack Headless Profile — CLI / CI / Eval / ACP execution
+profile: headless
+host:
+  bind: "none"
+  telemetry:
+    otel_enabled: false
+    redact_secrets: true
+
+storage:
+  sessions: sqlite_or_memory
+  memories: sqlite_or_memory
+  vectors: sqlite_or_memory
+  spills: sqlite_or_memory
+  graph: sqlite_petgraph
+
+sandbox:
+  mode: os_local
+  allow_network: false
+  timeout_ms: 60000
+  max_output_bytes: 262144
+  scrub_env: true
+
+auth:
+  mode: local_cli
+
+harness:
+  default_preset: "builtin:all-access"
+  max_steps_per_turn: 24
+  max_parallel_tool_calls: 8
+  ptc_enabled: true
+  compaction:
+    max_context_tokens: 128000
+    pressure_threshold_tokens: 96000
+    target_tokens: 64000
+    protect_recent_nodes: 6
+    stage1_inline_bytes: 2048

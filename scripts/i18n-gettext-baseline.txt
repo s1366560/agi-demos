@@ -1,5 +1,0 @@
-# scripts/i18n-gettext-baseline.txt
-# Pre-existing HTTPException(detail=...) violations not yet wrapped
-# with gettext (_()). Maintained by scripts/check-i18n-gettext.py.
-# New entries must NOT be added; instead, wrap the detail string
-# with _() and remove the existing entry from this file.

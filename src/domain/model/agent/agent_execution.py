@@ -1,8 +1,0 @@
-"""Backward compatibility - re-exports from execution subpackage."""
-
-from src.domain.model.agent.execution.agent_execution import (
-    AgentExecution,
-    ExecutionStatus,
-)
-
-__all__ = ["AgentExecution", "ExecutionStatus"]

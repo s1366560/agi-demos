@@ -1,2 +1,0 @@
-"""ACP integration tests."""
-
