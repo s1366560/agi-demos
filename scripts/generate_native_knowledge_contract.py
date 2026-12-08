@@ -225,6 +225,7 @@ def main() -> int:
             if not path.exists() or path.read_text() != content:
                 stale.append(str(path.relative_to(ROOT)))
         else:
+            path.parent.mkdir(parents=True, exist_ok=True)
             _ = path.write_text(content)
     if stale:
         parser.exit(1, "stale native knowledge DTOs: " + ", ".join(stale) + "\n")

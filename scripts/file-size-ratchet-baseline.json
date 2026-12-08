@@ -32,6 +32,8 @@
     "agi-stack/apps/desktop/sidecar/src/update_recovery_snapshot.rs": 1141,
     "agi-stack/apps/desktop/sidecar/src/workspace_core_helper.rs": 967,
     "agi-stack/apps/desktop/src/api/client.ts": 3194,
+    "agi-stack/apps/desktop/src/features/project-knowledge/nativeKnowledgeDataGenerated.ts": 833,
+    "agi-stack/apps/desktop/src/features/project-knowledge/nativeKnowledgeRpcGenerated.ts": 916,
     "agi-stack/apps/desktop/src/types.ts": 2290,
     "agi-stack/apps/gateway/src/routing/rules.rs": 1711,
     "agi-stack/apps/server/src/admin_dlq_api.rs": 1322,
