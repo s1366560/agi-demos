@@ -291,6 +291,49 @@ async fn sidecar_harness_v2_vertical_slice_spill_ptc_projection_and_cold_reload(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+struct DowngradeDuringModel {
+    state: std::sync::Weak<LocalRuntimeState>,
+    tenant: String,
+}
+
+#[async_trait]
+impl agistack_core::ports::LlmPort for DowngradeDuringModel {
+    async fn extract_memory(
+        &self,
+        _: &agistack_core::Episode,
+    ) -> CoreResult<agistack_core::ports::MemoryDraft> {
+        unreachable!("no memory extraction in this fixture")
+    }
+
+    async fn decide(
+        &self,
+        _: &str,
+        _: u64,
+        _: &[agistack_core::agent::types::TranscriptEntry],
+        tools: &[String],
+    ) -> CoreResult<AgentAction> {
+        assert!(
+            tools.is_empty(),
+            "unapproved plan must not advertise workspace tools"
+        );
+        self.state
+            .upgrade()
+            .unwrap()
+            .session_store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE desktop_tenant_memberships SET role='viewer'
+             WHERE user_id='local-user' AND tenant_id=?1",
+                [&self.tenant],
+            )
+            .unwrap();
+        Ok(AgentAction::Finish {
+            answer: "late provider response".into(),
+        })
+    }
+}
+
 #[tokio::test]
 async fn sidecar_harness_v2_http_routes_expose_projection_and_v2_turn() {
     let dir = std::env::temp_dir().join(format!("agistack-harness-http-{}", Uuid::new_v4()));
@@ -319,13 +362,156 @@ async fn sidecar_harness_v2_http_routes_expose_projection_and_v2_turn() {
             answer: "HTTP V2 turn ok".into(),
         }])));
 
-    let router = harness_v2_routes::router().with_state(Arc::clone(&state));
+    let v2_db = dir.join("v2-sessions.db");
+    let reopen = || {
+        Arc::new(
+            SidecarHarnessV2::open(
+                &v2_db,
+                "local-test",
+                "local-test",
+                "local-test",
+                state.events.clone(),
+            )
+            .unwrap(),
+        )
+    };
+    *state.harness_v2.lock().unwrap() = reopen();
+    let now = chrono::Utc::now().timestamp_millis();
+    let primary = state
+        .session_store
+        .create_local_session("v2-fixture-primary".into(), false, now)
+        .unwrap();
+    let peer = state
+        .session_store
+        .create_local_session("v2-fixture-peer".into(), false, now)
+        .unwrap();
+    let workspace = primary.context;
+    {
+        let db = state.session_store.connection().unwrap();
+        db.execute_batch(
+            "INSERT INTO desktop_users SELECT 'fixture-peer','peer@example.test','Peer',
+               auth_method,status,created_at_ms,updated_at_ms FROM desktop_users WHERE id='local-user';
+             INSERT INTO desktop_tenant_memberships SELECT 'fixture-peer',tenant_id,'viewer',status,
+               created_at_ms FROM desktop_tenant_memberships WHERE user_id='local-user';
+             INSERT INTO desktop_workspace_contexts SELECT 'fixture-peer',tenant_id,project_id,revision,
+               updated_at_ms FROM desktop_workspace_contexts WHERE user_id='local-user';",
+        ).unwrap();
+        db.execute(
+            "UPDATE desktop_user_sessions SET user_id='fixture-peer' WHERE id=?1",
+            [&peer.session.session_id],
+        )
+        .unwrap();
+    }
+    let mut conversation = super::LocalConversation {
+        id: "conv-http-v2".into(),
+        project_id: workspace.project_id.clone(),
+        tenant_id: workspace.tenant_id.clone(),
+        title: "Scoped V2 fixture".into(),
+        workspace_id: None,
+        capability_mode: super::ConversationCapabilityMode::Work,
+        current_mode: super::ConversationRunMode::Plan,
+        created_at: super::now_iso(),
+        updated_at: super::now_iso(),
+    };
+    state
+        .session_store
+        .insert_conversation(&conversation)
+        .unwrap();
+    conversation.id = "fixture-other-project".into();
+    conversation.project_id = "other-project".into();
+    state
+        .session_store
+        .insert_conversation(&conversation)
+        .unwrap();
+    let router = harness_v2_routes::router()
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            super::require_user_session,
+        ))
+        .with_state(Arc::clone(&state));
+    let mut shared_events = state.events.subscribe();
+    let mut build = conversation.clone();
+    build.id = "fixture-approved-run-only".into();
+    build.project_id = workspace.project_id;
+    build.current_mode = super::ConversationRunMode::Build;
+    state.session_store.insert_conversation(&build).unwrap();
+
+    for (verb, id, token, body, expected) in [
+        ("GET", "conv-http-v2", None, None, StatusCode::UNAUTHORIZED),
+        (
+            "GET",
+            "missing-v2-conversation",
+            Some("v2-fixture-primary"),
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "GET",
+            "fixture-other-project",
+            Some("v2-fixture-primary"),
+            None,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "POST",
+            "fixture-other-project",
+            Some("v2-fixture-primary"),
+            Some(json!({"message":"fixture"})),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "POST",
+            "conv-http-v2",
+            Some("v2-fixture-primary"),
+            Some(json!({"message":"fixture","tenant_id":"other-tenant"})),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "POST",
+            "conv-http-v2",
+            Some("v2-fixture-peer"),
+            Some(json!({"message":"fixture"})),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "POST",
+            "fixture-approved-run-only",
+            Some("v2-fixture-primary"),
+            Some(json!({"message":"fixture"})),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let suffix = if verb == "POST" {
+            "v2-turn"
+        } else {
+            "projection"
+        };
+        let mut req = Request::builder()
+            .method(verb)
+            .uri(format!("/api/v1/agent/conversations/{id}/{suffix}"));
+        if let Some(token) = token {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        if body.is_some() {
+            req = req.header("content-type", "application/json");
+        }
+        let response = router
+            .clone()
+            .oneshot(
+                req.body(body.map(|v| Body::from(v.to_string())).unwrap_or_default())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{verb} {id}");
+    }
     let turn_resp = router
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/api/v1/agent/conversations/conv-http-v2/v2-turn")
+                .header("authorization", "Bearer v2-fixture-primary")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({ "message": "Say hello from V2 harness" }).to_string(),
@@ -343,11 +529,14 @@ async fn sidecar_harness_v2_http_routes_expose_projection_and_v2_turn() {
     assert_eq!(turn_json["projection"]["session_id"], "conv-http-v2");
     assert_eq!(turn_json["projection"]["current_turn"], 1);
 
+    *state.harness_v2.lock().unwrap() = reopen();
     let proj_resp = router
+        .clone()
         .oneshot(
             Request::builder()
                 .method("GET")
                 .uri("/api/v1/agent/conversations/conv-http-v2/projection")
+                .header("authorization", "Bearer v2-fixture-primary")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -359,6 +548,78 @@ async fn sidecar_harness_v2_http_routes_expose_projection_and_v2_turn() {
         .unwrap();
     let proj_json: serde_json::Value = serde_json::from_slice(&proj_bytes).unwrap();
     assert_eq!(proj_json, turn_json["projection"]);
+
+    let peer_projection = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/agent/conversations/conv-http-v2/projection")
+                .header("authorization", "Bearer v2-fixture-peer")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(peer_projection.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(peer_projection.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let peer_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(peer_json["session_id"], "conv-http-v2");
+    assert_eq!(peer_json["event_count"], 0);
+    assert!(!turn_json.to_string().contains("desktop-v2-scope:"));
+    assert!(matches!(
+        shared_events.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+
+    *state.test_llm_override.lock().unwrap() = Some(Arc::new(DowngradeDuringModel {
+        state: Arc::downgrade(&state),
+        tenant: workspace.tenant_id,
+    }));
+    let denied = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/agent/conversations/conv-http-v2/v2-turn")
+                .header("authorization", "Bearer v2-fixture-primary")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"message":"synthetic model completion"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let bytes = axum::body::to_bytes(denied.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("late provider response"));
+    let terminal = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/agent/conversations/conv-http-v2/projection")
+                .header("authorization", "Bearer v2-fixture-primary")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(terminal.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(terminal.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["current_turn"], 2);
+    assert_eq!(
+        value["last_turn_end_reason"],
+        serde_json::to_value(TurnEndReason::Error).unwrap()
+    );
+    assert!(!value.to_string().contains("late provider response"));
+    assert!(matches!(
+        shared_events.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

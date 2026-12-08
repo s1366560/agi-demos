@@ -9,7 +9,7 @@
 //! - `AgentLoopDriver` broadcasting live `AssistantStreamFrame` + `SessionProjectionsSnapshot`
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -17,23 +17,21 @@ use agistack_adapters_device::{SqliteSessionPersistence, SqliteSpillStore};
 use agistack_adapters_mem::SystemClock;
 use agistack_adapters_wasmtime::WasmtimePtcRuntime;
 use agistack_core::agent::loop_driver::{
-    AgentLoopDriver, LoopHookPort, LoopTurnResult, ModelStepOutput, PreStepAdmission,
-    SurfaceModelPort,
+    AgentLoopDriver, LoopHookPort, LoopTurnResult, PreStepAdmission, SurfaceModelPort,
 };
 use agistack_core::agent::projections::{
     enqueue_session_input, AssistantStreamFrame, SessionProjectionRegistry,
     SessionProjectionsSnapshot,
 };
 use agistack_core::agent::session::{
-    CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, InboxTarget,
-    MessageSource, QueuedInput, SessionLog, SessionPersistencePort, TokenUsage, ToolCallSpec,
+    ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionLog,
+    SessionPersistencePort,
 };
 use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::spill_tools::{SessionSpillTools, SpillReadAuthority};
 use agistack_core::agent::tool_pipeline::{
     SpillPolicyConfig, ToolCardView, ToolExecutionPipeline, ToolPresenter, ToolStep,
 };
-use agistack_core::agent::types::{AgentAction, Role, TranscriptEntry};
 use agistack_core::agent::{
     project_session_event_to_ws_envelopes, project_stream_frame_to_ws_envelope,
     record_ptc_dispatches, CharEstimateTokenMeter, CompactionLoopHook, CompactionPolicy,
@@ -47,6 +45,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 use uuid::Uuid;
+
+#[path = "harness_v2_model.rs"]
+mod model;
 
 pub(super) const RUN_CODE_TOOL_NAME: &str = "run_code";
 const DEFAULT_SPILL_SCOPE_BYTES: usize = 32 * 1024 * 1024;
@@ -181,6 +182,19 @@ struct RunCodeArgs {
     max_memory_bytes: Option<usize>,
 }
 
+// A direct V2 plan has no admitted run or authoritative filesystem binding.
+struct NoWorkspaceTools;
+
+#[async_trait]
+impl ToolHost for NoWorkspaceTools {
+    fn list_tools(&self) -> Vec<String> {
+        vec![]
+    }
+    async fn call(&self, _tool: &str, _input_json: &str) -> CoreResult<String> {
+        Err(CoreError::Tool("approved workspace run required".into()))
+    }
+}
+
 /// Composite `ToolHost` wiring base workspace tools alongside `spill_read`,
 /// `spill_grep`, and `run_code` (backed by real `WasmtimePtcRuntime`).
 struct SidecarCompositeToolHost {
@@ -312,117 +326,6 @@ impl ToolHost for SidecarCompositeToolHost {
     }
 }
 
-/// Bridges Sidecar's `Arc<dyn LlmPort>` into `AgentLoopDriver`'s `SurfaceModelPort`.
-pub(super) struct LlmPortSurfaceAdapter {
-    llm: Arc<dyn LlmPort>,
-    tool_defs: Vec<ToolDefinition>,
-    call_seq: AtomicU64,
-}
-
-impl LlmPortSurfaceAdapter {
-    pub(super) fn new(llm: Arc<dyn LlmPort>, tool_defs: Vec<ToolDefinition>) -> Self {
-        Self {
-            llm,
-            tool_defs,
-            call_seq: AtomicU64::new(1),
-        }
-    }
-}
-
-#[async_trait]
-impl SurfaceModelPort for LlmPortSurfaceAdapter {
-    async fn generate_step(
-        &self,
-        _header: &EpochHeader,
-        messages: &[DerivedModelMessage],
-    ) -> CoreResult<ModelStepOutput> {
-        let goal = messages
-            .iter()
-            .rev()
-            .find(|m| m.role == DerivedRole::User)
-            .map(|m| content_blocks_to_string(&m.content))
-            .unwrap_or_default();
-
-        let mut transcript = Vec::with_capacity(messages.len());
-        let mut msg_round: u64 = 1;
-        for msg in messages {
-            let role = match msg.role {
-                DerivedRole::System => Role::Thought,
-                DerivedRole::User => Role::Human,
-                DerivedRole::Assistant => {
-                    msg_round += 1;
-                    Role::Answer
-                }
-                DerivedRole::Tool => Role::Observation,
-            };
-            transcript.push(TranscriptEntry::new(
-                msg_round,
-                role,
-                content_blocks_to_string(&msg.content),
-            ));
-        }
-        let round = messages
-            .iter()
-            .filter(|m| m.role == DerivedRole::Assistant)
-            .count() as u64;
-
-        let streamed = Arc::new(Mutex::new(Vec::<CompactStreamFrame>::new()));
-        let streamed_cb = Arc::clone(&streamed);
-        let action = self
-            .llm
-            .decide_with_tools_stream(&goal, round, &transcript, &self.tool_defs, &move |delta| {
-                if !delta.is_empty() {
-                    if let Ok(mut frames) = streamed_cb.lock() {
-                        frames.push(CompactStreamFrame::TextDelta {
-                            text: delta.to_string(),
-                        });
-                    }
-                }
-            })
-            .await?;
-
-        let frames = streamed.lock().map(|g| g.clone()).unwrap_or_default();
-        match action {
-            AgentAction::CallTool { tool, input_json } => {
-                let id = self.call_seq.fetch_add(1, Ordering::Relaxed);
-                Ok(ModelStepOutput {
-                    content: vec![],
-                    tool_calls: vec![ToolCallSpec {
-                        call_id: format!("call-{id}"),
-                        name: tool,
-                        raw_arguments: input_json,
-                    }],
-                    stream: frames,
-                    usage: Some(TokenUsage::default()),
-                })
-            }
-            AgentAction::Finish { answer } => {
-                let stream = if frames.is_empty() && !answer.is_empty() {
-                    vec![CompactStreamFrame::TextDelta {
-                        text: answer.clone(),
-                    }]
-                } else {
-                    frames
-                };
-                Ok(ModelStepOutput {
-                    content: vec![ContentBlock::Text { text: answer }],
-                    tool_calls: vec![],
-                    stream,
-                    usage: Some(TokenUsage::default()),
-                })
-            }
-            AgentAction::RequestHuman { request } => Ok(ModelStepOutput {
-                content: vec![ContentBlock::Text {
-                    text: request.prompt,
-                }],
-                tool_calls: vec![],
-                stream: frames,
-                usage: Some(TokenUsage::default()),
-            }),
-        }
-    }
-}
-
 fn content_blocks_to_string(blocks: &[ContentBlock]) -> String {
     blocks
         .iter()
@@ -435,7 +338,8 @@ fn content_blocks_to_string(blocks: &[ContentBlock]) -> String {
         .join("\n")
 }
 
-struct SidecarLoopHook {
+struct SidecarLoopHook<'a> {
+    current: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
     session_id: String,
     events: broadcast::Sender<Value>,
     session_snapshot: Arc<Mutex<SessionLog>>,
@@ -444,8 +348,11 @@ struct SidecarLoopHook {
 }
 
 #[async_trait]
-impl LoopHookPort for SidecarLoopHook {
+impl LoopHookPort for SidecarLoopHook<'_> {
     async fn on_pre_step(&self, session: &SessionLog, _turn: u32, _step: u32) -> PreStepAdmission {
+        if self.current.is_some_and(|check| !check()) {
+            return PreStepAdmission::Reject;
+        }
         if let Ok(mut guard) = self.session_snapshot.lock() {
             *guard = session.clone();
         }
@@ -453,6 +360,11 @@ impl LoopHookPort for SidecarLoopHook {
     }
 
     fn on_stream_frame(&self, frame: &AssistantStreamFrame) {
+        // The broadcast transport is not account-scoped. Private HTTP turns
+        // return their data only over the admitted request, not this shared bus.
+        if self.current.is_some() {
+            return;
+        }
         let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed);
         let ts = self.clock.now_ms().max(0) as u64;
         let ws = project_stream_frame_to_ws_envelope(&self.session_id, seq, ts, frame);
@@ -469,7 +381,9 @@ impl LoopHookPort for SidecarLoopHook {
 /// Unified Desktop Sidecar V2 Agent Harness backed by durable SQLite stores,
 /// incremental `SessionProjectionRegistry`, and real QuickJS-NG WASM PTC.
 pub(super) struct SidecarHarnessV2 {
+    db_path: PathBuf,
     persistence: Arc<SqliteSessionPersistence>,
+    #[cfg(test)]
     spill_store: Arc<SqliteSpillStore>,
     projections: Mutex<HashMap<String, SessionProjectionRegistry>>,
     ptc_runtime: WasmtimePtcRuntime,
@@ -478,24 +392,33 @@ pub(super) struct SidecarHarnessV2 {
     clock: Arc<SystemClock>,
 }
 
+pub(super) struct ScopedTurn<'a> {
+    pub session_key: &'a str,
+    pub spill_scope: [String; 3],
+    pub current: &'a (dyn Fn() -> bool + Send + Sync),
+}
+
 impl SidecarHarnessV2 {
     pub(super) fn open(
         db_path: &Path,
-        tenant: &str,
-        project: &str,
-        account: &str,
+        _tenant: &str,
+        _project: &str,
+        _account: &str,
         events: broadcast::Sender<Value>,
     ) -> CoreResult<Self> {
         let persistence = Arc::new(SqliteSessionPersistence::open(db_path)?);
+        #[cfg(test)]
         let spill_store = Arc::new(SqliteSpillStore::open_for_authorized_scope(
             db_path,
-            tenant,
-            project,
-            account,
+            _tenant,
+            _project,
+            _account,
             DEFAULT_SPILL_SCOPE_BYTES,
         )?);
         Ok(Self {
+            db_path: db_path.to_owned(),
             persistence,
+            #[cfg(test)]
             spill_store,
             projections: Mutex::new(HashMap::new()),
             ptc_runtime: WasmtimePtcRuntime::new(),
@@ -541,29 +464,42 @@ impl SidecarHarnessV2 {
         registry.snapshot(session)
     }
 
-    pub(super) async fn run_turn(
+    pub(super) async fn run_scoped_turn(
         &self,
-        session_id: &str,
+        scope: ScopedTurn<'_>,
         user_message: &str,
         llm: Arc<dyn LlmPort>,
-        base_tools: Arc<dyn ToolHost>,
         header: EpochHeader,
         budget: CostBudget,
     ) -> CoreResult<SidecarTurnResult> {
-        let tool_defs = collect_tool_definitions(base_tools.as_ref());
-        let adapter = LlmPortSurfaceAdapter::new(llm, tool_defs);
-        self.run_turn_with_model(
-            session_id,
+        if !(scope.current)() {
+            return Err(CoreError::Llm("scoped turn authority expired".into()));
+        }
+        let tools = Arc::new(NoWorkspaceTools);
+        let adapter = model::LlmPortSurfaceAdapter::new(llm, scope.current);
+        let [tenant, project, user] = scope.spill_scope;
+        let spill = Arc::new(SqliteSpillStore::open_for_authorized_scope(
+            &self.db_path,
+            tenant,
+            project,
+            user,
+            DEFAULT_SPILL_SCOPE_BYTES,
+        )?);
+        self.run_turn_inner(
+            scope.session_key,
             user_message,
             &adapter,
-            base_tools,
+            tools,
             header,
             budget,
             SpillPolicyConfig::default(),
+            Some(scope.current),
+            spill,
         )
         .await
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_turn_with_model(
         &self,
@@ -574,6 +510,33 @@ impl SidecarHarnessV2 {
         header: EpochHeader,
         budget: CostBudget,
         spill_policy: SpillPolicyConfig,
+    ) -> CoreResult<SidecarTurnResult> {
+        self.run_turn_inner(
+            session_id,
+            user_message,
+            model,
+            base_tools,
+            header,
+            budget,
+            spill_policy,
+            None,
+            Arc::clone(&self.spill_store),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_turn_inner(
+        &self,
+        session_id: &str,
+        user_message: &str,
+        model: &dyn SurfaceModelPort,
+        base_tools: Arc<dyn ToolHost>,
+        header: EpochHeader,
+        budget: CostBudget,
+        spill_policy: SpillPolicyConfig,
+        current: Option<&(dyn Fn() -> bool + Send + Sync)>,
+        spill: Arc<SqliteSpillStore>,
     ) -> CoreResult<SidecarTurnResult> {
         let existing = self.persistence.load_events(session_id).await?;
         let persisted_len = existing.len();
@@ -620,7 +583,7 @@ impl SidecarHarnessV2 {
             json!({ "type": "object", "properties": { "spill_id": { "type": "string" }, "pattern": { "type": "string" } }, "required": ["spill_id", "pattern"] }),
         ));
         let full_step = ToolStep::from_definitions(
-            all_defs,
+            if current.is_some() { vec![] } else { all_defs },
             &[
                 "read",
                 "read_file",
@@ -640,12 +603,13 @@ impl SidecarHarnessV2 {
             base: base_tools,
             pipeline: Arc::clone(&pipeline),
             base_step,
-            spill: Arc::clone(&self.spill_store) as Arc<dyn SpillStorePort>,
+            spill: Arc::clone(&spill) as Arc<dyn SpillStorePort>,
             ptc_runtime: self.ptc_runtime.clone(),
             session_snapshot: Arc::clone(&session_snapshot),
             captured_ptc_records: Arc::clone(&captured_ptc_records),
         };
         let inner_hook = SidecarLoopHook {
+            current,
             session_id: session_id.to_string(),
             events: self.events.clone(),
             session_snapshot,
@@ -660,7 +624,7 @@ impl SidecarHarnessV2 {
             policy: self.compaction_policy.clone(),
             meter: Arc::new(CharEstimateTokenMeter),
             summarizer: Arc::new(ExtractiveCompactionSummarizer),
-            spills: Some(Arc::clone(&self.spill_store) as Arc<dyn SpillStorePort>),
+            spills: Some(Arc::clone(&spill) as Arc<dyn SpillStorePort>),
             image_authority: None,
             provider: header.provider.clone(),
             model: header.model.clone(),
@@ -676,16 +640,16 @@ impl SidecarHarnessV2 {
             model,
             tools: &composite_tools,
             pipeline: pipeline.as_ref(),
-            spill: Some(self.spill_store.as_ref()),
+            spill: Some(spill.as_ref()),
             supervisor: None,
             hooks: &hook,
             clock: self.clock.as_ref(),
             max_steps_per_turn: 12,
         };
 
-        let mut turn_res: LoopTurnResult = driver
+        let turn_result = driver
             .run_turn(&mut session, next_turn, &header, &full_step, budget)
-            .await?;
+            .await;
 
         // Attach durable `ToolPtcDispatch` audit records to the parent `run_code` call.
         let ptc_records = captured_ptc_records
@@ -717,27 +681,30 @@ impl SidecarHarnessV2 {
         }
 
         journal.flush_pending(&session).await?;
-        let delta = &session.events()[persisted_len..];
+        let mut turn_res: LoopTurnResult = turn_result?;
+        let projection = self.project_and_cache(&session)?;
+        if current.is_none() {
+            let delta = &session.events()[persisted_len..];
 
-        for ev in delta {
-            for ws in project_session_event_to_ws_envelopes(session_id, ev) {
-                let _ = self.events.send(json!({
-                    "type": ws.event_type,
-                    "conversation_id": session_id,
-                    "event_id": ws.event_id,
-                    "data": ws.payload,
-                }));
+            for ev in delta {
+                for ws in project_session_event_to_ws_envelopes(session_id, ev) {
+                    let _ = self.events.send(json!({
+                        "type": ws.event_type,
+                        "conversation_id": session_id,
+                        "event_id": ws.event_id,
+                        "data": ws.payload,
+                    }));
+                }
             }
+
+            let _ = self.events.send(json!({
+                "type": "session_projection_snapshot",
+                "conversation_id": session_id,
+                "data": projection,
+            }));
         }
 
-        let projection = self.project_and_cache(&session)?;
-        let _ = self.events.send(json!({
-            "type": "session_projection_snapshot",
-            "conversation_id": session_id,
-            "data": projection,
-        }));
-
-        if turn_res.final_text.is_none() {
+        if current.is_none() && turn_res.final_text.is_none() {
             turn_res.final_text = session
                 .events()
                 .iter()
