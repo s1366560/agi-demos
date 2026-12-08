@@ -1,6 +1,7 @@
 import type { CommandInfo, SkillResponse, SlashItem } from '@memstack/agent-page-adapter';
 import { usePageVoiceControls } from './WebVoiceControls';
 import {readChatCatalog} from './chatCatalog';
+import { createTypedAgentRpc } from './generatedAgentRpc';
 import { LlmOverrideView } from '../web/chat/LlmOverrideView';
 import type { LLMConfigOverrides } from '@memstack/agent-page-adapter';
 import { useEffect, useRef, useState } from 'react';
@@ -73,10 +74,10 @@ export function WebComposerControls({
     setSaving(false);
     setLoadingModels(false);
     if (selected && available.includes('chat-composer-read')) {
-      void window.memstack
-        .invoke('chat-composer-read', { conversation_id: selected }, { signal: controller.signal })
+      void createTypedAgentRpc()
+        .chatComposerRead<Settings>({ conversation_id: selected }, { signal: controller.signal })
         .then((data) => {
-          if (!controller.signal.aborted) setSettings(data as Settings);
+          if (!controller.signal.aborted) setSettings(data);
         })
         .catch((error) => {
           if (!controller.signal.aborted) report.current(error);
@@ -89,11 +90,13 @@ export function WebComposerControls({
     if (!templatesOpen || !available.includes('chat-project-context')) return;
     const controller = new AbortController();
     setLoadingTemplates(true);
-    void window.memstack
-      .invoke('chat-project-context', { view: 'templates' }, { signal: controller.signal })
+    void createTypedAgentRpc()
+      .chatProjectContext<{ templates: PromptTemplateData[] }>(
+        { view: 'templates' },
+        { signal: controller.signal }
+      )
       .then((data) => {
-        if (!controller.signal.aborted)
-          setTemplates((data as { templates: PromptTemplateData[] }).templates);
+        if (!controller.signal.aborted) setTemplates(data.templates);
       })
       .catch((error) => {
         if (!controller.signal.aborted) report.current(error);
@@ -126,12 +129,11 @@ export function WebComposerControls({
     overrideQueue.current = overrideQueue.current
       .then(async () => {
         if (signal.aborted) return;
-        const data = await window.memstack.invoke(
-          'chat-composer-save',
+        const data = await createTypedAgentRpc().chatComposerSave<Settings>(
           { conversation_id: selected, llm_overrides: value },
           { signal }
         );
-        if (!signal.aborted) setSettings(data as Settings);
+        if (!signal.aborted) setSettings(data);
       })
       .catch((error) => {
         if (!signal.aborted) report.current(error);
@@ -142,12 +144,11 @@ export function WebComposerControls({
     if (!selected || !signal || saving || !available.includes('chat-composer-save')) return;
     setSaving(true);
     try {
-      const result = await window.memstack.invoke(
-        'chat-composer-save',
+      const result = await createTypedAgentRpc().chatComposerSave<Settings>(
         { conversation_id: selected, [key]: value },
         { signal }
       );
-      if (!signal.aborted) setSettings(result as Settings);
+      if (!signal.aborted) setSettings(result);
     } catch (error) {
       if (!signal.aborted) chat.report(error);
     } finally {
@@ -159,8 +160,8 @@ export function WebComposerControls({
     if (!signal || loadingModels || !available.includes('chat-models')) return;
     setLoadingModels(true);
     try {
-      const result = await window.memstack.invoke('chat-models', {}, { signal });
-      if (!signal.aborted) setModels(result as Models);
+      const result = await createTypedAgentRpc().chatModels<Models>({}, { signal });
+      if (!signal.aborted) setModels(result);
     } catch (error) {
       if (!signal.aborted) chat.report(error);
     } finally {

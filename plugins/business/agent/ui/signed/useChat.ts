@@ -13,6 +13,11 @@ import {
 } from './sessionProjections';
 import { useEffect, useRef, useState } from 'react';
 import type { ExecutionSummary } from '@memstack/agent-page-adapter';
+import {
+  invokeAgentRpc,
+  type AgentRpcCommandId,
+  type AgentRpcCommandInputMap,
+} from './generatedAgentRpc';
 import type {
   RichPageContext,
   RichPageRuntime,
@@ -54,11 +59,11 @@ type Run =
   | { target: 'cloud'; id: string; revision: number; conversation: string }
   | { target: 'local'; conversation: string; key: string };
 const sdk = window.memstack;
-const command = <T>(
-  name: string,
-  payload: Record<string, unknown>,
+const command = <T, K extends AgentRpcCommandId = AgentRpcCommandId>(
+  name: K,
+  payload: AgentRpcCommandInputMap[K],
   options?: Parameters<RichPageRuntime['invoke']>[2]
-) => sdk.invoke(name, payload, options) as Promise<T>;
+) => invokeAgentRpc<K, T>(name, payload, options, sdk);
 
 export function useChat(
   scope: RichPageContext,
