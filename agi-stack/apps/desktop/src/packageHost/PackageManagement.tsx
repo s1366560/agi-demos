@@ -111,6 +111,7 @@ export function PackageManagement({
     installation.actual_digest && (
       <CloudBusinessPage
         key={installation.actual_digest}
+        locale={locale}
         client={marketplace}
         item={installation}
         digest={installation.actual_digest}
@@ -224,7 +225,7 @@ export function PackageManagement({
       </label>
       {catalogError ? <p role="alert">{catalogError}</p> : null}
       <PluginMarket
-        key={JSON.stringify([tenant, scopeProject])}
+        key={JSON.stringify([authorityKey, tenant, scopeProject])}
         tenantId={tenant}
         projectId={scopeProject}
         target="desktop-renderer"

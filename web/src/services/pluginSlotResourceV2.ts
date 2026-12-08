@@ -9,12 +9,16 @@ const MODULES = new Set([
   'builtin:web-slot-tool-result',
 ]);
 
+export function hasPluginSlotResourceV2(moduleRef: string): boolean {
+  return MODULES.has(moduleRef);
+}
+
 /** Resources are shipped with this application; no module URL, network or runtime code import. */
 export function createPluginSlotDocumentV2(
   moduleRef: string,
   identity: SlotBridgeIdentityV2
 ): string | null {
-  if (!MODULES.has(moduleRef)) return null;
+  if (!hasPluginSlotResourceV2(moduleRef)) return null;
   const nonce = identity.instanceNonce;
   const encoded = JSON.stringify(identity).replace(/</g, '\\u003c');
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'none'; img-src blob:; media-src blob:; form-action 'none'; base-uri 'none'"><style nonce="${nonce}">body{margin:0;font:13px system-ui;color:#64748b}nav{display:flex;flex-wrap:wrap;gap:6px}button{font:inherit;color:inherit;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:transparent;cursor:pointer}button:disabled{opacity:.45;cursor:default}pre{white-space:pre-wrap;margin:0}</style></head><body><main id="root"></main><script nonce="${nonce}">

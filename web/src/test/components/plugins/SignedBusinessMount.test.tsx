@@ -1,5 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import { SignedBusinessMount } from '@/components/plugins/SignedBusinessMount';
 
 const bytes = new TextEncoder().encode(
@@ -38,4 +38,79 @@ describe('SignedBusinessMount', () => {
       expect(screen.queryByTestId('signed-business-slot')).toBeNull();
     });
   });
+});
+
+it('retires a signed port even when a new generation mounts identical bytes', async () => {
+  const document = {
+    moduleRef: 'signed:notes/settings',
+    digest: await digest(bytes),
+    source: 'bundle://notes/ui',
+    bytes,
+  };
+  const onAction = vi.fn();
+  const port = {
+    onmessage: null as ((event: MessageEvent) => void) | null,
+    start: vi.fn(),
+    close: vi.fn(),
+    postMessage: vi.fn(),
+  };
+  vi.stubGlobal(
+    'MessageChannel',
+    class {
+      port1 = port;
+      port2 = {};
+    }
+  );
+  try {
+    const mount = (generationId: string) => (
+      <SignedBusinessMount document={document} generationId={generationId} onAction={onAction} />
+    );
+    const { rerender, unmount } = render(mount('first'));
+    const frame = (await screen.findByTestId('signed-business-slot')) as HTMLIFrameElement;
+    if (!port.onmessage) fireEvent.load(frame);
+    const { source, slotId, mountId, instanceNonce, generationId } =
+      port.postMessage.mock.calls[0]![0];
+    const connect = { source, slotId, mountId, instanceNonce, generationId };
+    const receive = port.onmessage!;
+    const action = {
+      type: 'slot:action',
+      action: { type: 'plugin.ui', id: 'save', payload: { text: 'draft' } },
+    };
+    const send = (payload: object) =>
+      act(() => receive(new MessageEvent('message', { data: { ...connect, ...payload } })));
+    send(action);
+    send({ type: 'slot:ready', generationId: 'previous' });
+    send(action);
+    expect(onAction).not.toHaveBeenCalled();
+    send({ type: 'slot:ready' });
+    send({ ...action, action: { ...action.action, payload: [] } });
+    send(action);
+    expect(onAction.mock.calls).toEqual([['save', { text: 'draft' }]]);
+    rerender(mount('second'));
+    expect(frame.isConnected).toBe(false);
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(port.postMessage).toHaveBeenLastCalledWith({ ...connect, type: 'slot:dispose' });
+    send(action);
+    expect(await screen.findByTestId('signed-business-slot')).not.toBe(frame);
+    unmount();
+    send(action);
+    expect(onAction).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('removes the old frame while verifying replacement bytes with the same declared digest', async () => {
+  const document = {
+    moduleRef: 'signed:notes/settings',
+    digest: await digest(bytes),
+    source: 'bundle://notes/ui',
+    bytes,
+  };
+  const { rerender } = render(<SignedBusinessMount document={document} />);
+  const frame = await screen.findByTestId('signed-business-slot');
+  rerender(<SignedBusinessMount document={{ ...document, bytes: new Uint8Array([1]) }} />);
+  expect(frame.isConnected).toBe(false);
+  expect(await screen.findByRole('button')).toBeVisible();
+  expect(screen.queryByTestId('signed-business-slot')).toBeNull();
 });

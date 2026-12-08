@@ -1,50 +1,11 @@
-/**
- * Slot contract (I3): structural mirror of `@agistack/plugin-slots`
- * (`agi-stack/packages/plugin-slots/src/types.ts`). The desktop keeps a
- * local copy because its test build compiles with rootDir="."; the
- * `contract` field aligns it with the shared definition.
- */
-export type UiSlotKind =
-  | 'nav_item'
-  | 'settings_page'
-  | 'work_panel'
-  | 'conversation_renderer'
-  | 'conversation_surface'
-  | 'tool_result_renderer'
-  | 'session_workspace_surface'
-  | 'workspace_collaboration_surface'
-  | 'new_thread_composer_surface'
-  | 'my_work_queue_surface'
-  | 'activity_inbox_surface'
-  | 'authenticated_shell_surface'
-  | 'keyboard_shortcuts_surface'
-  | 'status_bar_surface'
-  | 'titlebar_surface'
-  | 'sidebar_surface'
-  | 'right_sidebar_surface'
-  | 'new_task_flow_surface'
-  | 'command_palette_surface'
-  | 'workspace_create_surface'
-  | 'workspace_settings_surface'
-  | 'workbench_tab_bar_surface'
-  | 'settings_window_surface'
-  | 'session_canvas_surface'
-  | 'workbench_surface';
+import type { UiSlotDefinition as SharedUiSlotDefinition, UiSlotKind } from '../../../../packages/plugin-slots/src/types';
+
+export type { UiSlotKind };
+export type UiSlotDefinition = Readonly<SharedUiSlotDefinition>;
 
 export type PluginTrust = 'builtin' | 'signed' | 'tenant-approved' | 'untrusted';
 
 export type PluginRuntime = 'python-trusted' | 'wasm' | 'mcp' | 'subprocess' | 'frontend';
-
-export interface UiSlotDefinition {
-  readonly pluginId: string;
-  readonly slot: UiSlotKind;
-  readonly id: string;
-  /** Capability contract id, e.g. `tool-result:memory_search` (renderer key). */
-  readonly contract: string;
-  readonly moduleRef: string;
-  readonly permission: string;
-  readonly sandbox: boolean;
-}
 
 export interface AuthorizedUiSlotDefinitionV2 extends UiSlotDefinition {
   readonly grantedPermissions: readonly string[];

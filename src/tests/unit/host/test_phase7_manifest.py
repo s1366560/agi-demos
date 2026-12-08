@@ -120,14 +120,11 @@ def test_generated_contribution_types_match_the_schema() -> None:
 
     assert [item.value for item in UiSlotKind] == kinds
     slots = (ROOT / "agi-stack/packages/plugin-slots/src/generatedSlotKind.ts").read_text()
-    desktop = (ROOT / "agi-stack/apps/desktop/src/plugins/uiSlotRegistry.ts").read_text()
     rust = (ROOT / "agi-stack/crates/plugin-host/src/contributions.rs").read_text()
     for kind in kinds:
         assert json.dumps(kind) in slots
-        assert f"'{kind}'" in desktop
         assert f'rename = "{kind}"' in rust
     assert "composer_action" not in slots
-    assert "mcp_canvas" not in desktop
     assert (
         "host_shims"
         not in (ROOT / "src/infrastructure/plugins/v2/project_plugin_package.py").read_text()
