@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::composite_tools::CompositeToolHost;
 use crate::guards::PermissionPreset;
 use crate::orchestration::GoalService;
+use crate::skills::SkillCatalog;
 use crate::subagent_tools::CoordinationTools;
 
 /// The ONLY 3 canonical wire event frames emitted by the unified AGI Stack harness
@@ -90,6 +91,10 @@ impl Default for HarnessConfig {
                 "team_task_list".into(),
                 "memory_search".into(),
                 "graph_query".into(),
+                "todo_read".into(),
+                "load_skill".into(),
+                "read_skill_resource".into(),
+                "session_search".into(),
             ],
         }
     }
@@ -115,6 +120,7 @@ pub(crate) struct BroadcastLoopHook {
     pub session_id: String,
     pub tx: broadcast::Sender<HarnessEvent>,
     pub goals: GoalService,
+    pub skills: SkillCatalog,
     pub last_reminder_hash: Arc<Mutex<Option<String>>>,
     pub composite: Arc<CompositeToolHost>,
     pub coordination: Arc<CoordinationTools>,
@@ -135,13 +141,32 @@ impl LoopHookPort for BroadcastLoopHook {
         // Sync durable snapshot into CompositeToolHost for spill_read/grep authorization.
         self.composite.update_session_snapshot(session.clone());
 
-        // Emit change-only trailing `<system-reminder>` when active goal changes
-        // (keeps leading SystemMessage prefix 100% immutable for KV cache reuse).
+        // Emit change-only trailing `<system-reminder>` combining active Goal and
+        // enabled Skills index (keeps leading SystemMessage prefix 100% immutable
+        // for KV cache reuse).
+        let mut sections = Vec::new();
         if let Some(goal) = self.goals.get_goal(&self.session_id) {
-            let rendered = format!(
-                "<system-reminder>\nActive Goal: {}\nAcceptance Criteria: {}\n</system-reminder>",
+            sections.push(format!(
+                "Active Goal: {}\nAcceptance Criteria: {}",
                 goal.title,
                 goal.acceptance_criteria.join("; ")
+            ));
+        }
+        if let Some(skill_index) = self.skills.render_index_reminder() {
+            let trimmed = skill_index
+                .trim()
+                .trim_start_matches("<system-reminder>")
+                .trim_end_matches("</system-reminder>")
+                .trim()
+                .to_string();
+            if !trimmed.is_empty() {
+                sections.push(trimmed);
+            }
+        }
+        if !sections.is_empty() {
+            let rendered = format!(
+                "<system-reminder>\n{}\n</system-reminder>",
+                sections.join("\n\n")
             );
             let mut guard = self.last_reminder_hash.lock().await;
             if guard.as_deref() != Some(rendered.as_str()) {

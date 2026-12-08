@@ -1,0 +1,426 @@
+//! Plan Mode (`ExecutionMode::Plan` / `Execute`), versioned `PlanDocument`,
+//! read-only `PlanModePolicy` guard, and per-session `TodoService` + tools
+//! (`submit_plan`, `todo_write`, `todo_read`).
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use agistack_core::agent::tool_pipeline::{PreExecutePolicy, PreToolDecision, ToolExecutionView};
+use agistack_core::ports::{CoreError, CoreResult, ToolHost};
+use agistack_core::tool_definition::ToolDefinition;
+use async_trait::async_trait;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+pub const SUBMIT_PLAN_TOOL: &str = "submit_plan";
+pub const TODO_WRITE_TOOL: &str = "todo_write";
+pub const TODO_READ_TOOL: &str = "todo_read";
+
+const PLAN_BLOCKED_TOOLS: &[&str] = &["write", "edit", "patch", "bash", "worktree"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    #[default]
+    Execute,
+    Plan,
+}
+
+impl ExecutionMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "execute" | "exec" => Some(Self::Execute),
+            "plan" => Some(Self::Plan),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Execute => "execute",
+            Self::Plan => "plan",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    Draft,
+    PendingApproval,
+    Approved,
+    Rejected,
+}
+
+impl PlanStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::PendingApproval => "pending_approval",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanDocument {
+    pub session_id: String,
+    pub version: u32,
+    pub title: String,
+    pub content_markdown: String,
+    pub status: PlanStatus,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Default)]
+struct PlanState {
+    modes: BTreeMap<String, ExecutionMode>,
+    plans: BTreeMap<String, PlanDocument>,
+}
+
+#[derive(Clone, Default)]
+pub struct PlanService {
+    inner: Arc<RwLock<PlanState>>,
+}
+
+impl PlanService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn mode(&self, session_id: &str) -> ExecutionMode {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|g| g.modes.get(session_id).copied())
+            .unwrap_or(ExecutionMode::Execute)
+    }
+
+    pub fn set_mode(&self, session_id: &str, mode: ExecutionMode) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.modes.insert(session_id.to_string(), mode);
+        }
+    }
+
+    pub fn submit_plan(
+        &self,
+        session_id: &str,
+        title: String,
+        content_markdown: String,
+    ) -> PlanDocument {
+        let now_ms = Utc::now().timestamp_millis();
+        if let Ok(mut guard) = self.inner.write() {
+            let next_ver = guard
+                .plans
+                .get(session_id)
+                .map_or(1, |prev| prev.version + 1);
+            let doc = PlanDocument {
+                session_id: session_id.to_string(),
+                version: next_ver,
+                title,
+                content_markdown,
+                status: PlanStatus::PendingApproval,
+                updated_at_ms: now_ms,
+            };
+            guard.plans.insert(session_id.to_string(), doc.clone());
+            return doc;
+        }
+        PlanDocument {
+            session_id: session_id.to_string(),
+            version: 1,
+            title,
+            content_markdown,
+            status: PlanStatus::PendingApproval,
+            updated_at_ms: now_ms,
+        }
+    }
+
+    pub fn get_plan(&self, session_id: &str) -> Option<PlanDocument> {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|g| g.plans.get(session_id).cloned())
+    }
+
+    pub fn settle_plan(&self, session_id: &str, approve: bool) -> Option<PlanDocument> {
+        let mut guard = self.inner.write().ok()?;
+        let doc = guard.plans.get_mut(session_id)?;
+        doc.status = if approve {
+            PlanStatus::Approved
+        } else {
+            PlanStatus::Rejected
+        };
+        doc.updated_at_ms = Utc::now().timestamp_millis();
+        let out = doc.clone();
+        if approve {
+            guard
+                .modes
+                .insert(session_id.to_string(), ExecutionMode::Execute);
+        }
+        Some(out)
+    }
+}
+
+/// Pre-execution policy enforcing read-only workspace boundaries while a session
+/// is in `ExecutionMode::Plan`.
+pub struct PlanModePolicy {
+    plans: PlanService,
+}
+
+impl PlanModePolicy {
+    pub fn new(plans: PlanService) -> Self {
+        Self { plans }
+    }
+}
+
+#[async_trait]
+impl PreExecutePolicy for PlanModePolicy {
+    async fn evaluate(&self, exec: &ToolExecutionView) -> PreToolDecision {
+        if self.plans.mode(&exec.session_id) == ExecutionMode::Plan
+            && PLAN_BLOCKED_TOOLS.contains(&exec.name.as_str())
+        {
+            return PreToolDecision::Deny {
+                code: "PLAN_MODE_READ_ONLY".into(),
+                reason: format!(
+                    "tool '{}' is blocked while session is in Plan Mode; call '{}' to propose changes for user approval",
+                    exec.name, SUBMIT_PLAN_TOOL
+                ),
+            };
+        }
+        PreToolDecision::Allow
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+impl TodoStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoItem {
+    pub id: String,
+    pub content: String,
+    pub status: TodoStatus,
+}
+
+#[derive(Clone, Default)]
+pub struct TodoService {
+    items: Arc<RwLock<BTreeMap<String, Vec<TodoItem>>>>,
+}
+
+impl TodoService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn replace(&self, session_id: &str, todos: Vec<TodoItem>) {
+        if let Ok(mut guard) = self.items.write() {
+            guard.insert(session_id.to_string(), todos);
+        }
+    }
+
+    pub fn list(&self, session_id: &str) -> Vec<TodoItem> {
+        self.items
+            .read()
+            .ok()
+            .and_then(|g| g.get(session_id).cloned())
+            .unwrap_or_default()
+    }
+}
+
+/// Session-scoped tool host exposing `submit_plan`, `todo_write`, and `todo_read`.
+pub struct PlanTodoTools {
+    session_id: String,
+    plans: PlanService,
+    todos: TodoService,
+}
+
+impl PlanTodoTools {
+    pub fn new(session_id: impl Into<String>, plans: PlanService, todos: TodoService) -> Self {
+        Self {
+            session_id: session_id.into(),
+            plans,
+            todos,
+        }
+    }
+}
+
+#[async_trait]
+impl ToolHost for PlanTodoTools {
+    fn list_tools(&self) -> Vec<String> {
+        vec![
+            SUBMIT_PLAN_TOOL.into(),
+            TODO_WRITE_TOOL.into(),
+            TODO_READ_TOOL.into(),
+        ]
+    }
+
+    fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
+        match name {
+            SUBMIT_PLAN_TOOL => Some(ToolDefinition::new(
+                SUBMIT_PLAN_TOOL,
+                "Submit a structured implementation plan in Markdown for human review and approval before editing files.",
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["title", "content_markdown"],
+                    "properties": {
+                        "title": { "type": "string", "minLength": 1 },
+                        "content_markdown": { "type": "string", "minLength": 1 }
+                    }
+                }),
+            )),
+            TODO_WRITE_TOOL => Some(ToolDefinition::new(
+                TODO_WRITE_TOOL,
+                "Replace the session's live todo checklist with up-to-date items and statuses.",
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["items"],
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["id", "content", "status"],
+                                "properties": {
+                                    "id": { "type": "string", "minLength": 1 },
+                                    "content": { "type": "string", "minLength": 1 },
+                                    "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                                }
+                            }
+                        }
+                    }
+                }),
+            )),
+            TODO_READ_TOOL => Some(ToolDefinition::new(
+                TODO_READ_TOOL,
+                "Read the current session's todo checklist.",
+                json!({ "type": "object", "additionalProperties": false, "properties": {} }),
+            )),
+            _ => None,
+        }
+    }
+
+    async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
+        match tool {
+            SUBMIT_PLAN_TOOL => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    title: String,
+                    content_markdown: String,
+                }
+                let args: Args = serde_json::from_str(input_json)
+                    .map_err(|e| CoreError::Tool(format!("invalid submit_plan args: {e}")))?;
+                let doc =
+                    self.plans
+                        .submit_plan(&self.session_id, args.title, args.content_markdown);
+                Ok(serde_json::to_string(&doc).unwrap_or_default())
+            }
+            TODO_WRITE_TOOL => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    items: Vec<TodoItem>,
+                }
+                let args: Args = serde_json::from_str(input_json)
+                    .map_err(|e| CoreError::Tool(format!("invalid todo_write args: {e}")))?;
+                self.todos.replace(&self.session_id, args.items.clone());
+                let completed = args
+                    .items
+                    .iter()
+                    .filter(|i| i.status == TodoStatus::Completed)
+                    .count();
+                Ok(json!({
+                    "total": args.items.len(),
+                    "completed": completed,
+                    "items": args.items,
+                })
+                .to_string())
+            }
+            TODO_READ_TOOL => {
+                let items = self.todos.list(&self.session_id);
+                Ok(json!({ "items": items }).to_string())
+            }
+            other => Err(CoreError::Tool(format!("unknown plan/todo tool: {other}"))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_core::agent::session::ToolCallSpec;
+    use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline, ToolStep};
+
+    struct DummyWriteHost;
+    #[async_trait]
+    impl ToolHost for DummyWriteHost {
+        fn list_tools(&self) -> Vec<String> {
+            vec!["write".into(), "read".into()]
+        }
+        async fn call(&self, tool: &str, _input: &str) -> CoreResult<String> {
+            Ok(format!("ran:{tool}"))
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_mode_blocks_mutating_tools_until_plan_approved() {
+        let plans = PlanService::new();
+        plans.set_mode("s1", ExecutionMode::Plan);
+
+        let mut pipe = ToolExecutionPipeline::new(SpillPolicyConfig::default());
+        pipe.add_pre_policy(Arc::new(PlanModePolicy::new(plans.clone())));
+
+        let step = ToolStep::from_definitions(
+            vec![
+                ToolDefinition::new("write", "write file", json!({})),
+                ToolDefinition::new("read", "read file", json!({})),
+            ],
+            &["read"],
+        );
+
+        let write_call = ToolCallSpec {
+            call_id: "c1".into(),
+            name: "write".into(),
+            raw_arguments: "{}".into(),
+        };
+        let denied = pipe
+            .execute_call("s1", &write_call, &step, &DummyWriteHost, None, None)
+            .await;
+        assert!(denied.is_error);
+        assert_eq!(
+            denied.error.as_ref().map(|e| e.code.as_str()),
+            Some("PLAN_MODE_READ_ONLY")
+        );
+
+        let doc = plans.submit_plan("s1", "Refactor API".into(), "1. Step A".into());
+        assert_eq!(doc.version, 1);
+        assert_eq!(doc.status, PlanStatus::PendingApproval);
+
+        let approved = plans.settle_plan("s1", true).unwrap();
+        assert_eq!(approved.status, PlanStatus::Approved);
+        assert_eq!(plans.mode("s1"), ExecutionMode::Execute);
+
+        let allowed = pipe
+            .execute_call("s1", &write_call, &step, &DummyWriteHost, None, None)
+            .await;
+        assert!(!allowed.is_error);
+    }
+}

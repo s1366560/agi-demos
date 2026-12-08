@@ -127,6 +127,21 @@ CREATE TABLE IF NOT EXISTS schedules (
 
 CREATE INDEX IF NOT EXISTS idx_schedules_scope
     ON schedules (scope_id, active, next_fire_at_ms);
+
+-- Local content-addressed attachments (zero S3/MinIO dependency)
+CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    blob_path TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_attachments_session
+    ON attachments (session_id, created_at_ms DESC);
 "#;
 
 pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {

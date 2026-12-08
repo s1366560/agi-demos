@@ -1,18 +1,20 @@
 //! `agistack-storage-sqlite`: single-file embedded SQLite storage bundle for
 //! AGI Stack desktop and local headless profiles.
 
+pub mod attachment_store;
 pub mod memory_graph;
 pub mod schedule_store;
 pub mod schema;
 pub mod session_store;
 pub mod spill_store;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use agistack_core::ports::{CoreError, CoreResult};
 use rusqlite::Connection;
 
+pub use attachment_store::{SqliteAttachmentStore, StoredAttachment, MAX_ATTACHMENT_BYTES};
 pub use memory_graph::{SqliteGraphStore, SqliteMemoryStore, SqliteVectorIndex};
 pub use schedule_store::{SqliteScheduleStore, StoredScheduleRow};
 pub use session_store::{SessionSearchHit, SqliteSessionHeader, SqliteSessionStore};
@@ -22,22 +24,25 @@ pub use spill_store::SqliteSpillStore;
 #[derive(Clone)]
 pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
+    blobs_dir: PathBuf,
 }
 
 impl SqliteStore {
     pub fn open(path: &Path) -> CoreResult<Self> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| CoreError::Storage(format!("create sqlite dir: {e}")))?;
-            }
-        }
+        let base_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        std::fs::create_dir_all(&base_dir)
+            .map_err(|e| CoreError::Storage(format!("create sqlite dir: {e}")))?;
         let conn =
             Connection::open(path).map_err(|e| CoreError::Storage(format!("open sqlite: {e}")))?;
         schema::init_schema(&conn)
             .map_err(|e| CoreError::Storage(format!("init sqlite schema: {e}")))?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            blobs_dir: base_dir.join("blobs"),
         })
     }
 
@@ -46,8 +51,11 @@ impl SqliteStore {
             .map_err(|e| CoreError::Storage(format!("open in-memory sqlite: {e}")))?;
         schema::init_schema(&conn)
             .map_err(|e| CoreError::Storage(format!("init sqlite schema: {e}")))?;
+        let blobs_dir =
+            std::env::temp_dir().join(format!("agistack-mem-blobs-{}", uuid::Uuid::new_v4()));
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            blobs_dir,
         })
     }
 
@@ -73,6 +81,10 @@ impl SqliteStore {
 
     pub fn schedules(&self) -> SqliteScheduleStore {
         SqliteScheduleStore::new(Arc::clone(&self.conn))
+    }
+
+    pub fn attachments(&self) -> SqliteAttachmentStore {
+        SqliteAttachmentStore::new(Arc::clone(&self.conn), self.blobs_dir.clone())
     }
 }
 

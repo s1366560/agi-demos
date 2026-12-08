@@ -1,0 +1,389 @@
+//! Interactive embedded PTY terminal manager (`Unix openpty` + broadcast
+//! stream + scrollback buffer) powering the local developer workbench terminal.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+use agistack_core::ports::{CoreError, CoreResult};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+const MAX_SCROLLBACK_BYTES: usize = 65_536;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSessionInfo {
+    pub terminal_id: String,
+    pub cwd: String,
+    pub shell: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub created_at_ms: i64,
+    pub alive: bool,
+}
+
+struct TerminalInstance {
+    info: RwLock<TerminalSessionInfo>,
+    scrollback: Arc<Mutex<Vec<u8>>>,
+    output_tx: broadcast::Sender<Vec<u8>>,
+    writer: Arc<Mutex<std::fs::File>>,
+    #[cfg(unix)]
+    master_fd: std::os::fd::RawFd,
+    child: Arc<Mutex<std::process::Child>>,
+}
+
+impl TerminalInstance {
+    fn write_input(&self, data: &[u8]) -> CoreResult<()> {
+        let mut f = self
+            .writer
+            .lock()
+            .map_err(|_| CoreError::Tool("terminal writer lock poisoned".into()))?;
+        f.write_all(data)
+            .and_then(|_| f.flush())
+            .map_err(|e| CoreError::Tool(format!("terminal write failed: {e}")))
+    }
+
+    fn resize(&self, cols: u16, rows: u16) -> CoreResult<()> {
+        let cols = cols.clamp(20, 400);
+        let rows = rows.clamp(5, 160);
+        #[cfg(unix)]
+        {
+            let ws = libc::winsize {
+                ws_row: rows,
+                ws_col: cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            // SAFETY: master_fd is owned by `self.writer` and stays open while `self` lives.
+            unsafe {
+                libc::ioctl(self.master_fd, libc::TIOCSWINSZ, &ws);
+            }
+        }
+        if let Ok(mut guard) = self.info.write() {
+            guard.cols = cols;
+            guard.rows = rows;
+        }
+        Ok(())
+    }
+
+    fn kill(&self) {
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Ok(mut guard) = self.info.write() {
+            guard.alive = false;
+        }
+    }
+
+    fn snapshot_info(&self) -> TerminalSessionInfo {
+        let still_alive = self
+            .child
+            .lock()
+            .ok()
+            .and_then(|mut c| c.try_wait().ok())
+            .is_some_and(|st| st.is_none());
+        if let Ok(mut guard) = self.info.write() {
+            guard.alive = still_alive;
+            guard.clone()
+        } else {
+            TerminalSessionInfo {
+                terminal_id: String::new(),
+                cwd: String::new(),
+                shell: String::new(),
+                cols: 100,
+                rows: 28,
+                created_at_ms: 0,
+                alive: false,
+            }
+        }
+    }
+
+    fn scrollback_bytes(&self) -> Vec<u8> {
+        self.scrollback
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for TerminalInstance {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Thread-safe registry of interactive local PTY terminals.
+#[derive(Clone)]
+pub struct TerminalManager {
+    workspace_root: PathBuf,
+    sessions: Arc<RwLock<BTreeMap<String, Arc<TerminalInstance>>>>,
+}
+
+impl TerminalManager {
+    pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
+        Self {
+            workspace_root: workspace_root.into(),
+            sessions: Arc::new(RwLock::new(BTreeMap::new())),
+        }
+    }
+
+    pub fn list(&self) -> Vec<TerminalSessionInfo> {
+        self.sessions
+            .read()
+            .map(|g| g.values().map(|t| t.snapshot_info()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn spawn(
+        &self,
+        cwd_override: Option<&str>,
+        cols: u16,
+        rows: u16,
+    ) -> CoreResult<TerminalSessionInfo> {
+        let cwd = resolve_terminal_cwd(&self.workspace_root, cwd_override)?;
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|s| Path::new(s).is_file())
+            .unwrap_or_else(|| "/bin/bash".to_string());
+        let cols = cols.clamp(20, 400);
+        let rows = rows.clamp(5, 160);
+
+        let terminal_id = format!("term-{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let instance = spawn_pty_instance(terminal_id.clone(), cwd, shell, cols, rows)?;
+        let info = instance.snapshot_info();
+
+        if let Ok(mut guard) = self.sessions.write() {
+            guard.insert(terminal_id, Arc::new(instance));
+        }
+        Ok(info)
+    }
+
+    pub fn subscribe(&self, terminal_id: &str) -> Option<(Vec<u8>, broadcast::Receiver<Vec<u8>>)> {
+        let guard = self.sessions.read().ok()?;
+        let inst = guard.get(terminal_id)?;
+        Some((inst.scrollback_bytes(), inst.output_tx.subscribe()))
+    }
+
+    pub fn write_input(&self, terminal_id: &str, data: &[u8]) -> CoreResult<()> {
+        let inst = {
+            let guard = self
+                .sessions
+                .read()
+                .map_err(|_| CoreError::Tool("terminal lock poisoned".into()))?;
+            guard
+                .get(terminal_id)
+                .cloned()
+                .ok_or_else(|| CoreError::Tool(format!("unknown terminal '{terminal_id}'")))?
+        };
+        inst.write_input(data)
+    }
+
+    pub fn resize(&self, terminal_id: &str, cols: u16, rows: u16) -> CoreResult<()> {
+        let inst = {
+            let guard = self
+                .sessions
+                .read()
+                .map_err(|_| CoreError::Tool("terminal lock poisoned".into()))?;
+            guard
+                .get(terminal_id)
+                .cloned()
+                .ok_or_else(|| CoreError::Tool(format!("unknown terminal '{terminal_id}'")))?
+        };
+        inst.resize(cols, rows)
+    }
+
+    pub fn close(&self, terminal_id: &str) -> bool {
+        let removed = self
+            .sessions
+            .write()
+            .ok()
+            .and_then(|mut g| g.remove(terminal_id));
+        if let Some(inst) = removed {
+            inst.kill();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn resolve_terminal_cwd(root: &Path, override_dir: Option<&str>) -> CoreResult<PathBuf> {
+    let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let Some(raw) = override_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(root_canon);
+    };
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        root_canon.join(raw)
+    };
+    let canon = candidate
+        .canonicalize()
+        .map_err(|e| CoreError::Tool(format!("invalid terminal cwd '{raw}': {e}")))?;
+    if !canon.starts_with(&root_canon) {
+        return Err(CoreError::Tool(format!(
+            "terminal cwd '{raw}' escapes workspace root"
+        )));
+    }
+    Ok(canon)
+}
+
+#[cfg(unix)]
+fn spawn_pty_instance(
+    terminal_id: String,
+    cwd: PathBuf,
+    shell: String,
+    cols: u16,
+    rows: u16,
+) -> CoreResult<TerminalInstance> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let mut master_fd: libc::c_int = -1;
+    let mut slave_fd: libc::c_int = -1;
+    let ws = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+
+    // SAFETY: standard POSIX openpty call with valid pointers.
+    let rc = unsafe {
+        libc::openpty(
+            &mut master_fd,
+            &mut slave_fd,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &ws as *const libc::winsize as *mut libc::winsize,
+        )
+    };
+    if rc != 0 {
+        return Err(CoreError::Tool(format!(
+            "openpty failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+
+    // SAFETY: master_fd and slave_fd are freshly opened valid descriptors.
+    let master_file = unsafe { std::fs::File::from_raw_fd(master_fd) };
+    let slave_in = unsafe { std::fs::File::from_raw_fd(slave_fd) };
+    let slave_out = slave_in
+        .try_clone()
+        .map_err(|e| CoreError::Tool(format!("clone pty slave stdout: {e}")))?;
+    let slave_err = slave_in
+        .try_clone()
+        .map_err(|e| CoreError::Tool(format!("clone pty slave stderr: {e}")))?;
+    let slave_raw = slave_in.as_raw_fd();
+
+    let mut cmd = Command::new(&shell);
+    cmd.current_dir(&cwd)
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::from(slave_in))
+        .stdout(Stdio::from(slave_out))
+        .stderr(Stdio::from(slave_err));
+
+    // SAFETY: async-signal-safe setsid + TIOCSCTTY in child before exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::setsid();
+            libc::ioctl(slave_raw, libc::TIOCSCTTY as _, 0);
+            Ok(())
+        });
+    }
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| CoreError::Tool(format!("spawn shell '{shell}': {e}")))?;
+
+    let mut reader = master_file
+        .try_clone()
+        .map_err(|e| CoreError::Tool(format!("clone pty master reader: {e}")))?;
+    let raw_master = master_file.as_raw_fd();
+    let (output_tx, _) = broadcast::channel::<Vec<u8>>(512);
+    let scrollback = Arc::new(Mutex::new(Vec::<u8>::new()));
+
+    let tx_bg = output_tx.clone();
+    let sb_bg = Arc::clone(&scrollback);
+    std::thread::Builder::new()
+        .name(format!("pty-read-{terminal_id}"))
+        .spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let chunk = buf[..n].to_vec();
+                        if let Ok(mut sb) = sb_bg.lock() {
+                            sb.extend_from_slice(&chunk);
+                            if sb.len() > MAX_SCROLLBACK_BYTES {
+                                let drain = sb.len() - MAX_SCROLLBACK_BYTES;
+                                sb.drain(..drain);
+                            }
+                        }
+                        let _ = tx_bg.send(chunk);
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+        .map_err(|e| CoreError::Tool(format!("spawn pty reader thread: {e}")))?;
+
+    Ok(TerminalInstance {
+        info: RwLock::new(TerminalSessionInfo {
+            terminal_id,
+            cwd: cwd.to_string_lossy().to_string(),
+            shell,
+            cols,
+            rows,
+            created_at_ms: Utc::now().timestamp_millis(),
+            alive: true,
+        }),
+        scrollback,
+        output_tx,
+        writer: Arc::new(Mutex::new(master_file)),
+        master_fd: raw_master,
+        child: Arc::new(Mutex::new(child)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unix_pty_spawns_runs_command_and_closes_cleanly() {
+        let dir = std::env::temp_dir();
+        let mgr = TerminalManager::new(&dir);
+        let info = mgr.spawn(None, 80, 24).expect("spawn pty");
+        let (_, mut rx) = mgr.subscribe(&info.terminal_id).expect("subscribe");
+
+        mgr.write_input(&info.terminal_id, b"echo AGI_PTY_OK\n")
+            .expect("write input");
+
+        let mut collected = String::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await {
+                Ok(Ok(bytes)) => {
+                    collected.push_str(&String::from_utf8_lossy(&bytes));
+                    if collected.contains("AGI_PTY_OK") {
+                        break;
+                    }
+                }
+                _ => continue,
+            }
+        }
+        assert!(
+            collected.contains("AGI_PTY_OK"),
+            "expected PTY output to include marker, got: {collected:?}"
+        );
+        mgr.resize(&info.terminal_id, 120, 40).expect("resize");
+        assert!(mgr.close(&info.terminal_id));
+    }
+}

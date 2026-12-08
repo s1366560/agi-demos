@@ -532,6 +532,15 @@ pub trait SessionPersistencePort: Send + Sync {
     }
 
     async fn list_session_ids(&self) -> CoreResult<Vec<String>>;
+
+    /// Optional full-text search across sessions returning `(session_id, seq, snippet)`.
+    async fn search_sessions(
+        &self,
+        _query: &str,
+        _limit: usize,
+    ) -> CoreResult<Vec<(String, u64, String)>> {
+        Ok(Vec::new())
+    }
 }
 
 #[cfg(test)]

@@ -31,18 +31,31 @@ use async_trait::async_trait;
 use tokio::sync::{broadcast, Mutex};
 use uuid::Uuid;
 
+use crate::attachments::{AttachmentStorePort, LocalImageOffloadAuthority, SessionQueryTools};
 use crate::composite_tools::CompositeToolHost;
+use crate::deliverables::{DeliverablesService, DeliverablesTools};
 use crate::guards::{
     ApprovalDecision, ApprovalLedger, PendingApproval, PermissionPreset, PermissionPresetPolicy,
     RepeatToolReminderPolicy, TimeoutAroundMiddleware,
 };
 use crate::orchestration::{GoalService, JobsService, OrchestrationTools, ScheduleService};
+use crate::plan_todo::{PlanModePolicy, PlanService, PlanTodoTools, TodoService};
 use crate::preset::{AgentPreset, PresetCatalog};
 use crate::runtime_types::{BroadcastLoopHook, SessionSlot, SystemClock};
+use crate::skills::{SkillCatalog, SkillTools};
 use crate::subagent_tools::{CoordinationTools, SubagentRunnerPort, SubagentSpawnOutcome};
 use crate::supervisor::LlmSupervisor;
+use crate::workflows::WorkflowService;
 
 pub use crate::runtime_types::{HarnessConfig, HarnessEvent};
+
+struct TurnInput<'a> {
+    session_id: &'a str,
+    prompt: &'a str,
+    preset_id: Option<&'a str>,
+    attachment_ids: &'a [String],
+    depth: u32,
+}
 
 struct WeakHarnessSubagentRunner {
     runtime: Weak<HarnessRuntime>,
@@ -68,23 +81,29 @@ impl SubagentRunnerPort for WeakHarnessSubagentRunner {
 
 /// Unified AGI Stack Agent Harness powering `--profile cloud|desktop|headless|acp`.
 pub struct HarnessRuntime {
-    config: HarnessConfig,
-    persistence: Arc<dyn SessionPersistencePort>,
+    pub(crate) config: HarnessConfig,
+    pub(crate) persistence: Arc<dyn SessionPersistencePort>,
     model: Arc<Volatile<Arc<dyn SurfaceModelPort>>>,
     provider_model: Arc<Volatile<(String, String)>>,
     use_llm_compaction: Arc<Volatile<bool>>,
     permission_preset: Arc<Volatile<PermissionPreset>>,
     tool_timeout_ms: Arc<Volatile<u64>>,
-    approvals: ApprovalLedger,
-    spill: Option<Arc<dyn SpillStorePort>>,
-    ptc: Option<Arc<dyn PtcRuntimePort>>,
+    pub(crate) approvals: ApprovalLedger,
+    pub(crate) spill: Option<Arc<dyn SpillStorePort>>,
+    pub(crate) ptc: Option<Arc<dyn PtcRuntimePort>>,
     supervisor: Arc<Volatile<Option<Arc<dyn SupervisorPort>>>>,
-    tool_providers: Vec<Arc<dyn ToolHost>>,
-    pipeline: Arc<ToolExecutionPipeline>,
+    pub(crate) tool_providers: Vec<Arc<dyn ToolHost>>,
+    pub(crate) pipeline: Arc<ToolExecutionPipeline>,
     presets: Arc<PresetCatalog>,
     goals: GoalService,
     jobs: JobsService,
     schedules: ScheduleService,
+    pub(crate) plans: PlanService,
+    todos: TodoService,
+    skills: SkillCatalog,
+    deliverables: DeliverablesService,
+    attachments: Option<Arc<dyn AttachmentStorePort>>,
+    pub(crate) workflows: WorkflowService,
     events_tx: broadcast::Sender<HarnessEvent>,
     slots: Mutex<BTreeMap<String, Arc<SessionSlot>>>,
     self_weak: RwLock<Weak<Self>>,
@@ -105,6 +124,7 @@ impl HarnessRuntime {
         let permission_preset = Arc::new(Volatile::new(config.default_permission_preset));
         let tool_timeout_ms = Arc::new(Volatile::new(config.default_tool_timeout_ms));
         let approvals = ApprovalLedger::new();
+        let plans = PlanService::new();
 
         let mut base_pipeline = ToolExecutionPipeline::new(SpillPolicyConfig::default());
         attach_guardrails(
@@ -112,6 +132,7 @@ impl HarnessRuntime {
             Arc::clone(&permission_preset),
             approvals.clone(),
             Arc::clone(&tool_timeout_ms),
+            plans.clone(),
         );
 
         Self {
@@ -132,6 +153,12 @@ impl HarnessRuntime {
             goals: GoalService::new(),
             jobs: JobsService::new(),
             schedules: ScheduleService::new(),
+            plans,
+            todos: TodoService::new(),
+            skills: SkillCatalog::new(),
+            deliverables: DeliverablesService::new(),
+            attachments: None,
+            workflows: WorkflowService::new(),
             events_tx,
             slots: Mutex::new(BTreeMap::new()),
             self_weak: RwLock::new(Weak::new()),
@@ -180,6 +207,7 @@ impl HarnessRuntime {
             Arc::clone(&self.permission_preset),
             self.approvals.clone(),
             Arc::clone(&self.tool_timeout_ms),
+            self.plans.clone(),
         );
         self.pipeline = Arc::new(next);
         self
@@ -192,6 +220,21 @@ impl HarnessRuntime {
 
     pub fn with_schedules(mut self, schedules: ScheduleService) -> Self {
         self.schedules = schedules;
+        self
+    }
+
+    pub fn with_skills(mut self, skills: SkillCatalog) -> Self {
+        self.skills = skills;
+        self
+    }
+
+    pub fn with_attachments(mut self, attachments: Arc<dyn AttachmentStorePort>) -> Self {
+        self.attachments = Some(attachments);
+        self
+    }
+
+    pub fn with_workflows(mut self, workflows: WorkflowService) -> Self {
+        self.workflows = workflows;
         self
     }
 
@@ -274,6 +317,30 @@ impl HarnessRuntime {
 
     pub fn schedules(&self) -> &ScheduleService {
         &self.schedules
+    }
+
+    pub fn plans(&self) -> &PlanService {
+        &self.plans
+    }
+
+    pub fn todos(&self) -> &TodoService {
+        &self.todos
+    }
+
+    pub fn skills(&self) -> &SkillCatalog {
+        &self.skills
+    }
+
+    pub fn deliverables(&self) -> &DeliverablesService {
+        &self.deliverables
+    }
+
+    pub fn attachments(&self) -> Option<&Arc<dyn AttachmentStorePort>> {
+        self.attachments.as_ref()
+    }
+
+    pub fn workflows(&self) -> &WorkflowService {
+        &self.workflows
     }
 
     /// Spawn a background scheduler ticker that polls due schedules and dispatches
@@ -481,7 +548,20 @@ impl HarnessRuntime {
         prompt: &str,
         preset_id: Option<&str>,
     ) -> CoreResult<LoopTurnResult> {
-        self.send_message_at_depth(session_id, prompt, preset_id, 0)
+        self.send_message_at_depth(session_id, prompt, preset_id, &[], 0)
+            .await
+    }
+
+    /// Send a user prompt with optional local attachment IDs (images become
+    /// `ContentBlock::ImageRef`, text/code files become bounded inline context).
+    pub async fn send_message_with_attachments(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        preset_id: Option<&str>,
+        attachment_ids: &[String],
+    ) -> CoreResult<LoopTurnResult> {
+        self.send_message_at_depth(session_id, prompt, preset_id, attachment_ids, 0)
             .await
     }
 
@@ -490,6 +570,7 @@ impl HarnessRuntime {
         session_id: &str,
         prompt: &str,
         preset_id: Option<&str>,
+        attachment_ids: &[String],
         depth: u32,
     ) -> CoreResult<LoopTurnResult> {
         let slot = self.slot_for(session_id).await;
@@ -500,9 +581,14 @@ impl HarnessRuntime {
             *slot.cancel.lock().await = Some(cancel.clone());
         }
 
-        let result = self
-            .run_locked_turn(session_id, prompt, preset_id, depth, &slot, &cancel)
-            .await;
+        let req = TurnInput {
+            session_id,
+            prompt,
+            preset_id,
+            attachment_ids,
+            depth,
+        };
+        let result = self.run_locked_turn(req, &slot, &cancel).await;
 
         {
             *slot.cancel.lock().await = None;
@@ -556,6 +642,7 @@ impl HarnessRuntime {
                 &child_session_id,
                 prompt,
                 Some(&resolved_preset),
+                &[],
                 next_depth,
             )
             .await?;
@@ -582,13 +669,17 @@ impl HarnessRuntime {
 
     async fn run_locked_turn(
         &self,
-        session_id: &str,
-        prompt: &str,
-        preset_id: Option<&str>,
-        depth: u32,
+        req: TurnInput<'_>,
         slot: &SessionSlot,
         cancel: &LoopCancellation,
     ) -> CoreResult<LoopTurnResult> {
+        let TurnInput {
+            session_id,
+            prompt,
+            preset_id,
+            attachment_ids,
+            depth,
+        } = req;
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let preset = preset_id
             .and_then(|id| self.presets.get(id))
@@ -632,14 +723,47 @@ impl HarnessRuntime {
             )?;
         }
 
+        let mut user_blocks = vec![ContentBlock::Text {
+            text: prompt.to_string(),
+        }];
+        if let Some(store) = &self.attachments {
+            for att_id in attachment_ids {
+                if let Some((meta, bytes)) = store.read_bytes(att_id)? {
+                    if meta.session_id != session_id {
+                        continue;
+                    }
+                    if meta.mime_type.starts_with("image/") {
+                        user_blocks.push(ContentBlock::ImageRef {
+                            media_id: meta.id,
+                            mime_type: meta.mime_type,
+                            offloaded: false,
+                        });
+                    } else if let Ok(text) = std::str::from_utf8(&bytes) {
+                        let preview: String = text.chars().take(16_384).collect();
+                        user_blocks.push(ContentBlock::Text {
+                            text: format!(
+                                "[Attachment {} ({}, {} bytes)]\n{}",
+                                meta.filename, meta.mime_type, meta.byte_size, preview
+                            ),
+                        });
+                    } else {
+                        user_blocks.push(ContentBlock::Text {
+                            text: format!(
+                                "[Binary Attachment {} ({}, {} bytes, id={})]",
+                                meta.filename, meta.mime_type, meta.byte_size, meta.id
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
         enqueue_session_input(
             &mut session,
             InboxTarget::NextTurn,
             QueuedInput {
                 message_id: format!("msg-{}", Uuid::new_v4()),
-                content: vec![ContentBlock::Text {
-                    text: prompt.to_string(),
-                }],
+                content: user_blocks,
                 source: MessageSource::User,
             },
             now_ms,
@@ -688,6 +812,19 @@ impl HarnessRuntime {
                 self.jobs.clone(),
                 self.schedules.clone(),
             )))
+            .with_provider(Arc::new(PlanTodoTools::new(
+                session_id,
+                self.plans.clone(),
+                self.todos.clone(),
+            )))
+            .with_provider(Arc::new(SkillTools::new(self.skills.clone())))
+            .with_provider(Arc::new(DeliverablesTools::new(
+                session_id,
+                self.deliverables.clone(),
+            )))
+            .with_provider(Arc::new(SessionQueryTools::new(Arc::clone(
+                &self.persistence,
+            ))))
             .with_provider(Arc::clone(&coordination) as Arc<dyn ToolHost>);
         if let Some(spill) = &self.spill {
             composite = composite.with_spill(Arc::clone(spill));
@@ -733,12 +870,17 @@ impl HarnessRuntime {
             Arc::new(ExtractiveCompactionSummarizer)
         };
 
+        let image_authority = self.attachments.as_ref().map(|store| {
+            Arc::new(LocalImageOffloadAuthority::new(Arc::clone(store)))
+                as Arc<dyn agistack_core::agent::image_offload::ImageOffloadAuthority>
+        });
+
         let compaction_seam = Arc::new(CompactionSeam {
             policy: self.config.compaction.clone(),
             meter: Arc::new(AnchoredTokenMeter::new()),
             summarizer,
             spills: self.spill.clone(),
-            image_authority: None,
+            image_authority,
             provider: header.provider.clone(),
             model: header.model.clone(),
             generation_digest: "harness-v2".into(),
@@ -749,6 +891,7 @@ impl HarnessRuntime {
             session_id: session_id.to_string(),
             tx: self.events_tx.clone(),
             goals: self.goals.clone(),
+            skills: self.skills.clone(),
             last_reminder_hash: Arc::clone(&slot.last_reminder_hash),
             composite: Arc::clone(&composite),
             coordination: Arc::clone(&coordination),
@@ -825,7 +968,9 @@ fn attach_guardrails(
     preset: Arc<Volatile<PermissionPreset>>,
     approvals: ApprovalLedger,
     timeout_ms: Arc<Volatile<u64>>,
+    plans: PlanService,
 ) {
+    pipeline.add_pre_policy(Arc::new(PlanModePolicy::new(plans)));
     pipeline.add_pre_policy(Arc::new(PermissionPresetPolicy::new(preset, approvals)));
     pipeline.add_around_middleware(Arc::new(TimeoutAroundMiddleware::new(timeout_ms)));
     pipeline.add_post_policy(Arc::new(RepeatToolReminderPolicy::new(2)));

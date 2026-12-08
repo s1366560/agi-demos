@@ -8,11 +8,13 @@ rust-version.workspace = true
 
 [dependencies]
 agistack-core = { path = "../core" }
+agistack-mcp = { path = "../mcp" }
 agistack-runtime = { path = "../runtime" }
 agistack-schedule = { path = "../schedule" }
 async-trait.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 futures.workspace = true
+libc = "0.2"
 serde.workspace = true
 serde_jcs = "0.1"
 serde_json.workspace = true

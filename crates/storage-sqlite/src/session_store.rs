@@ -9,7 +9,8 @@
 use std::sync::{Arc, Mutex};
 
 use agistack_core::agent::session::{
-    ContentBlock, SessionEventEnvelope, SessionEventPayload, SessionPersistencePort, SessionSeq,
+    ContentBlock, SessionEventEnvelope, SessionEventPayload, SessionHeader, SessionPersistencePort,
+    SessionSeq,
 };
 use agistack_core::ports::{CoreError, CoreResult};
 use async_trait::async_trait;
@@ -434,6 +435,56 @@ impl SessionPersistencePort for SqliteSessionStore {
         Ok(events)
     }
 
+    async fn read_header(&self, session_id: &str) -> CoreResult<Option<SessionHeader>> {
+        Ok(
+            SqliteSessionStore::read_header(self, session_id)?.map(|h| SessionHeader {
+                session_id: h.session_id,
+                format_version: h.format_version,
+                parent_session_id: h.parent_session_id,
+                inherited_event_count: h.inherited_event_count,
+                agent_preset: h.agent_preset,
+                title: h.title,
+                created_at_ms: h.created_at_ms.max(0) as u64,
+                updated_at_ms: h.updated_at_ms.max(0) as u64,
+            }),
+        )
+    }
+
+    async fn write_header(&self, header: &SessionHeader) -> CoreResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        conn.execute(
+            "INSERT INTO session_headers
+             (session_id, format_version, parent_session_id, inherited_event_count,
+              agent_preset, title, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(session_id) DO UPDATE SET
+               format_version = excluded.format_version,
+               parent_session_id = COALESCE(session_headers.parent_session_id, excluded.parent_session_id),
+               inherited_event_count = CASE
+                 WHEN session_headers.inherited_event_count > 0 THEN session_headers.inherited_event_count
+                 ELSE excluded.inherited_event_count
+               END,
+               agent_preset = COALESCE(excluded.agent_preset, session_headers.agent_preset),
+               title = COALESCE(excluded.title, session_headers.title),
+               updated_at_ms = excluded.updated_at_ms",
+            params![
+                &header.session_id,
+                header.format_version as i64,
+                &header.parent_session_id,
+                header.inherited_event_count as i64,
+                &header.agent_preset,
+                &header.title,
+                header.created_at_ms as i64,
+                header.updated_at_ms as i64,
+            ],
+        )
+        .map_err(|e| CoreError::Storage(format!("write session header: {e}")))?;
+        Ok(())
+    }
+
     async fn fork_session_zero_copy(
         &self,
         parent_id: &str,
@@ -459,5 +510,17 @@ impl SessionPersistencePort for SqliteSessionStore {
             .collect::<Result<Vec<String>, _>>()
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         Ok(ids)
+    }
+
+    async fn search_sessions(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> CoreResult<Vec<(String, u64, String)>> {
+        let hits = SqliteSessionStore::search_sessions(self, query, limit)?;
+        Ok(hits
+            .into_iter()
+            .map(|h| (h.session_id, h.seq, h.snippet))
+            .collect())
     }
 }
