@@ -96,6 +96,7 @@ export function SignedPackageFeature({
     <section className="pm-slot" aria-busy={busy}>
       <div inert={!canExecute || busy}>
         <SignedBusinessMount
+          generationId={JSON.stringify([tenantId, projectId, installation.plugin_id, digest])}
           document={document}
           onAction={(id, payload) => void invoke(id, payload)}
         />

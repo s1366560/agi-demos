@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
@@ -59,19 +59,29 @@ function responseOf(error: unknown): { status?: number; detail: string } {
 }
 
 /** Production optional-business controls. The slot receives only API-verified bytes. */
-export function OptionalBusinessPanel({
-  tenantId,
-  projectId,
-  service: optionalBusinessService,
-  canManage = true,
-  canExecute = true,
-}: {
+interface OptionalBusinessPanelProps {
   readonly service: OptionalBusinessService;
   readonly canManage?: boolean;
   readonly canExecute?: boolean;
   readonly tenantId: string;
   readonly projectId: string | null;
-}) {
+}
+
+export function OptionalBusinessPanel(props: OptionalBusinessPanelProps) {
+  const { service, tenantId, projectId } = props;
+  // A new authenticated service may select the same project as the previous account.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const generation = useMemo(() => crypto.randomUUID(), [service, tenantId, projectId]);
+  return <ScopedBusinessPanel key={generation} {...props} />;
+}
+
+function ScopedBusinessPanel({
+  tenantId,
+  projectId,
+  service: optionalBusinessService,
+  canManage = true,
+  canExecute = true,
+}: OptionalBusinessPanelProps) {
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const pluginFromQuery = searchParams.get('optionalPlugin') ?? '';
@@ -88,20 +98,14 @@ export function OptionalBusinessPanel({
   const inspection = useRef(0);
   const scopeGeneration = useRef(0);
   const [commandResult, setCommandResult] = useState<string | null>(null);
-  useEffect(() => {
-    setFile(null);
-    setPhase('idle');
-    setProgress(0);
-    setError(null);
-    setCommandResult(null);
-    setDocument(null);
-    setProjection(null);
-    return () => {
+  useEffect(
+    () => () => {
       scopeGeneration.current++;
       inspection.current++;
       refreshGeneration.current++;
-    };
-  }, [tenantId, projectId]);
+    },
+    []
+  );
   const scope = projectId ? { tenantId, projectId } : null;
   const busy = phase !== 'idle';
   const selected =
@@ -419,7 +423,12 @@ export function OptionalBusinessPanel({
         {t('tenant.pluginHub.optionalBusiness.uninstall')}
       </button>
       <SignedBusinessMount
-        key={projection?.actual_digest ?? ''}
+        generationId={JSON.stringify([
+          tenantId,
+          projectId,
+          projection?.plugin_id,
+          projection?.actual_digest,
+        ])}
         document={document}
         onAction={(command, payload) => {
           if (

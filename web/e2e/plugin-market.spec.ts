@@ -1,10 +1,12 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
 const activeDigest = 'sha256:' + '1'.repeat(64);
 const newerDigest = 'sha256:' + '2'.repeat(64);
 const installedPage = { id: 'home', title: 'Supply orders', targets: ['web'], routes: ['/orders'] };
 
-async function fixture(page: Page, { admin = true, offline = false } = {}) {
+async function fixture(page: Page, { admin = true, offline = false, slot = false } = {}) {
   const writes: { path: string; body: Record<string, unknown> }[] = [];
   let active: string | null = '1.0.0';
   let previous: string | null = null;
@@ -21,7 +23,8 @@ async function fixture(page: Page, { admin = true, offline = false } = {}) {
           actual_digest: active === '1.0.0' ? activeDigest : newerDigest,
           targets: ['python'],
           pages: [installedPage],
-          commands: ['orders.read'],
+          commands: slot ? ['export-csv', 'quote-pro'] : ['orders.read'],
+          signed_slot_targets: slot ? ['web'] : [],
           failure,
         }
       : null;
@@ -40,6 +43,7 @@ async function fixture(page: Page, { admin = true, offline = false } = {}) {
     source: 'http://npm-registry:4873',
     source_error: offline ? 'Registry offline' : null,
     can_manage: admin,
+    can_execute: admin,
   };
   await page.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url());
@@ -89,6 +93,18 @@ async function fixture(page: Page, { admin = true, offline = false } = {}) {
             permissions: version === '1.0.0' ? ['orders.read'] : ['orders.read', 'orders.write'],
             pages: [installedPage],
           },
+        },
+      });
+    }
+    if (slot && path.endsWith('/ui')) {
+      const name = active === '1.0.0' ? 'billing' : 'workspace';
+      const bytes = readFileSync(`../plugins/business/${name}/ui/settings.json`);
+      return route.fulfill({
+        json: {
+          module_ref: 'signed:vendor-supply/settings',
+          digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
+          bytes_base64: bytes.toString('base64'),
+          source: 'bundle://vendor-supply/settings.json',
         },
       });
     }
@@ -212,4 +228,40 @@ test('offline read-only project retains business pages and fits a narrow window'
     await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)
   ).toBeTruthy();
   expect(writes).toHaveLength(0);
+});
+
+test('market invokes the running signed slot across an upgrade and retires the old frame', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page, { slot: true });
+  const market = page.getByTestId('plugin-market');
+  await market.getByRole('button', { name: 'Supply orders', exact: true }).click();
+  const frame = market.getByTestId('signed-business-slot');
+  const guest = frame.contentFrame();
+  await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+  await expect(frame).toHaveAttribute('data-ready', 'true');
+  await guest.getByRole('button', { name: 'Free storage allowance' }).click();
+  await guest.getByRole('button', { name: 'Pro storage allowance' }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]?.body).toEqual({
+    tenant_id: 't',
+    project_id: 'p',
+    expected_digest: activeDigest,
+    command_id: 'quote-pro',
+  });
+  await market.getByRole('button', { name: 'Update to 2.0.0' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Approve update' }).click();
+  await expect(guest.getByRole('heading')).toHaveText('Workspace directory');
+  await expect(guest.locator('html')).toHaveAttribute('lang', 'en-US');
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  await expect(guest.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await guest.getByRole('button', { name: 'Export CSV' }).click();
+  await expect.poll(() => writes.length).toBe(3);
+  expect(writes[2]?.body).toEqual({
+    tenant_id: 't',
+    project_id: 'p',
+    expected_digest: newerDigest,
+    command_id: 'export-csv',
+    payload: { header: true, rows: [] },
+  });
 });

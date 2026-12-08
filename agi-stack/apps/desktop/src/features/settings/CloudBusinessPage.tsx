@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   MarketplaceClient,
   MarketplaceInstallation,
@@ -6,24 +6,35 @@ import type {
 import type { SignedSlotResourceV2 } from '@agistack/plugin-slots';
 import { DesktopSignedBusinessMount } from '../../plugins/DesktopSignedBusinessMount';
 
-export function CloudBusinessPage({
+interface CloudBusinessPageProps {
+  client: MarketplaceClient;
+  item: Pick<MarketplaceInstallation, 'plugin_id' | 'commands'>;
+  digest: string;
+  label: string;
+  locale?: string;
+  canExecute?: boolean;
+}
+
+export function CloudBusinessPage(props: CloudBusinessPageProps) {
+  const { client, digest, item } = props;
+  const generation = useMemo(() => crypto.randomUUID(), [client, digest, item.plugin_id]);
+  return <CloudBusinessGeneration key={generation} {...props} generation={generation} />;
+}
+
+function CloudBusinessGeneration({
   client,
   item,
   digest,
   label,
   canExecute = true,
-}: {
-  client: MarketplaceClient;
-  item: Pick<MarketplaceInstallation, 'plugin_id' | 'commands'>;
-  digest: string;
-  label: string;
-  canExecute?: boolean;
-}) {
+  locale,
+  generation,
+}: CloudBusinessPageProps & { generation: string }) {
   const [resource, setResource] = useState<Omit<SignedSlotResourceV2, 'target'> | null>(null);
   const [result, setResult] = useState('');
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), [client, digest]);
+  useEffect(() => () => request.current?.abort(), []);
 
   async function run(action?: string, payload?: Record<string, unknown>) {
     if (busy || (action !== undefined && (!canExecute || !item.commands?.includes(action)))) return;
@@ -38,7 +49,7 @@ export function CloudBusinessPage({
           digest,
           action,
           controller.signal,
-          payload,
+          payload
         );
         if (!controller.signal.aborted) setResult(JSON.stringify(value, null, 2));
       } else {
@@ -65,7 +76,12 @@ export function CloudBusinessPage({
           {label}
         </button>
       )}
-      <DesktopSignedBusinessMount resource={resource} onAction={(id, input) => void run(id, input)} />
+      <DesktopSignedBusinessMount
+        resource={resource}
+        generationId={generation}
+        locale={locale}
+        onAction={(id, input) => void run(id, input)}
+      />
       {result && <pre aria-live="polite">{result}</pre>}
     </>
   );
