@@ -21,4 +21,4 @@
 - [收益] 复杂多步检索与批处理任务从十余轮 LLM 往返压缩为单轮 `run_code` 执行,显著降低延迟与上下文膨胀。
 - [收益] 完全复用 [ADR-0002](0002-untrusted-plugins-wasm-only.md) 建立的 WASM 信任边界,无新增原生进程逃逸面,且天然兼容移动端。
 - [约束] 每次子调用跨越宿主异步边界存在微秒至毫秒级序列化开销,仅面向 I/O 型工具编排而非重型数值计算。
-- [分期实施注記] 先期通过统一 `PtcRuntimePort` 契约同时提供纯 Rust 无外部依赖的 `PortableJsPtcRuntime`（覆盖 `async`/循环/`Promise.all`/JSON 编排并全量通过 `wasm32` 编译）与原生 `WasmtimePtcRuntime`（WASM/WAT 载荷，执行 `host_call_tool` + Fuel/Epoch/Memory 隔离），后续可直接插入预编译 QuickJS `.wasm` 访客映像而无需变更上游调用方或审计契约。
+- [实现状态] 已落地基于上游 `quickjs-ng v0.18.0` 编译的零环境权限 WASI Reactor 镜像 `agi-stack/crates/adapters-wasmtime/assets/quickjs-ng-ptc.wasm`（构建脚本见 `ptc-guest/build-quickjs-ng-wasm.sh`），由 `WasmtimePtcRuntime` 托管执行完整 ES2023 异步语法、并发 `Promise.all` 工具调度（`env.host_start_tool` + `env.host_poll_tools`）、Fuel/Epoch/Memory 三重硬限与 fail-closed 允许列表；早期的手写解释器 `PortableJsPtcRuntime` 已彻底移除。

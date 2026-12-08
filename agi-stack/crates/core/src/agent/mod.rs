@@ -19,8 +19,6 @@ pub mod orchestrator;
 pub mod plan;
 pub mod projections;
 pub mod ptc;
-pub mod ptc_js;
-mod ptc_js_syntax;
 pub mod react;
 pub mod session;
 mod session_types;
@@ -44,21 +42,21 @@ pub use harness::{
     RuntimeHarness, RuntimePlan, SelectionReason, TurnOutcome,
 };
 pub use loop_driver::{
-    AgentLoopDriver, LoopHookPort, LoopTurnResult, ModelStepOutput, NoopLoopHook, PreStepAdmission,
-    SurfaceModelPort,
+    drain_agent_inbox_to_session, AgentLoopDriver, LoopCancellation, LoopHookPort, LoopTurnResult,
+    ModelStepOutput, NoopLoopHook, PreStepAdmission, StepErrorRecovery, SurfaceModelPort,
 };
 pub use orchestrator::{MiniOrchestrator, PlanStore, StepOutcome, StepRunner};
 pub use plan::{Plan, PlanStep, StepStatus};
 pub use projections::{
     claim_session_step_batch, enqueue_session_input, fold_session_inbox, AssistantStreamFrame,
-    PtcDispatchProjection, SessionInboxSnapshot, SessionProjectionRegistry,
-    SessionProjectionsSnapshot, ToolCardProjection, ToolCardStatus,
+    ProjectionCheckpoint, ProjectionCheckpointRow, ProjectionUnit, PtcDispatchProjection,
+    SessionInboxSnapshot, SessionProjectionRegistry, SessionProjectionsSnapshot,
+    ToolCardProjection, ToolCardStatus,
 };
 pub use ptc::{
-    cap_ptc_output, PtcOutcome, PtcQuota, PtcRequest, PtcRuntimePort, PtcToolCallRecord,
-    PtcToolInvoker, ToolPtcDispatch,
+    cap_ptc_output, record_ptc_dispatches, PtcFailureKind, PtcOutcome, PtcQuota, PtcRequest,
+    PtcRunFailure, PtcRuntimePort, PtcToolCallRecord, PtcToolInvoker, ToolPtcDispatch,
 };
-pub use ptc_js::PortableJsPtcRuntime;
 pub use react::{
     pending_request, ReActControl, ReActEngine, ReActObserver, RunDirective, SteeringInstruction,
     ToolControlResolution,
@@ -70,18 +68,20 @@ pub use session::{
     TeamTaskSnapshot, TeamTaskStatus, TokenUsage, ToolCallSpec, ToolErrorInfo, TurnEndReason,
 };
 pub use spill::{
-    spill_find, spill_if_needed, spill_read, validate_spill_key, SpillMatch, SpillPage,
-    SpillSearch, SpillStorePort, ToolText,
+    spill_find, spill_grep_lines, spill_if_needed, spill_read, spill_read_lines,
+    validate_spill_key, SpillLineMatch, SpillLinePage, SpillMatch, SpillPage, SpillSearch,
+    SpillStorePort, ToolText,
 };
 pub use subagent::{
-    SubagentActivationSpec, SubagentCapabilities, SubagentMode, SubagentRecord,
-    SubagentSettledEvent, SubagentStatus, SubagentTree,
+    SubagentActivationSpec, SubagentCapabilities, SubagentCapacity, SubagentMode, SubagentProvider,
+    SubagentRecord, SubagentSettledEvent, SubagentStatus, SubagentTree,
 };
-pub use team_task_board::TeamTaskBoard;
+pub use team_task_board::{TeamTaskBoard, WriteScopeWarning};
 pub use tool_pipeline::{
-    partition_tool_batch, serialize_core_error, PreExecutePolicy, PreToolDecision,
-    SpillPolicyConfig, ToolCardView, ToolExecutionMode, ToolExecutionPipeline, ToolExecutionToken,
-    ToolExecutionView, ToolGuard, ToolGuardDenial, ToolPipelineOutcome, ToolStep,
+    partition_tool_batch, serialize_core_error, ApprovalPort, PostExecutePolicy, PreExecutePolicy,
+    PreToolDecision, SpillPolicyConfig, ToolCardView, ToolExecutionMode, ToolExecutionPipeline,
+    ToolExecutionToken, ToolExecutionView, ToolGuard, ToolGuardDenial, ToolPipelineOutcome,
+    ToolPresenter, ToolStep,
 };
 pub use types::{
     A2uiActionAuthority, A2uiAllowedAction, AgentAction, CompletedCall, DecisionAction,

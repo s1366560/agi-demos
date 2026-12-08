@@ -1,57 +1,129 @@
-//! Wasmtime-backed native PTC runtime enforcing fuel, epoch, linear memory,
-//! and host-tool allowlists + call count ceilings (ADR-0014).
+//! Real QuickJS-NG WASM PTC runtime hosted in Wasmtime (ADR-0014).
+//!
+//! Executes full ES2023 async JavaScript inside an embedded, zero-ambient-authority
+//! `quickjs-ng` WASI reactor module (`assets/quickjs-ng-ptc.wasm`) with hard
+//! Wasmtime fuel, wall-clock epoch interruption, linear-memory ceiling,
+//! fail-closed tool allowlist, and concurrent `Promise.all` host tool dispatch.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use futures::channel::{mpsc, oneshot};
-use futures::StreamExt;
+use futures::channel::mpsc as async_mpsc;
+use futures::stream::{FuturesUnordered, StreamExt};
+use serde::Deserialize;
 use serde_json::{json, Value};
-use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{
+    Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap,
+};
 
 use agistack_core::agent::{
     cap_ptc_output, PtcOutcome, PtcRequest, PtcRuntimePort, PtcToolCallRecord, PtcToolInvoker,
 };
 use agistack_core::ports::{CoreError, CoreResult};
 
-struct HostCallRequest {
+const QUICKJS_PTC_WASM: &[u8] = include_bytes!("../assets/quickjs-ng-ptc.wasm");
+const EPOCH_TICK_MS: u64 = 5;
+const MAX_HOST_STDIO_BYTES: usize = 32 * 1024;
+const WASI_ESUCCESS: i32 = 0;
+const WASI_EBADF: i32 = 8;
+const WASI_EINVAL: i32 = 28;
+const WASI_ENOSYS: i32 = 52;
+
+struct SharedQuickJsModule {
+    engine: Engine,
+    module: Module,
+}
+
+static SHARED_QUICKJS: OnceLock<Result<SharedQuickJsModule, String>> = OnceLock::new();
+
+fn shared_quickjs() -> CoreResult<&'static SharedQuickJsModule> {
+    let entry = SHARED_QUICKJS.get_or_init(|| {
+        let mut config = Config::new();
+        #[cfg(target_os = "macos")]
+        config.macos_use_mach_ports(false);
+        config.consume_fuel(true);
+        config.epoch_interruption(true);
+        let engine = Engine::new(&config).map_err(|e| format!("wasmtime ptc engine: {e:#}"))?;
+        let module = Module::new(&engine, QUICKJS_PTC_WASM)
+            .map_err(|e| format!("quickjs-ng-ptc.wasm compile: {e:#}"))?;
+        let ticker_engine = engine.clone();
+        std::thread::Builder::new()
+            .name("agistack-ptc-epoch".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(EPOCH_TICK_MS));
+                ticker_engine.increment_epoch();
+            })
+            .map_err(|e| format!("ptc epoch ticker spawn: {e}"))?;
+        Ok(SharedQuickJsModule { engine, module })
+    });
+    entry.as_ref().map_err(|e| CoreError::Tool(e.clone()))
+}
+
+enum HostCommand {
+    Start {
+        handle: i32,
+        call_id: String,
+        tool: String,
+        arguments: Value,
+    },
+    Poll {
+        reply: std_mpsc::Sender<Vec<SettledTool>>,
+    },
+}
+
+struct SettledTool {
+    handle: i32,
     call_id: String,
     tool: String,
     arguments: Value,
-    reply: oneshot::Sender<CoreResult<PtcToolCallRecord>>,
+    outcome: CoreResult<PtcToolCallRecord>,
 }
 
 struct PtcStoreState {
     limits: StoreLimits,
     bridge: Arc<Mutex<HostBridge>>,
+    stderr_buf: Vec<u8>,
 }
 
 struct HostBridge {
     program_id: String,
     allowed: BTreeSet<String>,
     max_tool_calls: usize,
-    call_tx: mpsc::UnboundedSender<HostCallRequest>,
+    next_handle: i32,
+    started_calls: usize,
+    deadline: Instant,
+    cmd_tx: async_mpsc::UnboundedSender<HostCommand>,
     records: Vec<PtcToolCallRecord>,
-    last_error: Option<String>,
+    timed_out: bool,
 }
 
-/// Executes WASM/WAT guest programs that invoke host tools via `"env"."host_call_tool"`.
+#[derive(Deserialize)]
+struct GuestEvalEnvelope {
+    ok: bool,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    value: Value,
+    #[serde(default)]
+    output: Vec<String>,
+}
+
+/// Native QuickJS-NG WASM PTC runtime backed by Wasmtime.
+///
+/// The compiled Cranelift `Module` is cached process-wide via `OnceLock`, while
+/// every `execute()` call instantiates a fresh `Store` with isolated linear
+/// memory, fuel budget, and wall-clock epoch deadline.
 #[derive(Debug, Default, Clone)]
 pub struct WasmtimePtcRuntime;
 
 impl WasmtimePtcRuntime {
     pub fn new() -> Self {
         Self
-    }
-
-    fn ptc_engine() -> CoreResult<Engine> {
-        let mut config = Config::new();
-        #[cfg(target_os = "macos")]
-        config.macos_use_mach_ports(false);
-        config.consume_fuel(true);
-        config.epoch_interruption(true);
-        Engine::new(&config).map_err(|e| CoreError::Tool(format!("wasmtime ptc engine: {e:#}")))
     }
 
     pub async fn execute_with_arc_invoker(
@@ -62,169 +134,527 @@ impl WasmtimePtcRuntime {
         self.execute(request, invoker.as_ref()).await
     }
 
+    fn link_imports(engine: &Engine) -> CoreResult<Linker<PtcStoreState>> {
+        let mut linker: Linker<PtcStoreState> = Linker::new(engine);
+        Self::link_wasi_stubs(&mut linker)?;
+        Self::link_host_tool_bridge(&mut linker)?;
+        Ok(linker)
+    }
+
+    fn link_wasi_stubs(linker: &mut Linker<PtcStoreState>) -> CoreResult<()> {
+        linker
+            .func_wrap(
+                "wasi_snapshot_preview1",
+                "clock_time_get",
+                |mut caller: Caller<'_, PtcStoreState>,
+                 _clock_id: i32,
+                 _precision: i64,
+                 out_ptr: i32|
+                 -> i32 {
+                    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory())
+                    else {
+                        return WASI_EINVAL;
+                    };
+                    if out_ptr < 0 {
+                        return WASI_EINVAL;
+                    }
+                    let nanos = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos() as u64;
+                    if mem
+                        .write(&mut caller, out_ptr as usize, &nanos.to_le_bytes())
+                        .is_err()
+                    {
+                        return WASI_EINVAL;
+                    }
+                    WASI_ESUCCESS
+                },
+            )
+            .map_err(|e| CoreError::Tool(format!("link clock_time_get: {e:#}")))?;
+
+        linker
+            .func_wrap(
+                "wasi_snapshot_preview1",
+                "fd_write",
+                |mut caller: Caller<'_, PtcStoreState>,
+                 fd: i32,
+                 iovs_ptr: i32,
+                 iovs_len: i32,
+                 nwritten_ptr: i32|
+                 -> i32 {
+                    if fd != 1 && fd != 2 {
+                        return WASI_EBADF;
+                    }
+                    if iovs_ptr < 0 || iovs_len < 0 || nwritten_ptr < 0 {
+                        return WASI_EINVAL;
+                    }
+                    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory())
+                    else {
+                        return WASI_EINVAL;
+                    };
+                    let mut total: u32 = 0;
+                    for idx in 0..(iovs_len as usize) {
+                        let mut hdr = [0u8; 8];
+                        if mem
+                            .read(&caller, (iovs_ptr as usize) + idx * 8, &mut hdr)
+                            .is_err()
+                        {
+                            return WASI_EINVAL;
+                        }
+                        let buf_ptr = u32::from_le_bytes(hdr[0..4].try_into().unwrap()) as usize;
+                        let buf_len = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
+                        let remaining =
+                            MAX_HOST_STDIO_BYTES.saturating_sub(caller.data().stderr_buf.len());
+                        let take = buf_len.min(remaining);
+                        if take > 0 {
+                            let mut chunk = vec![0u8; take];
+                            if mem.read(&caller, buf_ptr, &mut chunk).is_err() {
+                                return WASI_EINVAL;
+                            }
+                            caller.data_mut().stderr_buf.extend_from_slice(&chunk);
+                        }
+                        total = total.saturating_add(buf_len as u32);
+                    }
+                    if mem
+                        .write(&mut caller, nwritten_ptr as usize, &total.to_le_bytes())
+                        .is_err()
+                    {
+                        return WASI_EINVAL;
+                    }
+                    WASI_ESUCCESS
+                },
+            )
+            .map_err(|e| CoreError::Tool(format!("link fd_write: {e:#}")))?;
+
+        linker
+            .func_wrap(
+                "wasi_snapshot_preview1",
+                "fd_close",
+                |_caller: Caller<'_, PtcStoreState>, _fd: i32| -> i32 { WASI_EBADF },
+            )
+            .map_err(|e| CoreError::Tool(format!("link fd_close: {e:#}")))?;
+
+        linker
+            .func_wrap(
+                "wasi_snapshot_preview1",
+                "fd_fdstat_get",
+                |_caller: Caller<'_, PtcStoreState>, _fd: i32, _buf: i32| -> i32 { WASI_EBADF },
+            )
+            .map_err(|e| CoreError::Tool(format!("link fd_fdstat_get: {e:#}")))?;
+
+        linker
+            .func_wrap(
+                "wasi_snapshot_preview1",
+                "fd_seek",
+                |_caller: Caller<'_, PtcStoreState>,
+                 _fd: i32,
+                 _offset: i64,
+                 _whence: i32,
+                 _out: i32|
+                 -> i32 { WASI_ENOSYS },
+            )
+            .map_err(|e| CoreError::Tool(format!("link fd_seek: {e:#}")))?;
+
+        Ok(())
+    }
+
+    fn link_host_tool_bridge(linker: &mut Linker<PtcStoreState>) -> CoreResult<()> {
+        linker
+            .func_wrap(
+                "env",
+                "host_start_tool",
+                |mut caller: Caller<'_, PtcStoreState>,
+                 tool_ptr: i32,
+                 tool_len: i32,
+                 args_ptr: i32,
+                 args_len: i32|
+                 -> i32 {
+                    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory())
+                    else {
+                        return -1;
+                    };
+                    if tool_ptr < 0 || tool_len < 0 || args_ptr < 0 || args_len < 0 {
+                        return -2;
+                    }
+                    let mut tool_bytes = vec![0u8; tool_len as usize];
+                    let mut args_bytes = vec![0u8; args_len as usize];
+                    if mem
+                        .read(&caller, tool_ptr as usize, &mut tool_bytes)
+                        .is_err()
+                        || mem
+                            .read(&caller, args_ptr as usize, &mut args_bytes)
+                            .is_err()
+                    {
+                        return -3;
+                    }
+                    let Ok(tool) = String::from_utf8(tool_bytes) else {
+                        return -4;
+                    };
+                    let Ok(arguments) = serde_json::from_slice::<Value>(&args_bytes) else {
+                        return -4;
+                    };
+
+                    let bridge_arc = Arc::clone(&caller.data().bridge);
+                    let mut guard = match bridge_arc.lock() {
+                        Ok(g) => g,
+                        Err(_) => return -5,
+                    };
+                    // Strict fail-closed: an empty allowlist denies every tool call.
+                    if !guard.allowed.contains(&tool) {
+                        return -10;
+                    }
+                    if guard.started_calls >= guard.max_tool_calls {
+                        return -11;
+                    }
+                    let handle = guard.next_handle;
+                    guard.next_handle += 1;
+                    guard.started_calls += 1;
+                    let call_id = format!("{}-{}", guard.program_id, guard.started_calls);
+                    if guard
+                        .cmd_tx
+                        .unbounded_send(HostCommand::Start {
+                            handle,
+                            call_id,
+                            tool,
+                            arguments,
+                        })
+                        .is_err()
+                    {
+                        return -13;
+                    }
+                    handle
+                },
+            )
+            .map_err(|e| CoreError::Tool(format!("link host_start_tool: {e:#}")))?;
+
+        linker
+            .func_wrap(
+                "env",
+                "host_poll_tools",
+                |mut caller: Caller<'_, PtcStoreState>,
+                 out_ptr_ptr: i32,
+                 out_len_ptr: i32|
+                 -> wasmtime::Result<i32> {
+                    if out_ptr_ptr < 0 || out_len_ptr < 0 {
+                        return Ok(-2);
+                    }
+                    let bridge_arc = Arc::clone(&caller.data().bridge);
+                    let (cmd_tx, deadline) = {
+                        let guard = bridge_arc
+                            .lock()
+                            .map_err(|_| wasmtime::Error::msg("ptc bridge lock poisoned"))?;
+                        (guard.cmd_tx.clone(), guard.deadline)
+                    };
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        if let Ok(mut guard) = bridge_arc.lock() {
+                            guard.timed_out = true;
+                        }
+                        return Err(wasmtime::Error::msg(
+                            "PTC_TIMEOUT: wall-clock limit exceeded",
+                        ));
+                    }
+
+                    let (reply_tx, reply_rx) = std_mpsc::channel();
+                    if cmd_tx
+                        .unbounded_send(HostCommand::Poll { reply: reply_tx })
+                        .is_err()
+                    {
+                        return Ok(-13);
+                    }
+                    let settled = match reply_rx.recv_timeout(remaining) {
+                        Ok(batch) => batch,
+                        Err(std_mpsc::RecvTimeoutError::Timeout) => {
+                            if let Ok(mut guard) = bridge_arc.lock() {
+                                guard.timed_out = true;
+                            }
+                            return Err(wasmtime::Error::msg(
+                                "PTC_TIMEOUT: wall-clock limit exceeded while awaiting tool",
+                            ));
+                        }
+                        Err(std_mpsc::RecvTimeoutError::Disconnected) => return Ok(-14),
+                    };
+                    if settled.is_empty() {
+                        return Ok(0);
+                    }
+
+                    let mut wire_items = Vec::with_capacity(settled.len());
+                    {
+                        let mut guard = bridge_arc
+                            .lock()
+                            .map_err(|_| wasmtime::Error::msg("ptc bridge lock poisoned"))?;
+                        for item in settled {
+                            match item.outcome {
+                                Ok(rec) => {
+                                    let val = rec.output.clone();
+                                    let is_error = rec.is_error;
+                                    let preview = rec.result_preview.clone();
+                                    guard.records.push(rec);
+                                    if is_error {
+                                        wire_items.push(json!({
+                                            "handle": item.handle,
+                                            "ok": false,
+                                            "tool": item.tool,
+                                            "message": preview,
+                                        }));
+                                    } else {
+                                        wire_items.push(json!({
+                                            "handle": item.handle,
+                                            "ok": true,
+                                            "value": val,
+                                        }));
+                                    }
+                                }
+                                Err(err) => {
+                                    let msg = err.to_string();
+                                    guard.records.push(PtcToolCallRecord {
+                                        call_id: item.call_id,
+                                        tool: item.tool.clone(),
+                                        arguments: item.arguments,
+                                        output: json!({ "error": msg }),
+                                        is_error: true,
+                                        result_preview: msg.chars().take(160).collect(),
+                                    });
+                                    wire_items.push(json!({
+                                        "handle": item.handle,
+                                        "ok": false,
+                                        "tool": item.tool,
+                                        "message": msg,
+                                    }));
+                                }
+                            }
+                        }
+                    }
+
+                    let payload = serde_json::to_vec(&wire_items)
+                        .map_err(|e| wasmtime::Error::msg(format!("serialize tool batch: {e}")))?;
+                    let alloc = caller
+                        .get_export("ptc_alloc")
+                        .and_then(|e| e.into_func())
+                        .ok_or_else(|| wasmtime::Error::msg("missing ptc_alloc export"))?
+                        .typed::<i32, i32>(&caller)?;
+                    let guest_ptr = alloc.call(&mut caller, payload.len() as i32)?;
+                    if guest_ptr == 0 {
+                        return Err(wasmtime::Error::msg("guest OOM allocating tool batch"));
+                    }
+                    let mem = caller
+                        .get_export("memory")
+                        .and_then(|e| e.into_memory())
+                        .ok_or_else(|| wasmtime::Error::msg("missing memory export"))?;
+                    mem.write(&mut caller, guest_ptr as usize, &payload)
+                        .map_err(|e| wasmtime::Error::msg(format!("write tool batch: {e}")))?;
+                    mem.write(&mut caller, out_ptr_ptr as usize, &guest_ptr.to_le_bytes())
+                        .map_err(|e| wasmtime::Error::msg(format!("write out_ptr: {e}")))?;
+                    mem.write(
+                        &mut caller,
+                        out_len_ptr as usize,
+                        &(payload.len() as i32).to_le_bytes(),
+                    )
+                    .map_err(|e| wasmtime::Error::msg(format!("write out_len: {e}")))?;
+                    Ok(wire_items.len() as i32)
+                },
+            )
+            .map_err(|e| CoreError::Tool(format!("link host_poll_tools: {e:#}")))?;
+
+        Ok(())
+    }
+
     fn run_guest_blocking(
         request: PtcRequest,
-        call_tx: mpsc::UnboundedSender<HostCallRequest>,
+        cmd_tx: async_mpsc::UnboundedSender<HostCommand>,
     ) -> CoreResult<PtcOutcome> {
-        let engine = Self::ptc_engine()?;
-        let module = Module::new(&engine, request.source.as_bytes())
-            .map_err(|e| CoreError::Tool(format!("wasmtime ptc compile: {e:#}")))?;
+        let shared = shared_quickjs()?;
+        let linker = Self::link_imports(&shared.engine)?;
 
+        let wall_ms = request.quota.max_wall_ms.max(1);
         let bridge = Arc::new(Mutex::new(HostBridge {
             program_id: request.program_id.clone(),
             allowed: request.allowed_tools.iter().cloned().collect(),
             max_tool_calls: request.quota.max_tool_calls,
-            call_tx,
+            next_handle: 1,
+            started_calls: 0,
+            deadline: Instant::now() + Duration::from_millis(wall_ms),
+            cmd_tx,
             records: Vec::new(),
-            last_error: None,
+            timed_out: false,
         }));
 
         let mut store = Store::new(
-            &engine,
+            &shared.engine,
             PtcStoreState {
                 limits: StoreLimitsBuilder::new()
                     .memory_size(request.quota.max_memory_bytes)
                     .instances(1)
-                    .tables(1)
+                    .tables(2)
                     .memories(1)
                     .trap_on_grow_failure(true)
                     .build(),
                 bridge: Arc::clone(&bridge),
+                stderr_buf: Vec::new(),
             },
         );
         store.limiter(|s| &mut s.limits);
         store
             .set_fuel(request.quota.max_fuel)
             .map_err(|e| CoreError::Tool(format!("set_fuel: {e:#}")))?;
-        store.set_epoch_deadline(u64::MAX);
-
-        let mut linker: Linker<PtcStoreState> = Linker::new(&engine);
-        linker
-            .func_wrap(
-                "env",
-                "host_call_tool",
-                |mut caller: Caller<'_, PtcStoreState>, ptr: i32, len: i32| -> i32 {
-                    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory())
-                    else {
-                        return -1;
-                    };
-                    if ptr < 0 || len < 0 {
-                        return -2;
-                    }
-                    let mut buf = vec![0u8; len as usize];
-                    if mem.read(&caller, ptr as usize, &mut buf).is_err() {
-                        return -3;
-                    }
-                    let Ok(req_json) = serde_json::from_slice::<Value>(&buf) else {
-                        return -4;
-                    };
-                    let tool = req_json
-                        .get("tool")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    let arguments = req_json.get("arguments").cloned().unwrap_or(json!({}));
-
-                    let bridge_arc = Arc::clone(&caller.data().bridge);
-                    let (call_id, call_tx) = {
-                        let mut guard = match bridge_arc.lock() {
-                            Ok(g) => g,
-                            Err(_) => return -5,
-                        };
-                        if !guard.allowed.is_empty() && !guard.allowed.contains(&tool) {
-                            guard.last_error = Some(format!("PTC_TOOL_NOT_ALLOWED: {tool}"));
-                            return -10;
-                        }
-                        if guard.records.len() >= guard.max_tool_calls {
-                            guard.last_error = Some(format!(
-                                "PTC_TOOL_CALL_LIMIT: exceeded max_tool_calls={}",
-                                guard.max_tool_calls
-                            ));
-                            return -11;
-                        }
-                        let call_id = format!("{}-{}", guard.program_id, guard.records.len() + 1);
-                        (call_id, guard.call_tx.clone())
-                    };
-
-                    let (reply_tx, reply_rx) = oneshot::channel();
-                    if call_tx
-                        .unbounded_send(HostCallRequest {
-                            call_id,
-                            tool,
-                            arguments,
-                            reply: reply_tx,
-                        })
-                        .is_err()
-                    {
-                        return -13;
-                    }
-                    let outcome = match futures::executor::block_on(reply_rx) {
-                        Ok(res) => res,
-                        Err(_) => Err(CoreError::Tool("host_call_tool channel closed".into())),
-                    };
-
-                    let mut guard = match bridge_arc.lock() {
-                        Ok(g) => g,
-                        Err(_) => return -5,
-                    };
-                    match outcome {
-                        Ok(rec) => {
-                            let val = rec
-                                .output
-                                .get("value")
-                                .and_then(|v| v.as_i64())
-                                .unwrap_or(1) as i32;
-                            guard.records.push(rec);
-                            val
-                        }
-                        Err(e) => {
-                            guard.last_error = Some(e.to_string());
-                            -12
-                        }
-                    }
-                },
-            )
-            .map_err(|e| CoreError::Tool(format!("linker host_call_tool: {e:#}")))?;
+        let epoch_ticks = wall_ms.div_ceil(EPOCH_TICK_MS).max(1);
+        store.set_epoch_deadline(epoch_ticks);
 
         let instance = linker
-            .instantiate(&mut store, &module)
-            .map_err(|e| CoreError::Tool(format!("wasmtime ptc instantiate: {e:#}")))?;
-        let run = instance
-            .get_typed_func::<i32, i32>(&mut store, "run")
-            .map_err(|e| CoreError::Tool(format!("missing export run(i32)->i32: {e:#}")))?;
-        let arg = request.input.as_i64().unwrap_or(0) as i32;
+            .instantiate(&mut store, &shared.module)
+            .map_err(|e| Self::map_ptc_error(e, &bridge))?;
+        if let Ok(init_fn) = instance.get_typed_func::<(), ()>(&mut store, "_initialize") {
+            init_fn
+                .call(&mut store, ())
+                .map_err(|e| Self::map_ptc_error(e, &bridge))?;
+        }
 
-        let call_res = run.call(&mut store, arg);
+        let ptc_alloc = instance
+            .get_typed_func::<i32, i32>(&mut store, "ptc_alloc")
+            .map_err(|e| CoreError::Tool(format!("missing ptc_alloc: {e:#}")))?;
+        let ptc_free = instance
+            .get_typed_func::<i32, ()>(&mut store, "ptc_free")
+            .map_err(|e| CoreError::Tool(format!("missing ptc_free: {e:#}")))?;
+        let ptc_eval = instance
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "ptc_eval")
+            .map_err(|e| CoreError::Tool(format!("missing ptc_eval: {e:#}")))?;
+        let memory = instance
+            .get_memory(&mut store, "memory")
+            .ok_or_else(|| CoreError::Tool("missing guest memory export".into()))?;
+
+        // Reserve 1 MiB headroom for WASI stack/static data when setting JS heap cap.
+        let js_mem_limit = request
+            .quota
+            .max_memory_bytes
+            .saturating_sub(1024 * 1024)
+            .max(256 * 1024);
+        let req_payload = serde_json::to_vec(&json!({
+            "source": request.source,
+            "input": request.input,
+            "allowed_tools": request.allowed_tools,
+            "max_memory_bytes": js_mem_limit,
+        }))
+        .map_err(|e| CoreError::Tool(format!("serialize PTC request: {e}")))?;
+
+        let req_ptr = ptc_alloc
+            .call(&mut store, (req_payload.len() + 1) as i32)
+            .map_err(|e| Self::map_ptc_error(e, &bridge))?;
+        let out_slots_ptr = ptc_alloc
+            .call(&mut store, 8)
+            .map_err(|e| Self::map_ptc_error(e, &bridge))?;
+        if req_ptr == 0 || out_slots_ptr == 0 {
+            return Err(CoreError::Tool(
+                "PTC_MEMORY_LIMIT: guest failed to allocate request buffer".into(),
+            ));
+        }
+        memory
+            .write(&mut store, req_ptr as usize, &req_payload)
+            .map_err(|e| CoreError::Tool(format!("write PTC request: {e}")))?;
+        memory
+            .write(&mut store, (req_ptr as usize) + req_payload.len(), &[0u8])
+            .map_err(|e| CoreError::Tool(format!("nul-terminate PTC request: {e}")))?;
+        memory
+            .write(&mut store, out_slots_ptr as usize, &[0u8; 8])
+            .map_err(|e| CoreError::Tool(format!("zero out slots: {e}")))?;
+
+        let eval_res = ptc_eval.call(
+            &mut store,
+            (
+                req_ptr,
+                req_payload.len() as i32,
+                out_slots_ptr,
+                out_slots_ptr + 4,
+            ),
+        );
         let fuel_left = store.get_fuel().unwrap_or(0);
         let fuel_used = request.quota.max_fuel.saturating_sub(fuel_left);
 
-        let guard = bridge
-            .lock()
-            .map_err(|_| CoreError::Tool("ptc bridge lock poisoned".into()))?;
-        if let Some(err) = &guard.last_error {
-            return Err(CoreError::Tool(err.clone()));
+        let _eval_rc = eval_res.map_err(|e| Self::map_ptc_error(e, &bridge))?;
+
+        let mut slots = [0u8; 8];
+        memory
+            .read(&store, out_slots_ptr as usize, &mut slots)
+            .map_err(|e| CoreError::Tool(format!("read out slots: {e}")))?;
+        let out_ptr = i32::from_le_bytes(slots[0..4].try_into().unwrap());
+        let out_len = i32::from_le_bytes(slots[4..8].try_into().unwrap());
+
+        let mut out_bytes = vec![0u8; out_len.max(0) as usize];
+        if out_ptr > 0 && out_len > 0 {
+            memory
+                .read(&store, out_ptr as usize, &mut out_bytes)
+                .map_err(|e| CoreError::Tool(format!("read PTC output: {e}")))?;
         }
-        let result_code = call_res.map_err(crate::map_trap)?;
-        let (output, output_truncated) = cap_ptc_output(
-            json!({ "code": result_code }),
-            request.quota.max_output_bytes,
-        );
+        let _ = ptc_free.call(&mut store, req_ptr);
+        let _ = ptc_free.call(&mut store, out_slots_ptr);
+        if out_ptr > 0 {
+            let _ = ptc_free.call(&mut store, out_ptr);
+        }
+
+        let envelope: GuestEvalEnvelope = serde_json::from_slice(&out_bytes).map_err(|e| {
+            CoreError::Tool(format!(
+                "PTC_PROTOCOL: malformed guest result ({e}): {}",
+                String::from_utf8_lossy(&out_bytes)
+            ))
+        })?;
+
+        let records = bridge
+            .lock()
+            .map_err(|_| CoreError::Tool("ptc bridge lock poisoned".into()))?
+            .records
+            .clone();
+
+        if !envelope.ok {
+            let kind = envelope.kind.as_deref().unwrap_or("exception");
+            let msg = envelope
+                .message
+                .unwrap_or_else(|| "PTC execution failed".into());
+            return Err(CoreError::Tool(format!(
+                "PTC_{}: {msg}",
+                kind.to_uppercase()
+            )));
+        }
+
+        let raw_output = if envelope.value.is_null() && !envelope.output.is_empty() {
+            json!({ "console": envelope.output.concat() })
+        } else {
+            envelope.value
+        };
+        let (output, output_truncated) = cap_ptc_output(raw_output, request.quota.max_output_bytes);
 
         Ok(PtcOutcome {
             output,
             output_truncated,
-            tool_calls_used: guard.records.len(),
+            tool_calls_used: records.len(),
             fuel_used,
-            tool_records: guard.records.clone(),
+            tool_records: records,
             spill_id: None,
         })
+    }
+
+    fn map_ptc_error(err: wasmtime::Error, bridge: &Arc<Mutex<HostBridge>>) -> CoreError {
+        if bridge.lock().map(|g| g.timed_out).unwrap_or(false) {
+            return CoreError::Tool("PTC_TIMEOUT: wall-clock limit exceeded".into());
+        }
+        if let Some(trap) = err.downcast_ref::<Trap>() {
+            return match trap {
+                Trap::Interrupt => {
+                    CoreError::Tool("PTC_TIMEOUT: wasm trap: epoch interrupt".into())
+                }
+                Trap::OutOfFuel => {
+                    CoreError::Tool("PTC_FUEL_EXHAUSTED: wasm trap: out of fuel".into())
+                }
+                other => CoreError::Tool(format!("wasm trap: {other}")),
+            };
+        }
+        CoreError::Tool(format!("wasm error: {err:#}"))
     }
 }
 
 #[async_trait]
 impl PtcRuntimePort for WasmtimePtcRuntime {
     fn runtime_name(&self) -> &'static str {
-        "wasmtime"
+        "wasmtime-quickjs-ng"
     }
 
     async fn execute(
@@ -239,15 +669,104 @@ impl PtcRuntimePort for WasmtimePtcRuntime {
         }
 
         let req_owned = request.clone();
-        let (call_tx, mut call_rx) = mpsc::unbounded::<HostCallRequest>();
-        let worker = std::thread::spawn(move || Self::run_guest_blocking(req_owned, call_tx));
+        let (cmd_tx, mut cmd_rx) = async_mpsc::unbounded::<HostCommand>();
+        let worker = std::thread::spawn(move || Self::run_guest_blocking(req_owned, cmd_tx));
 
-        while let Some(call) = call_rx.next().await {
+        let mut in_flight = FuturesUnordered::new();
+        let mut ready: Vec<SettledTool> = Vec::new();
+        let mut waiting_poll: Option<std_mpsc::Sender<Vec<SettledTool>>> = None;
+
+        let launch = |handle: i32, call_id: String, tool: String, arguments: Value| async move {
             let outcome = invoker
-                .invoke_tool(&call.call_id, &call.tool, call.arguments)
+                .invoke_tool(&call_id, &tool, arguments.clone())
                 .await;
-            let _ = call.reply.send(outcome);
+            SettledTool {
+                handle,
+                call_id,
+                tool,
+                arguments,
+                outcome,
+            }
+        };
+
+        loop {
+            if let Some(reply) = waiting_poll.take() {
+                if !ready.is_empty() {
+                    let _ = reply.send(std::mem::take(&mut ready));
+                } else if in_flight.is_empty() {
+                    let _ = reply.send(Vec::new());
+                } else {
+                    waiting_poll = Some(reply);
+                }
+            }
+
+            if in_flight.is_empty() {
+                let Some(cmd) = cmd_rx.next().await else {
+                    break;
+                };
+                match cmd {
+                    HostCommand::Start {
+                        handle,
+                        call_id,
+                        tool,
+                        arguments,
+                    } => in_flight.push(launch(handle, call_id, tool, arguments)),
+                    HostCommand::Poll { reply } => {
+                        while let Ok(extra) = cmd_rx.try_recv() {
+                            if let HostCommand::Start {
+                                handle,
+                                call_id,
+                                tool,
+                                arguments,
+                            } = extra
+                            {
+                                in_flight.push(launch(handle, call_id, tool, arguments));
+                            }
+                        }
+                        if !ready.is_empty() || in_flight.is_empty() {
+                            let _ = reply.send(std::mem::take(&mut ready));
+                        } else {
+                            waiting_poll = Some(reply);
+                        }
+                    }
+                }
+            } else {
+                futures::select_biased! {
+                    maybe_cmd = cmd_rx.next() => {
+                        let Some(cmd) = maybe_cmd else {
+                            break;
+                        };
+                        match cmd {
+                            HostCommand::Start { handle, call_id, tool, arguments } => {
+                                in_flight.push(launch(handle, call_id, tool, arguments));
+                            }
+                            HostCommand::Poll { reply } => {
+                                while let Ok(extra) = cmd_rx.try_recv() {
+                                    if let HostCommand::Start { handle, call_id, tool, arguments } = extra {
+                                        in_flight.push(launch(handle, call_id, tool, arguments));
+                                    }
+                                }
+                                if !ready.is_empty() {
+                                    let _ = reply.send(std::mem::take(&mut ready));
+                                } else {
+                                    waiting_poll = Some(reply);
+                                }
+                            }
+                        }
+                    }
+                    settled = in_flight.select_next_some() => {
+                        ready.push(settled);
+                        while let Some(Some(more)) = futures::FutureExt::now_or_never(in_flight.next()) {
+                            ready.push(more);
+                        }
+                        if let Some(reply) = waiting_poll.take() {
+                            let _ = reply.send(std::mem::take(&mut ready));
+                        }
+                    }
+                }
+            }
         }
+        drop(in_flight);
 
         worker
             .join()
@@ -256,120 +775,4 @@ impl PtcRuntimePort for WasmtimePtcRuntime {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agistack_core::agent::PtcQuota;
-    use futures::executor::block_on;
-
-    struct EchoToolInvoker;
-    #[async_trait]
-    impl PtcToolInvoker for EchoToolInvoker {
-        async fn invoke_tool(
-            &self,
-            call_id: &str,
-            tool: &str,
-            arguments: Value,
-        ) -> CoreResult<PtcToolCallRecord> {
-            Ok(PtcToolCallRecord {
-                call_id: call_id.to_string(),
-                tool: tool.to_string(),
-                arguments,
-                output: json!({ "value": 42 }),
-                is_error: false,
-                result_preview: "42".into(),
-            })
-        }
-    }
-
-    const HOST_CALL_WAT: &str = r#"
-        (module
-            (import "env" "host_call_tool" (func $host_call (param i32 i32) (result i32)))
-            (memory (export "memory") 1)
-            (data (i32.const 0) "{\"tool\":\"read\",\"arguments\":{\"path\":\"a\"}}")
-            (func (export "run") (param $x i32) (result i32)
-                (i32.add (call $host_call (i32.const 0) (i32.const 40)) (local.get $x))
-            )
-        )
-    "#;
-
-    const LOOP_WAT: &str = r#"
-        (module
-            (memory (export "memory") 1)
-            (func (export "run") (param i32) (result i32)
-                (loop $l
-                    (br $l)
-                )
-                (i32.const 0)
-            )
-        )
-    "#;
-
-    const OOM_WAT: &str = r#"
-        (module
-            (memory (export "memory") 1 64)
-            (func (export "run") (param i32) (result i32)
-                (if (i32.lt_s (memory.grow (i32.const 32)) (i32.const 0))
-                    (then (unreachable))
-                )
-                (i32.const 1)
-            )
-        )
-    "#;
-
-    #[test]
-    fn wasmtime_ptc_invokes_allowed_host_tool_and_enforces_fuel_oom_and_allowlist() {
-        let rt = WasmtimePtcRuntime::new();
-        let port: &dyn PtcRuntimePort = &rt;
-        let invoker = EchoToolInvoker;
-
-        let ok_req = PtcRequest {
-            program_id: "wasm-1".into(),
-            source: HOST_CALL_WAT.into(),
-            input: json!(5),
-            allowed_tools: vec!["read".into()],
-            quota: PtcQuota::default(),
-        };
-        let out = block_on(port.execute(&ok_req, &invoker)).unwrap();
-        assert_eq!(out.output["code"], 47);
-        assert_eq!(out.tool_calls_used, 1);
-
-        let denied_req = PtcRequest {
-            allowed_tools: vec!["grep".into()],
-            ..ok_req.clone()
-        };
-        let deny_err = block_on(port.execute(&denied_req, &invoker)).unwrap_err();
-        assert!(deny_err.to_string().contains("PTC_TOOL_NOT_ALLOWED"));
-
-        let loop_req = PtcRequest {
-            program_id: "wasm-loop".into(),
-            source: LOOP_WAT.into(),
-            input: Value::Null,
-            allowed_tools: vec![],
-            quota: PtcQuota {
-                max_fuel: 500,
-                ..PtcQuota::default()
-            },
-        };
-        let loop_err = block_on(port.execute(&loop_req, &invoker)).unwrap_err();
-        assert!(loop_err.to_string().contains("wasm trap"));
-
-        let oom_req = PtcRequest {
-            program_id: "wasm-oom".into(),
-            source: OOM_WAT.into(),
-            input: Value::Null,
-            allowed_tools: vec![],
-            quota: PtcQuota {
-                max_memory_bytes: 64 * 1024,
-                ..PtcQuota::default()
-            },
-        };
-        let oom_err = block_on(port.execute(&oom_req, &invoker)).unwrap_err();
-        let oom_msg = oom_err.to_string();
-        assert!(
-            oom_msg.contains("memory")
-                || oom_msg.contains("resource")
-                || oom_msg.contains("wasm trap"),
-            "expected memory quota trap, got: {oom_msg}"
-        );
-    }
-}
+mod tests;

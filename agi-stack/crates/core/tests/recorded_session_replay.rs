@@ -1,6 +1,6 @@
 //! Keyless recorded-session replay integration gate covering Phases 1-3 end-to-end:
 //! SessionSurface, AgentInbox, AgentLoopDriver, ToolGuard + parallel batching,
-//! SpillStore + spill_read/grep, PortableJsPtcRuntime, two-stage CompactionSeam,
+//! SpillStore + spill_read/grep, ToolPtcDispatch + audit recording, two-stage CompactionSeam,
 //! SubagentTree zero-copy fork + cold resume + SubagentSettled, CAS TeamTaskBoard
 //! + SupervisorPort, SessionProjectionRegistry, and ws_compat (ADR-0012..0018).
 
@@ -18,16 +18,16 @@ use agistack_core::ports::{Clock, CoreResult};
 use agistack_core::tool_definition::ToolDefinition;
 use agistack_core::{
     enqueue_session_input, project_session_event_to_ws_envelopes,
-    project_stream_frame_to_ws_envelope, spill_find, spill_read, AgentEventType,
-    AssistantStreamFrame, CompactStreamFrame, ContentBlock, CostBudget, DerivedModelMessage,
-    EpochHeader, Health, InboxTarget, MessageSource, NextAction, PortableJsPtcRuntime,
-    PreExecutePolicy, PreToolDecision, PtcQuota, PtcRequest, PtcRuntimePort, QueuedInput,
-    SessionEventPayload, SessionLog, SessionPersistencePort, SessionProjectionRegistry,
-    SpillPolicyConfig, SpillStorePort, SubagentActivationSpec, SubagentCapabilities, SubagentMode,
-    SubagentStatus, SubagentTree, SupervisorPort, SupervisorVerdict, SurfaceOp, TeamTaskBoard,
-    TeamTaskSnapshot, TeamTaskStatus, TokenUsage, ToolCallSpec, ToolCardStatus,
-    ToolExecutionPipeline, ToolExecutionView, ToolGuard, ToolGuardDenial, ToolHost,
-    ToolPtcDispatch, ToolStep, TranscriptEntry, TriggerReason, TurnEndReason,
+    project_stream_frame_to_ws_envelope, record_ptc_dispatches, spill_find, spill_read,
+    AgentEventType, AssistantStreamFrame, CompactStreamFrame, ContentBlock, CostBudget,
+    DerivedModelMessage, EpochHeader, Health, InboxTarget, MessageSource, NextAction,
+    PreExecutePolicy, PreToolDecision, PtcToolInvoker, QueuedInput, SessionEventPayload,
+    SessionLog, SessionPersistencePort, SessionProjectionRegistry, SpillPolicyConfig,
+    SpillStorePort, SubagentActivationSpec, SubagentCapabilities, SubagentMode, SubagentStatus,
+    SubagentTree, SupervisorPort, SupervisorVerdict, SurfaceOp, TeamTaskBoard, TeamTaskSnapshot,
+    TeamTaskStatus, TokenUsage, ToolCallSpec, ToolCardStatus, ToolExecutionPipeline,
+    ToolExecutionView, ToolGuard, ToolGuardDenial, ToolHost, ToolPtcDispatch, ToolStep,
+    TranscriptEntry, TriggerReason, TurnEndReason,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -121,6 +121,14 @@ impl SurfaceModelPort for ScriptedModel {
                         raw_arguments: r#"{"path":"main.rs"}"#.into(),
                     },
                 ],
+                stream: vec![CompactStreamFrame::TextDelta {
+                    text: "running parallel tools and blocked delete".into(),
+                }],
+                usage: Some(TokenUsage {
+                    prompt_tokens: 120,
+                    completion_tokens: 30,
+                    cached_tokens: 10,
+                }),
             })
         } else {
             Ok(ModelStepOutput {
@@ -128,6 +136,14 @@ impl SurfaceModelPort for ScriptedModel {
                     text: "all checks completed".into(),
                 }],
                 tool_calls: vec![],
+                stream: vec![CompactStreamFrame::TextDelta {
+                    text: "all checks completed".into(),
+                }],
+                usage: Some(TokenUsage {
+                    prompt_tokens: 150,
+                    completion_tokens: 15,
+                    cached_tokens: 50,
+                }),
             })
         }
     }
@@ -344,8 +360,28 @@ fn canonical_recorded_session_replays_deterministically_without_keys() {
         .text
         .contains("TRACEBACK: panic at replay_gate:99"));
 
-    // Run PTC script across ToolPtcDispatch & PortableJsPtcRuntime.
-    let ptc = PortableJsPtcRuntime::new();
+    // Verify ToolPtcDispatch enforces strict fail-closed empty allowlist.
+    let empty_deny_dispatch = ToolPtcDispatch::new(
+        &fixture.session_id,
+        &pipeline,
+        &tool_step,
+        &ReplayToolHost,
+        Some(&spill),
+        &[],
+        8,
+    );
+    assert!(
+        futures::executor::block_on(empty_deny_dispatch.invoke_tool(
+            "ptc-deny-1",
+            "grep",
+            json!({ "q": "SessionSurface" }),
+        ))
+        .is_err(),
+        "empty PTC allowlist must fail closed"
+    );
+
+    // Run PTC tool dispatches through ToolPtcDispatch (full QuickJS-NG WASM
+    // execution of `fixture.ptc_script` is verified in `agistack-adapters-wasmtime`).
     let dispatch = ToolPtcDispatch::new(
         &fixture.session_id,
         &pipeline,
@@ -355,19 +391,29 @@ fn canonical_recorded_session_replays_deterministically_without_keys() {
         &["read".into(), "grep".into()],
         8,
     );
-    let ptc_out = futures::executor::block_on(ptc.execute(
-        &PtcRequest {
-            program_id: "ptc-replay".into(),
-            source: fixture.ptc_script.clone(),
-            input: json!({ "needle": "SessionSurface" }),
-            allowed_tools: vec!["read".into(), "grep".into()],
-            quota: PtcQuota::default(),
-        },
-        &dispatch,
+    let r1 = futures::executor::block_on(dispatch.invoke_tool(
+        "ptc-1",
+        "grep",
+        json!({ "q": "SessionSurface" }),
     ))
     .unwrap();
-    assert_eq!(ptc_out.tool_calls_used, fixture.expected_ptc_calls);
-    assert_eq!(ptc_out.output["batchCount"], 2);
+    let r2 = futures::executor::block_on(dispatch.invoke_tool(
+        "ptc-2",
+        "read",
+        json!({ "path": "a.rs" }),
+    ))
+    .unwrap();
+    let r3 = futures::executor::block_on(dispatch.invoke_tool(
+        "ptc-3",
+        "read",
+        json!({ "path": "b.rs" }),
+    ))
+    .unwrap();
+    assert_eq!(r1.output["hit"], "core/src/agent/session.rs");
+    let ptc_records = vec![r1, r2, r3];
+    assert_eq!(ptc_records.len(), fixture.expected_ptc_calls);
+    record_ptc_dispatches(&mut session, "c1", &ptc_records, 25, "replay-gen").unwrap();
+    assert!(!fixture.ptc_script.is_empty());
 
     let boundary = session.events().last().unwrap().seq;
 

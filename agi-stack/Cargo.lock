@@ -284,6 +284,7 @@ dependencies = [
  "agistack-plugin-host",
  "async-trait",
  "futures",
+ "serde",
  "serde_json",
  "wasmtime",
 ]
