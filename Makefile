@@ -561,6 +561,13 @@ test-e2e: ## Run end-to-end tests (requires services running)
 	@echo " Running E2E tests..."
 	cd web && $(PNPM) run test:e2e
 
+test-snapshot: ## Run zero-key Rust + Signed UI recorded session snapshot gates
+	@echo " Running zero-key recorded session & cross-language UI snapshot gates..."
+	cd agi-stack && CARGO_INCREMENTAL=0 cargo test -p agistack-core --test recorded_session_snapshots -q
+	node --test plugins/business/agent/ui/signed/tests/projections_and_cards.test.mjs scripts/tests/signed_snapshot_gate.test.mjs
+	python3 scripts/generate_typed_page_rpc.py --check
+	uv run python scripts/generate_architecture_catalogs.py --check
+
 test-coverage: ## Run tests with coverage report
 	@echo " Running tests with coverage..."
 	uv run pytest --cov=src --cov=plugins/business --cov=plugins/adapters --cov-report=html --cov-report=term-missing --cov-fail-under=80

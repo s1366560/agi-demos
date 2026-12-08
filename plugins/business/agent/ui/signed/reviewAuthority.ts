@@ -9,6 +9,11 @@ import type {
 } from '@memstack/agent-page-adapter';
 import type { ChangeScope, RunSummary } from '@memstack/agent-page-adapter';
 import type { RichPageCallOptions } from '../../../../../sdk/memstack-plugin-sdk/src/pageRuntime';
+import {
+  invokeAgentRpc,
+  type AgentRpcCommandId,
+  type AgentRpcCommandInputMap,
+} from './generatedAgentRpc';
 
 export type {
   ActivityReadState,
@@ -20,12 +25,12 @@ export type {
   UpdateActivityReadStateRequest,
 };
 
-export function invoke<T>(
-  command: string,
-  payload: Record<string, unknown>,
+export function invoke<T, K extends AgentRpcCommandId = AgentRpcCommandId>(
+  command: K,
+  payload: AgentRpcCommandInputMap[K],
   options?: RichPageCallOptions
 ) {
-  return window.memstack.invoke(command, payload, options) as Promise<T>;
+  return invokeAgentRpc<K, T>(command, payload, options);
 }
 
 // The signed document is bound to one project. Its caller cannot supply a different project.

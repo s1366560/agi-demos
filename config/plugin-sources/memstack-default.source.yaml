@@ -1,0 +1,14 @@
+schema_version: 2
+source_id: memstack-default-v2
+extends: config/plugin-profiles/memstack-default.v2.yaml
+target_output: config/plugin-profiles/memstack-default.v2.yaml
+
+# Optional entries degrade cleanly to PublicationStatusV2::Degraded instead of
+# failing the entire target host generation when they cannot start.
+failure_policies:
+  builtin-telemetry-runtime: optional
+  builtin-workspace-core-runtime: optional
+
+# Declarative per-entry patches keyed by entry_id. Keep authored sources small
+# and reviewable instead of hand-editing the compiled 4,400-line profile YAML.
+patches: []

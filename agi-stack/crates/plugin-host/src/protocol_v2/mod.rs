@@ -8,6 +8,7 @@ mod generated;
 mod generated_catalog;
 mod reconciler;
 mod runtime;
+mod runtime_policy;
 pub mod seams;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod signed_archive;
@@ -31,6 +32,10 @@ pub use runtime::{
     project_snapshot_entries_v2, ContextV2, FiberPhaseV2, FiberV2, GenerationLeaseV2,
     GenerationManagerV2, GenerationRetirementV2, LoaderV2, PluginDefinitionV2,
     PluginModuleRuntimeV2, RuntimeGenerationV2, RuntimeV2Error,
+};
+pub use runtime_policy::{
+    extract_volatile_keys, DegradedEntryV2, FailurePolicyV2, VolatileConfigListenerV2,
+    VOLATILE_SCHEMA_EXTENSION_KEY,
 };
 pub use seams::{
     ProtocolV2ToolSeam, SerialChain, SerialObserver, WaterfallChain, WaterfallControl,

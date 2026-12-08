@@ -1,0 +1,48 @@
+{
+  "multi_tool_spill_and_cards": {
+    "session_id": "snap-multi-tool",
+    "current_turn": 1,
+    "write_scope_warning_count": 0,
+    "subagent_count": 0,
+    "team_task_count": 0,
+    "cards": [
+      {
+        "call_id": "call-bash-1",
+        "name": "bash",
+        "html": "<div data-tool-card-kind=\"terminal\" data-tool-status=\"succeeded\" class=\"rounded-md border px-3 py-2 text-xs border-slate-200 dark:border-slate-700\"><div class=\"flex items-center justify-between gap-2 font-medium\"><span class=\"truncate\">cargo test</span><span class=\"shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] dark:bg-slate-800\">exit 0</span></div></div>"
+      },
+      {
+        "call_id": "call-grep-2",
+        "name": "spill_grep",
+        "html": "<div data-tool-card-kind=\"search\" data-tool-status=\"succeeded\" class=\"rounded-md border px-3 py-2 text-xs border-slate-200 dark:border-slate-700\"><div class=\"flex items-center justify-between gap-2 font-medium\"><span class=\"truncate\">snapshot_gate_marker</span><span class=\"shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] dark:bg-slate-800\">1 matches</span></div></div>"
+      },
+      {
+        "call_id": "call-edit-3",
+        "name": "edit",
+        "html": "<div data-tool-card-kind=\"diff\" data-tool-status=\"succeeded\" class=\"rounded-md border px-3 py-2 text-xs border-emerald-300 dark:border-emerald-700\"><div class=\"flex items-center justify-between gap-2 font-medium\"><span class=\"truncate\">src/lib.rs</span><span class=\"shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] dark:bg-slate-800\">+7 / -2</span></div></div>"
+      }
+    ]
+  },
+  "compaction_overflow_recovery": {
+    "session_id": "snap-compaction",
+    "current_turn": 1,
+    "write_scope_warning_count": 0,
+    "subagent_count": 0,
+    "team_task_count": 0,
+    "cards": [
+      {
+        "call_id": "c-bash-big",
+        "name": "bash",
+        "html": "<div data-tool-card-kind=\"terminal\" data-tool-status=\"succeeded\" class=\"rounded-md border px-3 py-2 text-xs border-slate-200 dark:border-slate-700\"><div class=\"flex items-center justify-between gap-2 font-medium\"><span class=\"truncate\">dump huge logs</span><span class=\"shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] dark:bg-slate-800\">exit 0</span></div></div>"
+      }
+    ]
+  },
+  "subagent_fork_and_write_scope_warning": {
+    "session_id": "snap-team-lead",
+    "current_turn": 0,
+    "write_scope_warning_count": 1,
+    "subagent_count": 1,
+    "team_task_count": 2,
+    "cards": []
+  }
+}

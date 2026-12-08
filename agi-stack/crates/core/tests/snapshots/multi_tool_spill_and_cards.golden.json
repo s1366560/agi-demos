@@ -1,0 +1,122 @@
+{
+  "scenario": "multi_tool_spill_and_cards",
+  "request_step_count": 4,
+  "request_roles_per_step": [
+    [
+      "User"
+    ],
+    [
+      "User",
+      "Assistant",
+      "Tool"
+    ],
+    [
+      "User",
+      "Assistant",
+      "Tool",
+      "Assistant",
+      "Tool"
+    ],
+    [
+      "User",
+      "Assistant",
+      "Tool",
+      "Assistant",
+      "Tool",
+      "Assistant",
+      "Tool"
+    ]
+  ],
+  "cold_reload_matches": true,
+  "ws_event_types": [
+    "start",
+    "user_message",
+    "assistant_message",
+    "cost_update",
+    "act",
+    "observe",
+    "assistant_message",
+    "cost_update",
+    "act",
+    "observe",
+    "assistant_message",
+    "cost_update",
+    "act",
+    "observe",
+    "assistant_message",
+    "cost_update",
+    "complete"
+  ],
+  "projection": {
+    "session_id": "snap-multi-tool",
+    "event_count": 24,
+    "active_surface_count": 8,
+    "current_turn": 1,
+    "active_header": {
+      "provider": "snapshot-mock",
+      "model": "deterministic-v1",
+      "max_tokens": 4096,
+      "tool_names": [
+        "bash",
+        "edit",
+        "read",
+        "spill_grep"
+      ]
+    },
+    "total_usage": {
+      "prompt_tokens": 750,
+      "completion_tokens": 65,
+      "cached_tokens": 270
+    },
+    "team_tasks": [],
+    "subagent_catalog": [],
+    "tool_cards": [
+      {
+        "call_id": "call-bash-1",
+        "name": "bash",
+        "turn": 1,
+        "step": 1,
+        "status": "succeeded",
+        "is_error": false,
+        "view": {
+          "card": "terminal",
+          "title": "bash",
+          "command": "cargo test",
+          "exit_code": 0
+        }
+      },
+      {
+        "call_id": "call-grep-2",
+        "name": "spill_grep",
+        "turn": 1,
+        "step": 2,
+        "status": "succeeded",
+        "is_error": false,
+        "view": {
+          "card": "search",
+          "title": "spill_grep",
+          "query": "snapshot_gate_marker",
+          "hit_count": 1
+        }
+      },
+      {
+        "call_id": "call-edit-3",
+        "name": "edit",
+        "turn": 1,
+        "step": 3,
+        "status": "succeeded",
+        "is_error": false,
+        "view": {
+          "card": "diff",
+          "title": "edit",
+          "path": "src/lib.rs",
+          "added_lines": 7,
+          "removed_lines": 2
+        }
+      }
+    ],
+    "pending_inbox_next_turn": 0,
+    "pending_inbox_next_step": 0,
+    "last_turn_end_reason": "completed"
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "scenario": "subagent_fork_and_write_scope_warning",
+  "request_step_count": 2,
+  "request_roles_per_step": [
+    [
+      "User"
+    ],
+    [
+      "User",
+      "Assistant",
+      "Tool"
+    ]
+  ],
+  "cold_reload_matches": true,
+  "ws_event_types": [
+    "workspace_plan_updated",
+    "workspace_plan_updated",
+    "status"
+  ],
+  "projection": {
+    "session_id": "snap-team-lead",
+    "event_count": 4,
+    "active_surface_count": 0,
+    "current_turn": 0,
+    "total_usage": {
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "cached_tokens": 0
+    },
+    "team_tasks": [
+      {
+        "id": "t-comp",
+        "revision": 1,
+        "subject": "Update compaction seam",
+        "description": "Update compaction seam",
+        "status": "pending",
+        "blocked_by": [],
+        "write_scopes": [
+          "agi-stack/crates/core/src/agent/compaction_seam.rs"
+        ]
+      },
+      {
+        "id": "t-loop",
+        "revision": 1,
+        "subject": "Update core loop",
+        "description": "Update core loop",
+        "status": "pending",
+        "blocked_by": [],
+        "write_scopes": [
+          "agi-stack/crates/core/src/agent"
+        ]
+      }
+    ],
+    "write_scope_warnings": [
+      {
+        "task_a": "t-comp",
+        "task_b": "t-loop",
+        "scope_a": "agi-stack/crates/core/src/agent/compaction_seam.rs",
+        "scope_b": "agi-stack/crates/core/src/agent"
+      }
+    ],
+    "subagent_catalog": [
+      {
+        "child_session_id": "snap-team-lead-sub-1",
+        "parent_session_id": "snap-team-lead",
+        "name": "lead/worker-1",
+        "mode": "fork",
+        "label": "Code reviewer"
+      }
+    ],
+    "tool_cards": [],
+    "pending_inbox_next_turn": 1,
+    "pending_inbox_next_step": 0
+  }
+}

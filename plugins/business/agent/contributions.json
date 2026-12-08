@@ -2055,7 +2055,7 @@
       ],
       "entry": {
         "path": "ui/chat-web.js",
-        "digest": "sha256:5d27571d1d4e3653fd1725da81fb814b9d0df50bddd1edc0cf8837c1c67f97a2"
+        "digest": "sha256:148e6d377b6132228e20763ca3b68aa5a99858bc6655401e21346324f4a54f1c"
       },
       "commands": [
         "chat-list",
@@ -2206,7 +2206,7 @@
       "workbench": true,
       "entry": {
         "path": "ui/web-dashboard.js",
-        "digest": "sha256:9cc1172aaae49f598239f51d37c338de5db78f75b3b868362b307f71b52759b4"
+        "digest": "sha256:60a1d81f493d2b2add2bea2da810359a5fc670f6d5a3f88c0ddcd72d886484f2"
       },
       "style": {
         "path": "ui/web-dashboard.css",

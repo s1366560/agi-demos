@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createTypedAgentRpc } from "./generatedAgentRpc";
 import type { InlineHITLCardProps } from "../web/hitl/InlineHITLCard";
 
 export interface PendingRequest {
@@ -103,11 +104,10 @@ export function useInteractions(
     // / tool_card signals pushed over the live command stream.
     async function load() {
       try {
-        const view = (await window.memstack.invoke(
-          "chat-interactions",
+        const view = await createTypedAgentRpc().chatInteractions<View>(
           { conversation_id: conversation, limit: PAGE },
           { signal: controller.signal },
-        )) as View;
+        );
         if (!controller.signal.aborted) setData({ id: conversation, view });
       } catch (cause) {
         if (!controller.signal.aborted) setFailure(String(cause));
@@ -124,11 +124,11 @@ export function useInteractions(
   /** Read the events of an earlier page, so its tool steps stay with its messages. */
   const older = useCallback(
     async (before: { before_time_us: number; before_counter: number }) => {
-      const view = (await window.memstack.invoke("chat-interactions", {
+      const view = await createTypedAgentRpc().chatInteractions<View>({
         conversation_id: conversation,
         limit: PAGE,
         ...before,
-      })) as View;
+      });
       setEarlier((old) => {
         const merged = [
           ...view.events,
@@ -154,7 +154,7 @@ export function useInteractions(
       ]);
       const id = retryKeys.current.get(key) ?? crypto.randomUUID();
       retryKeys.current.set(key, id);
-      await window.memstack.invoke("chat-respond", {
+      await createTypedAgentRpc().chatRespond({
         conversation_id: conversation,
         request_id: request.id,
         hitl_type: request.request_type,
