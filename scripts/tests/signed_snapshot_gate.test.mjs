@@ -16,8 +16,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const signedDir = fileURLToPath(new URL("..", import.meta.url));
-const repoRoot = fileURLToPath(new URL("../../../../../../", import.meta.url));
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+const signedDir = join(repoRoot, "plugins/business/agent/ui/signed");
 const rustSnapshotsDir = join(repoRoot, "agi-stack/crates/core/tests/snapshots");
 const uiGoldenPath = join(signedDir, "tests/snapshots/signed_tool_cards.golden.json");
 
