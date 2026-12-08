@@ -48,6 +48,22 @@ test("declarative ToolCardView normalization & presentation renders diff/termina
   const fallback = mod.normalizeToolCardView(null, "custom_tool");
   assert.equal(fallback.kind, "generic");
   assert.equal(mod.presentToolCard(fallback, true).tone, "error");
+
+  // Rust agistack-core ToolCardView wire format (`card` tag + `hit_count`).
+  const rustSearch = mod.normalizeToolCardView(
+    { card: "search", title: "spill_grep", query: "sidecar_v2_gate", hit_count: 2 },
+    "spill_grep",
+  );
+  assert.equal(rustSearch.kind, "search");
+  assert.equal(rustSearch.match_count, 2);
+  assert.equal(mod.presentToolCard(rustSearch, false).badgeText, "2 matches");
+
+  const rustTerm = mod.normalizeToolCardView(
+    { card: "terminal", title: "bash", command: "cargo test", exit_code: 0 },
+    "bash",
+  );
+  assert.equal(rustTerm.kind, "terminal");
+  assert.equal(mod.presentToolCard(rustTerm, false).badgeText, "exit 0");
 });
 
 test("SessionProjectionState consumes snapshots and transient AssistantStreamFrame deltas deterministically", () => {
@@ -80,6 +96,31 @@ test("SessionProjectionState consumes snapshots and transient AssistantStreamFra
   assert.equal(state.streaming, false);
   assert.equal(state.draftThinking, "plan ");
   assert.equal(state.draftText, "hello world");
+
+  // Incremental live tool card upsert (running -> succeeded) without polling.
+  state = mod.upsertLiveToolCard(state, "s1", {
+    call_id: "c-live",
+    name: "bash",
+    turn: 1,
+    step: 1,
+    status: "running",
+    is_error: false,
+    view: { card: "terminal", title: "bash", command: "cargo check" },
+  });
+  assert.equal(state.snapshot.tool_cards.length, 1);
+  assert.equal(state.snapshot.tool_cards[0].status, "running");
+  state = mod.upsertLiveToolCard(state, "s1", {
+    call_id: "c-live",
+    name: "bash",
+    turn: 1,
+    step: 1,
+    status: "succeeded",
+    is_error: false,
+    view: { card: "terminal", title: "bash", command: "cargo check", exit_code: 0 },
+  });
+  assert.equal(state.snapshot.tool_cards.length, 1);
+  assert.equal(state.snapshot.tool_cards[0].status, "succeeded");
+  assert.equal(state.snapshot.tool_cards[0].view.exit_code, 0);
 
   state = mod.applySessionSnapshot(state, {
     session_id: "s1",

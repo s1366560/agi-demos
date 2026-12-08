@@ -22,6 +22,7 @@ import type { TranscriptEntry } from "./foldTurns";
 import { hasBubble, type TranscriptRow } from "./transcriptRows";
 import { WebChatMessage, type MessageFold } from "./WebChatMessage";
 import { SignedArtifactCard } from "./SignedArtifactCard";
+import { SignedToolCard } from "./SignedToolCard";
 export { SignedToolCard } from "./SignedToolCard";
 export {
   applyAssistantStreamFrame,
@@ -82,7 +83,7 @@ export function chatTranscriptItems({
     if (entry.kind === "row" && entry.row.kind === "steps") current = index;
   });
   const last = entries.length - 1;
-  return entries.map((entry, index): TranscriptItem => {
+  const items = entries.map((entry, index): TranscriptItem => {
     if (entry.kind === "folded")
       return {
         id: `folded:${entry.turnId}`,
@@ -169,4 +170,22 @@ export function chatTranscriptItems({
         );
     }
   });
+
+  const liveCards = chat.projection.snapshot?.tool_cards ?? [];
+  if (streaming && liveCards.length > 0) {
+    items.push({
+      id: `signed-tool-cards:${chat.projection.snapshot?.session_id ?? chat.selected}`,
+      kind: "steps",
+      node: (
+        <TextColumn>
+          <div className="flex flex-col gap-1.5" data-testid="signed-live-tool-cards">
+            {liveCards.map((card) => (
+              <SignedToolCard key={card.call_id} projection={card} />
+            ))}
+          </div>
+        </TextColumn>
+      ),
+    });
+  }
+  return items;
 }

@@ -78,6 +78,61 @@ async def test_turn_stream_dispatches_fixed_cloud_operation_and_projects_own_eve
     ]
 
 
+def test_turn_stream_projects_tool_cards_snapshots_and_interaction_events():
+    from src.host.operations.agent_package.turn_stream import project_message
+
+    act = project_message(
+        {
+            "type": "act",
+            "run_id": "r1",
+            "data": {
+                "call_id": "c1",
+                "tool_name": "bash",
+                "view": {"card": "terminal", "title": "bash", "command": "pytest"},
+                "private": "stripped",
+            },
+        },
+        "r1",
+    )
+    assert act == {
+        "type": "tool_card",
+        "call_id": "c1",
+        "name": "bash",
+        "status": "running",
+        "is_error": False,
+        "view": {"card": "terminal", "title": "bash", "command": "pytest"},
+    }
+
+    obs = project_message(
+        {
+            "type": "observe",
+            "run_id": "r1",
+            "data": {
+                "call_id": "c1",
+                "name": "bash",
+                "is_error": True,
+                "ptc_dispatches": [{"sub_call_id": "s1", "name": "read", "is_error": False, "preview": "ok"}],
+            },
+        },
+        "r1",
+    )
+    assert obs is not None
+    assert obs["status"] == "failed"
+    assert obs["is_error"] is True
+    assert len(obs["ptc_dispatches"]) == 1
+
+    hitl = project_message({"type": "permission_asked", "run_id": "r1", "data": {"secret": "x"}}, "r1")
+    assert hitl == {"type": "interaction_event", "event_type": "permission_asked"}
+
+    snap = project_message(
+        {"type": "session_projection_snapshot", "run_id": "r1", "data": {"session_id": "s1"}},
+        "r1",
+    )
+    assert snap == {"type": "session_projection_snapshot", "snapshot": {"session_id": "s1"}}
+
+    assert project_message({"type": "permission_asked", "run_id": "other", "data": {}}, "r1") is None
+
+
 async def test_chat_operations_reject_cross_project_before_calling_handler(db_session):
     from plugins.business.agent.guest.binding import bind, reset
     from src.host.operations.agent_package.bridge import HostBridge

@@ -1,6 +1,16 @@
 import type { MessageFile } from '../web/chat/MessageFileList';
 import { uploadAttachment, type UploadedAttachment } from './uploadAttachment';
 import { PAGE } from './useInteractions';
+import {
+  applyAssistantStreamFrame,
+  applySessionSnapshot,
+  INITIAL_SIGNED_PROJECTION_STATE,
+  upsertLiveToolCard,
+  type AssistantStreamFrame,
+  type SessionProjectionsSnapshot,
+  type SignedProjectionState,
+  type ToolCardProjection,
+} from './sessionProjections';
 import { useEffect, useRef, useState } from 'react';
 import type { ExecutionSummary } from '@memstack/agent-page-adapter';
 import type {
@@ -67,6 +77,10 @@ export function useChat(
   const [selected, setSelected] = useState(linked ?? '');
   const [messages, setMessages] = useState<Message[]>([]);
   const [thoughts, setThoughts] = useState<Thought[]>([]);
+  const [projection, setProjection] = useState<SignedProjectionState>(
+    INITIAL_SIGNED_PROJECTION_STATE
+  );
+  const [interactionSignal, setInteractionSignal] = useState(0);
   const [draft, setDraft] = useState('');
   const [files, setFiles] = useState<UploadedAttachment[]>([]);
   const [target, setTarget] = useState<Target>(local ? 'local' : 'cloud');
@@ -240,6 +254,7 @@ export function useChat(
     setSelected(row.id);
     setMessages([]);
     setThoughts([]);
+    setProjection(INITIAL_SIGNED_PROJECTION_STATE);
     setFiles([]);
     setCursor(undefined);
     // The address names the conversation at once, and the page stays as it is: a
@@ -294,32 +309,100 @@ export function useChat(
   function attach(file: File) {
     return attachFiles([file]);
   }
-  type StreamEvent = { type: string; run_id: string; revision: number; text: string };
+  type StreamEvent = {
+    type: string;
+    run_id?: string;
+    revision?: number;
+    text?: string;
+    call_id?: string;
+    name?: string;
+    turn?: number;
+    step?: number;
+    status?: ToolCardProjection['status'];
+    is_error?: boolean;
+    view?: ToolCardProjection['view'];
+    ptc_dispatches?: ToolCardProjection['ptc_dispatches'];
+    snapshot?: SessionProjectionsSnapshot;
+    frame?: AssistantStreamFrame;
+    event_type?: string;
+  };
   /** What the page shows of a running turn, from what a turn or a follow streams. */
   function show(event: StreamEvent, conversation: string, answer: string) {
-    if (event.type === 'accepted') {
+    if (event.type === 'accepted' && event.run_id && typeof event.revision === 'number') {
       setRun({ target: 'cloud', conversation, id: event.run_id, revision: event.revision });
+      setProjection((prev) =>
+        applyAssistantStreamFrame(prev, { frame: 'start', turn: 1, step: 1 })
+      );
     }
     if (written(event)) setWriting(true);
-    if (event.type === 'thought') {
+    if (event.type === 'thought' && typeof event.text === 'string') {
+      const text = event.text;
       // Reasoning arrives one piece at a time ahead of the answer it leads to.
       const after = latest?.();
       setThoughts((old) => [
         ...old,
-        { id: crypto.randomUUID(), content: event.text, ...(after ? { after } : {}) },
+        { id: crypto.randomUUID(), content: text, ...(after ? { after } : {}) },
       ]);
+      setProjection((prev) =>
+        applyAssistantStreamFrame(prev, {
+          frame: 'chunk',
+          turn: prev.snapshot?.current_turn ?? 1,
+          step: 1,
+          delta: { kind: 'thinking_delta', text },
+        })
+      );
     }
-    if (event.type === 'assistant_message' || event.type === 'text_delta') {
+    if (
+      (event.type === 'assistant_message' || event.type === 'text_delta') &&
+      typeof event.text === 'string'
+    ) {
+      const text = event.text;
       setMessages((old) => {
         const last = old.at(-1),
           base = last?.id === answer ? last.content : '';
         const next: Message = {
           id: answer,
           role: 'assistant_message',
-          content: event.type === 'text_delta' ? base + event.text : event.text,
+          content: event.type === 'text_delta' ? base + text : text,
         };
         return [...(last?.id === answer ? old.slice(0, -1) : old), next];
       });
+      if (event.type === 'text_delta') {
+        setProjection((prev) =>
+          applyAssistantStreamFrame(prev, {
+            frame: 'chunk',
+            turn: prev.snapshot?.current_turn ?? 1,
+            step: 1,
+            delta: { kind: 'text_delta', text },
+          })
+        );
+      }
+    }
+    if (event.type === 'tool_card' && event.call_id && event.name) {
+      const card: ToolCardProjection = {
+        call_id: event.call_id,
+        name: event.name,
+        turn: event.turn ?? 1,
+        step: event.step ?? 1,
+        status: event.status ?? 'running',
+        is_error: Boolean(event.is_error),
+        view: event.view ?? null,
+        ptc_dispatches: event.ptc_dispatches ?? [],
+      };
+      setProjection((prev) => upsertLiveToolCard(prev, conversation, card));
+      setInteractionSignal((n) => n + 1);
+    }
+    if (event.type === 'session_projection_snapshot' && event.snapshot) {
+      const snap = event.snapshot;
+      setProjection((prev) => applySessionSnapshot(prev, snap));
+      setInteractionSignal((n) => n + 1);
+    }
+    if (event.type === 'assistant_stream_frame' && event.frame) {
+      const frame = event.frame;
+      setProjection((prev) => applyAssistantStreamFrame(prev, frame));
+    }
+    if (event.type === 'interaction_event') {
+      setInteractionSignal((n) => n + 1);
     }
   }
   function written(event: StreamEvent) {
@@ -449,6 +532,15 @@ export function useChat(
         setStopping(false);
       }
       await read(conversation);
+      setInteractionSignal((n) => n + 1);
+      setProjection((prev) =>
+        applyAssistantStreamFrame(prev, {
+          frame: 'end',
+          turn: prev.snapshot?.current_turn ?? 1,
+          step: 1,
+          interrupted: false,
+        })
+      );
       ownPage.current = pages.current;
       // The address of the first turn of a conversation, when it did not follow at once.
       if (!linkedNow.current)
@@ -497,6 +589,7 @@ export function useChat(
       setSelected(id);
       setMessages([]);
       setThoughts([]);
+      setProjection(INITIAL_SIGNED_PROJECTION_STATE);
       setFiles([]);
       setDraft('');
       following.current?.abort();
@@ -514,6 +607,8 @@ export function useChat(
     selectedRow,
     messages,
     thoughts,
+    projection,
+    interactionSignal,
     draft,
     setDraft,
     target,

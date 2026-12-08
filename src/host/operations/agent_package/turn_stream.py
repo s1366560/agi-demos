@@ -14,20 +14,83 @@ from src.infrastructure.plugins.v2.signed_optional_business_v2 import OptionalBu
 type Progress = Callable[[dict[str, Any]], Awaitable[None]]
 
 
+_INTERACTION_NOTIFICATION_EVENTS = frozenset(
+    {
+        "permission_asked",
+        "permission_requested",
+        "clarification_asked",
+        "decision_asked",
+        "env_var_requested",
+        "permission_replied",
+        "permission_granted",
+        "clarification_answered",
+        "decision_answered",
+        "env_var_provided",
+        "artifact_created",
+        "artifact_ready",
+        "canvas_updated",
+        "memory_recalled",
+        "memory_captured",
+    }
+)
+
+
+def _project_tool_card(kind: str, data: dict[str, Any]) -> dict[str, Any] | None:
+    call_id = data.get("call_id") or data.get("execution_id") or data.get("tool_call_id")
+    name = data.get("tool_name") or data.get("name")
+    if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
+        return None
+    is_error = bool(data.get("is_error", False))
+    status = "running" if kind == "act" else ("failed" if is_error else "succeeded")
+    projected: dict[str, Any] = {
+        "type": "tool_card",
+        "call_id": call_id,
+        "name": name,
+        "status": status,
+        "is_error": is_error,
+    }
+    if isinstance(data.get("turn"), int):
+        projected["turn"] = data["turn"]
+    if isinstance(data.get("step"), int):
+        projected["step"] = data["step"]
+    if isinstance(data.get("view"), dict):
+        projected["view"] = data["view"]
+    elif isinstance(data.get("card"), dict):
+        projected["view"] = data["card"]
+    if isinstance(data.get("ptc_dispatches"), list):
+        projected["ptc_dispatches"] = data["ptc_dispatches"]
+    return projected
+
+
+_TEXT_EVENT_FIELDS: dict[str, str] = {
+    "text_delta": "delta",
+    "assistant_message": "content",
+    "thought": "thought",
+}
+
+
 def project_message(event: dict[str, Any], run_id: str | None) -> dict[str, Any] | None:
     # A subscription follows the conversation. A turn this page started stays on its run.
     if run_id is not None and event.get("run_id") != run_id:
         return None
-    kind, data = event.get("type"), event.get("data", {})
-    if kind == "text_delta" and isinstance(data.get("delta"), str):
-        return {"type": "text_delta", "text": data["delta"]}
-    if kind == "assistant_message" and isinstance(data.get("content"), str):
-        return {"type": "assistant_message", "text": data["content"]}
-    if kind == "thought" and isinstance(data.get("thought"), str):
-        return {"type": "thought", "text": data["thought"]}
-    if kind in {"complete", "cancelled", "agent_stopped"}:
-        return {"type": "complete"}
-    return None
+    kind, raw_data = event.get("type"), event.get("data", {})
+    data = raw_data if isinstance(raw_data, dict) else {}
+    projected: dict[str, Any] | None = None
+    if isinstance(kind, str) and kind in _TEXT_EVENT_FIELDS:
+        value = data.get(_TEXT_EVENT_FIELDS[kind])
+        if isinstance(value, str):
+            projected = {"type": kind, "text": value}
+    elif kind in {"act", "observe"}:
+        projected = _project_tool_card(kind, data)
+    elif kind == "session_projection_snapshot" and data:
+        projected = {"type": "session_projection_snapshot", "snapshot": data}
+    elif kind == "assistant_stream_frame" and data:
+        projected = {"type": "assistant_stream_frame", "frame": data}
+    elif kind in _INTERACTION_NOTIFICATION_EVENTS:
+        projected = {"type": "interaction_event", "event_type": kind}
+    elif kind in {"complete", "cancelled", "agent_stopped"}:
+        projected = {"type": "complete"}
+    return projected
 
 
 @asynccontextmanager

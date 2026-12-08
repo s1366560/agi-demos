@@ -19,9 +19,10 @@ export interface ToolCardModel {
 }
 
 export function normalizeToolCardView(raw: unknown, fallbackTitle: string): ToolCardView {
-  if (raw && typeof raw === "object" && "kind" in raw) {
+  if (raw && typeof raw === "object") {
     const record = raw as Record<string, unknown>;
-    switch (record.kind) {
+    const discriminant = record.kind ?? record.card;
+    switch (discriminant) {
       case "diff":
         return {
           kind: "diff",
@@ -42,7 +43,7 @@ export function normalizeToolCardView(raw: unknown, fallbackTitle: string): Tool
         return {
           kind: "search",
           query: String(record.query ?? ""),
-          match_count: Number(record.match_count ?? 0),
+          match_count: Number(record.match_count ?? record.hit_count ?? 0),
           highlights: Array.isArray(record.highlights)
             ? record.highlights.map(String)
             : [],

@@ -166,6 +166,7 @@ pub(super) fn local_router_with_generation_admission(
             "/api/v1/agent/conversations/:conversation_id/session",
             get(session_projection::conversation_session),
         )
+        .merge(harness_v2_routes::router())
         .route(
             "/api/v1/agent/conversations/:conversation_id/messages",
             get(conversation_messages).post(run_conversation_message),

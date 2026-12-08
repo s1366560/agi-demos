@@ -105,6 +105,55 @@ export function applySessionSnapshot(
   };
 }
 
+export function upsertLiveToolCard(
+  state: SignedProjectionState,
+  sessionId: string,
+  card: ToolCardProjection,
+): SignedProjectionState {
+  const normalized: ToolCardProjection = {
+    ...card,
+    view: card.view ? normalizeToolCardView(card.view, card.name) : null,
+    ptc_dispatches: card.ptc_dispatches ?? [],
+  };
+  const base: SessionProjectionsSnapshot = state.snapshot ?? {
+    session_id: sessionId,
+    event_count: 0,
+    active_surface_count: 0,
+    current_turn: card.turn ?? 1,
+    total_usage: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0 },
+    team_tasks: [],
+    subagent_catalog: [],
+    tool_cards: [],
+    pending_inbox_next_turn: 0,
+    pending_inbox_next_step: 0,
+    interrupted_compaction: null,
+  };
+  const existingIdx = base.tool_cards.findIndex((c) => c.call_id === normalized.call_id);
+  const nextCards =
+    existingIdx >= 0
+      ? base.tool_cards.map((c, idx) =>
+          idx === existingIdx
+            ? {
+                ...c,
+                ...normalized,
+                view: normalized.view ?? c.view ?? null,
+                ptc_dispatches:
+                  normalized.ptc_dispatches && normalized.ptc_dispatches.length > 0
+                    ? normalized.ptc_dispatches
+                    : c.ptc_dispatches ?? [],
+              }
+            : c,
+        )
+      : [...base.tool_cards, normalized];
+  return {
+    ...state,
+    snapshot: {
+      ...base,
+      tool_cards: nextCards,
+    },
+  };
+}
+
 export function applyAssistantStreamFrame(
   state: SignedProjectionState,
   frame: AssistantStreamFrame,

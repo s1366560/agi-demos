@@ -84,6 +84,7 @@ export function useInteractions(
   active: boolean,
   enabled: boolean,
   reloaded = 0,
+  signalVersion = 0,
 ) {
   const [data, setData] = useState<{ id: string; view: View }>();
   const [earlier, setEarlier] = useState<{
@@ -96,8 +97,10 @@ export function useInteractions(
   useEffect(() => {
     if (!enabled || !conversation) return;
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
     setFailure("");
+    // Event-driven refresh (zero timer polling): runs on mount, conversation change,
+    // turn active state transitions, explicit HITL replies, or streamed interaction_event
+    // / tool_card signals pushed over the live command stream.
     async function load() {
       try {
         const view = (await window.memstack.invoke(
@@ -108,17 +111,13 @@ export function useInteractions(
         if (!controller.signal.aborted) setData({ id: conversation, view });
       } catch (cause) {
         if (!controller.signal.aborted) setFailure(String(cause));
-      } finally {
-        if (active && !controller.signal.aborted)
-          timer = setTimeout(load, 1800);
       }
     }
     void load();
     return () => {
       controller.abort();
-      clearTimeout(timer);
     };
-  }, [conversation, active, enabled, refresh]);
+  }, [conversation, active, enabled, refresh, signalVersion]);
   // The page read the first page again, so the events of earlier pages no longer
   // belong next to its messages.
   useEffect(() => setEarlier(undefined), [conversation, reloaded]);

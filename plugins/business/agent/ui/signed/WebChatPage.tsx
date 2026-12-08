@@ -160,7 +160,13 @@ function WebChatPage({ scope }: { scope: RichPageContext }) {
   const interactionsEnabled =
     chat.selectedRow?.execution_target === 'cloud' &&
     scope.commands.includes('chat-interactions');
-  const interactions = useInteractions(chat.selected, !!chat.run, interactionsEnabled, chat.page);
+  const interactions = useInteractions(
+    chat.selected,
+    !!chat.run,
+    interactionsEnabled,
+    chat.page,
+    chat.interactionSignal
+  );
   // Canvas blocks of the conversation open as tabs of the canvas.
   useCanvasBlocks(chat.selected, interactions.events);
   useEffect(() => {
