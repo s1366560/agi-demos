@@ -2,28 +2,37 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Brain,
   CalendarClock,
+  FileDiff,
   GitBranch,
   MessageSquare,
   Plus,
+  Search,
   Settings,
+  Terminal,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
+import { ChangesDeliverablesPanel } from '@/components/ChangesDeliverablesPanel';
 import { ChatWorkbench } from '@/components/ChatWorkbench';
 import { McpSettingsPanel } from '@/components/McpSettingsPanel';
 import { MemoryGraphPanel } from '@/components/MemoryGraphPanel';
 import { SchedulesPanel } from '@/components/SchedulesPanel';
 import { TeamBoardPanel } from '@/components/TeamBoardPanel';
+import { TerminalWorkspacesPanel } from '@/components/TerminalWorkspacesPanel';
 import { apiClient, AgiStackWsClient } from '@/services/apiClient';
 import { SlotHost } from '@/slots/SlotRegistry';
 import { useSessionStore } from '@/stores/sessionStore';
 
-type ActiveTab = 'chat' | 'team' | 'memory' | 'schedules' | 'settings';
+import type { SessionSearchHitDto } from '@/generated/SessionSearchHitDto';
+
+type ActiveTab = 'chat' | 'changes' | 'terminal' | 'team' | 'memory' | 'schedules' | 'settings';
 
 export function App(): React.JSX.Element {
   const [tab, setTab] = useState<ActiveTab>('chat');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchHits, setSearchHits] = useState<SessionSearchHitDto[]>([]);
   const wsRef = useRef<AgiStackWsClient | null>(null);
 
   const {
@@ -42,6 +51,11 @@ export function App(): React.JSX.Element {
     setPresets,
     setPermissionPreset,
     setApprovals,
+    setSessionMode,
+    setSessionPlan,
+    setSessionTodos,
+    setSessionDeliverables,
+    setSessionAttachments,
     hydrateSession,
     ingestWireFrame,
     clearError,
@@ -62,10 +76,46 @@ export function App(): React.JSX.Element {
       setPresets: s.setPresets,
       setPermissionPreset: s.setPermissionPreset,
       setApprovals: s.setApprovals,
+      setSessionMode: s.setSessionMode,
+      setSessionPlan: s.setSessionPlan,
+      setSessionTodos: s.setSessionTodos,
+      setSessionDeliverables: s.setSessionDeliverables,
+      setSessionAttachments: s.setSessionAttachments,
       hydrateSession: s.hydrateSession,
       ingestWireFrame: s.ingestWireFrame,
       clearError: s.clearError,
     })),
+  );
+
+  const hydrateAuxState = useCallback(
+    async (sessionId: string) => {
+      try {
+        const [approvals, modeDto, plan, todos, deliverables, attachments] = await Promise.all([
+          apiClient.listApprovals(sessionId),
+          apiClient.getSessionMode(sessionId),
+          apiClient.getSessionPlan(sessionId),
+          apiClient.listSessionTodos(sessionId),
+          apiClient.listSessionDeliverables(sessionId),
+          apiClient.listSessionAttachments(sessionId),
+        ]);
+        setApprovals(sessionId, approvals);
+        setSessionMode(sessionId, modeDto.mode);
+        setSessionPlan(sessionId, plan);
+        setSessionTodos(sessionId, todos);
+        setSessionDeliverables(sessionId, deliverables);
+        setSessionAttachments(sessionId, attachments);
+      } catch {
+        // Optional auxiliary metadata for brand-new or offline sessions
+      }
+    },
+    [
+      setApprovals,
+      setSessionAttachments,
+      setSessionDeliverables,
+      setSessionMode,
+      setSessionPlan,
+      setSessionTodos,
+    ],
   );
 
   const selectAndHydrate = useCallback(
@@ -73,32 +123,44 @@ export function App(): React.JSX.Element {
       setActiveSession(sessionId);
       wsRef.current?.send({ type: 'subscribe', session_id: sessionId });
       try {
-        const [events, snapshot, approvals] = await Promise.all([
+        const [events, snapshot] = await Promise.all([
           apiClient.getEvents(sessionId),
           apiClient.getSnapshot(sessionId),
-          apiClient.listApprovals(sessionId),
         ]);
         hydrateSession(sessionId, events, snapshot);
-        setApprovals(sessionId, approvals);
       } catch {
         // Fresh session with no persisted events yet
       }
+      await hydrateAuxState(sessionId);
     },
-    [hydrateSession, setActiveSession, setApprovals],
+    [hydrateAuxState, hydrateSession, setActiveSession],
   );
 
   useEffect(() => {
-    if (!activeSessionId) return;
-    if (
-      activeSnapshot?.last_turn_end_reason === 'awaiting_human' ||
-      (activeSnapshot?.pending_hitl_calls.length ?? 0) > 0
-    ) {
-      void apiClient
-        .listApprovals(activeSessionId)
-        .then((items) => setApprovals(activeSessionId, items))
-        .catch(() => {});
+    if (!activeSessionId || !activeSnapshot) return;
+    void hydrateAuxState(activeSessionId);
+  }, [
+    activeSessionId,
+    activeSnapshot?.event_count,
+    activeSnapshot?.last_turn_end_reason,
+    activeSnapshot?.pending_hitl_calls.length,
+    hydrateAuxState,
+  ]);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setSearchHits([]);
+      return;
     }
-  }, [activeSessionId, activeSnapshot?.last_turn_end_reason, activeSnapshot?.pending_hitl_calls.length, setApprovals]);
+    const timer = setTimeout(() => {
+      void apiClient
+        .searchSessions(trimmed, 12)
+        .then(setSearchHits)
+        .catch(() => setSearchHits([]));
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   useEffect(() => {
     const ws = new AgiStackWsClient(ingestWireFrame, setWsConnected);
@@ -154,13 +216,14 @@ export function App(): React.JSX.Element {
     setTab('chat');
   };
 
-  const handleSend = (message: string): void => {
+  const handleSend = (message: string, attachmentIds?: string[]): void => {
     if (!activeSessionId) return;
     wsRef.current?.send({
       type: 'send_message',
       session_id: activeSessionId,
       message,
       preset_id: selectedPresetId,
+      attachment_ids: attachmentIds ?? [],
     });
   };
 
@@ -198,13 +261,31 @@ export function App(): React.JSX.Element {
       decision,
       text: text ?? null,
     });
-    const remaining = await apiClient.listApprovals(activeSessionId);
-    setApprovals(activeSessionId, remaining);
+    await hydrateAuxState(activeSessionId);
   };
 
   const handleChangePermissionPreset = async (preset: string): Promise<void> => {
     const updated = await apiClient.setPermissionPreset({ preset });
     setPermissionPreset(updated.preset);
+  };
+
+  const handleChangeExecutionMode = async (mode: 'execute' | 'plan'): Promise<void> => {
+    if (!activeSessionId) return;
+    const updated = await apiClient.setSessionMode(activeSessionId, { mode });
+    setSessionMode(activeSessionId, updated.mode);
+  };
+
+  const handleApprovePlan = async (approve: boolean, feedback?: string): Promise<void> => {
+    if (!activeSessionId) return;
+    const res = await apiClient.approveSessionPlan(activeSessionId, {
+      approve,
+      feedback: feedback ?? null,
+    });
+    setSessionPlan(activeSessionId, res.plan);
+    if (approve) {
+      setSessionMode(activeSessionId, 'execute');
+    }
+    await selectAndHydrate(activeSessionId);
   };
 
   return (
@@ -229,6 +310,22 @@ export function App(): React.JSX.Element {
           </button>
           <button
             type="button"
+            className={`nav-btn ${tab === 'changes' ? 'active' : ''}`}
+            onClick={() => setTab('changes')}
+          >
+            <FileDiff size={15} />
+            Changes &amp; Deliverables
+          </button>
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'terminal' ? 'active' : ''}`}
+            onClick={() => setTab('terminal')}
+          >
+            <Terminal size={15} />
+            Terminal &amp; Workspaces
+          </button>
+          <button
+            type="button"
             className={`nav-btn ${tab === 'team' ? 'active' : ''}`}
             onClick={() => setTab('team')}
           >
@@ -249,7 +346,7 @@ export function App(): React.JSX.Element {
             onClick={() => setTab('schedules')}
           >
             <CalendarClock size={15} />
-            Schedules
+            Schedules &amp; Workflows
           </button>
           <button
             type="button"
@@ -257,7 +354,7 @@ export function App(): React.JSX.Element {
             onClick={() => setTab('settings')}
           >
             <Settings size={15} />
-            MCP &amp; Settings
+            Skills, MCP &amp; Settings
           </button>
         </nav>
 
@@ -274,22 +371,71 @@ export function App(): React.JSX.Element {
           </button>
         </div>
 
+        <div style={{ position: 'relative', padding: '0 4px' }}>
+          <Search
+            size={12}
+            style={{
+              position: 'absolute',
+              left: 12,
+              top: 10,
+              color: 'var(--text-muted)',
+              pointerEvents: 'none',
+            }}
+          />
+          <input
+            aria-label="Search sessions (FTS5)"
+            className="text-input"
+            style={{ width: '100%', paddingLeft: 28, fontSize: 12 }}
+            placeholder="Search sessions..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+        </div>
+
         <div className="session-list">
-          {sessions.map((sid) => (
-            <button
-              key={sid}
-              type="button"
-              className={`session-item ${sid === activeSessionId ? 'active' : ''}`}
-              onClick={() => {
-                void selectAndHydrate(sid);
-                setTab('chat');
-              }}
-            >
-              <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {sid}
-              </span>
-            </button>
-          ))}
+          {searchQuery.trim() ? (
+            searchHits.length === 0 ? (
+              <div style={{ padding: '6px 10px', fontSize: 12, color: 'var(--text-muted)' }}>
+                No FTS matches
+              </div>
+            ) : (
+              searchHits.map((hit, idx) => (
+                <button
+                  key={`${hit.session_id}-${hit.seq}-${idx}`}
+                  type="button"
+                  className={`session-item ${hit.session_id === activeSessionId ? 'active' : ''}`}
+                  style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}
+                  onClick={() => {
+                    void selectAndHydrate(hit.session_id);
+                    setTab('chat');
+                  }}
+                >
+                  <span className="mono" style={{ fontSize: 11 }}>
+                    {hit.session_id} #{hit.seq}
+                  </span>
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
+                    {hit.snippet}
+                  </span>
+                </button>
+              ))
+            )
+          ) : (
+            sessions.map((sid) => (
+              <button
+                key={sid}
+                type="button"
+                className={`session-item ${sid === activeSessionId ? 'active' : ''}`}
+                onClick={() => {
+                  void selectAndHydrate(sid);
+                  setTab('chat');
+                }}
+              >
+                <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {sid}
+                </span>
+              </button>
+            ))
+          )}
         </div>
 
         <SlotHost
@@ -332,7 +478,21 @@ export function App(): React.JSX.Element {
               void handleResolveApproval(callId, decision, text)
             }
             onChangePermissionPreset={(preset) => void handleChangePermissionPreset(preset)}
+            onChangeExecutionMode={(mode) => void handleChangeExecutionMode(mode)}
+            onApprovePlan={(approve, feedback) => void handleApprovePlan(approve, feedback)}
           />
+        )}
+
+        {tab === 'changes' && (
+          <div className="workspace-body">
+            <ChangesDeliverablesPanel />
+          </div>
+        )}
+
+        {tab === 'terminal' && (
+          <div className="workspace-body">
+            <TerminalWorkspacesPanel />
+          </div>
         )}
 
         {tab === 'team' && (

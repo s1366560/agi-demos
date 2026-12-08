@@ -1,8 +1,15 @@
 import type { AddMcpServerRequest } from '@/generated/AddMcpServerRequest';
+import type { ApprovePlanRequest } from '@/generated/ApprovePlanRequest';
+import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { ClientWireCommand } from '@/generated/ClientWireCommand';
+import type { ConnectExecdRequest } from '@/generated/ConnectExecdRequest';
 import type { CreateMemoryRequest } from '@/generated/CreateMemoryRequest';
 import type { CreateSessionRequest } from '@/generated/CreateSessionRequest';
 import type { CreateSessionResponse } from '@/generated/CreateSessionResponse';
+import type { CreateTerminalRequest } from '@/generated/CreateTerminalRequest';
+import type { CreateWorktreeRequest } from '@/generated/CreateWorktreeRequest';
+import type { DeliverableDto } from '@/generated/DeliverableDto';
+import type { ExecutionModeDto } from '@/generated/ExecutionModeDto';
 import type { ForkSessionRequest } from '@/generated/ForkSessionRequest';
 import type { GraphSliceDto } from '@/generated/GraphSliceDto';
 import type { HealthResponse } from '@/generated/HealthResponse';
@@ -10,16 +17,33 @@ import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
 import type { MemoryItemDto } from '@/generated/MemoryItemDto';
 import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
 import type { PermissionPresetDto } from '@/generated/PermissionPresetDto';
+import type { PlanDocumentDto } from '@/generated/PlanDocumentDto';
 import type { PresetSummaryDto } from '@/generated/PresetSummaryDto';
+import type { RegisterWorkflowRequest } from '@/generated/RegisterWorkflowRequest';
 import type { ResolveApprovalRequest } from '@/generated/ResolveApprovalRequest';
+import type { RevertFileRequest } from '@/generated/RevertFileRequest';
+import type { RunWorkflowRequest } from '@/generated/RunWorkflowRequest';
 import type { ScheduleDto } from '@/generated/ScheduleDto';
 import type { SendMessageRequest } from '@/generated/SendMessageRequest';
 import type { SendMessageResponse } from '@/generated/SendMessageResponse';
 import type { ServerWireFrame } from '@/generated/ServerWireFrame';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
+import type { SessionLineageDto } from '@/generated/SessionLineageDto';
+import type { SessionSearchHitDto } from '@/generated/SessionSearchHitDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
 import type { SettingsNamespaceDto } from '@/generated/SettingsNamespaceDto';
+import type { SkillSummaryDto } from '@/generated/SkillSummaryDto';
 import type { SteerRequest } from '@/generated/SteerRequest';
+import type { TerminalClientFrame } from '@/generated/TerminalClientFrame';
+import type { TerminalServerFrame } from '@/generated/TerminalServerFrame';
+import type { TerminalSessionDto } from '@/generated/TerminalSessionDto';
+import type { TodoItemDto } from '@/generated/TodoItemDto';
+import type { ToggleSkillRequest } from '@/generated/ToggleSkillRequest';
+import type { UploadAttachmentRequest } from '@/generated/UploadAttachmentRequest';
+import type { WorkflowRunDto } from '@/generated/WorkflowRunDto';
+import type { WorkflowSummaryDto } from '@/generated/WorkflowSummaryDto';
+import type { WorkspaceChangeDto } from '@/generated/WorkspaceChangeDto';
+import type { WorktreeDto } from '@/generated/WorktreeDto';
 
 const API_BASE = '/api/v1';
 
@@ -55,17 +79,82 @@ export const apiClient = {
 
   listSessions: (): Promise<string[]> => requestJson<string[]>(`${API_BASE}/sessions`),
 
-  createSession: (req: CreateSessionRequest = { title: null, preset_id: null }): Promise<CreateSessionResponse> =>
+  searchSessions: (q: string, limit = 20): Promise<SessionSearchHitDto[]> => {
+    const params = new URLSearchParams({ q, limit: String(limit) });
+    return requestJson<SessionSearchHitDto[]>(`${API_BASE}/sessions/search?${params.toString()}`);
+  },
+
+  createSession: (
+    req: CreateSessionRequest = { title: null, preset_id: null },
+  ): Promise<CreateSessionResponse> =>
     requestJson<CreateSessionResponse>(`${API_BASE}/sessions`, {
       method: 'POST',
       body: JSON.stringify(req),
     }),
 
   getSnapshot: (sessionId: string): Promise<SessionSnapshotDto> =>
-    requestJson<SessionSnapshotDto>(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/snapshot`),
+    requestJson<SessionSnapshotDto>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/snapshot`,
+    ),
 
   getEvents: (sessionId: string): Promise<SessionEventDto[]> =>
-    requestJson<SessionEventDto[]>(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/events`),
+    requestJson<SessionEventDto[]>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/events`,
+    ),
+
+  getSessionLineage: (sessionId: string): Promise<SessionLineageDto> =>
+    requestJson<SessionLineageDto>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/lineage`,
+    ),
+
+  exportSessionUrl: (sessionId: string, format: 'md' | 'jsonl'): string =>
+    `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/export?format=${format}`,
+
+  getSessionMode: (sessionId: string): Promise<ExecutionModeDto> =>
+    requestJson<ExecutionModeDto>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/mode`,
+    ),
+
+  setSessionMode: (sessionId: string, req: ExecutionModeDto): Promise<ExecutionModeDto> =>
+    requestJson<ExecutionModeDto>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/mode`,
+      { method: 'PUT', body: JSON.stringify(req) },
+    ),
+
+  getSessionPlan: (sessionId: string): Promise<PlanDocumentDto | null> =>
+    requestJson<PlanDocumentDto | null>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/plan`,
+    ),
+
+  approveSessionPlan: (
+    sessionId: string,
+    req: ApprovePlanRequest,
+  ): Promise<{ plan: PlanDocumentDto; turn: SendMessageResponse }> =>
+    requestJson<{ plan: PlanDocumentDto; turn: SendMessageResponse }>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/plan/approve`,
+      { method: 'POST', body: JSON.stringify(req) },
+    ),
+
+  listSessionTodos: (sessionId: string): Promise<TodoItemDto[]> =>
+    requestJson<TodoItemDto[]>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/todos`,
+    ),
+
+  listSessionDeliverables: (sessionId: string): Promise<DeliverableDto[]> =>
+    requestJson<DeliverableDto[]>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/deliverables`,
+    ),
+
+  listSessionAttachments: (sessionId: string): Promise<AttachmentMetaDto[]> =>
+    requestJson<AttachmentMetaDto[]>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/attachments`,
+    ),
+
+  uploadAttachment: (req: UploadAttachmentRequest): Promise<AttachmentMetaDto> =>
+    requestJson<AttachmentMetaDto>(`${API_BASE}/attachments`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
 
   listApprovals: (sessionId: string): Promise<PendingApprovalDto[]> =>
     requestJson<PendingApprovalDto[]>(
@@ -100,11 +189,79 @@ export const apiClient = {
       { method: 'POST' },
     ),
 
-  forkSession: (sessionId: string, req: ForkSessionRequest = { child_session_id: null }): Promise<CreateSessionResponse> =>
+  forkSession: (
+    sessionId: string,
+    req: ForkSessionRequest = { child_session_id: null },
+  ): Promise<CreateSessionResponse> =>
     requestJson<CreateSessionResponse>(
       `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/fork`,
       { method: 'POST', body: JSON.stringify(req) },
     ),
+
+  listSkills: (): Promise<SkillSummaryDto[]> =>
+    requestJson<SkillSummaryDto[]>(`${API_BASE}/skills`),
+
+  toggleSkill: (name: string, req: ToggleSkillRequest): Promise<SkillSummaryDto> =>
+    requestJson<SkillSummaryDto>(`${API_BASE}/skills/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(req),
+    }),
+
+  listWorkspaceChanges: (): Promise<WorkspaceChangeDto[]> =>
+    requestJson<WorkspaceChangeDto[]>(`${API_BASE}/workspace/changes`),
+
+  revertWorkspaceFile: (req: RevertFileRequest): Promise<{ path: string; reverted: boolean }> =>
+    requestJson<{ path: string; reverted: boolean }>(`${API_BASE}/workspace/revert`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  connectExecdWorkspace: (req: ConnectExecdRequest): Promise<McpServerSummaryDto> =>
+    requestJson<McpServerSummaryDto>(`${API_BASE}/workspaces/connect-execd`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  listWorktrees: (): Promise<WorktreeDto[]> =>
+    requestJson<WorktreeDto[]>(`${API_BASE}/workspaces/worktrees`),
+
+  createWorktree: (req: CreateWorktreeRequest): Promise<WorktreeDto> =>
+    requestJson<WorktreeDto>(`${API_BASE}/workspaces/worktrees`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  listTerminals: (): Promise<TerminalSessionDto[]> =>
+    requestJson<TerminalSessionDto[]>(`${API_BASE}/terminals`),
+
+  createTerminal: (
+    req: CreateTerminalRequest = { cwd: null, cols: 100, rows: 28 },
+  ): Promise<TerminalSessionDto> =>
+    requestJson<TerminalSessionDto>(`${API_BASE}/terminals`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  closeTerminal: (terminalId: string): Promise<{ terminal_id: string; closed: boolean }> =>
+    requestJson<{ terminal_id: string; closed: boolean }>(
+      `${API_BASE}/terminals/${encodeURIComponent(terminalId)}`,
+      { method: 'DELETE' },
+    ),
+
+  listWorkflows: (): Promise<WorkflowSummaryDto[]> =>
+    requestJson<WorkflowSummaryDto[]>(`${API_BASE}/workflows`),
+
+  registerWorkflow: (req: RegisterWorkflowRequest): Promise<WorkflowSummaryDto> =>
+    requestJson<WorkflowSummaryDto>(`${API_BASE}/workflows`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  runWorkflow: (id: string, req: RunWorkflowRequest): Promise<WorkflowRunDto> =>
+    requestJson<WorkflowRunDto>(`${API_BASE}/workflows/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
 
   listMemories: (projectId = 'default', q?: string): Promise<MemoryItemDto[]> => {
     const params = new URLSearchParams({ project_id: projectId });
@@ -250,6 +407,52 @@ export class AgiStackWsClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.ws?.close();
+    this.ws = null;
+  }
+}
+
+export class AgiStackTerminalWsClient {
+  private ws: WebSocket | null = null;
+  private readonly terminalId: string;
+  private readonly onFrame: (frame: TerminalServerFrame) => void;
+  private readonly onStatus: (connected: boolean) => void;
+
+  constructor(
+    terminalId: string,
+    onFrame: (frame: TerminalServerFrame) => void,
+    onStatus: (connected: boolean) => void,
+  ) {
+    this.terminalId = terminalId;
+    this.onFrame = onFrame;
+    this.onStatus = onStatus;
+  }
+
+  connect(): void {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = `${proto}//${window.location.host}${API_BASE}/terminals/${encodeURIComponent(this.terminalId)}/ws`;
+    const ws = new WebSocket(url);
+    this.ws = ws;
+    ws.onopen = () => this.onStatus(true);
+    ws.onclose = () => this.onStatus(false);
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== 'string') return;
+      try {
+        const parsed = JSON.parse(ev.data) as TerminalServerFrame;
+        this.onFrame(parsed);
+      } catch {
+        // Ignore malformed frame
+      }
+    };
+  }
+
+  send(frame: TerminalClientFrame): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(frame));
+    }
+  }
+
+  close(): void {
     this.ws?.close();
     this.ws = null;
   }

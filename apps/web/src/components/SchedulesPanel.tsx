@@ -1,21 +1,39 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CalendarClock, Plus, Trash2 } from 'lucide-react';
+import { CalendarClock, Play, Plus, Trash2, Workflow } from 'lucide-react';
 
 import { apiClient } from '@/services/apiClient';
+import { useSessionStore } from '@/stores/sessionStore';
 
 import type { ScheduleDto } from '@/generated/ScheduleDto';
+import type { WorkflowRunDto } from '@/generated/WorkflowRunDto';
+import type { WorkflowSummaryDto } from '@/generated/WorkflowSummaryDto';
 
 export function SchedulesPanel(): React.JSX.Element {
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+
   const [schedules, setSchedules] = useState<ScheduleDto[]>([]);
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState<'every' | 'daily' | 'cron'>('every');
   const [specValue, setSpecValue] = useState('300');
+
+  const [workflows, setWorkflows] = useState<WorkflowSummaryDto[]>([]);
+  const [wfId, setWfId] = useState('');
+  const [wfName, setWfName] = useState('');
+  const [wfPrompt, setWfPrompt] = useState('');
+  const [wfGate, setWfGate] = useState(false);
+  const [lastRun, setLastRun] = useState<WorkflowRunDto | null>(null);
+  const [runningWfId, setRunningWfId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       setError(null);
-      setSchedules(await apiClient.listSchedules('default'));
+      const [scheds, wfs] = await Promise.all([
+        apiClient.listSchedules('default'),
+        apiClient.listWorkflows().catch(() => [] as WorkflowSummaryDto[]),
+      ]);
+      setSchedules(scheds);
+      setWorkflows(wfs);
     } catch (err) {
       setError(String(err));
     }
@@ -54,6 +72,55 @@ export function SchedulesPanel(): React.JSX.Element {
       await load();
     } catch (err) {
       setError(String(err));
+    }
+  };
+
+  const handleRegisterWorkflow = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!wfId.trim() || !wfName.trim() || !wfPrompt.trim()) return;
+    try {
+      setError(null);
+      const steps: Array<Record<string, unknown>> = [
+        {
+          kind: 'agent_prompt',
+          id: 'step-1',
+          prompt: wfPrompt.trim(),
+        },
+      ];
+      if (wfGate) {
+        steps.push({
+          kind: 'approval_gate',
+          id: 'gate-1',
+          prompt: `Approve workflow "${wfName.trim()}" continuation?`,
+        });
+      }
+      await apiClient.registerWorkflow({
+        id: wfId.trim(),
+        name: wfName.trim(),
+        description: wfPrompt.trim().slice(0, 120),
+        steps,
+      });
+      setWfId('');
+      setWfName('');
+      setWfPrompt('');
+      setWfGate(false);
+      await load();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleRunWorkflow = async (id: string): Promise<void> => {
+    const sid = activeSessionId ?? 'default';
+    setRunningWfId(id);
+    try {
+      setError(null);
+      const res = await apiClient.runWorkflow(id, { session_id: sid });
+      setLastRun(res);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setRunningWfId(null);
     }
   };
 
@@ -132,6 +199,126 @@ export function SchedulesPanel(): React.JSX.Element {
               </div>
             </div>
           ))
+        )}
+      </div>
+
+      <div className="card">
+        <div className="card-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <Workflow size={15} />
+            Declarative Workflows (.agents/workflows/*.yaml)
+          </span>
+          <span className="pill">{workflows.length}</span>
+        </div>
+
+        <form
+          onSubmit={(e) => void handleRegisterWorkflow(e)}
+          style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}
+        >
+          <input
+            aria-label="Workflow id"
+            className="text-input mono"
+            placeholder="Workflow ID (e.g. code-review)"
+            value={wfId}
+            onChange={(e) => setWfId(e.target.value)}
+            required
+          />
+          <input
+            aria-label="Workflow name"
+            className="text-input"
+            placeholder="Display name"
+            value={wfName}
+            onChange={(e) => setWfName(e.target.value)}
+            required
+          />
+          <input
+            aria-label="Workflow prompt"
+            className="text-input"
+            placeholder="Primary agent step prompt"
+            value={wfPrompt}
+            onChange={(e) => setWfPrompt(e.target.value)}
+            required
+          />
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+            <input
+              type="checkbox"
+              checked={wfGate}
+              onChange={(e) => setWfGate(e.target.checked)}
+            />
+            <span>Add HITL Approval Gate</span>
+          </label>
+          <button type="submit" className="btn primary">
+            <Plus size={14} />
+            Register Workflow
+          </button>
+        </form>
+
+        {workflows.length === 0 ? (
+          <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+            No declarative workflows registered yet. Add YAML definitions under `.agents/workflows/` or register one above.
+          </div>
+        ) : (
+          <div className="panel-grid">
+            {workflows.map((wf) => (
+              <div
+                key={wf.id}
+                style={{
+                  padding: 10,
+                  borderRadius: 8,
+                  background: 'var(--bg-elevated)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong>{wf.name}</strong>
+                  <span className="pill">{wf.step_count} steps</span>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{wf.description}</div>
+                <div>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    style={{ padding: '4px 10px', fontSize: 12 }}
+                    disabled={runningWfId === wf.id}
+                    onClick={() => void handleRunWorkflow(wf.id)}
+                  >
+                    <Play size={12} />
+                    {runningWfId === wf.id ? 'Running...' : 'Run'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {lastRun && (
+          <div
+            style={{
+              padding: 10,
+              borderRadius: 8,
+              background: 'var(--bg-canvas)',
+              border: '1px solid var(--border-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="mono" style={{ fontSize: 12 }}>
+                Last run: {lastRun.run_id} ({lastRun.workflow_id})
+              </span>
+              <span className={lastRun.status === 'completed' ? 'pill ok' : 'pill warn'}>
+                {lastRun.status}
+              </span>
+            </div>
+            {lastRun.steps.map((st, idx) => (
+              <div key={`${st.step_id}-${idx}`} className="mono" style={{ fontSize: 12 }}>
+                [{st.status}] {st.step_id} ({st.kind}): {st.output}
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>

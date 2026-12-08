@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plug, Plus, RefreshCw, Save, Sliders, Trash2 } from 'lucide-react';
+import { BookOpen, Plug, Plus, RefreshCw, Save, Sliders, Trash2 } from 'lucide-react';
 
 import { apiClient } from '@/services/apiClient';
 
 import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
 import type { SettingsNamespaceDto } from '@/generated/SettingsNamespaceDto';
+import type { SkillSummaryDto } from '@/generated/SkillSummaryDto';
 
 interface JsonSchemaProperty {
   type?: string;
@@ -16,6 +17,7 @@ interface JsonSchemaProperty {
 export function McpSettingsPanel(): React.JSX.Element {
   const [servers, setServers] = useState<McpServerSummaryDto[]>([]);
   const [namespaces, setNamespaces] = useState<SettingsNamespaceDto[]>([]);
+  const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
   const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>({});
   const [status, setStatus] = useState<string | null>(null);
 
@@ -29,12 +31,14 @@ export function McpSettingsPanel(): React.JSX.Element {
 
   const load = useCallback(async () => {
     try {
-      const [srv, cfg] = await Promise.all([
+      const [srv, cfg, sk] = await Promise.all([
         apiClient.listMcpServers(),
         apiClient.listSettings(),
+        apiClient.listSkills().catch(() => [] as SkillSummaryDto[]),
       ]);
       setServers(srv);
       setNamespaces(cfg);
+      setSkills(sk);
       const initialDrafts: Record<string, Record<string, unknown>> = {};
       for (const ns of cfg) {
         initialDrafts[ns.namespace] = { ...ns.current_value };
@@ -66,6 +70,16 @@ export function McpSettingsPanel(): React.JSX.Element {
       setStatus(`Updated "${namespace}" live without restart.`);
     } catch (err) {
       setStatus(`Update failed: ${String(err)}`);
+    }
+  };
+
+  const handleToggleSkill = async (name: string, enabled: boolean): Promise<void> => {
+    try {
+      const updated = await apiClient.toggleSkill(name, { enabled });
+      setSkills((prev) => prev.map((s) => (s.name === name ? updated : s)));
+      setStatus(`Skill "${name}" ${updated.enabled ? 'enabled' : 'disabled'}.`);
+    } catch (err) {
+      setStatus(`Skill toggle failed: ${String(err)}`);
     }
   };
 
@@ -123,6 +137,57 @@ export function McpSettingsPanel(): React.JSX.Element {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {status && <div className="pill ok">{status}</div>}
+
+      <div className="card">
+        <div className="card-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <BookOpen size={15} />
+            Progressive Skills (SKILL.md)
+          </span>
+          <span className="pill">{skills.length}</span>
+        </div>
+        {skills.length === 0 ? (
+          <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+            Place skill folders under `.agents/skills/&lt;name&gt;/SKILL.md` or `~/.agistack/skills/&lt;name&gt;/SKILL.md` to expose progressive on-demand instructions.
+          </div>
+        ) : (
+          <div className="panel-grid">
+            {skills.map((sk) => (
+              <div
+                key={sk.name}
+                style={{
+                  padding: 10,
+                  borderRadius: 8,
+                  background: 'var(--bg-elevated)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong>{sk.name}</strong>
+                  <span className="pill">{sk.source_scope}</span>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{sk.description}</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    {sk.resources.length} resources
+                  </span>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      aria-label={`Enable skill ${sk.name}`}
+                      checked={sk.enabled}
+                      onChange={(e) => void handleToggleSkill(sk.name, e.target.checked)}
+                    />
+                    <span>{sk.enabled ? 'Enabled' : 'Disabled'}</span>
+                  </label>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="card">
         <div className="card-title">

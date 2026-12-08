@@ -10,6 +10,7 @@ publish = false
 [dev-dependencies]
 agistack-core = { path = "../../crates/core" }
 agistack-harness = { path = "../../crates/harness" }
+agistack-mcp = { path = "../../crates/mcp" }
 agistack-storage-sqlite = { path = "../../crates/storage-sqlite" }
 agistack-ptc-wasm = { path = "../../crates/ptc-wasm" }
 agistack-schedule = { path = "../../crates/schedule" }

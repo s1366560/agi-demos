@@ -1,12 +1,16 @@
 import { create } from 'zustand';
 
+import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
+import type { DeliverableDto } from '@/generated/DeliverableDto';
 import type { HealthResponse } from '@/generated/HealthResponse';
 import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
+import type { PlanDocumentDto } from '@/generated/PlanDocumentDto';
 import type { PresetSummaryDto } from '@/generated/PresetSummaryDto';
 import type { ServerWireFrame } from '@/generated/ServerWireFrame';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
 import type { StreamFrameDto } from '@/generated/StreamFrameDto';
+import type { TodoItemDto } from '@/generated/TodoItemDto';
 
 export interface ActiveStreamState {
   turn: number;
@@ -92,6 +96,11 @@ export interface SessionStoreState {
   eventsBySession: Record<string, SessionEventDto[]>;
   snapshotsBySession: Record<string, SessionSnapshotDto>;
   approvalsBySession: Record<string, PendingApprovalDto[]>;
+  modeBySession: Record<string, string>;
+  planBySession: Record<string, PlanDocumentDto | null>;
+  todosBySession: Record<string, TodoItemDto[]>;
+  deliverablesBySession: Record<string, DeliverableDto[]>;
+  attachmentsBySession: Record<string, AttachmentMetaDto[]>;
   streamingBySession: Record<string, ActiveStreamState>;
   lastError: string | null;
 
@@ -104,6 +113,11 @@ export interface SessionStoreState {
   setSelectedPresetId: (presetId: string | null) => void;
   setPermissionPreset: (preset: string) => void;
   setApprovals: (sessionId: string, approvals: PendingApprovalDto[]) => void;
+  setSessionMode: (sessionId: string, mode: string) => void;
+  setSessionPlan: (sessionId: string, plan: PlanDocumentDto | null) => void;
+  setSessionTodos: (sessionId: string, todos: TodoItemDto[]) => void;
+  setSessionDeliverables: (sessionId: string, deliverables: DeliverableDto[]) => void;
+  setSessionAttachments: (sessionId: string, attachments: AttachmentMetaDto[]) => void;
   hydrateSession: (
     sessionId: string,
     events: SessionEventDto[],
@@ -126,6 +140,11 @@ const initialState = {
   eventsBySession: {} as Record<string, SessionEventDto[]>,
   snapshotsBySession: {} as Record<string, SessionSnapshotDto>,
   approvalsBySession: {} as Record<string, PendingApprovalDto[]>,
+  modeBySession: {} as Record<string, string>,
+  planBySession: {} as Record<string, PlanDocumentDto | null>,
+  todosBySession: {} as Record<string, TodoItemDto[]>,
+  deliverablesBySession: {} as Record<string, DeliverableDto[]>,
+  attachmentsBySession: {} as Record<string, AttachmentMetaDto[]>,
   streamingBySession: {} as Record<string, ActiveStreamState>,
   lastError: null as string | null,
 };
@@ -161,6 +180,31 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       approvalsBySession: { ...s.approvalsBySession, [sessionId]: approvals },
     })),
 
+  setSessionMode: (sessionId, mode) =>
+    set((s) => ({
+      modeBySession: { ...s.modeBySession, [sessionId]: mode },
+    })),
+
+  setSessionPlan: (sessionId, plan) =>
+    set((s) => ({
+      planBySession: { ...s.planBySession, [sessionId]: plan },
+    })),
+
+  setSessionTodos: (sessionId, todos) =>
+    set((s) => ({
+      todosBySession: { ...s.todosBySession, [sessionId]: todos },
+    })),
+
+  setSessionDeliverables: (sessionId, deliverables) =>
+    set((s) => ({
+      deliverablesBySession: { ...s.deliverablesBySession, [sessionId]: deliverables },
+    })),
+
+  setSessionAttachments: (sessionId, attachments) =>
+    set((s) => ({
+      attachmentsBySession: { ...s.attachmentsBySession, [sessionId]: attachments },
+    })),
+
   hydrateSession: (sessionId, events, snapshot) =>
     set((s) => ({
       sessions: s.sessions.includes(sessionId) ? s.sessions : [sessionId, ...s.sessions],
@@ -191,7 +235,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   ingestWireFrame: (wireFrame) => {
     switch (wireFrame.wire) {
       case 'session_event': {
-        // Flush any buffered streaming chunks prior to appending durable event.
         get().flushStreamBuffer();
         const { session_id, event } = wireFrame;
         set((s) => {

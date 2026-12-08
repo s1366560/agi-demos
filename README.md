@@ -4,12 +4,13 @@
 
 ## Highlights
 
-- **Single Unified Rust Core**: One workspace covering domain logic, microkernel DI (`agistack-runtime`), native multi-provider streaming LLM adapters (`agistack-llm`), unified session harness (`agistack-harness`), single-file SQLite + greenfield 15-table PostgreSQL storage, QuickJS-NG WASM programmatic tool calling (`run_code`), OS-confined sandboxing (`bwrap` + Landlock LSM / Seatbelt), MCP, LSP, and Axum HTTP/WebSocket RPC.
+- **Single Unified Rust Core**: One workspace covering domain logic, microkernel DI (`agistack-runtime`), native multi-provider streaming LLM adapters (`agistack-llm`), unified session harness (`agistack-harness`), single-file SQLite (zero-copy forks, FTS5 search, local content-addressed blob attachments) + greenfield 15-table PostgreSQL storage, QuickJS-NG WASM programmatic tool calling (`run_code`), OS-confined sandboxing (`bwrap` + Landlock LSM / Seatbelt), MCP, LSP, and Axum HTTP/WebSocket RPC.
+- **Local-First Developer Workbench**: Plan Mode (`Execute | Plan` read-only guard + plan approval), live Todo checklists, progressive `SKILL.md` discovery & loading, workspace Git diff review & single-file revert, structured deliverables (`present_deliverable`), strictly local content-addressed file/image attachments (`data_dir/blobs/<sha256>` + `LocalImageOffloadAuthority`), cross-session FTS5 search, session lineage & MD/JSONL export, embedded native PTY terminal over WebSocket, Git Worktrees, unified `agistack-execd` Local/Docker/SSH workspace mounts, and declarative multi-step Workflows (`agent_prompt`, `ptc_script`, `parallel`, `approval_gate`).
 - **Portable Wasm32 Core**: `crates/core` and `crates/runtime` compile cleanly to `wasm32-unknown-unknown` with zero OS or async-runtime lock-in.
 - **Zero Wire-Contract Drift**: All REST DTOs and the 3 canonical WebSocket frames (`session_event`, `stream_frame`, `projection`) are exported directly from Rust to `apps/web/src/generated/` via `ts-rs` and verified in CI.
-- **Single Lightweight Frontend (`apps/web`) + Thin Electron Shell (`apps/desktop`)**: React 19 + Vite + Zustand SPA (~82 KB gzipped JS) shared 1:1 between browser and desktop, backed by a `<300`-line Electron launcher communicating over loopback (`127.0.0.1:0`) with a one-shot CSPRNG `AGISTACK_IPC_SECRET`.
+- **Single Lightweight Frontend (`apps/web`) + Thin Electron Shell (`apps/desktop`)**: React 19 + Vite + Zustand SPA (~91 KB gzipped JS) shared 1:1 between browser and desktop, backed by a `<300`-line Electron launcher communicating over loopback (`127.0.0.1:0`) with a one-shot CSPRNG `AGISTACK_IPC_SECRET`.
 - **Agent-First Architecture**: Subjective routing (`AutoBroker`) and doom-loop supervision (`LlmSupervisor`) execute via structured tool calls with audit logging rather than hardcoded text heuristics.
-- **Real Executable Verification**: Recorded end-to-end snapshot scenarios (`tests/snapshots`) and compiled latency + Linux `VmRSS` budget benchmarks (`tests/bench`).
+- **Real Executable Verification**: 20 recorded end-to-end snapshot scenarios (`tests/snapshots`), 10,000-frame frontend streaming stress tests, and compiled latency + Linux `VmRSS` budget benchmarks (`tests/bench`).
 
 ## Quick Start
 

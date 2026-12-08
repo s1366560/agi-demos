@@ -90,4 +90,29 @@ describe('sessionStore', () => {
     expect(snap?.total_usage.cache_write_tokens).toBe(10);
     expect(snap?.last_turn_end_reason).toBe('completed');
   });
+
+  it('batches 10,000 high-frequency stream frames under 250ms with zero dropped deltas', () => {
+    const store = useSessionStore.getState();
+    const totalFrames = 10_000;
+    const t0 = performance.now();
+
+    store.ingestWireFrame({
+      wire: 'stream_frame',
+      session_id: 's-stress',
+      frame: { frame: 'start', turn: 1, step: 1 },
+    });
+    for (let i = 0; i < totalFrames; i += 1) {
+      store.ingestWireFrame({
+        wire: 'stream_frame',
+        session_id: 's-stress',
+        frame: { frame: 'text_delta', turn: 1, step: 1, text: 'x' },
+      });
+    }
+    store.flushStreamBuffer();
+    const elapsedMs = performance.now() - t0;
+
+    const state = useSessionStore.getState().streamingBySession['s-stress'];
+    expect(state?.text.length).toBe(totalFrames);
+    expect(elapsedMs).toBeLessThan(250);
+  });
 });

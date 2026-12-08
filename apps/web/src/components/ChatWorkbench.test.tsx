@@ -120,4 +120,48 @@ describe('ChatWorkbench', () => {
     fireEvent.change(permSelect, { target: { value: 'read_only' } });
     expect(onChangePermissionPreset).toHaveBeenCalledWith('read_only');
   });
+
+  it('renders Execute/Plan switcher, Plan Review approval card, and Live Todo checklist', () => {
+    const onChangeExecutionMode = vi.fn();
+    const onApprovePlan = vi.fn();
+
+    const store = useSessionStore.getState();
+    store.setActiveSession('sess-plan');
+    store.setSessionMode('sess-plan', 'plan');
+    store.setSessionPlan('sess-plan', {
+      session_id: 'sess-plan',
+      version: 2,
+      title: 'Refactor Storage Layer',
+      content_markdown: '1. Add local blob store\n2. Run cargo test',
+      status: 'pending_approval',
+      updated_at_ms: 1700000000000,
+    });
+    store.setSessionTodos('sess-plan', [
+      { id: 't1', content: 'Draft local blob store', status: 'completed' },
+      { id: 't2', content: 'Wire API routes', status: 'in_progress' },
+    ]);
+
+    render(
+      <ChatWorkbench
+        onSend={vi.fn()}
+        onSteer={vi.fn()}
+        onCancel={vi.fn()}
+        onFork={vi.fn()}
+        onChangeExecutionMode={onChangeExecutionMode}
+        onApprovePlan={onApprovePlan}
+      />,
+    );
+
+    expect(screen.getByTestId('plan-review-card')).toHaveTextContent(/Refactor Storage Layer/);
+    expect(screen.getByTestId('todo-checklist')).toHaveTextContent('1/2 done');
+
+    fireEvent.change(screen.getByLabelText('Plan feedback'), {
+      target: { value: 'Ship it' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Approve & Execute/i }));
+    expect(onApprovePlan).toHaveBeenCalledWith(true, 'Ship it');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Execute' }));
+    expect(onChangeExecutionMode).toHaveBeenCalledWith('execute');
+  });
 });
