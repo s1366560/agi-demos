@@ -6,7 +6,9 @@ use agistack_core::ports::{GraphStore, MemoryRepository};
 use agistack_harness::{HarnessRuntime, TerminalManager, WorkspaceChangesService, WorktreeService};
 use agistack_mcp::McpManager;
 use agistack_runtime::Context;
-use agistack_vault_auth::{verify_api_key_hash, verify_session_token, TenantRole};
+use agistack_vault_auth::{
+    verify_api_key_hash, verify_session_token, ApplicationCredentialVault, TenantRole,
+};
 
 #[derive(Clone)]
 pub struct ApiState {
@@ -19,6 +21,7 @@ pub struct ApiState {
     pub workspace_changes: Option<WorkspaceChangesService>,
     pub worktrees: Option<WorktreeService>,
     pub terminals: Option<TerminalManager>,
+    pub vault: Option<Arc<ApplicationCredentialVault>>,
     /// Required bearer/IPC token for desktop mode (`--profile desktop`).
     pub ipc_secret: Option<String>,
     /// When true in cloud mode, enforces signed HMAC session tokens or `as_sk_` API keys.
@@ -39,6 +42,7 @@ impl ApiState {
             workspace_changes: None,
             worktrees: None,
             terminals: None,
+            vault: None,
             ipc_secret: None,
             require_auth: false,
             jwt_secret: b"agistack-dev-signing-secret-change-me".to_vec(),
@@ -73,6 +77,11 @@ impl ApiState {
 
     pub fn with_terminals(mut self, mgr: TerminalManager) -> Self {
         self.terminals = Some(mgr);
+        self
+    }
+
+    pub fn with_vault(mut self, vault: Arc<ApplicationCredentialVault>) -> Self {
+        self.vault = Some(vault);
         self
     }
 

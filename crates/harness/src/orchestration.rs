@@ -25,9 +25,15 @@ pub struct SessionGoal {
     pub updated_at_ms: i64,
 }
 
+#[derive(Default)]
+struct GoalState {
+    goals: BTreeMap<String, SessionGoal>,
+    persistence: Option<Arc<dyn crate::state_ports::StatePersistencePort>>,
+}
+
 #[derive(Default, Clone)]
 pub struct GoalService {
-    goals: Arc<RwLock<BTreeMap<String, SessionGoal>>>,
+    inner: Arc<RwLock<GoalState>>,
 }
 
 impl GoalService {
@@ -35,25 +41,50 @@ impl GoalService {
         Self::default()
     }
 
+    pub fn attach_persistence(
+        &self,
+        store: Arc<dyn crate::state_ports::StatePersistencePort>,
+    ) -> CoreResult<()> {
+        let rows = store.load_goals()?;
+        if let Ok(mut guard) = self.inner.write() {
+            for (sid, g) in rows {
+                guard.goals.insert(sid, g);
+            }
+            guard.persistence = Some(store);
+        }
+        Ok(())
+    }
+
     pub fn set_goal(&self, session_id: &str, goal: SessionGoal) {
-        if let Ok(mut guard) = self.goals.write() {
-            guard.insert(session_id.to_string(), goal);
+        let persist = if let Ok(mut guard) = self.inner.write() {
+            guard.goals.insert(session_id.to_string(), goal.clone());
+            guard.persistence.clone()
+        } else {
+            None
+        };
+        if let Some(store) = persist {
+            let _ = store.save_goal(session_id, &goal);
         }
     }
 
     pub fn get_goal(&self, session_id: &str) -> Option<SessionGoal> {
-        self.goals
+        self.inner
             .read()
             .ok()
-            .and_then(|g| g.get(session_id).cloned())
+            .and_then(|g| g.goals.get(session_id).cloned())
     }
 
     pub fn clear_goal(&self, session_id: &str) -> bool {
-        self.goals
-            .write()
-            .ok()
-            .and_then(|mut g| g.remove(session_id))
-            .is_some()
+        let (removed, persist) = if let Ok(mut guard) = self.inner.write() {
+            let removed = guard.goals.remove(session_id).is_some();
+            (removed, guard.persistence.clone())
+        } else {
+            (false, None)
+        };
+        if let Some(store) = persist {
+            let _ = store.delete_goal(session_id);
+        }
+        removed
     }
 }
 

@@ -216,14 +216,38 @@ pub struct DeliverableItem {
     pub created_at_ms: i64,
 }
 
+#[derive(Default)]
+struct DeliverablesState {
+    items: BTreeMap<String, Vec<DeliverableItem>>,
+    persistence: Option<Arc<dyn crate::state_ports::StatePersistencePort>>,
+}
+
 #[derive(Clone, Default)]
 pub struct DeliverablesService {
-    items: Arc<RwLock<BTreeMap<String, Vec<DeliverableItem>>>>,
+    inner: Arc<RwLock<DeliverablesState>>,
 }
 
 impl DeliverablesService {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn attach_persistence(
+        &self,
+        store: Arc<dyn crate::state_ports::StatePersistencePort>,
+    ) -> CoreResult<()> {
+        let rows = store.load_deliverables()?;
+        if let Ok(mut guard) = self.inner.write() {
+            for item in rows {
+                guard
+                    .items
+                    .entry(item.session_id.clone())
+                    .or_default()
+                    .push(item);
+            }
+            guard.persistence = Some(store);
+        }
+        Ok(())
     }
 
     pub fn add(
@@ -243,21 +267,34 @@ impl DeliverablesService {
             path,
             created_at_ms: Utc::now().timestamp_millis(),
         };
-        if let Ok(mut guard) = self.items.write() {
+        let persist = if let Ok(mut guard) = self.inner.write() {
             guard
+                .items
                 .entry(session_id.to_string())
                 .or_default()
                 .push(item.clone());
+            guard.persistence.clone()
+        } else {
+            None
+        };
+        if let Some(store) = persist {
+            let _ = store.save_deliverable(&item);
         }
         item
     }
 
     pub fn list(&self, session_id: &str) -> Vec<DeliverableItem> {
-        self.items
+        self.inner
             .read()
             .ok()
-            .and_then(|g| g.get(session_id).cloned())
+            .and_then(|g| g.items.get(session_id).cloned())
             .unwrap_or_default()
+    }
+
+    pub fn remove_session(&self, session_id: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.items.remove(session_id);
+        }
     }
 }
 

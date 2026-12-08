@@ -541,6 +541,44 @@ pub trait SessionPersistencePort: Send + Sync {
     ) -> CoreResult<Vec<(String, u64, String)>> {
         Ok(Vec::new())
     }
+
+    /// Rename a session's display title in its persisted header.
+    async fn rename_session(
+        &self,
+        _session_id: &str,
+        _title: &str,
+        _now_ms: u64,
+    ) -> CoreResult<bool> {
+        Ok(false)
+    }
+
+    /// Delete a session and its associated metadata/index rows.
+    async fn delete_session(&self, _session_id: &str) -> CoreResult<bool> {
+        Ok(false)
+    }
+
+    /// Return ordered session headers (falls back to `list_session_ids` + `read_header`).
+    async fn list_session_headers(&self) -> CoreResult<Vec<SessionHeader>> {
+        let ids = self.list_session_ids().await?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(h) = self.read_header(&id).await? {
+                out.push(h);
+            } else {
+                out.push(SessionHeader {
+                    session_id: id,
+                    format_version: 3,
+                    parent_session_id: None,
+                    inherited_event_count: 0,
+                    agent_preset: None,
+                    title: None,
+                    created_at_ms: 0,
+                    updated_at_ms: 0,
+                });
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

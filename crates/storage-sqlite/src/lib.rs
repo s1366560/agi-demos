@@ -7,6 +7,7 @@ pub mod schedule_store;
 pub mod schema;
 pub mod session_store;
 pub mod spill_store;
+pub mod state_store;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -19,6 +20,10 @@ pub use memory_graph::{SqliteGraphStore, SqliteMemoryStore, SqliteVectorIndex};
 pub use schedule_store::{SqliteScheduleStore, StoredScheduleRow};
 pub use session_store::{SessionSearchHit, SqliteSessionHeader, SqliteSessionStore};
 pub use spill_store::SqliteSpillStore;
+pub use state_store::{
+    SqliteStateStore, StoredDeliverableRow, StoredGoalRow, StoredPlanRow, StoredSettingRow,
+    StoredTodosRow, StoredWorkflowRow, StoredWorkflowRunRow,
+};
 
 /// Single-file embedded SQLite database exposing every core storage port.
 #[derive(Clone)]
@@ -85,6 +90,10 @@ impl SqliteStore {
 
     pub fn attachments(&self) -> SqliteAttachmentStore {
         SqliteAttachmentStore::new(Arc::clone(&self.conn), self.blobs_dir.clone())
+    }
+
+    pub fn state(&self) -> SqliteStateStore {
+        SqliteStateStore::new(Arc::clone(&self.conn))
     }
 }
 

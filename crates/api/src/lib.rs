@@ -5,6 +5,7 @@ pub mod contracts;
 pub mod contracts_dev;
 pub mod routes;
 pub mod routes_dev;
+pub mod routes_workspace;
 pub mod state;
 pub mod terminal_ws;
 pub mod ws;

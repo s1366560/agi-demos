@@ -27,6 +27,7 @@ agistack-tools-builtin = { path = "../../crates/tools-builtin" }
 agistack-vault-auth = { path = "../../crates/vault-auth" }
 async-trait.workspace = true
 axum = "0.8"
+base64 = "0.22"
 chrono = "0.4"
 serde.workspace = true
 serde_json.workspace = true

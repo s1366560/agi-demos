@@ -523,4 +523,82 @@ impl SessionPersistencePort for SqliteSessionStore {
             .map(|h| (h.session_id, h.seq, h.snippet))
             .collect())
     }
+
+    async fn rename_session(&self, session_id: &str, title: &str, now_ms: u64) -> CoreResult<bool> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        let changed = conn
+            .execute(
+                "UPDATE session_headers SET title = ?1, updated_at_ms = ?2 WHERE session_id = ?3",
+                params![title, now_ms as i64, session_id],
+            )
+            .map_err(|e| CoreError::Storage(format!("rename session: {e}")))?;
+        Ok(changed > 0)
+    }
+
+    async fn delete_session(&self, session_id: &str) -> CoreResult<bool> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::Storage(format!("delete session tx: {e}")))?;
+        let removed = tx
+            .execute(
+                "DELETE FROM session_headers WHERE session_id = ?1",
+                params![session_id],
+            )
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        for sql in [
+            "DELETE FROM session_segment_paths WHERE session_id = ?1",
+            "DELETE FROM session_events_fts WHERE session_id = ?1",
+            "DELETE FROM spill_blobs WHERE session_id = ?1",
+            "DELETE FROM attachments WHERE session_id = ?1",
+            "DELETE FROM session_plans WHERE session_id = ?1",
+            "DELETE FROM session_todos WHERE session_id = ?1",
+            "DELETE FROM session_deliverables WHERE session_id = ?1",
+            "DELETE FROM session_goals WHERE session_id = ?1",
+        ] {
+            tx.execute(sql, params![session_id])
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+        }
+        tx.commit()
+            .map_err(|e| CoreError::Storage(format!("delete session commit: {e}")))?;
+        Ok(removed > 0)
+    }
+
+    async fn list_session_headers(&self) -> CoreResult<Vec<SessionHeader>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_id, format_version, parent_session_id, inherited_event_count,
+                        agent_preset, title, created_at_ms, updated_at_ms
+                 FROM session_headers
+                 ORDER BY updated_at_ms DESC, session_id ASC",
+            )
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SessionHeader {
+                    session_id: r.get(0)?,
+                    format_version: r.get::<_, i64>(1)? as u32,
+                    parent_session_id: r.get(2)?,
+                    inherited_event_count: r.get::<_, i64>(3)?.max(0) as u64,
+                    agent_preset: r.get(4)?,
+                    title: r.get(5)?,
+                    created_at_ms: r.get::<_, i64>(6)?.max(0) as u64,
+                    updated_at_ms: r.get::<_, i64>(7)?.max(0) as u64,
+                })
+            })
+            .map_err(|e| CoreError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        Ok(rows)
+    }
 }

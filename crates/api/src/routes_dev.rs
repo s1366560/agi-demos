@@ -25,6 +25,7 @@ use crate::contracts_dev::{
     SessionSearchHitDto, SkillSummaryDto, TerminalSessionDto, TodoItemDto, ToggleSkillRequest,
     UploadAttachmentRequest, WorkflowRunDto, WorkflowSummaryDto, WorkspaceChangeDto, WorktreeDto,
 };
+use crate::routes_workspace::workspace_api_routes;
 use crate::state::ApiState;
 
 const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
@@ -61,6 +62,7 @@ pub fn dev_api_routes() -> Router<ApiState> {
         .route("/terminals/{id}", delete(close_terminal))
         .route("/workflows", get(list_workflows).post(register_workflow))
         .route("/workflows/{id}/run", post(run_workflow))
+        .merge(workspace_api_routes())
 }
 
 async fn get_session_mode(

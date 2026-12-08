@@ -10,6 +10,7 @@ rust-version.workspace = true
 agistack-core = { path = "../core" }
 agistack-runtime = { path = "../runtime" }
 agistack-harness = { path = "../harness" }
+agistack-llm = { path = "../llm" }
 agistack-mcp = { path = "../mcp" }
 agistack-vault-auth = { path = "../vault-auth" }
 axum = { version = "0.8", features = ["ws", "macros"] }

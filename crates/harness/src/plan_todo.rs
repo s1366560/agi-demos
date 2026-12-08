@@ -78,6 +78,7 @@ pub struct PlanDocument {
 struct PlanState {
     modes: BTreeMap<String, ExecutionMode>,
     plans: BTreeMap<String, PlanDocument>,
+    persistence: Option<Arc<dyn crate::state_ports::StatePersistencePort>>,
 }
 
 #[derive(Clone, Default)]
@@ -90,6 +91,23 @@ impl PlanService {
         Self::default()
     }
 
+    pub fn attach_persistence(
+        &self,
+        store: Arc<dyn crate::state_ports::StatePersistencePort>,
+    ) -> CoreResult<()> {
+        let rows = store.load_plan_states()?;
+        if let Ok(mut guard) = self.inner.write() {
+            for row in rows {
+                guard.modes.insert(row.session_id.clone(), row.mode);
+                if let Some(doc) = row.plan {
+                    guard.plans.insert(row.session_id, doc);
+                }
+            }
+            guard.persistence = Some(store);
+        }
+        Ok(())
+    }
+
     pub fn mode(&self, session_id: &str) -> ExecutionMode {
         self.inner
             .read()
@@ -99,8 +117,20 @@ impl PlanService {
     }
 
     pub fn set_mode(&self, session_id: &str, mode: ExecutionMode) {
-        if let Ok(mut guard) = self.inner.write() {
+        let snapshot = if let Ok(mut guard) = self.inner.write() {
             guard.modes.insert(session_id.to_string(), mode);
+            let plan = guard.plans.get(session_id).cloned();
+            guard.persistence.clone().map(|p| (p, plan))
+        } else {
+            None
+        };
+        if let Some((store, plan)) = snapshot {
+            let _ = store.save_plan_state(&crate::state_ports::PersistedPlanState {
+                session_id: session_id.to_string(),
+                mode,
+                plan,
+                updated_at_ms: Utc::now().timestamp_millis(),
+            });
         }
     }
 
@@ -111,7 +141,7 @@ impl PlanService {
         content_markdown: String,
     ) -> PlanDocument {
         let now_ms = Utc::now().timestamp_millis();
-        if let Ok(mut guard) = self.inner.write() {
+        let (doc, mode, persist) = if let Ok(mut guard) = self.inner.write() {
             let next_ver = guard
                 .plans
                 .get(session_id)
@@ -125,16 +155,35 @@ impl PlanService {
                 updated_at_ms: now_ms,
             };
             guard.plans.insert(session_id.to_string(), doc.clone());
-            return doc;
+            let mode = guard
+                .modes
+                .get(session_id)
+                .copied()
+                .unwrap_or(ExecutionMode::Execute);
+            (doc, mode, guard.persistence.clone())
+        } else {
+            (
+                PlanDocument {
+                    session_id: session_id.to_string(),
+                    version: 1,
+                    title,
+                    content_markdown,
+                    status: PlanStatus::PendingApproval,
+                    updated_at_ms: now_ms,
+                },
+                ExecutionMode::Execute,
+                None,
+            )
+        };
+        if let Some(store) = persist {
+            let _ = store.save_plan_state(&crate::state_ports::PersistedPlanState {
+                session_id: session_id.to_string(),
+                mode,
+                plan: Some(doc.clone()),
+                updated_at_ms: now_ms,
+            });
         }
-        PlanDocument {
-            session_id: session_id.to_string(),
-            version: 1,
-            title,
-            content_markdown,
-            status: PlanStatus::PendingApproval,
-            updated_at_ms: now_ms,
-        }
+        doc
     }
 
     pub fn get_plan(&self, session_id: &str) -> Option<PlanDocument> {
@@ -145,21 +194,44 @@ impl PlanService {
     }
 
     pub fn settle_plan(&self, session_id: &str, approve: bool) -> Option<PlanDocument> {
-        let mut guard = self.inner.write().ok()?;
-        let doc = guard.plans.get_mut(session_id)?;
-        doc.status = if approve {
-            PlanStatus::Approved
-        } else {
-            PlanStatus::Rejected
-        };
-        doc.updated_at_ms = Utc::now().timestamp_millis();
-        let out = doc.clone();
-        if approve {
-            guard
+        let (out, mode, persist) = {
+            let mut guard = self.inner.write().ok()?;
+            let doc = guard.plans.get_mut(session_id)?;
+            doc.status = if approve {
+                PlanStatus::Approved
+            } else {
+                PlanStatus::Rejected
+            };
+            doc.updated_at_ms = Utc::now().timestamp_millis();
+            let out = doc.clone();
+            if approve {
+                guard
+                    .modes
+                    .insert(session_id.to_string(), ExecutionMode::Execute);
+            }
+            let mode = guard
                 .modes
-                .insert(session_id.to_string(), ExecutionMode::Execute);
+                .get(session_id)
+                .copied()
+                .unwrap_or(ExecutionMode::Execute);
+            (out, mode, guard.persistence.clone())
+        };
+        if let Some(store) = persist {
+            let _ = store.save_plan_state(&crate::state_ports::PersistedPlanState {
+                session_id: session_id.to_string(),
+                mode,
+                plan: Some(out.clone()),
+                updated_at_ms: out.updated_at_ms,
+            });
         }
         Some(out)
+    }
+
+    pub fn remove_session(&self, session_id: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.modes.remove(session_id);
+            guard.plans.remove(session_id);
+        }
     }
 }
 
@@ -218,9 +290,15 @@ pub struct TodoItem {
     pub status: TodoStatus,
 }
 
+#[derive(Default)]
+struct TodoState {
+    items: BTreeMap<String, Vec<TodoItem>>,
+    persistence: Option<Arc<dyn crate::state_ports::StatePersistencePort>>,
+}
+
 #[derive(Clone, Default)]
 pub struct TodoService {
-    items: Arc<RwLock<BTreeMap<String, Vec<TodoItem>>>>,
+    inner: Arc<RwLock<TodoState>>,
 }
 
 impl TodoService {
@@ -228,18 +306,44 @@ impl TodoService {
         Self::default()
     }
 
+    pub fn attach_persistence(
+        &self,
+        store: Arc<dyn crate::state_ports::StatePersistencePort>,
+    ) -> CoreResult<()> {
+        let rows = store.load_todos()?;
+        if let Ok(mut guard) = self.inner.write() {
+            for (sid, list) in rows {
+                guard.items.insert(sid, list);
+            }
+            guard.persistence = Some(store);
+        }
+        Ok(())
+    }
+
     pub fn replace(&self, session_id: &str, todos: Vec<TodoItem>) {
-        if let Ok(mut guard) = self.items.write() {
-            guard.insert(session_id.to_string(), todos);
+        let persist = if let Ok(mut guard) = self.inner.write() {
+            guard.items.insert(session_id.to_string(), todos.clone());
+            guard.persistence.clone()
+        } else {
+            None
+        };
+        if let Some(store) = persist {
+            let _ = store.save_todos(session_id, &todos);
         }
     }
 
     pub fn list(&self, session_id: &str) -> Vec<TodoItem> {
-        self.items
+        self.inner
             .read()
             .ok()
-            .and_then(|g| g.get(session_id).cloned())
+            .and_then(|g| g.items.get(session_id).cloned())
             .unwrap_or_default()
+    }
+
+    pub fn remove_session(&self, session_id: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.items.remove(session_id);
+        }
     }
 }
 

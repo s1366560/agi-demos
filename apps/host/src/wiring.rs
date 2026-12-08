@@ -1,6 +1,7 @@
-//! Host wiring helpers: declarative profile loading, SQLite schedule adapter,
-//! live LLM / AutoBroker resolution (with vault persistence), and optional seams
-//! (LSP, Neo4j).
+//! Host wiring helpers: declarative profile loading, SQLite adapters
+//! (schedules, local content-addressed attachments, Vision blob hydrator,
+//! full workbench state persistence), live LLM / Ollama / custom endpoint
+//! resolution (with encrypted vault persistence), and optional seams (LSP, Neo4j).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -9,19 +10,24 @@ use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_core::agent::session::EpochHeader;
 use agistack_core::ports::{CoreError, CoreResult, GraphStore, ToolHost};
 use agistack_harness::{
-    AttachmentMeta, AttachmentStorePort, ManagedSchedule, RuntimeProfileConfig,
-    SchedulePersistencePort,
+    AttachmentMeta, AttachmentStorePort, DeliverableItem, ExecutionMode, ManagedSchedule,
+    PersistedPlanState, PlanDocument, PlanStatus, RuntimeProfileConfig, SchedulePersistencePort,
+    SessionGoal, StatePersistencePort, TodoItem, WorkflowDefinition, WorkflowRunResult,
 };
 use agistack_llm::{
-    build_surface_model, AutoBroker, LlmProviderConfig, ModelTarget, ModelTargetMeta,
+    build_surface_model_with_media, AutoBroker, ImageBlobResolver, LlmProviderConfig, ModelTarget,
+    ModelTargetMeta,
 };
 use agistack_lsp::{LspHost, LspServerConfig};
 use agistack_schedule::ScheduleSpec;
 use agistack_storage_graph::Neo4jGraphStore;
 use agistack_storage_sqlite::{
-    SqliteAttachmentStore, SqliteScheduleStore, StoredAttachment, StoredScheduleRow,
+    SqliteAttachmentStore, SqliteScheduleStore, SqliteStateStore, StoredAttachment,
+    StoredDeliverableRow, StoredGoalRow, StoredPlanRow, StoredScheduleRow, StoredWorkflowRow,
+    StoredWorkflowRunRow,
 };
 use agistack_vault_auth::ApplicationCredentialVault;
+use base64::Engine;
 
 use crate::cli::HostProfile;
 use crate::mock_model::LocalEchoModel;
@@ -118,6 +124,7 @@ impl SchedulePersistencePort for SqliteScheduleAdapter {
 
 /// Bridges local content-addressed `SqliteAttachmentStore` into `AttachmentStorePort`
 /// (strictly local `data_dir/blobs/<sha256>` + SQLite metadata, zero S3/MinIO).
+#[derive(Clone)]
 pub struct SqliteAttachmentAdapter(pub SqliteAttachmentStore);
 
 fn to_attachment_meta(a: StoredAttachment) -> AttachmentMeta {
@@ -176,6 +183,217 @@ impl AttachmentStorePort for SqliteAttachmentAdapter {
     }
 }
 
+/// Hydrates local `data_dir/blobs/<sha256>` attachments into real Base64 data for
+/// multimodal Vision LLM providers (OpenAI, Anthropic, Gemini, Ollama).
+impl ImageBlobResolver for SqliteAttachmentAdapter {
+    fn resolve_image_base64(&self, media_id: &str) -> CoreResult<Option<(String, String)>> {
+        let Some((meta, bytes)) = self.0.read_bytes(media_id)? else {
+            return Ok(None);
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Ok(Some((meta.mime_type, encoded)))
+    }
+}
+
+/// Bridges `SqliteStateStore` into `agistack_harness::StatePersistencePort`
+/// so Plans, Todos, Deliverables, Goals, and Workflows survive restarts cleanly.
+pub struct SqliteStateAdapter(pub SqliteStateStore);
+
+impl StatePersistencePort for SqliteStateAdapter {
+    fn save_plan_state(&self, state: &PersistedPlanState) -> CoreResult<()> {
+        let (version, title, content_markdown, status) = match &state.plan {
+            Some(doc) => (
+                doc.version,
+                Some(doc.title.clone()),
+                Some(doc.content_markdown.clone()),
+                Some(doc.status.as_str().to_string()),
+            ),
+            None => (0, None, None, None),
+        };
+        self.0.save_plan(&StoredPlanRow {
+            session_id: state.session_id.clone(),
+            mode: state.mode.as_str().to_string(),
+            version,
+            title,
+            content_markdown,
+            status,
+            updated_at_ms: state.updated_at_ms,
+        })
+    }
+
+    fn load_plan_states(&self) -> CoreResult<Vec<PersistedPlanState>> {
+        let rows = self.0.load_plans()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mode = ExecutionMode::parse(&row.mode).unwrap_or(ExecutionMode::Execute);
+            let plan = match (row.title, row.content_markdown, row.status) {
+                (Some(title), Some(content_markdown), Some(status_raw)) => {
+                    let status = match status_raw.as_str() {
+                        "pending_approval" => PlanStatus::PendingApproval,
+                        "approved" => PlanStatus::Approved,
+                        "rejected" => PlanStatus::Rejected,
+                        _ => PlanStatus::Draft,
+                    };
+                    Some(PlanDocument {
+                        session_id: row.session_id.clone(),
+                        version: row.version.max(1),
+                        title,
+                        content_markdown,
+                        status,
+                        updated_at_ms: row.updated_at_ms,
+                    })
+                }
+                _ => None,
+            };
+            out.push(PersistedPlanState {
+                session_id: row.session_id,
+                mode,
+                plan,
+                updated_at_ms: row.updated_at_ms,
+            });
+        }
+        Ok(out)
+    }
+
+    fn save_todos(&self, session_id: &str, items: &[TodoItem]) -> CoreResult<()> {
+        let json = serde_json::to_string(items)
+            .map_err(|e| CoreError::Storage(format!("serialize todos: {e}")))?;
+        self.0
+            .save_todos(session_id, &json, chrono::Utc::now().timestamp_millis())
+    }
+
+    fn load_todos(&self) -> CoreResult<Vec<(String, Vec<TodoItem>)>> {
+        let rows = self.0.load_todos()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Ok(items) = serde_json::from_str::<Vec<TodoItem>>(&row.items_json) {
+                out.push((row.session_id, items));
+            }
+        }
+        Ok(out)
+    }
+
+    fn save_deliverable(&self, item: &DeliverableItem) -> CoreResult<()> {
+        self.0.insert_deliverable(&StoredDeliverableRow {
+            id: item.id.clone(),
+            session_id: item.session_id.clone(),
+            title: item.title.clone(),
+            kind: item.kind.clone(),
+            content: item.content.clone(),
+            path: item.path.clone(),
+            created_at_ms: item.created_at_ms,
+        })
+    }
+
+    fn load_deliverables(&self) -> CoreResult<Vec<DeliverableItem>> {
+        Ok(self
+            .0
+            .load_deliverables()?
+            .into_iter()
+            .map(|r| DeliverableItem {
+                id: r.id,
+                session_id: r.session_id,
+                title: r.title,
+                kind: r.kind,
+                content: r.content,
+                path: r.path,
+                created_at_ms: r.created_at_ms,
+            })
+            .collect())
+    }
+
+    fn save_goal(&self, session_id: &str, goal: &SessionGoal) -> CoreResult<()> {
+        let criteria_json = serde_json::to_string(&goal.acceptance_criteria)
+            .map_err(|e| CoreError::Storage(format!("serialize goal criteria: {e}")))?;
+        self.0.save_goal(&StoredGoalRow {
+            session_id: session_id.to_string(),
+            title: goal.title.clone(),
+            criteria_json,
+            updated_at_ms: goal.updated_at_ms,
+        })
+    }
+
+    fn delete_goal(&self, session_id: &str) -> CoreResult<()> {
+        self.0.delete_goal(session_id)
+    }
+
+    fn load_goals(&self) -> CoreResult<Vec<(String, SessionGoal)>> {
+        let rows = self.0.load_goals()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let criteria =
+                serde_json::from_str::<Vec<String>>(&row.criteria_json).unwrap_or_default();
+            out.push((
+                row.session_id,
+                SessionGoal {
+                    title: row.title,
+                    acceptance_criteria: criteria,
+                    updated_at_ms: row.updated_at_ms,
+                },
+            ));
+        }
+        Ok(out)
+    }
+
+    fn save_workflow(&self, def: &WorkflowDefinition) -> CoreResult<()> {
+        let steps_json = serde_json::to_string(&def.steps)
+            .map_err(|e| CoreError::Storage(format!("serialize workflow steps: {e}")))?;
+        self.0.save_workflow(&StoredWorkflowRow {
+            id: def.id.clone(),
+            name: def.name.clone(),
+            description: def.description.clone(),
+            steps_json,
+            updated_at_ms: chrono::Utc::now().timestamp_millis(),
+        })
+    }
+
+    fn load_workflows(&self) -> CoreResult<Vec<WorkflowDefinition>> {
+        let rows = self.0.load_workflows()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Ok(steps) = serde_json::from_str(&row.steps_json) {
+                out.push(WorkflowDefinition {
+                    id: row.id,
+                    name: row.name,
+                    description: row.description,
+                    steps,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn save_workflow_run(&self, run: &WorkflowRunResult, created_at_ms: i64) -> CoreResult<()> {
+        let steps_json = serde_json::to_string(&run.steps)
+            .map_err(|e| CoreError::Storage(format!("serialize workflow run: {e}")))?;
+        self.0.insert_workflow_run(&StoredWorkflowRunRow {
+            run_id: run.run_id.clone(),
+            workflow_id: run.workflow_id.clone(),
+            session_id: run.session_id.clone(),
+            status: run.status.clone(),
+            steps_json,
+            created_at_ms,
+        })
+    }
+
+    fn load_workflow_runs(&self, limit: usize) -> CoreResult<Vec<WorkflowRunResult>> {
+        let rows = self.0.load_workflow_runs(limit)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Ok(steps) = serde_json::from_str(&row.steps_json) {
+                out.push(WorkflowRunResult {
+                    run_id: row.run_id,
+                    workflow_id: row.workflow_id,
+                    session_id: row.session_id,
+                    status: row.status,
+                    steps,
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
 fn read_provider_key(
     env_name: &str,
     vault_key: &str,
@@ -187,16 +405,22 @@ fn read_provider_key(
         .or_else(|| vault.and_then(|v| v.get(vault_key).ok().flatten()))
 }
 
-pub fn resolve_initial_model(vault: Option<&ApplicationCredentialVault>) -> ModelSelection {
+pub fn resolve_initial_model(
+    vault: Option<&ApplicationCredentialVault>,
+    image_resolver: Option<Arc<dyn ImageBlobResolver>>,
+) -> ModelSelection {
     let explicit_provider = std::env::var("LLM_PROVIDER").ok();
     let explicit_model = std::env::var("LLM_MODEL").ok();
+    let explicit_base_url = std::env::var("LLM_BASE_URL").ok();
 
     if let Some(provider) = explicit_provider.as_deref() {
         if let Ok(sel) = build_model_from_settings(
             provider,
             explicit_model.as_deref().unwrap_or(""),
+            explicit_base_url.as_deref(),
             None,
             vault,
+            image_resolver.clone(),
         ) {
             return sel;
         }
@@ -206,7 +430,10 @@ pub fn resolve_initial_model(vault: Option<&ApplicationCredentialVault>) -> Mode
         let model = explicit_model
             .clone()
             .unwrap_or_else(|| "claude-sonnet-4-20250514".into());
-        if let Ok(port) = build_surface_model(LlmProviderConfig::anthropic(key, &model)) {
+        if let Ok(port) = build_surface_model_with_media(
+            LlmProviderConfig::anthropic(key, &model).with_base_url(explicit_base_url.as_deref()),
+            image_resolver.clone(),
+        ) {
             return ("anthropic".into(), model, port, true);
         }
     }
@@ -214,19 +441,28 @@ pub fn resolve_initial_model(vault: Option<&ApplicationCredentialVault>) -> Mode
         let model = explicit_model
             .clone()
             .unwrap_or_else(|| "deepseek-chat".into());
-        if let Ok(port) = build_surface_model(LlmProviderConfig::deepseek(key, &model)) {
+        if let Ok(port) = build_surface_model_with_media(
+            LlmProviderConfig::deepseek(key, &model).with_base_url(explicit_base_url.as_deref()),
+            image_resolver.clone(),
+        ) {
             return ("deepseek".into(), model, port, true);
         }
     }
     if let Some(key) = read_provider_key("OPENAI_API_KEY", "provider:openai:api_key", vault) {
         let model = explicit_model.clone().unwrap_or_else(|| "gpt-4o".into());
-        if let Ok(port) = build_surface_model(LlmProviderConfig::openai(key, &model)) {
+        if let Ok(port) = build_surface_model_with_media(
+            LlmProviderConfig::openai(key, &model).with_base_url(explicit_base_url.as_deref()),
+            image_resolver.clone(),
+        ) {
             return ("openai".into(), model, port, true);
         }
     }
     if let Some(key) = read_provider_key("GEMINI_API_KEY", "provider:gemini:api_key", vault) {
         let model = explicit_model.unwrap_or_else(|| "gemini-2.5-pro".into());
-        if let Ok(port) = build_surface_model(LlmProviderConfig::gemini(key, &model)) {
+        if let Ok(port) = build_surface_model_with_media(
+            LlmProviderConfig::gemini(key, &model).with_base_url(explicit_base_url.as_deref()),
+            image_resolver,
+        ) {
             return ("gemini".into(), model, port, true);
         }
     }
@@ -239,12 +475,16 @@ pub fn resolve_initial_model(vault: Option<&ApplicationCredentialVault>) -> Mode
     )
 }
 
-/// Build or hot-swap a concrete `SurfaceModelPort` from live UI settings.
+/// Build or hot-swap a concrete `SurfaceModelPort` from live UI settings
+/// (supporting OpenAI, Anthropic, DeepSeek, Gemini, local Ollama, custom
+/// `openai_compatible` gateways, AutoBroker, and offline local echo).
 pub fn build_model_from_settings(
     provider: &str,
     model_override: &str,
+    base_url_override: Option<&str>,
     supplied_api_key: Option<&str>,
     vault: Option<&ApplicationCredentialVault>,
+    image_resolver: Option<Arc<dyn ImageBlobResolver>>,
 ) -> Result<ModelSelection, String> {
     let provider_norm = provider.trim().to_ascii_lowercase();
     let fresh_key = supplied_api_key
@@ -254,7 +494,7 @@ pub fn build_model_from_settings(
     if let (Some(v), Some(key)) = (vault, fresh_key) {
         if matches!(
             provider_norm.as_str(),
-            "openai" | "anthropic" | "deepseek" | "gemini"
+            "openai" | "anthropic" | "deepseek" | "gemini" | "openai_compatible"
         ) {
             let _ = v.put(&format!("provider:{provider_norm}:api_key"), key);
         }
@@ -273,6 +513,37 @@ pub fn build_model_from_settings(
             Arc::new(LocalEchoModel),
             false,
         )),
+        "ollama" => {
+            let model = if model_override.trim().is_empty() {
+                "llama3.2".to_string()
+            } else {
+                model_override.trim().to_string()
+            };
+            let port = build_surface_model_with_media(
+                LlmProviderConfig::ollama(base_url_override, &model),
+                image_resolver,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(("ollama".into(), model, port, true))
+        }
+        "openai_compatible" => {
+            let base = base_url_override
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "openai_compatible provider requires base_url".to_string())?;
+            let key = key_for("OPENAI_COMPATIBLE_API_KEY", "openai_compatible").unwrap_or_default();
+            let model = if model_override.trim().is_empty() {
+                "default".to_string()
+            } else {
+                model_override.trim().to_string()
+            };
+            let port = build_surface_model_with_media(
+                LlmProviderConfig::openai_compatible(base, key, &model),
+                image_resolver,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(("openai_compatible".into(), model, port, true))
+        }
         "openai" => {
             let key = key_for("OPENAI_API_KEY", "openai")
                 .ok_or_else(|| "missing OPENAI_API_KEY".to_string())?;
@@ -281,8 +552,11 @@ pub fn build_model_from_settings(
             } else {
                 model_override.trim().to_string()
             };
-            let port = build_surface_model(LlmProviderConfig::openai(key, &model))
-                .map_err(|e| e.to_string())?;
+            let port = build_surface_model_with_media(
+                LlmProviderConfig::openai(key, &model).with_base_url(base_url_override),
+                image_resolver,
+            )
+            .map_err(|e| e.to_string())?;
             Ok(("openai".into(), model, port, true))
         }
         "anthropic" => {
@@ -293,8 +567,11 @@ pub fn build_model_from_settings(
             } else {
                 model_override.trim().to_string()
             };
-            let port = build_surface_model(LlmProviderConfig::anthropic(key, &model))
-                .map_err(|e| e.to_string())?;
+            let port = build_surface_model_with_media(
+                LlmProviderConfig::anthropic(key, &model).with_base_url(base_url_override),
+                image_resolver,
+            )
+            .map_err(|e| e.to_string())?;
             Ok(("anthropic".into(), model, port, true))
         }
         "deepseek" => {
@@ -305,8 +582,11 @@ pub fn build_model_from_settings(
             } else {
                 model_override.trim().to_string()
             };
-            let port = build_surface_model(LlmProviderConfig::deepseek(key, &model))
-                .map_err(|e| e.to_string())?;
+            let port = build_surface_model_with_media(
+                LlmProviderConfig::deepseek(key, &model).with_base_url(base_url_override),
+                image_resolver,
+            )
+            .map_err(|e| e.to_string())?;
             Ok(("deepseek".into(), model, port, true))
         }
         "gemini" => {
@@ -317,16 +597,22 @@ pub fn build_model_from_settings(
             } else {
                 model_override.trim().to_string()
             };
-            let port = build_surface_model(LlmProviderConfig::gemini(key, &model))
-                .map_err(|e| e.to_string())?;
+            let port = build_surface_model_with_media(
+                LlmProviderConfig::gemini(key, &model).with_base_url(base_url_override),
+                image_resolver,
+            )
+            .map_err(|e| e.to_string())?;
             Ok(("gemini".into(), model, port, true))
         }
-        "auto" => build_auto_broker(vault),
+        "auto" => build_auto_broker(vault, image_resolver),
         other => Err(format!("unsupported provider '{other}'")),
     }
 }
 
-fn build_auto_broker(vault: Option<&ApplicationCredentialVault>) -> Result<ModelSelection, String> {
+fn build_auto_broker(
+    vault: Option<&ApplicationCredentialVault>,
+    image_resolver: Option<Arc<dyn ImageBlobResolver>>,
+) -> Result<ModelSelection, String> {
     let mut targets = Vec::new();
     let specs = [
         (
@@ -360,7 +646,7 @@ fn build_auto_broker(vault: Option<&ApplicationCredentialVault>) -> Result<Model
                 "deepseek" => LlmProviderConfig::deepseek(key, model),
                 _ => LlmProviderConfig::gemini(key, model),
             };
-            if let Ok(port) = build_surface_model(cfg) {
+            if let Ok(port) = build_surface_model_with_media(cfg, image_resolver.clone()) {
                 targets.push(ModelTarget {
                     meta: ModelTargetMeta {
                         id: format!("{prov}:{model}"),

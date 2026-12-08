@@ -142,6 +142,74 @@ CREATE TABLE IF NOT EXISTS attachments (
 
 CREATE INDEX IF NOT EXISTS idx_attachments_session
     ON attachments (session_id, created_at_ms DESC);
+
+-- Durable runtime settings (zero restart loss)
+CREATE TABLE IF NOT EXISTS runtime_settings (
+    namespace TEXT PRIMARY KEY NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+-- Durable per-session execution mode & Plan Mode document
+CREATE TABLE IF NOT EXISTS session_plans (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'execute',
+    version INTEGER NOT NULL DEFAULT 0,
+    title TEXT,
+    content_markdown TEXT,
+    status TEXT,
+    updated_at_ms INTEGER NOT NULL
+);
+
+-- Durable per-session live Todo checklist
+CREATE TABLE IF NOT EXISTS session_todos (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    items_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+-- Durable per-session Deliverables
+CREATE TABLE IF NOT EXISTS session_deliverables (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    content TEXT NOT NULL,
+    path TEXT,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_deliverables_session
+    ON session_deliverables (session_id, created_at_ms ASC);
+
+-- Durable per-session Active Goal
+CREATE TABLE IF NOT EXISTS session_goals (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    criteria_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+-- Durable declarative Workflows & execution history
+CREATE TABLE IF NOT EXISTS workflow_definitions (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    steps_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workflow_runs (
+    run_id TEXT PRIMARY KEY NOT NULL,
+    workflow_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    steps_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_created
+    ON workflow_runs (created_at_ms DESC);
 "#;
 
 pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {

@@ -435,3 +435,101 @@ impl From<WorkflowRunResult> for WorkflowRunDto {
 pub struct RunWorkflowRequest {
     pub session_id: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct SessionSummaryDto {
+    pub session_id: String,
+    pub title: Option<String>,
+    pub parent_session_id: Option<String>,
+    pub agent_preset: Option<String>,
+    #[ts(type = "number")]
+    pub updated_at_ms: u64,
+}
+
+impl From<agistack_core::agent::session::SessionHeader> for SessionSummaryDto {
+    fn from(h: agistack_core::agent::session::SessionHeader) -> Self {
+        Self {
+            session_id: h.session_id,
+            title: h.title,
+            parent_session_id: h.parent_session_id,
+            agent_preset: h.agent_preset,
+            updated_at_ms: h.updated_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct RenameSessionRequest {
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct WorkspaceFileEntryDto {
+    pub path: String,
+    pub is_dir: bool,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+}
+
+impl From<agistack_harness::WorkspaceFileEntry> for WorkspaceFileEntryDto {
+    fn from(f: agistack_harness::WorkspaceFileEntry) -> Self {
+        Self {
+            path: f.path,
+            is_dir: f.is_dir,
+            size_bytes: f.size_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct ProjectRuleDto {
+    pub name: String,
+    pub path: String,
+    pub byte_len: usize,
+}
+
+impl From<agistack_harness::ProjectRuleEntry> for ProjectRuleDto {
+    fn from(r: agistack_harness::ProjectRuleEntry) -> Self {
+        Self {
+            name: r.name,
+            path: r.path,
+            byte_len: r.byte_len,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct WorkspaceReloadResponse {
+    pub skills_count: usize,
+    pub workflows_count: usize,
+    pub rules_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct TestLlmRequest {
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct TestLlmResponse {
+    pub ok: bool,
+    pub provider: String,
+    pub model: String,
+    #[ts(type = "number")]
+    pub latency_ms: u64,
+    pub message: String,
+    pub available_models: Vec<String>,
+}

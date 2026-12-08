@@ -16,9 +16,11 @@ use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
 use agistack_core::ports::{GraphStore, MemoryRepository, ToolHost};
 use agistack_harness::{
-    HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog, ScheduleService, SkillCatalog,
-    TerminalManager, WorkflowService, WorkspaceChangesService, WorktreeService,
+    HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog, ProjectRulesCatalog,
+    ScheduleService, SkillCatalog, TerminalManager, WorkflowService, WorkspaceChangesService,
+    WorktreeService,
 };
+use agistack_llm::ImageBlobResolver;
 use agistack_mcp::McpManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
@@ -30,12 +32,13 @@ use agistack_storage_sqlite::SqliteStore;
 use agistack_tools_builtin::{BuiltinToolsHost, CONCURRENCY_SAFE_BUILTIN_TOOLS};
 use agistack_vault_auth::ApplicationCredentialVault;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::cli::{HostCli, HostProfile};
 use crate::wiring::{
     build_model_from_settings, load_runtime_profile, maybe_connect_lsp, maybe_connect_neo4j,
-    resolve_initial_model, SqliteAttachmentAdapter, SqliteScheduleAdapter,
+    resolve_initial_model, SqliteAttachmentAdapter, SqliteScheduleAdapter, SqliteStateAdapter,
 };
 
 type StorageBundle = (
@@ -63,6 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Assemble profile-appropriate storage (Cloud PG/Neo4j or single-file SQLite).
     let sqlite_path = cli.data_dir.join("agistack.db");
     let sqlite = SqliteStore::open(&sqlite_path)?;
+    let state_store = sqlite.state();
 
     let graph_store: Arc<dyn GraphStore> = if cli.profile == HostProfile::Cloud {
         maybe_connect_neo4j()
@@ -99,31 +103,90 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     };
 
-    // Desktop profile opens the encrypted ApplicationCredentialVault (zero OS keychain deps).
-    let vault = if cli.profile == HostProfile::Desktop {
-        Some(Arc::new(ApplicationCredentialVault::open(&cli.data_dir)?))
+    // Open local encrypted ApplicationCredentialVault (zero OS keychain deps) so
+    // saved provider API keys persist safely across restarts in both Desktop and local dev.
+    let vault = ApplicationCredentialVault::open(&cli.data_dir)
+        .ok()
+        .map(Arc::new);
+
+    let local_attachments = Arc::new(SqliteAttachmentAdapter(sqlite.attachments()));
+    let image_resolver: Arc<dyn ImageBlobResolver> = Arc::clone(&local_attachments) as _;
+
+    // Load previously saved runtime settings from SQLite (zero restart loss).
+    let saved_settings: BTreeMap<String, Value> = state_store
+        .load_settings()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|row| {
+            serde_json::from_str::<Value>(&row.value_json)
+                .ok()
+                .map(|v| (row.namespace, v))
+        })
+        .collect();
+
+    let saved_llm = saved_settings.get("llm");
+    let saved_base_url = saved_llm
+        .and_then(|v| v.get("base_url"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    let (provider_name, model_name, model_port, enable_llm_intel) = if let Some(llm_val) = saved_llm
+    {
+        let prov = llm_val
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("local");
+        let mdl = llm_val.get("model").and_then(Value::as_str).unwrap_or("");
+        build_model_from_settings(
+            prov,
+            mdl,
+            Some(&saved_base_url),
+            None,
+            vault.as_deref(),
+            Some(Arc::clone(&image_resolver)),
+        )
+        .unwrap_or_else(|_| {
+            resolve_initial_model(vault.as_deref(), Some(Arc::clone(&image_resolver)))
+        })
     } else {
-        None
+        resolve_initial_model(vault.as_deref(), Some(Arc::clone(&image_resolver)))
     };
 
-    let (provider_name, model_name, model_port, enable_llm_intel) =
-        resolve_initial_model(vault.as_deref());
+    let initial_allow_network = saved_settings
+        .get("sandbox")
+        .and_then(|v| v.get("allow_network"))
+        .and_then(Value::as_bool)
+        .unwrap_or(profile_cfg.sandbox.allow_network);
+    let initial_timeout_ms = saved_settings
+        .get("sandbox")
+        .and_then(|v| v.get("timeout_ms"))
+        .and_then(Value::as_u64)
+        .unwrap_or(profile_cfg.sandbox.timeout_ms);
+    let initial_perm_preset = saved_settings
+        .get("permissions")
+        .and_then(|v| v.get("preset"))
+        .and_then(Value::as_str)
+        .and_then(PermissionPreset::parse)
+        .unwrap_or(PermissionPreset::FullAccess);
 
     // Register live Volatile<T> runtime settings exposed to Web/Desktop UI.
     let llm_cell = runtime.register_settings(SettingsNamespaceSpec {
         namespace: "llm".into(),
         title: "LLM Provider".into(),
-        description: "Active model provider, model ID, and encrypted API key (live hot-reload).".into(),
+        description: "Active model provider (cloud, local Ollama, or custom OpenAI-compatible gateway), base URL, model ID, and encrypted API key (live hot-reload).".into(),
         json_schema: json!({
             "type": "object",
             "properties": {
-                "provider": { "type": "string", "enum": ["openai", "anthropic", "deepseek", "gemini", "auto", "local"] },
+                "provider": { "type": "string", "enum": ["openai", "anthropic", "deepseek", "gemini", "ollama", "openai_compatible", "auto", "local"] },
+                "base_url": { "type": "string" },
                 "model": { "type": "string" },
                 "api_key": { "type": "string" }
             }
         }),
         default_value: json!({
             "provider": provider_name,
+            "base_url": saved_base_url,
             "model": model_name,
             "api_key": ""
         }),
@@ -132,7 +195,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox_cell = runtime.register_settings(SettingsNamespaceSpec {
         namespace: "sandbox".into(),
         title: "Sandbox Policy".into(),
-        description: "Local OS confinement and live tool execution timeout budget.".into(),
+        description: "Local OS confinement network access and live tool execution timeout budget."
+            .into(),
         json_schema: json!({
             "type": "object",
             "properties": {
@@ -141,8 +205,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }),
         default_value: json!({
-            "allow_network": profile_cfg.sandbox.allow_network,
-            "timeout_ms": profile_cfg.sandbox.timeout_ms
+            "allow_network": initial_allow_network,
+            "timeout_ms": initial_timeout_ms
         }),
         secret_fields: vec![],
     });
@@ -157,7 +221,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }),
         default_value: json!({
-            "preset": PermissionPreset::FullAccess.as_str()
+            "preset": initial_perm_preset.as_str()
         }),
         secret_fields: vec![],
     });
@@ -167,6 +231,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_memory_repo(Arc::clone(&memories))
             .with_graph_store(Arc::clone(&graph)),
     );
+    builtin_tools.set_allow_network(initial_allow_network);
+
     let mcp_manager =
         Arc::new(McpManager::new().with_config_file(cli.data_dir.join("mcp_servers.json")));
     for cfg in mcp_manager.read_persisted_configs() {
@@ -216,8 +282,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         default_provider: provider_name.clone(),
         default_model: model_name.clone(),
         default_preset_id: profile_cfg.harness.default_preset.clone(),
-        default_permission_preset: PermissionPreset::FullAccess,
-        default_tool_timeout_ms: profile_cfg.sandbox.timeout_ms,
+        default_permission_preset: initial_perm_preset,
+        default_tool_timeout_ms: initial_timeout_ms,
         max_steps_per_turn: profile_cfg.harness.max_steps_per_turn,
         max_parallel_tool_calls: profile_cfg.harness.max_parallel_tool_calls,
         compaction: profile_cfg.harness.compaction.to_policy(),
@@ -230,7 +296,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|h| std::path::PathBuf::from(h).join(".agistack").join("skills"));
     let skills = SkillCatalog::discover(&cli.workspace, user_skills_dir.as_deref());
     let workflows = WorkflowService::discover(&cli.workspace);
-    let local_attachments = Arc::new(SqliteAttachmentAdapter(sqlite.attachments()));
+    let project_rules = ProjectRulesCatalog::discover(&cli.workspace);
 
     let mut builder = HarnessRuntime::new(cfg, Arc::clone(&sessions), Arc::clone(&model_port))
         .with_spill(spills)
@@ -238,7 +304,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_skills(skills)
         .with_attachments(local_attachments)
         .with_workflows(workflows)
-        .with_tool_provider(builtin_tools)
+        .with_project_rules(project_rules)
+        .with_state_persistence(Arc::new(SqliteStateAdapter(state_store.clone())))?
+        .with_tool_provider(Arc::clone(&builtin_tools) as Arc<dyn ToolHost>)
         .with_tool_provider(Arc::clone(&mcp_manager) as Arc<dyn ToolHost>)
         .with_pipeline(Arc::new(pipeline))
         .with_presets(presets);
@@ -255,20 +323,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         harness.rebind_model(provider_name, model_name, model_port, true);
     }
 
-    // Bind live Volatile<T> Settings callbacks to HarnessRuntime (zero restart!).
+    // Bind live Volatile<T> Settings callbacks to HarnessRuntime + SQLite durability (zero restart!).
     {
         let h = Arc::clone(&harness);
         let v = vault.clone();
+        let st = state_store.clone();
+        let resolver = Arc::clone(&image_resolver);
         llm_cell.subscribe(runtime.effects(), move |val| {
             let provider = val
                 .get("provider")
                 .and_then(Value::as_str)
                 .unwrap_or("local");
+            let base_url = val.get("base_url").and_then(Value::as_str);
             let model = val.get("model").and_then(Value::as_str).unwrap_or("");
             let api_key = val.get("api_key").and_then(Value::as_str);
-            match build_model_from_settings(provider, model, api_key, v.as_deref()) {
+            match build_model_from_settings(
+                provider,
+                model,
+                base_url,
+                api_key,
+                v.as_deref(),
+                Some(Arc::clone(&resolver)),
+            ) {
                 Ok((p, m, port, intel)) => {
                     h.rebind_model(p.clone(), m.clone(), port, intel);
+                    let sanitized = json!({
+                        "provider": p,
+                        "base_url": base_url.unwrap_or(""),
+                        "model": m,
+                    });
+                    let _ = st.save_setting(
+                        "llm",
+                        &sanitized.to_string(),
+                        chrono::Utc::now().timestamp_millis(),
+                    );
                     tracing::info!(provider = %p, model = %m, llm_supervisor = intel, "live LLM provider hot-reloaded");
                 }
                 Err(err) => {
@@ -279,20 +367,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let h = Arc::clone(&harness);
+        let bt = Arc::clone(&builtin_tools);
+        let st = state_store.clone();
         sandbox_cell.subscribe(runtime.effects(), move |val| {
             if let Some(ms) = val.get("timeout_ms").and_then(Value::as_u64) {
                 h.set_tool_timeout_ms(ms);
             }
+            if let Some(allow_net) = val.get("allow_network").and_then(Value::as_bool) {
+                bt.set_allow_network(allow_net);
+            }
+            let _ = st.save_setting(
+                "sandbox",
+                &val.to_string(),
+                chrono::Utc::now().timestamp_millis(),
+            );
         });
     }
     {
         let h = Arc::clone(&harness);
+        let st = state_store.clone();
         permissions_cell.subscribe(runtime.effects(), move |val| {
             if let Some(raw) = val.get("preset").and_then(Value::as_str) {
                 if let Some(parsed) = PermissionPreset::parse(raw) {
                     h.set_permission_preset(parsed);
                 }
             }
+            let _ = st.save_setting(
+                "permissions",
+                &val.to_string(),
+                chrono::Utc::now().timestamp_millis(),
+            );
         });
     }
 
@@ -316,6 +420,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .with_workspace_changes(WorkspaceChangesService::new(&cli.workspace))
                     .with_worktrees(WorktreeService::new(&cli.workspace))
                     .with_terminals(TerminalManager::new(&cli.workspace));
+            if let Some(v) = vault.clone() {
+                state = state.with_vault(v);
+            }
 
             if let Ok(secret) = std::env::var("AGISTACK_IPC_SECRET") {
                 if !secret.is_empty() {

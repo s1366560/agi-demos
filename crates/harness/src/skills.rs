@@ -47,6 +47,7 @@ struct SkillFrontmatter {
 
 #[derive(Clone, Default)]
 pub struct SkillCatalog {
+    roots: Arc<RwLock<Vec<(PathBuf, String)>>>,
     skills: Arc<RwLock<BTreeMap<String, LoadedSkill>>>,
 }
 
@@ -58,34 +59,53 @@ impl SkillCatalog {
     /// Scan workspace `.agents/skills` and optional user `~/.agistack/skills`.
     pub fn discover(workspace_root: &Path, user_skills_dir: Option<&Path>) -> Self {
         let catalog = Self::new();
-        if let Some(user_dir) = user_skills_dir {
-            catalog.scan_dir(user_dir, "user");
+        if let Ok(mut roots) = catalog.roots.write() {
+            if let Some(user_dir) = user_skills_dir {
+                roots.push((user_dir.to_path_buf(), "user".to_string()));
+            }
+            // Workspace skills take precedence over user skills of the same name.
+            roots.push((
+                workspace_root.join(".agents").join("skills"),
+                "workspace".to_string(),
+            ));
         }
-        // Workspace skills take precedence over user skills of the same name.
-        catalog.scan_dir(&workspace_root.join(".agents").join("skills"), "workspace");
+        catalog.reload();
         catalog
     }
 
+    /// Re-scan configured skill directories live without restarting the host,
+    /// preserving any existing enabled/disabled toggles.
+    pub fn reload(&self) -> usize {
+        let roots = self.roots.read().map(|g| g.clone()).unwrap_or_default();
+        let prev_enabled: BTreeMap<String, bool> = self
+            .skills
+            .read()
+            .map(|g| {
+                g.iter()
+                    .map(|(k, v)| (k.clone(), v.summary.enabled))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut fresh = BTreeMap::<String, LoadedSkill>::new();
+        for (root, scope) in roots {
+            scan_dir_into(&root, &scope, &mut fresh);
+        }
+        for (name, skill) in &mut fresh {
+            if let Some(prev) = prev_enabled.get(name) {
+                skill.summary.enabled = *prev;
+            }
+        }
+        let count = fresh.len();
+        if let Ok(mut guard) = self.skills.write() {
+            *guard = fresh;
+        }
+        count
+    }
+
     pub fn scan_dir(&self, root: &Path, scope: &str) {
-        let Ok(entries) = std::fs::read_dir(root) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let skill_file = dir.join("SKILL.md");
-            if !skill_file.is_file() {
-                continue;
-            }
-            if let Ok(raw) = std::fs::read_to_string(&skill_file) {
-                if let Some(skill) = parse_skill_markdown(&dir, scope, &raw) {
-                    if let Ok(mut guard) = self.skills.write() {
-                        guard.insert(skill.summary.name.clone(), skill);
-                    }
-                }
-            }
+        if let Ok(mut guard) = self.skills.write() {
+            scan_dir_into(root, scope, &mut guard);
         }
     }
 
@@ -166,6 +186,27 @@ impl SkillCatalog {
         }
         std::fs::read_to_string(&target_canon)
             .map_err(|e| CoreError::Tool(format!("read skill resource '{rel_path}': {e}")))
+    }
+}
+
+fn scan_dir_into(root: &Path, scope: &str, target: &mut BTreeMap<String, LoadedSkill>) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let skill_file = dir.join("SKILL.md");
+        if !skill_file.is_file() {
+            continue;
+        }
+        if let Ok(raw) = std::fs::read_to_string(&skill_file) {
+            if let Some(skill) = parse_skill_markdown(&dir, scope, &raw) {
+                target.insert(skill.summary.name.clone(), skill);
+            }
+        }
     }
 }
 

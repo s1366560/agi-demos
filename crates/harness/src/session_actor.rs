@@ -41,8 +41,10 @@ use crate::guards::{
 use crate::orchestration::{GoalService, JobsService, OrchestrationTools, ScheduleService};
 use crate::plan_todo::{PlanModePolicy, PlanService, PlanTodoTools, TodoService};
 use crate::preset::{AgentPreset, PresetCatalog};
+use crate::project_rules::ProjectRulesCatalog;
 use crate::runtime_types::{BroadcastLoopHook, SessionSlot, SystemClock};
 use crate::skills::{SkillCatalog, SkillTools};
+use crate::state_ports::StatePersistencePort;
 use crate::subagent_tools::{CoordinationTools, SubagentRunnerPort, SubagentSpawnOutcome};
 use crate::supervisor::LlmSupervisor;
 use crate::workflows::WorkflowService;
@@ -95,15 +97,16 @@ pub struct HarnessRuntime {
     pub(crate) tool_providers: Vec<Arc<dyn ToolHost>>,
     pub(crate) pipeline: Arc<ToolExecutionPipeline>,
     presets: Arc<PresetCatalog>,
-    goals: GoalService,
+    pub(crate) goals: GoalService,
     jobs: JobsService,
     schedules: ScheduleService,
     pub(crate) plans: PlanService,
-    todos: TodoService,
-    skills: SkillCatalog,
-    deliverables: DeliverablesService,
+    pub(crate) todos: TodoService,
+    pub(crate) skills: SkillCatalog,
+    pub(crate) deliverables: DeliverablesService,
     attachments: Option<Arc<dyn AttachmentStorePort>>,
     pub(crate) workflows: WorkflowService,
+    pub(crate) project_rules: ProjectRulesCatalog,
     events_tx: broadcast::Sender<HarnessEvent>,
     slots: Mutex<BTreeMap<String, Arc<SessionSlot>>>,
     self_weak: RwLock<Weak<Self>>,
@@ -159,6 +162,7 @@ impl HarnessRuntime {
             deliverables: DeliverablesService::new(),
             attachments: None,
             workflows: WorkflowService::new(),
+            project_rules: ProjectRulesCatalog::new(),
             events_tx,
             slots: Mutex::new(BTreeMap::new()),
             self_weak: RwLock::new(Weak::new()),
@@ -236,6 +240,23 @@ impl HarnessRuntime {
     pub fn with_workflows(mut self, workflows: WorkflowService) -> Self {
         self.workflows = workflows;
         self
+    }
+
+    pub fn with_project_rules(mut self, project_rules: ProjectRulesCatalog) -> Self {
+        self.project_rules = project_rules;
+        self
+    }
+
+    /// Attach durable SQLite write-through persistence to PlanService, TodoService,
+    /// DeliverablesService, GoalService, and WorkflowService, hydrating all prior
+    /// state immediately so restarts lose zero workbench state.
+    pub fn with_state_persistence(self, store: Arc<dyn StatePersistencePort>) -> CoreResult<Self> {
+        self.plans.attach_persistence(Arc::clone(&store))?;
+        self.todos.attach_persistence(Arc::clone(&store))?;
+        self.deliverables.attach_persistence(Arc::clone(&store))?;
+        self.goals.attach_persistence(Arc::clone(&store))?;
+        self.workflows.attach_persistence(store)?;
+        Ok(self)
     }
 
     /// Live hot-swap of active model provider, compaction summarizer mode, and
@@ -341,6 +362,10 @@ impl HarnessRuntime {
 
     pub fn workflows(&self) -> &WorkflowService {
         &self.workflows
+    }
+
+    pub fn project_rules(&self) -> &ProjectRulesCatalog {
+        &self.project_rules
     }
 
     /// Spawn a background scheduler ticker that polls due schedules and dispatches
@@ -690,37 +715,44 @@ impl HarnessRuntime {
         let mut session = self.load_session(session_id).await?;
         let mut persisted_len = session.events().len();
 
-        // Write static SystemMessage ONCE at seq 0 for KV-cache prefix stability.
-        if session.next_seq() == 0 && !preset.system_prompt.trim().is_empty() {
-            let _ = self
-                .persistence
-                .write_header(&SessionHeader {
-                    session_id: session_id.to_string(),
-                    format_version: 3,
-                    parent_session_id: None,
-                    inherited_event_count: 0,
-                    agent_preset: Some(preset.id.clone()),
-                    title: Some(prompt.chars().take(80).collect()),
-                    created_at_ms: now_ms,
-                    updated_at_ms: now_ms,
-                })
-                .await;
-            session.append(
-                SessionEventPayload::SystemMessage {
-                    turn: 0,
-                    step: 0,
-                    content: vec![ContentBlock::Text {
-                        text: preset.system_prompt.clone(),
-                    }],
-                    source_id: preset.id.clone(),
-                    reset: false,
-                },
-                now_ms,
-                Some(SurfaceOp::Append),
-                vec![],
-                "harness-v2",
-                false,
-            )?;
+        // Write static SystemMessage (+ discovered AGENTS.md / .agistack/rules)
+        // ONCE at seq 0 for KV-cache prefix stability.
+        if session.next_seq() == 0 {
+            let mut static_prompt = preset.system_prompt.clone();
+            if let Some(rules_block) = self.project_rules.render_static_section() {
+                static_prompt.push_str(&rules_block);
+            }
+            if !static_prompt.trim().is_empty() {
+                let _ = self
+                    .persistence
+                    .write_header(&SessionHeader {
+                        session_id: session_id.to_string(),
+                        format_version: 3,
+                        parent_session_id: None,
+                        inherited_event_count: 0,
+                        agent_preset: Some(preset.id.clone()),
+                        title: Some(prompt.chars().take(80).collect()),
+                        created_at_ms: now_ms,
+                        updated_at_ms: now_ms,
+                    })
+                    .await;
+                session.append(
+                    SessionEventPayload::SystemMessage {
+                        turn: 0,
+                        step: 0,
+                        content: vec![ContentBlock::Text {
+                            text: static_prompt,
+                        }],
+                        source_id: preset.id.clone(),
+                        reset: false,
+                    },
+                    now_ms,
+                    Some(SurfaceOp::Append),
+                    vec![],
+                    "harness-v2",
+                    false,
+                )?;
+            }
         }
 
         let mut user_blocks = vec![ContentBlock::Text {

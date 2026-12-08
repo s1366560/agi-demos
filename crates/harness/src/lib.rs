@@ -10,10 +10,12 @@ pub mod orchestration;
 pub mod plan_todo;
 pub mod preset;
 pub mod profile;
+pub mod project_rules;
 pub(crate) mod runtime_types;
 pub mod session_actor;
 pub mod session_ops;
 pub mod skills;
+pub mod state_ports;
 pub mod subagent_tools;
 pub mod supervisor;
 pub mod terminal;
@@ -46,11 +48,15 @@ pub use plan_todo::{
 };
 pub use preset::{AgentPreset, PresetCatalog, PresetCatalogFile};
 pub use profile::RuntimeProfileConfig;
+pub use project_rules::{
+    list_workspace_files, ProjectRuleEntry, ProjectRulesCatalog, WorkspaceFileEntry,
+};
 pub use session_actor::{HarnessConfig, HarnessEvent, HarnessRuntime};
-pub use session_ops::{SessionLineage, SessionSearchHit};
+pub use session_ops::{SessionLineage, SessionSearchHit, WorkspaceReloadSummary};
 pub use skills::{
     SkillCatalog, SkillSummary, SkillTools, LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL,
 };
+pub use state_ports::{PersistedPlanState, PersistedWorkflowRun, StatePersistencePort};
 pub use subagent_tools::{
     CoordinationTools, SubagentRunnerPort, SubagentSpawnOutcome, SPAWN_SUBAGENT_TOOL,
     TEAM_TASK_CREATE_TOOL, TEAM_TASK_LIST_TOOL, TEAM_TASK_UPDATE_TOOL,

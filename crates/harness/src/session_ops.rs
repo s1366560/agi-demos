@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::LoopTurnResult;
 use agistack_core::agent::ptc::{PtcQuota, PtcRequest, ToolPtcDispatch};
-use agistack_core::agent::session::{ContentBlock, SessionEventPayload};
+use agistack_core::agent::session::{ContentBlock, SessionEventPayload, SessionHeader};
 use agistack_core::ports::{CoreError, CoreResult};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,13 @@ use crate::composite_tools::CompositeToolHost;
 use crate::plan_todo::PlanDocument;
 use crate::session_actor::HarnessRuntime;
 use crate::workflows::{WorkflowExecutorPort, WorkflowRunResult};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceReloadSummary {
+    pub skills_count: usize,
+    pub workflows_count: usize,
+    pub rules_count: usize,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSearchHit {
@@ -35,6 +42,43 @@ pub struct SessionLineage {
 }
 
 impl HarnessRuntime {
+    pub async fn list_session_headers(&self) -> CoreResult<Vec<SessionHeader>> {
+        self.persistence.list_session_headers().await
+    }
+
+    pub async fn rename_session(&self, session_id: &str, title: &str) -> CoreResult<bool> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::Plan("session title cannot be empty".into()));
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        self.persistence
+            .rename_session(session_id, trimmed, now_ms)
+            .await
+    }
+
+    pub async fn delete_session(&self, session_id: &str) -> CoreResult<bool> {
+        let removed = self.persistence.delete_session(session_id).await?;
+        self.plans.remove_session(session_id);
+        self.todos.remove_session(session_id);
+        self.deliverables.remove_session(session_id);
+        self.goals.clear_goal(session_id);
+        Ok(removed)
+    }
+
+    /// Hot-reload `.agents/skills/`, `.agents/workflows/`, and `AGENTS.md` /
+    /// `.agistack/rules/*.md` live from disk without restarting the host.
+    pub fn reload_workspace_extensions(&self) -> WorkspaceReloadSummary {
+        let skills_count = self.skills.reload();
+        let workflows_count = self.workflows.reload();
+        let rules_count = self.project_rules.reload();
+        WorkspaceReloadSummary {
+            skills_count,
+            workflows_count,
+            rules_count,
+        }
+    }
+
     /// Approve or reject the current session's submitted plan. When approved,
     /// switches mode back to `ExecutionMode::Execute` and immediately resumes
     /// execution with a continuation turn; when rejected, sends revision feedback.

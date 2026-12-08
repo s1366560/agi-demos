@@ -85,9 +85,17 @@ pub trait WorkflowExecutorPort: Send + Sync {
     fn request_gate_approval(&self, session_id: &str, gate_id: &str, prompt: &str) -> String;
 }
 
+#[derive(Default)]
+struct WorkflowState {
+    workspace_root: Option<std::path::PathBuf>,
+    defs: BTreeMap<String, WorkflowDefinition>,
+    runs: Vec<WorkflowRunResult>,
+    persistence: Option<Arc<dyn crate::state_ports::StatePersistencePort>>,
+}
+
 #[derive(Clone, Default)]
 pub struct WorkflowService {
-    defs: Arc<RwLock<BTreeMap<String, WorkflowDefinition>>>,
+    inner: Arc<RwLock<WorkflowState>>,
 }
 
 impl WorkflowService {
@@ -97,43 +105,91 @@ impl WorkflowService {
 
     pub fn discover(workspace_root: &Path) -> Self {
         let svc = Self::new();
-        let dir = workspace_root.join(".agents").join("workflows");
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let ext = path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                if matches!(ext.as_str(), "yaml" | "yml" | "json") {
-                    if let Ok(raw) = std::fs::read_to_string(&path) {
-                        if let Ok(def) = serde_yaml::from_str::<WorkflowDefinition>(&raw) {
-                            svc.register(def);
+        if let Ok(mut guard) = svc.inner.write() {
+            guard.workspace_root = Some(workspace_root.to_path_buf());
+        }
+        svc.reload();
+        svc
+    }
+
+    pub fn attach_persistence(
+        &self,
+        store: Arc<dyn crate::state_ports::StatePersistencePort>,
+    ) -> CoreResult<()> {
+        let defs = store.load_workflows()?;
+        let runs = store.load_workflow_runs(50)?;
+        if let Ok(mut guard) = self.inner.write() {
+            for def in defs {
+                guard.defs.insert(def.id.clone(), def);
+            }
+            guard.runs = runs;
+            guard.persistence = Some(store);
+        }
+        Ok(())
+    }
+
+    /// Re-scan `.agents/workflows/*.{yaml,yml,json}` live while retaining
+    /// dynamically registered/persisted definitions.
+    pub fn reload(&self) -> usize {
+        let root = self
+            .inner
+            .read()
+            .ok()
+            .and_then(|g| g.workspace_root.clone());
+        if let Some(ws) = root {
+            let dir = ws.join(".agents").join("workflows");
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let ext = path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if matches!(ext.as_str(), "yaml" | "yml" | "json") {
+                        if let Ok(raw) = std::fs::read_to_string(&path) {
+                            if let Ok(def) = serde_yaml::from_str::<WorkflowDefinition>(&raw) {
+                                if let Ok(mut guard) = self.inner.write() {
+                                    guard.defs.insert(def.id.clone(), def);
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        svc
+        self.list().len()
     }
 
     pub fn register(&self, def: WorkflowDefinition) -> WorkflowDefinition {
-        if let Ok(mut guard) = self.defs.write() {
-            guard.insert(def.id.clone(), def.clone());
+        let persist = if let Ok(mut guard) = self.inner.write() {
+            guard.defs.insert(def.id.clone(), def.clone());
+            guard.persistence.clone()
+        } else {
+            None
+        };
+        if let Some(store) = persist {
+            let _ = store.save_workflow(&def);
         }
         def
     }
 
     pub fn list(&self) -> Vec<WorkflowDefinition> {
-        self.defs
+        self.inner
             .read()
-            .map(|g| g.values().cloned().collect())
+            .map(|g| g.defs.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn list_runs(&self, limit: usize) -> Vec<WorkflowRunResult> {
+        self.inner
+            .read()
+            .map(|g| g.runs.iter().take(limit.clamp(1, 200)).cloned().collect())
             .unwrap_or_default()
     }
 
     pub fn get(&self, id: &str) -> Option<WorkflowDefinition> {
-        self.defs.read().ok().and_then(|g| g.get(id).cloned())
+        self.inner.read().ok().and_then(|g| g.defs.get(id).cloned())
     }
 
     pub async fn run(
@@ -158,13 +214,28 @@ impl WorkflowService {
             }
         }
 
-        Ok(WorkflowRunResult {
+        let result = WorkflowRunResult {
             run_id,
             workflow_id: def.id,
             session_id: session_id.to_string(),
             status: overall_status,
             steps: outcomes,
-        })
+        };
+
+        let persist = if let Ok(mut guard) = self.inner.write() {
+            guard.runs.insert(0, result.clone());
+            if guard.runs.len() > 100 {
+                guard.runs.truncate(100);
+            }
+            guard.persistence.clone()
+        } else {
+            None
+        };
+        if let Some(store) = persist {
+            let _ = store.save_workflow_run(&result, Utc::now().timestamp_millis());
+        }
+
+        Ok(result)
     }
 }
 
