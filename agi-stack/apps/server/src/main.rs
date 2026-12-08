@@ -75,9 +75,13 @@ mod feature_operation_v2;
 mod gene_api;
 mod graph_api;
 mod graph_stores_api;
+mod harness_v2;
+mod harness_v2_routes;
+mod harness_v2_runtime;
 mod hitl_api;
 mod identity;
 mod identity_api;
+mod infra_builders;
 mod instance_api;
 mod llm_providers_api;
 mod maintenance_api;
@@ -101,14 +105,11 @@ mod trust_api;
 mod worker_lifecycle_v2;
 mod workspace_authority;
 
-use agistack_adapters_docker::{DockerContainerRuntime, ImagePullPolicy};
 use agistack_adapters_http_llm::{HttpEmbedding, HttpLlm};
 use agistack_adapters_mem::{
-    HashEmbedding, InMemoryCheckpointStore, InMemoryContainerRuntime, InMemoryEmailSender,
-    InMemoryEventStream, InMemoryGraphStore, InMemoryMemoryRepository, InMemoryObjectStore,
-    InMemoryVectorIndex, StubLlm, SystemClock,
+    HashEmbedding, InMemoryCheckpointStore, InMemoryEmailSender, InMemoryEventStream,
+    InMemoryMemoryRepository, InMemoryObjectStore, InMemoryVectorIndex, StubLlm, SystemClock,
 };
-use agistack_adapters_neo4j::{connect as connect_neo4j, Neo4jGraphStore};
 use agistack_adapters_postgres::{
     connect, ensure_aux_schema, PgAgentConversationRepository, PgAgentExecutionEventRepository,
     PgApiKeyStore, PgArtifactRepository, PgAttachmentRepository, PgAuditLogRepository,
@@ -125,8 +126,8 @@ use agistack_adapters_postgres::{
 use agistack_adapters_smtp::SmtpEmailSender;
 use agistack_adapters_wasmtime::{WasmtimeTool, DEFAULT_FUEL, SCORE_V1_WAT};
 use agistack_core::ports::{
-    CheckpointStore, ContainerRuntime, EmailSender, EmbeddingPort, EventStream, GraphStore,
-    LlmPort, ObjectStore, ToolHost,
+    CheckpointStore, EmailSender, EmbeddingPort, EventStream, GraphStore, LlmPort, ObjectStore,
+    ToolHost,
 };
 use agistack_core::{MemoryService, ReActEngine};
 use agistack_plugin_host::{
@@ -214,6 +215,7 @@ use crate::workspace_authority::{CoreWorkspaceAuthority, SharedWorkspaceAuthorit
 pub(crate) struct AppState {
     pub(crate) memory: Arc<MemoryService>,
     pub(crate) engine: Arc<ReActEngine>,
+    pub(crate) harness_v2: Arc<harness_v2::ServerHarnessV2>,
     pub(crate) agent_generation: RustServerGenerationAdmissionV2,
     pub(crate) feature_operations: feature_operation_v2::FeatureOperationAdmissionV2,
     pub(crate) events: Arc<dyn EventStream>,
@@ -875,75 +877,6 @@ async fn build_sandbox_http_service_registry() -> SharedHttpServiceRegistry {
     }
 }
 
-async fn build_graph_store() -> Arc<dyn GraphStore> {
-    match std::env::var("NEO4J_URI") {
-        Ok(uri) if !uri.is_empty() => {
-            let user = std::env::var("NEO4J_USER").unwrap_or_else(|_| "neo4j".into());
-            let password = std::env::var("NEO4J_PASSWORD").unwrap_or_else(|_| "password".into());
-            match connect_neo4j(&uri, &user, &password).await {
-                Ok(graph) => {
-                    eprintln!("[agistack] graph store: Neo4j via NEO4J_URI");
-                    Arc::new(Neo4jGraphStore::new(graph))
-                }
-                Err(err) => {
-                    eprintln!(
-                        "[agistack] graph store: Neo4j unavailable ({err}); falling back to in-memory"
-                    );
-                    Arc::new(InMemoryGraphStore::new())
-                }
-            }
-        }
-        _ => {
-            eprintln!("[agistack] graph store: in-memory (dev)");
-            Arc::new(InMemoryGraphStore::new())
-        }
-    }
-}
-
-async fn build_container_runtime() -> Arc<dyn ContainerRuntime> {
-    let runtime = std::env::var("AGISTACK_CONTAINER_RUNTIME")
-        .ok()
-        .or_else(|| std::env::var("AGISTACK_SANDBOX_RUNTIME").ok())
-        .unwrap_or_else(|| "memory".to_string());
-    let wants_docker = runtime.eq_ignore_ascii_case("docker")
-        || std::env::var("AGISTACK_DOCKER_SANDBOX")
-            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-
-    if wants_docker {
-        let raw_pull_policy = std::env::var("AGISTACK_SANDBOX_IMAGE_PULL").ok();
-        let image_pull_policy = match raw_pull_policy.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => match ImagePullPolicy::parse(raw) {
-                Some(policy) => policy,
-                None => {
-                    eprintln!(
-                        "[agistack] invalid AGISTACK_SANDBOX_IMAGE_PULL={raw:?}; using if_missing"
-                    );
-                    ImagePullPolicy::IfMissing
-                }
-            },
-            _ => ImagePullPolicy::IfMissing,
-        };
-        match DockerContainerRuntime::connect_with_image_pull_policy(image_pull_policy).await {
-            Ok(runtime) => {
-                eprintln!(
-                    "[agistack] sandbox runtime: Docker via ContainerRuntime (image_pull={image_pull_policy})"
-                );
-                Arc::new(runtime)
-            }
-            Err(err) => {
-                eprintln!(
-                    "[agistack] sandbox runtime: Docker unavailable ({err}); falling back to in-memory"
-                );
-                Arc::new(InMemoryContainerRuntime::new())
-            }
-        }
-    } else {
-        eprintln!("[agistack] sandbox runtime: in-memory (dev)");
-        Arc::new(InMemoryContainerRuntime::new())
-    }
-}
-
 fn select_sandbox_auth_secret(
     dedicated: Option<String>,
     fallback: Option<String>,
@@ -1139,8 +1072,8 @@ async fn build_state(database_url: &DatabaseUrl) -> ServerResult<AppState> {
             executor,
         ))
     });
-    let graph = build_graph_store().await;
-    let sandbox_runtime = build_container_runtime().await;
+    let graph = infra_builders::build_graph_store().await;
+    let sandbox_runtime = infra_builders::build_container_runtime().await;
     let sandbox_http_registry = build_sandbox_http_service_registry().await;
     let sandbox_image = std::env::var("AGISTACK_SANDBOX_IMAGE")
         .unwrap_or_else(|_| DEFAULT_SANDBOX_IMAGE.to_string());
@@ -1175,6 +1108,12 @@ async fn build_state(database_url: &DatabaseUrl) -> ServerResult<AppState> {
             .with_tool_host(Arc::clone(&tool_host))
             .with_ws_mcp_connector(),
     );
+    let harness_v2 = Arc::new(harness_v2::ServerHarnessV2::new(
+        workspace_plan_pool.clone(),
+        Arc::clone(&llm),
+        Arc::clone(&tool_host),
+        harness_v2::HarnessV2CutoverConfig::from_env(),
+    ));
     let engine = Arc::new(ReActEngine::new(
         llm,
         Arc::clone(&tool_host),
@@ -1193,6 +1132,7 @@ async fn build_state(database_url: &DatabaseUrl) -> ServerResult<AppState> {
         ),
         memory,
         engine,
+        harness_v2,
         events,
         agent_event_writer,
         event_counter: Arc::new(AtomicU64::new(0)),

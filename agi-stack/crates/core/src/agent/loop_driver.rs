@@ -62,6 +62,17 @@ pub trait LoopHookPort: Send + Sync {
         PreStepAdmission::Enter
     }
 
+    /// Mutable pre-model hook invoked right before `derive_messages()` (e.g.
+    /// two-stage token-pressure compaction via `CompactionSeam`).
+    async fn on_before_model(
+        &self,
+        _session: &mut SessionLog,
+        _turn: u32,
+        _step: u32,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+
     /// Transient model stream frame observer (`start | chunk | end`).
     fn on_stream_frame(&self, _frame: &AssistantStreamFrame) {}
 
@@ -308,6 +319,7 @@ impl<'a> AgentLoopDriver<'a> {
                 )?;
             }
 
+            self.hooks.on_before_model(session, turn, step).await?;
             let mut attempt_retries = 0u32;
             let model_out = loop {
                 self.hooks

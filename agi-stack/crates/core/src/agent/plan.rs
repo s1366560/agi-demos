@@ -14,6 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent::session::{TeamTaskSnapshot, TeamTaskStatus};
 use crate::ports::{CoreError, CoreResult};
 
 /// Execution status of a single plan step.
@@ -129,6 +130,32 @@ impl Plan {
     pub fn has_failure(&self) -> bool {
         self.steps.iter().any(|s| s.status == StepStatus::Failed)
     }
+
+    /// Converge legacy append-only `Plan` steps into CAS `TeamTaskSnapshot`
+    /// records preserving DAG `blocked_by` edges (ADR-0017).
+    pub fn to_team_task_snapshots(&self) -> Vec<TeamTaskSnapshot> {
+        self.steps
+            .iter()
+            .map(|step| {
+                let status = match step.status {
+                    StepStatus::Pending | StepStatus::Failed => TeamTaskStatus::Pending,
+                    StepStatus::Running => TeamTaskStatus::InProgress,
+                    StepStatus::Done => TeamTaskStatus::Completed,
+                };
+                TeamTaskSnapshot {
+                    id: step.id.clone(),
+                    revision: 1,
+                    subject: step.description.clone(),
+                    description: step.description.clone(),
+                    status,
+                    owner_id: None,
+                    owner_name: None,
+                    blocked_by: step.deps.clone(),
+                    write_scopes: vec![],
+                }
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -181,5 +208,11 @@ mod tests {
         plan.mark("d", StepStatus::Done).unwrap();
         assert!(plan.ready().is_empty());
         assert!(plan.is_complete());
+
+        let snapshots = plan.to_team_task_snapshots();
+        assert_eq!(snapshots.len(), 4);
+        assert_eq!(snapshots[3].id, "d");
+        assert_eq!(snapshots[3].blocked_by, vec!["b", "c"]);
+        assert_eq!(snapshots[3].status, TeamTaskStatus::Completed);
     }
 }

@@ -2,17 +2,21 @@
 //! hierarchical slash-path addressing, cold resume, and SubagentSettled receipts
 //! (ADR-0017).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::doom_loop::CostBudget;
+use crate::agent::loop_driver::{AgentLoopDriver, NoopLoopHook, SurfaceModelPort};
 use crate::agent::projections::enqueue_session_input;
 use crate::agent::session::{
-    ContentBlock, InboxTarget, MessageSource, QueuedInput, SessionEventPayload, SessionLog,
-    SessionSeq, SubagentCatalogEntry,
+    ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionEventPayload,
+    SessionLog, SessionSeq, SubagentCatalogEntry, TurnEndReason,
 };
-use crate::ports::{CoreError, CoreResult};
+use crate::agent::spill::SpillStorePort;
+use crate::agent::tool_pipeline::{ToolExecutionPipeline, ToolStep};
+use crate::ports::{Clock, CoreError, CoreResult, ToolHost};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentCapacity {
@@ -191,6 +195,184 @@ impl SubagentTree {
             .values()
             .map(SubagentRecord::to_catalog_entry)
             .collect()
+    }
+
+    /// True when `caller_path` is `"lead"` or a strict slash-path ancestor of
+    /// `target_path` (e.g. `"lead/planner"` -> `"lead/planner/coder-1"`, while
+    /// `"lead/a"` is NOT an ancestor of `"lead/ab"` or `"lead/b"`).
+    pub fn is_ancestor_of(caller_path: &str, target_path: &str) -> bool {
+        let caller = caller_path.trim().trim_end_matches('/');
+        let target = target_path.trim().trim_end_matches('/');
+        if caller.is_empty() || target.is_empty() || caller == target {
+            return false;
+        }
+        target
+            .strip_prefix(caller)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    /// Enforce fail-closed ancestor ownership before controlling, executing, or
+    /// settling a subagent node (ADR-0017).
+    pub fn require_ancestor_authority(
+        &self,
+        caller_path: &str,
+        target_path: &str,
+    ) -> CoreResult<()> {
+        if !self.records.contains_key(target_path) {
+            return Err(CoreError::Plan(format!(
+                "unknown subagent path: {target_path}"
+            )));
+        }
+        if !Self::is_ancestor_of(caller_path, target_path) {
+            return Err(CoreError::Plan(format!(
+                "subagent authority denied: {caller_path} is not an ancestor of {target_path}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Execute one real turn inside a spawned, forked, or external subagent and
+    /// settle its deterministic `SubagentSettled` receipt into `parent` (ADR-0017).
+    ///
+    /// For `Spawn`/`Fork`, drives `AgentLoopDriver` on the child's own `SessionLog`
+    /// with a fail-closed `ToolStep` restricted to `capabilities.allowed_tools` and
+    /// `capabilities.max_steps`. For `External`, delegates to `external_provider`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_child_turn(
+        &mut self,
+        caller_path: &str,
+        parent: &mut SessionLog,
+        target_path: &str,
+        prompt: Vec<ContentBlock>,
+        header: &EpochHeader,
+        model: &dyn SurfaceModelPort,
+        tools: &dyn ToolHost,
+        pipeline: &ToolExecutionPipeline,
+        base_tool_step: &ToolStep,
+        spill: Option<&dyn SpillStorePort>,
+        external_provider: Option<&dyn SubagentProvider>,
+        clock: &dyn Clock,
+        budget: CostBudget,
+    ) -> CoreResult<SubagentSettledEvent> {
+        self.require_ancestor_authority(caller_path, target_path)?;
+        let (mode, child_id, capabilities, parent_session_id) = {
+            let rec = self
+                .records
+                .get(target_path)
+                .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {target_path}")))?;
+            if matches!(rec.status, SubagentStatus::Settled | SubagentStatus::Failed) {
+                return Err(CoreError::Plan(format!(
+                    "cannot execute terminal subagent: {target_path}"
+                )));
+            }
+            (
+                rec.mode,
+                rec.child_session_id.clone(),
+                rec.capabilities.clone(),
+                rec.parent_session_id.clone(),
+            )
+        };
+        if parent.id() != parent_session_id {
+            return Err(CoreError::Plan(format!(
+                "subagent {target_path} belongs to parent session {parent_session_id}, not {}",
+                parent.id()
+            )));
+        }
+
+        let now = clock.now_ms().max(0) as u64;
+        let (summary, stop_reason, failed) = if mode == SubagentMode::External {
+            let provider = external_provider.ok_or_else(|| {
+                CoreError::Plan("external subagent requires a configured SubagentProvider".into())
+            })?;
+            match provider
+                .run_external(&child_id, &prompt, &capabilities)
+                .await
+            {
+                Ok((summary, reason)) => (summary, reason, false),
+                Err(err) => (err.to_string(), "provider_error".to_string(), true),
+            }
+        } else {
+            // Fail-closed tool narrowing: child only sees explicitly allowed tools.
+            let allowed: BTreeSet<&str> = capabilities
+                .allowed_tools
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let filtered_defs: Vec<_> = base_tool_step
+                .tool_names()
+                .into_iter()
+                .filter(|name| allowed.contains(name.as_str()))
+                .filter_map(|name| base_tool_step.get(&name).cloned())
+                .collect();
+            let safe_names: Vec<String> = filtered_defs
+                .iter()
+                .filter(|d| base_tool_step.is_concurrency_safe(&d.name))
+                .map(|d| d.name.clone())
+                .collect();
+            let safe_refs: Vec<&str> = safe_names.iter().map(String::as_str).collect();
+            let child_step = ToolStep::from_definitions(filtered_defs, &safe_refs);
+            let max_steps = if capabilities.max_steps == 0 {
+                6
+            } else {
+                capabilities.max_steps
+            };
+
+            let rec = self
+                .records
+                .get_mut(target_path)
+                .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {target_path}")))?;
+            rec.status = SubagentStatus::Active;
+            enqueue_session_input(
+                &mut rec.session,
+                InboxTarget::NextTurn,
+                QueuedInput {
+                    message_id: format!("{child_id}-input-{now}"),
+                    content: prompt,
+                    source: MessageSource::AgentMessage {
+                        sender_session_id: parent.id().to_string(),
+                    },
+                },
+                now,
+            )?;
+            let driver = AgentLoopDriver {
+                model,
+                tools,
+                pipeline,
+                spill,
+                hooks: &NoopLoopHook,
+                clock,
+                supervisor: None,
+                max_steps_per_turn: max_steps,
+            };
+            match driver
+                .run_turn(&mut rec.session, 1, header, &child_step, budget)
+                .await
+            {
+                Ok(res) => {
+                    let failed = matches!(
+                        res.reason,
+                        TurnEndReason::Error | TurnEndReason::Refusal | TurnEndReason::Aborted
+                    );
+                    let summary = res
+                        .final_text
+                        .unwrap_or_else(|| format!("subagent {target_path} finished"));
+                    let stop = format!("{:?}", res.reason).to_lowercase();
+                    (summary, stop, failed)
+                }
+                Err(err) => (err.to_string(), "error".to_string(), true),
+            }
+        };
+
+        let settle_ts = clock.now_ms().max(0) as u64;
+        self.settle(
+            parent,
+            target_path,
+            format!("{child_id}-settled-{settle_ts}"),
+            summary,
+            stop_reason,
+            failed,
+            settle_ts,
+        )
     }
 
     pub fn spawn(
@@ -466,120 +648,5 @@ impl SubagentTree {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::projections::fold_session_inbox;
-    use crate::agent::session::{SurfaceOp, TurnEndReason};
-
-    #[test]
-    fn subagent_tree_supports_fork_slash_paths_cold_resume_and_settlement() {
-        let mut parent = SessionLog::new("lead-1");
-        parent
-            .append(
-                SessionEventPayload::UserMessage {
-                    message_id: "u1".into(),
-                    content: vec![ContentBlock::Text {
-                        text: "audit crate".into(),
-                    }],
-                    source: MessageSource::User,
-                },
-                1,
-                Some(SurfaceOp::Append),
-                vec![],
-                "",
-                false,
-            )
-            .unwrap();
-        let boundary = parent
-            .append(
-                SessionEventPayload::TurnEnd {
-                    turn: 1,
-                    reason: TurnEndReason::Completed,
-                },
-                2,
-                None,
-                vec![],
-                "",
-                false,
-            )
-            .unwrap();
-
-        let mut tree = SubagentTree::new("lead-1");
-        let planner = tree
-            .spawn(
-                &mut parent,
-                SubagentActivationSpec {
-                    name: "planner".into(),
-                    label: "Planner".into(),
-                    mode: SubagentMode::Spawn,
-                    parent_path: None,
-                    preset_id: Some("architect".into()),
-                    boundary_seq: None,
-                    external_backend: None,
-                    capabilities: SubagentCapabilities::default(),
-                },
-                3,
-            )
-            .unwrap();
-        assert_eq!(planner, "lead/planner");
-
-        let boundary_seq = boundary.seq;
-        let coder = tree
-            .fork(
-                &mut parent,
-                SubagentActivationSpec {
-                    name: "coder-1".into(),
-                    label: "Coder".into(),
-                    mode: SubagentMode::Fork,
-                    parent_path: Some("lead/planner".into()),
-                    preset_id: None,
-                    boundary_seq: Some(boundary_seq),
-                    external_backend: None,
-                    capabilities: SubagentCapabilities::default(),
-                },
-                boundary_seq,
-                4,
-            )
-            .unwrap();
-        assert_eq!(coder, "lead/planner/coder-1");
-        assert_eq!(tree.resolve(&coder).unwrap().inherited_event_count, 2);
-
-        tree.mark_idle(&coder).unwrap();
-        let resumed = tree
-            .send_message(
-                "lead/planner",
-                &coder,
-                "m-resume",
-                vec![ContentBlock::Text {
-                    text: "continue task".into(),
-                }],
-                5,
-            )
-            .unwrap();
-        assert!(resumed);
-        assert_eq!(tree.resolve(&coder).unwrap().status, SubagentStatus::Active);
-
-        let settled = tree
-            .settle(
-                &mut parent,
-                &coder,
-                "m-done",
-                "patched module",
-                "completed",
-                false,
-                6,
-            )
-            .unwrap();
-        assert_eq!(settled.parent_path, "lead/planner");
-        assert_eq!(
-            tree.resolve(&coder).unwrap().status,
-            SubagentStatus::Settled
-        );
-        let inbox = fold_session_inbox(&parent).unwrap();
-        assert!(matches!(
-            inbox.next_turn[0].source,
-            MessageSource::SubagentSettled { .. }
-        ));
-        assert_eq!(tree.catalog().len(), 2);
-    }
-}
+#[path = "subagent_tests.rs"]
+mod tests;

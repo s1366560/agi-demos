@@ -10,14 +10,10 @@
 //! the same WebSocket transport without broad workspace endpoint takeover.
 
 mod hitl_identity;
+mod runs;
 pub(crate) mod subscriptions;
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
-};
+pub(crate) use runs::ActiveAgentRuns;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::{
@@ -30,10 +26,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use tokio::{
-    sync::Mutex as AsyncMutex,
-    time::{self, Duration},
-};
+use tokio::time::{self, Duration};
 
 use agistack_adapters_postgres::AgentExecutionEventInsertRecord;
 use agistack_core::agent::{HitlRequest, ReActObserver, SessionStatus};
@@ -49,54 +42,6 @@ use subscriptions::{flush_event_subscriptions, ConnectionSubscriptions};
 
 const WEBSOCKET_AUTH_SUBPROTOCOL: &str = "memstack.auth";
 const EVENT_STREAM_MAX_LEN: usize = 1000;
-
-#[derive(Clone, Default)]
-pub(crate) struct ActiveAgentRuns {
-    runs: Arc<AsyncMutex<HashMap<String, ActiveAgentRun>>>,
-    generation: Arc<AtomicU64>,
-}
-
-struct ActiveAgentRun {
-    generation: u64,
-    abort_handle: AbortHandle,
-}
-
-impl ActiveAgentRuns {
-    async fn register(&self, conversation_id: &str, abort_handle: AbortHandle) -> u64 {
-        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let previous = self.runs.lock().await.insert(
-            conversation_id.to_string(),
-            ActiveAgentRun {
-                generation,
-                abort_handle,
-            },
-        );
-        if let Some(previous) = previous {
-            previous.abort_handle.abort();
-        }
-        generation
-    }
-
-    async fn cancel(&self, conversation_id: &str) -> bool {
-        let Some(active) = self.runs.lock().await.remove(conversation_id) else {
-            return false;
-        };
-        active.abort_handle.abort();
-        true
-    }
-
-    async fn finish(&self, conversation_id: &str, generation: u64) -> bool {
-        let mut runs = self.runs.lock().await;
-        if runs
-            .get(conversation_id)
-            .is_none_or(|active| active.generation != generation)
-        {
-            return false;
-        }
-        runs.remove(conversation_id);
-        true
-    }
-}
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct AgentWsQuery {
@@ -956,6 +901,19 @@ async fn run_agent_message(
     message_id: Option<&str>,
     message: &str,
 ) -> Result<(), String> {
+    if let Some(done) = crate::harness_v2::try_run_ws_message(
+        app,
+        user_id,
+        conversation_id,
+        project_id,
+        tenant_id,
+        message_id,
+        message,
+    )
+    .await
+    {
+        return done;
+    }
     append_event(
         app,
         conversation_id,

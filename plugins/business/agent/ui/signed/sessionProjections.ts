@@ -57,6 +57,13 @@ export interface TokenUsage {
   cached_tokens: number;
 }
 
+export interface WriteScopeWarning {
+  task_a: string;
+  task_b: string;
+  scope_a: string;
+  scope_b: string;
+}
+
 export interface SessionProjectionsSnapshot {
   session_id: string;
   event_count: number;
@@ -64,6 +71,7 @@ export interface SessionProjectionsSnapshot {
   current_turn: number;
   total_usage: TokenUsage;
   team_tasks: TeamTaskSnapshot[];
+  write_scope_warnings?: WriteScopeWarning[];
   subagent_catalog: SubagentCatalogEntry[];
   tool_cards: ToolCardProjection[];
   pending_inbox_next_turn: number;

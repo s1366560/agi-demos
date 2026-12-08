@@ -820,9 +820,9 @@ pub(crate) mod unit {
     use crate::data_api::{DevDataStatsScopeService, SharedDataStats};
     use crate::deploy_api::{DevDeployService, SharedDeploys};
     use crate::events_api::{DevEventLogService, SharedEventLogs};
-    use crate::gene_api::{DevGeneService, SharedGenes};
+    use crate::gene_api::DevGeneService;
     use crate::graph_stores_api::{DevGraphStoreCatalogService, SharedGraphStores};
-    use crate::hitl_api::{DevHitlResponseService, SharedHitlResponses};
+    use crate::hitl_api::DevHitlResponseService;
     use crate::identity::{DevIdentityService, SharedIdentity};
     use crate::instance_api::{DevInstanceService, SharedInstances};
     use crate::llm_providers_api::{
@@ -898,24 +898,23 @@ pub(crate) mod unit {
         let subagent_templates: SharedSubagentTemplates =
             Arc::new(DevSubagentTemplateService::default());
         let instances: SharedInstances = Arc::new(DevInstanceService::default());
-        let genes: SharedGenes = Arc::new(DevGeneService::default());
         let graph_stores: SharedGraphStores =
             Arc::new(DevGraphStoreCatalogService::new("dev-tenant"));
         let retrieval_stores: SharedRetrievalStores =
             Arc::new(DevRetrievalStoreCatalogService::new("dev-tenant"));
-        let hitl: SharedHitlResponses = Arc::new(DevHitlResponseService::new(Arc::clone(&events)));
 
         AppState {
             agent_generation: Default::default(),
             feature_operations: Default::default(),
             memory,
             engine: Arc::new(ReActEngine::new(
-                llm,
-                tool_host,
+                llm.clone(),
+                tool_host.clone(),
                 checkpoint,
                 Arc::new(SystemClock),
             )),
-            events,
+            harness_v2: crate::harness_v2::ServerHarnessV2::for_test(llm, tool_host),
+            events: Arc::clone(&events),
             agent_event_writer: None,
             event_counter: Arc::new(AtomicU64::new(0)),
             ws_messages: Default::default(),
@@ -938,7 +937,7 @@ pub(crate) mod unit {
             ),
             channels,
             channel_outbox_delivery_worker: None,
-            hitl,
+            hitl: Arc::new(DevHitlResponseService::new(Arc::clone(&events))),
             agent_events,
             agent_conversations,
             event_logs,
@@ -961,7 +960,7 @@ pub(crate) mod unit {
             deploys,
             subagent_templates,
             instances,
-            genes,
+            genes: Arc::new(DevGeneService::default()),
             graph_stores,
             retrieval_stores,
             graph: Arc::new(InMemoryGraphStore::new()),
