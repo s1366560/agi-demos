@@ -3,4 +3,4 @@
 /**
  * Canonical WebSocket client-to-server commands.
  */
-export type ClientWireCommand = { "type": "subscribe", session_id: string, } | { "type": "send_message", session_id: string, message: string, preset_id: string | null, } | { "type": "steer", session_id: string, message: string, } | { "type": "cancel", session_id: string, } | { "type": "resolve_approval", session_id: string, call_id: string, decision: string, text: string | null, };
+export type ClientWireCommand = { "type": "subscribe", session_id: string, } | { "type": "send_message", session_id: string, message: string, preset_id: string | null, attachment_ids: Array<string>, } | { "type": "steer", session_id: string, message: string, } | { "type": "cancel", session_id: string, } | { "type": "resolve_approval", session_id: string, call_id: string, decision: string, text: string | null, };

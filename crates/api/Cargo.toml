@@ -13,6 +13,7 @@ agistack-harness = { path = "../harness" }
 agistack-mcp = { path = "../mcp" }
 agistack-vault-auth = { path = "../vault-auth" }
 axum = { version = "0.8", features = ["ws", "macros"] }
+base64 = "0.22"
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true

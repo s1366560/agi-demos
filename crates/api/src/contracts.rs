@@ -87,6 +87,8 @@ pub struct CreateSessionResponse {
 pub struct SendMessageRequest {
     pub message: String,
     pub preset_id: Option<String>,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -506,6 +508,8 @@ pub enum ClientWireCommand {
         session_id: String,
         message: String,
         preset_id: Option<String>,
+        #[serde(default)]
+        attachment_ids: Vec<String>,
     },
     Steer {
         session_id: String,

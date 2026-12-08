@@ -2,8 +2,11 @@
 //! automatic `ts-rs` TypeScript contract export.
 
 pub mod contracts;
+pub mod contracts_dev;
 pub mod routes;
+pub mod routes_dev;
 pub mod state;
+pub mod terminal_ws;
 pub mod ws;
 
 pub use routes::build_router;

@@ -28,7 +28,9 @@ use crate::contracts::{
     PresetSummaryDto, ResolveApprovalRequest, ScheduleDto, SendMessageRequest, SendMessageResponse,
     SessionEventDto, SessionSnapshotDto, SettingsNamespaceDto, SteerRequest,
 };
+use crate::routes_dev::dev_api_routes;
 use crate::state::ApiState;
+use crate::terminal_ws::terminal_ws_handler;
 use crate::ws::{parse_approval_decision, ws_handler};
 
 pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>) -> Router {
@@ -67,11 +69,13 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
             "/telemetry/sessions/{id}/export",
             get(export_session_telemetry),
         )
+        .merge(dev_api_routes())
         .layer(middleware::from_fn_with_state(state.clone(), ipc_guard));
 
     let mut router = Router::new()
         .route("/health", get(health))
         .route("/api/v1/ws", get(ws_handler))
+        .route("/api/v1/terminals/{id}/ws", get(terminal_ws_handler))
         .nest("/api/v1", api_routes)
         .layer(middleware::from_fn(trace_layer))
         .layer(
@@ -322,7 +326,12 @@ async fn send_message(
 ) -> Result<Json<SendMessageResponse>, (StatusCode, Json<Value>)> {
     let res = state
         .harness
-        .send_message(&id, &req.message, req.preset_id.as_deref())
+        .send_message_with_attachments(
+            &id,
+            &req.message,
+            req.preset_id.as_deref(),
+            &req.attachment_ids,
+        )
         .await
         .map_err(internal_err)?;
     Ok(Json(SendMessageResponse {

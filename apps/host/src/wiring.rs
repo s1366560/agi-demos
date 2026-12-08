@@ -8,14 +8,19 @@ use std::sync::Arc;
 use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_core::agent::session::EpochHeader;
 use agistack_core::ports::{CoreError, CoreResult, GraphStore, ToolHost};
-use agistack_harness::{ManagedSchedule, RuntimeProfileConfig, SchedulePersistencePort};
+use agistack_harness::{
+    AttachmentMeta, AttachmentStorePort, ManagedSchedule, RuntimeProfileConfig,
+    SchedulePersistencePort,
+};
 use agistack_llm::{
     build_surface_model, AutoBroker, LlmProviderConfig, ModelTarget, ModelTargetMeta,
 };
 use agistack_lsp::{LspHost, LspServerConfig};
 use agistack_schedule::ScheduleSpec;
 use agistack_storage_graph::Neo4jGraphStore;
-use agistack_storage_sqlite::{SqliteScheduleStore, StoredScheduleRow};
+use agistack_storage_sqlite::{
+    SqliteAttachmentStore, SqliteScheduleStore, StoredAttachment, StoredScheduleRow,
+};
 use agistack_vault_auth::ApplicationCredentialVault;
 
 use crate::cli::HostProfile;
@@ -108,6 +113,66 @@ impl SchedulePersistencePort for SqliteScheduleAdapter {
         now_ms: i64,
     ) -> CoreResult<()> {
         self.0.update_next_fire(id, next_fire_at_ms, active, now_ms)
+    }
+}
+
+/// Bridges local content-addressed `SqliteAttachmentStore` into `AttachmentStorePort`
+/// (strictly local `data_dir/blobs/<sha256>` + SQLite metadata, zero S3/MinIO).
+pub struct SqliteAttachmentAdapter(pub SqliteAttachmentStore);
+
+fn to_attachment_meta(a: StoredAttachment) -> AttachmentMeta {
+    AttachmentMeta {
+        id: a.id,
+        session_id: a.session_id,
+        filename: a.filename,
+        mime_type: a.mime_type,
+        byte_size: a.byte_size,
+        sha256: a.sha256,
+        created_at_ms: a.created_at_ms,
+    }
+}
+
+impl AttachmentStorePort for SqliteAttachmentAdapter {
+    fn save_bytes(
+        &self,
+        session_id: &str,
+        filename: &str,
+        mime_type: &str,
+        bytes: &[u8],
+    ) -> CoreResult<AttachmentMeta> {
+        self.0
+            .save_bytes(
+                session_id,
+                filename,
+                mime_type,
+                bytes,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .map(to_attachment_meta)
+    }
+
+    fn get_meta(&self, id: &str) -> CoreResult<Option<AttachmentMeta>> {
+        Ok(self.0.get_meta(id)?.map(to_attachment_meta))
+    }
+
+    fn read_bytes(&self, id: &str) -> CoreResult<Option<(AttachmentMeta, Vec<u8>)>> {
+        Ok(self
+            .0
+            .read_bytes(id)?
+            .map(|(m, b)| (to_attachment_meta(m), b)))
+    }
+
+    fn list_for_session(&self, session_id: &str) -> CoreResult<Vec<AttachmentMeta>> {
+        Ok(self
+            .0
+            .list_for_session(session_id)?
+            .into_iter()
+            .map(to_attachment_meta)
+            .collect())
+    }
+
+    fn exists_for_session(&self, session_id: &str, media_id: &str) -> CoreResult<bool> {
+        self.0.exists_for_session(session_id, media_id)
     }
 }
 

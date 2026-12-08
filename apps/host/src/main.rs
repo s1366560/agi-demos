@@ -16,7 +16,8 @@ use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
 use agistack_core::ports::{GraphStore, MemoryRepository, ToolHost};
 use agistack_harness::{
-    HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog, ScheduleService,
+    HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog, ScheduleService, SkillCatalog,
+    TerminalManager, WorkflowService, WorkspaceChangesService, WorktreeService,
 };
 use agistack_mcp::McpManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
@@ -34,7 +35,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::cli::{HostCli, HostProfile};
 use crate::wiring::{
     build_model_from_settings, load_runtime_profile, maybe_connect_lsp, maybe_connect_neo4j,
-    resolve_initial_model, SqliteScheduleAdapter,
+    resolve_initial_model, SqliteAttachmentAdapter, SqliteScheduleAdapter,
 };
 
 type StorageBundle = (
@@ -202,8 +203,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .map(|s| (*s).to_string())
         .collect();
-    safe_tools.push("team_task_list".into());
-    safe_tools.push("lsp".into());
+    safe_tools.extend([
+        "team_task_list".into(),
+        "lsp".into(),
+        "todo_read".into(),
+        "load_skill".into(),
+        "read_skill_resource".into(),
+        "session_search".into(),
+    ]);
 
     let cfg = HarnessConfig {
         default_provider: provider_name.clone(),
@@ -218,9 +225,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         use_llm_compaction_summarizer: enable_llm_intel,
     };
 
+    let user_skills_dir = std::env::var("HOME")
+        .ok()
+        .map(|h| std::path::PathBuf::from(h).join(".agistack").join("skills"));
+    let skills = SkillCatalog::discover(&cli.workspace, user_skills_dir.as_deref());
+    let workflows = WorkflowService::discover(&cli.workspace);
+    let local_attachments = Arc::new(SqliteAttachmentAdapter(sqlite.attachments()));
+
     let mut builder = HarnessRuntime::new(cfg, Arc::clone(&sessions), Arc::clone(&model_port))
         .with_spill(spills)
         .with_schedules(schedules)
+        .with_skills(skills)
+        .with_attachments(local_attachments)
+        .with_workflows(workflows)
         .with_tool_provider(builtin_tools)
         .with_tool_provider(Arc::clone(&mcp_manager) as Arc<dyn ToolHost>)
         .with_pipeline(Arc::new(pipeline))
@@ -295,7 +312,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ApiState::new(cli.profile.as_str(), runtime.clone(), Arc::clone(&harness))
                     .with_memories(memories)
                     .with_graph(graph)
-                    .with_mcp(mcp_manager);
+                    .with_mcp(mcp_manager)
+                    .with_workspace_changes(WorkspaceChangesService::new(&cli.workspace))
+                    .with_worktrees(WorktreeService::new(&cli.workspace))
+                    .with_terminals(TerminalManager::new(&cli.workspace));
 
             if let Ok(secret) = std::env::var("AGISTACK_IPC_SECRET") {
                 if !secret.is_empty() {

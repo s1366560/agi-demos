@@ -113,13 +113,19 @@ async fn handle_socket(socket: WebSocket, state: ApiState, initial_session: Opti
                 session_id,
                 message,
                 preset_id,
+                attachment_ids,
             } => {
                 subscribed.lock().await.insert(session_id.clone());
                 let harness = Arc::clone(&state.harness);
                 let err_tx = out_tx.clone();
                 tokio::spawn(async move {
                     if let Err(err) = harness
-                        .send_message(&session_id, &message, preset_id.as_deref())
+                        .send_message_with_attachments(
+                            &session_id,
+                            &message,
+                            preset_id.as_deref(),
+                            &attachment_ids,
+                        )
                         .await
                     {
                         let _ = err_tx.send(ServerWireFrame::Error {

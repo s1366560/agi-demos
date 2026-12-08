@@ -3,7 +3,7 @@
 use std::sync::{Arc, RwLock};
 
 use agistack_core::ports::{GraphStore, MemoryRepository};
-use agistack_harness::HarnessRuntime;
+use agistack_harness::{HarnessRuntime, TerminalManager, WorkspaceChangesService, WorktreeService};
 use agistack_mcp::McpManager;
 use agistack_runtime::Context;
 use agistack_vault_auth::{verify_api_key_hash, verify_session_token, TenantRole};
@@ -16,6 +16,9 @@ pub struct ApiState {
     pub memories: Option<Arc<dyn MemoryRepository>>,
     pub graph: Option<Arc<dyn GraphStore>>,
     pub mcp: Option<Arc<McpManager>>,
+    pub workspace_changes: Option<WorkspaceChangesService>,
+    pub worktrees: Option<WorktreeService>,
+    pub terminals: Option<TerminalManager>,
     /// Required bearer/IPC token for desktop mode (`--profile desktop`).
     pub ipc_secret: Option<String>,
     /// When true in cloud mode, enforces signed HMAC session tokens or `as_sk_` API keys.
@@ -33,6 +36,9 @@ impl ApiState {
             memories: None,
             graph: None,
             mcp: None,
+            workspace_changes: None,
+            worktrees: None,
+            terminals: None,
             ipc_secret: None,
             require_auth: false,
             jwt_secret: b"agistack-dev-signing-secret-change-me".to_vec(),
@@ -52,6 +58,21 @@ impl ApiState {
 
     pub fn with_mcp(mut self, mcp: Arc<McpManager>) -> Self {
         self.mcp = Some(mcp);
+        self
+    }
+
+    pub fn with_workspace_changes(mut self, svc: WorkspaceChangesService) -> Self {
+        self.workspace_changes = Some(svc);
+        self
+    }
+
+    pub fn with_worktrees(mut self, svc: WorktreeService) -> Self {
+        self.worktrees = Some(svc);
+        self
+    }
+
+    pub fn with_terminals(mut self, mgr: TerminalManager) -> Self {
+        self.terminals = Some(mgr);
         self
     }
 
