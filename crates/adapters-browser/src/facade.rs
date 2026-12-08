@@ -1,5 +1,5 @@
 //! Structured browser facade operations. Effects are protocol metadata, never text inference.
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
 use serde_json::{json, Value};
 
 use crate::host::{backend_of, tool_err, Backend, BridgeEndpoint, BrowserToolHost};
@@ -607,7 +607,7 @@ mod tests {
         assert_eq!(input["tabId"], 7);
         assert!(normalize_input(&json!({"tabId":"wrong"})).is_err());
         let expression = dom_expression("playwright.domSnapshot", &json!(["</script>\n"])).unwrap();
-        assert!(expression.contains("memstackDomOperation"));
+        assert!(expression.contains("agistackDomOperation"));
         assert!(expression
             .ends_with("\"args\":[\"</script>\\n\"],\"operation\":\"playwright.domSnapshot\"})"));
     }

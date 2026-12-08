@@ -1,8 +1,8 @@
-// MemStack Browser Bridge — accessibility snapshot script.
+// AGI Stack Browser Bridge — accessibility snapshot script.
 // Evaluated in the target page via CDP Runtime.evaluate (returnByValue: true).
 // Plain ES2019: no imports/exports, no top-level await, no optional chaining.
 // Returns a compact YAML-ish snapshot string and stashes ref -> element on
-// window.__memstackSnapshotRefs so later action tools can resolve refs.
+// window.__agistackSnapshotRefs so later action tools can resolve refs.
 (function () {
   'use strict';
 
@@ -292,13 +292,13 @@
   if (truncated) output += '\n… [truncated]';
 
   try {
-    Object.defineProperty(window, '__memstackSnapshotRefs', {
+    Object.defineProperty(window, '__agistackSnapshotRefs', {
       value: refs,
       configurable: true,
       writable: true,
     });
   } catch (e) {
-    window.__memstackSnapshotRefs = refs;
+    window.__agistackSnapshotRefs = refs;
   }
 
   return output;

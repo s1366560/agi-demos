@@ -1,4 +1,4 @@
-function memstackAuthElement(request) {
+function agistackAuthElement(request) {
   const element = this;
   try {
     const doc = element.ownerDocument;

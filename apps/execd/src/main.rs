@@ -1,4 +1,4 @@
-//! `memstack-execd`: tiny static Rust MCP stdio daemon for Docker & SSH sandboxes.
+//! `agistack-execd`: tiny static Rust MCP stdio daemon for Docker & SSH sandboxes.
 //!
 //! Reuses the EXACT same `BuiltinToolsHost` (`O_NOFOLLOW` atomic FS, pure-Rust
 //! unified patch, glob/grep, OS-sandboxed bash, git-filter-hardened worktree)
@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
-use memstack_core::ports::ToolHost;
-use memstack_tools_builtin::BuiltinToolsHost;
+use agistack_core::ports::ToolHost;
+use agistack_tools_builtin::BuiltinToolsHost;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -17,7 +17,7 @@ const PROTOCOL_VERSION: &str = "2025-03-26";
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let workspace = parse_workspace_arg();
-    let project_id = std::env::var("MEMSTACK_PROJECT_ID").unwrap_or_else(|_| "sandbox".to_string());
+    let project_id = std::env::var("AGISTACK_PROJECT_ID").unwrap_or_else(|_| "sandbox".to_string());
     let host = BuiltinToolsHost::new(workspace, project_id);
 
     let stdin = tokio::io::stdin();
@@ -70,7 +70,7 @@ async fn handle_rpc(host: &BuiltinToolsHost, id: Value, method: &str, params: Va
             "result": {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "memstack-execd", "version": env!("CARGO_PKG_VERSION") }
+                "serverInfo": { "name": "agistack-execd", "version": env!("CARGO_PKG_VERSION") }
             }
         }),
         "tools/list" => {

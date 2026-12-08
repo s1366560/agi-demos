@@ -1,4 +1,4 @@
-use memstack_core::agent::session::{
+use agistack_core::agent::session::{
     ContentBlock, SessionEventEnvelope, SessionEventPayload, SessionLog, SurfaceOp,
 };
 use serde::Deserialize;

@@ -1,5 +1,5 @@
 //! Application-managed encrypted credential storage, cryptographic secret helpers,
-//! and multi-tenant Auth / RBAC / OAuth PKCE / `ms_sk_` API key primitives.
+//! and multi-tenant Auth / RBAC / OAuth PKCE / `as_sk_` API key primitives.
 
 pub mod application_vault;
 pub mod auth;

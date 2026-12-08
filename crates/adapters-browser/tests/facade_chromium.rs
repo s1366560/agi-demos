@@ -1,6 +1,6 @@
 //! Opt-in test executes the production Rust facade against real Chromium CDP.
-use memstack_adapters_browser::{facade, BridgeWsClient, BrowserToolHost};
-use memstack_core::ports::ToolHost;
+use agistack_adapters_browser::{facade, BridgeWsClient, BrowserToolHost};
+use agistack_core::ports::ToolHost;
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;

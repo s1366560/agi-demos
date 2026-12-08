@@ -1,4 +1,4 @@
-//! `memstack-core`: the runtime-agnostic portable domain core of MemStack.
+//! `agistack-core`: the runtime-agnostic portable domain core of AGI Stack.
 //!
 //! Portability invariants:
 //!   - zero tokio, zero runtime-specific APIs;

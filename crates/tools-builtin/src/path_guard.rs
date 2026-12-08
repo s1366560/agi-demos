@@ -9,7 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
-use memstack_core::ports::{CoreError, CoreResult};
+use agistack_core::ports::{CoreError, CoreResult};
 
 /// Normalize a path lexically without hitting the filesystem (resolves `.` and `..`).
 pub fn lexical_normalize(path: &Path) -> PathBuf {
@@ -130,7 +130,7 @@ pub fn atomic_write_in_workspace(
         .and_then(|n| n.to_str())
         .ok_or_else(|| CoreError::Tool("invalid target filename".into()))?;
     let tmp_path = parent_canon.join(format!(
-        ".memstack-tmp-{}-{}-{}",
+        ".agistack-tmp-{}-{}-{}",
         file_name,
         std::process::id(),
         std::time::SystemTime::now()

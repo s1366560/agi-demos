@@ -6,9 +6,9 @@
 //! (`InMemoryChangeLog`); on reconnect the core [`reconcile`] merges them to an
 //! identical, conflict-resolved view (eventual consistency, no central lock).
 
-use memstack_adapters_mem::{FixedClock, InMemoryChangeLog};
-use memstack_core::ports::{ChangeEvent, ChangeLog, Clock};
-use memstack_core::sync::{reconcile, Replica};
+use agistack_adapters_mem::{FixedClock, InMemoryChangeLog};
+use agistack_core::ports::{ChangeEvent, ChangeLog, Clock};
+use agistack_core::sync::{reconcile, Replica};
 
 /// A device = a sync replica + its local change-capture log + a clock.
 struct Device {

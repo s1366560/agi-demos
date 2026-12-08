@@ -1,5 +1,5 @@
 use crate::host::{tool_err, Backend, BridgeEndpoint, BrowserToolHost};
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
 use serde_json::{json, Value};
 
 impl<E: BridgeEndpoint> BrowserToolHost<E> {

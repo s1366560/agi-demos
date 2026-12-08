@@ -1,5 +1,5 @@
 [package]
-name = "memstack-storage-s3"
+name = "agistack-storage-s3"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -15,9 +15,9 @@ license.workspace = true
 # OUT of the core/wasm path so the core stays runtime-agnostic and
 # wasm-compilable (ADR-0001). Nothing here ever appears in a port signature — the
 # core only sees `dyn ObjectStore`. The in-memory tier
-# (`memstack-adapters-mem`) is the browser/device sibling and the parity oracle.
+# (`agistack-adapters-mem`) is the browser/device sibling and the parity oracle.
 [dependencies]
-memstack-core = { path = "../core" }
+agistack-core = { path = "../core" }
 async-trait.workspace = true
 aws-sdk-s3 = "1"
 aws-credential-types = "1"
@@ -25,5 +25,5 @@ aws-smithy-types = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-memstack-adapters-mem = { path = "../adapters-mem" }
+agistack-adapters-mem = { path = "../adapters-mem" }
 futures.workspace = true

@@ -11,7 +11,7 @@ apps/desktop/dist/
 *.tsbuildinfo
 
 # Local runtime state & databases
-.memstack-data/
+.agistack-data/
 *.db
 *.db-shm
 *.db-wal

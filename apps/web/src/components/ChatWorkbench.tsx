@@ -130,7 +130,7 @@ export function ChatWorkbench({
         <div className="message-list">
           {events.filter(isRenderableMessage).length === 0 && !streaming && (
             <div className="empty-state">
-              Start a conversation with MemStack. Messages, tool cards, and team tasks stream directly from the unified Rust harness.
+              Start a conversation with AGI Stack. Messages, tool cards, and team tasks stream directly from the unified Rust harness.
             </div>
           )}
 
@@ -183,7 +183,7 @@ export function ChatWorkbench({
               placeholder={
                 isStreaming
                   ? 'Type mid-turn steer guidance (applied on next step)...'
-                  : 'Ask MemStack to inspect files, run tools, search memory, or coordinate subagents...'
+                  : 'Ask AGI Stack to inspect files, run tools, search memory, or coordinate subagents...'
               }
               value={draft}
               onChange={(e) => setDraft(e.target.value)}

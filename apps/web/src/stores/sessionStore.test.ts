@@ -31,7 +31,7 @@ describe('sessionStore', () => {
       {
         wire: 'stream_frame',
         session_id: 's1',
-        frame: { frame: 'text_delta', turn: 1, step: 1, text: 'MemStack' },
+        frame: { frame: 'text_delta', turn: 1, step: 1, text: 'AGI Stack' },
       },
     ];
 
@@ -43,7 +43,7 @@ describe('sessionStore', () => {
     const streaming = useSessionStore.getState().streamingBySession['s1'];
     expect(streaming).toBeDefined();
     expect(streaming?.thinking).toBe('plan ');
-    expect(streaming?.text).toBe('Hello MemStack');
+    expect(streaming?.text).toBe('Hello AGI Stack');
     expect(streaming?.active).toBe(true);
 
     // Durable assistant_message clears transient stream state and appends to event log.
@@ -54,7 +54,7 @@ describe('sessionStore', () => {
         seq: 1,
         timestamp_ms: 1700000000000,
         event_type: 'assistant_message',
-        text: 'Hello MemStack',
+        text: 'Hello AGI Stack',
         payload: { type: 'assistant_message' },
       },
     });

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use memstack_core::model::Memory;
-use memstack_core::ports::{CoreError, CoreResult, GraphStore, MemoryRepository};
+use agistack_core::model::Memory;
+use agistack_core::ports::{CoreError, CoreResult, GraphStore, MemoryRepository};
 use serde::Deserialize;
 use serde_json::json;
 

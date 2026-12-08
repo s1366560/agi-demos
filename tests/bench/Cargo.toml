@@ -1,6 +1,6 @@
 [package]
-name = "memstack-bench"
-description = "Real compiled latency and RSS memory budget benchmarks for the unified Rust MemStack runtime."
+name = "agistack-bench"
+description = "Real compiled latency and RSS memory budget benchmarks for the unified Rust AGI Stack runtime."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dev-dependencies]
-memstack-core = { path = "../../crates/core" }
-memstack-storage-sqlite = { path = "../../crates/storage-sqlite" }
+agistack-core = { path = "../../crates/core" }
+agistack-storage-sqlite = { path = "../../crates/storage-sqlite" }
 tokio.workspace = true
 tempfile = "3"

@@ -16,7 +16,7 @@ import { McpSettingsPanel } from '@/components/McpSettingsPanel';
 import { MemoryGraphPanel } from '@/components/MemoryGraphPanel';
 import { SchedulesPanel } from '@/components/SchedulesPanel';
 import { TeamBoardPanel } from '@/components/TeamBoardPanel';
-import { apiClient, MemStackWsClient } from '@/services/apiClient';
+import { apiClient, AgiStackWsClient } from '@/services/apiClient';
 import { SlotHost } from '@/slots/SlotRegistry';
 import { useSessionStore } from '@/stores/sessionStore';
 
@@ -24,7 +24,7 @@ type ActiveTab = 'chat' | 'team' | 'memory' | 'schedules' | 'settings';
 
 export function App(): React.JSX.Element {
   const [tab, setTab] = useState<ActiveTab>('chat');
-  const wsRef = useRef<MemStackWsClient | null>(null);
+  const wsRef = useRef<AgiStackWsClient | null>(null);
 
   const {
     health,
@@ -82,7 +82,7 @@ export function App(): React.JSX.Element {
   );
 
   useEffect(() => {
-    const ws = new MemStackWsClient(ingestWireFrame, setWsConnected);
+    const ws = new AgiStackWsClient(ingestWireFrame, setWsConnected);
     wsRef.current = ws;
     ws.connect();
 
@@ -162,7 +162,7 @@ export function App(): React.JSX.Element {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand-header">
-          <span className="brand-title">MemStack</span>
+          <span className="brand-title">AGI Stack</span>
           <span className={wsConnected ? 'pill ok' : 'pill err'}>
             {wsConnected ? <Wifi size={11} /> : <WifiOff size={11} />}
             {health?.profile ?? (wsConnected ? 'live' : 'offline')}

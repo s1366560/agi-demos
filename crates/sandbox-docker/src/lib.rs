@@ -1,15 +1,15 @@
-//! `memstack-sandbox-docker`: the **production sandbox-provisioning** adapter
+//! `agistack-sandbox-docker`: the **production sandbox-provisioning** adapter
 //! behind the [`ContainerRuntime`] port (F9, `10-production-migration.md` §3).
 //!
 //! [`DockerContainerRuntime`] drives a real Docker daemon over the local socket
 //! (`bollard`) to create/start/stop/remove the isolated containers that host a
-//! remote MCP [`ToolHost`](memstack_core::ports::ToolHost). It is the Rust
+//! remote MCP [`ToolHost`](agistack_core::ports::ToolHost). It is the Rust
 //! re-expression of the Python `MCPSandboxAdapter` container lifecycle.
 //!
 //! **Server-only.** `bollard` pulls in the hyper + tokio HTTP stack, so — exactly
 //! like `adapters-postgres` / `adapters-redis` / `adapters-s3` — it never enters
 //! the core/wasm path (ADR-0001). The core only ever sees `dyn ContainerRuntime`;
-//! the in-memory sibling [`InMemoryContainerRuntime`](memstack_adapters_mem) is
+//! the in-memory sibling [`InMemoryContainerRuntime`](agistack_adapters_mem) is
 //! the browser/device tier and the state-machine conformance oracle.
 //!
 //! Every container this adapter creates carries a managed label
@@ -32,7 +32,7 @@ use bollard::volume::{CreateVolumeOptions, RemoveVolumeOptions};
 use bollard::Docker;
 use futures::StreamExt;
 
-use memstack_core::ports::{
+use agistack_core::ports::{
     ContainerRuntime, ContainerSpec, ContainerState, ContainerStatus, CoreError, CoreResult,
     NamedVolumeMount, PortBinding,
 };
@@ -480,10 +480,10 @@ mod tests {
 
     #[test]
     fn container_config_enforces_hardened_defaults() {
-        use memstack_core::ports::{ContainerSpec, PortBinding};
+        use agistack_core::ports::{ContainerSpec, PortBinding};
 
         let spec = ContainerSpec {
-            image: "memstack/execd:latest".to_string(),
+            image: "agistack/execd:latest".to_string(),
             cmd: None,
             env: vec![],
             labels: vec![],

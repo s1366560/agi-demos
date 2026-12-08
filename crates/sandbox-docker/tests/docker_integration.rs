@@ -13,13 +13,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bollard::container::InspectContainerOptions;
-use bollard::Docker;
-use memstack_adapters_mem::InMemoryContainerRuntime;
-use memstack_core::ports::{
+use agistack_adapters_mem::InMemoryContainerRuntime;
+use agistack_core::ports::{
     ContainerRuntime, ContainerSpec, ContainerState, NamedVolumeMount, PortBinding,
 };
-use memstack_sandbox_docker::{DockerContainerRuntime, ImagePullPolicy};
+use agistack_sandbox_docker::{DockerContainerRuntime, ImagePullPolicy};
+use bollard::container::InspectContainerOptions;
+use bollard::Docker;
 
 const TEST_IMAGE: &str = "redis:7-alpine";
 static LABEL_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -293,9 +293,9 @@ async fn docker_applies_shm_and_preserves_labeled_named_volume() {
     let label = unique_label();
     let volume_name = format!("agistack-sky-cua-{label}");
     let volume_labels = vec![
-        ("memstack.managed".to_string(), "true".to_string()),
+        ("agistack.managed".to_string(), "true".to_string()),
         (
-            "memstack.resource.type".to_string(),
+            "agistack.resource.type".to_string(),
             "sky-cua-chromium-profile".to_string(),
         ),
         ("agistack.test".to_string(), label.clone()),

@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use memstack_core::ports::{CoreError, CoreResult, EmailMessage, EmailSender};
+use agistack_core::ports::{CoreError, CoreResult, EmailMessage, EmailSender};
 
 /// Process-local email sink: appends each sent [`EmailMessage`] to a `Vec` the
 /// test can inspect. Never fails (mirrors a healthy MTA accepting the envelope).
@@ -62,7 +62,7 @@ mod tests {
 
     fn msg() -> EmailMessage {
         EmailMessage {
-            from: "MemStack <no-reply@memstack.ai>".into(),
+            from: "AGI Stack <no-reply@agistack.ai>".into(),
             to: vec!["alice@example.com".into()],
             subject: "You're invited".into(),
             body_text: "Join the project".into(),
@@ -92,7 +92,7 @@ mod tests {
         let sender = InMemoryEmailSender::new();
         block_on(sender.send(&msg())).unwrap();
         let sent = sender.sent().unwrap();
-        assert_eq!(sent[0].from, "MemStack <no-reply@memstack.ai>");
+        assert_eq!(sent[0].from, "AGI Stack <no-reply@agistack.ai>");
         assert_eq!(sent[0].body_text, "Join the project");
         assert_eq!(
             sent[0].body_html.as_deref(),

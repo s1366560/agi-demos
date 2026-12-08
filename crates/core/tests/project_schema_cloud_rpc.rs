@@ -1,4 +1,4 @@
-use memstack_core::project_schema::{
+use agistack_core::project_schema::{
     cloud_rpc::{
         CloudSchemaHistoryPage, CloudSchemaHistoryQuery, CloudSchemaProtocolError,
         CloudSchemaReceipt, CloudSchemaReceiptQuery, CloudSchemaReplaceRequest,

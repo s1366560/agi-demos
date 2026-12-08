@@ -4,7 +4,7 @@
 //! ([`InMemoryObjectStore`]) expose **identical observable behaviour** — body
 //! round-trip, `stat` size/content-type, prefix `list` ordering, and
 //! delete-then-`get` → `None` — against a real S3-compatible endpoint. In dev
-//! that is the same MinIO the Python backend uses (`memstack-minio`).
+//! that is the same MinIO the Python backend uses (`agistack-minio`).
 //!
 //! It is *gated*: set `S3_TEST_ENDPOINT` (default `http://localhost:9000`) plus
 //! `S3_TEST_ACCESS_KEY` / `S3_TEST_SECRET_KEY` (default `minioadmin`). If the
@@ -16,9 +16,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use memstack_adapters_mem::InMemoryObjectStore;
-use memstack_core::ports::ObjectStore;
-use memstack_storage_s3::{connect, S3ObjectStore};
+use agistack_adapters_mem::InMemoryObjectStore;
+use agistack_core::ports::ObjectStore;
+use agistack_storage_s3::{connect, S3ObjectStore};
 
 fn endpoint() -> String {
     std::env::var("S3_TEST_ENDPOINT").unwrap_or_else(|_| "http://localhost:9000".to_string())

@@ -1,6 +1,6 @@
 use crate::host::{tool_err, Backend, BridgeEndpoint, BrowserToolHost};
 use crate::protocol::OnCdpEventParams;
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;

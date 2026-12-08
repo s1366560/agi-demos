@@ -1,4 +1,4 @@
-//! `memstack-mcp`: unified concurrent Rust MCP client supporting stdio,
+//! `agistack-mcp`: unified concurrent Rust MCP client supporting stdio,
 //! Streamable HTTP, and WebSocket transports with live `tools/list_changed` resync.
 
 pub mod http_ws;

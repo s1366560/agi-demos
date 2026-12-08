@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use memstack_core::ports::{CoreError, CoreResult};
+use agistack_core::ports::{CoreError, CoreResult};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};

@@ -4,8 +4,8 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
-use memstack_core::ports::{CoreError, CoreResult};
-use memstack_sandbox_local::{LocalSandboxRunner, SandboxPolicy};
+use agistack_core::ports::{CoreError, CoreResult};
+use agistack_sandbox_local::{LocalSandboxRunner, SandboxPolicy};
 use serde::Deserialize;
 use serde_json::json;
 

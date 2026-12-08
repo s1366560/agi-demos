@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use agistack_core::model::Memory;
+use agistack_core::ports::{CoreError, CoreResult, MemoryRepository};
 use async_trait::async_trait;
-use memstack_core::model::Memory;
-use memstack_core::ports::{CoreError, CoreResult, MemoryRepository};
 
 /// A `HashMap`-backed repository. Project-scoped queries filter on `project_id`,
 /// preserving the multi-tenancy invariant the Python repositories enforce.
@@ -58,8 +58,8 @@ impl MemoryRepository for InMemoryMemoryRepository {
         &self,
         project_id: &str,
         memory_id: Option<&str>,
-    ) -> CoreResult<Box<dyn memstack_core::ports::legacy_memory::LegacyMemoryWriteLease>> {
-        use memstack_core::ports::legacy_memory::{
+    ) -> CoreResult<Box<dyn agistack_core::ports::legacy_memory::LegacyMemoryWriteLease>> {
+        use agistack_core::ports::legacy_memory::{
             LegacyMemoryScope, LegacyMemoryWriteError, LocalMemoryWriteLease,
         };
         if let Some(id) = memory_id {

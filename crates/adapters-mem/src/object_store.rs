@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use memstack_core::ports::{CoreError, CoreResult, ObjectMeta, ObjectStore};
+use agistack_core::ports::{CoreError, CoreResult, ObjectMeta, ObjectStore};
 
 /// Process-local blob store: `key -> (bytes, content_type)`.
 #[derive(Default)]

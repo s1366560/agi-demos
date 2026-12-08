@@ -1,7 +1,7 @@
 //! All 7 DSH-compatible civil-time scheduling primitives with DST-safe resolution:
 //! `after`, `at`, `every`, `daily`, `weekly`, `cron`, and `rrule`.
 //!
-//! DST Policy (matching DeepSeek Harness & MemStack):
+//! DST Policy (matching DeepSeek Harness & AGI Stack):
 //! - Spring-forward gap (non-existent wall-clock time): skip that calendar day.
 //! - Fall-back fold (ambiguous wall-clock time): choose the earliest UTC instant.
 

@@ -1,7 +1,7 @@
 //! 4-byte little-endian length framing over the helper socket, mirroring the
 //! observed reference transport (8 MiB cap included).
 
-use memstack_core::{CoreError, CoreResult};
+use agistack_core::{CoreError, CoreResult};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Hard per-frame cap, matching the reference client's 8 MiB guard.

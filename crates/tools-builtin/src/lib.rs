@@ -1,5 +1,5 @@
-//! `memstack-tools-builtin`: unified, zero-stub first-party tool catalog shared
-//! byte-for-byte across local desktop, headless CLI, cloud host, and `memstack-execd`.
+//! `agistack-tools-builtin`: unified, zero-stub first-party tool catalog shared
+//! byte-for-byte across local desktop, headless CLI, cloud host, and `agistack-execd`.
 
 pub mod exec_tools;
 pub mod fs_tools;
@@ -10,9 +10,9 @@ pub mod presenters;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agistack_core::ports::{CoreError, CoreResult, GraphStore, MemoryRepository, ToolHost};
+use agistack_core::tool_definition::ToolDefinition;
 use async_trait::async_trait;
-use memstack_core::ports::{CoreError, CoreResult, GraphStore, MemoryRepository, ToolHost};
-use memstack_core::tool_definition::ToolDefinition;
 use serde_json::json;
 
 pub use presenters::BuiltinToolPresenter;

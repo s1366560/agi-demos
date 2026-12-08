@@ -1,4 +1,4 @@
-use memstack_core::agent::{
+use agistack_core::agent::{
     session::{SessionEventPayload, SessionLog, TeamTaskSnapshot, TeamTaskStatus::*},
     team_task_board::TeamTaskBoard,
 };

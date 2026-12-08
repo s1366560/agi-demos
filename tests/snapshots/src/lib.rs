@@ -1,1 +1,1 @@
-//! Placeholder lib target for the `memstack-snapshots` integration test crate.
+//! Placeholder lib target for the `agistack-snapshots` integration test crate.

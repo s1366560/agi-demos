@@ -1,4 +1,4 @@
-//! `memstack-api`: unified Axum HTTP + multiplexed WebSocket RPC server with
+//! `agistack-api`: unified Axum HTTP + multiplexed WebSocket RPC server with
 //! automatic `ts-rs` TypeScript contract export.
 
 pub mod contracts;
@@ -13,16 +13,16 @@ pub use state::ApiState;
 mod tests {
     use std::sync::Arc;
 
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use memstack_adapters_mem::InMemorySessionPersistence;
-    use memstack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
-    use memstack_core::agent::session::{
+    use agistack_adapters_mem::InMemorySessionPersistence;
+    use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
+    use agistack_core::agent::session::{
         CompactStreamFrame, ContentBlock, DerivedModelMessage, EpochHeader, StopReason,
     };
-    use memstack_core::ports::CoreResult;
-    use memstack_harness::{HarnessConfig, HarnessRuntime};
-    use memstack_runtime::Context;
+    use agistack_core::ports::CoreResult;
+    use agistack_harness::{HarnessConfig, HarnessRuntime};
+    use agistack_runtime::Context;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
     use super::*;

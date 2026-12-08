@@ -1,7 +1,7 @@
 //! Wait for browser-observed load state using the current document identity.
 use std::time::Duration;
 
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
 use serde_json::{json, Value};
 
 use crate::host::{tool_err, Backend, BridgeEndpoint, BrowserToolHost};

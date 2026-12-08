@@ -1,4 +1,4 @@
-//! `memstack-lsp`: closed 4-operation stdio LSP client with workspace containment.
+//! `agistack-lsp`: closed 4-operation stdio LSP client with workspace containment.
 
 pub mod client;
 pub mod framing;

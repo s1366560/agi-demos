@@ -1,4 +1,4 @@
-use memstack_core::knowledge::{
+use agistack_core::knowledge::{
     index::{IndexSource, IndexedVector},
     processing::ProcessingSource,
     similarity::rank_index_vectors,

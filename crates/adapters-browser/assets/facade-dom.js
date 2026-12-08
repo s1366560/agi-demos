@@ -1,4 +1,4 @@
-async function memstackDomOperation(request) {
+async function agistackDomOperation(request) {
   const { operation, args = [] } = request;
   const visible = element => {
     const style = getComputedStyle(element);
@@ -153,7 +153,7 @@ async function memstackDomOperation(request) {
     };
     if (document.body) walk(document.body);
     if (truncated) lines.push('[snapshot truncated]');
-    globalThis.__memstackFacadeRefs = refs;
+    globalThis.__agistackFacadeRefs = refs;
     return lines.join('\n');
   };
   if (operation === 'playwright.domSnapshot' || operation === 'dom_cua.get_visible_dom' || operation === 'ax.get') return snapshot();
@@ -186,7 +186,7 @@ async function memstackDomOperation(request) {
     });
   }
   if (['ax.setValue', 'ax.selectText', 'ax.performSecondaryAction'].includes(operation)) {
-    const element = globalThis.__memstackFacadeRefs?.[args[0]];
+    const element = globalThis.__agistackFacadeRefs?.[args[0]];
     if (!element?.isConnected) throw new Error('stale accessibility index');
     if (operation === 'ax.setValue') { fill(element, String(args[1])); return; }
     if (operation === 'ax.performSecondaryAction') {
@@ -210,7 +210,7 @@ async function memstackDomOperation(request) {
   }
   if (operation.startsWith('dom_cua.')) {
     const options = args[0] ?? {};
-    const element = options.node_id === undefined ? document.activeElement : globalThis.__memstackFacadeRefs?.[Number(options.node_id)];
+    const element = options.node_id === undefined ? document.activeElement : globalThis.__agistackFacadeRefs?.[Number(options.node_id)];
     if (!element?.isConnected) throw new Error('stale DOM node id');
     if (operation === 'dom_cua.downloadMedia') return mediaSource(element);
     if (operation === 'dom_cua.click' || operation === 'dom_cua.double_click') { element.click(); if (operation.endsWith('double_click')) { element.click(); element.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); } return; }
@@ -332,7 +332,7 @@ async function memstackDomOperation(request) {
     for (const asset of assets) byKind[asset.kind] = (byKind[asset.kind] ?? 0) + 1;
     const inlineSvgs = descendants(document, 'svg').map((svg, i) => ({ id: String(i), markup: svg.outerHTML, name: svg.id || `svg-${i}` }));
     const inventory = { id: crypto.randomUUID(), pageUrl: location.href, assets, inlineSvgs, summary: { byKind, totalCount: assets.length, inlineSvgCount: inlineSvgs.length } };
-    globalThis.__memstackAssetInventory = inventory;
+    globalThis.__agistackAssetInventory = inventory;
     return inventory;
   }
   throw new Error(`unsupported DOM operation: ${operation}`);

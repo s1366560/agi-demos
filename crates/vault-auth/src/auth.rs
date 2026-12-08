@@ -1,5 +1,5 @@
 //! Clean multi-tenant authentication, HMAC-SHA256 session tokens, RBAC,
-//! `ms_sk_` API key hashing/verification, and OAuth 2.0 PKCE S256 helpers.
+//! `as_sk_` API key hashing/verification, and OAuth 2.0 PKCE S256 helpers.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use hmac::{Hmac, Mac};
@@ -127,7 +127,7 @@ pub struct MintedApiKey {
     pub key_hash: String,
 }
 
-/// Mint a new `ms_sk_` API key returning its one-time plaintext, prefix, and SHA-256 hash.
+/// Mint a new `as_sk_` API key returning its one-time plaintext, prefix, and SHA-256 hash.
 pub fn mint_api_key() -> MintedApiKey {
     let plaintext_once = generate_api_key();
     let key_prefix = plaintext_once
@@ -183,7 +183,7 @@ mod tests {
         let claims = AuthClaims {
             user_id: "u1".into(),
             tenant_id: "t1".into(),
-            email: "admin@memstack.ai".into(),
+            email: "admin@agistack.ai".into(),
             role: TenantRole::Member,
             session_id: "us-1".into(),
             issued_at_secs: 1000,
@@ -209,7 +209,7 @@ mod tests {
 
         let key = mint_api_key();
         assert!(verify_api_key_hash(&key.plaintext_once, &key.key_hash));
-        assert!(!verify_api_key_hash("ms_sk_wrong", &key.key_hash));
+        assert!(!verify_api_key_hash("as_sk_wrong", &key.key_hash));
 
         let (verifier, challenge) = generate_pkce_pair();
         assert!(verify_pkce_s256(&verifier, &challenge));

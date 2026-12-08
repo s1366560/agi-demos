@@ -3,8 +3,8 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use memstack_core::{agent::spill::MAX_BLOB_BYTES, ports::ObjectStore};
-use memstack_storage_s3::{
+use agistack_core::{agent::spill::MAX_BLOB_BYTES, ports::ObjectStore};
+use agistack_storage_s3::{
     connect,
     prepared_spill_objects::{PreparedSpillObjects, PutSpillObject},
 };

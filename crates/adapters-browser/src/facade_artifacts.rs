@@ -7,7 +7,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, oneshot, watch};
 
@@ -358,7 +358,7 @@ impl<E: BridgeEndpoint> BrowserToolHost<E> {
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
                     if *receiver.borrow_and_update() {
-                        return Ok::<(), memstack_core::ports::CoreError>(());
+                        return Ok::<(), agistack_core::ports::CoreError>(());
                     }
                     receiver
                         .changed()

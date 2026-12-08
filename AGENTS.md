@@ -2,7 +2,7 @@
 
 Guidance for AI coding assistants working in this repository.
 
-**MemStack** -- Unified Rust Agent Runtime and Memory Cloud Platform. Single Rust workspace + single React 19 SPA (`apps/web`) + thin Electron shell (`apps/desktop`).
+**AGI Stack** -- Unified Rust Agent Runtime and Memory Cloud Platform. Single Rust workspace + single React 19 SPA (`apps/web`) + thin Electron shell (`apps/desktop`).
 
 > `CLAUDE.md` and `GEMINI.md` are symlinks to this file -- edit here only.
 
@@ -19,21 +19,21 @@ Guidance for AI coding assistants working in this repository.
 
 ```bash
 make init          # Install JS dependencies for apps/web and apps/desktop
-make build         # Build memstack-host, memstack-execd, apps/web, and apps/desktop
-make dev           # Start memstack-host --profile cloud on 127.0.0.1:8000
+make build         # Build agistack-host, agistack-execd, apps/web, and apps/desktop
+make dev           # Start agistack-host --profile cloud on 127.0.0.1:8000
 make dev-web       # Start Vite dev server on :3000 (proxying :8000)
 make dev-desktop   # Build Rust host + web bundle and launch thin Electron shell
 make headless      # Run a headless CLI turn against local SQLite storage
 make test          # Run full Rust workspace tests (including ts-rs export) + Web tests
 make lint          # Run rustfmt --check, strict clippy -D warnings, and TS typecheck
-make wasm          # Verify memstack-core and memstack-runtime on wasm32-unknown-unknown
+make wasm          # Verify agistack-core and agistack-runtime on wasm32-unknown-unknown
 make bench         # Run compiled latency and RSS benchmarks against hard budgets
 make ci            # Run complete CI verification gate
 ```
 
 ## Architecture
 
-One Rust core, four runtime profiles (`memstack-host --profile cloud|desktop|headless|acp`), one web SPA shared 1:1 across browser and desktop.
+One Rust core, four runtime profiles (`agistack-host --profile cloud|desktop|headless|acp`), one web SPA shared 1:1 across browser and desktop.
 
 ```
 crates/
@@ -59,10 +59,10 @@ crates/
 └── adapters-cua/      # Computer-use adapter
 
 apps/
-├── host/              # Single unified Rust binary: memstack-host --profile cloud|desktop|headless|acp
-├── execd/             # Static Rust MCP stdio sandbox execution daemon: memstack-execd
+├── host/              # Single unified Rust binary: agistack-host --profile cloud|desktop|headless|acp
+├── execd/             # Static Rust MCP stdio sandbox execution daemon: agistack-execd
 ├── web/               # Single React 19 + Vite + TypeScript + Zustand SPA (<100 KB gzipped JS)
-└── desktop/           # Thin Electron shell (<300 LoC) spawning memstack-host on 127.0.0.1:0
+└── desktop/           # Thin Electron shell (<300 LoC) spawning agistack-host on 127.0.0.1:0
 
 profiles/              # Declarative YAML runtime profiles (cloud, desktop, headless) and agent presets (presets/builtins.yaml)
 tests/
@@ -76,7 +76,7 @@ tests/
 2. **Three Canonical Wire Frames**: WebSocket traffic between `crates/api` and `apps/web` uses strictly `session_event`, `stream_frame`, and `projection` (plus terminal `error`), all strictly exported via `ts-rs` to `apps/web/src/generated/`.
 3. **Compaction Safety**: Stage-2 compaction (`select_balanced_compaction_span`) MUST preserve leading `SystemMessage` (`nodes[0]`) and use realistic image token metering (`>= 1200` tokens) plus `AnchoredTokenMeter`.
 4. **Tool Pipeline & Recovery**: Every guard denial, cancellation, or error runs through `ToolPresenter` and `post_policies`; aborted or crashed turns synthesize error `ToolResult` entries via `recover_orphaned_tool_calls`; `SupervisorPort::review` always receives real bounded `TranscriptEntry` slices.
-5. **Desktop Security**: Local credentials stay exclusively in `ApplicationCredentialVault` (never add OS keychain / `keyring` / Secret Service dependencies). `apps/desktop` spawns `memstack-host --profile desktop --bind 127.0.0.1:0` with a one-shot CSPRNG `MEMSTACK_IPC_SECRET` injected strictly via `webRequest.onBeforeSendHeaders`, with `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true`.
+5. **Desktop Security**: Local credentials stay exclusively in `ApplicationCredentialVault` (never add OS keychain / `keyring` / Secret Service dependencies). `apps/desktop` spawns `agistack-host --profile desktop --bind 127.0.0.1:0` with a one-shot CSPRNG `AGISTACK_IPC_SECRET` injected strictly via `webRequest.onBeforeSendHeaders`, with `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true`.
 6. **Zero Clippy Exemptions**: `cargo clippy --workspace --all-targets -- -D warnings` MUST pass cleanly with zero `-A clippy::await_holding_lock` or similar suppressions.
 
 ## Frontend Rules (`apps/web`)

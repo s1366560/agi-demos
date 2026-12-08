@@ -1,14 +1,14 @@
 //! Unified REST/RPC HTTP routes for cloud, desktop, and headless hosts.
 
+use agistack_core::model::Memory;
+use agistack_runtime::SchedulePort;
+use agistack_vault_auth::{sign_session_token, AuthClaims, TenantRole};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use memstack_core::model::Memory;
-use memstack_runtime::SchedulePort;
-use memstack_vault_auth::{sign_session_token, AuthClaims, TenantRole};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tower_http::cors::{Any, CorsLayer};
@@ -80,7 +80,7 @@ async fn ipc_guard(
 ) -> Response {
     let auth_hdr = headers.get("authorization").and_then(|v| v.to_str().ok());
     let ipc_hdr = headers
-        .get("x-memstack-ipc-secret")
+        .get("x-agistack-ipc-secret")
         .and_then(|v| v.to_str().ok());
     if !state.authorize_ipc(auth_hdr, ipc_hdr, None) {
         return (

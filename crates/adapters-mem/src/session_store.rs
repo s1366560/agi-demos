@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use agistack_core::agent::session::{SessionEventEnvelope, SessionPersistencePort};
+use agistack_core::{CoreError, CoreResult};
 use async_trait::async_trait;
-use memstack_core::agent::session::{SessionEventEnvelope, SessionPersistencePort};
-use memstack_core::{CoreError, CoreResult};
 
 #[derive(Debug, Default)]
 pub struct InMemorySessionPersistence {
@@ -68,8 +68,8 @@ impl SessionPersistencePort for InMemorySessionPersistence {
 
 #[cfg(test)]
 mod tests {
+    use agistack_core::agent::session::{SessionEventPayload, SessionLog};
     use futures::executor::block_on;
-    use memstack_core::agent::session::{SessionEventPayload, SessionLog};
 
     use super::*;
 

@@ -1,5 +1,5 @@
-//! `memstack-storage-sqlite`: single-file embedded SQLite storage bundle for
-//! MemStack desktop and local headless profiles.
+//! `agistack-storage-sqlite`: single-file embedded SQLite storage bundle for
+//! AGI Stack desktop and local headless profiles.
 
 pub mod memory_graph;
 pub mod schema;
@@ -9,7 +9,7 @@ pub mod spill_store;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use memstack_core::ports::{CoreError, CoreResult};
+use agistack_core::ports::{CoreError, CoreResult};
 use rusqlite::Connection;
 
 pub use memory_graph::{SqliteGraphStore, SqliteMemoryStore, SqliteVectorIndex};
@@ -73,13 +73,13 @@ impl SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memstack_core::agent::session::{
+    use agistack_core::agent::session::{
         ContentBlock, MessageSource, SessionEventPayload, SessionLog, SessionPersistencePort,
         SurfaceOp, TurnEndReason,
     };
-    use memstack_core::agent::spill::SpillStorePort;
-    use memstack_core::model::{GraphEntity, Relationship};
-    use memstack_core::ports::{GraphStore, VectorIndexPort};
+    use agistack_core::agent::spill::SpillStorePort;
+    use agistack_core::model::{GraphEntity, Relationship};
+    use agistack_core::ports::{GraphStore, VectorIndexPort};
 
     #[test]
     fn zero_copy_segment_fork_fts5_spill_vector_and_graph_share_one_file() {
@@ -197,7 +197,7 @@ mod tests {
             graph
                 .upsert_entity(GraphEntity {
                     uuid: "e1".into(),
-                    name: "MemStack".into(),
+                    name: "AGI Stack".into(),
                     entity_type: "System".into(),
                     summary: "Unified Rust engine".into(),
                     project_id: "proj-1".into(),
@@ -226,7 +226,7 @@ mod tests {
                     source_uuid: "e1".into(),
                     target_uuid: "e2".into(),
                     relation_type: "USES".into(),
-                    fact: "MemStack uses SQLite".into(),
+                    fact: "AGI Stack uses SQLite".into(),
                     score: 1.0,
                     project_id: "proj-1".into(),
                     created_at_ms: 12,

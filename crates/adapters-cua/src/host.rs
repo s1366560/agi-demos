@@ -3,13 +3,13 @@ use crate::{
     catalog::*,
     client::{CuaCallContext, CuaClient},
 };
-use async_trait::async_trait;
-use memstack_core::{
+use agistack_core::{
     agent::types::MediaAttachment,
     ports::{ToolHost, ToolResult},
     tool_definition::ToolDefinition,
     CoreError, CoreResult,
 };
+use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 

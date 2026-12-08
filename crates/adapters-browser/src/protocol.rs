@@ -415,11 +415,11 @@ mod tests {
     fn ensure_tab_group_wire_names_are_camel_case() {
         let params = EnsureTabGroupParams {
             key: "run-1".into(),
-            title: "MemStack Agent".into(),
+            title: "AGI Stack Agent".into(),
             color: None,
         };
         let wire = serde_json::to_value(&params).unwrap();
-        assert_eq!(wire, json!({"key": "run-1", "title": "MemStack Agent"}));
+        assert_eq!(wire, json!({"key": "run-1", "title": "AGI Stack Agent"}));
         let result: EnsureTabGroupResult = serde_json::from_value(json!({"groupId": 9})).unwrap();
         assert_eq!(result.group_id, 9);
     }

@@ -16,7 +16,7 @@ const executable = process.env.AGISTACK_NATIVE_CHROMIUM;
 const family = process.env.AGISTACK_NATIVE_BROWSER_FAMILY ?? 'chrome';
 if (!['chrome', 'edge'].includes(family)) throw new Error('invalid native browser family');
 if (!executable) throw new Error('set AGISTACK_NATIVE_CHROMIUM to the signed Chrome/Edge executable');
-const scratch = await mkdtemp(join(tmpdir(), 'memstack-hidden-chromium-'));
+const scratch = await mkdtemp(join(tmpdir(), 'agistack-hidden-chromium-'));
 const extension = join(scratch, 'extension');
 await mkdir(extension);
 async function transpile(directory, relative = '') {

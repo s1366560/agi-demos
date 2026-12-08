@@ -5,16 +5,16 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
-use memstack_core::agent::ptc::{
+use agistack_core::agent::ptc::{
     PtcQuota, PtcRequest, PtcRuntimePort, PtcToolCallRecord, ToolPtcDispatch,
 };
-use memstack_core::agent::session::SessionLog;
-use memstack_core::agent::spill::SpillStorePort;
-use memstack_core::agent::spill_tools::{SessionSpillTools, SpillReadAuthority};
-use memstack_core::agent::tool_pipeline::{ToolExecutionPipeline, ToolStep};
-use memstack_core::ports::{CoreError, CoreResult, ToolHost, ToolResult};
-use memstack_core::tool_definition::ToolDefinition;
+use agistack_core::agent::session::SessionLog;
+use agistack_core::agent::spill::SpillStorePort;
+use agistack_core::agent::spill_tools::{SessionSpillTools, SpillReadAuthority};
+use agistack_core::agent::tool_pipeline::{ToolExecutionPipeline, ToolStep};
+use agistack_core::ports::{CoreError, CoreResult, ToolHost, ToolResult};
+use agistack_core::tool_definition::ToolDefinition;
+use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
 

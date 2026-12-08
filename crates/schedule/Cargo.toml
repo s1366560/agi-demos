@@ -1,5 +1,5 @@
 [package]
-name = "memstack-schedule"
+name = "agistack-schedule"
 description = "Shared deterministic civil-time scheduling for cloud and desktop automation."
 edition.workspace = true
 version.workspace = true

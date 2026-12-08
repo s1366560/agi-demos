@@ -19,10 +19,10 @@ use wasmtime::{
     Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap,
 };
 
-use memstack_core::agent::{
+use agistack_core::agent::{
     cap_ptc_output, PtcOutcome, PtcRequest, PtcRuntimePort, PtcToolCallRecord, PtcToolInvoker,
 };
-use memstack_core::ports::{CoreError, CoreResult};
+use agistack_core::ports::{CoreError, CoreResult};
 
 const QUICKJS_PTC_WASM: &[u8] = include_bytes!("../assets/quickjs-ng-ptc.wasm");
 const EPOCH_TICK_MS: u64 = 5;

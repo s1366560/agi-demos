@@ -1,4 +1,4 @@
-//! `memstack-sandbox-local`: OS-confined local command execution with strict
+//! `agistack-sandbox-local`: OS-confined local command execution with strict
 //! environment allowlisting and process-tree cleanup.
 
 pub mod confinement;

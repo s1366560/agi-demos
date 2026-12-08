@@ -1,4 +1,4 @@
-//! CLI argument parsing for `memstack-host --profile cloud|desktop|headless|acp`.
+//! CLI argument parsing for `agistack-host --profile cloud|desktop|headless|acp`.
 
 use std::path::PathBuf;
 
@@ -48,7 +48,7 @@ impl HostCli {
         let mut profile = HostProfile::Headless;
         let mut bind = None;
         let mut workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let mut data_dir = workspace.join(".memstack-data");
+        let mut data_dir = workspace.join(".agistack-data");
         let mut web_dist = None;
         let mut prompt = None;
         let mut session_id = "default-session".to_string();

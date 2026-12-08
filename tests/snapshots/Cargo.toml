@@ -1,5 +1,5 @@
 [package]
-name = "memstack-snapshots"
+name = "agistack-snapshots"
 description = "End-to-end recorded session snapshot integration tests across core, harness, SQLite, QuickJS PTC, and builtin tools."
 edition.workspace = true
 version.workspace = true
@@ -8,11 +8,11 @@ rust-version.workspace = true
 publish = false
 
 [dev-dependencies]
-memstack-core = { path = "../../crates/core" }
-memstack-harness = { path = "../../crates/harness" }
-memstack-storage-sqlite = { path = "../../crates/storage-sqlite" }
-memstack-ptc-wasm = { path = "../../crates/ptc-wasm" }
-memstack-tools-builtin = { path = "../../crates/tools-builtin" }
+agistack-core = { path = "../../crates/core" }
+agistack-harness = { path = "../../crates/harness" }
+agistack-storage-sqlite = { path = "../../crates/storage-sqlite" }
+agistack-ptc-wasm = { path = "../../crates/ptc-wasm" }
+agistack-tools-builtin = { path = "../../crates/tools-builtin" }
 async-trait.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

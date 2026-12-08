@@ -29,12 +29,12 @@ function resolveRepoRoot(): string {
 }
 
 function resolveHostBinary(): string {
-  const fromEnv = process.env.MEMSTACK_HOST_BIN;
+  const fromEnv = process.env.AGISTACK_HOST_BIN;
   if (fromEnv && fs.existsSync(fromEnv)) {
     return fromEnv;
   }
 
-  const exe = process.platform === 'win32' ? 'memstack-host.exe' : 'memstack-host';
+  const exe = process.platform === 'win32' ? 'agistack-host.exe' : 'agistack-host';
   const repoRoot = resolveRepoRoot();
   const candidates = [
     path.join(process.resourcesPath ?? '', exe),
@@ -49,12 +49,12 @@ function resolveHostBinary(): string {
   }
 
   throw new Error(
-    `memstack-host binary not found. Build it with "cargo build -p memstack-host" or set MEMSTACK_HOST_BIN.`,
+    `agistack-host binary not found. Build it with "cargo build -p agistack-host" or set AGISTACK_HOST_BIN.`,
   );
 }
 
 function resolveWebDist(): string | null {
-  const fromEnv = process.env.MEMSTACK_WEB_DIST;
+  const fromEnv = process.env.AGISTACK_WEB_DIST;
   if (fromEnv && fs.existsSync(fromEnv)) {
     return fromEnv;
   }
@@ -75,8 +75,8 @@ function resolveWebDist(): string | null {
 
 function spawnHost(ipcSecret: string): Promise<HostHandshake> {
   const hostBin = resolveHostBinary();
-  const dataDir = process.env.MEMSTACK_DATA_DIR || path.join(app.getPath('userData'), 'memstack');
-  const workspace = process.env.MEMSTACK_WORKSPACE || process.cwd();
+  const dataDir = process.env.AGISTACK_DATA_DIR || path.join(app.getPath('userData'), 'agistack');
+  const workspace = process.env.AGISTACK_WORKSPACE || process.cwd();
   const webDist = resolveWebDist();
 
   const args = [
@@ -97,7 +97,7 @@ function spawnHost(ipcSecret: string): Promise<HostHandshake> {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
-      MEMSTACK_IPC_SECRET: ipcSecret,
+      AGISTACK_IPC_SECRET: ipcSecret,
     },
   });
   hostProcess = child;
@@ -108,13 +108,13 @@ function spawnHost(ipcSecret: string): Promise<HostHandshake> {
       if (!settled) {
         settled = true;
         stopHost();
-        reject(new Error('Timed out waiting for memstack-host readiness handshake'));
+        reject(new Error('Timed out waiting for agistack-host readiness handshake'));
       }
     }, 15_000);
 
     if (child.stderr) {
       child.stderr.on('data', (chunk: Buffer) => {
-        process.stderr.write(`[memstack-host] ${chunk.toString()}`);
+        process.stderr.write(`[agistack-host] ${chunk.toString()}`);
       });
     }
 
@@ -122,14 +122,14 @@ function spawnHost(ipcSecret: string): Promise<HostHandshake> {
       if (!settled) {
         settled = true;
         clearTimeout(timeout);
-        reject(new Error(`memstack-host exited before ready (code=${code}, signal=${signal})`));
+        reject(new Error(`agistack-host exited before ready (code=${code}, signal=${signal})`));
       }
     });
 
     if (!child.stdout) {
       settled = true;
       clearTimeout(timeout);
-      reject(new Error('memstack-host stdout pipe unavailable'));
+      reject(new Error('agistack-host stdout pipe unavailable'));
       return;
     }
 
@@ -175,7 +175,7 @@ function attachIpcSecretInjector(port: number, ipcSecret: string): void {
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
     const requestHeaders = {
       ...details.requestHeaders,
-      'X-MemStack-IPC-Secret': ipcSecret,
+      'X-AgiStack-IPC-Secret': ipcSecret,
     };
     callback({ requestHeaders });
   });
@@ -187,7 +187,7 @@ function createWindow(handshake: HostHandshake): void {
     height: 860,
     minWidth: 960,
     minHeight: 620,
-    title: 'MemStack',
+    title: 'AGI Stack',
     backgroundColor: '#0c1018',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -197,7 +197,7 @@ function createWindow(handshake: HostHandshake): void {
     },
   });
 
-  const targetUrl = process.env.MEMSTACK_WEB_DEV_URL || handshake.url;
+  const targetUrl = process.env.AGISTACK_WEB_DEV_URL || handshake.url;
   void win.loadURL(targetUrl);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -248,7 +248,7 @@ app.whenReady().then(async () => {
       }
     });
   } catch (err) {
-    process.stderr.write(`[memstack-desktop] startup failed: ${String(err)}\n`);
+    process.stderr.write(`[agistack-desktop] startup failed: ${String(err)}\n`);
     stopHost();
     app.exit(1);
   }

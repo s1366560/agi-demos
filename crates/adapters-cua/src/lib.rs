@@ -1,6 +1,6 @@
 //! Desktop computer-use adapter: JSON-RPC client for the `cua-helper` process
 //! plus the agent-facing [`ToolHost`]. Contract documented in
-//! `docs/cua/memstack-computer-use-replication-plan.md`.
+//! `docs/cua/agistack-computer-use-replication-plan.md`.
 
 mod ax_tree;
 mod catalog;
@@ -27,4 +27,4 @@ pub use host::{validate_tool_input, CuaToolEffect, CuaToolHost};
 
 /// Wire protocol version negotiated during the `ping` handshake. Must match the
 /// helper's `ipcProtocolVersion`; bump both on any contract change.
-pub const IPC_PROTOCOL_VERSION: &str = "MemstackComputerUseIPC-3";
+pub const IPC_PROTOCOL_VERSION: &str = "AgiStackComputerUseIPC-3";

@@ -1,5 +1,5 @@
 [package]
-name = "memstack-lsp"
+name = "agistack-lsp"
 description = "Closed 4-operation stdio Language Server Protocol (LSP) host with workspace containment and crash recovery."
 edition.workspace = true
 version.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-memstack-core = { path = "../core" }
+agistack-core = { path = "../core" }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use memstack_core::tool_definition::ToolDefinition;
+use agistack_core::tool_definition::ToolDefinition;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;

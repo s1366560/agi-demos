@@ -3,7 +3,7 @@
 //! Subprocesses start from `env_clear()` and receive ONLY explicitly allowlisted
 //! non-secret variables plus caller-provided overrides. Host credentials such as
 //! `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `DATABASE_URL`,
-//! and `MEMSTACK_*` are never inherited.
+//! and `AGISTACK_*` are never inherited.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,7 +70,7 @@ mod tests {
             ("ANTHROPIC_API_KEY", "sk-ant-secret"),
             ("AWS_SECRET_ACCESS_KEY", "aws-secret"),
             ("DATABASE_URL", "postgres://user:pass@host/db"),
-            ("MEMSTACK_SECRET_KEY", "top-secret"),
+            ("AGISTACK_SECRET_KEY", "top-secret"),
         ];
         let scrubbed = build_scrubbed_env(host, &[], &BTreeMap::new());
         assert_eq!(
@@ -82,6 +82,6 @@ mod tests {
         assert!(!scrubbed.contains_key("ANTHROPIC_API_KEY"));
         assert!(!scrubbed.contains_key("AWS_SECRET_ACCESS_KEY"));
         assert!(!scrubbed.contains_key("DATABASE_URL"));
-        assert!(!scrubbed.contains_key("MEMSTACK_SECRET_KEY"));
+        assert!(!scrubbed.contains_key("AGISTACK_SECRET_KEY"));
     }
 }

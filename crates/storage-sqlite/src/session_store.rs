@@ -8,11 +8,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
-use memstack_core::agent::session::{
+use agistack_core::agent::session::{
     ContentBlock, SessionEventEnvelope, SessionEventPayload, SessionPersistencePort, SessionSeq,
 };
-use memstack_core::ports::{CoreError, CoreResult};
+use agistack_core::ports::{CoreError, CoreResult};
+use async_trait::async_trait;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

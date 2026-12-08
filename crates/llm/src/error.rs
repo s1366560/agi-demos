@@ -1,7 +1,7 @@
 //! Canonical LLM error normalization so compaction recovery and retries react
 //! to stable protocol codes instead of provider-specific prose.
 
-use memstack_core::ports::CoreError;
+use agistack_core::ports::CoreError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LlmErrorCode {
@@ -84,7 +84,7 @@ pub fn aborted_error() -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memstack_core::agent::compaction_seam::is_context_overflow_error;
+    use agistack_core::agent::compaction_seam::is_context_overflow_error;
 
     #[test]
     fn context_overflow_classification_triggers_core_compaction_recovery() {

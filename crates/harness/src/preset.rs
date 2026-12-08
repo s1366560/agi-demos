@@ -59,8 +59,8 @@ impl AgentPreset {
     pub fn fallback_default() -> Self {
         Self {
             id: "builtin:all-access".into(),
-            name: "memstack".into(),
-            display_name: "MemStack".into(),
+            name: "agistack".into(),
+            display_name: "AGI Stack".into(),
             model: "inherit".into(),
             temperature: Some(0.2),
             max_tokens: Some(8192),
@@ -71,7 +71,7 @@ impl AgentPreset {
             max_spawn_depth: 6,
             enabled: true,
             metadata: BTreeMap::new(),
-            system_prompt: "You are MemStack, a unified engineering agent. Use available tools deliberately, verify every change with executable checks, and keep answers concise.".into(),
+            system_prompt: "You are AGI Stack, a unified engineering agent. Use available tools deliberately, verify every change with executable checks, and keep answers concise.".into(),
         }
     }
 }

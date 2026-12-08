@@ -31,7 +31,7 @@ pub async fn ws_handler(
 ) -> impl IntoResponse {
     let auth_hdr = headers.get("authorization").and_then(|v| v.to_str().ok());
     let ipc_hdr = headers
-        .get("x-memstack-ipc-secret")
+        .get("x-agistack-ipc-secret")
         .and_then(|v| v.to_str().ok());
     if !state.authorize_ipc(auth_hdr, ipc_hdr, query.token.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -65,9 +65,9 @@ async fn handle_socket(socket: WebSocket, state: ApiState, initial_session: Opti
     let event_task = tokio::spawn(async move {
         while let Ok(ev) = broadcast_rx.recv().await {
             let sid = match &ev {
-                memstack_harness::HarnessEvent::SessionEvent { session_id, .. }
-                | memstack_harness::HarnessEvent::StreamFrame { session_id, .. }
-                | memstack_harness::HarnessEvent::Projection { session_id, .. } => session_id,
+                agistack_harness::HarnessEvent::SessionEvent { session_id, .. }
+                | agistack_harness::HarnessEvent::StreamFrame { session_id, .. }
+                | agistack_harness::HarnessEvent::Projection { session_id, .. } => session_id,
             };
             let allowed = {
                 let g = sub_for_events.lock().await;

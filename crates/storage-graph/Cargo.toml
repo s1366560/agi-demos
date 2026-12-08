@@ -1,5 +1,5 @@
 [package]
-name = "memstack-storage-graph"
+name = "agistack-storage-graph"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -20,11 +20,11 @@ license.workspace = true
 # (server). Its subgraph traversal delegates to the very same depth-bounded BFS
 # the other two tiers run, so structural results match across all three.
 [dependencies]
-memstack-core = { path = "../core" }
+agistack-core = { path = "../core" }
 async-trait.workspace = true
 neo4rs = "0.8"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-memstack-adapters-mem = { path = "../adapters-mem" }
+agistack-adapters-mem = { path = "../adapters-mem" }
 futures.workspace = true

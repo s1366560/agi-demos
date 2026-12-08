@@ -1,4 +1,4 @@
-# MemStack Cloud Profile — multi-tenant server deployment
+# AGI Stack Cloud Profile — multi-tenant server deployment
 profile: cloud
 host:
   bind: "0.0.0.0:8000"
@@ -17,7 +17,7 @@ storage:
 
 sandbox:
   mode: docker
-  default_image: "memstack/execd:latest"
+  default_image: "agistack/execd:latest"
   cap_drop: ["ALL"]
   no_new_privileges: true
   pids_limit: 512
@@ -25,7 +25,7 @@ sandbox:
 
 auth:
   mode: multi_tenant_jwt_and_api_key
-  api_key_prefix: "ms_sk_"
+  api_key_prefix: "as_sk_"
 
 harness:
   default_preset: "builtin:all-access"

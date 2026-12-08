@@ -9,17 +9,17 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use async_trait::async_trait;
-use futures::StreamExt;
-use memstack_core::agent::loop_driver::{
+use agistack_core::agent::loop_driver::{
     LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
 };
-use memstack_core::agent::session::{
+use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, StopReason,
     TokenUsage, ToolCallSpec,
 };
-use memstack_core::ports::{CoreError, CoreResult};
-use memstack_core::tool_definition::ToolDefinition;
+use agistack_core::ports::{CoreError, CoreResult};
+use agistack_core::tool_definition::ToolDefinition;
+use async_trait::async_trait;
+use futures::StreamExt;
 use serde_json::{json, Value};
 
 use crate::config::{LlmProviderConfig, ProviderKind, DEFAULT_CONNECT_TIMEOUT_SECS};

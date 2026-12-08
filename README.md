@@ -1,13 +1,13 @@
-# MemStack
+# AGI Stack
 
-**MemStack** is a unified Rust agent runtime, persistent memory engine, and knowledge-graph control plane designed to run identically across **Cloud**, **Desktop**, **Headless CLI**, and **ACP** profiles from a single compiled binary (`memstack-host`).
+**AGI Stack** is a unified Rust agent runtime, persistent memory engine, and knowledge-graph control plane designed to run identically across **Cloud**, **Desktop**, **Headless CLI**, and **ACP** profiles from a single compiled binary (`agistack-host`).
 
 ## Highlights
 
-- **Single Unified Rust Core**: One workspace covering domain logic, microkernel DI (`memstack-runtime`), native multi-provider streaming LLM adapters (`memstack-llm`), unified session harness (`memstack-harness`), single-file SQLite + greenfield 15-table PostgreSQL storage, QuickJS-NG WASM programmatic tool calling (`run_code`), OS-confined sandboxing (`bwrap` + Landlock LSM / Seatbelt), MCP, LSP, and Axum HTTP/WebSocket RPC.
+- **Single Unified Rust Core**: One workspace covering domain logic, microkernel DI (`agistack-runtime`), native multi-provider streaming LLM adapters (`agistack-llm`), unified session harness (`agistack-harness`), single-file SQLite + greenfield 15-table PostgreSQL storage, QuickJS-NG WASM programmatic tool calling (`run_code`), OS-confined sandboxing (`bwrap` + Landlock LSM / Seatbelt), MCP, LSP, and Axum HTTP/WebSocket RPC.
 - **Portable Wasm32 Core**: `crates/core` and `crates/runtime` compile cleanly to `wasm32-unknown-unknown` with zero OS or async-runtime lock-in.
 - **Zero Wire-Contract Drift**: All REST DTOs and the 3 canonical WebSocket frames (`session_event`, `stream_frame`, `projection`) are exported directly from Rust to `apps/web/src/generated/` via `ts-rs` and verified in CI.
-- **Single Lightweight Frontend (`apps/web`) + Thin Electron Shell (`apps/desktop`)**: React 19 + Vite + Zustand SPA (~82 KB gzipped JS) shared 1:1 between browser and desktop, backed by a `<300`-line Electron launcher communicating over loopback (`127.0.0.1:0`) with a one-shot CSPRNG `MEMSTACK_IPC_SECRET`.
+- **Single Lightweight Frontend (`apps/web`) + Thin Electron Shell (`apps/desktop`)**: React 19 + Vite + Zustand SPA (~82 KB gzipped JS) shared 1:1 between browser and desktop, backed by a `<300`-line Electron launcher communicating over loopback (`127.0.0.1:0`) with a one-shot CSPRNG `AGISTACK_IPC_SECRET`.
 - **Agent-First Architecture**: Subjective routing (`AutoBroker`) and doom-loop supervision (`LlmSupervisor`) execute via structured tool calls with audit logging rather than hardcoded text heuristics.
 - **Real Executable Verification**: Recorded end-to-end snapshot scenarios (`tests/snapshots`) and compiled latency + Linux `VmRSS` budget benchmarks (`tests/bench`).
 
@@ -45,7 +45,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Services started: PostgreSQL 16, Redis 7, MinIO (`pgsty/minio`), and `memstack-host --profile cloud` serving both the API and static web console on port `8000`. Enable optional Neo4j graph backing with `docker compose --profile graph up`.
+Services started: PostgreSQL 16, Redis 7, MinIO (`pgsty/minio`), and `agistack-host --profile cloud` serving both the API and static web console on port `8000`. Enable optional Neo4j graph backing with `docker compose --profile graph up`.
 
 ## Verification Commands
 
@@ -59,4 +59,4 @@ make ci          # Full CI gate including <500 KB gzipped JS bundle check
 
 ## Historical Archive
 
-The pre-unification multi-runtime codebase (Python/FastAPI + Ray + dual frontends) is preserved immutably under the git tag `archive/pre-rust-unification`.
+The pre-unification multi-runtime codebase (Python/FastAPI + Ray + dual frontends) is preserved immutably on branch `archive/legacy-main` and under the git tag `archive/pre-rust-unification`.

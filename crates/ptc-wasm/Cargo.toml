@@ -1,5 +1,5 @@
 [package]
-name = "memstack-ptc-wasm"
+name = "agistack-ptc-wasm"
 description = "Zero-ambient-authority QuickJS-NG WASM Programmatic Tool Calling (PTC) runtime."
 edition.workspace = true
 version.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-memstack-core = { path = "../core" }
+agistack-core = { path = "../core" }
 async-trait.workspace = true
 futures.workspace = true
 serde.workspace = true

@@ -79,8 +79,8 @@ pub(super) fn decode_response(raw: &[u8], id: u64) -> Result<Value, CuaError> {
         .cloned()
         .ok_or_else(|| CuaError::InvalidResponse("missing result".into()))
 }
-impl From<memstack_core::CoreError> for CuaError {
-    fn from(error: memstack_core::CoreError) -> Self {
+impl From<agistack_core::CoreError> for CuaError {
+    fn from(error: agistack_core::CoreError) -> Self {
         Self::Unreachable(error.to_string())
     }
 }

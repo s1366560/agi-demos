@@ -1,6 +1,6 @@
 //! Secure browser handoff exercised through real Chromium, with non-secret fixture values.
-use memstack_adapters_browser::{facade, BridgeWsClient, BrowserToolHost};
-use memstack_core::ports::ToolHost;
+use agistack_adapters_browser::{facade, BridgeWsClient, BrowserToolHost};
+use agistack_core::ports::ToolHost;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 #[cfg(unix)]

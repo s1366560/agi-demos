@@ -3,16 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
-use memstack_core::model::{
+use agistack_core::model::{
     GraphEntity, GraphExport, GraphStats, GraphStatsScope, Memory, Relationship, Subgraph,
 };
-use memstack_core::ports::legacy_memory::{
+use agistack_core::ports::legacy_memory::{
     LegacyMemoryScope, LegacyMemoryWriteLease, LocalMemoryWriteLease,
 };
-use memstack_core::ports::{
+use agistack_core::ports::{
     CoreError, CoreResult, GraphStore, MemoryRepository, ScoredId, VectorIndexPort,
 };
+use async_trait::async_trait;
 use petgraph::graph::DiGraph;
 use rusqlite::{params, Connection, OptionalExtension};
 

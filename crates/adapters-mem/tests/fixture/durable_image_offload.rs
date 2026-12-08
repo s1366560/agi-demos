@@ -1,9 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use async_trait::async_trait;
-use futures::executor::block_on;
-use memstack_adapters_mem::InMemorySessionPersistence;
-use memstack_core::{
+use agistack_adapters_mem::InMemorySessionPersistence;
+use agistack_core::{
     agent::{
         image_offload::{offload_session_images, ImageOffloadAuthority, ImageOffloadRequest},
         session::{
@@ -13,6 +11,8 @@ use memstack_core::{
     },
     CoreError, CoreResult,
 };
+use async_trait::async_trait;
+use futures::executor::block_on;
 
 struct Images {
     checks: AtomicUsize,

@@ -1,7 +1,7 @@
 //! Declarative tool-owned `ToolPresenter` producing `ToolCardView` cards
 //! (`Diff`, `Terminal`, `Search`, `Generic`) for the unified React UI.
 
-use memstack_core::agent::tool_pipeline::{ToolCardView, ToolPresenter};
+use agistack_core::agent::tool_pipeline::{ToolCardView, ToolPresenter};
 use serde_json::Value;
 
 #[derive(Debug, Default, Clone, Copy)]

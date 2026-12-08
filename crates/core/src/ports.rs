@@ -553,8 +553,8 @@ pub trait ContainerRuntime: Send + Sync {
 /// `wasm32`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailMessage {
-    /// RFC 5322 sender address (e.g. `"MemStack <no-reply@memstack.ai>"` or a
-    /// bare `"no-reply@memstack.ai"`).
+    /// RFC 5322 sender address (e.g. `"AGI Stack <no-reply@agistack.ai>"` or a
+    /// bare `"no-reply@agistack.ai"`).
     pub from: String,
     /// One or more recipient addresses.
     pub to: Vec<String>,

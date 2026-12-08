@@ -1,24 +1,24 @@
 //! Recorded end-to-end architectural snapshot scenarios covering the unified
-//! Rust MemStack stack: Harness + SQLite + Spill + QuickJS PTC + Builtin Tools
+//! Rust AGI Stack stack: Harness + SQLite + Spill + QuickJS PTC + Builtin Tools
 //! + Presenters + Zero-Copy Fork + Team DAG.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use memstack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
-use memstack_core::agent::projections::SessionProjectionRegistry;
-use memstack_core::agent::session::{
+use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
+use agistack_core::agent::projections::SessionProjectionRegistry;
+use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, DerivedModelMessage, EpochHeader, SessionEventPayload,
     SessionLog, SessionPersistencePort, StopReason, TeamTaskSnapshot, TeamTaskStatus, TokenUsage,
     ToolCallSpec, TurnEndReason,
 };
-use memstack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolCardView, ToolExecutionPipeline};
-use memstack_core::ports::CoreResult;
-use memstack_harness::{HarnessConfig, HarnessRuntime, PresetCatalog};
-use memstack_ptc_wasm::WasmtimePtcRuntime;
-use memstack_storage_sqlite::SqliteStore;
-use memstack_tools_builtin::{BuiltinToolsHost, CONCURRENCY_SAFE_BUILTIN_TOOLS};
+use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolCardView, ToolExecutionPipeline};
+use agistack_core::ports::CoreResult;
+use agistack_harness::{HarnessConfig, HarnessRuntime, PresetCatalog};
+use agistack_ptc_wasm::WasmtimePtcRuntime;
+use agistack_storage_sqlite::SqliteStore;
+use agistack_tools_builtin::{BuiltinToolsHost, CONCURRENCY_SAFE_BUILTIN_TOOLS};
+use async_trait::async_trait;
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -62,7 +62,7 @@ async fn snapshot_01_live_streaming_tools_presenters_and_sqlite_replay_parity() 
     let dir = tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("README.txt"),
-        "MemStack unified Rust core\n",
+        "AGI Stack unified Rust core\n",
     )
     .unwrap();
 

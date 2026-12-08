@@ -1,158 +1,42 @@
-# Copilot Instructions for MemStack
+# Copilot Instructions for AGI Stack
 
-MemStack is an Enterprise AI Memory Cloud Platform with a Python backend (FastAPI) and React frontend, following **DDD + Hexagonal Architecture**.
+**AGI Stack** is a unified Rust Agent Runtime and Memory Cloud Platform. Single Rust workspace (`crates/*`, `apps/host`, `apps/execd`) + single React 19 SPA (`apps/web`) + thin Electron shell (`apps/desktop`).
+
+See `AGENTS.md` for the full set of working principles and architectural invariants.
 
 ## Commands
 
 ### Development
 ```bash
-make init          # First-time setup (install deps + start infra + init DB)
-make dev           # Start all backend services (API + workers)
-make dev-web       # Start frontend (separate terminal)
-make status        # Check service status
-make dev-stop      # Stop all services
+make init          # Install JS dependencies for apps/web and apps/desktop
+make build         # Build agistack-host, agistack-execd, apps/web, and apps/desktop
+make dev           # Start agistack-host --profile cloud on 127.0.0.1:8000
+make dev-web       # Start Vite dev server on :3000 (proxying :8000)
+make dev-desktop   # Build Rust host + web bundle and launch thin Electron shell
+make headless      # Run a headless CLI turn against local SQLite storage
 ```
 
-### Testing
+### Verification
 ```bash
-make test                    # Run all tests
-make test-unit               # Unit tests only (fast)
-make test-integration        # Integration tests only
-make test-coverage           # With coverage report (80%+ target)
-
-# Single test file
-uv run pytest src/tests/unit/test_memory_service.py -v
-
-# Single test function
-uv run pytest src/tests/unit/test_memory_service.py::TestMemoryService::test_create_memory_success -v
-
-# By marker
-uv run pytest src/tests/ -m "unit" -v
-```
-
-### Code Quality
-```bash
-make format        # Format all code (ruff + eslint)
-make lint          # Lint all code
-make check         # format + lint + test
-```
-
-### Database Migrations
-```bash
-PYTHONPATH=. uv run alembic revision --autogenerate -m "description"
-PYTHONPATH=. uv run alembic upgrade head
-PYTHONPATH=. uv run alembic downgrade -1
+make lint          # cargo fmt --check, strict clippy -D warnings, and TS typecheck
+make wasm          # Verify agistack-core and agistack-runtime on wasm32-unknown-unknown
+make test          # Full Rust workspace tests (with ts-rs export) + Web Vitest
+make bench         # Compiled latency and Linux VmRSS budget benchmarks
+make ci            # Full CI gate including <500 KB gzipped JS budget
 ```
 
 ## Architecture
 
-```
-src/
-├── domain/              # Core business logic (no external deps)
-│   ├── model/          # Entities, value objects
-│   └── ports/          # Repository/service interfaces
-├── application/         # Orchestration layer
-│   ├── services/       # Application services
-│   └── use_cases/      # Business use cases
-├── infrastructure/      # External implementations
-│   ├── adapters/
-│   │   ├── primary/    # Web API (FastAPI routers)
-│   │   └── secondary/  # Repositories, external APIs
-│   ├── agent/          # 4-layer Agent system (see below)
-│   ├── llm/            # LiteLLM client
-│   └── graph/          # Knowledge graph (Neo4j)
-└── configuration/       # Config + DI container
-
-Agent 4-Layer Architecture (runs on Ray Actors; entry: src/agent_actor_worker.py)
-L4 Agent      ReAct loop: SessionProcessor (Think -> Act -> Observe), DoomLoopDetector, CostTracker
-L3 SubAgent   Specialized agents: Orchestrator -> Router (semantic) -> Executor
-L2 Skill      Declarative tool compositions with keyword/semantic/hybrid triggers
-L1 Tool       Atomic capabilities (Terminal, Desktop, WebSearch/Scrape, Plan, HITL, Sandbox MCP...)
-Routing: DIRECT_SKILL -> SUBAGENT -> PLAN_MODE -> REACT_LOOP (confidence-scored).
-
-web/src/
-├── components/         # React components
-├── stores/             # Zustand state management
-├── services/           # API clients
-└── pages/              # Page components
-```
-
-### Key Entry Points
-- **API**: `src/infrastructure/adapters/primary/web/main.py`
-- **Config**: `src/configuration/config.py`
-- **DI Container**: `src/configuration/di_container.py`
-- **Agent Core**: `src/infrastructure/agent/core/react_agent.py`
-- **Ray Worker**: `src/agent_actor_worker.py`
+- **Rust Core (`crates/*`)**: `core` + `runtime` (both `wasm32-unknown-unknown` clean), `llm`, `harness`, `storage-sqlite`, `storage-pg`, `storage-s3`, `storage-graph`, `sandbox-local`, `sandbox-docker`, `tools-builtin`, `mcp`, `lsp`, `ptc-wasm`, `vault-auth`, `schedule`, `api`, `adapters-{mem,browser,cua}`.
+- **Binaries**: `apps/host` (`agistack-host --profile cloud|desktop|headless|acp`) and `apps/execd` (`agistack-execd` static MCP stdio sandbox daemon).
+- **Frontend (`apps/web`)**: Single React 19 + Vite + Zustand SPA consuming `ts-rs` generated DTOs from `@/generated/*` and streaming over the 3 canonical WebSocket frames (`session_event`, `stream_frame`, `projection`).
+- **Desktop Shell (`apps/desktop`)**: Thin Electron shell spawning `agistack-host --profile desktop --bind 127.0.0.1:0` with a one-shot CSPRNG `AGISTACK_IPC_SECRET` injected via `webRequest.onBeforeSendHeaders`.
 
 ## Key Conventions
 
-### Python Backend
-- **Line length**: 100 characters, use `ruff` for formatting
-- **Async everywhere**: All database/HTTP operations must be async
-- **Domain models**: Use `@dataclass(kw_only=True)` for entities, `@dataclass(frozen=True)` for value objects
-- **Repository pattern**: Interfaces in `domain/ports/`, implementations in `infrastructure/adapters/secondary/`
-- **Multi-tenancy**: Always scope queries by `project_id` or `tenant_id`
-
-### TypeScript Frontend
-- **Zustand stores**: When selecting multiple values, use `useShallow` to avoid infinite re-render loops:
-  ```tsx
-  // ✅ Correct
-  import { useShallow } from 'zustand/react/shallow';
-  const { value1, value2 } = useStore(useShallow((state) => ({ value1: state.value1, value2: state.value2 })));
-  
-  // ❌ Wrong - causes infinite loop
-  const { value1, value2 } = useStore((state) => ({ value1: state.value1, value2: state.value2 }));
-  ```
-
-### Database Migrations
-- **Never modify database directly** - always use Alembic migrations
-- **Always use `--autogenerate`** then review the generated migration
-- Modify models in `src/infrastructure/adapters/secondary/persistence/models.py` first
-
-### Testing
-- Use `@pytest.mark.unit` for unit tests, `@pytest.mark.integration` for integration tests
-- Tests use `asyncio_mode = "auto"` - no need for `@pytest.mark.asyncio`
-- Key fixtures: `db_session`, `test_user`, `test_project_db`, `authenticated_client`
-
-### Streaming Error Handling (WebSocket transport)
-- Agent events stream over WebSocket at `/agent/ws` (migrated off SSE); see `unifiedEventService.ts`
-- LLM rate limit errors (429) are retryable - backend emits `retry` events consumed via the `onRetry` handler
-- Frontend should keep `isStreaming: true` during retries, only stop on fatal errors
-
-## Core Domain Concepts
-
-- **Episodes**: Discrete interactions containing content and metadata
-- **Memories**: Semantic memory extracted from episodes, stored in Neo4j
-- **Entities**: Real-world objects with attributes and relationships
-- **Projects**: Multi-tenant isolation units with independent knowledge graphs
-- **API Keys**: Format `ms_sk_` + 64 hex chars, stored as SHA256 hash
-
-## Tech Stack
-
-- **Backend**: Python 3.12+, FastAPI, SQLAlchemy 2.0+, PostgreSQL 16+, Redis 7+, Neo4j 5.26+
-- **Workflow**: asyncio + Ray Actors (dev mode via `make ray-up-dev`)
-- **LLM**: LiteLLM (supports Gemini, Dashscope, Deepseek, OpenAI, Anthropic)
-- **Frontend**: React 19+, TypeScript, Vite, Ant Design, Zustand
-- **Testing**: pytest, Vitest, Playwright
-
-## Default Credentials (after `make dev`)
-
-- Admin: `admin@memstack.ai` / `adminpassword`
-- User: `user@memstack.ai` / `userpassword`
-
-## Service URLs
-
-- API: http://localhost:8000
-- Swagger: http://localhost:8000/docs
-- Frontend: http://localhost:3000
-
-## Design Context
-
-The canonical product/design spec lives in [`PRODUCT.md`](../PRODUCT.md) (Users, Brand Personality, Aesthetic Direction, Design Principles, Component Patterns, color/spacing/shadow tokens, accessibility). Refer to it directly to avoid drift; the summary below is only a quick orientation.
-
-- **Audience**: Enterprise developers orchestrating multi-layer agent systems (Tool -> Skill -> SubAgent -> Agent)
-- **Aesthetic**: Dark mission-control (primary) with a preserved light mode. Dark surfaces `#080c12` / `#0d121a` / `#111720` / `#151c27`, border `#242d3a`, text `#e7edf6`, muted `#8996a9`. Cyan `#38D6FF` accent (light mode uses `#0E7490` for WCAG AA contrast). Inter typography.
-- **Tokens**: All colors, radii, control heights, and shadows live in [`web/src/theme/tokens.ts`](../web/src/theme/tokens.ts) — the single source of truth. `index.css` `@theme` and `theme/antdTheme.ts` derive from it; a Vitest sync test (`web/src/test/theme/tokenSync.test.ts`) guards against drift. Dark values are shimmed via a `.dark {}` palette block that redefines the Tailwind `blue-*` ramp to the cyan ramp — new code should use the `primary`/`panel`/`text`/`muted`/`border` tokens rather than `blue-*` utilities.
-- **Principle**: Clarity and zero visual noise first. Radius 6px (controls) / 8px (cards, panels); `rounded-full` reserved for status dots, mode pills, and filter chips. Control heights 28 (sm) / 32 (default) / 36 (lg). Status colors: success `#35D399`, warning `#F0B35A`, error `#FF6978`.
-- **No hardcoded hex in TSX**: The `memstack/no-hardcoded-hex` ESLint rule (see `web/eslint-rules/no-hardcoded-hex.mjs`) blocks hex literals in components; use tokens or `useThemeColor`/`resolveThemeColor`. Domain-specific fixed colors (xterm, Cytoscape graph, 3D hex mesh, A2UI) are allowListed.
-- **Accessibility**: WCAG 2.1 AA; `color-scheme` set on `html`/`html.dark`, `<meta name="theme-color">` synced per theme; visible focus rings via `focus-visible`; `touch-action: manipulation`; modals/drawers use `overscroll-behavior: contain`. Respect `prefers-reduced-motion`.
+- **Agent First**: Subjective routing (`AutoBroker`) and loop supervision (`LlmSupervisor`) must use structured tool calls with audit logging, never regex/keyword heuristics.
+- **Zero Clippy Exemptions**: `cargo clippy --workspace --all-targets -- -D warnings` must pass without `-A clippy::await_holding_lock` or similar suppressions.
+- **Desktop Security**: Store local credentials strictly in `ApplicationCredentialVault` (never add OS keychain / `keyring` dependencies).
+- **API Keys**: Format `as_sk_` + 64 lowercase hex chars, stored as SHA-256 hash.
+- **Zustand Selectors**: Always wrap object selectors in `useShallow` (`import { useShallow } from 'zustand/react/shallow'`) and avoid creating fresh `[]`/`{}` literals inside selectors.
+- **Style**: No emojis in code, docs, or commit messages. Use Conventional Commit subjects (`feat(...)`, `fix(...)`, `refactor(...)`, `chore(...)`).

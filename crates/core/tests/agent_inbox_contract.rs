@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use memstack_core::agent::inbox::{AgentInbox, InboxDisposition, InboxLane, InboxScope};
+use agistack_core::agent::inbox::{AgentInbox, InboxDisposition, InboxLane, InboxScope};
 
 fn scope(tenant: &str, project: &str, account: &str, session: &str, run: &str) -> InboxScope {
     InboxScope::from_authorized_run(tenant, project, account, session, run).unwrap()

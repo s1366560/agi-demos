@@ -1,4 +1,4 @@
-//! Event-sourced agent orchestration primitives for MemStack.
+//! Event-sourced agent orchestration primitives for AGI Stack.
 
 pub mod compaction;
 pub mod compaction_seam;

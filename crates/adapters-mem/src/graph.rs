@@ -5,7 +5,7 @@
 //! §6.3, decision 4): on the server the same port is Neo4j (`neo4rs`, future F8),
 //! on device SQLite relational tables (`agistack-adapters-device`), here plain
 //! maps. All three share the one [`GraphStore`] contract and the same pure ranking
-//! math in [`memstack_core::graph`], so query *scores* match across tiers — only
+//! math in [`agistack_core::graph`], so query *scores* match across tiers — only
 //! the storage/traversal substrate differs.
 //!
 //! Traversal uses `petgraph`: [`subgraph`](InMemoryGraphStore::subgraph) builds a
@@ -20,10 +20,10 @@ use async_trait::async_trait;
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::Direction;
 
-use memstack_core::model::{
+use agistack_core::model::{
     GraphEntity, GraphExport, GraphStats, GraphStatsScope, Relationship, Subgraph,
 };
-use memstack_core::ports::{CoreError, CoreResult, GraphStore};
+use agistack_core::ports::{CoreError, CoreResult, GraphStore};
 
 /// Entities keyed by `(project_id, uuid)` and relationships keyed by `uuid`.
 /// Keying entities by project keeps tenants isolated: no traversal or search ever

@@ -10,8 +10,8 @@
 //!    crate reads the same `$2b$`/`$2a$` modular-crypt hashes `passlib`/`bcrypt`
 //!    write, so a password hash produced by Python verifies here unchanged. Like
 //!    Python, a malformed stored hash yields `false` (never a panic).
-//! 2. [`generate_api_key`] — `ms_sk_` + `hex(32 random bytes)` from the OS CSPRNG,
-//!    identical in shape to Python's `f"ms_sk_{secrets.token_bytes(32).hex()}"`.
+//! 2. [`generate_api_key`] — `as_sk_` + `hex(32 random bytes)` from the OS CSPRNG,
+//!    identical in shape to Python's `f"as_sk_{secrets.token_bytes(32).hex()}"`.
 //!    The raw key is returned once; the caller stores only its SHA-256 (done in
 //!    `adapters-postgres`), exactly as Python does.
 //! 3. [`generate_urlsafe_token`] — URL-safe no-padding base64 over CSPRNG bytes,
@@ -51,9 +51,9 @@ pub fn hash_password(plain_password: &str) -> Result<String, SecretError> {
     bcrypt::hash(plain_password, 12).map_err(|e| SecretError(e.to_string()))
 }
 
-/// The `ms_sk_` prefix every MemStack API key carries (Python
+/// The `as_sk_` prefix every AGI Stack API key carries (Python
 /// `AuthService.generate_api_key`).
-pub const API_KEY_PREFIX: &str = "ms_sk_";
+pub const API_KEY_PREFIX: &str = "as_sk_";
 /// Python `_USER_CODE_ALPHABET`: excludes I/O/0/1 to avoid transcription ambiguity.
 pub const DEVICE_USER_CODE_ALPHABET: &str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 /// Python `_USER_CODE_LEN`.
@@ -71,8 +71,8 @@ fn fill_random(bytes: &mut [u8], purpose: &str) -> Result<(), SecretError> {
         .map_err(|err| SecretError(format!("failed to read OS CSPRNG for {purpose}: {err}")))
 }
 
-/// Mint a fresh API key: `ms_sk_` + 64 lowercase hex chars from 32 CSPRNG bytes.
-/// Shape-identical to Python `f"ms_sk_{secrets.token_bytes(32).hex()}"`. The
+/// Mint a fresh API key: `as_sk_` + 64 lowercase hex chars from 32 CSPRNG bytes.
+/// Shape-identical to Python `f"as_sk_{secrets.token_bytes(32).hex()}"`. The
 /// returned value is the *plaintext* key shown to the caller exactly once.
 pub fn try_generate_api_key() -> Result<String, SecretError> {
     let mut bytes = [0u8; 32];
@@ -85,8 +85,8 @@ pub fn try_generate_api_key() -> Result<String, SecretError> {
     Ok(key)
 }
 
-/// Mint a fresh API key: `ms_sk_` + 64 lowercase hex chars from 32 CSPRNG bytes.
-/// Shape-identical to Python `f"ms_sk_{secrets.token_bytes(32).hex()}"`. The
+/// Mint a fresh API key: `as_sk_` + 64 lowercase hex chars from 32 CSPRNG bytes.
+/// Shape-identical to Python `f"as_sk_{secrets.token_bytes(32).hex()}"`. The
 /// returned value is the *plaintext* key shown to the caller exactly once.
 pub fn generate_api_key() -> String {
     let mut bytes = [0u8; 32];
@@ -216,7 +216,7 @@ pub fn decrypt_secret(encrypted_text: &str, key_hex: &str) -> Result<String, Sec
     try_decrypt_python_aes256_gcm(encrypted_text, key_hex)
 }
 
-/// Compute lowercase hex SHA-256 digest (used for `ms_sk_` API key hashes).
+/// Compute lowercase hex SHA-256 digest (used for `as_sk_` API key hashes).
 pub fn sha256_hex(input: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(input);
@@ -362,10 +362,10 @@ mod unit {
     }
 
     #[test]
-    fn generated_key_has_ms_sk_shape() {
+    fn generated_key_has_as_sk_shape() {
         let k = try_generate_api_key().unwrap();
-        assert!(k.starts_with("ms_sk_"));
-        // ms_sk_ (6) + 64 hex chars.
+        assert!(k.starts_with("as_sk_"));
+        // as_sk_ (6) + 64 hex chars.
         assert_eq!(k.len(), 6 + 64);
         let hex = &k[6..];
         assert!(hex

@@ -19,10 +19,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use memstack_adapters_mem::InMemoryGraphStore;
-use memstack_core::model::{GraphEntity, GraphStatsScope, Relationship};
-use memstack_core::ports::GraphStore;
-use memstack_storage_graph::{connect, Neo4jGraphStore};
+use agistack_adapters_mem::InMemoryGraphStore;
+use agistack_core::model::{GraphEntity, GraphStatsScope, Relationship};
+use agistack_core::ports::GraphStore;
+use agistack_storage_graph::{connect, Neo4jGraphStore};
 use neo4rs::{query, Graph};
 
 fn env_or(key: &str, default: &str) -> String {

@@ -5,7 +5,7 @@
 //! `host.rs`). They share three seams:
 //!
 //! - **Cached isolated world** — element refs (`e12` from `browser_snapshot`)
-//!   resolve against the `window.__memstackSnapshotRefs` stash, which only
+//!   resolve against the `window.__agistackSnapshotRefs` stash, which only
 //!   survives because the host reuses one isolated world per tab frame
 //!   ([`BrowserToolHost::world_context`]).
 //! - **Virtual cursor** — `browser_click` awaits `moveMouse` before the real
@@ -26,7 +26,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
 
 use crate::host::{
     backend_of, required_tab_id, tool_err, Backend, BridgeEndpoint, BrowserToolHost,
@@ -51,7 +51,7 @@ const LOAD_EVENT_TIMEOUT: Duration = Duration::from_secs(15);
 /// below the 2000-char budget.
 const MAX_FIELD_CHARS: usize = 500;
 /// Tab-group title for agent-created tabs (one group per run).
-const AGENT_GROUP_TITLE: &str = "MemStack Agent";
+const AGENT_GROUP_TITLE: &str = "AGI Stack Agent";
 /// Group key used when the run wrapper did not inject `_run_id`.
 const DEFAULT_GROUP_KEY: &str = "default";
 
@@ -420,7 +420,7 @@ impl<E: BridgeEndpoint> BrowserToolHost<E> {
         let ref_literal = serde_json::to_string(ref_).unwrap_or_else(|_| "\"\"".to_string());
         let expression = format!(
             "(function () {{\
-                 var refs = window.__memstackSnapshotRefs;\
+                 var refs = window.__agistackSnapshotRefs;\
                  if (!refs) return null;\
                  var entry = refs.get({ref_literal});\
                  if (!entry) return null;\
@@ -824,7 +824,7 @@ fn valid_ref(ref_: &str) -> bool {
     ref_.len() >= 2 && ref_.starts_with('e') && ref_[1..].chars().all(|c| c.is_ascii_digit())
 }
 
-fn bad_ref_err(ref_: &str) -> memstack_core::ports::CoreError {
+fn bad_ref_err(ref_: &str) -> agistack_core::ports::CoreError {
     tool_err(format!(
         "invalid 'ref' format: {ref_:?} (expected a snapshot ref like \"e12\")"
     ))
@@ -893,7 +893,7 @@ mod tests {
         METHOD_EXECUTE_CDP, METHOD_GET_TABS, METHOD_MOVE_MOUSE, METHOD_TURN_ENDED,
         NOTIFY_ON_CDP_DETACH,
     };
-    use memstack_core::ports::{CoreError, ToolHost};
+    use agistack_core::ports::{CoreError, ToolHost};
 
     // ------------------------------------------------------------- helpers
 
@@ -1144,7 +1144,7 @@ mod tests {
         assert_eq!(lookups[0]["contextId"], 11);
         assert_eq!(lookups[0]["returnByValue"], false);
         let expression = lookups[0]["expression"].as_str().unwrap();
-        assert!(expression.contains("__memstackSnapshotRefs"));
+        assert!(expression.contains("__agistackSnapshotRefs"));
         assert!(expression.contains("\"e12\""));
 
         // Cursor moved to the element center with arrival wait...
@@ -1610,7 +1610,7 @@ mod tests {
         );
         assert_eq!(
             host.endpoint.params_of(METHOD_ENSURE_TAB_GROUP),
-            vec![json!({"key": "run-1", "title": "MemStack Agent"})]
+            vec![json!({"key": "run-1", "title": "AGI Stack Agent"})]
         );
         assert_eq!(
             host.endpoint.params_of(METHOD_ASSIGN_TAB),

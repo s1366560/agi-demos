@@ -1,7 +1,7 @@
 //! Adapter error type. Everything funnels into `CoreError::Tool` at the port
 //! boundary; structured kinds survive in the message prefix for the timeline.
 
-use memstack_core::CoreError;
+use agistack_core::CoreError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]

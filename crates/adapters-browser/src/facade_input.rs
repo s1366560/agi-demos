@@ -1,5 +1,5 @@
 use crate::host::{tool_err, Backend, BridgeEndpoint, BrowserToolHost};
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -465,7 +465,7 @@ impl<E: BridgeEndpoint> BrowserToolHost<E> {
         let index = value
             .as_u64()
             .ok_or_else(|| tool_err("focus requires an element index or null"))?;
-        self.facade_evaluate(backend, tab, format!("(() => {{ const e=globalThis.__memstackFacadeRefs?.[{index}]; if(!e || !e.isConnected) throw Error('stale accessibility index'); e.focus(); if(document.activeElement!==e && !e.shadowRoot?.activeElement) throw Error('element cannot receive focus'); }})()")).await?;
+        self.facade_evaluate(backend, tab, format!("(() => {{ const e=globalThis.__agistackFacadeRefs?.[{index}]; if(!e || !e.isConnected) throw Error('stale accessibility index'); e.focus(); if(document.activeElement!==e && !e.shadowRoot?.activeElement) throw Error('element cannot receive focus'); }})()")).await?;
         Ok(())
     }
 
@@ -482,7 +482,7 @@ impl<E: BridgeEndpoint> BrowserToolHost<E> {
             .as_u64()
             .or_else(|| value.get("element_index").and_then(Value::as_u64))
             .ok_or_else(|| tool_err("input requires an element index or point"))?;
-        let point = self.facade_evaluate(backend, tab, format!("(() => {{ const e=globalThis.__memstackFacadeRefs?.[{index}]; if(!e || !e.isConnected) throw Error('stale accessibility index'); e.scrollIntoView({{block:'center',inline:'center'}}); const r=e.getBoundingClientRect(); if(!r.width||!r.height) throw Error('element is not visible'); return {{x:r.x+r.width/2,y:r.y+r.height/2}}; }})()")).await?;
+        let point = self.facade_evaluate(backend, tab, format!("(() => {{ const e=globalThis.__agistackFacadeRefs?.[{index}]; if(!e || !e.isConnected) throw Error('stale accessibility index'); e.scrollIntoView({{block:'center',inline:'center'}}); const r=e.getBoundingClientRect(); if(!r.width||!r.height) throw Error('element is not visible'); return {{x:r.x+r.width/2,y:r.y+r.height/2}}; }})()")).await?;
         Ok((finite(&point, "x")?, finite(&point, "y")?))
     }
 }

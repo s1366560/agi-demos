@@ -1,7 +1,7 @@
 //! Export rendered content and observed assets into the trusted artifact root.
 use crate::host::{tool_err, Backend, BridgeEndpoint, BrowserToolHost};
+use agistack_core::ports::CoreResult;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use memstack_core::ports::CoreResult;
 use serde_json::{json, Value};
 use std::{
     io::Write,
@@ -233,7 +233,7 @@ impl<E: BridgeEndpoint> BrowserToolHost<E> {
         let folder = directory(input)?;
         if operation == "capability.pageAssets.bundle" {
             let started = Instant::now();
-            let inventory = self.facade_evaluate(backend,tab,format!("(() => {{const x=globalThis.__memstackAssetInventory;if(!x||x.id!=={}||x.pageUrl!==location.href)throw Error('asset inventory expired');return x}})()",args.first().and_then(|arg|arg.get("inventoryId")).unwrap_or(&Value::Null))).await?;
+            let inventory = self.facade_evaluate(backend,tab,format!("(() => {{const x=globalThis.__agistackAssetInventory;if(!x||x.id!=={}||x.pageUrl!==location.href)throw Error('asset inventory expired');return x}})()",args.first().and_then(|arg|arg.get("inventoryId")).unwrap_or(&Value::Null))).await?;
             let selected = inventory["assets"]
                 .as_array()
                 .ok_or_else(|| tool_err("asset inventory is invalid"))?

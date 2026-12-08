@@ -4,14 +4,14 @@
 
 use std::sync::Arc;
 
-use futures::executor::block_on;
-use memstack_adapters_mem::{
+use agistack_adapters_mem::{
     FixedClock, HashEmbedding, InMemoryMemoryRepository, InMemoryVectorIndex, StubLlm,
 };
-use memstack_core::ports::CoreResult;
-use memstack_core::{
+use agistack_core::ports::CoreResult;
+use agistack_core::{
     EmbeddingPort, Episode, Memory, MemoryRepository, MemoryService, SourceType, VectorIndexPort,
 };
+use futures::executor::block_on;
 
 fn episode(content: &str) -> Episode {
     Episode {
@@ -115,8 +115,8 @@ impl MemoryRepository for ReversingRepo {
         &self,
         project_id: &str,
         memory_id: Option<&str>,
-    ) -> CoreResult<Box<dyn memstack_core::ports::legacy_memory::LegacyMemoryWriteLease>> {
-        use memstack_core::ports::legacy_memory::{
+    ) -> CoreResult<Box<dyn agistack_core::ports::legacy_memory::LegacyMemoryWriteLease>> {
+        use agistack_core::ports::legacy_memory::{
             LegacyMemoryScope, LegacyMemoryWriteError, LocalMemoryWriteLease,
         };
         if let Some(id) = memory_id {

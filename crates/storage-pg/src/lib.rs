@@ -1,9 +1,9 @@
-//! `memstack-storage-pg`: clean greenfield 15-table PostgreSQL storage layer.
+//! `agistack-storage-pg`: clean greenfield 15-table PostgreSQL storage layer.
 
 pub mod memory_store;
 pub mod session_store;
 
-use memstack_core::ports::{CoreError, CoreResult};
+use agistack_core::ports::{CoreError, CoreResult};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 
@@ -13,7 +13,7 @@ pub use session_store::{PgSessionLease, PgSessionSearchHit, PgSessionStore};
 /// Static SQL for the 15-table clean greenfield Postgres schema.
 pub const INITIAL_SCHEMA_SQL: &str = include_str!("../migrations/0001_initial_schema.sql");
 
-/// Connection handle to the clean 15-table MemStack Postgres database.
+/// Connection handle to the clean 15-table AGI Stack Postgres database.
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,

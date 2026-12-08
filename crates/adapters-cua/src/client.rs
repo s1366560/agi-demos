@@ -609,7 +609,7 @@ impl CuaClient {
     pub(crate) async fn remember_observation(
         &self,
         observation: crate::coordinates::ObservationCoordinates,
-    ) -> memstack_core::CoreResult<()> {
+    ) -> agistack_core::CoreResult<()> {
         let connection = self
             .state
             .lock()
@@ -618,7 +618,7 @@ impl CuaClient {
             .filter(|c| c.alive.load(Ordering::Acquire))
             .cloned()
             .ok_or_else(|| {
-                memstack_core::CoreError::Tool("cua_snapshot_connection_closed".into())
+                agistack_core::CoreError::Tool("cua_snapshot_connection_closed".into())
             })?;
         if connection
             .generations
@@ -627,7 +627,7 @@ impl CuaClient {
             .get(&observation.context.session_id)
             != Some(&observation.input_generation)
         {
-            return Err(memstack_core::CoreError::Tool(
+            return Err(agistack_core::CoreError::Tool(
                 "cua_snapshot_input_generation_mismatch".into(),
             ));
         }
@@ -642,14 +642,14 @@ impl CuaClient {
         &self,
         context: &CuaCallContext,
         params: &mut Value,
-    ) -> memstack_core::CoreResult<()> {
+    ) -> agistack_core::CoreResult<()> {
         self.transform_action(context, params, true).await
     }
     pub(crate) async fn validate_observed_action(
         &self,
         context: &CuaCallContext,
         params: &mut Value,
-    ) -> memstack_core::CoreResult<()> {
+    ) -> agistack_core::CoreResult<()> {
         self.transform_action(context, params, false).await
     }
     async fn transform_action(
@@ -657,9 +657,9 @@ impl CuaClient {
         context: &CuaCallContext,
         params: &mut Value,
         consume: bool,
-    ) -> memstack_core::CoreResult<()> {
+    ) -> agistack_core::CoreResult<()> {
         let missing = || {
-            memstack_core::CoreError::Tool("cua_snapshot_missing: call computer_get_app_state before each action; every snapshot is single-use".into())
+            agistack_core::CoreError::Tool("cua_snapshot_missing: call computer_get_app_state before each action; every snapshot is single-use".into())
         };
         let connection = self
             .state
@@ -678,7 +678,7 @@ impl CuaClient {
         let mut observations = connection.observations.lock().await;
         let observation = observations.get(&context.session_id).ok_or_else(missing)?;
         if generation.as_ref() != Some(&observation.input_generation) {
-            return Err(memstack_core::CoreError::Tool(
+            return Err(agistack_core::CoreError::Tool(
                 "cua_snapshot_input_generation_mismatch".into(),
             ));
         }

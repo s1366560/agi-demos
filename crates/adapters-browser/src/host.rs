@@ -33,7 +33,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
-use memstack_core::ports::{CoreError, CoreResult, ToolHost};
+use agistack_core::ports::{CoreError, CoreResult, ToolHost};
 
 use crate::actions::{
     TOOL_CLAIM_TAB, TOOL_CLICK, TOOL_MARK_TAB, TOOL_NAVIGATE, TOOL_NEW_TAB, TOOL_SCROLL, TOOL_TYPE,
@@ -185,7 +185,7 @@ pub(crate) struct HostState {
     /// `executionContextId`. The world is created once and reused for
     /// snapshots and ref resolution (same-name `Page.createIsolatedWorld`
     /// calls do NOT reuse a world, so without this cache the
-    /// `window.__memstackSnapshotRefs` stash is lost).
+    /// `window.__agistackSnapshotRefs` stash is lost).
     pub(crate) worlds: Mutex<HashMap<(Backend, u64, String), u64>>,
     /// Tabs for which `Page.enable` was already sent (load/navigation events).
     pub(crate) page_enabled: Mutex<HashSet<(Backend, u64)>>,
@@ -565,7 +565,7 @@ impl<E: BridgeEndpoint> BrowserToolHost<E> {
 
     /// Get or create the cached isolated world for the tab's main frame,
     /// returning `(frameId, executionContextId)`. The world persists across
-    /// calls so the snapshot's `window.__memstackSnapshotRefs` stash stays
+    /// calls so the snapshot's `window.__agistackSnapshotRefs` stash stays
     /// resolvable by the action tools; the notification feeder invalidates
     /// the cache on context/navigation teardown.
     pub(crate) async fn world_context(
@@ -895,7 +895,7 @@ impl<E: BridgeEndpoint> BrowserToolHost<E> {
             .unwrap_or(DEFAULT_MAX_CHARS as u64) as usize;
 
         // The snapshot plan's evaluate step runs inside the *cached* isolated
-        // world so the `window.__memstackSnapshotRefs` stash it leaves behind
+        // world so the `window.__agistackSnapshotRefs` stash it leaves behind
         // stays resolvable by later action-tool calls.
         let plan = snapshot::build_snapshot_request(max_chars as u32);
         let (frame_id, context_id) = self.world_context(backend, tab_id).await?;
@@ -1333,7 +1333,7 @@ pub fn list_tool_metadata() -> Vec<Value> {
         }),
         json!({
             "name": TOOL_NEW_TAB,
-            "description": "Open a new background tab in the run's \"MemStack Agent\" \
+            "description": "Open a new background tab in the run's \"AGI Stack Agent\" \
                 tab group (mutating) and record an agent lease on it. Returns \
                 {tabId, groupId}.",
             "inputSchema": {

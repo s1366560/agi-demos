@@ -1,4 +1,4 @@
-use memstack_core::project_schema::ProjectSchemaDocument;
+use agistack_core::project_schema::ProjectSchemaDocument;
 use serde_json::Value;
 
 #[test]
@@ -20,7 +20,7 @@ fn shared_schema_snapshot_and_transition_fixtures() {
                 let expected = case["expected_revision"]
                     .as_u64()
                     .and_then(|revision| u32::try_from(revision).ok())
-                    .ok_or(memstack_core::project_schema::ProjectSchemaError::RevisionConflict)?;
+                    .ok_or(agistack_core::project_schema::ProjectSchemaError::RevisionConflict)?;
                 document.validate_successor(previous.as_ref(), expected)?;
             }
             let roundtrip = ProjectSchemaDocument::from_json(&document.to_value().to_string())?;

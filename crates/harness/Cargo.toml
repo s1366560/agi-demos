@@ -1,15 +1,15 @@
 [package]
-name = "memstack-harness"
-description = "Unified MemStack agent orchestration harness: SessionActor, CompositeToolHost (PTC + Spill), Agent-First Supervisor, YAML PresetLoader, Goal/Jobs/Team/Schedule services."
+name = "agistack-harness"
+description = "Unified AGI Stack agent orchestration harness: SessionActor, CompositeToolHost (PTC + Spill), Agent-First Supervisor, YAML PresetLoader, Goal/Jobs/Team/Schedule services."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-memstack-core = { path = "../core" }
-memstack-runtime = { path = "../runtime" }
-memstack-schedule = { path = "../schedule" }
+agistack-core = { path = "../core" }
+agistack-runtime = { path = "../runtime" }
+agistack-schedule = { path = "../schedule" }
 async-trait.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 futures.workspace = true
@@ -22,5 +22,5 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-memstack-adapters-mem = { path = "../adapters-mem" }
-memstack-ptc-wasm = { path = "../ptc-wasm" }
+agistack-adapters-mem = { path = "../adapters-mem" }
+agistack-ptc-wasm = { path = "../ptc-wasm" }

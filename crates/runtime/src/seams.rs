@@ -1,22 +1,22 @@
-//! The 12 real Capability Seams of MemStack.
+//! The 12 real Capability Seams of AGI Stack.
 //!
 //! Every seam binds a stable identifier to a real, behavior-bearing trait —
 //! zero nominal wrappers, zero CRUD-only facades, zero duplicated registries.
 //! Both cloud (`--profile cloud`) and desktop (`--profile desktop`) mount the
 //! exact same 12 seams with profile-selected concrete adapters.
 
-use async_trait::async_trait;
-use memstack_core::agent::compaction::CompactionSummarizerPort;
-use memstack_core::agent::doom_loop::SupervisorPort;
-use memstack_core::agent::loop_driver::SurfaceModelPort;
-use memstack_core::agent::ptc::PtcRuntimePort;
-use memstack_core::agent::session::{EpochHeader, SessionPersistencePort};
-use memstack_core::agent::spill::SpillStorePort;
-use memstack_core::agent::subagent::SubagentProvider;
-use memstack_core::agent::tool_pipeline::ApprovalPort;
-use memstack_core::ports::{
+use agistack_core::agent::compaction::CompactionSummarizerPort;
+use agistack_core::agent::doom_loop::SupervisorPort;
+use agistack_core::agent::loop_driver::SurfaceModelPort;
+use agistack_core::agent::ptc::PtcRuntimePort;
+use agistack_core::agent::session::{EpochHeader, SessionPersistencePort};
+use agistack_core::agent::spill::SpillStorePort;
+use agistack_core::agent::subagent::SubagentProvider;
+use agistack_core::agent::tool_pipeline::ApprovalPort;
+use agistack_core::ports::{
     ContainerRuntime, CoreResult, GraphStore, MemoryRepository, ToolHost, VectorIndexPort,
 };
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

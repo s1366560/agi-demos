@@ -1,13 +1,13 @@
 [package]
-name = "memstack-runtime"
-description = "Wasm32-clean Cordis-inspired microkernel for MemStack: Context, Fiber, Scope, reversible EffectStack, async next() Waterfall, Volatile<T>, and 12 typed Capability Seams."
+name = "agistack-runtime"
+description = "Wasm32-clean Cordis-inspired microkernel for AGI Stack: Context, Fiber, Scope, reversible EffectStack, async next() Waterfall, Volatile<T>, and 12 typed Capability Seams."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-memstack-core = { path = "../core" }
+agistack-core = { path = "../core" }
 arc-swap.workspace = true
 async-trait.workspace = true
 futures.workspace = true

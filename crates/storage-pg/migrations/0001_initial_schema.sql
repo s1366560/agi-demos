@@ -1,4 +1,4 @@
--- MemStack v2 Clean-Room PostgreSQL Schema (15 tables)
+-- AGI Stack v2 Clean-Room PostgreSQL Schema (15 tables)
 -- Strict multi-tenant isolation with composite (tenant_id, project_id, session_id) keys.
 
 -- 1-5: Identity & Multi-Tenancy

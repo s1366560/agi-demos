@@ -1,5 +1,5 @@
 //! Public native AX data. Relationships and roles are provider facts, never inferred from text.
-use memstack_core::{CoreError, CoreResult};
+use agistack_core::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

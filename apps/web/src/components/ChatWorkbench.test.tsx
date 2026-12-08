@@ -23,7 +23,7 @@ describe('ChatWorkbench', () => {
       {
         id: 'default',
         name: 'default',
-        display_name: 'MemStack General',
+        display_name: 'AGI Stack General',
         model: 'gpt-4o',
         max_iterations: 24,
         can_spawn: true,
@@ -74,7 +74,7 @@ describe('ChatWorkbench', () => {
     expect(screen.getByText('Deploy release build')).toBeInTheDocument();
     expect(screen.getByText('cache_w 45')).toBeInTheDocument();
 
-    const input = screen.getByPlaceholderText(/Ask MemStack/i);
+    const input = screen.getByPlaceholderText(/Ask AGI Stack/i);
     fireEvent.change(input, { target: { value: 'Approved, proceed' } });
     fireEvent.click(screen.getByRole('button', { name: /Send/i }));
 

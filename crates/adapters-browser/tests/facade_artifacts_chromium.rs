@@ -1,7 +1,7 @@
 //! Real downloads and native file chooser delivery, including an out-of-process frame.
+use agistack_adapters_browser::{facade, BridgeWsClient, BrowserToolHost};
+use agistack_core::ports::ToolHost;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use memstack_adapters_browser::{facade, BridgeWsClient, BrowserToolHost};
-use memstack_core::ports::ToolHost;
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -73,7 +73,7 @@ async fn real_download_and_cross_origin_file_chooser_use_scoped_files() {
         }
     }
     let files = Files(std::env::temp_dir().join(format!(
-            "memstack-artifacts-test-{}-{}",
+            "agistack-artifacts-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

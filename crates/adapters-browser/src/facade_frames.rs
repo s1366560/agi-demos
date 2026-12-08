@@ -1,6 +1,6 @@
 //! Resolve frame locators through CDP-owned frame identities, including OOPIFs.
 use crate::host::{tool_err, Backend, BridgeEndpoint, BrowserToolHost};
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
 use serde_json::{json, Value};
 
 pub struct FacadeFrameContext {
@@ -146,7 +146,7 @@ impl<E: BridgeEndpoint> BrowserToolHost<E> {
                     .and_then(|target| target["sessionId"].as_str())
                     .map(str::to_owned);
                 let selected = child.or_else(|| session.clone());
-                match self.execute_cdp_session(backend,tab,selected.as_deref(),"Page.createIsolatedWorld",json!({"frameId":frame_id,"worldName":"memstack-facade-frame-v1","grantUniveralAccess":false})).await {
+                match self.execute_cdp_session(backend,tab,selected.as_deref(),"Page.createIsolatedWorld",json!({"frameId":frame_id,"worldName":"agistack-facade-frame-v1","grantUniveralAccess":false})).await {
                     Ok(world) => {
                         context_id = world["executionContextId"].as_u64().ok_or_else(||tool_err("frame world unavailable"))?;
                         session = selected;

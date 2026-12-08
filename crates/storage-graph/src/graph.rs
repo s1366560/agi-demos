@@ -26,10 +26,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use async_trait::async_trait;
 use neo4rs::{query, Graph, Node};
 
-use memstack_core::model::{
+use agistack_core::model::{
     GraphEntity, GraphExport, GraphStats, GraphStatsScope, Relationship, Subgraph,
 };
-use memstack_core::ports::{CoreError, CoreResult, GraphStore};
+use agistack_core::ports::{CoreError, CoreResult, GraphStore};
 
 /// Production knowledge-graph adapter over a Bolt-connected [`neo4rs::Graph`].
 ///

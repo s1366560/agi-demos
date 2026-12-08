@@ -1,4 +1,4 @@
-# MemStack Desktop Profile — single-file SQLite + AES-GCM Vault + OS sandbox
+# AGI Stack Desktop Profile — single-file SQLite + AES-GCM Vault + OS sandbox
 profile: desktop
 host:
   bind: "127.0.0.1:0"

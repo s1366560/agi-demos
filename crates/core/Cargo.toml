@@ -1,5 +1,5 @@
 [package]
-name = "memstack-core"
+name = "agistack-core"
 description = "Runtime-agnostic portable core (domain + application) for agi-stack: Memory/Episode/Agent domain, hexagonal ports, MemoryService, and the ReAct + Plan-DAG orchestration."
 edition.workspace = true
 version.workspace = true
@@ -20,5 +20,5 @@ futures.workspace = true
 # sustaining the runtime-agnostic invariant (ADR-0001, risk #1).
 
 # NOTE: intentionally NO tokio / no std::time / no task spawning here.
-# `memstack-core` must compile unchanged to native, wasm32-unknown-unknown,
+# `agistack-core` must compile unchanged to native, wasm32-unknown-unknown,
 # iOS and Android. Every side effect is expressed as a port (see `ports`).

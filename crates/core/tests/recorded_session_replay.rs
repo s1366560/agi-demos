@@ -8,16 +8,15 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
-use memstack_core::agent::compaction::{
+use agistack_core::agent::compaction::{
     compact_balanced_region, open_compaction, CompactionRequest, CompactionSummarizerPort,
 };
-use memstack_core::agent::loop_driver::{
+use agistack_core::agent::loop_driver::{
     AgentLoopDriver, ModelStepOutput, NoopLoopHook, SurfaceModelPort,
 };
-use memstack_core::ports::{Clock, CoreResult};
-use memstack_core::tool_definition::ToolDefinition;
-use memstack_core::{
+use agistack_core::ports::{Clock, CoreResult};
+use agistack_core::tool_definition::ToolDefinition;
+use agistack_core::{
     enqueue_session_input, record_ptc_dispatches, spill_find, spill_read, AssistantStreamFrame,
     CompactStreamFrame, ContentBlock, CostBudget, DerivedModelMessage, EpochHeader, Health,
     InboxTarget, MessageSource, NextAction, PreExecutePolicy, PreToolDecision, PtcToolInvoker,
@@ -29,6 +28,7 @@ use memstack_core::{
     ToolGuardDenial, ToolHost, ToolPtcDispatch, ToolStep, TranscriptEntry, TriggerReason,
     TurnEndReason,
 };
+use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -196,7 +196,7 @@ impl SupervisorPort for FixedSupervisor {
 
 #[derive(Default)]
 struct InMemoryPersistence {
-    events: Mutex<BTreeMap<String, Vec<memstack_core::SessionEventEnvelope>>>,
+    events: Mutex<BTreeMap<String, Vec<agistack_core::SessionEventEnvelope>>>,
 }
 
 #[async_trait]
@@ -204,7 +204,7 @@ impl SessionPersistencePort for InMemoryPersistence {
     async fn append_events(
         &self,
         session_id: &str,
-        events: &[memstack_core::SessionEventEnvelope],
+        events: &[agistack_core::SessionEventEnvelope],
     ) -> CoreResult<()> {
         self.events
             .lock()
@@ -218,7 +218,7 @@ impl SessionPersistencePort for InMemoryPersistence {
     async fn load_events(
         &self,
         session_id: &str,
-    ) -> CoreResult<Vec<memstack_core::SessionEventEnvelope>> {
+    ) -> CoreResult<Vec<agistack_core::SessionEventEnvelope>> {
         Ok(self
             .events
             .lock()
@@ -547,7 +547,7 @@ fn canonical_recorded_session_replays_deterministically_without_keys() {
 
     // Canonical 3-frame wire protocol: SessionEventEnvelope, AssistantStreamFrame, Snapshot.
     let encoded_events = serde_json::to_vec(session.events()).unwrap();
-    let decoded_events: Vec<memstack_core::SessionEventEnvelope> =
+    let decoded_events: Vec<agistack_core::SessionEventEnvelope> =
         serde_json::from_slice(&encoded_events).unwrap();
     assert_eq!(decoded_events.len(), session.events().len());
     let stream_frame = AssistantStreamFrame::Chunk {

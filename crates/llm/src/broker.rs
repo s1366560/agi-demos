@@ -12,15 +12,15 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use async_trait::async_trait;
-use memstack_core::agent::loop_driver::{
+use agistack_core::agent::loop_driver::{
     LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
 };
-use memstack_core::agent::session::{
+use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader,
 };
-use memstack_core::ports::{CoreError, CoreResult};
-use memstack_core::tool_definition::ToolDefinition;
+use agistack_core::ports::{CoreError, CoreResult};
+use agistack_core::tool_definition::ToolDefinition;
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -278,7 +278,7 @@ impl AutoBroker {
 
         let latency_ms = started.elapsed().as_millis() as u64;
         tracing::info!(
-            target: "memstack.audit.judgment",
+            target: "agistack.audit.judgment",
             agent_id = "auto_broker_router",
             tool_name = "route_request",
             chosen_target_id = %chosen.meta.id,

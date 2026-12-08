@@ -1,6 +1,6 @@
 //! Browser family selectors and opaque, connection-bound browser identities.
 use crate::host::tool_err;
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BrowserFamily {

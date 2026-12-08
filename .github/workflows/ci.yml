@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, v2/rust-unified]
+    branches: [main]
   pull_request:
 
 env:
@@ -27,7 +27,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Verify wasm32 portability for core and runtime
-        run: cargo build -p memstack-core -p memstack-runtime --target wasm32-unknown-unknown
+        run: cargo build -p agistack-core -p agistack-runtime --target wasm32-unknown-unknown
 
       - name: Run full Rust test suite and ts-rs contract export
         run: cargo test --workspace --quiet
@@ -36,7 +36,7 @@ jobs:
         run: git diff --exit-code apps/web/src/generated
 
       - name: Run compiled latency and RSS benchmarks
-        run: cargo test -p memstack-bench --release -- --nocapture
+        run: cargo test -p agistack-bench --release -- --nocapture
 
   frontend:
     name: Web SPA & Electron Shell
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:
-          version: 10
+          version: 12
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -60,11 +60,11 @@ jobs:
         run: pnpm -r typecheck
 
       - name: Test web SPA
-        run: pnpm --filter @memstack/web test
+        run: pnpm --filter @agistack/web test
 
       - name: Build web SPA and enforce <500 KB gzipped JS budget
         run: |
-          pnpm --filter @memstack/web build
+          pnpm --filter @agistack/web build
           total_gz=$(gzip -c apps/web/dist/assets/*.js | wc -c)
           echo "Total gzipped JS bytes: $total_gz"
           test "$total_gz" -lt 512000

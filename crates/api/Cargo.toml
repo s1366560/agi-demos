@@ -1,5 +1,5 @@
 [package]
-name = "memstack-api"
+name = "agistack-api"
 description = "Unified Axum HTTP + multiplexed WebSocket RPC server with ts-rs strict TypeScript contract generation and W3C traceparent telemetry."
 edition.workspace = true
 version.workspace = true
@@ -7,11 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-memstack-core = { path = "../core" }
-memstack-runtime = { path = "../runtime" }
-memstack-harness = { path = "../harness" }
-memstack-mcp = { path = "../mcp" }
-memstack-vault-auth = { path = "../vault-auth" }
+agistack-core = { path = "../core" }
+agistack-runtime = { path = "../runtime" }
+agistack-harness = { path = "../harness" }
+agistack-mcp = { path = "../mcp" }
+agistack-vault-auth = { path = "../vault-auth" }
 axum = { version = "0.8", features = ["ws", "macros"] }
 futures.workspace = true
 serde.workspace = true
@@ -25,5 +25,5 @@ uuid.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
-memstack-adapters-mem = { path = "../adapters-mem" }
+agistack-adapters-mem = { path = "../adapters-mem" }
 tower = { version = "0.5", features = ["util"] }

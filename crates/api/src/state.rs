@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use memstack_core::ports::{GraphStore, MemoryRepository};
-use memstack_harness::HarnessRuntime;
-use memstack_mcp::McpManager;
-use memstack_runtime::Context;
+use agistack_core::ports::{GraphStore, MemoryRepository};
+use agistack_harness::HarnessRuntime;
+use agistack_mcp::McpManager;
+use agistack_runtime::Context;
 
 #[derive(Clone)]
 pub struct ApiState {
@@ -31,7 +31,7 @@ impl ApiState {
             graph: None,
             mcp: None,
             ipc_secret: None,
-            jwt_secret: b"memstack-dev-signing-secret-change-me".to_vec(),
+            jwt_secret: b"agistack-dev-signing-secret-change-me".to_vec(),
         }
     }
 

@@ -1,6 +1,6 @@
 //! Coordinate conversion is arithmetic over the exact, scoped native observation.
 use crate::client::CuaCallContext;
-use memstack_core::{CoreError, CoreResult};
+use agistack_core::{CoreError, CoreResult};
 use serde_json::{json, Value};
 
 #[derive(Clone, Debug)]

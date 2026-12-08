@@ -1,5 +1,5 @@
 //! Browser selection uses explicit configuration and identities, never URL semantics.
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
 use serde_json::Value;
 
 use crate::host::tool_err;

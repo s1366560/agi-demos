@@ -1,9 +1,9 @@
-use memstack_adapters_cua::{tool_names, validate_tool_input};
+use agistack_adapters_cua::{tool_names, validate_tool_input};
 use serde_json::json;
 
 #[test]
 fn only_audio_stop_declares_owned_recording_release_and_remains_a_mutation() {
-    use memstack_adapters_cua::{tool_effects, CuaToolEffect, OWNED_RECORDING_RELEASE_TOOLS};
+    use agistack_adapters_cua::{tool_effects, CuaToolEffect, OWNED_RECORDING_RELEASE_TOOLS};
     assert_eq!(OWNED_RECORDING_RELEASE_TOOLS, &["computer_audio_stop"]);
     assert_eq!(
         tool_effects()[OWNED_RECORDING_RELEASE_TOOLS[0]],
@@ -67,7 +67,7 @@ fn audio_selection_is_optional_and_rejects_unsupported_save_policy() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn real_node_audio_facade_round_trips_exact_parameters_through_scoped_host() {
-    use memstack_core::ports::ToolHost;
+    use agistack_core::ports::ToolHost;
     use serde_json::Value;
     use std::{path::PathBuf, process::Command, sync::Arc, time::Duration};
 
@@ -122,7 +122,7 @@ process.stdout.write(JSON.stringify({{ calls, rejected }}));
     let helper = super::Helper::new("audio_contract");
     let client = Arc::new(helper.client(Duration::from_secs(2)));
     let host =
-        memstack_adapters_cua::CuaToolHost::new(client.clone()).with_context(super::context());
+        agistack_adapters_cua::CuaToolHost::new(client.clone()).with_context(super::context());
     for call in calls {
         assert_eq!(call["method"], "computer.call");
         assert!(call["arguments"].get("save").is_none());

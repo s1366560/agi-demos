@@ -1,4 +1,4 @@
-//! Browser-extension bridge client for the MemStack desktop sidecar.
+//! Browser-extension bridge client for the AGI Stack desktop sidecar.
 //!
 //! The sidecar talks to a Chrome extension through a native-messaging broker
 //! process: the broker owns the extension's stdio pipe and re-publishes it as

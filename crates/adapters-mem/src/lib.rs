@@ -1,4 +1,4 @@
-//! `memstack-adapters-mem`: portable, dependency-light **in-memory adapters** for
+//! `agistack-adapters-mem`: portable, dependency-light **in-memory adapters** for
 //! every core port — the test/browser tier of agi-stack.
 //!
 //! These compile to native, wasm, iOS and Android unchanged (the only platform
@@ -8,23 +8,23 @@
 //! changes — only which adapter is wired (`02-platform-adapters.md`).
 //!
 //! Provided adapters:
-//!   - [`repo::InMemoryMemoryRepository`]  — [`memstack_core::MemoryRepository`]
-//!   - [`llm::StubLlm`] / [`llm::ScriptedLlm`] — [`memstack_core::LlmPort`]
-//!   - [`embedding::HashEmbedding`]        — [`memstack_core::EmbeddingPort`]
+//!   - [`repo::InMemoryMemoryRepository`]  — [`agistack_core::MemoryRepository`]
+//!   - [`llm::StubLlm`] / [`llm::ScriptedLlm`] — [`agistack_core::LlmPort`]
+//!   - [`embedding::HashEmbedding`]        — [`agistack_core::EmbeddingPort`]
 //!     (toy bag-of-words hash); [`embedding::NgramHashEmbedding`] adds char
 //!     n-gram sub-word signal at higher dim for the on-device vector bench
-//!   - [`vector::InMemoryVectorIndex`]     — [`memstack_core::VectorIndexPort`]
-//!   - [`checkpoint::InMemoryCheckpointStore`] — [`memstack_core::CheckpointStore`]
-//!   - [`changelog::InMemoryChangeLog`]    — [`memstack_core::ChangeLog`]
-//!   - [`event_stream::InMemoryEventStream`] — [`memstack_core::ports::EventStream`]
+//!   - [`vector::InMemoryVectorIndex`]     — [`agistack_core::VectorIndexPort`]
+//!   - [`checkpoint::InMemoryCheckpointStore`] — [`agistack_core::CheckpointStore`]
+//!   - [`changelog::InMemoryChangeLog`]    — [`agistack_core::ChangeLog`]
+//!   - [`event_stream::InMemoryEventStream`] — [`agistack_core::ports::EventStream`]
 //!     (agent-event bus, F5; parity oracle for the Redis Streams tier)
-//!   - [`object_store::InMemoryObjectStore`] — [`memstack_core::ports::ObjectStore`]
+//!   - [`object_store::InMemoryObjectStore`] — [`agistack_core::ports::ObjectStore`]
 //!     (blob store, F6; parity oracle for the S3/MinIO tier)
-//!   - [`container_runtime::InMemoryContainerRuntime`] — [`memstack_core::ports::ContainerRuntime`]
+//!   - [`container_runtime::InMemoryContainerRuntime`] — [`agistack_core::ports::ContainerRuntime`]
 //!     (sandbox provisioning, F9; state-machine oracle for the Docker/bollard tier)
-//!   - [`email::InMemoryEmailSender`] — [`memstack_core::ports::EmailSender`]
+//!   - [`email::InMemoryEmailSender`] — [`agistack_core::ports::EmailSender`]
 //!     (transactional email, F10; behavioural oracle for the lettre/SMTP tier)
-//!   - [`clock::FixedClock`] / [`clock::SystemClock`] — [`memstack_core::Clock`]
+//!   - [`clock::FixedClock`] / [`clock::SystemClock`] — [`agistack_core::Clock`]
 
 pub mod changelog;
 pub mod checkpoint;

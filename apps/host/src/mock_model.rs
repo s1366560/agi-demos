@@ -1,15 +1,15 @@
 //! Deterministic offline fallback model used ONLY when no external provider
 //! API key is configured (e.g., keyless smoke tests or offline local dev).
 
-use async_trait::async_trait;
-use memstack_core::agent::loop_driver::{
+use agistack_core::agent::loop_driver::{
     LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
 };
-use memstack_core::agent::session::{
+use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, StopReason,
     TokenUsage,
 };
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
+use async_trait::async_trait;
 
 pub struct LocalEchoModel;
 
@@ -37,7 +37,7 @@ impl SurfaceModelPort for LocalEchoModel {
             .unwrap_or_default();
 
         let reply = format!(
-            "[memstack local-dev model ({}/{})] Received: {}",
+            "[agistack local-dev model ({}/{})] Received: {}",
             header.provider, header.model, last_user
         );
         Ok(ModelStepOutput {

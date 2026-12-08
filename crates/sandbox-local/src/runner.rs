@@ -252,7 +252,7 @@ mod tests {
     async fn red_team_scrubs_secrets_and_blocks_outside_writes_when_os_confined() {
         let workspace = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let secret_key = "MEMSTACK_REDTEAM_TEST_SECRET";
+        let secret_key = "AGISTACK_REDTEAM_TEST_SECRET";
         std::env::set_var(secret_key, "do-not-leak-me");
 
         let policy = SandboxPolicy::for_workspace(workspace.path());

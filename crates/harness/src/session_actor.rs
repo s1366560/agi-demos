@@ -5,29 +5,29 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use memstack_core::agent::compaction::CompactionSummarizerPort;
-use memstack_core::agent::compaction_seam::{
+use agistack_core::agent::compaction::CompactionSummarizerPort;
+use agistack_core::agent::compaction_seam::{
     AnchoredTokenMeter, CompactionLoopHook, CompactionPolicy, CompactionSeam,
     ExtractiveCompactionSummarizer, PrefixReusingLlmSummarizer, SyncedSessionJournal,
 };
-use memstack_core::agent::doom_loop::{CostBudget, SupervisorPort};
-use memstack_core::agent::loop_driver::{
+use agistack_core::agent::doom_loop::{CostBudget, SupervisorPort};
+use agistack_core::agent::loop_driver::{
     AgentLoopDriver, LoopCancellation, LoopHookPort, LoopTurnResult, PreStepAdmission,
     StepErrorRecovery, SurfaceModelPort,
 };
-use memstack_core::agent::projections::{
+use agistack_core::agent::projections::{
     enqueue_session_input, AssistantStreamFrame, SessionProjectionRegistry,
     SessionProjectionsSnapshot,
 };
-use memstack_core::agent::ptc::{record_ptc_dispatches, PtcRuntimePort};
-use memstack_core::agent::session::{
+use agistack_core::agent::ptc::{record_ptc_dispatches, PtcRuntimePort};
+use agistack_core::agent::session::{
     ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionEventEnvelope,
     SessionEventPayload, SessionHeader, SessionLog, SessionPersistencePort, SurfaceOp,
 };
-use memstack_core::agent::spill::SpillStorePort;
-use memstack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
-use memstack_core::ports::{Clock, CoreError, CoreResult, ToolHost};
+use agistack_core::agent::spill::SpillStorePort;
+use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
+use agistack_core::ports::{Clock, CoreError, CoreResult, ToolHost};
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Mutex};
 use uuid::Uuid;
@@ -36,7 +36,7 @@ use crate::composite_tools::CompositeToolHost;
 use crate::orchestration::{GoalService, JobsService, OrchestrationTools, ScheduleService};
 use crate::preset::{AgentPreset, PresetCatalog};
 
-/// The ONLY 3 canonical wire event frames emitted by the unified MemStack harness
+/// The ONLY 3 canonical wire event frames emitted by the unified AGI Stack harness
 /// (zero legacy 171-event `ws_compat` bridge).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "wire", rename_all = "snake_case")]
@@ -188,7 +188,7 @@ impl LoopHookPort for BroadcastLoopHook {
     }
 }
 
-/// Unified MemStack Agent Harness powering `--profile cloud|desktop|headless|acp`.
+/// Unified AGI Stack Agent Harness powering `--profile cloud|desktop|headless|acp`.
 pub struct HarnessRuntime {
     config: HarnessConfig,
     persistence: Arc<dyn SessionPersistencePort>,
@@ -621,13 +621,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use memstack_adapters_mem::InMemorySessionPersistence;
-    use memstack_core::agent::loop_driver::ModelStepOutput;
-    use memstack_core::agent::session::{
+    use agistack_adapters_mem::InMemorySessionPersistence;
+    use agistack_core::agent::loop_driver::ModelStepOutput;
+    use agistack_core::agent::session::{
         CompactStreamFrame, DerivedModelMessage, StopReason, TokenUsage, ToolCallSpec,
         TurnEndReason,
     };
-    use memstack_ptc_wasm::WasmtimePtcRuntime;
+    use agistack_ptc_wasm::WasmtimePtcRuntime;
 
     struct EchoToolHost;
     #[async_trait]
@@ -638,9 +638,9 @@ mod tests {
         fn tool_definition(
             &self,
             name: &str,
-        ) -> Option<memstack_core::tool_definition::ToolDefinition> {
+        ) -> Option<agistack_core::tool_definition::ToolDefinition> {
             (name == "echo").then(|| {
-                memstack_core::tool_definition::ToolDefinition::new(
+                agistack_core::tool_definition::ToolDefinition::new(
                     "echo",
                     "Echo text",
                     serde_json::json!({"type":"object","properties":{"msg":{"type":"string"}}}),

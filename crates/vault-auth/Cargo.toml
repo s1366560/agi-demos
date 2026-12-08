@@ -1,5 +1,5 @@
 [package]
-name = "memstack-vault-auth"
+name = "agistack-vault-auth"
 description = "Application-managed AES-256-GCM encrypted credential vault and cryptographic auth primitives."
 edition.workspace = true
 version.workspace = true

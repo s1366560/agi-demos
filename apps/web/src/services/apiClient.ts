@@ -133,7 +133,7 @@ export const apiClient = {
     ),
 };
 
-export class MemStackWsClient {
+export class AgiStackWsClient {
   private ws: WebSocket | null = null;
   private closed = false;
   private reconnectDelayMs = 500;

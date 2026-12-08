@@ -1,4 +1,4 @@
-//! `memstack-runtime`: wasm32-clean Cordis-inspired microkernel for MemStack.
+//! `agistack-runtime`: wasm32-clean Cordis-inspired microkernel for AGI Stack.
 //!
 //! Provides:
 //! - [`Context`], [`Fiber`], [`Plugin`], and scoped capability inheritance.

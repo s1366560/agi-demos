@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use agistack_core::agent::types::SessionState;
+use agistack_core::ports::{CheckpointStore, CoreError, CoreResult};
 use async_trait::async_trait;
-use memstack_core::agent::types::SessionState;
-use memstack_core::ports::{CheckpointStore, CoreError, CoreResult};
 
 /// `session_id -> latest SessionState`. `save` is insert-or-replace, so a round
 /// boundary simply overwrites the prior checkpoint with the advanced state.

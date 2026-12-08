@@ -10,7 +10,7 @@
 //! for Postgres (`agistack-adapters-postgres`).
 //!
 //! This is the **third adapter behind the one [`GraphStore`] port**:
-//! - `memstack_adapters_mem::InMemoryGraphStore` — browser/test tier (wasm-clean)
+//! - `agistack_adapters_mem::InMemoryGraphStore` — browser/test tier (wasm-clean)
 //! - `agistack_adapters_device::SqliteGraphStore` — on-device durable tier
 //! - [`Neo4jGraphStore`] (here) — server production tier
 //!
@@ -18,7 +18,7 @@
 //! Bolt and then runs the **same depth-bounded BFS** the other two tiers run
 //! (duplicated locally to keep crate deps clean, exactly like the device
 //! adapter), so structural graph results match across all three tiers. Ranking is
-//! *not* here — that stays the deterministic pure math in `memstack_core::graph`.
+//! *not* here — that stays the deterministic pure math in `agistack_core::graph`.
 //!
 //! `neo4rs` drags in tokio + a Bolt/TLS stack, so — like every heavy adapter —
 //! this crate is kept **out of the core/wasm path** (ADR-0001). Nothing here ever

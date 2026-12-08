@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
+use agistack_core::ports::{CoreError, CoreResult, ToolHost};
+use agistack_core::tool_definition::ToolDefinition;
 use async_trait::async_trait;
-use memstack_core::ports::{CoreError, CoreResult, ToolHost};
-use memstack_core::tool_definition::ToolDefinition;
 use serde_json::Value;
 
 use crate::http_ws::{StreamableHttpMcpClient, WebSocketMcpClient};

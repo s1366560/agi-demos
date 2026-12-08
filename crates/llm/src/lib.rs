@@ -1,5 +1,5 @@
-//! `memstack-llm`: native multi-turn streaming LLM adapters implementing
-//! `memstack_core::agent::loop_driver::SurfaceModelPort`.
+//! `agistack-llm`: native multi-turn streaming LLM adapters implementing
+//! `agistack_core::agent::loop_driver::SurfaceModelPort`.
 //!
 //! Supports OpenAI (Chat Completions + Responses), Anthropic Messages (with
 //! ephemeral `cache_control` breakpoints), DeepSeek, and Gemini without any
@@ -14,8 +14,8 @@ pub mod sse;
 
 use std::sync::Arc;
 
-use memstack_core::agent::loop_driver::SurfaceModelPort;
-use memstack_core::ports::CoreResult;
+use agistack_core::agent::loop_driver::SurfaceModelPort;
+use agistack_core::ports::CoreResult;
 
 pub use anthropic::{AnthropicClient, AnthropicStreamAccumulator};
 pub use broker::{AutoBroker, ModelTarget, ModelTargetMeta, RoutingAuditRecord};

@@ -1,4 +1,4 @@
-//! `memstack-harness`: unified agent orchestration harness shared across
+//! `agistack-harness`: unified agent orchestration harness shared across
 //! `--profile cloud`, `--profile desktop`, `--profile headless`, and `--profile acp`.
 
 pub mod composite_tools;

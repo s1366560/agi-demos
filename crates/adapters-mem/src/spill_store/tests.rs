@@ -1,8 +1,8 @@
-use futures::executor::block_on;
-use memstack_core::agent::spill::{
+use agistack_core::agent::spill::{
     spill_find, spill_if_needed, spill_read, ToolText, MAX_MATCHES, MAX_PAGE_BYTES,
     MAX_PREVIEW_BYTES,
 };
+use futures::executor::block_on;
 
 use super::*;
 

@@ -14,7 +14,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use memstack_core::ports::{CoreError, CoreResult, EventStream, StreamEntry};
+use agistack_core::ports::{CoreError, CoreResult, EventStream, StreamEntry};
 
 /// Process-local event bus: `topic -> ordered entries`, plus a global monotonic
 /// counter for id assignment. Cloneable handles share one backing store via

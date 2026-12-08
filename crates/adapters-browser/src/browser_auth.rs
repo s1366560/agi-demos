@@ -1,6 +1,6 @@
 //! Host-only credential handoff. These entry points are never exposed as generic browser tools.
 use crate::host::{backend_of, tool_err, Backend, BridgeEndpoint, BrowserToolHost, HostState};
-use memstack_core::ports::CoreResult;
+use agistack_core::ports::CoreResult;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;

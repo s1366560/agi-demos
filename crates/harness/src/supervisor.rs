@@ -5,15 +5,15 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use async_trait::async_trait;
-use memstack_core::agent::doom_loop::{
+use agistack_core::agent::doom_loop::{
     Health, NextAction, SupervisorPort, SupervisorVerdict, TriggerReason,
 };
-use memstack_core::agent::loop_driver::{ModelStepRequest, SurfaceModelPort};
-use memstack_core::agent::session::{ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader};
-use memstack_core::agent::types::TranscriptEntry;
-use memstack_core::ports::{CoreError, CoreResult};
-use memstack_core::tool_definition::ToolDefinition;
+use agistack_core::agent::loop_driver::{ModelStepRequest, SurfaceModelPort};
+use agistack_core::agent::session::{ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader};
+use agistack_core::agent::types::TranscriptEntry;
+use agistack_core::ports::{CoreError, CoreResult};
+use agistack_core::tool_definition::ToolDefinition;
+use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -141,7 +141,7 @@ impl SupervisorPort for LlmSupervisor {
         let latency_ms = started.elapsed().as_millis() as u64;
 
         tracing::info!(
-            target: "memstack.audit.judgment",
+            target: "agistack.audit.judgment",
             agent_id = %self.agent_id,
             tool_name = "submit_supervisor_verdict",
             trigger = ?reason,

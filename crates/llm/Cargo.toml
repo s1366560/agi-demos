@@ -1,5 +1,5 @@
 [package]
-name = "memstack-llm"
+name = "agistack-llm"
 description = "Native multi-turn streaming LLM providers (OpenAI/Responses, Anthropic/DeepSeek, Gemini) with prompt caching, real TokenUsage, and Agent-First AutoBroker."
 edition.workspace = true
 version.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-memstack-core = { path = "../core" }
+agistack-core = { path = "../core" }
 async-trait.workspace = true
 bytes = "1"
 futures.workspace = true

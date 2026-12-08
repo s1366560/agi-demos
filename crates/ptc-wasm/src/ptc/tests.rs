@@ -2,15 +2,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use async_trait::async_trait;
-use futures::executor::block_on;
-use memstack_core::agent::{
+use agistack_core::agent::{
     record_ptc_dispatches, PtcQuota, PtcRequest, PtcRuntimePort, PtcToolCallRecord, PtcToolInvoker,
     SessionLog, SessionProjectionRegistry, SpillPolicyConfig, ToolExecutionPipeline,
     ToolPtcDispatch, ToolStep,
 };
-use memstack_core::ports::{CoreError, CoreResult, ToolHost};
-use memstack_core::tool_definition::ToolDefinition;
+use agistack_core::ports::{CoreError, CoreResult, ToolHost};
+use agistack_core::tool_definition::ToolDefinition;
+use async_trait::async_trait;
+use futures::executor::block_on;
 use serde_json::{json, Value};
 
 use super::WasmtimePtcRuntime;

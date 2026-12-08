@@ -14,9 +14,9 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
+use agistack_core::ports::{CoreError, CoreResult, ToolHost};
+use agistack_core::tool_definition::ToolDefinition;
 use async_trait::async_trait;
-use memstack_core::ports::{CoreError, CoreResult, ToolHost};
-use memstack_core::tool_definition::ToolDefinition;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;

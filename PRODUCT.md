@@ -8,17 +8,17 @@
   Workspace → Conversation tree, Session workspace, Artifact review, recovery, Search,
   Automations, and the independent Settings resource workbench.
 - Canonical visual reference:
-  `design-prototype/memstack-desktop-agent-mission-control`.
+  `design-prototype/agistack-desktop-agent-mission-control`.
 - Canonical product contract:
   `docs/product/desktop-agent-ui/02-product-prd.md`.
 - Canonical interaction and visual specification:
   `docs/product/desktop-agent-ui/03-ui-ux-spec.md`.
 - Supporting evidence reviewed:
-  - `design-prototype/memstack-desktop-agent-mission-control/src/App.jsx`
-  - `design-prototype/memstack-desktop-agent-mission-control/src/styles.css`
-  - `design-prototype/memstack-desktop-agent-mission-control/src/components/`
-  - `design-prototype/memstack-desktop-agent-mission-control/qa/`
-  - `design-prototype/memstack-desktop-agent-mission-control/design-qa.md`
+  - `design-prototype/agistack-desktop-agent-mission-control/src/App.jsx`
+  - `design-prototype/agistack-desktop-agent-mission-control/src/styles.css`
+  - `design-prototype/agistack-desktop-agent-mission-control/src/components/`
+  - `design-prototype/agistack-desktop-agent-mission-control/qa/`
+  - `design-prototype/agistack-desktop-agent-mission-control/design-qa.md`
   - `docs/product/desktop-agent-ui/05-workspace-conversation-ux-mapping.md`
   - `docs/product/desktop-agent-ui/06-session-detail-competitive-research.md`
   - `agi-stack/apps/desktop/src/`
@@ -128,7 +128,7 @@
   filters, shadow only for menus and modal windows.
 - Motion: short state transitions only; no animation that substitutes for authority. Honor reduced
   motion.
-- Imagery/iconography: existing MemStack mark and real avatar assets; one outline icon family,
+- Imagery/iconography: existing AGI Stack mark and real avatar assets; one outline icon family,
   normally 14/16/20px; no emoji or approximate handcrafted icons.
 
 ## Components

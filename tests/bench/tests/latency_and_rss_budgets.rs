@@ -3,12 +3,12 @@
 
 use std::time::Instant;
 
-use memstack_core::agent::projections::SessionProjectionRegistry;
-use memstack_core::agent::session::{
+use agistack_core::agent::projections::SessionProjectionRegistry;
+use agistack_core::agent::session::{
     ContentBlock, MessageSource, SessionEventPayload, SessionLog, SessionPersistencePort,
     SurfaceOp, TokenUsage, TurnEndReason,
 };
-use memstack_storage_sqlite::SqliteStore;
+use agistack_storage_sqlite::SqliteStore;
 use tempfile::tempdir;
 
 /// Hard budget: loading and folding 200 full turns (601 events) from SQLite.
@@ -30,7 +30,7 @@ fn build_200_turn_session(session_id: &str) -> SessionLog {
             turn: 0,
             step: 0,
             content: vec![ContentBlock::Text {
-                text: "You are MemStack unified runtime.".into(),
+                text: "You are AGI Stack unified runtime.".into(),
             }],
             source_id: "static".into(),
             reset: false,
@@ -177,16 +177,16 @@ async fn bench_200_turn_replay_projection_fork_and_rss_budgets() {
     let rss_mib = read_linux_rss_mib();
 
     println!(
-        "[memstack-bench] 200-turn SQLite replay p50={replay_p50:.2}ms (budget {MAX_200_TURN_REPLAY_MS}ms)"
+        "[agistack-bench] 200-turn SQLite replay p50={replay_p50:.2}ms (budget {MAX_200_TURN_REPLAY_MS}ms)"
     );
     println!(
-        "[memstack-bench] 601-event projection fold p50={fold_p50:.2}ms (budget {MAX_PROJECTION_FOLD_601_EVENTS_MS}ms)"
+        "[agistack-bench] 601-event projection fold p50={fold_p50:.2}ms (budget {MAX_PROJECTION_FOLD_601_EVENTS_MS}ms)"
     );
     println!(
-        "[memstack-bench] SQLite zero-copy fork p50={fork_p50:.2}ms (budget {MAX_SQLITE_ZERO_COPY_FORK_MS}ms)"
+        "[agistack-bench] SQLite zero-copy fork p50={fork_p50:.2}ms (budget {MAX_SQLITE_ZERO_COPY_FORK_MS}ms)"
     );
     if let Some(rss) = rss_mib {
-        println!("[memstack-bench] process VmRSS={rss:.2} MiB (budget {MAX_PROCESS_RSS_MIB} MiB)");
+        println!("[agistack-bench] process VmRSS={rss:.2} MiB (budget {MAX_PROCESS_RSS_MIB} MiB)");
         assert!(
             rss <= MAX_PROCESS_RSS_MIB,
             "RSS {rss:.2} MiB exceeded hard budget {MAX_PROCESS_RSS_MIB} MiB"

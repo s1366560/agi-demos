@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::http::{header, StatusCode};
 use tokio_tungstenite::tungstenite::Message;
 
-use memstack_adapters_browser::ws_client::{bridge_ws_url, BridgeWsClient};
+use agistack_adapters_browser::ws_client::{bridge_ws_url, BridgeWsClient};
 
 const TOKEN: &str = "test-token";
 

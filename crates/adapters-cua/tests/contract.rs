@@ -1,9 +1,9 @@
 //! Private-pipe protocol regressions. The mock never controls the desktop.
-use memstack_adapters_cua::{
+use agistack_adapters_cua::{
     scope_dispatch_signal, tool_effects, tool_names, CuaCallContext, CuaClient, CuaDispatchSignal,
     CuaError, CuaToolHost,
 };
-use memstack_core::ports::ToolHost;
+use agistack_core::ports::ToolHost;
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
@@ -27,7 +27,7 @@ struct Helper {
 impl Helper {
     fn new(mode: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
-            "memstack-cua-contract-{}-{}",
+            "agistack-cua-contract-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -166,7 +166,7 @@ fn context() -> CuaCallContext {
         conversation_id: "conversation".into(),
         run_id: "run".into(),
         session_id: "session".into(),
-        input_mode: memstack_adapters_cua::CuaInputMode::default(),
+        input_mode: agistack_adapters_cua::CuaInputMode::default(),
     }
 }
 
@@ -588,7 +588,7 @@ async fn native_public_ax_tree_survives_scoped_tool_serialization_without_privat
         .await
         .unwrap();
     let value: Value = serde_json::from_str(&result.output_json).unwrap();
-    let tree: memstack_adapters_cua::CuaAxTree =
+    let tree: agistack_adapters_cua::CuaAxTree =
         serde_json::from_value(value["ax_tree"].clone()).unwrap();
     assert_eq!(tree.snapshot_id, value["snapshot_id"].as_str().unwrap());
     assert_eq!(tree.window_id, value["window_id"].as_str().unwrap());
@@ -642,7 +642,7 @@ async fn input_binding_is_required_and_activation_cannot_escape_background_mode(
     );
     assert_eq!(helper.count("pids"), 0);
     let mut foreground = context();
-    foreground.input_mode = memstack_adapters_cua::CuaInputMode::Foreground;
+    foreground.input_mode = agistack_adapters_cua::CuaInputMode::Foreground;
     client
         .request_in_session(&foreground, "activate_app", json!({"app":"fixture"}))
         .await
@@ -731,7 +731,7 @@ fn model_arguments_cannot_select_input_mode_generation_or_pid() {
         let mut input = json!({"app":"com.example.app"});
         input[field] = json!("forged");
         assert!(
-            memstack_adapters_cua::validate_tool_input("computer_get_app_state", &input).is_err()
+            agistack_adapters_cua::validate_tool_input("computer_get_app_state", &input).is_err()
         );
     }
 }

@@ -1,11 +1,11 @@
 //! Multi-tenant PostgreSQL `MemoryRepository` and `VectorIndexPort`.
 
-use async_trait::async_trait;
-use memstack_core::model::Memory;
-use memstack_core::ports::legacy_memory::{
+use agistack_core::model::Memory;
+use agistack_core::ports::legacy_memory::{
     LegacyMemoryScope, LegacyMemoryWriteLease, LocalMemoryWriteLease,
 };
-use memstack_core::ports::{CoreError, CoreResult, MemoryRepository, ScoredId, VectorIndexPort};
+use agistack_core::ports::{CoreError, CoreResult, MemoryRepository, ScoredId, VectorIndexPort};
+use async_trait::async_trait;
 use sqlx::{PgPool, Row};
 
 #[derive(Clone)]

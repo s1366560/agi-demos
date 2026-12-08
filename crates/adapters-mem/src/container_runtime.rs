@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use memstack_core::ports::{
+use agistack_core::ports::{
     ContainerRuntime, ContainerSpec, ContainerState, ContainerStatus, CoreError, CoreResult,
     PortBinding,
 };
@@ -179,8 +179,8 @@ impl ContainerRuntime for InMemoryContainerRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agistack_core::ports::NamedVolumeMount;
     use futures::executor::block_on;
-    use memstack_core::ports::NamedVolumeMount;
 
     static PANIC_HOOK_LOCK: Mutex<()> = Mutex::new(());
 
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn named_volume_survives_container_removal_and_requires_matching_labels() {
         let rt = InMemoryContainerRuntime::new();
-        let labels = vec![("memstack.project_id".to_string(), "p1".to_string())];
+        let labels = vec![("agistack.project_id".to_string(), "p1".to_string())];
         let mut container_spec = spec(&[]);
         container_spec.shm_size_bytes = Some(1_073_741_824);
         container_spec.named_volumes = vec![NamedVolumeMount {
@@ -293,7 +293,7 @@ mod tests {
         block_on(rt.remove(&id)).unwrap();
         assert!(block_on(rt.remove_volume(
             "profile-p1",
-            &[("memstack.project_id".to_string(), "forged".to_string())]
+            &[("agistack.project_id".to_string(), "forged".to_string())]
         ))
         .is_err());
         block_on(rt.remove_volume("profile-p1", &labels)).unwrap();

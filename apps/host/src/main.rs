@@ -1,4 +1,4 @@
-//! `memstack-host`: the single unified MemStack Rust backend binary powering
+//! `agistack-host`: the single unified AGI Stack Rust backend binary powering
 //! `--profile cloud`, `--profile desktop`, `--profile headless`, and `--profile acp`.
 
 mod cli;
@@ -8,23 +8,23 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use memstack_api::{build_router, ApiState};
-use memstack_core::agent::loop_driver::SurfaceModelPort;
-use memstack_core::agent::session::SessionPersistencePort;
-use memstack_core::agent::spill::SpillStorePort;
-use memstack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
-use memstack_core::ports::{GraphStore, MemoryRepository};
-use memstack_harness::{HarnessConfig, HarnessRuntime, PresetCatalog};
-use memstack_llm::{build_surface_model, LlmProviderConfig};
-use memstack_mcp::McpManager;
-use memstack_ptc_wasm::WasmtimePtcRuntime;
-use memstack_runtime::{
+use agistack_api::{build_router, ApiState};
+use agistack_core::agent::loop_driver::SurfaceModelPort;
+use agistack_core::agent::session::SessionPersistencePort;
+use agistack_core::agent::spill::SpillStorePort;
+use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
+use agistack_core::ports::{GraphStore, MemoryRepository};
+use agistack_harness::{HarnessConfig, HarnessRuntime, PresetCatalog};
+use agistack_llm::{build_surface_model, LlmProviderConfig};
+use agistack_mcp::McpManager;
+use agistack_ptc_wasm::WasmtimePtcRuntime;
+use agistack_runtime::{
     Context, ModelSeam, PtcSeam, SessionSeam, SettingsNamespaceSpec, SpillSeam, ToolsSeam,
 };
-use memstack_storage_pg::PgStore;
-use memstack_storage_sqlite::SqliteStore;
-use memstack_tools_builtin::{BuiltinToolsHost, CONCURRENCY_SAFE_BUILTIN_TOOLS};
-use memstack_vault_auth::ApplicationCredentialVault;
+use agistack_storage_pg::PgStore;
+use agistack_storage_sqlite::SqliteStore;
+use agistack_tools_builtin::{BuiltinToolsHost, CONCURRENCY_SAFE_BUILTIN_TOOLS};
+use agistack_vault_auth::ApplicationCredentialVault;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -46,7 +46,7 @@ const BUILTIN_PRESETS_YAML: &str = include_str!("../../../profiles/presets/built
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            std::env::var("RUST_LOG").unwrap_or_else(|_| "memstack=info,warn".to_string()),
+            std::env::var("RUST_LOG").unwrap_or_else(|_| "agistack=info,warn".to_string()),
         )
         .with_writer(std::io::stderr)
         .init();
@@ -93,7 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // Assemble profile-appropriate storage (Cloud PG or single-file Desktop/Headless SQLite).
-    let sqlite_path = cli.data_dir.join("memstack.db");
+    let sqlite_path = cli.data_dir.join("agistack.db");
     let sqlite = SqliteStore::open(&sqlite_path)?;
 
     let (sessions, memories, graph, spills): StorageBundle = if cli.profile == HostProfile::Cloud {
@@ -143,11 +143,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     runtime.provide::<SessionSeam>(Arc::clone(&sessions))?;
     runtime.provide::<ModelSeam>(Arc::clone(&model_port))?;
     runtime.provide::<ToolsSeam>(
-        Arc::clone(&builtin_tools) as Arc<dyn memstack_core::ports::ToolHost>
+        Arc::clone(&builtin_tools) as Arc<dyn agistack_core::ports::ToolHost>
     )?;
     runtime.provide::<SpillSeam>(Arc::clone(&spills))?;
     runtime.provide::<PtcSeam>(
-        Arc::clone(&ptc_runtime) as Arc<dyn memstack_core::agent::ptc::PtcRuntimePort>
+        Arc::clone(&ptc_runtime) as Arc<dyn agistack_core::agent::ptc::PtcRuntimePort>
     )?;
 
     let presets = Arc::new(
@@ -174,7 +174,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_spill(spills)
             .with_ptc(ptc_runtime)
             .with_tool_provider(builtin_tools)
-            .with_tool_provider(Arc::clone(&mcp_manager) as Arc<dyn memstack_core::ports::ToolHost>)
+            .with_tool_provider(Arc::clone(&mcp_manager) as Arc<dyn agistack_core::ports::ToolHost>)
             .with_pipeline(Arc::new(pipeline))
             .with_presets(presets),
     );
@@ -195,7 +195,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .with_graph(graph)
                     .with_mcp(mcp_manager);
 
-            if let Ok(secret) = std::env::var("MEMSTACK_IPC_SECRET") {
+            if let Ok(secret) = std::env::var("AGISTACK_IPC_SECRET") {
                 if !secret.is_empty() {
                     state = state.with_ipc_secret(secret);
                 }
@@ -332,7 +332,7 @@ async fn run_acp(harness: &Arc<HarnessRuntime>) -> Result<(), Box<dyn std::error
                 "id": id,
                 "result": {
                     "protocolVersion": "1",
-                    "agentInfo": { "name": "memstack-host", "version": env!("CARGO_PKG_VERSION") }
+                    "agentInfo": { "name": "agistack-host", "version": env!("CARGO_PKG_VERSION") }
                 }
             }),
             "session/prompt" => {

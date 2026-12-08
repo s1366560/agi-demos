@@ -1,5 +1,5 @@
 //! Explicit opt-in native helper observation. This test never synthesizes input.
-use memstack_adapters_cua::{CuaCallContext, CuaClient, IPC_PROTOCOL_VERSION};
+use agistack_adapters_cua::{CuaCallContext, CuaClient, IPC_PROTOCOL_VERSION};
 use serde_json::json;
 
 #[tokio::test]
@@ -18,7 +18,7 @@ async fn real_private_helper_capabilities_and_observation() {
         conversation_id: "native-test".into(),
         run_id: "native-test".into(),
         session_id: "native-test".into(),
-        input_mode: memstack_adapters_cua::CuaInputMode::default(),
+        input_mode: agistack_adapters_cua::CuaInputMode::default(),
     };
     let apps = client
         .request_in_session(&context, "list_apps", json!({}))

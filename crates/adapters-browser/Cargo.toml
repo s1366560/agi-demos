@@ -1,5 +1,5 @@
 [package]
-name = "memstack-adapters-browser"
+name = "agistack-adapters-browser"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ license.workspace = true
 # behind the existing `ToolHost` port. Like adapters-mcp it is tokio-bound and
 # lives strictly outside the core (ADR-0001).
 [dependencies]
-memstack-core = { path = "../core" }
+agistack-core = { path = "../core" }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true

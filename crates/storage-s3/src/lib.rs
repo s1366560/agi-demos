@@ -2,12 +2,12 @@
 //! tier (F6).
 //!
 //! This is the server-only sibling of
-//! [`memstack_adapters_mem::InMemoryObjectStore`]. It stores objects in the exact
+//! [`agistack_adapters_mem::InMemoryObjectStore`]. It stores objects in the exact
 //! same S3 bucket the Python backend uses (artifacts / attachments /
 //! instance-files), so during the strangler migration the Rust server can serve
 //! blob read/write against a bucket the existing Python code keeps writing — no
 //! data migration, flip one path at a time. In dev it points at the same MinIO
-//! container (`memstack-minio`, S3-compatible).
+//! container (`agistack-minio`, S3-compatible).
 //!
 //! ## Semantics (kept parity with the in-memory oracle)
 //! - [`put`](S3ObjectStore::put) → `PutObject` (overwrite), tagging `Content-Type`.
@@ -29,7 +29,7 @@ use aws_sdk_s3::error::SdkError;
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::Client;
 
-use memstack_core::ports::{CoreError, CoreResult, ObjectMeta, ObjectStore};
+use agistack_core::ports::{CoreError, CoreResult, ObjectMeta, ObjectStore};
 
 /// Connect to an S3-compatible endpoint (AWS S3 or MinIO) and ensure `bucket`
 /// exists, returning a ready [`S3ObjectStore`].

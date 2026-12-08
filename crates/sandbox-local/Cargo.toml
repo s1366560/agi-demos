@@ -1,5 +1,5 @@
 [package]
-name = "memstack-sandbox-local"
+name = "agistack-sandbox-local"
 description = "Cross-platform OS sandbox runner (Linux bwrap/Landlock, macOS Seatbelt, Windows JobObject) with process-tree cleanup and strict environment allowlisting."
 edition.workspace = true
 version.workspace = true

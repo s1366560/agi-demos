@@ -10,16 +10,16 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use async_trait::async_trait;
-use futures::StreamExt;
-use memstack_core::agent::loop_driver::{
+use agistack_core::agent::loop_driver::{
     LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
 };
-use memstack_core::agent::session::{
+use agistack_core::agent::session::{
     CacheControlHint, CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole,
     EpochHeader, StopReason, TokenUsage, ToolCallSpec,
 };
-use memstack_core::ports::{CoreError, CoreResult};
+use agistack_core::ports::{CoreError, CoreResult};
+use async_trait::async_trait;
+use futures::StreamExt;
 use serde_json::{json, Value};
 
 use crate::config::{LlmProviderConfig, DEFAULT_CONNECT_TIMEOUT_SECS};
@@ -504,7 +504,7 @@ impl SurfaceModelPort for AnthropicClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memstack_core::tool_definition::ToolDefinition;
+    use agistack_core::tool_definition::ToolDefinition;
 
     #[test]
     fn anthropic_request_applies_cache_control_breakpoints() {

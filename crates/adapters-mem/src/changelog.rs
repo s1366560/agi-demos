@@ -7,8 +7,8 @@
 
 use std::sync::Mutex;
 
+use agistack_core::ports::{ChangeEvent, ChangeLog, CoreError, CoreResult};
 use async_trait::async_trait;
-use memstack_core::ports::{ChangeEvent, ChangeLog, CoreError, CoreResult};
 
 /// Append-only log of [`ChangeEvent`]s, in order of arrival.
 #[derive(Default)]

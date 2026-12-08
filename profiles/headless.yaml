@@ -1,4 +1,4 @@
-# MemStack Headless Profile — CLI / CI / Eval / ACP execution
+# AGI Stack Headless Profile — CLI / CI / Eval / ACP execution
 profile: headless
 host:
   bind: "none"

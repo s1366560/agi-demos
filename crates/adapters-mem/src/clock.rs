@@ -3,7 +3,7 @@
 //! `std::time`, which **panics** on `wasm32-unknown-unknown` and is therefore
 //! gated off that target (ADR-0001).
 
-use memstack_core::ports::Clock;
+use agistack_core::ports::Clock;
 
 /// A constant clock — deterministic for tests and usable on every platform.
 pub struct FixedClock(pub i64);

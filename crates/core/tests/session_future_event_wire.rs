@@ -1,4 +1,4 @@
-use memstack_core::agent::session::{
+use agistack_core::agent::session::{
     SessionEventEnvelope, SessionEventPayload, SessionLog, SurfaceOp,
 };
 use serde_json::{json, Value};

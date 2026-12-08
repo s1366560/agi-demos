@@ -1,4 +1,4 @@
-use memstack_core::project_schema::{
+use agistack_core::project_schema::{
     projection::{
         equivalent_content, project_bootstrap, project_root_after_empty_seed, project_successor,
     },

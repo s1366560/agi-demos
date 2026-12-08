@@ -1,5 +1,5 @@
 [package]
-name = "memstack-storage-pg"
+name = "agistack-storage-pg"
 description = "Clean greenfield 15-table PostgreSQL + pgvector storage backend with composite (tenant_id, project_id, session_id) isolation and distributed session leases."
 edition.workspace = true
 version.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-memstack-core = { path = "../core" }
+agistack-core = { path = "../core" }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true

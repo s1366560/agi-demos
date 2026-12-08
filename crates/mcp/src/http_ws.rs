@@ -50,7 +50,7 @@ impl StreamableHttpMcpClient {
                 json!({
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": { "name": "memstack", "version": env!("CARGO_PKG_VERSION") }
+                    "clientInfo": { "name": "agistack", "version": env!("CARGO_PKG_VERSION") }
                 }),
             )
             .await?;
@@ -228,7 +228,7 @@ impl WebSocketMcpClient {
                 json!({
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": { "tools": { "listChanged": true } },
-                    "clientInfo": { "name": "memstack", "version": env!("CARGO_PKG_VERSION") }
+                    "clientInfo": { "name": "agistack", "version": env!("CARGO_PKG_VERSION") }
                 }),
             )
             .await?;

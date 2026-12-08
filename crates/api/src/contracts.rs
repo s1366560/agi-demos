@@ -4,16 +4,16 @@
 //! Zero handwritten `Record<string, unknown>` protocol drift: every HTTP DTO
 //! and WebSocket frame derives `TS` and is validated in CI.
 
-use memstack_core::agent::projections::{
+use agistack_core::agent::projections::{
     AssistantStreamFrame, SessionProjectionsSnapshot, ToolCardProjection, ToolCardStatus,
 };
-use memstack_core::agent::session::{
+use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, SessionEventEnvelope, TokenUsage, TurnEndReason,
 };
-use memstack_core::agent::tool_pipeline::ToolCardView;
-use memstack_core::model::{GraphEntity, Memory, Relationship};
-use memstack_harness::{AgentPreset, HarnessEvent};
-use memstack_runtime::{ScheduledTriggerInfo, SettingsNamespaceSpec};
+use agistack_core::agent::tool_pipeline::ToolCardView;
+use agistack_core::model::{GraphEntity, Memory, Relationship};
+use agistack_harness::{AgentPreset, HarnessEvent};
+use agistack_runtime::{ScheduledTriggerInfo, SettingsNamespaceSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -417,7 +417,7 @@ impl From<&SessionEventEnvelope> for SessionEventDto {
 }
 
 fn extract_event_text(ev: &SessionEventEnvelope) -> Option<String> {
-    use memstack_core::agent::session::SessionEventPayload;
+    use agistack_core::agent::session::SessionEventPayload;
     let blocks = match &ev.payload {
         SessionEventPayload::UserMessage { content, .. }
         | SessionEventPayload::AssistantMessage { content, .. }
