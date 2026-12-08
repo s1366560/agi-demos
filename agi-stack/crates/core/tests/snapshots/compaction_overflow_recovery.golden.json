@@ -1,0 +1,73 @@
+{
+  "scenario": "compaction_overflow_recovery",
+  "request_step_count": 3,
+  "request_roles_per_step": [
+    [
+      "User"
+    ],
+    [
+      "User",
+      "Assistant",
+      "Tool"
+    ],
+    [
+      "User"
+    ]
+  ],
+  "cold_reload_matches": true,
+  "ws_event_types": [
+    "start",
+    "user_message",
+    "assistant_message",
+    "cost_update",
+    "act",
+    "observe",
+    "observe",
+    "compact_needed",
+    "user_message",
+    "context_compressed",
+    "assistant_message",
+    "cost_update",
+    "complete"
+  ],
+  "projection": {
+    "session_id": "snap-compaction",
+    "event_count": 20,
+    "active_surface_count": 2,
+    "current_turn": 1,
+    "active_header": {
+      "provider": "snapshot-mock",
+      "model": "deterministic-v1",
+      "max_tokens": 4096,
+      "tool_names": [
+        "bash"
+      ]
+    },
+    "total_usage": {
+      "prompt_tokens": 90,
+      "completion_tokens": 14,
+      "cached_tokens": 0
+    },
+    "team_tasks": [],
+    "subagent_catalog": [],
+    "tool_cards": [
+      {
+        "call_id": "c-bash-big",
+        "name": "bash",
+        "turn": 1,
+        "step": 1,
+        "status": "succeeded",
+        "is_error": false,
+        "view": {
+          "card": "terminal",
+          "title": "bash",
+          "command": "dump huge logs",
+          "exit_code": 0
+        }
+      }
+    ],
+    "pending_inbox_next_turn": 0,
+    "pending_inbox_next_step": 0,
+    "last_turn_end_reason": "completed"
+  }
+}
