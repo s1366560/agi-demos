@@ -1,7 +1,7 @@
 //! Export rendered content and observed assets into the trusted artifact root.
 use crate::host::{tool_err, Backend, BridgeEndpoint, BrowserToolHost};
-use memstack_core::ports::CoreResult;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use memstack_core::ports::CoreResult;
 use serde_json::{json, Value};
 use std::{
     io::Write,

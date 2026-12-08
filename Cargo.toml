@@ -3,22 +3,35 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/runtime",
-    "crates/adapters-mem",
+    "crates/llm",
+    "crates/harness",
+    "crates/storage-sqlite",
+    "crates/storage-pg",
+    "crates/storage-s3",
+    "crates/storage-graph",
+    "crates/sandbox-local",
+    "crates/sandbox-docker",
+    "crates/tools-builtin",
+    "crates/mcp",
+    "crates/lsp",
     "crates/ptc-wasm",
     "crates/vault-auth",
     "crates/schedule",
-    "crates/storage-s3",
-    "crates/storage-graph",
-    "crates/sandbox-docker",
+    "crates/adapters-mem",
     "crates/adapters-browser",
     "crates/adapters-cua",
+    "crates/api",
+    "apps/execd",
+    "apps/host",
+    "tests/snapshots",
+    "tests/bench",
 ]
 
 [workspace.package]
 edition = "2021"
 version = "0.2.0"
 license = "MIT"
-rust-version = "1.81"
+rust-version = "1.85"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -30,7 +43,7 @@ arc-swap = "1"
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "v5"] }
 tracing = "0.1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "fs", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "io-std", "process", "fs", "signal"] }
 
 [profile.dev]
 debug = 1

@@ -1,0 +1,434 @@
+//! First-class orchestration services: GoalService, JobsService, ScheduleService,
+//! and TeamTaskBoard tool coordination.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use async_trait::async_trait;
+use chrono::Utc;
+use memstack_core::ports::{CoreError, CoreResult, ToolHost};
+use memstack_core::tool_definition::ToolDefinition;
+use memstack_runtime::{SchedulePort, ScheduledTriggerInfo};
+use memstack_schedule::ScheduleSpec;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// GoalService (session-scoped active goal projected into runtime reminders)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionGoal {
+    pub title: String,
+    pub acceptance_criteria: Vec<String>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Default, Clone)]
+pub struct GoalService {
+    goals: Arc<RwLock<BTreeMap<String, SessionGoal>>>,
+}
+
+impl GoalService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_goal(&self, session_id: &str, goal: SessionGoal) {
+        if let Ok(mut guard) = self.goals.write() {
+            guard.insert(session_id.to_string(), goal);
+        }
+    }
+
+    pub fn get_goal(&self, session_id: &str) -> Option<SessionGoal> {
+        self.goals
+            .read()
+            .ok()
+            .and_then(|g| g.get(session_id).cloned())
+    }
+
+    pub fn clear_goal(&self, session_id: &str) -> bool {
+        self.goals
+            .write()
+            .ok()
+            .and_then(|mut g| g.remove(session_id))
+            .is_some()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JobsService (managed background jobs with status & cancellation)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundJobInfo {
+    pub job_id: String,
+    pub session_id: String,
+    pub label: String,
+    pub status: JobStatus,
+    pub output_preview: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Default, Clone)]
+pub struct JobsService {
+    jobs: Arc<RwLock<BTreeMap<String, BackgroundJobInfo>>>,
+}
+
+impl JobsService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_job(&self, session_id: &str, label: impl Into<String>) -> BackgroundJobInfo {
+        let now = Utc::now().timestamp_millis();
+        let info = BackgroundJobInfo {
+            job_id: format!("job-{}", Uuid::new_v4()),
+            session_id: session_id.to_string(),
+            label: label.into(),
+            status: JobStatus::Running,
+            output_preview: String::new(),
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        if let Ok(mut guard) = self.jobs.write() {
+            guard.insert(info.job_id.clone(), info.clone());
+        }
+        info
+    }
+
+    pub fn settle_job(&self, job_id: &str, status: JobStatus, preview: impl Into<String>) -> bool {
+        if let Ok(mut guard) = self.jobs.write() {
+            if let Some(job) = guard.get_mut(job_id) {
+                job.status = status;
+                job.output_preview = preview.into().chars().take(1024).collect();
+                job.updated_at_ms = Utc::now().timestamp_millis();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn list_for_session(&self, session_id: &str) -> Vec<BackgroundJobInfo> {
+        self.jobs
+            .read()
+            .map(|g| {
+                g.values()
+                    .filter(|j| j.session_id == session_id)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn get(&self, job_id: &str) -> Option<BackgroundJobInfo> {
+        self.jobs.read().ok().and_then(|g| g.get(job_id).cloned())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ScheduleService (7-kind DST-safe schedule registry implementing SchedulePort)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedSchedule {
+    pub id: String,
+    pub scope_id: String,
+    pub title: String,
+    pub prompt: String,
+    pub spec: ScheduleSpec,
+    pub next_fire_at_ms: Option<i64>,
+    pub active: bool,
+}
+
+#[derive(Default, Clone)]
+pub struct ScheduleService {
+    records: Arc<RwLock<BTreeMap<String, ManagedSchedule>>>,
+}
+
+impl ScheduleService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn create(
+        &self,
+        scope_id: &str,
+        title: String,
+        prompt: String,
+        spec: ScheduleSpec,
+    ) -> CoreResult<ManagedSchedule> {
+        let now = Utc::now();
+        let next = spec
+            .next_fire_after(now)
+            .map_err(|e| CoreError::Plan(format!("invalid schedule: {e}")))?
+            .map(|dt| dt.timestamp_millis());
+        let record = ManagedSchedule {
+            id: format!("sched-{}", Uuid::new_v4()),
+            scope_id: scope_id.to_string(),
+            title,
+            prompt,
+            spec,
+            next_fire_at_ms: next,
+            active: next.is_some(),
+        };
+        if let Ok(mut guard) = self.records.write() {
+            guard.insert(record.id.clone(), record.clone());
+        }
+        Ok(record)
+    }
+
+    pub fn due_schedules(&self, now_ms: i64) -> Vec<ManagedSchedule> {
+        self.records
+            .read()
+            .map(|g| {
+                g.values()
+                    .filter(|r| r.active && r.next_fire_at_ms.is_some_and(|t| t <= now_ms))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn mark_fired(&self, id: &str, observed_ms: i64) -> Option<ManagedSchedule> {
+        let observed = chrono::DateTime::<Utc>::from_timestamp_millis(observed_ms)?;
+        let mut guard = self.records.write().ok()?;
+        let rec = guard.get_mut(id)?;
+        if rec.spec.is_one_shot() {
+            rec.active = false;
+            rec.next_fire_at_ms = None;
+        } else {
+            match rec.spec.next_fire_after(observed) {
+                Ok(Some(next)) => rec.next_fire_at_ms = Some(next.timestamp_millis()),
+                _ => {
+                    rec.active = false;
+                    rec.next_fire_at_ms = None;
+                }
+            }
+        }
+        Some(rec.clone())
+    }
+}
+
+#[async_trait]
+impl SchedulePort for ScheduleService {
+    async fn list_schedules(&self, scope_id: &str) -> CoreResult<Vec<ScheduledTriggerInfo>> {
+        let guard = self
+            .records
+            .read()
+            .map_err(|_| CoreError::Storage("schedule lock poisoned".into()))?;
+        Ok(guard
+            .values()
+            .filter(|r| r.scope_id == scope_id)
+            .map(|r| ScheduledTriggerInfo {
+                id: r.id.clone(),
+                title: r.title.clone(),
+                kind: r.spec.kind_name().to_string(),
+                next_fire_at_ms: r.next_fire_at_ms,
+                active: r.active,
+            })
+            .collect())
+    }
+
+    async fn create_schedule(
+        &self,
+        scope_id: &str,
+        payload: Value,
+    ) -> CoreResult<ScheduledTriggerInfo> {
+        #[derive(Deserialize)]
+        struct CreateArgs {
+            title: String,
+            prompt: String,
+            spec: ScheduleSpec,
+        }
+        let args: CreateArgs = serde_json::from_value(payload)
+            .map_err(|e| CoreError::Plan(format!("invalid schedule payload: {e}")))?;
+        let rec = self.create(scope_id, args.title, args.prompt, args.spec)?;
+        Ok(ScheduledTriggerInfo {
+            id: rec.id,
+            title: rec.title,
+            kind: rec.spec.kind_name().to_string(),
+            next_fire_at_ms: rec.next_fire_at_ms,
+            active: rec.active,
+        })
+    }
+
+    async fn cancel_schedule(&self, scope_id: &str, schedule_id: &str) -> CoreResult<bool> {
+        let mut guard = self
+            .records
+            .write()
+            .map_err(|_| CoreError::Storage("schedule lock poisoned".into()))?;
+        if let Some(rec) = guard.get_mut(schedule_id) {
+            if rec.scope_id == scope_id {
+                rec.active = false;
+                rec.next_fire_at_ms = None;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Exposes `goal_set`, `goal_get`, `jobs_list`, `schedule_create`, `schedule_list`, `schedule_cancel`.
+pub struct OrchestrationTools {
+    session_id: String,
+    goals: GoalService,
+    jobs: JobsService,
+    schedules: ScheduleService,
+}
+
+impl OrchestrationTools {
+    pub fn new(
+        session_id: impl Into<String>,
+        goals: GoalService,
+        jobs: JobsService,
+        schedules: ScheduleService,
+    ) -> Self {
+        Self {
+            session_id: session_id.into(),
+            goals,
+            jobs,
+            schedules,
+        }
+    }
+}
+
+#[async_trait]
+impl ToolHost for OrchestrationTools {
+    fn list_tools(&self) -> Vec<String> {
+        vec![
+            "goal_set".into(),
+            "goal_get".into(),
+            "jobs_list".into(),
+            "schedule_create".into(),
+            "schedule_list".into(),
+            "schedule_cancel".into(),
+        ]
+    }
+
+    fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
+        match name {
+            "goal_set" => Some(ToolDefinition::new(
+                "goal_set",
+                "Set or update the session's active goal and acceptance criteria.",
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["title"],
+                    "properties": {
+                        "title": { "type": "string", "minLength": 1 },
+                        "acceptance_criteria": { "type": "array", "items": { "type": "string" } }
+                    }
+                }),
+            )),
+            "goal_get" => Some(ToolDefinition::new(
+                "goal_get",
+                "Read the session's current active goal.",
+                json!({ "type": "object", "additionalProperties": false, "properties": {} }),
+            )),
+            "jobs_list" => Some(ToolDefinition::new(
+                "jobs_list",
+                "List background jobs registered for this session.",
+                json!({ "type": "object", "additionalProperties": false, "properties": {} }),
+            )),
+            "schedule_create" => Some(ToolDefinition::new(
+                "schedule_create",
+                "Create a DST-safe reminder or recurring schedule (after/at/every/daily/weekly/cron/rrule).",
+                json!({
+                    "type": "object",
+                    "required": ["title", "prompt", "spec"],
+                    "properties": {
+                        "title": { "type": "string", "minLength": 1 },
+                        "prompt": { "type": "string", "minLength": 1 },
+                        "spec": { "type": "object" }
+                    }
+                }),
+            )),
+            "schedule_list" => Some(ToolDefinition::new(
+                "schedule_list",
+                "List active and past schedules for this session.",
+                json!({ "type": "object", "additionalProperties": false, "properties": {} }),
+            )),
+            "schedule_cancel" => Some(ToolDefinition::new(
+                "schedule_cancel",
+                "Cancel an active schedule by id.",
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["schedule_id"],
+                    "properties": { "schedule_id": { "type": "string", "minLength": 1 } }
+                }),
+            )),
+            _ => None,
+        }
+    }
+
+    async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
+        let v: Value = serde_json::from_str(input_json)
+            .map_err(|e| CoreError::Tool(format!("invalid JSON: {e}")))?;
+        match tool {
+            "goal_set" => {
+                let title = v
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CoreError::Tool("missing title".into()))?
+                    .to_string();
+                let acceptance_criteria = v
+                    .get("acceptance_criteria")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let goal = SessionGoal {
+                    title,
+                    acceptance_criteria,
+                    updated_at_ms: Utc::now().timestamp_millis(),
+                };
+                self.goals.set_goal(&self.session_id, goal.clone());
+                Ok(serde_json::to_string(&goal).unwrap_or_default())
+            }
+            "goal_get" => {
+                let goal = self.goals.get_goal(&self.session_id);
+                Ok(serde_json::to_string(&goal).unwrap_or_else(|_| "null".into()))
+            }
+            "jobs_list" => {
+                let jobs = self.jobs.list_for_session(&self.session_id);
+                Ok(serde_json::to_string(&jobs).unwrap_or_else(|_| "[]".into()))
+            }
+            "schedule_create" => {
+                let info = self.schedules.create_schedule(&self.session_id, v).await?;
+                Ok(serde_json::to_string(&info).unwrap_or_default())
+            }
+            "schedule_list" => {
+                let list = self.schedules.list_schedules(&self.session_id).await?;
+                Ok(serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()))
+            }
+            "schedule_cancel" => {
+                let id = v
+                    .get("schedule_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CoreError::Tool("missing schedule_id".into()))?;
+                let ok = self.schedules.cancel_schedule(&self.session_id, id).await?;
+                Ok(json!({ "cancelled": ok }).to_string())
+            }
+            _ => Err(CoreError::Tool(format!(
+                "unknown orchestration tool: {tool}"
+            ))),
+        }
+    }
+}

@@ -31,8 +31,13 @@ pub trait TokenMeterPort: Send + Sync {
 }
 
 /// Portable, deterministic 4-bytes-per-token estimator matching `compaction.rs`.
+/// Non-offloaded images are budgeted realistically (~1,200 tokens) instead of
+/// trivial placeholder bytes so Stage-1 image offload triggers reliably.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CharEstimateTokenMeter;
+
+pub const ESTIMATED_IMAGE_TOKENS: u64 = 1_200;
+pub const ESTIMATED_OFFLOADED_IMAGE_TOKENS: u64 = 6;
 
 impl TokenMeterPort for CharEstimateTokenMeter {
     fn estimate_messages(&self, messages: &[DerivedModelMessage]) -> u64 {
@@ -49,9 +54,9 @@ impl TokenMeterPort for CharEstimateTokenMeter {
                         }
                         ContentBlock::ImageRef { offloaded, .. } => {
                             if *offloaded {
-                                4
+                                ESTIMATED_OFFLOADED_IMAGE_TOKENS
                             } else {
-                                64
+                                ESTIMATED_IMAGE_TOKENS
                             }
                         }
                     })
@@ -64,6 +69,47 @@ impl TokenMeterPort for CharEstimateTokenMeter {
                 4 + block_tokens + tool_call_tokens
             })
             .sum()
+    }
+}
+
+/// Provider-usage-anchored token meter: anchors on the latest provider-reported
+/// `(prompt_tokens + completion_tokens)` at `anchor_seq` and adds deterministic
+/// character estimates only for surface messages appended after `anchor_seq`.
+#[derive(Debug, Default)]
+pub struct AnchoredTokenMeter {
+    anchor: std::sync::RwLock<Option<(SessionSeq, u64)>>,
+}
+
+impl AnchoredTokenMeter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record_provider_usage(&self, as_of_seq: SessionSeq, total_context_tokens: u64) {
+        if let Ok(mut guard) = self.anchor.write() {
+            *guard = Some((as_of_seq, total_context_tokens));
+        }
+    }
+}
+
+impl TokenMeterPort for AnchoredTokenMeter {
+    fn estimate_messages(&self, messages: &[DerivedModelMessage]) -> u64 {
+        let fallback = CharEstimateTokenMeter;
+        let anchor = self.anchor.read().ok().and_then(|g| *g);
+        let Some((anchor_seq, anchor_tokens)) = anchor else {
+            return fallback.estimate_messages(messages);
+        };
+        if messages.iter().any(|m| m.seq == anchor_seq) {
+            let tail: Vec<DerivedModelMessage> = messages
+                .iter()
+                .filter(|m| m.seq > anchor_seq)
+                .cloned()
+                .collect();
+            anchor_tokens.saturating_add(fallback.estimate_messages(&tail))
+        } else {
+            // Surface was compacted past the anchor; fall back to full char estimate.
+            fallback.estimate_messages(messages)
+        }
     }
 }
 
@@ -184,16 +230,89 @@ impl CompactionSummarizerPort for ExtractiveCompactionSummarizer {
     }
 }
 
-/// Find the largest valid balanced prefix span `(start_seq, end_seq)` strictly
-/// before the protected recent tail where every `ToolCall` inside the span has
-/// its matching `ToolResult` inside the same span (zero orphaned tool pairs).
+/// Prefix-reusing LLM compaction summarizer (DSH `summarizer.ts` pattern).
+///
+/// Reuses the exact preceding conversation prefix and appends a single trailing
+/// summarization instruction with prompt cache hints so providers hit KV cache
+/// rather than re-prefilling the entire compacted span. Falls back cleanly to
+/// [`ExtractiveCompactionSummarizer`] if the model returns empty text.
+pub struct PrefixReusingLlmSummarizer {
+    pub model: Arc<dyn crate::agent::loop_driver::SurfaceModelPort>,
+    pub header: crate::agent::session::EpochHeader,
+}
+
+#[async_trait]
+impl CompactionSummarizerPort for PrefixReusingLlmSummarizer {
+    async fn summarize(&self, messages: &[DerivedModelMessage]) -> CoreResult<String> {
+        use crate::agent::loop_driver::ModelStepRequest;
+        use crate::agent::session::{CacheControlHint, DerivedRole};
+
+        let mut prompt_messages = messages.to_vec();
+        let next_seq = prompt_messages.last().map_or(0, |m| m.seq + 1);
+        prompt_messages.push(DerivedModelMessage {
+            seq: next_seq,
+            role: DerivedRole::User,
+            content: vec![ContentBlock::Text {
+                text: "Summarize the conversation above into a concise, factual state checkpoint preserving: (1) user goals and constraints, (2) completed actions and verified file paths/decisions, (3) open tasks and blockers. Do not call any tools.".into(),
+            }],
+            tool_calls: Vec::new(),
+            call_id: None,
+            is_error: false,
+        });
+
+        let req = ModelStepRequest {
+            header: &self.header,
+            messages: &prompt_messages,
+            tools: &[],
+            cache_hints: vec![
+                CacheControlHint::SystemPrefix,
+                CacheControlHint::LastUserTurn,
+            ],
+            turn: 0,
+            step: 0,
+        };
+        let out = self.model.stream_step(&req, &|_| {}, None).await?;
+        let text: String = out
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.trim().is_empty() {
+            ExtractiveCompactionSummarizer.summarize(messages).await
+        } else {
+            Ok(text)
+        }
+    }
+}
+
+/// Find the largest valid balanced non-system span `(start_seq, end_seq)`
+/// strictly after any leading `SystemMessage` nodes and before the protected
+/// recent tail where every `ToolCall` inside the span has its matching
+/// `ToolResult` inside the same span (zero orphaned tool pairs, and `nodes[0]`
+/// system prompt is never destroyed).
 pub fn select_balanced_compaction_span(
     session: &SessionLog,
     protect_recent_nodes: usize,
 ) -> Option<(SessionSeq, SessionSeq)> {
     let nodes = session.surface().nodes();
-    let max_end_idx = nodes.len().checked_sub(protect_recent_nodes + 1)?;
     if nodes.len() < 2 {
+        return None;
+    }
+
+    // Never compact leading SystemMessage nodes (protects static system prompt).
+    let start_idx = nodes.iter().position(|&seq| {
+        !matches!(
+            session.event(seq).map(|e| &e.payload),
+            Some(SessionEventPayload::SystemMessage { .. })
+        )
+    })?;
+
+    let max_end_idx = nodes.len().checked_sub(protect_recent_nodes + 1)?;
+    if start_idx > max_end_idx {
         return None;
     }
 
@@ -215,13 +334,13 @@ pub fn select_balanced_compaction_span(
         }
     }
 
-    // Walk backward from `max_end_idx` to find the longest balanced prefix [0..=end].
-    for end_idx in (0..=max_end_idx).rev() {
+    // Walk backward from `max_end_idx` to find the longest balanced span [start_idx..=end].
+    for end_idx in (start_idx..=max_end_idx).rev() {
         let mut balanced = true;
         for (id, &c_idx) in &call_pos {
             let r_idx = result_pos.get(id).copied();
-            let call_in = c_idx <= end_idx;
-            let result_in = r_idx.is_some_and(|r| r <= end_idx);
+            let call_in = c_idx >= start_idx && c_idx <= end_idx;
+            let result_in = r_idx.is_some_and(|r| r >= start_idx && r <= end_idx);
             if call_in != result_in {
                 balanced = false;
                 break;
@@ -234,12 +353,11 @@ pub fn select_balanced_compaction_span(
         if !balanced {
             continue;
         }
-        // Also ensure no orphan result inside [0..=end_idx] has its call outside.
-        let orphan_result = result_pos
-            .iter()
-            .any(|(id, &r_idx)| r_idx <= end_idx && !call_pos.contains_key(id));
+        let orphan_result = result_pos.iter().any(|(id, &r_idx)| {
+            r_idx >= start_idx && r_idx <= end_idx && !call_pos.contains_key(id)
+        });
         if !orphan_result {
-            return Some((nodes[0], nodes[end_idx]));
+            return Some((nodes[start_idx], nodes[end_idx]));
         }
     }
     None

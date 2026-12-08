@@ -1,0 +1,19 @@
+[package]
+name = "memstack-mcp"
+description = "Unified concurrent multiplexed Rust MCP client (stdio, Streamable HTTP, WebSocket) with OAuth bearer support and live tools/list_changed catalog resync."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+memstack-core = { path = "../core" }
+async-trait.workspace = true
+futures.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
+tracing.workspace = true

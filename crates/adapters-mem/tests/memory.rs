@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use futures::executor::block_on;
 use memstack_adapters_mem::{
     FixedClock, HashEmbedding, InMemoryMemoryRepository, InMemoryVectorIndex, StubLlm,
 };
@@ -11,7 +12,6 @@ use memstack_core::ports::CoreResult;
 use memstack_core::{
     EmbeddingPort, Episode, Memory, MemoryRepository, MemoryService, SourceType, VectorIndexPort,
 };
-use futures::executor::block_on;
 
 fn episode(content: &str) -> Episode {
     Episode {

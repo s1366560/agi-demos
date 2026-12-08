@@ -1,8 +1,8 @@
 //! Annotated viewport capture; annotations never modify the page DOM.
 use crate::host::{tool_err, Backend, BridgeEndpoint, BrowserToolHost};
-use memstack_core::ports::CoreResult;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use image::{ImageFormat, Rgba};
+use memstack_core::ports::CoreResult;
 use serde_json::{json, Value};
 
 impl<E: BridgeEndpoint> BrowserToolHost<E> {

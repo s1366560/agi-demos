@@ -247,7 +247,10 @@ impl Context {
     }
 
     /// Register a live settings namespace attached to this context's `EffectStack`.
-    pub fn register_settings(&self, spec: SettingsNamespaceSpec) -> Arc<Volatile<serde_json::Value>> {
+    pub fn register_settings(
+        &self,
+        spec: SettingsNamespaceSpec,
+    ) -> Arc<Volatile<serde_json::Value>> {
         self.settings.register(spec, &self.effects)
     }
 

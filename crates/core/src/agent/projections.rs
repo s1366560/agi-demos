@@ -233,10 +233,11 @@ pub fn claim_session_step_batch(
 #[derive(Debug, Default, Clone)]
 struct BuiltinFoldState {
     next_seq: SessionSeq,
+    inherited_event_count: u64,
     current_turn: u32,
     active_header: Option<EpochHeader>,
     total_usage: TokenUsage,
-    tasks_by_id: BTreeMap<String, TeamTaskSnapshot>,
+    task_board: TeamTaskBoard,
     subagent_catalog: Vec<SubagentCatalogEntry>,
     cards: Vec<ToolCardProjection>,
     card_index: BTreeMap<String, usize>,
@@ -249,8 +250,9 @@ struct BuiltinFoldState {
 impl BuiltinFoldState {
     fn advance(&mut self, session: &SessionLog) -> CoreResult<()> {
         let len = session.next_seq();
-        if self.next_seq > len {
+        if self.next_seq > len || self.inherited_event_count != session.inherited_event_count() {
             *self = Self::default();
+            self.inherited_event_count = session.inherited_event_count();
         }
         while self.next_seq < len {
             let seq = self.next_seq;
@@ -288,6 +290,10 @@ impl BuiltinFoldState {
                     .total_usage
                     .cached_tokens
                     .saturating_add(u.cached_tokens);
+                self.total_usage.cache_write_tokens = self
+                    .total_usage
+                    .cache_write_tokens
+                    .saturating_add(u.cache_write_tokens);
             }
             SessionEventPayload::ToolCall {
                 turn,
@@ -331,7 +337,7 @@ impl BuiltinFoldState {
                 }
                 if error
                     .as_ref()
-                    .is_some_and(|e| e.code == "APPROVAL_REQUIRED")
+                    .is_some_and(|e| e.code == "APPROVAL_REQUIRED" || e.code == "AWAITING_HUMAN")
                 {
                     if !self.pending_hitl_calls.contains(call_id) {
                         self.pending_hitl_calls.push(call_id.clone());
@@ -361,8 +367,12 @@ impl BuiltinFoldState {
                 self.subagent_catalog.push(entry.clone());
             }
             SessionEventPayload::TeamTaskUpdated { snapshot } => {
-                self.tasks_by_id
-                    .insert(snapshot.id.clone(), snapshot.clone());
+                // Respect fork-prefix isolation and TeamTaskBoard CAS/DAG invariants.
+                if event.seq >= self.inherited_event_count {
+                    let expected = self.task_board.task(&snapshot.id).map(|t| t.revision);
+                    self.task_board
+                        .compare_and_set(expected, snapshot.clone())?;
+                }
             }
             SessionEventPayload::CompactionStart { compaction_id, .. } => {
                 self.open_compaction = Some(compaction_id.clone());
@@ -474,8 +484,8 @@ impl SessionProjectionRegistry {
             current_turn: state.current_turn,
             active_header: state.active_header.clone(),
             total_usage: state.total_usage.clone(),
-            team_tasks: state.tasks_by_id.values().cloned().collect(),
-            write_scope_warnings: TeamTaskBoard::detect_write_scope_overlaps(&state.tasks_by_id),
+            team_tasks: state.task_board.visible().cloned().collect(),
+            write_scope_warnings: state.task_board.write_scope_warnings(),
             subagent_catalog: state.subagent_catalog.clone(),
             tool_cards: state.cards.clone(),
             pending_inbox_next_turn: state.inbox.next_turn.len(),
@@ -666,6 +676,7 @@ mod tests {
                         prompt_tokens: 10,
                         completion_tokens: 5,
                         cached_tokens: 2,
+                        cache_write_tokens: 0,
                     }),
                     interrupted: false,
                 },

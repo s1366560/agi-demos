@@ -3,6 +3,8 @@ use std::sync::{
     Arc,
 };
 
+use async_trait::async_trait;
+use futures::executor::block_on;
 use memstack_adapters_mem::{spill_store::InMemorySpillStorage, InMemorySessionPersistence};
 use memstack_core::{
     agent::{
@@ -17,8 +19,6 @@ use memstack_core::{
     ports::ToolHost,
     CoreError, CoreResult,
 };
-use async_trait::async_trait;
-use futures::executor::block_on;
 use serde_json::{json, Value};
 
 struct Witness {

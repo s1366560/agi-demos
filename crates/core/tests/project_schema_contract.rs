@@ -3,9 +3,8 @@ use serde_json::Value;
 
 #[test]
 fn shared_schema_snapshot_and_transition_fixtures() {
-    let cases: Value =
-        serde_json::from_str(include_str!("fixtures/project-schema-fixtures.json"))
-            .expect("shared fixture JSON");
+    let cases: Value = serde_json::from_str(include_str!("fixtures/project-schema-fixtures.json"))
+        .expect("shared fixture JSON");
     for case in cases.as_array().expect("fixture cases") {
         let raw = case["document"]
             .as_str()

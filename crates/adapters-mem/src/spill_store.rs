@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use memstack_core::agent::spill::{validate_spill_key, SpillStorePort, MAX_BLOB_BYTES};
 use memstack_core::{CoreError, CoreResult};
-use async_trait::async_trait;
 
 const MAX_RETAINED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ENTRIES: usize = 256;

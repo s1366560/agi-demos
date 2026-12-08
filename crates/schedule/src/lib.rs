@@ -1,4 +1,8 @@
-//! Civil-time cron policy shared by both automation runtimes.
+//! Civil-time scheduling policy shared by cloud, desktop, and headless runtimes.
+
+pub mod kinds;
+
+pub use kinds::{RRuleFreq, ScheduleError, ScheduleSpec, MIN_EVERY_SECONDS};
 
 use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;

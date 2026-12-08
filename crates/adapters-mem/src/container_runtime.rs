@@ -179,8 +179,8 @@ impl ContainerRuntime for InMemoryContainerRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memstack_core::ports::NamedVolumeMount;
     use futures::executor::block_on;
+    use memstack_core::ports::NamedVolumeMount;
 
     static PANIC_HOOK_LOCK: Mutex<()> = Mutex::new(());
 

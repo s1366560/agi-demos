@@ -476,7 +476,47 @@ pub trait SessionPersistencePort: Send + Sync {
         events: &[SessionEventEnvelope],
     ) -> CoreResult<()>;
 
+    /// Append with an explicit optimistic `expected_next_seq` check.
+    async fn append_events_checked(
+        &self,
+        session_id: &str,
+        expected_next_seq: SessionSeq,
+        events: &[SessionEventEnvelope],
+    ) -> CoreResult<()> {
+        if let Some(first) = events.first() {
+            if first.seq != expected_next_seq {
+                return Err(CoreError::Storage(format!(
+                    "expected next seq {expected_next_seq} for session {session_id}, got {}",
+                    first.seq
+                )));
+            }
+        }
+        self.append_events(session_id, events).await
+    }
+
     async fn load_events(&self, session_id: &str) -> CoreResult<Vec<SessionEventEnvelope>>;
+
+    /// Load a half-open slice `[start_seq, end_seq_exclusive)` for checkpointed resume.
+    async fn load_events_range(
+        &self,
+        session_id: &str,
+        start_seq: SessionSeq,
+        end_seq_exclusive: Option<SessionSeq>,
+    ) -> CoreResult<Vec<SessionEventEnvelope>> {
+        let all = self.load_events(session_id).await?;
+        Ok(all
+            .into_iter()
+            .filter(|ev| ev.seq >= start_seq && end_seq_exclusive.is_none_or(|end| ev.seq < end))
+            .collect())
+    }
+
+    async fn read_header(&self, _session_id: &str) -> CoreResult<Option<SessionHeader>> {
+        Ok(None)
+    }
+
+    async fn write_header(&self, _header: &SessionHeader) -> CoreResult<()> {
+        Ok(())
+    }
 
     async fn list_session_ids(&self) -> CoreResult<Vec<String>>;
 }
@@ -530,6 +570,7 @@ mod tests {
                         prompt_tokens: 10,
                         completion_tokens: 5,
                         cached_tokens: 0,
+                        cache_write_tokens: 0,
                     }),
                     interrupted: false,
                 },

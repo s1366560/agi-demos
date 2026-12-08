@@ -13,18 +13,20 @@ use crate::agent::doom_loop::{
 };
 use crate::agent::inbox::{AgentInbox, InboxDisposition, InboxLane};
 use crate::agent::projections::{
-    claim_session_step_batch, enqueue_session_input, AssistantStreamFrame,
+    claim_session_step_batch, enqueue_session_input, fold_session_inbox, AssistantStreamFrame,
 };
 use crate::agent::session::{
-    CompactStreamFrame, ContentBlock, EpochHeader, HeaderReason, InboxTarget, MessageSource,
-    QueuedInput, SessionEventPayload, SessionLog, SurfaceOp, TokenUsage, ToolCallSpec,
-    TurnEndReason,
+    CacheControlHint, CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole,
+    EpochHeader, HeaderReason, InboxTarget, MessageSource, QueuedInput, SessionEventPayload,
+    SessionLog, StopReason, SurfaceOp, TokenUsage, ToolCallSpec, ToolErrorInfo, TurnEndReason,
 };
 use crate::agent::spill::SpillStorePort;
 use crate::agent::tool_pipeline::{
     partition_tool_batch, ToolExecutionMode, ToolExecutionPipeline, ToolStep,
 };
+use crate::agent::types::{Role, TranscriptEntry};
 use crate::ports::{Clock, CoreError, CoreResult, ToolHost};
+use crate::tool_definition::ToolDefinition;
 
 /// Runtime-agnostic cooperative cancellation flag (zero tokio / wasm32-clean).
 #[derive(Debug, Clone, Default)]
@@ -111,16 +113,28 @@ pub struct LoopTurnResult {
     pub final_text: Option<String>,
 }
 
+/// Full structured request handed to `SurfaceModelPort::stream_step`.
+#[derive(Debug, Clone)]
+pub struct ModelStepRequest<'a> {
+    pub header: &'a EpochHeader,
+    pub messages: &'a [DerivedModelMessage],
+    pub tools: &'a [ToolDefinition],
+    pub cache_hints: Vec<CacheControlHint>,
+    pub turn: u32,
+    pub step: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelStepOutput {
     pub content: Vec<ContentBlock>,
     pub tool_calls: Vec<ToolCallSpec>,
     pub stream: Vec<CompactStreamFrame>,
     pub usage: Option<TokenUsage>,
+    pub stop_reason: Option<StopReason>,
 }
 
 /// Drain epoch-fenced inputs from `AgentInbox` into durable `SessionLog` inbox
-/// events so `AgentLoopDriver` and `PgAgentInbox` share one unified authority.
+/// events so `AgentLoopDriver` and distributed inbox adapters share one authority.
 pub fn drain_agent_inbox_to_session(
     inbox: &mut AgentInbox,
     epoch: std::num::NonZeroU64,
@@ -165,17 +179,154 @@ pub fn drain_agent_inbox_to_session(
     Ok(drained)
 }
 
+/// Synthesize error `ToolResult` events for any active surface `AssistantMessage`
+/// tool calls that lack a matching `ToolResult`, preventing HTTP 400 protocol
+/// corruption after aborts, supervisor halts, or process crashes.
+pub fn recover_orphaned_tool_calls(
+    session: &mut SessionLog,
+    turn: u32,
+    step: u32,
+    reason: &str,
+    timestamp_ms: u64,
+    generation_digest: &str,
+) -> CoreResult<usize> {
+    let mut pending_ids: Vec<String> = Vec::new();
+    let mut answered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for &seq in session.surface().nodes() {
+        let Some(ev) = session.event(seq) else {
+            continue;
+        };
+        match &ev.payload {
+            SessionEventPayload::AssistantMessage { tool_calls, .. } => {
+                for tc in tool_calls {
+                    pending_ids.push(tc.call_id.clone());
+                }
+            }
+            SessionEventPayload::ToolResult { call_id, .. } => {
+                answered.insert(call_id.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let mut recovered = 0usize;
+    for call_id in pending_ids {
+        if answered.contains(&call_id) {
+            continue;
+        }
+        session.append(
+            SessionEventPayload::ToolResult {
+                turn,
+                step,
+                call_id,
+                is_error: true,
+                content: vec![ContentBlock::Text {
+                    text: reason.to_string(),
+                }],
+                error: Some(ToolErrorInfo {
+                    name: "ToolCallRecovery".into(),
+                    code: "TOOL_CALL_INTERRUPTED".into(),
+                    reason: Some(reason.to_string()),
+                }),
+                meta: None,
+            },
+            timestamp_ms,
+            Some(SurfaceOp::Append),
+            vec![],
+            generation_digest,
+            false,
+        )?;
+        recovered += 1;
+    }
+    Ok(recovered)
+}
+
+fn canonical_call_fingerprint(name: &str, raw_arguments: &str) -> String {
+    let normalized = serde_json::from_str::<serde_json::Value>(raw_arguments)
+        .ok()
+        .and_then(|v| serde_jcs::to_string(&v).ok())
+        .unwrap_or_else(|| raw_arguments.trim().to_string());
+    format!("{name} {normalized}")
+}
+
+fn build_supervisor_transcript(
+    session: &mut SessionLog,
+    max_entries: usize,
+) -> Vec<TranscriptEntry> {
+    let derived = session.derive_messages();
+    let start = derived.len().saturating_sub(max_entries);
+    derived[start..]
+        .iter()
+        .enumerate()
+        .map(|(idx, msg)| {
+            let role = match msg.role {
+                DerivedRole::System => Role::Thought,
+                DerivedRole::User => Role::Human,
+                DerivedRole::Assistant => {
+                    if msg.tool_calls.is_empty() {
+                        Role::Answer
+                    } else {
+                        Role::Action
+                    }
+                }
+                DerivedRole::Tool => Role::Observation,
+            };
+            let mut text_parts: Vec<String> = msg
+                .content
+                .iter()
+                .map(|b| match b {
+                    ContentBlock::Text { text } => text.chars().take(400).collect(),
+                    ContentBlock::SpillPreview {
+                        spill_id, preview, ..
+                    } => format!(
+                        "[spill:{spill_id}] {}",
+                        preview.chars().take(200).collect::<String>()
+                    ),
+                    ContentBlock::ImageRef { media_id, .. } => format!("[image:{media_id}]"),
+                })
+                .collect();
+            for tc in &msg.tool_calls {
+                text_parts.push(format!(
+                    "call {}({})",
+                    tc.name,
+                    tc.raw_arguments.chars().take(200).collect::<String>()
+                ));
+            }
+            TranscriptEntry::new((start + idx + 1) as u64, role, text_parts.join(" | "))
+        })
+        .collect()
+}
+
 #[async_trait]
 pub trait SurfaceModelPort: Send + Sync {
     async fn generate_step(
         &self,
         header: &EpochHeader,
-        messages: &[crate::agent::session::DerivedModelMessage],
+        messages: &[DerivedModelMessage],
     ) -> CoreResult<ModelStepOutput>;
+
+    /// Native live-streaming model step receiving declared `ToolDefinition`s,
+    /// prompt cache hints, a real-time frame callback, and cooperative cancel.
+    async fn stream_step(
+        &self,
+        request: &ModelStepRequest<'_>,
+        on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
+        cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<ModelStepOutput> {
+        if cancel.is_some_and(LoopCancellation::is_cancelled) {
+            return Err(CoreError::Llm("ABORTED: model step cancelled".into()));
+        }
+        let out = self.generate_step(request.header, request.messages).await?;
+        for delta in &out.stream {
+            on_frame(delta.clone());
+        }
+        Ok(out)
+    }
 }
 
 const DEFAULT_MAX_PARALLEL_TOOL_CALLS: usize = 8;
 const MAX_STEP_ERROR_RETRIES: u32 = 2;
+const SUPERVISOR_TRANSCRIPT_WINDOW: usize = 16;
 
 pub struct AgentLoopDriver<'a> {
     pub model: &'a dyn SurfaceModelPort,
@@ -227,6 +378,18 @@ impl<'a> AgentLoopDriver<'a> {
         generation_digest: &str,
     ) -> CoreResult<LoopTurnResult> {
         let parallel_cap = max_parallel_tool_calls.max(1);
+        let declared_tools = tool_step.definitions();
+
+        // Repair any orphaned tool calls left over from an interrupted prior run.
+        recover_orphaned_tool_calls(
+            session,
+            turn,
+            0,
+            "previous tool call was interrupted before completion",
+            self.now_ms(),
+            generation_digest,
+        )?;
+
         session.append(
             SessionEventPayload::TurnStart { turn },
             self.now_ms(),
@@ -325,15 +488,24 @@ impl<'a> AgentLoopDriver<'a> {
                 self.hooks
                     .on_stream_frame(&AssistantStreamFrame::Start { turn, step });
                 let derived = session.derive_messages();
-                match self.model.generate_step(header, &derived).await {
+                let req = ModelStepRequest {
+                    header,
+                    messages: &derived,
+                    tools: &declared_tools,
+                    cache_hints: vec![
+                        CacheControlHint::SystemPrefix,
+                        CacheControlHint::ToolDefinitions,
+                        CacheControlHint::LastUserTurn,
+                    ],
+                    turn,
+                    step,
+                };
+                let on_frame = |delta: CompactStreamFrame| {
+                    self.hooks
+                        .on_stream_frame(&AssistantStreamFrame::Chunk { turn, step, delta });
+                };
+                match self.model.stream_step(&req, &on_frame, cancel).await {
                     Ok(out) => {
-                        for delta in &out.stream {
-                            self.hooks.on_stream_frame(&AssistantStreamFrame::Chunk {
-                                turn,
-                                step,
-                                delta: delta.clone(),
-                            });
-                        }
                         self.hooks.on_stream_frame(&AssistantStreamFrame::End {
                             turn,
                             step,
@@ -360,7 +532,8 @@ impl<'a> AgentLoopDriver<'a> {
                             generation_digest,
                             false,
                         )?;
-                        let recovery = if attempt_retries < MAX_STEP_ERROR_RETRIES {
+                        let is_aborted = cancel.is_some_and(LoopCancellation::is_cancelled);
+                        let recovery = if !is_aborted && attempt_retries < MAX_STEP_ERROR_RETRIES {
                             self.hooks
                                 .on_request_error(session, turn, step, &err)
                                 .await?
@@ -379,14 +552,22 @@ impl<'a> AgentLoopDriver<'a> {
                             generation_digest,
                             false,
                         )?;
-                        let _ = self.finish_turn(
+                        let reason = if is_aborted {
+                            TurnEndReason::Aborted
+                        } else {
+                            TurnEndReason::Error
+                        };
+                        let res = self.finish_turn(
                             session,
                             turn,
                             step,
-                            TurnEndReason::Error,
+                            reason,
                             final_text,
                             generation_digest,
                         )?;
+                        if is_aborted {
+                            return Ok(res);
+                        }
                         return Err(err);
                     }
                 }
@@ -421,6 +602,8 @@ impl<'a> AgentLoopDriver<'a> {
                 }
             }
 
+            let mut awaiting_human = false;
+
             if !model_out.tool_calls.is_empty() {
                 let mut doom_tripped = false;
                 for call in &model_out.tool_calls {
@@ -439,16 +622,28 @@ impl<'a> AgentLoopDriver<'a> {
                         false,
                     )?;
                     tracker.record_tool_call();
-                    if detector.observe(&format!("{} {}", call.name, call.raw_arguments)) {
+                    let fingerprint = canonical_call_fingerprint(&call.name, &call.raw_arguments);
+                    if detector.observe(&fingerprint) {
                         doom_tripped = true;
                     }
                 }
                 if doom_tripped {
                     if let Some(sup) = self.supervisor {
+                        let transcript =
+                            build_supervisor_transcript(session, SUPERVISOR_TRANSCRIPT_WINDOW);
                         let verdict = sup
-                            .review(TriggerReason::DoomLoop, step as u64, &[])
+                            .review(TriggerReason::DoomLoop, step as u64, &transcript)
                             .await?;
                         if verdict.next != NextAction::Continue {
+                            // Synthesize ToolCallRecovery results so history stays strictly balanced.
+                            recover_orphaned_tool_calls(
+                                session,
+                                turn,
+                                step,
+                                &format!("supervisor halted doom loop: {}", verdict.rationale),
+                                self.now_ms(),
+                                generation_digest,
+                            )?;
                             session.append(
                                 SessionEventPayload::StepEnd { turn, step },
                                 self.now_ms(),
@@ -470,6 +665,32 @@ impl<'a> AgentLoopDriver<'a> {
                 }
 
                 for (mode, group) in partition_tool_batch(&model_out.tool_calls, tool_step) {
+                    if cancel.is_some_and(LoopCancellation::is_cancelled) {
+                        recover_orphaned_tool_calls(
+                            session,
+                            turn,
+                            step,
+                            "tool execution cancelled by user",
+                            self.now_ms(),
+                            generation_digest,
+                        )?;
+                        session.append(
+                            SessionEventPayload::StepEnd { turn, step },
+                            self.now_ms(),
+                            None,
+                            vec![],
+                            generation_digest,
+                            false,
+                        )?;
+                        return self.finish_turn(
+                            session,
+                            turn,
+                            step,
+                            TurnEndReason::Aborted,
+                            final_text,
+                            generation_digest,
+                        );
+                    }
                     if mode == ToolExecutionMode::Parallel {
                         for chunk in group.chunks(parallel_cap) {
                             let futs = chunk.iter().map(|call| {
@@ -483,6 +704,11 @@ impl<'a> AgentLoopDriver<'a> {
                                 )
                             });
                             for outcome in futures::future::join_all(futs).await {
+                                if outcome.error.as_ref().is_some_and(|e| {
+                                    e.code == "APPROVAL_REQUIRED" || e.code == "AWAITING_HUMAN"
+                                }) {
+                                    awaiting_human = true;
+                                }
                                 session.append(
                                     SessionEventPayload::ToolResult {
                                         turn,
@@ -514,6 +740,11 @@ impl<'a> AgentLoopDriver<'a> {
                                     None,
                                 )
                                 .await;
+                            if outcome.error.as_ref().is_some_and(|e| {
+                                e.code == "APPROVAL_REQUIRED" || e.code == "AWAITING_HUMAN"
+                            }) {
+                                awaiting_human = true;
+                            }
                             session.append(
                                 SessionEventPayload::ToolResult {
                                     turn,
@@ -544,12 +775,25 @@ impl<'a> AgentLoopDriver<'a> {
                 false,
             )?;
 
+            if awaiting_human {
+                return self.finish_turn(
+                    session,
+                    turn,
+                    step,
+                    TurnEndReason::AwaitingHuman,
+                    final_text,
+                    generation_digest,
+                );
+            }
+
             tracker.record_round();
             if step >= self.max_steps_per_turn || tracker.over_budget() {
                 let reason = TurnEndReason::MaxSteps;
                 let stop = match self.supervisor {
                     Some(sup) => {
-                        sup.review(TriggerReason::CostCeiling, step as u64, &[])
+                        let transcript =
+                            build_supervisor_transcript(session, SUPERVISOR_TRANSCRIPT_WINDOW);
+                        sup.review(TriggerReason::CostCeiling, step as u64, &transcript)
                             .await?
                             .next
                             != NextAction::Continue
@@ -569,6 +813,21 @@ impl<'a> AgentLoopDriver<'a> {
             }
 
             if model_out.tool_calls.is_empty() {
+                if model_out.stop_reason == Some(StopReason::Refusal) {
+                    return self.finish_turn(
+                        session,
+                        turn,
+                        step,
+                        TurnEndReason::Refusal,
+                        final_text,
+                        generation_digest,
+                    );
+                }
+                // Check for pending NextStep steer/inject messages before closing the turn.
+                if !fold_session_inbox(session)?.next_step.is_empty() {
+                    step += 1;
+                    continue;
+                }
                 if let Some(cont) = self.hooks.on_turn_stopping(session, turn).await? {
                     let msg_id = format!("hook-cont-{turn}-{step}");
                     let source = MessageSource::Injected {

@@ -26,7 +26,9 @@ pub struct EffectStack {
 impl std::fmt::Debug for EffectStack {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let len = self.inner.lock().map(|g| g.len()).unwrap_or(0);
-        f.debug_struct("EffectStack").field("pending", &len).finish()
+        f.debug_struct("EffectStack")
+            .field("pending", &len)
+            .finish()
     }
 }
 

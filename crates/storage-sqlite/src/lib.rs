@@ -1,0 +1,241 @@
+//! `memstack-storage-sqlite`: single-file embedded SQLite storage bundle for
+//! MemStack desktop and local headless profiles.
+
+pub mod memory_graph;
+pub mod schema;
+pub mod session_store;
+pub mod spill_store;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use memstack_core::ports::{CoreError, CoreResult};
+use rusqlite::Connection;
+
+pub use memory_graph::{SqliteGraphStore, SqliteMemoryStore, SqliteVectorIndex};
+pub use session_store::{SessionSearchHit, SqliteSessionHeader, SqliteSessionStore};
+pub use spill_store::SqliteSpillStore;
+
+/// Single-file embedded SQLite database exposing every core storage port.
+#[derive(Clone)]
+pub struct SqliteStore {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl SqliteStore {
+    pub fn open(path: &Path) -> CoreResult<Self> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| CoreError::Storage(format!("create sqlite dir: {e}")))?;
+            }
+        }
+        let conn =
+            Connection::open(path).map_err(|e| CoreError::Storage(format!("open sqlite: {e}")))?;
+        schema::init_schema(&conn)
+            .map_err(|e| CoreError::Storage(format!("init sqlite schema: {e}")))?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn open_in_memory() -> CoreResult<Self> {
+        let conn = Connection::open_in_memory()
+            .map_err(|e| CoreError::Storage(format!("open in-memory sqlite: {e}")))?;
+        schema::init_schema(&conn)
+            .map_err(|e| CoreError::Storage(format!("init sqlite schema: {e}")))?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn sessions(&self) -> SqliteSessionStore {
+        SqliteSessionStore::new(Arc::clone(&self.conn))
+    }
+
+    pub fn spills(&self) -> SqliteSpillStore {
+        SqliteSpillStore::new(Arc::clone(&self.conn))
+    }
+
+    pub fn memories(&self) -> SqliteMemoryStore {
+        SqliteMemoryStore::new(Arc::clone(&self.conn))
+    }
+
+    pub fn vectors(&self) -> SqliteVectorIndex {
+        SqliteVectorIndex::new(Arc::clone(&self.conn))
+    }
+
+    pub fn graph(&self) -> SqliteGraphStore {
+        SqliteGraphStore::new(Arc::clone(&self.conn))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use memstack_core::agent::session::{
+        ContentBlock, MessageSource, SessionEventPayload, SessionLog, SessionPersistencePort,
+        SurfaceOp, TurnEndReason,
+    };
+    use memstack_core::agent::spill::SpillStorePort;
+    use memstack_core::model::{GraphEntity, Relationship};
+    use memstack_core::ports::{GraphStore, VectorIndexPort};
+
+    #[test]
+    fn zero_copy_segment_fork_fts5_spill_vector_and_graph_share_one_file() {
+        futures::executor::block_on(async {
+            let store = SqliteStore::open_in_memory().unwrap();
+            let sessions = store.sessions();
+
+            let mut parent = SessionLog::new("p1");
+            parent
+                .append(
+                    SessionEventPayload::TurnStart { turn: 1 },
+                    1,
+                    None,
+                    vec![],
+                    "",
+                    false,
+                )
+                .unwrap();
+            parent
+                .append(
+                    SessionEventPayload::UserMessage {
+                        message_id: "m1".into(),
+                        content: vec![ContentBlock::Text {
+                            text: "investigate quantum cache eviction".into(),
+                        }],
+                        source: MessageSource::User,
+                    },
+                    2,
+                    Some(SurfaceOp::Append),
+                    vec![],
+                    "",
+                    false,
+                )
+                .unwrap();
+            parent
+                .append(
+                    SessionEventPayload::TurnEnd {
+                        turn: 1,
+                        reason: TurnEndReason::Completed,
+                    },
+                    3,
+                    None,
+                    vec![],
+                    "",
+                    false,
+                )
+                .unwrap();
+
+            sessions.append_events("p1", parent.events()).await.unwrap();
+
+            // Zero-copy fork at inherited_event_count = 3.
+            sessions.fork_session("p1", "c1", 3, 4).unwrap();
+            let mut child = parent.fork("c1", Some(2), 4).unwrap();
+            child
+                .append(
+                    SessionEventPayload::UserMessage {
+                        message_id: "m2".into(),
+                        content: vec![ContentBlock::Text {
+                            text: "child branch continuation".into(),
+                        }],
+                        source: MessageSource::User,
+                    },
+                    5,
+                    Some(SurfaceOp::Append),
+                    vec![],
+                    "",
+                    false,
+                )
+                .unwrap();
+            sessions
+                .append_events("c1", &child.events()[3..])
+                .await
+                .unwrap();
+
+            let loaded_child = sessions.load_events("c1").await.unwrap();
+            assert_eq!(loaded_child.len(), 5);
+            assert_eq!(sessions.load_events("p1").await.unwrap().len(), 3);
+
+            // FTS5 search hits parent message instantly.
+            let hits = sessions.search_sessions("quantum", 10).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].session_id, "p1");
+
+            // Spill round-trip in the exact same SQLite file.
+            store
+                .spills()
+                .save("p1", "sp-1", "huge log output")
+                .await
+                .unwrap();
+            assert_eq!(
+                store.spills().load("p1", "sp-1").await.unwrap().as_deref(),
+                Some("huge log output")
+            );
+
+            // Vector cosine search.
+            store
+                .vectors()
+                .upsert("proj-1", "a", &[1.0, 0.0])
+                .await
+                .unwrap();
+            store
+                .vectors()
+                .upsert("proj-1", "b", &[0.0, 1.0])
+                .await
+                .unwrap();
+            let nearest = store
+                .vectors()
+                .query("proj-1", &[0.9, 0.1], 1)
+                .await
+                .unwrap();
+            assert_eq!(nearest[0].id, "a");
+
+            // Graph traversal via petgraph.
+            let graph = store.graph();
+            graph
+                .upsert_entity(GraphEntity {
+                    uuid: "e1".into(),
+                    name: "MemStack".into(),
+                    entity_type: "System".into(),
+                    summary: "Unified Rust engine".into(),
+                    project_id: "proj-1".into(),
+                    tenant_id: None,
+                    created_at_ms: 10,
+                    name_embedding: None,
+                })
+                .await
+                .unwrap();
+            graph
+                .upsert_entity(GraphEntity {
+                    uuid: "e2".into(),
+                    name: "SQLite".into(),
+                    entity_type: "Storage".into(),
+                    summary: "Embedded single file".into(),
+                    project_id: "proj-1".into(),
+                    tenant_id: None,
+                    created_at_ms: 11,
+                    name_embedding: None,
+                })
+                .await
+                .unwrap();
+            graph
+                .upsert_relationship(Relationship {
+                    uuid: "r1".into(),
+                    source_uuid: "e1".into(),
+                    target_uuid: "e2".into(),
+                    relation_type: "USES".into(),
+                    fact: "MemStack uses SQLite".into(),
+                    score: 1.0,
+                    project_id: "proj-1".into(),
+                    created_at_ms: 12,
+                })
+                .await
+                .unwrap();
+            let sub = graph.subgraph("proj-1", "e1", 1).await.unwrap();
+            assert_eq!(sub.entities.len(), 2);
+            assert_eq!(sub.relationships.len(), 1);
+        });
+    }
+}

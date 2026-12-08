@@ -17,8 +17,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use memstack_adapters_mem::InMemoryObjectStore;
-use memstack_storage_s3::{connect, S3ObjectStore};
 use memstack_core::ports::ObjectStore;
+use memstack_storage_s3::{connect, S3ObjectStore};
 
 fn endpoint() -> String {
     std::env::var("S3_TEST_ENDPOINT").unwrap_or_else(|_| "http://localhost:9000".to_string())

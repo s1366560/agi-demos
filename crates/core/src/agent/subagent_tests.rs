@@ -129,6 +129,7 @@ impl SurfaceModelPort for ChildModel {
             tool_calls: vec![],
             stream: vec![],
             usage: None,
+            stop_reason: None,
         })
     }
 }

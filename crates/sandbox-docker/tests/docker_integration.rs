@@ -13,13 +13,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use memstack_sandbox_docker::{DockerContainerRuntime, ImagePullPolicy};
+use bollard::container::InspectContainerOptions;
+use bollard::Docker;
 use memstack_adapters_mem::InMemoryContainerRuntime;
 use memstack_core::ports::{
     ContainerRuntime, ContainerSpec, ContainerState, NamedVolumeMount, PortBinding,
 };
-use bollard::container::InspectContainerOptions;
-use bollard::Docker;
+use memstack_sandbox_docker::{DockerContainerRuntime, ImagePullPolicy};
 
 const TEST_IMAGE: &str = "redis:7-alpine";
 static LABEL_SEQ: AtomicU64 = AtomicU64::new(0);

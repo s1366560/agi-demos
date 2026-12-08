@@ -7,13 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use memstack_storage_s3::{
-    prepared_spill_objects::{PreparedSpillObjects, PutSpillObject},
-    S3ObjectStore,
-};
 use aws_sdk_s3::{
     config::{BehaviorVersion, Credentials, Region},
     Client,
+};
+use memstack_storage_s3::{
+    prepared_spill_objects::{PreparedSpillObjects, PutSpillObject},
+    S3ObjectStore,
 };
 
 const KEY: &str = "/test-bucket/agistack-spills/v1/t/p/a/s/spill";

@@ -1,0 +1,442 @@
+//! Real workspace-confined filesystem, search, and in-process unified-diff patch tools:
+//! `read`, `write`, `edit`, `list`, `glob`, `grep`, `patch`.
+
+use std::fs;
+use std::path::Path;
+
+use memstack_core::ports::{CoreError, CoreResult};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use walkdir::WalkDir;
+
+use crate::path_guard::{atomic_write_in_workspace, resolve_existing_in_workspace};
+
+const MAX_READ_BYTES: usize = 512 * 1024;
+const MAX_SEARCH_HITS: usize = 200;
+const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".venv", "__pycache__"];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadArgs {
+    path: String,
+    #[serde(default = "default_one")]
+    offset_line: usize,
+    #[serde(default = "default_read_lines")]
+    limit_lines: usize,
+}
+
+fn default_one() -> usize {
+    1
+}
+fn default_read_lines() -> usize {
+    400
+}
+
+pub fn tool_read(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    let args: ReadArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid read args: {e}")))?;
+    let canon = resolve_existing_in_workspace(workspace, &args.path)?;
+    let meta = fs::metadata(&canon).map_err(|e| CoreError::Tool(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(CoreError::Tool(format!("not a file: {}", args.path)));
+    }
+    let bytes = fs::read(&canon).map_err(|e| CoreError::Tool(e.to_string()))?;
+    let bounded = if bytes.len() > MAX_READ_BYTES {
+        &bytes[..MAX_READ_BYTES]
+    } else {
+        &bytes[..]
+    };
+    let text = String::from_utf8_lossy(bounded);
+    let all_lines: Vec<&str> = text.lines().collect();
+    let total_lines = all_lines.len();
+    let start = args.offset_line.saturating_sub(1).min(total_lines);
+    let end = start
+        .saturating_add(args.limit_lines.max(1))
+        .min(total_lines);
+    let numbered: Vec<String> = all_lines[start..end]
+        .iter()
+        .enumerate()
+        .map(|(i, line)| format!("{}: {}", start + i + 1, line))
+        .collect();
+    Ok(json!({
+        "path": args.path,
+        "total_lines": total_lines,
+        "offset_line": start + 1,
+        "returned_lines": numbered.len(),
+        "truncated_bytes": bytes.len() > MAX_READ_BYTES,
+        "content": numbered.join("\n"),
+    })
+    .to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WriteArgs {
+    path: String,
+    content: String,
+}
+
+pub fn tool_write(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    let args: WriteArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid write args: {e}")))?;
+    let dest = atomic_write_in_workspace(workspace, &args.path, args.content.as_bytes())?;
+    Ok(json!({
+        "path": args.path,
+        "resolved": dest.display().to_string(),
+        "bytes_written": args.content.len(),
+        "lines_written": args.content.lines().count(),
+    })
+    .to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditArgs {
+    path: String,
+    old_text: String,
+    new_text: String,
+    #[serde(default)]
+    replace_all: bool,
+}
+
+pub fn tool_edit(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    let args: EditArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid edit args: {e}")))?;
+    if args.old_text.is_empty() {
+        return Err(CoreError::Tool("old_text must not be empty".into()));
+    }
+    let canon = resolve_existing_in_workspace(workspace, &args.path)?;
+    let original = fs::read_to_string(&canon).map_err(|e| CoreError::Tool(e.to_string()))?;
+    let count = original.matches(&args.old_text).count();
+    if count == 0 {
+        return Err(CoreError::Tool("old_text not found in file".into()));
+    }
+    if count > 1 && !args.replace_all {
+        return Err(CoreError::Tool(format!(
+            "old_text matched {count} times; provide more context or set replace_all=true"
+        )));
+    }
+    let updated = if args.replace_all {
+        original.replace(&args.old_text, &args.new_text)
+    } else {
+        original.replacen(&args.old_text, &args.new_text, 1)
+    };
+    atomic_write_in_workspace(workspace, &args.path, updated.as_bytes())?;
+    Ok(json!({
+        "path": args.path,
+        "replacements": if args.replace_all { count } else { 1 },
+        "added_lines": args.new_text.lines().count(),
+        "removed_lines": args.old_text.lines().count(),
+    })
+    .to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListArgs {
+    #[serde(default = "default_dot")]
+    path: String,
+    #[serde(default = "default_depth")]
+    max_depth: usize,
+}
+
+fn default_dot() -> String {
+    ".".to_string()
+}
+fn default_depth() -> usize {
+    2
+}
+
+pub fn tool_list(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    let args: ListArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid list args: {e}")))?;
+    let ws = fs::canonicalize(workspace).map_err(|e| CoreError::Tool(e.to_string()))?;
+    let root = resolve_existing_in_workspace(&ws, &args.path)?;
+    let mut entries = Vec::new();
+    for entry in WalkDir::new(&root)
+        .min_depth(1)
+        .max_depth(args.max_depth.clamp(1, 6))
+        .into_iter()
+        .filter_entry(|e| {
+            e.file_name()
+                .to_str()
+                .is_none_or(|name| !SKIP_DIRS.contains(&name))
+        })
+        .flatten()
+    {
+        if entries.len() >= MAX_SEARCH_HITS {
+            break;
+        }
+        let rel = entry
+            .path()
+            .strip_prefix(&ws)
+            .unwrap_or(entry.path())
+            .display()
+            .to_string();
+        entries.push(json!({
+            "path": rel,
+            "is_dir": entry.file_type().is_dir(),
+        }));
+    }
+    Ok(json!({ "entries": entries, "count": entries.len() }).to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GlobArgs {
+    pattern: String,
+}
+
+pub fn tool_glob(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    let args: GlobArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid glob args: {e}")))?;
+    if args.pattern.contains("..") || Path::new(&args.pattern).is_absolute() {
+        return Err(CoreError::Tool(
+            "PATH_ESCAPE_DENIED: glob pattern must stay relative inside workspace".into(),
+        ));
+    }
+    let ws = fs::canonicalize(workspace).map_err(|e| CoreError::Tool(e.to_string()))?;
+    let matcher = glob::Pattern::new(&args.pattern)
+        .map_err(|e| CoreError::Tool(format!("invalid glob pattern: {e}")))?;
+    let mut matches = Vec::new();
+    for entry in WalkDir::new(&ws)
+        .into_iter()
+        .filter_entry(|e| {
+            e.file_name()
+                .to_str()
+                .is_none_or(|name| !SKIP_DIRS.contains(&name))
+        })
+        .flatten()
+    {
+        if matches.len() >= MAX_SEARCH_HITS {
+            break;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(&ws) else {
+            continue;
+        };
+        let rel_str = rel.to_string_lossy();
+        if matcher.matches(&rel_str) {
+            matches.push(rel_str.into_owned());
+        }
+    }
+    matches.sort();
+    Ok(json!({ "pattern": args.pattern, "matches": matches, "count": matches.len() }).to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrepArgs {
+    pattern: String,
+    #[serde(default = "default_dot")]
+    path: String,
+    #[serde(default = "default_grep_limit")]
+    max_matches: usize,
+}
+
+fn default_grep_limit() -> usize {
+    100
+}
+
+pub fn tool_grep(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    let args: GrepArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid grep args: {e}")))?;
+    let regex = Regex::new(&args.pattern)
+        .map_err(|e| CoreError::Tool(format!("invalid regex pattern: {e}")))?;
+    let ws = fs::canonicalize(workspace).map_err(|e| CoreError::Tool(e.to_string()))?;
+    let search_root = resolve_existing_in_workspace(&ws, &args.path)?;
+    let cap = args.max_matches.clamp(1, MAX_SEARCH_HITS);
+    let mut hits: Vec<Value> = Vec::new();
+
+    for entry in WalkDir::new(&search_root)
+        .into_iter()
+        .filter_entry(|e| {
+            e.file_name()
+                .to_str()
+                .is_none_or(|name| !SKIP_DIRS.contains(&name))
+        })
+        .flatten()
+    {
+        if hits.len() >= cap {
+            break;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.len() > MAX_READ_BYTES as u64 {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let rel = entry
+            .path()
+            .strip_prefix(&ws)
+            .unwrap_or(entry.path())
+            .display()
+            .to_string();
+        for (idx, line) in text.lines().enumerate() {
+            if regex.is_match(line) {
+                hits.push(json!({
+                    "path": rel,
+                    "line": idx + 1,
+                    "text": line.chars().take(300).collect::<String>(),
+                }));
+                if hits.len() >= cap {
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(json!({ "pattern": args.pattern, "hits": hits, "count": hits.len() }).to_string())
+}
+
+/// Pure Rust in-process unified-diff applier (ZERO `/usr/bin/patch` shell-out).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchArgs {
+    path: String,
+    unified_diff: String,
+}
+
+pub fn tool_patch(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    let args: PatchArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid patch args: {e}")))?;
+    let canon = resolve_existing_in_workspace(workspace, &args.path)?;
+    let original = fs::read_to_string(&canon).map_err(|e| CoreError::Tool(e.to_string()))?;
+    let trailing_newline = original.ends_with('\n');
+    let orig_lines: Vec<&str> = original.lines().collect();
+
+    let (patched_lines, added, removed) = apply_unified_hunks(&orig_lines, &args.unified_diff)?;
+    let mut rendered = patched_lines.join("\n");
+    if trailing_newline && !rendered.is_empty() {
+        rendered.push('\n');
+    }
+    atomic_write_in_workspace(workspace, &args.path, rendered.as_bytes())?;
+    Ok(json!({
+        "path": args.path,
+        "added_lines": added,
+        "removed_lines": removed,
+        "total_lines": patched_lines.len(),
+    })
+    .to_string())
+}
+
+fn apply_unified_hunks(orig: &[&str], diff: &str) -> CoreResult<(Vec<String>, usize, usize)> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cursor = 0usize;
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    let lines: Vec<&str> = diff.lines().collect();
+    let mut i = 0usize;
+    let mut saw_hunk = false;
+
+    while i < lines.len() {
+        let line = lines[i];
+        if line.starts_with("--- ") || line.starts_with("+++ ") {
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("@@ -") {
+            saw_hunk = true;
+            let old_start = rest
+                .split([',', ' '])
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or_else(|| CoreError::Tool(format!("malformed hunk header: {line}")))?;
+            let target_idx = old_start.saturating_sub(1);
+            if target_idx < cursor || target_idx > orig.len() {
+                return Err(CoreError::Tool(format!(
+                    "hunk start {old_start} out of bounds (cursor={cursor}, len={})",
+                    orig.len()
+                )));
+            }
+            while cursor < target_idx {
+                out.push(orig[cursor].to_string());
+                cursor += 1;
+            }
+            i += 1;
+            while i < lines.len() && !lines[i].starts_with("@@ ") {
+                let hline = lines[i];
+                if let Some(ctx) = hline.strip_prefix(' ') {
+                    if cursor >= orig.len() || orig[cursor] != ctx {
+                        return Err(CoreError::Tool(format!(
+                            "patch context mismatch at line {}",
+                            cursor + 1
+                        )));
+                    }
+                    out.push(orig[cursor].to_string());
+                    cursor += 1;
+                } else if let Some(del) = hline.strip_prefix('-') {
+                    if cursor >= orig.len() || orig[cursor] != del {
+                        return Err(CoreError::Tool(format!(
+                            "patch deletion mismatch at line {}",
+                            cursor + 1
+                        )));
+                    }
+                    cursor += 1;
+                    removed += 1;
+                } else if let Some(ins) = hline.strip_prefix('+') {
+                    out.push(ins.to_string());
+                    added += 1;
+                } else if hline.starts_with("\\ No newline") {
+                    // Valid unified diff trailer.
+                } else {
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    if !saw_hunk {
+        return Err(CoreError::Tool("unified_diff contains no @@ hunks".into()));
+    }
+    while cursor < orig.len() {
+        out.push(orig[cursor].to_string());
+        cursor += 1;
+    }
+    Ok((out, added, removed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_process_patch_and_search_work_confined_to_workspace() {
+        let ws = tempfile::tempdir().unwrap();
+        tool_write(
+            ws.path(),
+            &json!({"path":"src/app.rs","content":"fn main() {\n    println!(\"old\");\n}\n"})
+                .to_string(),
+        )
+        .unwrap();
+
+        let patch_res = tool_patch(
+            ws.path(),
+            &json!({
+                "path": "src/app.rs",
+                "unified_diff": "@@ -1,3 +1,3 @@\n fn main() {\n-    println!(\"old\");\n+    println!(\"new\");\n }\n"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(patch_res.contains("\"added_lines\":1"));
+
+        let grep_res = tool_grep(ws.path(), &json!({"pattern":"new"}).to_string()).unwrap();
+        assert!(grep_res.contains("src/app.rs"));
+
+        let glob_res = tool_glob(ws.path(), &json!({"pattern":"**/*.rs"}).to_string()).unwrap();
+        assert!(glob_res.contains("src/app.rs"));
+    }
+}

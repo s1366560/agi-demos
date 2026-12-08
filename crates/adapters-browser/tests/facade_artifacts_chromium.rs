@@ -1,7 +1,7 @@
 //! Real downloads and native file chooser delivery, including an out-of-process frame.
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use memstack_adapters_browser::{facade, BridgeWsClient, BrowserToolHost};
 use memstack_core::ports::ToolHost;
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;

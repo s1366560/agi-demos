@@ -97,11 +97,7 @@ impl ApplicationCredentialVault {
         })
     }
 
-    pub fn put(
-        &self,
-        record_key: &str,
-        plaintext: &str,
-    ) -> Result<(), ApplicationVaultError> {
+    pub fn put(&self, record_key: &str, plaintext: &str) -> Result<(), ApplicationVaultError> {
         validate_record_key(record_key)?;
         if plaintext.is_empty() {
             return Err(ApplicationVaultError::InvalidRecord);

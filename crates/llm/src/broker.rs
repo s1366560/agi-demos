@@ -1,0 +1,340 @@
+//! Agent-First `AutoBroker` for multi-provider model routing.
+//!
+//! Strictly obeys the repository's **Agent First** architectural rule:
+//! - Deterministic checks handle only structural capability constraints
+//!   (explicit target id membership, static `supports_vision` / `supports_tools`
+//!   capability flags declared at configuration time).
+//! - Any subjective selection among multiple eligible targets is performed by a
+//!   dedicated router model emitting a structured `route_request(target_id, rationale)`
+//!   tool-call, audited with input, output, rationale, and latency.
+//! - Zero regexes, zero keyword lists, zero hardcoded prompt-length heuristics.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use memstack_core::agent::loop_driver::{
+    LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
+};
+use memstack_core::agent::session::{
+    CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader,
+};
+use memstack_core::ports::{CoreError, CoreResult};
+use memstack_core::tool_definition::ToolDefinition;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelTargetMeta {
+    pub id: String,
+    pub provider: String,
+    pub model: String,
+    pub description: String,
+    pub supports_vision: bool,
+    pub supports_tools: bool,
+    pub max_context_tokens: u64,
+}
+
+pub struct ModelTarget {
+    pub meta: ModelTargetMeta,
+    pub port: Arc<dyn SurfaceModelPort>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingAuditRecord {
+    pub chosen_target_id: String,
+    pub rationale: String,
+    pub delegated_to_router_agent: bool,
+    pub latency_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct RouteToolArgs {
+    target_id: String,
+    rationale: String,
+}
+
+/// Multi-provider model broker supporting explicit targeting, static capability
+/// filtering, and Agent-First router-agent selection via `route_request`.
+pub struct AutoBroker {
+    targets: Vec<ModelTarget>,
+    default_target_id: String,
+    router_agent: Option<Arc<dyn SurfaceModelPort>>,
+    router_header: Option<EpochHeader>,
+}
+
+impl AutoBroker {
+    pub fn new(
+        targets: Vec<ModelTarget>,
+        default_target_id: impl Into<String>,
+    ) -> CoreResult<Self> {
+        let default_target_id = default_target_id.into();
+        if !targets.iter().any(|t| t.meta.id == default_target_id) {
+            return Err(CoreError::Llm(format!(
+                "default broker target '{default_target_id}' is not registered"
+            )));
+        }
+        Ok(Self {
+            targets,
+            default_target_id,
+            router_agent: None,
+            router_header: None,
+        })
+    }
+
+    pub fn with_router_agent(
+        mut self,
+        router: Arc<dyn SurfaceModelPort>,
+        header: EpochHeader,
+    ) -> Self {
+        self.router_agent = Some(router);
+        self.router_header = Some(header);
+        self
+    }
+
+    pub fn targets(&self) -> Vec<&ModelTargetMeta> {
+        self.targets.iter().map(|t| &t.meta).collect()
+    }
+
+    fn route_tool_definition(eligible_ids: &[&str]) -> ToolDefinition {
+        ToolDefinition::new(
+            "route_request",
+            "Select the most appropriate model target from the eligible set and explain why.",
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["target_id", "rationale"],
+                "properties": {
+                    "target_id": {
+                        "type": "string",
+                        "enum": eligible_ids,
+                    },
+                    "rationale": {
+                        "type": "string",
+                        "minLength": 1,
+                    }
+                }
+            }),
+        )
+    }
+
+    /// Select a concrete target and emit an audit record.
+    pub async fn select_target(
+        &self,
+        request: &ModelStepRequest<'_>,
+    ) -> CoreResult<(&ModelTarget, RoutingAuditRecord)> {
+        let started = Instant::now();
+
+        // 1. Structural check: explicit model match in EpochHeader.
+        if let Some(exact) = self
+            .targets
+            .iter()
+            .find(|t| t.meta.id == request.header.model || t.meta.model == request.header.model)
+        {
+            let record = RoutingAuditRecord {
+                chosen_target_id: exact.meta.id.clone(),
+                rationale: "explicitly requested by session header".into(),
+                delegated_to_router_agent: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+            };
+            return Ok((exact, record));
+        }
+
+        // 2. Structural capability filter (static metadata facts, not semantic judgment).
+        let needs_vision = request.messages.iter().any(|m| {
+            m.content.iter().any(|b| {
+                matches!(
+                    b,
+                    ContentBlock::ImageRef {
+                        offloaded: false,
+                        ..
+                    }
+                )
+            })
+        });
+        let needs_tools = !request.tools.is_empty();
+
+        let eligible: Vec<&ModelTarget> = self
+            .targets
+            .iter()
+            .filter(|t| {
+                (!needs_vision || t.meta.supports_vision) && (!needs_tools || t.meta.supports_tools)
+            })
+            .collect();
+
+        if eligible.is_empty() {
+            return Err(CoreError::Llm(
+                "no configured model target satisfies required structural capabilities".into(),
+            ));
+        }
+
+        // 3. Single eligible target or no router agent -> deterministic default selection.
+        let (Some(router), Some(router_header)) = (&self.router_agent, &self.router_header) else {
+            let chosen = eligible
+                .iter()
+                .copied()
+                .find(|t| t.meta.id == self.default_target_id)
+                .unwrap_or(eligible[0]);
+            let record = RoutingAuditRecord {
+                chosen_target_id: chosen.meta.id.clone(),
+                rationale: "default eligible target (no router agent configured)".into(),
+                delegated_to_router_agent: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+            };
+            return Ok((chosen, record));
+        };
+
+        if eligible.len() == 1 {
+            let chosen = eligible[0];
+            let record = RoutingAuditRecord {
+                chosen_target_id: chosen.meta.id.clone(),
+                rationale: "sole eligible target after static capability filter".into(),
+                delegated_to_router_agent: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+            };
+            return Ok((chosen, record));
+        }
+
+        // 4. Subjective routing delegated to router agent via structured `route_request` tool call.
+        let eligible_ids: Vec<&str> = eligible.iter().map(|t| t.meta.id.as_str()).collect();
+        let catalog_json =
+            serde_json::to_string_pretty(&eligible.iter().map(|t| &t.meta).collect::<Vec<_>>())
+                .unwrap_or_default();
+        let last_user_snippet = request
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == DerivedRole::User)
+            .map(|m| {
+                m.content
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(500)
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+
+        let routing_messages = vec![
+            DerivedModelMessage {
+                seq: 0,
+                role: DerivedRole::System,
+                content: vec![ContentBlock::Text {
+                    text: "You are a model routing agent. Call `route_request` once with the best target_id and a brief rationale.".into(),
+                }],
+                tool_calls: vec![],
+                call_id: None,
+                is_error: false,
+            },
+            DerivedModelMessage {
+                seq: 1,
+                role: DerivedRole::User,
+                content: vec![ContentBlock::Text {
+                    text: format!(
+                        "Eligible targets:\n{catalog_json}\n\nLatest user message:\n{last_user_snippet}"
+                    ),
+                }],
+                tool_calls: vec![],
+                call_id: None,
+                is_error: false,
+            },
+        ];
+
+        let route_tool = [Self::route_tool_definition(&eligible_ids)];
+        let route_req = ModelStepRequest {
+            header: router_header,
+            messages: &routing_messages,
+            tools: &route_tool,
+            cache_hints: Vec::new(),
+            turn: request.turn,
+            step: request.step,
+        };
+
+        let out = router.stream_step(&route_req, &|_| {}, None).await?;
+        let parsed: RouteToolArgs = out
+            .tool_calls
+            .iter()
+            .find(|c| c.name == "route_request")
+            .and_then(|c| serde_json::from_str::<Value>(&c.raw_arguments).ok())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .ok_or_else(|| {
+                CoreError::Llm("router agent did not emit valid route_request tool call".into())
+            })?;
+
+        let chosen = eligible
+            .into_iter()
+            .find(|t| t.meta.id == parsed.target_id)
+            .ok_or_else(|| {
+                CoreError::Llm(format!(
+                    "router agent selected non-eligible target '{}'",
+                    parsed.target_id
+                ))
+            })?;
+
+        let latency_ms = started.elapsed().as_millis() as u64;
+        tracing::info!(
+            target: "memstack.audit.judgment",
+            agent_id = "auto_broker_router",
+            tool_name = "route_request",
+            chosen_target_id = %chosen.meta.id,
+            rationale = %parsed.rationale,
+            latency_ms = latency_ms,
+            "model routing judgment recorded"
+        );
+
+        Ok((
+            chosen,
+            RoutingAuditRecord {
+                chosen_target_id: chosen.meta.id.clone(),
+                rationale: parsed.rationale,
+                delegated_to_router_agent: true,
+                latency_ms,
+            },
+        ))
+    }
+}
+
+#[async_trait]
+impl SurfaceModelPort for AutoBroker {
+    async fn generate_step(
+        &self,
+        header: &EpochHeader,
+        messages: &[DerivedModelMessage],
+    ) -> CoreResult<ModelStepOutput> {
+        let req = ModelStepRequest {
+            header,
+            messages,
+            tools: &[],
+            cache_hints: Vec::new(),
+            turn: 1,
+            step: 1,
+        };
+        self.stream_step(&req, &|_| {}, None).await
+    }
+
+    async fn stream_step(
+        &self,
+        request: &ModelStepRequest<'_>,
+        on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
+        cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<ModelStepOutput> {
+        let (target, _audit) = self.select_target(request).await?;
+        let mut routed_header = request.header.clone();
+        routed_header.provider = target.meta.provider.clone();
+        routed_header.model = target.meta.model.clone();
+        let routed_req = ModelStepRequest {
+            header: &routed_header,
+            messages: request.messages,
+            tools: request.tools,
+            cache_hints: request.cache_hints.clone(),
+            turn: request.turn,
+            step: request.step,
+        };
+        target.port.stream_step(&routed_req, on_frame, cancel).await
+    }
+}

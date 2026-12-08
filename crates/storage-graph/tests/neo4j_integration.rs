@@ -20,9 +20,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use memstack_adapters_mem::InMemoryGraphStore;
-use memstack_storage_graph::{connect, Neo4jGraphStore};
 use memstack_core::model::{GraphEntity, GraphStatsScope, Relationship};
 use memstack_core::ports::GraphStore;
+use memstack_storage_graph::{connect, Neo4jGraphStore};
 use neo4rs::{query, Graph};
 
 fn env_or(key: &str, default: &str) -> String {
@@ -34,7 +34,10 @@ fn env_or(key: &str, default: &str) -> String {
 
 /// Connect to the test Neo4j, or return `None` (skip) if unreachable.
 async fn graph_or_skip(test: &str) -> Option<Graph> {
-    let Some(uri) = std::env::var("NEO4J_TEST_URI").ok().filter(|v| !v.is_empty()) else {
+    let Some(uri) = std::env::var("NEO4J_TEST_URI")
+        .ok()
+        .filter(|v| !v.is_empty())
+    else {
         eprintln!("[skip] {test}: NEO4J_TEST_URI not set");
         return None;
     };

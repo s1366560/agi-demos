@@ -1,0 +1,142 @@
+//! Native Rust YAML loader for declarative Agent Presets (`profiles/presets/builtins.yaml`).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PresetCatalogFile {
+    pub schema_version: u32,
+    pub presets: Vec<AgentPreset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentPreset {
+    pub id: String,
+    pub name: String,
+    pub display_name: String,
+    #[serde(default = "default_model")]
+    pub model: String,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default = "default_max_iterations")]
+    pub max_iterations: u32,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub allowed_mcp_servers: Vec<String>,
+    #[serde(default)]
+    pub can_spawn: bool,
+    #[serde(default)]
+    pub max_spawn_depth: u32,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub metadata: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub system_prompt: String,
+}
+
+fn default_model() -> String {
+    "inherit".to_string()
+}
+
+fn default_max_iterations() -> u32 {
+    24
+}
+
+impl AgentPreset {
+    pub fn permits_tool(&self, tool_name: &str) -> bool {
+        self.allowed_tools
+            .iter()
+            .any(|pattern| pattern == "*" || pattern == tool_name)
+    }
+
+    pub fn fallback_default() -> Self {
+        Self {
+            id: "builtin:all-access".into(),
+            name: "memstack".into(),
+            display_name: "MemStack".into(),
+            model: "inherit".into(),
+            temperature: Some(0.2),
+            max_tokens: Some(8192),
+            max_iterations: 24,
+            allowed_tools: vec!["*".into()],
+            allowed_mcp_servers: vec!["*".into()],
+            can_spawn: true,
+            max_spawn_depth: 6,
+            enabled: true,
+            metadata: BTreeMap::new(),
+            system_prompt: "You are MemStack, a unified engineering agent. Use available tools deliberately, verify every change with executable checks, and keep answers concise.".into(),
+        }
+    }
+}
+
+/// Registry of loaded agent presets indexed by `id` and `name`.
+#[derive(Debug, Clone, Default)]
+pub struct PresetCatalog {
+    by_id: BTreeMap<String, AgentPreset>,
+    by_name: BTreeMap<String, String>,
+}
+
+impl PresetCatalog {
+    pub fn from_yaml_str(raw: &str) -> Result<Self, String> {
+        let parsed: PresetCatalogFile =
+            serde_yaml::from_str(raw).map_err(|e| format!("invalid preset YAML: {e}"))?;
+        let mut catalog = Self::default();
+        for preset in parsed.presets {
+            catalog.insert(preset);
+        }
+        Ok(catalog)
+    }
+
+    pub fn from_yaml_file(path: &Path) -> Result<Self, String> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("read preset YAML {}: {e}", path.display()))?;
+        Self::from_yaml_str(&raw)
+    }
+
+    pub fn builtin_default() -> Self {
+        let mut catalog = Self::default();
+        catalog.insert(AgentPreset::fallback_default());
+        catalog
+    }
+
+    pub fn insert(&mut self, preset: AgentPreset) {
+        self.by_name.insert(preset.name.clone(), preset.id.clone());
+        self.by_id.insert(preset.id.clone(), preset);
+    }
+
+    pub fn get(&self, id_or_name: &str) -> Option<&AgentPreset> {
+        self.by_id.get(id_or_name).or_else(|| {
+            self.by_name
+                .get(id_or_name)
+                .and_then(|id| self.by_id.get(id))
+        })
+    }
+
+    pub fn list(&self) -> Vec<&AgentPreset> {
+        self.by_id.values().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_harvested_builtins_yaml_cleanly() {
+        let raw = include_str!("../../../profiles/presets/builtins.yaml");
+        let catalog = PresetCatalog::from_yaml_str(raw).unwrap();
+        let default = catalog
+            .get("builtin:all-access")
+            .expect("builtin:all-access");
+        assert!(default.permits_tool("read"));
+        assert!(default.can_spawn);
+        assert!(catalog.list().len() >= 3);
+    }
+}

@@ -1,0 +1,32 @@
+[package]
+name = "memstack-host"
+description = "Single unified MemStack backend binary serving --profile cloud|desktop|headless|acp."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "memstack-host"
+path = "src/main.rs"
+
+[dependencies]
+memstack-api = { path = "../../crates/api" }
+memstack-core = { path = "../../crates/core" }
+memstack-harness = { path = "../../crates/harness" }
+memstack-llm = { path = "../../crates/llm" }
+memstack-mcp = { path = "../../crates/mcp" }
+memstack-ptc-wasm = { path = "../../crates/ptc-wasm" }
+memstack-runtime = { path = "../../crates/runtime" }
+memstack-storage-pg = { path = "../../crates/storage-pg" }
+memstack-storage-sqlite = { path = "../../crates/storage-sqlite" }
+memstack-tools-builtin = { path = "../../crates/tools-builtin" }
+memstack-vault-auth = { path = "../../crates/vault-auth" }
+async-trait.workspace = true
+axum = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid.workspace = true

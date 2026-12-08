@@ -254,7 +254,11 @@ pub(crate) fn build_container_config(spec: &ContainerSpec) -> Config<String> {
         } else {
             Some(port_bindings)
         },
-        mounts: if mounts.is_empty() { None } else { Some(mounts) },
+        mounts: if mounts.is_empty() {
+            None
+        } else {
+            Some(mounts)
+        },
         shm_size: spec.shm_size_bytes,
         cap_drop: Some(vec!["ALL".to_string()]),
         security_opt: Some(security_opt),

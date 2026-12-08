@@ -6,11 +6,11 @@
 //! this prefix and ensure other writers cannot overwrite or delete its keys.
 //! Existing ObjectStore overwrite semantics are unchanged.
 
+use aws_sdk_s3::{error::SdkError, primitives::ByteStream};
 use memstack_core::{
     agent::spill::MAX_BLOB_BYTES,
     ports::{CoreError, CoreResult},
 };
-use aws_sdk_s3::{error::SdkError, primitives::ByteStream};
 
 use super::S3ObjectStore;
 

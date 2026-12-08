@@ -3,11 +3,11 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use memstack_core::{agent::spill::MAX_BLOB_BYTES, ports::ObjectStore};
 use memstack_storage_s3::{
     connect,
     prepared_spill_objects::{PreparedSpillObjects, PutSpillObject},
 };
-use memstack_core::{agent::spill::MAX_BLOB_BYTES, ports::ObjectStore};
 
 #[tokio::test]
 #[ignore = "requires a private disposable loopback MinIO server"]

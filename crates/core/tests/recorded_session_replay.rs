@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use memstack_core::agent::compaction::{
     compact_balanced_region, open_compaction, CompactionRequest, CompactionSummarizerPort,
 };
@@ -28,7 +29,6 @@ use memstack_core::{
     ToolGuardDenial, ToolHost, ToolPtcDispatch, ToolStep, TranscriptEntry, TriggerReason,
     TurnEndReason,
 };
-use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -126,7 +126,9 @@ impl SurfaceModelPort for ScriptedModel {
                     prompt_tokens: 120,
                     completion_tokens: 30,
                     cached_tokens: 10,
+                    cache_write_tokens: 0,
                 }),
+                stop_reason: None,
             })
         } else {
             Ok(ModelStepOutput {
@@ -141,7 +143,9 @@ impl SurfaceModelPort for ScriptedModel {
                     prompt_tokens: 150,
                     completion_tokens: 15,
                     cached_tokens: 50,
+                    cache_write_tokens: 0,
                 }),
+                stop_reason: None,
             })
         }
     }

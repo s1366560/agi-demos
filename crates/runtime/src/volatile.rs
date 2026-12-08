@@ -17,12 +17,13 @@ use serde_json::Value;
 use crate::effect::EffectStack;
 
 type ChangeListener<T> = Arc<dyn Fn(&T) + Send + Sync>;
+type ListenerList<T> = Arc<RwLock<Vec<(u64, ChangeListener<T>)>>>;
 
 /// Lock-free reactive configuration cell that notifies subscribers on update.
 pub struct Volatile<T> {
     value: ArcSwap<T>,
     next_id: AtomicU64,
-    listeners: Arc<RwLock<Vec<(u64, ChangeListener<T>)>>>,
+    listeners: ListenerList<T>,
 }
 
 impl<T: Send + Sync + 'static> Volatile<T> {
@@ -54,11 +55,7 @@ impl<T: Send + Sync + 'static> Volatile<T> {
     }
 
     /// Subscribe to live updates, attaching the disposer to `effects`.
-    pub fn subscribe(
-        &self,
-        effects: &EffectStack,
-        callback: impl Fn(&T) + Send + Sync + 'static,
-    ) {
+    pub fn subscribe(&self, effects: &EffectStack, callback: impl Fn(&T) + Send + Sync + 'static) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut guard) = self.listeners.write() {
             guard.push((id, Arc::new(callback)));

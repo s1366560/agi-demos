@@ -7,7 +7,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 chrono-tz = "0.10.4"
 croner = "3.0.1"
+serde.workspace = true
 thiserror.workspace = true

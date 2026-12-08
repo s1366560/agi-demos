@@ -22,4 +22,6 @@ pub use seams::{
     CANONICAL_SEAMS,
 };
 pub use volatile::{SettingsNamespaceSpec, SettingsRegistry, Volatile};
-pub use waterfall::{Next, SerialEvent, SerialListener, Waterfall, WaterfallMiddleware, WaterfallTerminal};
+pub use waterfall::{
+    Next, SerialEvent, SerialListener, Waterfall, WaterfallMiddleware, WaterfallTerminal,
+};

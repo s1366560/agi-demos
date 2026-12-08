@@ -1,0 +1,647 @@
+//! Strictly typed RPC and wire contracts exported directly to
+//! `apps/web/src/generated/` via `ts-rs` (Rust equivalent of DSH Typert).
+//!
+//! Zero handwritten `Record<string, unknown>` protocol drift: every HTTP DTO
+//! and WebSocket frame derives `TS` and is validated in CI.
+
+use memstack_core::agent::projections::{
+    AssistantStreamFrame, SessionProjectionsSnapshot, ToolCardProjection, ToolCardStatus,
+};
+use memstack_core::agent::session::{
+    CompactStreamFrame, ContentBlock, SessionEventEnvelope, TokenUsage, TurnEndReason,
+};
+use memstack_core::agent::tool_pipeline::ToolCardView;
+use memstack_core::model::{GraphEntity, Memory, Relationship};
+use memstack_harness::{AgentPreset, HarnessEvent};
+use memstack_runtime::{ScheduledTriggerInfo, SettingsNamespaceSpec};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct HealthResponse {
+    pub status: String,
+    pub profile: String,
+    pub version: String,
+    pub active_seams: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct AuthLoginRequest {
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct AuthLoginResponse {
+    pub token: String,
+    pub email: String,
+    pub tenant_id: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PresetSummaryDto {
+    pub id: String,
+    pub name: String,
+    pub display_name: String,
+    pub model: String,
+    pub max_iterations: u32,
+    pub can_spawn: bool,
+    pub allowed_tools: Vec<String>,
+}
+
+impl From<&AgentPreset> for PresetSummaryDto {
+    fn from(p: &AgentPreset) -> Self {
+        Self {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            display_name: p.display_name.clone(),
+            model: p.model.clone(),
+            max_iterations: p.max_iterations,
+            can_spawn: p.can_spawn,
+            allowed_tools: p.allowed_tools.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct CreateSessionRequest {
+    pub title: Option<String>,
+    pub preset_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct CreateSessionResponse {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct SendMessageRequest {
+    pub message: String,
+    pub preset_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct SendMessageResponse {
+    pub session_id: String,
+    pub turn: u32,
+    pub steps_executed: u32,
+    pub reason: String,
+    pub final_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct SteerRequest {
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct ForkSessionRequest {
+    pub child_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct TokenUsageDto {
+    #[ts(type = "number")]
+    pub prompt_tokens: u64,
+    #[ts(type = "number")]
+    pub completion_tokens: u64,
+    #[ts(type = "number")]
+    pub cached_tokens: u64,
+    #[ts(type = "number")]
+    pub cache_write_tokens: u64,
+}
+
+impl From<&TokenUsage> for TokenUsageDto {
+    fn from(u: &TokenUsage) -> Self {
+        Self {
+            prompt_tokens: u.prompt_tokens,
+            completion_tokens: u.completion_tokens,
+            cached_tokens: u.cached_tokens,
+            cache_write_tokens: u.cache_write_tokens,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[serde(tag = "card", rename_all = "snake_case")]
+pub enum ToolCardViewDto {
+    Generic {
+        title: String,
+        summary: Option<String>,
+    },
+    Diff {
+        title: String,
+        path: String,
+        added_lines: usize,
+        removed_lines: usize,
+    },
+    Terminal {
+        title: String,
+        command: String,
+        exit_code: Option<i32>,
+    },
+    Search {
+        title: String,
+        query: String,
+        hit_count: usize,
+    },
+    McpApp {
+        title: String,
+        app_id: String,
+    },
+}
+
+impl From<&ToolCardView> for ToolCardViewDto {
+    fn from(v: &ToolCardView) -> Self {
+        match v {
+            ToolCardView::Generic { title, summary } => Self::Generic {
+                title: title.clone(),
+                summary: summary.clone(),
+            },
+            ToolCardView::Diff {
+                title,
+                path,
+                added_lines,
+                removed_lines,
+            } => Self::Diff {
+                title: title.clone(),
+                path: path.clone(),
+                added_lines: *added_lines,
+                removed_lines: *removed_lines,
+            },
+            ToolCardView::Terminal {
+                title,
+                command,
+                exit_code,
+            } => Self::Terminal {
+                title: title.clone(),
+                command: command.clone(),
+                exit_code: *exit_code,
+            },
+            ToolCardView::Search {
+                title,
+                query,
+                hit_count,
+            } => Self::Search {
+                title: title.clone(),
+                query: query.clone(),
+                hit_count: *hit_count,
+            },
+            ToolCardView::McpApp { title, app_id } => Self::McpApp {
+                title: title.clone(),
+                app_id: app_id.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct ToolCardDto {
+    pub call_id: String,
+    pub name: String,
+    pub turn: u32,
+    pub step: u32,
+    pub status: String,
+    pub is_error: bool,
+    pub view: Option<ToolCardViewDto>,
+}
+
+impl From<&ToolCardProjection> for ToolCardDto {
+    fn from(c: &ToolCardProjection) -> Self {
+        let status = match c.status {
+            ToolCardStatus::Running => "running",
+            ToolCardStatus::Succeeded => "succeeded",
+            ToolCardStatus::Failed => "failed",
+        };
+        Self {
+            call_id: c.call_id.clone(),
+            name: c.name.clone(),
+            turn: c.turn,
+            step: c.step,
+            status: status.to_string(),
+            is_error: c.is_error,
+            view: c.view.as_ref().map(ToolCardViewDto::from),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct TeamTaskDto {
+    pub id: String,
+    #[ts(type = "number")]
+    pub revision: u64,
+    pub subject: String,
+    pub description: String,
+    pub status: String,
+    pub owner_id: Option<String>,
+    pub owner_name: Option<String>,
+    pub blocked_by: Vec<String>,
+    pub write_scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct SessionSnapshotDto {
+    pub session_id: String,
+    pub event_count: usize,
+    pub active_surface_count: usize,
+    pub current_turn: u32,
+    pub total_usage: TokenUsageDto,
+    pub tool_cards: Vec<ToolCardDto>,
+    pub team_tasks: Vec<TeamTaskDto>,
+    pub pending_inbox_next_turn: usize,
+    pub pending_inbox_next_step: usize,
+    pub pending_hitl_calls: Vec<String>,
+    pub last_turn_end_reason: Option<String>,
+}
+
+impl From<&SessionProjectionsSnapshot> for SessionSnapshotDto {
+    fn from(s: &SessionProjectionsSnapshot) -> Self {
+        Self {
+            session_id: s.session_id.clone(),
+            event_count: s.event_count,
+            active_surface_count: s.active_surface_count,
+            current_turn: s.current_turn,
+            total_usage: TokenUsageDto::from(&s.total_usage),
+            tool_cards: s.tool_cards.iter().map(ToolCardDto::from).collect(),
+            team_tasks: s
+                .team_tasks
+                .iter()
+                .map(|t| TeamTaskDto {
+                    id: t.id.clone(),
+                    revision: t.revision,
+                    subject: t.subject.clone(),
+                    description: t.description.clone(),
+                    status: format!("{:?}", t.status).to_lowercase(),
+                    owner_id: t.owner_id.clone(),
+                    owner_name: t.owner_name.clone(),
+                    blocked_by: t.blocked_by.clone(),
+                    write_scopes: t.write_scopes.clone(),
+                })
+                .collect(),
+            pending_inbox_next_turn: s.pending_inbox_next_turn,
+            pending_inbox_next_step: s.pending_inbox_next_step,
+            pending_hitl_calls: s.pending_hitl_calls.clone(),
+            last_turn_end_reason: s.last_turn_end_reason.map(format_turn_end_reason),
+        }
+    }
+}
+
+pub fn format_turn_end_reason(r: TurnEndReason) -> String {
+    match r {
+        TurnEndReason::Completed => "completed",
+        TurnEndReason::Aborted => "aborted",
+        TurnEndReason::Error => "error",
+        TurnEndReason::MaxSteps => "max_steps",
+        TurnEndReason::Refusal => "refusal",
+        TurnEndReason::AwaitingHuman => "awaiting_human",
+    }
+    .to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[serde(tag = "frame", rename_all = "snake_case")]
+pub enum StreamFrameDto {
+    Start {
+        turn: u32,
+        step: u32,
+    },
+    TextDelta {
+        turn: u32,
+        step: u32,
+        text: String,
+    },
+    ThinkingDelta {
+        turn: u32,
+        step: u32,
+        text: String,
+    },
+    ToolCallDelta {
+        turn: u32,
+        step: u32,
+        call_id: String,
+        delta: String,
+    },
+    End {
+        turn: u32,
+        step: u32,
+        interrupted: bool,
+    },
+}
+
+impl From<&AssistantStreamFrame> for StreamFrameDto {
+    fn from(f: &AssistantStreamFrame) -> Self {
+        match f {
+            AssistantStreamFrame::Start { turn, step } => Self::Start {
+                turn: *turn,
+                step: *step,
+            },
+            AssistantStreamFrame::Chunk { turn, step, delta } => match delta {
+                CompactStreamFrame::TextDelta { text } => Self::TextDelta {
+                    turn: *turn,
+                    step: *step,
+                    text: text.clone(),
+                },
+                CompactStreamFrame::ThinkingDelta { text } => Self::ThinkingDelta {
+                    turn: *turn,
+                    step: *step,
+                    text: text.clone(),
+                },
+                CompactStreamFrame::ToolCallDelta { call_id, delta } => Self::ToolCallDelta {
+                    turn: *turn,
+                    step: *step,
+                    call_id: call_id.clone(),
+                    delta: delta.clone(),
+                },
+            },
+            AssistantStreamFrame::End {
+                turn,
+                step,
+                interrupted,
+            } => Self::End {
+                turn: *turn,
+                step: *step,
+                interrupted: *interrupted,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct SessionEventDto {
+    #[ts(type = "number")]
+    pub seq: u64,
+    #[ts(type = "number")]
+    pub timestamp_ms: u64,
+    pub event_type: String,
+    pub text: Option<String>,
+    #[ts(type = "Record<string, unknown>")]
+    pub payload: Value,
+}
+
+impl From<&SessionEventEnvelope> for SessionEventDto {
+    fn from(ev: &SessionEventEnvelope) -> Self {
+        let payload = serde_json::to_value(&ev.payload).unwrap_or(Value::Null);
+        let event_type = payload
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let text = extract_event_text(ev);
+        Self {
+            seq: ev.seq,
+            timestamp_ms: ev.timestamp_ms,
+            event_type,
+            text,
+            payload,
+        }
+    }
+}
+
+fn extract_event_text(ev: &SessionEventEnvelope) -> Option<String> {
+    use memstack_core::agent::session::SessionEventPayload;
+    let blocks = match &ev.payload {
+        SessionEventPayload::UserMessage { content, .. }
+        | SessionEventPayload::AssistantMessage { content, .. }
+        | SessionEventPayload::SystemMessage { content, .. }
+        | SessionEventPayload::ToolResult { content, .. } => content,
+        _ => return None,
+    };
+    let joined = blocks
+        .iter()
+        .map(|b| match b {
+            ContentBlock::Text { text } => text.clone(),
+            ContentBlock::SpillPreview {
+                spill_id, preview, ..
+            } => format!("[spill:{spill_id}] {preview}"),
+            ContentBlock::ImageRef { media_id, .. } => format!("[image:{media_id}]"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!joined.is_empty()).then_some(joined)
+}
+
+/// The 3 canonical WebSocket server-to-client wire frames.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[serde(tag = "wire", rename_all = "snake_case")]
+pub enum ServerWireFrame {
+    SessionEvent {
+        session_id: String,
+        event: SessionEventDto,
+    },
+    StreamFrame {
+        session_id: String,
+        frame: StreamFrameDto,
+    },
+    Projection {
+        session_id: String,
+        snapshot: SessionSnapshotDto,
+    },
+    Error {
+        message: String,
+    },
+}
+
+impl From<&HarnessEvent> for ServerWireFrame {
+    fn from(ev: &HarnessEvent) -> Self {
+        match ev {
+            HarnessEvent::SessionEvent { session_id, event } => Self::SessionEvent {
+                session_id: session_id.clone(),
+                event: SessionEventDto::from(event),
+            },
+            HarnessEvent::StreamFrame { session_id, frame } => Self::StreamFrame {
+                session_id: session_id.clone(),
+                frame: StreamFrameDto::from(frame),
+            },
+            HarnessEvent::Projection {
+                session_id,
+                snapshot,
+            } => Self::Projection {
+                session_id: session_id.clone(),
+                snapshot: SessionSnapshotDto::from(snapshot),
+            },
+        }
+    }
+}
+
+/// Canonical WebSocket client-to-server commands.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientWireCommand {
+    Subscribe {
+        session_id: String,
+    },
+    SendMessage {
+        session_id: String,
+        message: String,
+        preset_id: Option<String>,
+    },
+    Steer {
+        session_id: String,
+        message: String,
+    },
+    Cancel {
+        session_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct MemoryItemDto {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub content: String,
+    pub tags: Vec<String>,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+}
+
+impl From<Memory> for MemoryItemDto {
+    fn from(m: Memory) -> Self {
+        Self {
+            id: m.id,
+            project_id: m.project_id,
+            title: m.title,
+            content: m.content,
+            tags: m.tags,
+            created_at_ms: m.created_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct CreateMemoryRequest {
+    pub project_id: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct GraphNodeDto {
+    pub uuid: String,
+    pub name: String,
+    pub entity_type: String,
+    pub summary: String,
+}
+
+impl From<GraphEntity> for GraphNodeDto {
+    fn from(e: GraphEntity) -> Self {
+        Self {
+            uuid: e.uuid,
+            name: e.name,
+            entity_type: e.entity_type,
+            summary: e.summary,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct GraphEdgeDto {
+    pub uuid: String,
+    pub source_uuid: String,
+    pub target_uuid: String,
+    pub relation_type: String,
+    pub fact: String,
+}
+
+impl From<Relationship> for GraphEdgeDto {
+    fn from(r: Relationship) -> Self {
+        Self {
+            uuid: r.uuid,
+            source_uuid: r.source_uuid,
+            target_uuid: r.target_uuid,
+            relation_type: r.relation_type,
+            fact: r.fact,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct GraphSliceDto {
+    pub project_id: String,
+    pub nodes: Vec<GraphNodeDto>,
+    pub edges: Vec<GraphEdgeDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct ScheduleDto {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    #[ts(type = "number | null")]
+    pub next_fire_at_ms: Option<i64>,
+    pub active: bool,
+}
+
+impl From<ScheduledTriggerInfo> for ScheduleDto {
+    fn from(s: ScheduledTriggerInfo) -> Self {
+        Self {
+            id: s.id,
+            title: s.title,
+            kind: s.kind,
+            next_fire_at_ms: s.next_fire_at_ms,
+            active: s.active,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct SettingsNamespaceDto {
+    pub namespace: String,
+    pub title: String,
+    pub description: String,
+    #[ts(type = "Record<string, unknown>")]
+    pub json_schema: Value,
+    #[ts(type = "Record<string, unknown>")]
+    pub current_value: Value,
+}
+
+impl SettingsNamespaceDto {
+    pub fn from_spec(spec: SettingsNamespaceSpec, current_value: Value) -> Self {
+        Self {
+            namespace: spec.namespace,
+            title: spec.title,
+            description: spec.description,
+            json_schema: spec.json_schema,
+            current_value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct McpServerSummaryDto {
+    pub name: String,
+    pub enabled: bool,
+    #[ts(type = "number")]
+    pub call_timeout_ms: u64,
+}

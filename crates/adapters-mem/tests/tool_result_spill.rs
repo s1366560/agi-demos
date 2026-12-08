@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
+use futures::executor::block_on;
 use memstack_adapters_mem::{spill_store::InMemorySpillStorage, InMemorySessionPersistence};
 use memstack_core::agent::{
     session::{
@@ -10,8 +12,6 @@ use memstack_core::agent::{
     spill_projection::{spill_tool_result, ToolResultSpillRequest},
 };
 use memstack_core::{CoreError, CoreResult};
-use async_trait::async_trait;
-use futures::executor::block_on;
 
 fn seed(text: &str) -> SessionLog {
     let mut log = SessionLog::new("session");

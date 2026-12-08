@@ -69,8 +69,11 @@ pub struct ScheduledTriggerInfo {
 #[async_trait]
 pub trait SchedulePort: Send + Sync {
     async fn list_schedules(&self, scope_id: &str) -> CoreResult<Vec<ScheduledTriggerInfo>>;
-    async fn create_schedule(&self, scope_id: &str, spec: Value)
-        -> CoreResult<ScheduledTriggerInfo>;
+    async fn create_schedule(
+        &self,
+        scope_id: &str,
+        spec: Value,
+    ) -> CoreResult<ScheduledTriggerInfo>;
     async fn cancel_schedule(&self, scope_id: &str, schedule_id: &str) -> CoreResult<bool>;
 }
 

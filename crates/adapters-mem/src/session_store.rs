@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use async_trait::async_trait;
 use memstack_core::agent::session::{SessionEventEnvelope, SessionPersistencePort};
 use memstack_core::{CoreError, CoreResult};
-use async_trait::async_trait;
 
 #[derive(Debug, Default)]
 pub struct InMemorySessionPersistence {
@@ -68,8 +68,8 @@ impl SessionPersistencePort for InMemorySessionPersistence {
 
 #[cfg(test)]
 mod tests {
-    use memstack_core::agent::session::{SessionEventPayload, SessionLog};
     use futures::executor::block_on;
+    use memstack_core::agent::session::{SessionEventPayload, SessionLog};
 
     use super::*;
 
@@ -98,7 +98,7 @@ mod tests {
             store.append_events("example", &[]).await.unwrap();
             assert!(store.list_session_ids().await.unwrap().is_empty());
             store
-                .append_events("example", &[first.clone()])
+                .append_events("example", std::slice::from_ref(&first))
                 .await
                 .unwrap();
             assert_eq!(store.load_events("example").await.unwrap(), [first]);

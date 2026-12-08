@@ -1,0 +1,22 @@
+[package]
+name = "memstack-llm"
+description = "Native multi-turn streaming LLM providers (OpenAI/Responses, Anthropic/DeepSeek, Gemini) with prompt caching, real TokenUsage, and Agent-First AutoBroker."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+memstack-core = { path = "../core" }
+async-trait.workspace = true
+bytes = "1"
+futures.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }

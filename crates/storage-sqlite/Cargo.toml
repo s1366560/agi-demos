@@ -1,0 +1,21 @@
+[package]
+name = "memstack-storage-sqlite"
+description = "Single-file embedded SQLite storage for MemStack desktop/local profiles: zero-copy segment session forks, FTS5 search, SpillStore, MemoryRepository, VectorIndex, petgraph GraphStore, and Schedules."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+memstack-core = { path = "../core" }
+async-trait.workspace = true
+petgraph = "0.6"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+tempfile = "3"

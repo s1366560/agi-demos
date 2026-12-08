@@ -31,6 +31,7 @@ pub struct ToolStep {
     definitions: BTreeMap<String, ToolDefinition>,
     concurrency_safe: BTreeMap<String, bool>,
     concurrency_predicates: BTreeMap<String, ConcurrencyPredicate>,
+    tool_presenters: BTreeMap<String, Arc<dyn ToolPresenter>>,
 }
 
 impl std::fmt::Debug for ToolStep {
@@ -41,6 +42,10 @@ impl std::fmt::Debug for ToolStep {
             .field(
                 "predicate_tools",
                 &self.concurrency_predicates.keys().collect::<Vec<_>>(),
+            )
+            .field(
+                "presenter_tools",
+                &self.tool_presenters.keys().collect::<Vec<_>>(),
             )
             .finish()
     }
@@ -61,6 +66,7 @@ impl ToolStep {
             definitions: map,
             concurrency_safe: safe,
             concurrency_predicates: BTreeMap::new(),
+            tool_presenters: BTreeMap::new(),
         }
     }
 
@@ -75,8 +81,26 @@ impl ToolStep {
         self
     }
 
+    /// Attach a tool-owned `ToolPresenter` that takes precedence over global fallbacks.
+    pub fn with_presenter(
+        mut self,
+        name: impl Into<String>,
+        presenter: Arc<dyn ToolPresenter>,
+    ) -> Self {
+        self.tool_presenters.insert(name.into(), presenter);
+        self
+    }
+
     pub fn get(&self, name: &str) -> Option<&ToolDefinition> {
         self.definitions.get(name)
+    }
+
+    pub fn definitions(&self) -> Vec<ToolDefinition> {
+        self.definitions.values().cloned().collect()
+    }
+
+    pub fn presenter_for(&self, name: &str) -> Option<&Arc<dyn ToolPresenter>> {
+        self.tool_presenters.get(name)
     }
 
     pub fn tool_names(&self) -> Vec<String> {
@@ -160,6 +184,23 @@ pub trait ToolGuard: Send + Sync {
 #[async_trait]
 pub trait PreExecutePolicy: Send + Sync {
     async fn evaluate(&self, exec: &ToolExecutionView) -> PreToolDecision;
+}
+
+/// Async around-dispatch middleware (`tools/execute`) wrapping `host.call_with_content`.
+/// Enables cooperative timeouts, tracing spans, metrics, and circuit breakers.
+pub type ToolExecuteNext<'a> = Box<
+    dyn FnOnce() -> futures::future::BoxFuture<'a, crate::ports::CoreResult<ToolResult>>
+        + Send
+        + 'a,
+>;
+
+#[async_trait]
+pub trait AroundExecuteMiddleware: Send + Sync {
+    async fn around(
+        &self,
+        exec: &ToolExecutionView,
+        next: ToolExecuteNext<'_>,
+    ) -> crate::ports::CoreResult<ToolResult>;
 }
 
 /// Pluggable post-execution policy (`tools/post-execute`) for redaction,
@@ -253,6 +294,7 @@ pub struct ToolPipelineOutcome {
 pub struct ToolExecutionPipeline {
     pre_policies: Vec<Arc<dyn PreExecutePolicy>>,
     guards: Vec<Arc<dyn ToolGuard>>,
+    around_middlewares: Vec<Arc<dyn AroundExecuteMiddleware>>,
     post_policies: Vec<Arc<dyn PostExecutePolicy>>,
     presenters: Vec<Arc<dyn ToolPresenter>>,
     approval: Option<Arc<dyn ApprovalPort>>,
@@ -270,6 +312,7 @@ impl ToolExecutionPipeline {
         Self {
             pre_policies: Vec::new(),
             guards: Vec::new(),
+            around_middlewares: Vec::new(),
             post_policies: Vec::new(),
             presenters: Vec::new(),
             approval: None,
@@ -285,6 +328,10 @@ impl ToolExecutionPipeline {
         self.guards.push(guard);
     }
 
+    pub fn add_around_middleware(&mut self, middleware: Arc<dyn AroundExecuteMiddleware>) {
+        self.around_middlewares.push(middleware);
+    }
+
     pub fn add_post_policy(&mut self, policy: Arc<dyn PostExecutePolicy>) {
         self.post_policies.push(policy);
     }
@@ -298,6 +345,20 @@ impl ToolExecutionPipeline {
     }
 
     pub fn present_pending_call(&self, name: &str, args: &Value) -> ToolCardView {
+        self.present_pending_call_for_step(None, name, args)
+    }
+
+    pub fn present_pending_call_for_step(
+        &self,
+        step: Option<&ToolStep>,
+        name: &str,
+        args: &Value,
+    ) -> ToolCardView {
+        if let Some(p) = step.and_then(|s| s.presenter_for(name)) {
+            if let Some(view) = p.present_call(name, args) {
+                return view;
+            }
+        }
         for presenter in &self.presenters {
             if let Some(view) = presenter.present_call(name, args) {
                 return view;
@@ -309,6 +370,67 @@ impl ToolExecutionPipeline {
         }
     }
 
+    fn present_result_view(
+        &self,
+        step: &ToolStep,
+        name: &str,
+        args: &Value,
+        output: &str,
+        is_error: bool,
+    ) -> Option<ToolCardView> {
+        if let Some(p) = step.presenter_for(name) {
+            if let Some(view) = p.present_result(name, args, output, is_error) {
+                return Some(view);
+            }
+        }
+        self.presenters
+            .iter()
+            .find_map(|p| p.present_result(name, args, output, is_error))
+    }
+
+    fn dispatch_with_middlewares<'a>(
+        &'a self,
+        index: usize,
+        view: &'a ToolExecutionView,
+        host: &'a dyn ToolHost,
+        raw_args_str: &'a str,
+    ) -> futures::future::BoxFuture<'a, crate::ports::CoreResult<ToolResult>> {
+        Box::pin(async move {
+            if index >= self.around_middlewares.len() {
+                return host.call_with_content(&view.name, raw_args_str).await;
+            }
+            let mw = Arc::clone(&self.around_middlewares[index]);
+            let next: ToolExecuteNext<'_> = Box::new(move || {
+                self.dispatch_with_middlewares(index + 1, view, host, raw_args_str)
+            });
+            mw.around(view, next).await
+        })
+    }
+
+    async fn settle_outcome(
+        &self,
+        view: &ToolExecutionView,
+        step: &ToolStep,
+        mut outcome: ToolPipelineOutcome,
+        presentation_text: &str,
+    ) -> ToolPipelineOutcome {
+        if outcome.meta.is_none() {
+            if let Some(card) = self.present_result_view(
+                step,
+                &view.name,
+                &view.arguments,
+                presentation_text,
+                outcome.is_error,
+            ) {
+                outcome.meta = serde_json::to_value(card).ok();
+            }
+        }
+        for post in &self.post_policies {
+            outcome = post.transform(view, outcome).await;
+        }
+        outcome
+    }
+
     pub async fn execute_call(
         &self,
         session_id: &str,
@@ -318,24 +440,21 @@ impl ToolExecutionPipeline {
         spill: Option<&dyn SpillStorePort>,
         parent_token: Option<ToolExecutionToken>,
     ) -> ToolPipelineOutcome {
-        if step.get(&call.name).is_none() {
-            return self.err_outcome(
-                call,
-                "UnknownTool",
-                "UNKNOWN_TOOL",
-                format!("unknown or undeclared tool for this step: {}", call.name),
-            );
-        }
-
         let parsed: Value = match serde_json::from_str(&call.raw_arguments) {
             Ok(v) => v,
             Err(e) => {
-                return self.err_outcome(
-                    call,
-                    "ToolArgsError",
-                    "INVALID_ARGS",
-                    format!("invalid JSON tool arguments: {e}"),
-                );
+                let msg = format!("invalid JSON tool arguments: {e}");
+                let view = ToolExecutionView {
+                    session_id: session_id.to_string(),
+                    call_id: call.call_id.clone(),
+                    root_call_id: call.call_id.clone(),
+                    parent_token,
+                    token: next_token(),
+                    name: call.name.clone(),
+                    arguments: Arc::new(Value::Null),
+                };
+                let outcome = self.err_outcome(call, "ToolArgsError", "INVALID_ARGS", msg.clone());
+                return self.settle_outcome(&view, step, outcome, &msg).await;
             }
         };
 
@@ -349,6 +468,12 @@ impl ToolExecutionPipeline {
             arguments: Arc::new(parsed),
         };
 
+        if step.get(&call.name).is_none() {
+            let msg = format!("unknown or undeclared tool for this step: {}", call.name);
+            let outcome = self.err_outcome(call, "UnknownTool", "UNKNOWN_TOOL", msg.clone());
+            return self.settle_outcome(&view, step, outcome, &msg).await;
+        }
+
         for policy in &self.pre_policies {
             let decision = match policy.evaluate(&view).await {
                 PreToolDecision::Ask { reason } => match &self.approval {
@@ -360,60 +485,74 @@ impl ToolExecutionPipeline {
             match decision {
                 PreToolDecision::Allow => {}
                 PreToolDecision::Deny { reason, code } => {
-                    return self.err_outcome(call, "PolicyError", &code, reason);
+                    let outcome = self.err_outcome(call, "PolicyError", &code, reason.clone());
+                    return self.settle_outcome(&view, step, outcome, &reason).await;
                 }
                 PreToolDecision::Ask { reason } => {
-                    return self.err_outcome(call, "ApprovalError", "APPROVAL_REQUIRED", reason);
+                    let outcome = self.err_outcome(
+                        call,
+                        "ApprovalError",
+                        "APPROVAL_REQUIRED",
+                        reason.clone(),
+                    );
+                    return self.settle_outcome(&view, step, outcome, &reason).await;
                 }
                 PreToolDecision::Cancel => {
-                    return self.err_outcome(
+                    let msg = "tool execution cancelled before dispatch".to_string();
+                    let outcome = self.err_outcome(
                         call,
                         "AbortError",
                         "ABORTED_BEFORE_DISPATCH",
-                        "tool execution cancelled before dispatch".to_string(),
+                        msg.clone(),
                     );
+                    return self.settle_outcome(&view, step, outcome, &msg).await;
                 }
             }
         }
 
         for guard in &self.guards {
             if let Some(denial) = guard.check(&view) {
-                return self.err_outcome(call, "GuardError", &denial.code, denial.reason);
+                let outcome =
+                    self.err_outcome(call, "GuardError", &denial.code, denial.reason.clone());
+                return self
+                    .settle_outcome(&view, step, outcome, &denial.reason)
+                    .await;
             }
         }
 
         let raw_args_str = view.arguments.to_string();
-        let mut outcome = match host.call_with_content(&call.name, &raw_args_str).await {
+        let (outcome, present_text) = match self
+            .dispatch_with_middlewares(0, &view, host, &raw_args_str)
+            .await
+        {
             Ok(result) => {
-                self.finalize_success(session_id, call, &view.arguments, result, spill)
-                    .await
+                let text_copy = result.output_json.clone();
+                let out = self
+                    .finalize_success(session_id, call, step, &view.arguments, result, spill)
+                    .await;
+                (out, text_copy)
             }
             Err(err) => {
-                let mut err_out =
-                    self.err_outcome(call, "ToolError", "EXECUTION_FAILED", err.to_string());
-                if let Some(card) = self.presenters.iter().find_map(|p| {
-                    p.present_result(&call.name, &view.arguments, &err.to_string(), true)
-                }) {
-                    err_out.meta = serde_json::to_value(card).ok();
-                }
-                err_out
+                let err_text = err.to_string();
+                let out = self.err_outcome(call, "ToolError", "EXECUTION_FAILED", err_text.clone());
+                (out, err_text)
             }
         };
-        for post in &self.post_policies {
-            outcome = post.transform(&view, outcome).await;
-        }
-        outcome
+
+        self.settle_outcome(&view, step, outcome, &present_text)
+            .await
     }
 
     async fn finalize_success(
         &self,
         session_id: &str,
         call: &ToolCallSpec,
+        step: &ToolStep,
         parsed_args: &Value,
         result: ToolResult,
         spill: Option<&dyn SpillStorePort>,
     ) -> ToolPipelineOutcome {
-        let content = if let Some(spill_store) = spill {
+        let mut content = if let Some(spill_store) = spill {
             let spill_id = format!("spill-{}", call.call_id);
             match spill_if_needed(
                 spill_store,
@@ -439,9 +578,22 @@ impl ToolExecutionPipeline {
                         total_bytes,
                     }]
                 }
-                _ => vec![ContentBlock::Text {
-                    text: result.output_json.clone(),
-                }],
+                Ok(ToolText::Inline(text)) => vec![ContentBlock::Text { text }],
+                Err(_) => {
+                    // Fail-safe truncation: never leak unbounded raw bytes if spill storage fails.
+                    let max_bytes = self.spill_config.max_inline_bytes.max(128);
+                    let mut end = result.output_json.len().min(max_bytes);
+                    while end > 0 && !result.output_json.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    let omitted = result.output_json.len().saturating_sub(end);
+                    let preview = format!(
+                        "{}\n[spill unavailable; {} bytes truncated]",
+                        &result.output_json[..end],
+                        omitted
+                    );
+                    vec![ContentBlock::Text { text: preview }]
+                }
             }
         } else {
             vec![ContentBlock::Text {
@@ -449,10 +601,17 @@ impl ToolExecutionPipeline {
             }]
         };
 
+        // Preserve non-text media attachments returned by vision/browser/CUA tools.
+        for media in result.media {
+            content.push(ContentBlock::ImageRef {
+                media_id: media.artifact_path,
+                mime_type: media.mime_type,
+                offloaded: false,
+            });
+        }
+
         let card = self
-            .presenters
-            .iter()
-            .find_map(|p| p.present_result(&call.name, parsed_args, &result.output_json, false))
+            .present_result_view(step, &call.name, parsed_args, &result.output_json, false)
             .unwrap_or_else(|| ToolCardView::Generic {
                 title: call.name.clone(),
                 summary: Some(format!("{} bytes", result.output_json.len())),

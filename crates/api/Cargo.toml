@@ -1,0 +1,29 @@
+[package]
+name = "memstack-api"
+description = "Unified Axum HTTP + multiplexed WebSocket RPC server with ts-rs strict TypeScript contract generation and W3C traceparent telemetry."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+memstack-core = { path = "../core" }
+memstack-runtime = { path = "../runtime" }
+memstack-harness = { path = "../harness" }
+memstack-mcp = { path = "../mcp" }
+memstack-vault-auth = { path = "../vault-auth" }
+axum = { version = "0.8", features = ["ws", "macros"] }
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
+tracing.workspace = true
+ts-rs = { version = "10", features = ["serde-json-impl"] }
+uuid.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+memstack-adapters-mem = { path = "../adapters-mem" }
+tower = { version = "0.5", features = ["util"] }

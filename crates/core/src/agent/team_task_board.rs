@@ -14,7 +14,7 @@ const MAX_ID_BYTES: usize = 128;
 const MAX_SUBJECT_BYTES: usize = 512;
 const MAX_DESCRIPTION_BYTES: usize = 16 * 1024;
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TeamTaskBoard {
     tasks: BTreeMap<String, TeamTaskSnapshot>,
 }

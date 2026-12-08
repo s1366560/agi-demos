@@ -28,11 +28,13 @@ struct Entry<H> {
     handler: H,
 }
 
+type MiddlewareEntries<In, Out, Err> = Arc<RwLock<Vec<Entry<WaterfallMiddleware<In, Out, Err>>>>>;
+
 /// Composable async `next()` waterfall chain ordered by ascending priority
 /// (lower priority runs outermost first; ties preserve registration order).
 pub struct Waterfall<In, Out, Err> {
     next_id: AtomicU64,
-    entries: Arc<RwLock<Vec<Entry<WaterfallMiddleware<In, Out, Err>>>>>,
+    entries: MiddlewareEntries<In, Out, Err>,
 }
 
 impl<In, Out, Err> Default for Waterfall<In, Out, Err>
@@ -151,8 +153,7 @@ where
 }
 
 /// Ordered asynchronous serial listener bus (`serial` events in Cordis).
-pub type SerialListener<T> =
-    Arc<dyn for<'a> Fn(&'a T) -> BoxFuture<'a, ()> + Send + Sync>;
+pub type SerialListener<T> = Arc<dyn for<'a> Fn(&'a T) -> BoxFuture<'a, ()> + Send + Sync>;
 
 pub struct SerialEvent<T> {
     next_id: AtomicU64,
@@ -173,11 +174,7 @@ impl<T: Send + Sync + 'static> SerialEvent<T> {
         }
     }
 
-    pub fn on(
-        &self,
-        priority: i32,
-        listener: SerialListener<T>,
-    ) -> impl FnOnce() + Send + 'static {
+    pub fn on(&self, priority: i32, listener: SerialListener<T>) -> impl FnOnce() + Send + 'static {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut guard) = self.listeners.write() {
             guard.push(Entry {

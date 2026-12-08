@@ -1,0 +1,19 @@
+[package]
+name = "memstack-execd"
+description = "Static Rust sandbox/SSH execution daemon exposing memstack-tools-builtin over JSON-RPC stdio MCP protocol (replaces legacy 35K-line Python sandbox-mcp-server)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "memstack-execd"
+path = "src/main.rs"
+
+[dependencies]
+memstack-core = { path = "../../crates/core" }
+memstack-tools-builtin = { path = "../../crates/tools-builtin" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
