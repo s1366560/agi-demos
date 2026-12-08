@@ -3,3 +3,4 @@ packages:
   - sdk/memstack-plugin-sdk
   - plugins/business/agent/ui/page-adapter
   - sdk/memstack-plugin-sdk/src/page/core
+  - agi-stack/packages/plugin-slots
