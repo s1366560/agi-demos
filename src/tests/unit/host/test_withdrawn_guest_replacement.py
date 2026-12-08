@@ -1,10 +1,12 @@
-"""A withdrawn active guest may be replaced, but never called or re-enabled."""
+"""A withdrawn or signer-retired active guest may be replaced, but never called or re-enabled."""
 
 import base64
 import hashlib
 from types import SimpleNamespace
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from src.host.operations.capability_providers import SCOPE_READ
 from src.host.operations.tenant_commands import TenantPackageContext, tenant_command
@@ -36,6 +38,84 @@ def _catalog(raw: bytes, version: str) -> PlatformPluginPackageModel:
         security_scan_status="passed",
         revoked=False,
     )
+
+
+def _rotated_trust() -> tuple[Ed25519PrivateKey, str]:
+    key = Ed25519PrivateKey.generate()
+    public = key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    return key, public.decode()
+
+
+@pytest.mark.parametrize("http", ["full", "package-kernel"], indirect=True)
+async def test_project_can_replace_retired_key_release(
+    http, publisher, db_session, tmp_path, monkeypatch
+):
+    client, keys = http
+    headers = {"Authorization": f"Bearer {keys['owner']}"}
+
+    async def post(path, **body):
+        return await client.post(
+            f"{BASE}/{path}",
+            headers=headers,
+            json={"tenant_id": "t", "project_id": "p", **body},
+        )
+
+    async def stage(raw):
+        return await post(
+            "install",
+            archive_base64=base64.b64encode(raw).decode(),
+            approved_permissions=[SCOPE_READ, "tools.execute", "ui.slot"],
+        )
+
+    old = _release(tmp_path, publisher[1].signer, "1.0.0")
+    assert (await stage(old)).is_success
+    assert (await post(f"{PLUGIN}/enable")).is_success
+    assert (await post(f"{PLUGIN}/commands", command_id="read")).json()["build"] == "1.0.0"
+
+    key, rotated = _rotated_trust()
+    monkeypatch.setattr(
+        client._transport.app.state, "plugin_marketplace_trusted_public_keys_v2", (rotated,)
+    )
+    new = _release(tmp_path, key, "2.0.0")
+    assert (await stage(new)).is_success
+    enabled = await post(f"{PLUGIN}/enable")
+    assert enabled.is_success, enabled.text
+    assert (await post(f"{PLUGIN}/commands", command_id="read")).json()["build"] == "2.0.0"
+
+
+async def test_tenant_can_replace_retired_key_release(
+    publisher, db_session, test_tenant_db, test_user, tmp_path
+):
+    public, release = publisher
+    old = _release(tmp_path, release.signer, "1.0.0")
+    first = TenantPackageService(db_session, test_tenant_db.id, (public,), test_user.id)
+    package = await first.inspect(old)
+    state = await first.state(PLUGIN)
+    await first.record(
+        old,
+        package.approved_permissions,
+        state.revision if state else 0,
+        package.digest,
+        identity=None,
+        activate=True,
+    )
+
+    key, rotated = _rotated_trust()
+    new = _release(tmp_path, key, "2.0.0")
+    second = TenantPackageService(db_session, test_tenant_db.id, (rotated,), test_user.id)
+    candidate = await second.inspect(new)
+    state = await second.state(PLUGIN)
+    await second.record(
+        new,
+        candidate.approved_permissions,
+        state.revision,
+        candidate.digest,
+        identity=None,
+        activate=True,
+    )
+    assert (await second.active(PLUGIN, candidate.digest)).version == "2.0.0"
 
 
 @pytest.mark.parametrize(("revoked", "scan", "code"), WITHDRAWALS)

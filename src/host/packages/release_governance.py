@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infrastructure.adapters.secondary.persistence.models import PlatformPluginPackageModel
+from src.infrastructure.plugins.v2.bundle_archive import BundleArchiveV2Error
 from src.infrastructure.plugins.v2.signed_optional_business_v2 import (
     OptionalBusinessError,
     SignedPackageBytesV2,
@@ -78,5 +79,12 @@ async def activation_predecessor(
         # A withdrawn predecessor cannot execute; do not block a separately reviewed
         # candidate on its account. Missing bytes and other integrity failures still fail.
         if error.code not in {"revoked", "scan_failed"}:
+            raise
+        return None
+    except BundleArchiveV2Error as error:
+        # Retired signer keys must not pin the active release: the trust
+        # configuration moved on, so the predecessor can no longer be served and
+        # cannot constrain a candidate that is still fully verified on its own.
+        if error.code != "bundle_signature_invalid":
             raise
         return None
