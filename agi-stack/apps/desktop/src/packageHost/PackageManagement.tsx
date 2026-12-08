@@ -1,5 +1,6 @@
 import { openVoiceSocket } from './voiceSocket';
 import { installationDestination } from '../../../../packages/plugin-marketplace-ui/src/installationReturn';
+import { useHostLocale } from '@agistack/plugin-slots';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   fullMarketProjectId,
@@ -44,7 +45,7 @@ export function PackageManagement({
   refresh,
   onNavigate,
   full = false,
-  locale = document.documentElement.lang,
+  locale,
 }: {
   authorityKey?: string | undefined;
   tenant: string;
@@ -55,6 +56,10 @@ export function PackageManagement({
   full?: boolean;
   locale?: string;
 }) {
+  // The default entry follows the live host language instead of pinning a
+  // render-time snapshot that would override the mount layer's subscription.
+  const hostLocale = useHostLocale();
+  const resolvedLocale = locale ?? hostLocale;
   const hash = useSyncExternalStore(subscribe, currentLocation).slice(1);
   const base = full ? '/tenant/' + encodeURIComponent(tenant) + '/plugins' : '/plugins';
   const index = hash.indexOf('?');
@@ -111,11 +116,11 @@ export function PackageManagement({
     installation.actual_digest && (
       <CloudBusinessPage
         key={installation.actual_digest}
-        locale={locale}
+        locale={resolvedLocale}
         client={marketplace}
         item={installation}
         digest={installation.actual_digest}
-        label={marketText(locale).open}
+        label={marketText(resolvedLocale).open}
         canExecute={canExecute}
       />
     );
@@ -185,7 +190,7 @@ export function PackageManagement({
           target="desktop-renderer"
           pathname={page}
           navigate={open}
-          locale={locale}
+          locale={resolvedLocale}
           transport={transport}
           openVoiceSocket={openVoiceSocket}
           streamCommand={streamCommand}
@@ -231,7 +236,7 @@ export function PackageManagement({
         target="desktop-renderer"
         transport={transport}
         canManage={canManage}
-        locale={locale}
+        locale={resolvedLocale}
         pluginId={plugin}
         onSelect={(id) => navigate(id)}
         onOpen={open}
