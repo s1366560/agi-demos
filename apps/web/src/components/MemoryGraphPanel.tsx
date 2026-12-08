@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Network, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Brain, Network, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { apiClient } from '@/services/apiClient';
@@ -93,17 +93,27 @@ export function MemoryGraphPanel(): React.JSX.Element {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {notice && <div className="pill ok">{notice}</div>}
-      {error && <div className="pill err">{error}</div>}
+    <div className="panel-stack">
+      {notice && (
+        <div>
+          <span className="pill ok">{notice}</span>
+        </div>
+      )}
+      {error && (
+        <div>
+          <span className="pill err">{error}</span>
+        </div>
+      )}
 
-      <div className="card">
+      <section className="card">
         <div className="card-title">
-          <span>Save Memory (Hybrid Vector + FTS5)</span>
+          <span className="card-title-left">
+            <Brain size={15} />
+            Save Memory (Hybrid Vector + FTS5)
+          </span>
           <button
             type="button"
-            className="btn"
-            style={{ padding: '4px 9px', fontSize: 12 }}
+            className="btn sm"
             disabled={!activeSessionId || distilling}
             onClick={() => void handleDistill()}
           >
@@ -111,7 +121,10 @@ export function MemoryGraphPanel(): React.JSX.Element {
             {distilling ? 'Distilling...' : 'Distill Active Session'}
           </button>
         </div>
-        <form onSubmit={(e) => void handleCreate(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <form
+          onSubmit={(e) => void handleCreate(e)}
+          style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+        >
           <input
             className="text-input"
             placeholder="Title"
@@ -120,7 +133,7 @@ export function MemoryGraphPanel(): React.JSX.Element {
           />
           <textarea
             className="text-area"
-            rows={3}
+            rows={2}
             placeholder="Memory content..."
             value={content}
             onChange={(e) => setContent(e.target.value)}
@@ -128,7 +141,7 @@ export function MemoryGraphPanel(): React.JSX.Element {
           <div style={{ display: 'flex', gap: 8 }}>
             <input
               className="text-input"
-              style={{ flex: 1 }}
+              style={{ flex: 1, minWidth: 0 }}
               placeholder="Tags (comma-separated)"
               value={tags}
               onChange={(e) => setTags(e.target.value)}
@@ -139,53 +152,54 @@ export function MemoryGraphPanel(): React.JSX.Element {
             </button>
           </div>
         </form>
-      </div>
+      </section>
 
       <div style={{ display: 'flex', gap: 8 }}>
-        <input
-          className="text-input"
-          style={{ flex: 1 }}
-          placeholder="Full-text search memories..."
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') void load(query);
-          }}
-        />
+        <div className="sidebar-search" style={{ flex: 1 }}>
+          <Search size={13} className="sidebar-search-icon" />
+          <input
+            className="text-input"
+            style={{ width: '100%', paddingLeft: 32 }}
+            placeholder="Full-text search memories..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void load(query);
+            }}
+          />
+        </div>
         <button type="button" className="btn" onClick={() => void load(query)}>
-          <Search size={14} />
+          <Search size={13} />
           Search
         </button>
       </div>
 
-      <div className="panel-grid">
-        <div className="card">
+      <div className="panel-grid-2">
+        <section className="card">
           <div className="card-title">
-            <span>Memories</span>
-            <span className="pill">{memories.length}</span>
+            <span className="card-title-left">
+              <Brain size={15} />
+              Memories
+            </span>
+            <span className="count-badge">{memories.length}</span>
           </div>
           {memories.length === 0 ? (
-            <div style={{ color: 'var(--text-muted)' }}>No memories recorded yet.</div>
+            <div className="empty-state">No memories recorded yet.</div>
           ) : (
             memories.map((m) => (
-              <div
-                key={m.id}
-                style={{
-                  padding: 10,
-                  borderRadius: 8,
-                  background: 'var(--bg-elevated)',
-                  border: '1px solid var(--border-subtle)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <article key={m.id} className="sub-card">
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
                   <strong>{m.title}</strong>
                   <button
                     type="button"
-                    className="btn danger"
-                    style={{ padding: '4px 8px' }}
+                    className="btn sm danger"
                     onClick={() => void handleDelete(m.id)}
                     aria-label={`Delete memory ${m.title}`}
                   >
@@ -202,43 +216,67 @@ export function MemoryGraphPanel(): React.JSX.Element {
                     ))}
                   </div>
                 )}
-              </div>
+              </article>
             ))
           )}
-        </div>
+        </section>
 
-        <div className="card">
+        <section className="card">
           <div className="card-title">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className="card-title-left">
               <Network size={15} />
               Knowledge Graph
             </span>
-            <span className="pill">
-              {graph ? `${graph.nodes.length} nodes · ${graph.edges.length} edges` : '0'}
+            <span className="pill violet">
+              {graph ? `${graph.nodes.length} nodes · ${graph.edges.length} edges` : '0 nodes · 0 edges'}
             </span>
           </div>
           {!graph || graph.nodes.length === 0 ? (
-            <div style={{ color: 'var(--text-muted)' }}>No graph entities yet.</div>
+            <div className="empty-state">No graph entities yet.</div>
           ) : (
             <>
-              {graph.nodes.map((n) => (
-                <div key={n.uuid} style={{ padding: 8, background: 'var(--bg-elevated)', borderRadius: 6 }}>
-                  <div>
-                    <strong>{n.name}</strong> <span className="pill">{n.entity_type}</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {graph.nodes.map((n) => (
+                  <div key={n.uuid} className="graph-node-row">
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <strong className="mono" style={{ color: 'var(--text-primary)' }}>
+                        {n.name}
+                      </strong>
+                      <span className="pill violet">{n.entity_type}</span>
+                    </div>
+                    {n.summary && (
+                      <span
+                        style={{
+                          color: 'var(--text-secondary)',
+                          fontSize: 12,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {n.summary}
+                      </span>
+                    )}
                   </div>
-                  {n.summary && (
-                    <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{n.summary}</div>
-                  )}
+                ))}
+              </div>
+              {graph.edges.length > 0 && (
+                <div className="graph-edges-ledger">
+                  <div className="form-label" style={{ color: 'var(--text-muted)' }}>
+                    Relation Edges Ledger
+                  </div>
+                  {graph.edges.map((e) => (
+                    <div key={e.uuid} className="graph-edge-line">
+                      <span style={{ color: 'var(--text-primary)' }}>{e.source_uuid}</span>{' '}
+                      <span style={{ color: 'var(--violet)' }}>--[{e.relation_type}]--&gt;</span>{' '}
+                      <span style={{ color: 'var(--success-text)' }}>{e.target_uuid}</span>: {e.fact}
+                    </div>
+                  ))}
                 </div>
-              ))}
-              {graph.edges.map((e) => (
-                <div key={e.uuid} className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  {e.source_uuid} --[{e.relation_type}]--&gt; {e.target_uuid}: {e.fact}
-                </div>
-              ))}
+              )}
             </>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );

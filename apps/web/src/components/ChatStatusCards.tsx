@@ -26,34 +26,30 @@ export function ChatStatusCards({
 }: ChatStatusCardsProps): React.JSX.Element {
   const [planFeedback, setPlanFeedback] = useState('');
   const completedTodos = todos.filter((t) => t.status === 'completed').length;
+  const todoPct = todos.length > 0 ? Math.round((completedTodos / todos.length) * 100) : 0;
 
   return (
     <>
       {lineageOpen && (
-        <div className="card" data-testid="lineage-popover" style={{ padding: 12 }}>
+        <section className="card" data-testid="lineage-popover" style={{ padding: 14 }}>
           <div className="card-title">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className="card-title-left">
               <GitBranch size={14} />
               Session Fork Lineage
             </span>
-            <button
-              type="button"
-              className="btn"
-              style={{ padding: '2px 7px', fontSize: 11 }}
-              onClick={onCloseLineage}
-            >
-              <X size={11} />
+            <button type="button" className="btn ghost sm" onClick={onCloseLineage}>
+              <X size={12} />
               Close
             </button>
           </div>
           {!lineage ? (
-            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
               Loading session lineage...
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-              <div>
-                <span style={{ color: 'var(--text-muted)' }}>Ancestors: </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 }}>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <span style={{ color: 'var(--text-muted)' }}>Ancestors:</span>
                 {lineage.ancestors.length === 0 ? (
                   <span className="mono">root session</span>
                 ) : (
@@ -61,8 +57,7 @@ export function ChatStatusCards({
                     <button
                       key={anc}
                       type="button"
-                      className="btn"
-                      style={{ padding: '2px 7px', fontSize: 11, marginRight: 6 }}
+                      className="btn sm"
                       onClick={() => onSelectSession?.(anc)}
                     >
                       {anc}
@@ -70,8 +65,8 @@ export function ChatStatusCards({
                   ))
                 )}
               </div>
-              <div>
-                <span style={{ color: 'var(--text-muted)' }}>Forked Children: </span>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <span style={{ color: 'var(--text-muted)' }}>Forked Children:</span>
                 {lineage.children.length === 0 ? (
                   <span className="mono">none</span>
                 ) : (
@@ -79,8 +74,7 @@ export function ChatStatusCards({
                     <button
                       key={ch}
                       type="button"
-                      className="btn"
-                      style={{ padding: '2px 7px', fontSize: 11, marginRight: 6 }}
+                      className="btn sm"
                       onClick={() => onSelectSession?.(ch)}
                     >
                       {ch}
@@ -90,34 +84,28 @@ export function ChatStatusCards({
               </div>
             </div>
           )}
-        </div>
+        </section>
       )}
 
       {plan && plan.status === 'pending_approval' && (
-        <div className="card" style={{ borderColor: 'var(--warning)' }} data-testid="plan-review-card">
-          <div className="card-title">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <FileText size={15} />
-              Plan Review v{plan.version}: {plan.title}
+        <section className="plan-card" data-testid="plan-review-card">
+          <div className="hitl-header">
+            <span className="hitl-title-group">
+              <span className="pill warn caps">pending approval</span>
+              <FileText size={14} style={{ color: 'var(--warning-text)' }} />
+              <strong>
+                Plan Review v{plan.version}: {plan.title}
+              </strong>
             </span>
-            <span className="pill warn">pending approval</span>
+            <span className="hitl-status">
+              <span className="status-dot warn" />
+              plan_gate
+            </span>
           </div>
-          <pre
-            className="mono"
-            style={{
-              margin: 0,
-              padding: 10,
-              borderRadius: 6,
-              background: 'var(--bg-canvas)',
-              fontSize: 12,
-              whiteSpace: 'pre-wrap',
-              maxHeight: 240,
-              overflowY: 'auto',
-            }}
-          >
+          <pre className="code-well" style={{ maxHeight: 240, overflowY: 'auto' }}>
             {plan.content_markdown}
           </pre>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <div className="hitl-actions">
             <input
               aria-label="Plan feedback"
               className="text-input"
@@ -148,13 +136,13 @@ export function ChatStatusCards({
               Request Revision
             </button>
           </div>
-        </div>
+        </section>
       )}
 
       {todos.length > 0 && (
-        <div className="card" data-testid="todo-checklist" style={{ padding: 12 }}>
-          <div className="card-title" style={{ marginBottom: 6 }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        <section className="card checklist-card" data-testid="todo-checklist">
+          <div className="card-title">
+            <span className="card-title-left">
               <ClipboardList size={14} />
               Live Checklist
             </span>
@@ -162,29 +150,16 @@ export function ChatStatusCards({
               {completedTodos}/{todos.length} done
             </span>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div className="checklist-track" aria-hidden="true">
+            <div className="checklist-fill" style={{ width: `${todoPct}%` }} />
+          </div>
+          <div className="checklist-items">
             {todos.map((item) => (
               <div
                 key={item.id}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  fontSize: 12,
-                  padding: '4px 8px',
-                  borderRadius: 6,
-                  background: 'var(--bg-elevated)',
-                }}
+                className={`checklist-row ${item.status === 'completed' ? 'done' : ''}`}
               >
-                <span
-                  style={{
-                    textDecoration: item.status === 'completed' ? 'line-through' : 'none',
-                    color:
-                      item.status === 'completed' ? 'var(--text-muted)' : 'var(--text-primary)',
-                  }}
-                >
-                  {item.content}
-                </span>
+                <span>{item.content}</span>
                 <span
                   className={
                     item.status === 'completed'
@@ -199,7 +174,7 @@ export function ChatStatusCards({
               </div>
             ))}
           </div>
-        </div>
+        </section>
       )}
     </>
   );

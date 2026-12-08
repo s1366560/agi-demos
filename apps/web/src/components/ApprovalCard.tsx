@@ -18,39 +18,37 @@ export function ApprovalCard({
   const isQuestion = approval.kind === 'ask_user';
 
   return (
-    <div className="hitl-banner" role="alert" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-          {isQuestion ? <MessageCircleQuestion size={16} /> : <ShieldAlert size={16} />}
-          <span>{isQuestion ? 'Agent Question' : `Approval Required: ${approval.tool_name}`}</span>
-        </span>
-        <span className="mono" style={{ fontSize: 11, opacity: 0.8 }}>
-          {approval.call_id}
+    <section className="hitl-banner" role="alert">
+      <div className="hitl-header">
+        <div className="hitl-title-group">
+          <span className="pill warn caps">
+            {isQuestion ? 'Agent Question' : `Approval Required: ${approval.tool_name}`}
+          </span>
+          {isQuestion ? (
+            <MessageCircleQuestion size={15} style={{ color: 'var(--warning-text)' }} />
+          ) : (
+            <ShieldAlert size={15} style={{ color: 'var(--warning-text)' }} />
+          )}
+          <span className="mono" style={{ color: 'var(--text-muted)' }}>
+            {approval.call_id}
+          </span>
+        </div>
+        <span className="hitl-status">
+          <span className="status-dot warn" />
+          awaiting_human
         </span>
       </div>
 
-      <div style={{ fontSize: 13 }}>{approval.reason}</div>
+      <div className="hitl-reason">{approval.reason}</div>
 
       {!isQuestion && approval.raw_arguments && (
-        <pre
-          className="mono"
-          style={{
-            margin: 0,
-            padding: '8px 10px',
-            borderRadius: 6,
-            background: 'rgba(11, 15, 23, 0.55)',
-            fontSize: 12,
-            overflowX: 'auto',
-          }}
-        >
-          {approval.raw_arguments}
-        </pre>
+        <pre className="code-well">{approval.raw_arguments}</pre>
       )}
 
       {isQuestion ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {approval.options.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <div className="hitl-actions">
               {approval.options.map((opt) => (
                 <button
                   key={opt}
@@ -64,10 +62,11 @@ export function ApprovalCard({
               ))}
             </div>
           )}
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div className="hitl-actions">
             <input
               type="text"
               className="text-input"
+              style={{ flex: 1, minWidth: 200 }}
               placeholder="Type your response to resume..."
               value={reply}
               onChange={(e) => setReply(e.target.value)}
@@ -86,7 +85,7 @@ export function ApprovalCard({
           </div>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        <div className="hitl-actions">
           <button
             type="button"
             className="btn primary"
@@ -116,6 +115,6 @@ export function ApprovalCard({
           </button>
         </div>
       )}
-    </div>
+    </section>
   );
 }

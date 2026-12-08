@@ -197,17 +197,21 @@ export function McpSettingsPanel(): React.JSX.Element {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {status && <div className="pill ok">{status}</div>}
+    <div className="panel-stack">
+      {status && (
+        <div>
+          <span className="pill ok">{status}</span>
+        </div>
+      )}
 
       {capabilities && (
-        <div className="card" data-testid="capabilities-summary">
+        <section className="card" data-testid="capabilities-summary">
           <div className="card-title">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className="card-title-left">
               <Cpu size={15} />
               Runtime Capabilities &amp; Sandbox Status
             </span>
-            <span className="pill">{capabilities.sandbox_backend} sandbox</span>
+            <span className="pill neutral">{capabilities.sandbox_backend} sandbox</span>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <span className={capabilities.lsp_active ? 'pill ok' : 'pill'}>
@@ -226,12 +230,12 @@ export function McpSettingsPanel(): React.JSX.Element {
               Hybrid Vector Index: {capabilities.vector_index_enabled ? 'on' : 'off'}
             </span>
           </div>
-        </div>
+        </section>
       )}
 
-      <div className="card">
+      <section className="card">
         <div className="card-title">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className="card-title-left">
             <FileCode2 size={15} />
             Project Rules (AGENTS.md / .agistack/rules)
           </span>
@@ -239,8 +243,7 @@ export function McpSettingsPanel(): React.JSX.Element {
             <span className="pill">{rules.length} active</span>
             <button
               type="button"
-              className="btn"
-              style={{ padding: '4px 9px', fontSize: 12 }}
+              className="btn sm"
               disabled={rescanBusy}
               onClick={() => void handleRescanWorkspace()}
               title="Hot-reload SKILL.md, workflows, and AGENTS.md project rules without restart"
@@ -251,8 +254,9 @@ export function McpSettingsPanel(): React.JSX.Element {
           </div>
         </div>
         {rules.length === 0 ? (
-          <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-            No workspace rule files detected. Add `AGENTS.md` or `.agistack/rules/*.md` for automatic KV-cached system guidance.
+          <div className="empty-state">
+            No workspace rule files detected. Add `AGENTS.md` or `.agistack/rules/*.md` for
+            automatic KV-cached system guidance.
           </div>
         ) : (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -263,126 +267,152 @@ export function McpSettingsPanel(): React.JSX.Element {
             ))}
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="card">
+      <section className="card">
         <div className="card-title">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className="card-title-left">
             <BookOpen size={15} />
             Progressive Skills (SKILL.md)
           </span>
-          <span className="pill">{skills.length}</span>
+          <span className="count-badge">{skills.length}</span>
         </div>
         {skills.length === 0 ? (
-          <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-            Place skill folders under `.agents/skills/&lt;name&gt;/SKILL.md` or `~/.agistack/skills/&lt;name&gt;/SKILL.md` to expose progressive on-demand instructions.
+          <div className="empty-state">
+            Place skill folders under `.agents/skills/&lt;name&gt;/SKILL.md` or
+            `~/.agistack/skills/&lt;name&gt;/SKILL.md` to expose progressive on-demand instructions.
           </div>
         ) : (
-          <div className="panel-grid">
+          <div className="panel-grid-2">
             {skills.map((sk) => (
-              <div
-                key={sk.name}
-                style={{
-                  padding: 10,
-                  borderRadius: 8,
-                  background: 'var(--bg-elevated)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong>{sk.name}</strong>
-                  <span className="pill">{sk.source_scope}</span>
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{sk.description}</div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    {sk.resources.length} resources
-                  </span>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+              <article key={sk.name} className="sub-card">
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <strong>{sk.name}</strong>
+                    <span className={sk.source_scope === 'user' ? 'pill neutral' : 'pill violet'}>
+                      {sk.source_scope}
+                    </span>
+                  </div>
+                  <label className="toggle-switch">
+                    <span>{sk.enabled ? 'Enabled' : 'Disabled'}</span>
                     <input
                       type="checkbox"
                       aria-label={`Enable skill ${sk.name}`}
                       checked={sk.enabled}
                       onChange={(e) => void handleToggleSkill(sk.name, e.target.checked)}
                     />
-                    <span>{sk.enabled ? 'Enabled' : 'Disabled'}</span>
                   </label>
                 </div>
-              </div>
+                <div className="card-subtitle">{sk.description}</div>
+                <div
+                  className="mono"
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--text-muted)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    paddingTop: 6,
+                    borderTop: '1px solid var(--border-hairline)',
+                  }}
+                >
+                  <span>{sk.resources.length} resources</span>
+                  <span>SKILL.md</span>
+                </div>
+              </article>
             ))}
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="card">
+      <section className="card">
         <div className="card-title">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className="card-title-left">
             <Plug size={15} />
             MCP Servers
           </span>
-          <span className="pill">{servers.length}</span>
+          <span className="count-badge">{servers.length}</span>
         </div>
 
-        <form
-          onSubmit={(e) => void handleAddMcp(e)}
-          style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}
-        >
-          <input
-            aria-label="MCP server name"
-            className="text-input"
-            placeholder="Server name (e.g. github)"
-            value={mcpName}
-            onChange={(e) => setMcpName(e.target.value)}
-            required
-          />
-          <select
-            aria-label="MCP transport"
-            className="select-input"
-            value={mcpTransport}
-            onChange={(e) => setMcpTransport(e.target.value as 'stdio' | 'http' | 'ws')}
-          >
-            <option value="stdio">stdio</option>
-            <option value="http">Streamable HTTP</option>
-            <option value="ws">WebSocket</option>
-          </select>
+        <form onSubmit={(e) => void handleAddMcp(e)} className="mcp-form-grid">
+          <div className="form-row">
+            <span className="form-label">Server Name</span>
+            <input
+              aria-label="MCP server name"
+              className="text-input"
+              placeholder="e.g. github"
+              value={mcpName}
+              onChange={(e) => setMcpName(e.target.value)}
+              required
+            />
+          </div>
+          <div className="form-row">
+            <span className="form-label">Transport</span>
+            <select
+              aria-label="MCP transport"
+              className="select-input"
+              value={mcpTransport}
+              onChange={(e) => setMcpTransport(e.target.value as 'stdio' | 'http' | 'ws')}
+            >
+              <option value="stdio">stdio</option>
+              <option value="http">Streamable HTTP</option>
+              <option value="ws">WebSocket</option>
+            </select>
+          </div>
           {mcpTransport === 'stdio' ? (
             <>
-              <input
-                aria-label="MCP command"
-                className="text-input mono"
-                placeholder="Command (e.g. npx)"
-                value={mcpCommand}
-                onChange={(e) => setMcpCommand(e.target.value)}
-                required
-              />
-              <input
-                aria-label="MCP args"
-                className="text-input mono"
-                placeholder="Args (space separated)"
-                value={mcpArgs}
-                onChange={(e) => setMcpArgs(e.target.value)}
-              />
+              <div className="form-row">
+                <span className="form-label">Command</span>
+                <input
+                  aria-label="MCP command"
+                  className="text-input mono"
+                  placeholder="e.g. npx"
+                  value={mcpCommand}
+                  onChange={(e) => setMcpCommand(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="form-row">
+                <span className="form-label">Args</span>
+                <input
+                  aria-label="MCP args"
+                  className="text-input mono"
+                  placeholder="Space separated"
+                  value={mcpArgs}
+                  onChange={(e) => setMcpArgs(e.target.value)}
+                />
+              </div>
             </>
           ) : (
             <>
-              <input
-                aria-label="MCP URL"
-                className="text-input mono"
-                placeholder={mcpTransport === 'http' ? 'https://.../mcp' : 'wss://.../mcp'}
-                value={mcpUrl}
-                onChange={(e) => setMcpUrl(e.target.value)}
-                required
-              />
-              <input
-                aria-label="MCP bearer token"
-                className="text-input"
-                type="password"
-                placeholder="Bearer token (optional)"
-                value={mcpToken}
-                onChange={(e) => setMcpToken(e.target.value)}
-              />
+              <div className="form-row">
+                <span className="form-label">Endpoint URL</span>
+                <input
+                  aria-label="MCP URL"
+                  className="text-input mono"
+                  placeholder={mcpTransport === 'http' ? 'https://.../mcp' : 'wss://.../mcp'}
+                  value={mcpUrl}
+                  onChange={(e) => setMcpUrl(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="form-row">
+                <span className="form-label">Bearer Token</span>
+                <input
+                  aria-label="MCP bearer token"
+                  className="text-input"
+                  type="password"
+                  placeholder="Optional"
+                  value={mcpToken}
+                  onChange={(e) => setMcpToken(e.target.value)}
+                />
+              </div>
             </>
           )}
           <button type="submit" className="btn primary" disabled={mcpBusy || !mcpName.trim()}>
@@ -392,80 +422,78 @@ export function McpSettingsPanel(): React.JSX.Element {
         </form>
 
         {servers.length === 0 ? (
-          <div style={{ color: 'var(--text-muted)' }}>
+          <div className="empty-state">
             No external MCP servers connected yet. Built-in first-party tools are active locally.
           </div>
         ) : (
-          <div className="panel-grid">
+          <div className="panel-grid-2">
             {servers.map((s) => (
-              <div
-                key={s.name}
-                style={{
-                  padding: 10,
-                  borderRadius: 8,
-                  background: 'var(--bg-elevated)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong>{s.name}</strong>
-                  <span className={s.enabled ? 'pill ok' : 'pill'}>
-                    {s.transport} · {s.tool_count} tools
-                  </span>
+              <article key={s.name} className="sub-card">
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <strong>{s.name}</strong>
+                    <span className={s.enabled ? 'pill ok' : 'pill'}>
+                      <span className={`status-dot ${s.enabled ? 'ok' : ''}`} />
+                      {s.transport} · {s.tool_count} tools
+                    </span>
+                  </div>
+                  <div style={{ display: 'inline-flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => void handleReloadMcp(s.name)}
+                    >
+                      <RefreshCw size={12} />
+                      Reload
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      onClick={() => void handleDeleteMcp(s.name)}
+                    >
+                      <Trash2 size={12} />
+                      Remove
+                    </button>
+                  </div>
                 </div>
-                <div className="mono" style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+                <div className="mono" style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>
                   timeout: {s.call_timeout_ms}ms
                 </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ padding: '4px 8px', fontSize: 12 }}
-                    onClick={() => void handleReloadMcp(s.name)}
-                  >
-                    <RefreshCw size={12} />
-                    Reload
-                  </button>
-                  <button
-                    type="button"
-                    className="btn danger"
-                    style={{ padding: '4px 8px', fontSize: 12 }}
-                    onClick={() => void handleDeleteMcp(s.name)}
-                  >
-                    <Trash2 size={12} />
-                    Remove
-                  </button>
-                </div>
-              </div>
+              </article>
             ))}
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="panel-grid">
+      <div className="panel-grid-2">
         {namespaces.map((ns) => {
           const props =
             (ns.json_schema.properties as Record<string, JsonSchemaProperty> | undefined) ?? {};
           const values = drafts[ns.namespace] ?? ns.current_value;
 
           return (
-            <div key={ns.namespace} className="card">
+            <section key={ns.namespace} className="card">
               <div className="card-title">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span className="card-title-left">
                   <Sliders size={15} />
                   {ns.title}
                 </span>
-                <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                  {ns.namespace}
-                </span>
+                <span className="pill neutral mono">{ns.namespace}</span>
               </div>
-              <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{ns.description}</div>
+              <div className="card-subtitle">{ns.description}</div>
 
               {Object.entries(props).map(([key, schema]) => {
                 const rawVal = values[key];
-                const isSecret = key.toLowerCase().includes('key') || key.toLowerCase().includes('secret');
+                const isSecret =
+                  key.toLowerCase().includes('key') || key.toLowerCase().includes('secret');
 
                 return (
                   <div key={key} className="form-row">
@@ -486,7 +514,7 @@ export function McpSettingsPanel(): React.JSX.Element {
                         ))}
                       </select>
                     ) : schema.type === 'boolean' ? (
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <label className="toggle-switch">
                         <input
                           id={`${ns.namespace}-${key}`}
                           type="checkbox"
@@ -516,7 +544,7 @@ export function McpSettingsPanel(): React.JSX.Element {
                 );
               })}
 
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', paddingTop: 4 }}>
                 <button
                   type="button"
                   className="btn primary"
@@ -539,19 +567,8 @@ export function McpSettingsPanel(): React.JSX.Element {
               </div>
 
               {ns.namespace === 'llm' && llmProbe && (
-                <div
-                  data-testid="llm-probe-result"
-                  style={{
-                    padding: 8,
-                    borderRadius: 6,
-                    background: 'var(--bg-canvas)',
-                    border: '1px solid var(--border-subtle)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div className="llm-probe-box" data-testid="llm-probe-result">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                     <span className={llmProbe.ok ? 'pill ok' : 'pill err'}>
                       {llmProbe.ok ? `OK · ${llmProbe.latency_ms}ms` : 'FAILED'}
                     </span>
@@ -565,8 +582,7 @@ export function McpSettingsPanel(): React.JSX.Element {
                         <button
                           key={m}
                           type="button"
-                          className="btn"
-                          style={{ padding: '2px 7px', fontSize: 11 }}
+                          className="btn sm"
                           onClick={() => updateField('llm', 'model', m)}
                           title={`Select model ${m}`}
                         >
@@ -577,7 +593,7 @@ export function McpSettingsPanel(): React.JSX.Element {
                   )}
                 </div>
               )}
-            </div>
+            </section>
           );
         })}
       </div>

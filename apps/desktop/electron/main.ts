@@ -197,7 +197,7 @@ function createWindow(handshake: HostHandshake): void {
     minWidth: 960,
     minHeight: 620,
     title: 'AGI Stack',
-    backgroundColor: '#0c1018',
+    backgroundColor: '#212121',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

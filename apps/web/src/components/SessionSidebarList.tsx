@@ -42,7 +42,7 @@ export function SessionSidebarList({
     <div className="session-list">
       {searchQuery.trim() ? (
         searchHits.length === 0 ? (
-          <div style={{ padding: '6px 10px', fontSize: 12, color: 'var(--text-muted)' }}>
+          <div style={{ padding: '8px 10px', fontSize: 12, color: 'var(--text-muted)' }}>
             No FTS matches
           </div>
         ) : (
@@ -50,24 +50,13 @@ export function SessionSidebarList({
             <button
               key={`${hit.session_id}-${hit.seq}-${idx}`}
               type="button"
-              className={`session-item ${hit.session_id === activeSessionId ? 'active' : ''}`}
-              style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}
+              className={`session-item session-item-hit ${hit.session_id === activeSessionId ? 'active' : ''}`}
               onClick={() => onSelect(hit.session_id)}
             >
-              <span className="mono" style={{ fontSize: 11 }}>
+              <span className="mono" style={{ fontSize: 11.5 }}>
                 {hit.session_id} #{hit.seq}
               </span>
-              <span
-                style={{
-                  fontSize: 11,
-                  color: 'var(--text-muted)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  maxWidth: '100%',
-                }}
-              >
-                {hit.snippet}
-              </span>
+              <span className="session-hit-snippet">{hit.snippet}</span>
             </button>
           ))
         )
@@ -75,6 +64,7 @@ export function SessionSidebarList({
         sessions.map((sid) => {
           const meta = sessionSummaries[sid];
           const displayName = meta?.title?.trim() ? meta.title : sid;
+          const isActive = sid === activeSessionId;
           const isEditing = editingSessionId === sid;
           return (
             <div key={sid} className="session-row">
@@ -89,7 +79,7 @@ export function SessionSidebarList({
                   <input
                     aria-label={`Rename session ${sid}`}
                     className="text-input"
-                    style={{ flex: 1, minWidth: 0, padding: '3px 6px', fontSize: 12 }}
+                    style={{ flex: 1, minWidth: 0, padding: '4px 8px', fontSize: 12 }}
                     value={editingTitle}
                     onChange={(e) => setEditingTitle(e.target.value)}
                     onKeyDown={(e) => {
@@ -113,7 +103,7 @@ export function SessionSidebarList({
                 <>
                   <button
                     type="button"
-                    className={`session-item ${sid === activeSessionId ? 'active' : ''}`}
+                    className={`session-item ${isActive ? 'active' : ''}`}
                     title={meta?.parent_session_id ? `Forked from ${meta.parent_session_id}` : sid}
                     onClick={() => onSelect(sid)}
                   >
@@ -127,6 +117,7 @@ export function SessionSidebarList({
                     >
                       {displayName}
                     </span>
+                    {isActive && <span className="status-dot active" />}
                   </button>
                   <button
                     type="button"

@@ -156,17 +156,22 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {statusMsg && <div className="pill ok">{statusMsg}</div>}
+    <div className="panel-stack">
+      {statusMsg && (
+        <div>
+          <span className="pill ok">{statusMsg}</span>
+        </div>
+      )}
 
-      <div className="card">
+      <section className="card">
         <div className="card-title">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className="card-title-left">
             <Terminal size={15} />
             Embedded Local PTY Terminal
           </span>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             <span className={termConnected ? 'pill ok' : 'pill'}>
+              <span className={`status-dot ${termConnected ? 'ok' : ''}`} />
               {termConnected ? 'connected' : 'idle'}
             </span>
             <button type="button" className="btn primary" onClick={() => void handleSpawnTerminal()}>
@@ -177,31 +182,15 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
         </div>
 
         {terminals.length > 0 && (
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <div className="terminal-tabs">
             {terminals.map((t) => (
               <div
                 key={t.terminal_id}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  padding: '4px 8px',
-                  borderRadius: 6,
-                  border: `1px solid ${t.terminal_id === activeTermId ? 'var(--accent)' : 'var(--border-subtle)'}`,
-                  background:
-                    t.terminal_id === activeTermId ? 'var(--accent-soft)' : 'var(--bg-elevated)',
-                }}
+                className={`terminal-tab ${t.terminal_id === activeTermId ? 'active' : ''}`}
               >
                 <button
                   type="button"
-                  className="mono"
-                  style={{
-                    background: 'transparent',
-                    border: 'none',
-                    cursor: 'pointer',
-                    fontSize: 12,
-                    padding: 0,
-                  }}
+                  className="terminal-tab-btn"
                   onClick={() => setActiveTermId(t.terminal_id)}
                 >
                   {t.terminal_id}
@@ -209,14 +198,7 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
                 <button
                   type="button"
                   aria-label={`Close ${t.terminal_id}`}
-                  style={{
-                    background: 'transparent',
-                    border: 'none',
-                    cursor: 'pointer',
-                    color: 'var(--text-muted)',
-                    padding: 0,
-                    display: 'inline-flex',
-                  }}
+                  className="terminal-tab-close"
                   onClick={() => void handleCloseTerminal(t.terminal_id)}
                 >
                   <Trash2 size={12} />
@@ -226,35 +208,19 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
           </div>
         )}
 
-        <div
-          data-testid="pty-output"
-          className="mono"
-          style={{
-            background: '#060910',
-            border: '1px solid var(--border-subtle)',
-            borderRadius: 8,
-            padding: 12,
-            minHeight: 210,
-            maxHeight: 340,
-            overflowY: 'auto',
-            fontSize: 12,
-            lineHeight: 1.45,
-            whiteSpace: 'pre-wrap',
-            color: '#d1fae5',
-          }}
-        >
+        <div data-testid="pty-output" className="terminal-viewport">
           {activeTermId
             ? termOutput || '(PTY ready — type a shell command below)'
             : 'Click "New Terminal" to spawn a real local PTY shell in the active workspace.'}
           <div ref={outputEndRef} />
         </div>
 
-        <form onSubmit={handleSendCmd} style={{ display: 'flex', gap: 8 }}>
+        <form onSubmit={handleSendCmd} className="terminal-cmd-bar">
           <input
             aria-label="Terminal command"
             className="text-input mono"
-            style={{ flex: 1 }}
-            placeholder="Type command and press Enter (e.g. git status, cargo test)..."
+            style={{ flex: 1, minWidth: 0 }}
+            placeholder="$ Type command and press Enter (e.g. git status, cargo test)..."
             value={cmdInput}
             disabled={!activeTermId}
             onChange={(e) => setCmdInput(e.target.value)}
@@ -281,19 +247,22 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
             Run
           </button>
         </form>
-      </div>
+      </section>
 
-      <div className="panel-grid">
-        <div className="card">
+      <div className="panel-grid-2">
+        <section className="card">
           <div className="card-title">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className="card-title-left">
               <FolderGit2 size={15} />
               Git Worktrees
             </span>
-            <span className="pill">{worktrees.length}</span>
+            <span className="count-badge">{worktrees.length}</span>
           </div>
 
-          <form onSubmit={(e) => void handleCreateWorktree(e)} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <form
+            onSubmit={(e) => void handleCreateWorktree(e)}
+            style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}
+          >
             <input
               aria-label="Worktree branch"
               className="text-input mono"
@@ -319,23 +288,15 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
           </form>
 
           {worktrees.length === 0 ? (
-            <div style={{ color: 'var(--text-muted)' }}>No Git worktrees detected in workspace.</div>
+            <div className="empty-state">No Git worktrees detected in workspace.</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {worktrees.map((wt) => (
-                <div
-                  key={wt.path}
-                  style={{
-                    padding: 8,
-                    borderRadius: 6,
-                    background: 'var(--bg-elevated)',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 8,
-                  }}
-                >
-                  <span className="mono" style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                <div key={wt.path} className="worktree-row">
+                  <span
+                    className="mono"
+                    style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  >
                     {wt.path}
                   </span>
                   <span className="pill ok">{wt.branch ?? 'detached'}</span>
@@ -343,24 +304,27 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
               ))}
             </div>
           )}
-        </div>
+        </section>
 
-        <div className="card">
+        <section className="card">
           <div className="card-title">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className="card-title-left">
               <Plug size={15} />
               Unified agistack-execd Workspace Mount
             </span>
           </div>
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            Mount a Local, Docker container, or SSH workspace via `agistack-execd` stdio MCP for byte-identical tool semantics across environments.
+          <div className="card-subtitle">
+            Mount a Local, Docker container, or SSH workspace via `agistack-execd` stdio MCP for
+            byte-identical tool semantics across environments.
           </div>
-          <form onSubmit={(e) => void handleConnectExecd(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', gap: 8 }}>
+          <form
+            onSubmit={(e) => void handleConnectExecd(e)}
+            style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+          >
+            <div className="execd-form-grid">
               <input
                 aria-label="Mount name"
                 className="text-input"
-                style={{ flex: 1 }}
                 placeholder="Mount name (e.g. devbox)"
                 value={execdName}
                 onChange={(e) => setExecdName(e.target.value)}
@@ -387,11 +351,11 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
                 required
               />
             )}
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div className="execd-submit-row">
               <input
                 aria-label="Execd workspace root"
                 className="text-input mono"
-                style={{ flex: 1 }}
+                style={{ flex: 1, minWidth: 0 }}
                 placeholder="Workspace path (e.g. /workspace)"
                 value={execdWorkspace}
                 onChange={(e) => setExecdWorkspace(e.target.value)}
@@ -403,7 +367,7 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
               </button>
             </div>
           </form>
-        </div>
+        </section>
       </div>
     </div>
   );

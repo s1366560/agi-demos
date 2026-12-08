@@ -21,14 +21,19 @@ function DefaultToolCard({ card }: ToolCardProps): React.JSX.Element {
   const badgeClass = statusBadgeClass(card.status, card.is_error);
 
   return (
-    <div className={`tool-card ${card.is_error ? 'failed' : ''}`} data-testid={`tool-card-${card.call_id}`}>
+    <div
+      className={`tool-card ${card.is_error ? 'failed' : ''}`}
+      data-testid={`tool-card-${card.call_id}`}
+    >
       <div className="tool-card-header">
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          {view?.card === 'diff' && <FileDiff size={14} />}
-          {view?.card === 'terminal' && <Terminal size={14} />}
-          {view?.card === 'search' && <Search size={14} />}
-          {view?.card === 'mcp_app' && <Layers size={14} />}
-          {(!view || view.card === 'generic') && <Wrench size={14} />}
+        <span className="tool-card-title">
+          {view?.card === 'diff' && <FileDiff size={14} style={{ color: 'var(--success-text)' }} />}
+          {view?.card === 'terminal' && <Terminal size={14} style={{ color: 'var(--text-secondary)' }} />}
+          {view?.card === 'search' && <Search size={14} style={{ color: 'var(--text-secondary)' }} />}
+          {view?.card === 'mcp_app' && <Layers size={14} style={{ color: 'var(--violet)' }} />}
+          {(!view || view.card === 'generic') && (
+            <Wrench size={14} style={{ color: 'var(--text-secondary)' }} />
+          )}
           <span>{view?.title ?? card.name}</span>
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -47,14 +52,22 @@ function DefaultToolCard({ card }: ToolCardProps): React.JSX.Element {
 
       {view?.card === 'diff' && (
         <div className="diff-stats">
-          <span className="mono">{view.path}</span>
+          <span
+            className="mono"
+            style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis' }}
+          >
+            {view.path}
+          </span>
           <span className="diff-add">+{view.added_lines}</span>
           <span className="diff-del">-{view.removed_lines}</span>
         </div>
       )}
 
       {view?.card === 'terminal' && (
-        <div className="mono" style={{ color: 'var(--text-secondary)' }}>
+        <div
+          className="mono"
+          style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis' }}
+        >
           $ {view.command}
           {view.exit_code !== null && ` (exit ${view.exit_code})`}
         </div>
@@ -76,25 +89,15 @@ function DefaultToolCard({ card }: ToolCardProps): React.JSX.Element {
         <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{view.summary}</div>
       )}
 
-      <div className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+      <div className="tool-card-footer">
         turn {card.turn} · step {card.step} · {card.name}
       </div>
 
       {expanded && (
         <pre
-          className="mono"
+          className="code-well"
           data-testid={`tool-card-details-${card.call_id}`}
-          style={{
-            margin: 0,
-            padding: 8,
-            borderRadius: 6,
-            background: 'var(--bg-canvas)',
-            border: '1px solid var(--border-subtle)',
-            fontSize: 11,
-            whiteSpace: 'pre-wrap',
-            maxHeight: 200,
-            overflowY: 'auto',
-          }}
+          style={{ fontSize: 11.5, maxHeight: 200, overflowY: 'auto' }}
         >
           {JSON.stringify(
             {

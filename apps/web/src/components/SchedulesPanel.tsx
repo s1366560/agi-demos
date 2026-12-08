@@ -128,22 +128,34 @@ export function SchedulesPanel(): React.JSX.Element {
     }
   };
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {error && <div className="pill err">{error}</div>}
+  const activeScheduleCount = schedules.filter((s) => s.active).length;
 
-      <div className="card">
+  return (
+    <div className="panel-stack">
+      {error && (
+        <div>
+          <span className="pill err">{error}</span>
+        </div>
+      )}
+
+      <section className="card">
         <div className="card-title">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className="card-title-left">
             <CalendarClock size={15} />
             New Civil-Time Schedule
           </span>
+          <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>
+            {schedules.length} registered · {activeScheduleCount} active
+          </span>
         </div>
-        <form onSubmit={(e) => void handleCreate(e)} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <form
+          onSubmit={(e) => void handleCreate(e)}
+          style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}
+        >
           <input
             className="text-input"
             style={{ flex: 2, minWidth: 180 }}
-            placeholder="Schedule title"
+            placeholder="Schedule title (e.g. Nightly Cargo Benchmark)"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
           />
@@ -173,52 +185,59 @@ export function SchedulesPanel(): React.JSX.Element {
             Create
           </button>
         </form>
-      </div>
+      </section>
 
-      <div className="panel-grid">
-        {schedules.length === 0 ? (
-          <div className="empty-state">No active schedules registered.</div>
-        ) : (
-          schedules.map((s) => (
-            <div key={s.id} className="card">
+      {schedules.length === 0 ? (
+        <div className="empty-state">No active schedules registered.</div>
+      ) : (
+        <div className="panel-grid-3">
+          {schedules.map((s) => (
+            <article key={s.id} className="card">
               <div className="card-title">
                 <span>{s.title}</span>
-                <span className={s.active ? 'pill ok' : 'pill'}>{s.active ? 'active' : 'paused'}</span>
+                <span className={s.active ? 'pill ok' : 'pill'}>
+                  {s.active ? 'active' : 'paused'}
+                </span>
               </div>
-              <div className="mono" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-                kind: {s.kind}
-                {s.next_fire_at_ms !== null
-                  ? ` · next: ${new Date(s.next_fire_at_ms).toLocaleString()}`
-                  : ''}
+              <div className="schedule-kv">
+                <div className="schedule-kv-row">
+                  <span style={{ color: 'var(--text-muted)' }}>kind</span>
+                  <span style={{ color: 'var(--text-primary)' }}>{s.kind}</span>
+                </div>
+                <div className="schedule-kv-row">
+                  <span style={{ color: 'var(--text-muted)' }}>next fire</span>
+                  <span style={{ color: 'var(--text-primary)' }}>
+                    {s.next_fire_at_ms !== null
+                      ? new Date(s.next_fire_at_ms).toLocaleString()
+                      : '-'}
+                  </span>
+                </div>
               </div>
-              <div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <button
                   type="button"
-                  className="btn danger"
+                  className="btn sm danger"
                   onClick={() => void handleCancel(s.id)}
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={12} />
                   Cancel
                 </button>
               </div>
-            </div>
-          ))
-        )}
-      </div>
+            </article>
+          ))}
+        </div>
+      )}
 
-      <div className="card">
+      <section className="card">
         <div className="card-title">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className="card-title-left">
             <Workflow size={15} />
             Declarative Workflows (.agents/workflows/*.yaml)
           </span>
-          <span className="pill">{workflows.length}</span>
+          <span className="count-badge">{workflows.length}</span>
         </div>
 
-        <form
-          onSubmit={(e) => void handleRegisterWorkflow(e)}
-          style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}
-        >
+        <form onSubmit={(e) => void handleRegisterWorkflow(e)} className="mcp-form-grid">
           <input
             aria-label="Workflow id"
             className="text-input mono"
@@ -243,7 +262,7 @@ export function SchedulesPanel(): React.JSX.Element {
             onChange={(e) => setWfPrompt(e.target.value)}
             required
           />
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+          <label className="toggle-switch" style={{ height: 32, justifyContent: 'flex-start' }}>
             <input
               type="checkbox"
               checked={wfGate}
@@ -258,59 +277,68 @@ export function SchedulesPanel(): React.JSX.Element {
         </form>
 
         {workflows.length === 0 ? (
-          <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-            No declarative workflows registered yet. Add YAML definitions under `.agents/workflows/` or register one above.
+          <div className="empty-state">
+            No declarative workflows registered yet. Add YAML definitions under `.agents/workflows/`
+            or register one above.
           </div>
         ) : (
-          <div className="panel-grid">
+          <div className="panel-grid-3">
             {workflows.map((wf) => (
-              <div
-                key={wf.id}
-                style={{
-                  padding: 10,
-                  borderRadius: 8,
-                  background: 'var(--bg-elevated)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <article key={wf.id} className="sub-card">
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
                   <strong>{wf.name}</strong>
                   <span className="pill">{wf.step_count} steps</span>
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{wf.description}</div>
-                <div>
+                <div className="card-subtitle">{wf.description}</div>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginTop: 'auto',
+                    paddingTop: 6,
+                    borderTop: '1px solid var(--border-hairline)',
+                  }}
+                >
+                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    {wf.id}
+                  </span>
                   <button
                     type="button"
-                    className="btn primary"
-                    style={{ padding: '4px 10px', fontSize: 12 }}
+                    className="btn sm primary"
                     disabled={runningWfId === wf.id}
                     onClick={() => void handleRunWorkflow(wf.id)}
                   >
-                    <Play size={12} />
+                    <Play size={11} />
                     {runningWfId === wf.id ? 'Running...' : 'Run'}
                   </button>
                 </div>
-              </div>
+              </article>
             ))}
           </div>
         )}
 
         {lastRun && (
-          <div
-            style={{
-              padding: 10,
-              borderRadius: 8,
-              background: 'var(--bg-canvas)',
-              border: '1px solid var(--border-subtle)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6,
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="mono" style={{ fontSize: 12 }}>
+          <div className="workflow-trace">
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                paddingBottom: 6,
+                borderBottom: '1px solid var(--border-hairline)',
+              }}
+            >
+              <span className="mono" style={{ color: 'var(--text-primary)' }}>
                 Last run: {lastRun.run_id} ({lastRun.workflow_id})
               </span>
               <span className={lastRun.status === 'completed' ? 'pill ok' : 'pill warn'}>
@@ -319,7 +347,19 @@ export function SchedulesPanel(): React.JSX.Element {
             </div>
             {lastRun.steps.map((st, idx) => (
               <div key={`${st.step_id}-${idx}`} className="mono" style={{ fontSize: 12 }}>
-                [{st.status}] {st.step_id} ({st.kind}): {st.output}
+                <span
+                  style={{
+                    color:
+                      st.status === 'completed' || st.status === 'approved'
+                        ? 'var(--success-text)'
+                        : 'var(--warning-text)',
+                  }}
+                >
+                  [{st.status}]
+                </span>{' '}
+                <span style={{ color: 'var(--text-primary)' }}>{st.step_id}</span>{' '}
+                <span style={{ color: 'var(--text-muted)' }}>({st.kind}):</span>{' '}
+                <span style={{ color: 'var(--text-secondary)' }}>{st.output}</span>
               </div>
             ))}
           </div>
@@ -327,22 +367,9 @@ export function SchedulesPanel(): React.JSX.Element {
 
         {recentRuns.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600 }}>
-              Persisted Run History ({recentRuns.length})
-            </div>
+            <div className="form-label">Persisted Run History ({recentRuns.length})</div>
             {recentRuns.slice(0, 8).map((run) => (
-              <div
-                key={run.run_id}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '6px 10px',
-                  borderRadius: 6,
-                  background: 'var(--bg-elevated)',
-                  fontSize: 12,
-                }}
-              >
+              <div key={run.run_id} className="worktree-row">
                 <span className="mono">
                   {run.workflow_id} · {run.session_id} · {run.steps.length} steps
                 </span>
@@ -353,7 +380,7 @@ export function SchedulesPanel(): React.JSX.Element {
             ))}
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

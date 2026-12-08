@@ -3,15 +3,15 @@ import {
   Activity,
   Brain,
   CalendarClock,
+  Command,
   FileDiff,
   GitBranch,
   MessageSquare,
-  Plus,
+  PanelLeft,
   Search,
   Settings,
+  SquarePen,
   Terminal,
-  Wifi,
-  WifiOff,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -45,6 +45,7 @@ type ActiveTab =
 
 export function App(): React.JSX.Element {
   const [tab, setTab] = useState<ActiveTab>('chat');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<SessionSearchHitDto[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -511,15 +512,52 @@ export function App(): React.JSX.Element {
     sessions,
   ]);
 
+  const TAB_META: Record<Exclude<ActiveTab, 'chat'>, { title: string; badge: string }> = {
+    changes: { title: 'Changes & Deliverables', badge: 'git diff · deliverables' },
+    terminal: { title: 'Terminal & Workspaces', badge: 'pty · worktrees · execd' },
+    team: { title: 'Team DAG Board', badge: 'multi-agent orchestration' },
+    memory: { title: 'Memory & Graph', badge: 'hybrid vector · knowledge graph' },
+    schedules: { title: 'Schedules & Workflows', badge: 'civil-time · yaml pipelines' },
+    observability: { title: 'Observability & Audit', badge: 'telemetry · audit · capabilities' },
+    settings: { title: 'Skills, MCP & Settings', badge: 'skills · mcp · live volatile' },
+  };
+
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
+    <div className={`app-shell ${sidebarOpen ? '' : 'sidebar-collapsed'}`}>
+      <aside className="sidebar" aria-hidden={!sidebarOpen}>
         <div className="brand-header">
-          <span className="brand-title">AGI Stack</span>
-          <span className={wsConnected ? 'pill ok' : 'pill err'}>
-            {wsConnected ? <Wifi size={11} /> : <WifiOff size={11} />}
-            {health?.profile ?? (wsConnected ? 'live' : 'offline')}
-          </span>
+          <div className="brand-identity">
+            <button
+              type="button"
+              className="btn ghost icon-only"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="Collapse sidebar"
+              title="Collapse sidebar"
+            >
+              <PanelLeft size={16} />
+            </button>
+            <span className="brand-title">AGI Stack</span>
+          </div>
+          <button
+            type="button"
+            className="btn ghost icon-only"
+            onClick={() => void handleNewSession()}
+            aria-label="New session"
+            title="New session"
+          >
+            <SquarePen size={15} />
+          </button>
+        </div>
+
+        <div className="sidebar-search">
+          <Search size={13} className="sidebar-search-icon" />
+          <input
+            aria-label="Search sessions (FTS5)"
+            className="text-input sidebar-search-input"
+            placeholder="Search sessions..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
         </div>
 
         <WorkspaceSwitcher
@@ -533,104 +571,32 @@ export function App(): React.JSX.Element {
         />
 
         <nav className="nav-group" aria-label="Primary navigation">
-          <button
-            type="button"
-            className={`nav-btn ${tab === 'chat' ? 'active' : ''}`}
-            onClick={() => setTab('chat')}
-          >
-            <MessageSquare size={15} />
-            Agent Workbench
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${tab === 'changes' ? 'active' : ''}`}
-            onClick={() => setTab('changes')}
-          >
-            <FileDiff size={15} />
-            Changes &amp; Deliverables
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${tab === 'terminal' ? 'active' : ''}`}
-            onClick={() => setTab('terminal')}
-          >
-            <Terminal size={15} />
-            Terminal &amp; Workspaces
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${tab === 'team' ? 'active' : ''}`}
-            onClick={() => setTab('team')}
-          >
-            <GitBranch size={15} />
-            Team DAG Board
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${tab === 'memory' ? 'active' : ''}`}
-            onClick={() => setTab('memory')}
-          >
-            <Brain size={15} />
-            Memory &amp; Graph
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${tab === 'schedules' ? 'active' : ''}`}
-            onClick={() => setTab('schedules')}
-          >
-            <CalendarClock size={15} />
-            Schedules &amp; Workflows
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${tab === 'observability' ? 'active' : ''}`}
-            onClick={() => setTab('observability')}
-          >
-            <Activity size={15} />
-            Observability &amp; Audit
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${tab === 'settings' ? 'active' : ''}`}
-            onClick={() => setTab('settings')}
-          >
-            <Settings size={15} />
-            Skills, MCP &amp; Settings
-          </button>
+          {(
+            [
+              ['chat', 'Agent Workbench', MessageSquare],
+              ['changes', 'Changes & Deliverables', FileDiff],
+              ['terminal', 'Terminal & Workspaces', Terminal],
+              ['team', 'Team DAG Board', GitBranch],
+              ['memory', 'Memory & Graph', Brain],
+              ['schedules', 'Schedules & Workflows', CalendarClock],
+              ['observability', 'Observability & Audit', Activity],
+              ['settings', 'Skills, MCP & Settings', Settings],
+            ] as const
+          ).map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              className={`nav-btn ${tab === id ? 'active' : ''}`}
+              onClick={() => setTab(id)}
+            >
+              <Icon size={15} />
+              <span className="nav-btn-label">{label}</span>
+            </button>
+          ))}
         </nav>
 
         <div className="section-label">
-          <span>Sessions</span>
-          <button
-            type="button"
-            className="btn"
-            style={{ padding: '2px 7px', fontSize: 11 }}
-            onClick={() => void handleNewSession()}
-          >
-            <Plus size={12} />
-            New
-          </button>
-        </div>
-
-        <div style={{ position: 'relative', padding: '0 4px' }}>
-          <Search
-            size={12}
-            style={{
-              position: 'absolute',
-              left: 12,
-              top: 10,
-              color: 'var(--text-muted)',
-              pointerEvents: 'none',
-            }}
-          />
-          <input
-            aria-label="Search sessions (FTS5)"
-            className="text-input"
-            style={{ width: '100%', paddingLeft: 28, fontSize: 12 }}
-            placeholder="Search sessions..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
+          <span>Recents</span>
         </div>
 
         <SessionSidebarList
@@ -651,8 +617,14 @@ export function App(): React.JSX.Element {
           name="sidebar.footer"
           props={{ health }}
           fallback={
-            <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', padding: '0 8px' }}>
-              v{health?.version ?? '0.2.0'} · {health?.active_seams.length ?? 0} seams
+            <div className="sidebar-footer">
+              <span className="sidebar-footer-status">
+                <span className={`status-dot ${wsConnected ? 'ok' : 'err'}`} />
+                {health?.profile ?? (wsConnected ? 'live' : 'offline')}
+              </span>
+              <span className="mono">
+                v{health?.version ?? '0.2.0'} · {health?.active_seams.length ?? 0} seams
+              </span>
             </div>
           }
         />
@@ -660,40 +632,71 @@ export function App(): React.JSX.Element {
 
       <main className="main-pane">
         {notice && (
-          <div
-            style={{
-              padding: '7px 20px',
-              background: 'var(--success-soft)',
-              borderBottom: '1px solid rgba(16, 185, 129, 0.35)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              fontSize: 12,
-            }}
-          >
-            <span style={{ color: '#6ee7b7' }}>{notice}</span>
-            <button type="button" className="btn" style={{ padding: '2px 8px' }} onClick={() => setNotice(null)}>
+          <div className="notice-strip" role="status">
+            <span>{notice}</span>
+            <button type="button" className="btn ghost sm" onClick={() => setNotice(null)}>
               Close
             </button>
           </div>
         )}
 
         {lastError && (
-          <div
-            style={{
-              padding: '8px 20px',
-              background: 'var(--danger-soft)',
-              borderBottom: '1px solid rgba(239, 68, 68, 0.35)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-            }}
-          >
-            <span style={{ color: '#fca5a5' }}>{lastError}</span>
-            <button type="button" className="btn" onClick={clearError}>
+          <div className="error-strip" role="status">
+            <span>{lastError}</span>
+            <button type="button" className="btn sm" onClick={clearError}>
               Dismiss
             </button>
           </div>
+        )}
+
+        {tab !== 'chat' && (
+          <header className="topbar">
+            <div className="topbar-left">
+              {!sidebarOpen && (
+                <button
+                  type="button"
+                  className="btn ghost icon-only"
+                  onClick={() => setSidebarOpen(true)}
+                  aria-label="Open sidebar"
+                  title="Open sidebar"
+                >
+                  <PanelLeft size={16} />
+                </button>
+              )}
+              <span className="topbar-title">{TAB_META[tab].title}</span>
+              {activeSessionId && <span className="session-chip">{activeSessionId}</span>}
+              <span className="pill">{TAB_META[tab].badge}</span>
+            </div>
+            <div className="topbar-right">
+              <button
+                type="button"
+                className="btn ghost sm"
+                disabled={!activeSessionId}
+                onClick={() => void handleFork()}
+                title="Zero-copy fork current session"
+              >
+                Fork
+              </button>
+              {activeSessionId && (
+                <a
+                  className="btn ghost sm"
+                  href={apiClient.exportSessionUrl(activeSessionId, 'md')}
+                  download={`${activeSessionId}.md`}
+                  title="Export session transcript as Markdown"
+                >
+                  MD
+                </a>
+              )}
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => setPaletteOpen(true)}
+                title="Open Command Palette (Cmd/Ctrl+K)"
+              >
+                <Command size={12} />K
+              </button>
+            </div>
+          </header>
         )}
 
         {tab === 'chat' && (
@@ -711,6 +714,8 @@ export function App(): React.JSX.Element {
             onSelectSession={(sid) => void selectAndHydrate(sid)}
             onReloadWorkspace={() => void handleReloadWorkspace()}
             onOpenCommandPalette={() => setPaletteOpen(true)}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen((open) => !open)}
           />
         )}
 

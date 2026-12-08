@@ -164,4 +164,39 @@ describe('ChatWorkbench', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Execute' }));
     expect(onChangeExecutionMode).toHaveBeenCalledWith('execute');
   });
+
+  it('renders centered welcome starter prompts and collapsed sidebar toggle', () => {
+    const onSend = vi.fn();
+    const onToggleSidebar = vi.fn();
+
+    const store = useSessionStore.getState();
+    store.setActiveSession('sess-welcome');
+
+    render(
+      <ChatWorkbench
+        onSend={onSend}
+        onSteer={vi.fn()}
+        onCancel={vi.fn()}
+        onFork={vi.fn()}
+        sidebarOpen={false}
+        onToggleSidebar={onToggleSidebar}
+      />,
+    );
+
+    expect(screen.getByRole('heading', { name: /What can we build together\?/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Open sidebar/i }));
+    expect(onToggleSidebar).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /Inspect workspace Git diff/i }));
+    const input = screen.getByPlaceholderText(/Ask AGI Stack/i);
+    expect(input).toHaveValue(
+      'Inspect the current workspace Git diff and summarize the key changes.',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Send/i }));
+    expect(onSend).toHaveBeenCalledWith(
+      'Inspect the current workspace Git diff and summarize the key changes.',
+    );
+  });
 });
