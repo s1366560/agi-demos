@@ -21,6 +21,8 @@
 //!
 //! Everything here is `tokio`-bound and lives strictly outside the core.
 
+pub mod prepared_spill_objects;
+
 use async_trait::async_trait;
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
 use aws_sdk_s3::error::SdkError;

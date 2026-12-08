@@ -1,0 +1,52 @@
+{
+  "description": "Append-only overlap of Python ordered-sql-event-log and Rust SessionSurface. UUIDs identify events; Rust sequence equals position after the full Python cursor sort, not the UUID, wall-clock timestamp or counter alone.",
+  "events": [
+    {
+      "event_id": "11000000-0000-4000-8000-000000000004",
+      "event_time_us": 2000,
+      "event_counter": 0,
+      "rust_seq": 3,
+      "python_type": "assistant_message",
+      "python_data": {"role": "assistant", "content": "Finished."},
+      "rust_payload": {"type": "assistant_message", "data": {"turn": 1, "step": 2, "content": [{"kind": "text", "text": "Finished."}]}},
+      "surface_op": {"op": "append"}
+    },
+    {
+      "event_id": "11000000-0000-4000-8000-000000000001",
+      "event_time_us": 1000,
+      "event_counter": 2,
+      "rust_seq": 0,
+      "python_type": "user_message",
+      "python_data": {"role": "user", "content": "List two colors."},
+      "rust_payload": {"type": "user_message", "data": {"message_id": "message-1", "source": {"kind": "user"}, "content": [{"kind": "text", "text": "List two colors."}]}},
+      "surface_op": {"op": "append"}
+    },
+    {
+      "event_id": "11000000-0000-4000-8000-000000000003",
+      "event_time_us": 1000,
+      "event_counter": 9,
+      "rust_seq": 2,
+      "python_type": "model_message_committed",
+      "python_data": {"model_message": {"role": "tool", "content": "blue, green", "tool_call_id": "call-1"}},
+      "rust_payload": {"type": "tool_result", "data": {"turn": 1, "step": 1, "call_id": "call-1", "is_error": false, "content": [{"kind": "text", "text": "blue, green"}]}},
+      "surface_op": {"op": "append"}
+    },
+    {
+      "event_id": "11000000-0000-4000-8000-000000000050",
+      "event_time_us": 1000,
+      "event_counter": 5,
+      "rust_seq": 1,
+      "python_type": "model_message_committed",
+      "python_data": {"model_message": {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "list_colors", "arguments": "{}"}}]}},
+      "rust_payload": {"type": "assistant_message", "data": {"turn": 1, "step": 1, "content": [], "tool_calls": [{"call_id": "call-1", "name": "list_colors", "raw_arguments": "{}"}]}},
+      "surface_op": {"op": "append"}
+    }
+  ],
+  "resume_after_event_id": "11000000-0000-4000-8000-000000000050",
+  "expected_messages": [
+    {"role": "user", "content": "List two colors."},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "list_colors", "arguments": "{}"}}]},
+    {"role": "tool", "content": "blue, green", "tool_call_id": "call-1"},
+    {"role": "assistant", "content": "Finished."}
+  ]
+}

@@ -10,22 +10,22 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.system_prompt import (
+    SYSTEM_PROMPT_BUILDER_SERVICE_V2,
+    SYSTEM_PROMPT_SECTIONS_SERVICE_V2,
+    SystemPromptBuilderV2,
+    SystemPromptSectionsV2,
+)
+from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
+from plugins.business.agent.engine.processor import ToolDefinition
+from plugins.business.agent.engine.react.react_agent_prompt_mixin import PromptMixin
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.core.react_agent_prompt_mixin import PromptMixin
-from src.infrastructure.agent.processor import ToolDefinition
 from src.infrastructure.agent.prompts.manager import SystemPromptManager
 from src.infrastructure.agent.sisyphus.builtin_agent import BUILTIN_SISYPHUS_ID
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_host import PlatformPluginRuntimeHostV2
-from src.infrastructure.plugins.v2.system_prompt import (
-    SYSTEM_PROMPT_BUILDER_SERVICE_V2,
-    SYSTEM_PROMPT_SECTIONS_SERVICE_V2,
-    SystemPromptBuilderV2,
-    SystemPromptSectionsV2,
-)
-from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
 _ROOT = Path(__file__).resolve().parents[6]
 

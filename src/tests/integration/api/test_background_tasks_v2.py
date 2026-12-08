@@ -14,7 +14,7 @@ from src.infrastructure.adapters.primary.web.startup.plugin_runtime_v2 import (
     initialize_plugin_runtime_v2,
     shutdown_plugin_runtime_v2,
 )
-from src.infrastructure.plugins.v2.background_task_services import (
+from src.infrastructure.plugins.v2.background_task_provider import (
     BACKGROUND_TASK_MANAGER_SERVICE_V2,
     BackgroundTaskManagerRuntimeV2,
 )

@@ -7,13 +7,15 @@ from typing import cast
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from plugins.business.agent.backend.builtin.ai_tool_application import (
+    AiToolClientUnavailableV2,
+)
 from src.domain.llm_providers.llm_types import LLMClient
 from src.infrastructure.adapters.primary.web.ai_tool_application_authority_v2 import (
     AiToolApplicationAuthorityV2,
     ai_tool_application_authority_dependency_v2,
 )
 from src.infrastructure.i18n import gettext as _
-from src.infrastructure.plugins.v2.ai_tool_services import AiToolClientUnavailableV2
 
 logger = logging.getLogger(__name__)
 

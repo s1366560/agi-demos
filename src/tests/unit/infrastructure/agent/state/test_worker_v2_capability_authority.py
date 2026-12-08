@@ -544,7 +544,7 @@ def test_worker_canvas_uses_v2_manager_and_bound_factory(
         raise AssertionError("worker canvas must not use process-global manager authority")
 
     monkeypatch.setattr(
-        "src.infrastructure.plugins.v2.agent_worker_runtime.current_agent_canvas_manager_v2",
+        "plugins.business.agent.backend.builtin.agent_worker_runtime.current_agent_canvas_manager_v2",
         lambda: manager,
         raising=False,
     )

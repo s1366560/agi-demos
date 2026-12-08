@@ -1,0 +1,34 @@
+name: Source size ratchet
+
+on:
+  pull_request:
+    branches: [main, codex/shared-plugin-runtimes]
+  push:
+    branches: [main, codex/shared-plugin-runtimes]
+
+permissions:
+  contents: read
+
+jobs:
+  source-size:
+    name: Check source file size ceilings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Enforce file ceilings and prevent new or stale exceptions
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -n "$BASE_SHA" && "$BASE_SHA" != 0000000000000000000000000000000000000000 ]]; then
+            python3 scripts/check_file_size_ratchet.py --strict-baseline --base-ref "$BASE_SHA"
+          else
+            python3 scripts/check_file_size_ratchet.py --strict-baseline
+          fi
+      - name: Check locale symmetry across en-US / zh-CN catalogs
+        run: python3 scripts/check_locale_symmetry.py
+      - name: Check Python / Rust / TypeScript event taxonomy parity
+        run: python3 scripts/generate_event_types.py --check

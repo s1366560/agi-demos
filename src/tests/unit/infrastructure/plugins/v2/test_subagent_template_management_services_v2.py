@@ -11,6 +11,9 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.subagent_management_application import (
+    SubAgentAlreadyExistsV2,
+)
 from src.domain.model.agent.subagent import SubAgent
 from src.infrastructure.adapters.primary.web.routers.subagents import (
     create_template,
@@ -24,10 +27,7 @@ from src.infrastructure.adapters.primary.web.routers.subagents import (
     update_template,
 )
 from src.infrastructure.plugins.v2.composer import load_profile_document_v2
-from src.infrastructure.plugins.v2.subagent_management_services import (
-    SubAgentAlreadyExistsV2,
-    SubAgentProjectGrantV2,
-)
+from src.infrastructure.plugins.v2.subagent_management_provider import SubAgentProjectGrantV2
 from src.infrastructure.plugins.v2.subagent_template_management_services import (
     SUBAGENT_TEMPLATE_MANAGEMENT_MODULE_V2,
     SubAgentTemplateAlreadyExistsV2,

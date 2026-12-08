@@ -13,6 +13,10 @@ from fastapi import HTTPException, UploadFile, status
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.attachment_application import (
+    AttachmentApplicationServicesV2,
+    AttachmentApplicationServiceV2,
+)
 from src.application.services.attachment_service import AttachmentService
 from src.domain.model.agent.attachment import Attachment, AttachmentPurpose, AttachmentStatus
 from src.domain.ports.services.storage_service_port import PartUploadResult
@@ -34,10 +38,6 @@ from src.infrastructure.adapters.primary.web.routers.attachments_upload import (
     upload_simple,
 )
 from src.infrastructure.adapters.secondary.persistence.models import User
-from src.infrastructure.plugins.v2.attachment_services import (
-    AttachmentApplicationServicesV2,
-    AttachmentApplicationServiceV2,
-)
 from src.infrastructure.plugins.v2.runtime import OperationContextV2
 
 pytestmark = pytest.mark.unit

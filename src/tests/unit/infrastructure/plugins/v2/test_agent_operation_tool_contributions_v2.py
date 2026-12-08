@@ -10,21 +10,21 @@ from typing import Any
 
 import pytest
 
-from src.domain.model.mcp.tool import MCPTool, MCPToolSchema
-from src.infrastructure.agent.processor import ToolDefinition
-from src.infrastructure.plugins.v2.agent_operation_tool_contributions import (
-    activate_skill_mcp_operation_tools_v2,
-    contribute_operation_tool_definitions_v2,
-    parse_skill_mcp_configs_v2,
-)
-from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
-from src.infrastructure.plugins.v2.tool_set import (
+from plugins.business.agent.backend.builtin.tool_set import (
     PreparedToolProviderV2,
     ToolSetCatalogV2,
     ToolSetResolverV2,
     ToolSetV2,
     bind_operation_tool_set_catalog_v2,
 )
+from plugins.business.agent.engine.processor import ToolDefinition
+from src.domain.model.mcp.tool import MCPTool, MCPToolSchema
+from src.infrastructure.plugins.v2.agent_operation_tool_contributions import (
+    activate_skill_mcp_operation_tools_v2,
+    contribute_operation_tool_definitions_v2,
+    parse_skill_mcp_configs_v2,
+)
+from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 
 pytestmark = pytest.mark.unit
 

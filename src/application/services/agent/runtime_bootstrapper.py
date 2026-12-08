@@ -561,11 +561,11 @@ class AgentRuntimeBootstrapper:
         )
 
         if actor is not None:
-            from src.infrastructure.adapters.secondary.ray.client import await_ray
+            from src.infrastructure.agent.actor.host_signed_loop import dispatch_ray_chat
 
             async def _fire_and_forget_ray() -> None:
                 try:
-                    await await_ray(actor.chat.remote(chat_request))
+                    await dispatch_ray_chat(actor, chat_request, conversation)
                 except Exception as e:
                     logger.error(
                         "[AgentService] Actor chat failed: conversation=%s error=%s",
@@ -1155,11 +1155,11 @@ class AgentRuntimeBootstrapper:
         abort_signal: asyncio.Event | None = None,
     ) -> None:
         """Run agent chat locally in-process when Ray is unavailable."""
-        from src.infrastructure.agent.actor.execution import execute_project_chat
-        from src.infrastructure.agent.core.project_react_agent import (
+        from plugins.business.agent.engine.react.project_react_agent import (
             ProjectAgentConfig,
             ProjectReActAgent,
         )
+        from src.infrastructure.agent.actor.execution import execute_project_chat
 
         execution_started = False
         try:
@@ -1198,13 +1198,13 @@ class AgentRuntimeBootstrapper:
             except Exception:
                 pass  # Plan Mode awareness is optional
 
-            from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-            from src.infrastructure.plugins.v2.agent_worker_runtime import (
+            from plugins.business.agent.backend.builtin.agent_worker_runtime import (
                 agent_worker_graph_runtime_factory_v2,
                 agent_worker_redis_runtime_factory_v2,
                 agent_worker_sandbox_runtime_factory_v2,
                 agent_worker_workspace_core_runtime_factory_v2,
             )
+            from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
             from src.infrastructure.plugins.v2.boundary import (
                 OPERATION_IDENTITY_SERVICE_V2,
                 OPERATION_METADATA_SERVICE_V2,
@@ -1331,7 +1331,7 @@ class AgentRuntimeBootstrapper:
         from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 
         try:
-            from src.infrastructure.plugins.v2.agent_worker_runtime import (
+            from plugins.business.agent.backend.builtin.agent_worker_runtime import (
                 bind_current_agent_orchestrator_v2,
             )
 

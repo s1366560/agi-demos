@@ -85,7 +85,7 @@ async def test_bound_drone_tool_injects_repository_from_parent_generation(
         version=1022,
     )
     assert publication.accepted is True, publication.receipt
-    drone_module = import_module("src.infrastructure.plugins.v2.drone_capabilities")
+    drone_module = import_module("plugins.business.agent.backend.builtin.drone_capabilities")
     db = AsyncSession()
     resolver = _Resolver()
     pipeline_repository_provider = _PipelineRepositoryProvider()

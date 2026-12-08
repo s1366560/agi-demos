@@ -9,6 +9,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, TypeGuard, cast, runtime_checkable
 
+from plugins.business.agent.backend.builtin.agent_definition import (
+    AgentDefinitionResolverProtocolV2,
+)
 from src.application.services.conversation_events import build_conversation_created_payload
 from src.domain.events.envelope import EventEnvelope
 from src.domain.model.agent import Conversation, ConversationStatus
@@ -20,7 +23,6 @@ from src.infrastructure.adapters.secondary.messaging.redis_unified_event_bus imp
     RedisUnifiedEventBusAdapter,
 )
 
-from .agent_definition import AgentDefinitionResolverProtocolV2
 from .conversation_access_services import (
     ConversationCacheClientProtocolV2,
     ConversationCacheInvalidatorProtocolV2,

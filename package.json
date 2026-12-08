@@ -1,5 +1,7 @@
 {
   "devDependencies": {
+    "@memstack/plugin-sdk": "workspace:^",
+    "@memstack/agent-page-adapter": "workspace:^",
     "ts-morph": "^27.0.2",
     "typescript": "5.9.3"
   },

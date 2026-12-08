@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class RaySettings(BaseSettings):
     """Ray connection settings."""
 
+    ray_host_signed_loop_enabled: bool = Field(default=False, alias="RAY_HOST_SIGNED_LOOP_ENABLED")
     ray_address: str = Field(default="ray://ray-head:10001", alias="RAY_ADDRESS")
     ray_namespace: str = Field(default="memstack", alias="RAY_NAMESPACE")
     ray_log_to_driver: bool = Field(default=False, alias="RAY_LOG_TO_DRIVER")

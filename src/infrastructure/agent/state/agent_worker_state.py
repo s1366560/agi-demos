@@ -25,6 +25,12 @@ import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast, override
 
+from src.infrastructure.adapters.secondary.cache.redis_pool import (
+    close_redis_pool as close_redis_pool,
+    get_redis_client as get_redis_client,
+    get_redis_pool as get_redis_pool,
+)
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -110,7 +116,6 @@ __all__ = [  # noqa: RUF022
 ]
 
 # Global state for agent worker
-_redis_pool: redis.ConnectionPool | None = None
 
 # Tool set cache (by project_id key)
 _tools_cache: dict[str, dict[str, Any]] = {}
@@ -132,13 +137,13 @@ _skill_loader_cache_lock = asyncio.Lock()
 
 def current_mcp_sandbox_adapter_v2() -> MCPSandboxAdapter | None:
     """Resolve the sandbox adapter from the exact pinned V2 operation."""
-    from src.infrastructure.adapters.secondary.sandbox.mcp_sandbox_adapter import (
-        MCPSandboxAdapter,
-    )
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         AGENT_WORKER_RUNTIME_SERVICE_V2,
         AgentWorkerRuntimeResolverProtocolV2,
         AgentWorkerRuntimeServicesV2,
+    )
+    from src.infrastructure.adapters.secondary.sandbox.mcp_sandbox_adapter import (
+        MCPSandboxAdapter,
     )
     from src.infrastructure.plugins.v2.boundary import current_operation_context_v2
 
@@ -162,48 +167,6 @@ def current_mcp_sandbox_adapter_v2() -> MCPSandboxAdapter | None:
             "agent worker runtime resolved an invalid sandbox adapter",
         )
     return adapter
-
-
-async def get_redis_pool() -> redis.ConnectionPool:
-    """Get or create the Redis connection pool for agent worker.
-
-    Returns:
-        The Redis connection pool
-    """
-    global _redis_pool
-    if _redis_pool is None:
-        from src.configuration.config import get_settings
-
-        settings = get_settings()
-        _redis_pool = redis.ConnectionPool.from_url(
-            settings.redis_url,
-            decode_responses=True,
-            max_connections=50,
-        )
-        logger.info("Agent Worker: Redis connection pool created")
-    return _redis_pool
-
-
-async def get_redis_client() -> redis.Redis:
-    """Get a Redis client from the connection pool.
-
-    Returns:
-        A Redis client connected to the pool
-    """
-    pool = await get_redis_pool()
-    return redis.Redis(connection_pool=pool)
-
-
-async def close_redis_pool() -> None:
-    """Close the Redis connection pool.
-
-    Called during Agent Worker shutdown for cleanup.
-    """
-    global _redis_pool
-    if _redis_pool is not None:
-        await _redis_pool.aclose()
-        _redis_pool = None
-        logger.info("Agent Worker: Redis connection pool closed")
 
 
 def clear_state() -> None:
@@ -1018,10 +981,10 @@ def _add_cron_tool(
 
 def _add_canvas_tools(tools: dict[str, Any]) -> None:
     """Add Canvas/A2UI tools bound to the active V2 runtime host."""
-    from src.infrastructure.agent.canvas.tools import make_canvas_tools
-    from src.infrastructure.plugins.v2.agent_worker_runtime import (
+    from plugins.business.agent.backend.builtin.agent_worker_runtime import (
         current_agent_canvas_manager_v2,
     )
+    from src.infrastructure.agent.canvas.tools import make_canvas_tools
 
     tools.update(make_canvas_tools(manager=current_agent_canvas_manager_v2()))
     logger.info("Agent Worker: Canvas tools added (incl. interactive)")
@@ -1151,7 +1114,7 @@ async def _recover_existing_project_sandbox(project_id: str, tenant_id: str) -> 
         return None
 
     try:
-        from src.application.services.project_sandbox_lifecycle_service import (
+        from plugins.business.environments.backend.sandbox.project_sandbox_lifecycle_service import (
             ProjectSandboxLifecycleService,
         )
         from src.infrastructure.adapters.secondary.persistence.database import (
@@ -2646,7 +2609,7 @@ async def _merge_generation_catalog_skills_for_worker(
     if not project_id or not str(project_id).strip():
         return
     try:
-        from src.infrastructure.plugins.v2.agent_capabilities import (
+        from plugins.business.agent.backend.builtin.agent_capabilities import (
             AGENT_CAPABILITY_RESOLVER_SERVICE_V2,
             AgentCapabilityResolverProtocolV2,
         )
@@ -3041,7 +3004,7 @@ async def prewarm_agent_session(
     outside of the critical request path.
     """
     try:
-        from src.infrastructure.plugins.v2.agent_worker_runtime import (
+        from plugins.business.agent.backend.builtin.agent_worker_runtime import (
             current_agent_worker_redis_client_v2,
             current_agent_worker_runtime_services_v2,
         )

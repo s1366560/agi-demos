@@ -9,12 +9,16 @@ const MODULES = new Set([
   'builtin:web-slot-tool-result',
 ]);
 
+export function hasPluginSlotResourceV2(moduleRef: string): boolean {
+  return MODULES.has(moduleRef);
+}
+
 /** Resources are shipped with this application; no module URL, network or runtime code import. */
 export function createPluginSlotDocumentV2(
   moduleRef: string,
   identity: SlotBridgeIdentityV2
 ): string | null {
-  if (!MODULES.has(moduleRef)) return null;
+  if (!hasPluginSlotResourceV2(moduleRef)) return null;
   const nonce = identity.instanceNonce;
   const encoded = JSON.stringify(identity).replace(/</g, '\\u003c');
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'none'; img-src blob:; media-src blob:; form-action 'none'; base-uri 'none'"><style nonce="${nonce}">body{margin:0;font:13px system-ui;color:#64748b}nav{display:flex;flex-wrap:wrap;gap:6px}button{font:inherit;color:inherit;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:transparent;cursor:pointer}button:disabled{opacity:.45;cursor:default}pre{white-space:pre-wrap;margin:0}</style></head><body><main id="root"></main><script nonce="${nonce}">
@@ -26,8 +30,8 @@ export function createPluginSlotDocumentV2(
   const mediaUrls = [];
   const revokeMedia = () => { for (const url of mediaUrls.splice(0)) URL.revokeObjectURL(url); };
   window.addEventListener('unload', revokeMedia, {once: true});
-  const same = m => m && m.source === 'memstack-plugin-slot-v2' && m.slotId === identity.slotId && m.instanceNonce === identity.instanceNonce && m.generationId === identity.generationId;
-  const send = payload => { if (port && !disposed) port.postMessage({ source: 'memstack-plugin-slot-v2', ...identity, ...payload }); };
+  const same = m => m && m.source === 'memstack-plugin-slot' && m.slotId === identity.slotId && m.mountId === identity.mountId && m.instanceNonce === identity.instanceNonce && m.generationId === identity.generationId;
+  const send = payload => { if (port && !disposed) port.postMessage({ source: 'memstack-plugin-slot', ...identity, ...payload }); };
   const button = (label, action, disabled = false) => {
     const node = document.createElement('button'); node.type = 'button'; node.textContent = label;
     node.disabled = disabled; node.onclick = () => send({ type: 'slot:action', action }); root.append(node);
@@ -84,8 +88,15 @@ export function createPluginSlotDocumentV2(
   window.addEventListener('message', event => {
     if (disposed || port || event.source !== parent || !same(event.data) || event.data.type !== 'slot:connect' || event.ports.length !== 1) return;
     port = event.ports[0];
+    let protocolOk = false;
     port.onmessage = event => {
       if (!same(event.data) || disposed) return;
+      if (event.data.type === 'slot:hello') {
+        protocolOk = event.data.protocol === 2 && Array.isArray(event.data.versions) && event.data.versions.includes(2);
+        if (!protocolOk) root.replaceChildren();
+        return;
+      }
+      if (!protocolOk) return;
       try {
         if (event.data.type === 'slot:init') render(event.data.payload);
         else if (event.data.type === 'slot:dispose') { disposed = true; revokeMedia(); root.replaceChildren(); port.close(); }

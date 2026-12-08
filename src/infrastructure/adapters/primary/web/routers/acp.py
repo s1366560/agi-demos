@@ -14,6 +14,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.acp_application import (
+    ACP_SECRET_UNCHANGED_SENTINEL_V2,
+    ACPAgentNotFoundV2,
+    ACPAgentReadViewV2,
+    ACPTenantStatusReadViewV2,
+    acp_agent_read_view_v2,
+)
 from src.application.schemas.acp_runner_schemas import (
     ACPRunnerInstanceResponse,
     ACPRunnerPoolResponse,
@@ -35,6 +42,10 @@ from src.infrastructure.acp.server import MemStackACPAgent
 from src.infrastructure.acp.tenant_config import (
     runtime_config_from_row,
 )
+from src.infrastructure.adapters.primary.web.acp_read_application_authority_v2 import (
+    ACPReadApplicationAuthorityV2,
+    acp_read_application_authority_dependency_v2,
+)
 from src.infrastructure.adapters.primary.web.dependencies import get_current_user
 from src.infrastructure.adapters.primary.web.routers.agent.access import require_tenant_access
 from src.infrastructure.adapters.primary.web.websocket.auth import (
@@ -45,8 +56,6 @@ from src.infrastructure.adapters.primary.web.websocket.auth import (
 from src.infrastructure.adapters.secondary.persistence.database import async_session_factory, get_db
 from src.infrastructure.adapters.secondary.persistence.models import (
     ACPExternalAgentConfigModel,
-    ACPRunnerInstanceModel,
-    ACPRunnerPoolModel,
     User,
 )
 from src.infrastructure.adapters.secondary.persistence.sql_acp_external_agent_config_repository import (
@@ -56,6 +65,10 @@ from src.infrastructure.adapters.secondary.persistence.sql_acp_runner_repository
     ACPRunnerRepository,
 )
 from src.infrastructure.i18n import gettext as _
+from src.infrastructure.plugins.v2.acp_provider import (
+    acp_agent_config_view_v2,
+    refresh_tenant_agent_runtime_v2,
+)
 from src.infrastructure.security.encryption_service import get_encryption_service
 
 logger = logging.getLogger(__name__)
@@ -63,7 +76,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/acp", tags=["acp"])
 
 _AGENT_KEY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$"
-_SECRET_UNCHANGED_SENTINEL = "__MEMSTACK_SECRET_UNCHANGED__"
 
 
 class ExternalACPSessionRequest(BaseModel):
@@ -210,28 +222,6 @@ def _ensure_absolute_cwd(cwd: str) -> None:
         raise ValueError("ACP session cwd must be an absolute path")
 
 
-def _stored_config_values_for_response(raw_values: dict[str, Any]) -> dict[str, ACPConfigValue]:
-    result: dict[str, ACPConfigValue] = {}
-    for name, raw_value in raw_values.items():
-        if not isinstance(raw_value, dict):
-            continue
-        value_type = str(raw_value.get("type") or "")
-        stored_value = raw_value.get("value")
-        if value_type == "env_ref":
-            result[name] = ACPConfigValue(
-                type="env_ref",
-                value=stored_value if isinstance(stored_value, str) else "",
-                has_value=bool(stored_value),
-            )
-        elif value_type == "secret":
-            result[name] = ACPConfigValue(
-                type="secret",
-                value=_SECRET_UNCHANGED_SENTINEL if stored_value else None,
-                has_value=bool(stored_value),
-            )
-    return result
-
-
 def _store_config_values(
     values: dict[str, ACPConfigValue],
     existing: dict[str, Any] | None,
@@ -253,7 +243,7 @@ def _store_config_values(
         existing_encrypted = (
             existing_secret.get("value") if existing_secret.get("type") == "secret" else None
         )
-        if value.value == _SECRET_UNCHANGED_SENTINEL and isinstance(existing_encrypted, str):
+        if value.value == ACP_SECRET_UNCHANGED_SENTINEL_V2 and isinstance(existing_encrypted, str):
             stored[normalized_name] = {"type": "secret", "value": existing_encrypted}
             continue
         if not value.value:
@@ -290,100 +280,79 @@ def _summary_for_agent(
     return next((summary for summary in summaries if summary.id == agent_key), None)
 
 
+def _agent_response(view: ACPAgentReadViewV2) -> TenantExternalACPAgentResponse:
+    return TenantExternalACPAgentResponse(
+        id=view.id,
+        agentKey=view.agent_key,
+        name=view.name,
+        transport=view.transport,
+        command=view.command,
+        args=list(view.args),
+        url=view.url,
+        env={
+            name: ACPConfigValue(type=value.type, value=value.value, has_value=value.has_value)
+            for name, value in view.env.items()
+        },
+        headers={
+            name: ACPConfigValue(type=value.type, value=value.value, has_value=value.has_value)
+            for name, value in view.headers.items()
+        },
+        runnerPoolKey=view.runner_pool_key,
+        requiredLabels=dict(view.required_labels),
+        cwdPolicy=dict(view.cwd_policy),
+        enabled=view.enabled,
+        source=view.source,
+        available=view.available,
+        missingEnv=list(view.missing_env),
+        activeSessions=view.active_sessions,
+        totalSessions=view.total_sessions,
+        promptCount=view.prompt_count,
+        updateCount=view.update_count,
+        lastLatencyMs=view.last_latency_ms,
+        lastError=view.last_error,
+        lastActivity=view.last_activity,
+        createdAt=view.created_at,
+        updatedAt=view.updated_at,
+    )
+
+
+def _status_response(view: ACPTenantStatusReadViewV2) -> TenantACPStatusResponse:
+    return TenantACPStatusResponse(
+        enabled=view.enabled,
+        websocketEnabled=view.websocket_enabled,
+        httpBaseUrl=view.http_base_url,
+        externalAgentsConfigPath=view.external_agents_config_path,
+        agentCount=view.agent_count,
+        availableCount=view.available_count,
+        missingEnvCount=view.missing_env_count,
+        activeSessionCount=view.active_session_count,
+        agents=[_agent_response(agent) for agent in view.agents],
+        sessions=list(view.sessions),
+        recentEvents=list(view.recent_events),
+    )
+
+
 def _response_from_row(
     row: ACPExternalAgentConfigModel,
     summary: ExternalACPAgentSummary | None,
 ) -> TenantExternalACPAgentResponse:
-    return TenantExternalACPAgentResponse(
-        id=row.id,
-        agentKey=row.agent_key,
-        name=row.name,
-        transport=row.transport,
-        command=row.command,
-        args=list(row.args or []),
-        url=row.url,
-        env=_stored_config_values_for_response(row.env or {}),
-        headers=_stored_config_values_for_response(row.headers or {}),
-        runnerPoolKey=getattr(row, "runner_pool_key", None),
-        requiredLabels={
-            str(key): str(value)
-            for key, value in (getattr(row, "required_labels", {}) or {}).items()
-        },
-        cwdPolicy=dict(getattr(row, "cwd_policy", {}) or {}),
-        enabled=row.enabled,
-        source=summary.source if summary else "tenant",
-        available=summary.available if summary else row.enabled,
-        missingEnv=summary.missing_env if summary else [],
-        activeSessions=summary.active_sessions if summary else 0,
-        totalSessions=summary.total_sessions if summary else 0,
-        promptCount=summary.prompt_count if summary else 0,
-        updateCount=summary.update_count if summary else 0,
-        lastLatencyMs=summary.last_latency_ms if summary else None,
-        lastError=summary.last_error if summary else None,
-        lastActivity=summary.last_activity if summary else None,
-        createdAt=row.created_at,
-        updatedAt=row.updated_at,
-    )
+    return _agent_response(acp_agent_read_view_v2(acp_agent_config_view_v2(row), summary))
 
 
 async def _refresh_tenant_agent_cache(
     db: AsyncSession,
     tenant_id: str,
 ) -> tuple[list[ACPExternalAgentConfigModel], list[ExternalACPAgentSummary]]:
-    rows = await ACPExternalAgentConfigRepository(db).list_by_tenant(tenant_id)
-    get_external_agent_service().set_tenant_configs(
-        tenant_id,
-        [_runtime_config_from_row(row) for row in rows],
+    return await refresh_tenant_agent_runtime_v2(
+        agents=ACPExternalAgentConfigRepository(db),
+        service=get_external_agent_service(),
+        tenant_id=tenant_id,
     )
-    summaries = get_external_agent_service().list_agents(tenant_id=tenant_id)
-    return rows, summaries
 
 
 def _runtime_config_from_row(row: ACPExternalAgentConfigModel) -> ExternalACPAgentConfig:
     """Backward-compatible test helper for runtime config conversion."""
     return runtime_config_from_row(row)
-
-
-def _pool_response(
-    pool: ACPRunnerPoolModel,
-    instances: list[ACPRunnerInstanceModel],
-) -> ACPRunnerPoolResponse:
-    pool_instances = [instance for instance in instances if instance.pool_id == pool.id]
-    ready = [instance for instance in pool_instances if instance.status == "ready"]
-    return ACPRunnerPoolResponse(
-        id=pool.id,
-        tenantId=pool.tenant_id,
-        clusterId=pool.cluster_id,
-        poolKey=pool.pool_key,
-        name=pool.name,
-        mode=pool.mode,
-        enabled=pool.enabled,
-        labels=dict(pool.labels or {}),
-        capacityPolicy=dict(pool.capacity_policy or {}),
-        schedulingPolicy=dict(pool.scheduling_policy or {}),
-        runnerCount=len(pool_instances),
-        readyRunnerCount=len(ready),
-        activeSessionCount=sum(int(instance.current_sessions or 0) for instance in pool_instances),
-        createdAt=pool.created_at,
-        updatedAt=pool.updated_at,
-    )
-
-
-def _instance_response(instance: ACPRunnerInstanceModel) -> ACPRunnerInstanceResponse:
-    return ACPRunnerInstanceResponse(
-        id=instance.id,
-        tenantId=instance.tenant_id,
-        poolId=instance.pool_id,
-        runnerId=instance.runner_id,
-        status=instance.status,
-        version=instance.version,
-        capabilities=dict(instance.capabilities or {}),
-        currentSessions=instance.current_sessions,
-        maxSessions=instance.max_sessions,
-        lastHeartbeatAt=instance.last_heartbeat_at,
-        connectionId=instance.connection_id,
-        lastError=instance.last_error,
-    )
 
 
 def _extract_runner_token(websocket: WebSocket, token: str | None) -> str | None:
@@ -480,24 +449,10 @@ async def get_tenant_acp_status(
     tenant_id: str,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    acp_read: ACPReadApplicationAuthorityV2 = Depends(acp_read_application_authority_dependency_v2),
 ) -> TenantACPStatusResponse:
     await require_tenant_access(db, cast(Any, current_user), tenant_id)
-    rows, summaries = await _refresh_tenant_agent_cache(db, tenant_id)
-    agents = [_response_from_row(row, _summary_for_agent(summaries, row.agent_key)) for row in rows]
-    settings = get_settings()
-    return TenantACPStatusResponse(
-        enabled=settings.acp_enabled,
-        websocketEnabled=settings.acp_websocket_enabled,
-        httpBaseUrl=settings.acp_http_base_url,
-        externalAgentsConfigPath=settings.acp_external_agents_config_path,
-        agentCount=len(agents),
-        availableCount=sum(1 for agent in agents if agent.available),
-        missingEnvCount=sum(len(agent.missing_env) for agent in agents),
-        activeSessionCount=sum(agent.active_sessions for agent in agents),
-        agents=agents,
-        sessions=get_external_agent_service().list_sessions(tenant_id=tenant_id),
-        recentEvents=get_external_agent_service().recent_events(tenant_id=tenant_id),
-    )
+    return _status_response(await acp_read.services.tenant_status(tenant_id))
 
 
 @router.get(
@@ -508,12 +463,10 @@ async def list_tenant_acp_runner_pools(
     tenant_id: str,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    acp_read: ACPReadApplicationAuthorityV2 = Depends(acp_read_application_authority_dependency_v2),
 ) -> list[ACPRunnerPoolResponse]:
     await require_tenant_access(db, cast(Any, current_user), tenant_id)
-    repo = ACPRunnerRepository(db)
-    pools = await repo.list_pools_by_tenant(tenant_id)
-    instances = await repo.list_instances_by_tenant(tenant_id)
-    return [_pool_response(pool, instances) for pool in pools]
+    return list(await acp_read.services.tenant_runner_pools(tenant_id))
 
 
 @router.get(
@@ -524,10 +477,10 @@ async def list_tenant_acp_runner_instances(
     tenant_id: str,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    acp_read: ACPReadApplicationAuthorityV2 = Depends(acp_read_application_authority_dependency_v2),
 ) -> list[ACPRunnerInstanceResponse]:
     await require_tenant_access(db, cast(Any, current_user), tenant_id)
-    instances = await ACPRunnerRepository(db).list_instances_by_tenant(tenant_id)
-    return [_instance_response(instance) for instance in instances]
+    return list(await acp_read.services.tenant_runner_instances(tenant_id))
 
 
 @router.get(
@@ -538,10 +491,11 @@ async def list_tenant_external_agents(
     tenant_id: str,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    acp_read: ACPReadApplicationAuthorityV2 = Depends(acp_read_application_authority_dependency_v2),
 ) -> list[TenantExternalACPAgentResponse]:
     await require_tenant_access(db, cast(Any, current_user), tenant_id)
-    rows, summaries = await _refresh_tenant_agent_cache(db, tenant_id)
-    return [_response_from_row(row, _summary_for_agent(summaries, row.agent_key)) for row in rows]
+    agents = await acp_read.services.tenant_agents(tenant_id)
+    return [_agent_response(agent) for agent in agents]
 
 
 @router.post(
@@ -596,16 +550,14 @@ async def get_tenant_external_agent(
     agent_key: str,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    acp_read: ACPReadApplicationAuthorityV2 = Depends(acp_read_application_authority_dependency_v2),
 ) -> TenantExternalACPAgentResponse:
     await require_tenant_access(db, cast(Any, current_user), tenant_id)
-    row = await ACPExternalAgentConfigRepository(db).get_by_tenant_and_key(tenant_id, agent_key)
-    if row is None:
-        raise HTTPException(status_code=404, detail=_("External ACP agent not found"))
-    await _refresh_tenant_agent_cache(db, tenant_id)
-    summary = _summary_for_agent(
-        get_external_agent_service().list_agents(tenant_id=tenant_id), agent_key
-    )
-    return _response_from_row(row, summary)
+    try:
+        agent = await acp_read.services.tenant_agent(tenant_id, agent_key)
+    except ACPAgentNotFoundV2 as exc:
+        raise HTTPException(status_code=404, detail=_("External ACP agent not found")) from exc
+    return _agent_response(agent)
 
 
 @router.put(
@@ -682,10 +634,10 @@ async def list_tenant_external_agent_sessions(
     tenant_id: str,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    acp_read: ACPReadApplicationAuthorityV2 = Depends(acp_read_application_authority_dependency_v2),
 ) -> list[ExternalACPSessionSummary]:
     await require_tenant_access(db, cast(Any, current_user), tenant_id)
-    await _refresh_tenant_agent_cache(db, tenant_id)
-    return get_external_agent_service().list_sessions(tenant_id=tenant_id)
+    return list(await acp_read.services.tenant_sessions(tenant_id))
 
 
 @router.post(

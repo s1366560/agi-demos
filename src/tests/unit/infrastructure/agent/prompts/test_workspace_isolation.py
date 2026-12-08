@@ -15,8 +15,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.infrastructure.agent.core.react_agent_prompt_mixin import PromptMixin
-from src.infrastructure.agent.core.react_agent_tool_policy import (
+from plugins.business.agent.backend.builtin.tool_set import ToolSetV2
+from plugins.business.agent.engine.react.react_agent_prompt_mixin import PromptMixin
+from plugins.business.agent.engine.react.react_agent_tool_policy import (
     filter_non_workspace_conversation_tools,
 )
 from src.infrastructure.agent.prompts.manager import (
@@ -27,7 +28,6 @@ from src.infrastructure.agent.prompts.manager import (
 from src.infrastructure.agent.workspace.runtime_role_contract import (
     is_workspace_conversation,
 )
-from src.infrastructure.plugins.v2.tool_set import ToolSetV2
 
 
 class _Tool:
@@ -224,7 +224,7 @@ class TestPromptMixinWorkspaceContextIsolation:
     @pytest.fixture(autouse=True)
     def _use_v2_prompt_provider(self):
         with patch(
-            "src.infrastructure.agent.core.react_agent_prompt_mixin."
+            "plugins.business.agent.engine.react.react_agent_prompt_mixin."
             "_build_system_prompt_from_runtime_v2",
             new=_build_prompt_through_v2_provider,
         ):

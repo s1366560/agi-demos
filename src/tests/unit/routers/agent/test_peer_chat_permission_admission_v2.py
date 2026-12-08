@@ -83,7 +83,7 @@ async def test_peer_launcher_creates_canonical_run_with_trusted_sender(
             actor = _actor_instance()
             bind = AsyncMock(return_value=object())
             monkeypatch.setattr(
-                "src.infrastructure.plugins.v2.agent_worker_runtime.bind_current_agent_orchestrator_v2",
+                "plugins.business.agent.backend.builtin.agent_worker_runtime.bind_current_agent_orchestrator_v2",
                 bind,
             )
             monkeypatch.setattr(

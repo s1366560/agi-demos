@@ -4,7 +4,7 @@ use std::{
     any::Any,
     collections::BTreeMap,
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use futures::future::join_all;
@@ -572,16 +572,35 @@ enum EventValueKindV2 {
     Result,
 }
 
+fn cached_event_validator(
+    schema: &BTreeMap<String, Value>,
+    event: &str,
+    kind: EventValueKindV2,
+) -> Result<Arc<jsonschema::Validator>, RuntimeV2Error> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, Arc<jsonschema::Validator>>>> = OnceLock::new();
+    let key =
+        serde_json::to_string(schema).map_err(|error| event_value_error(kind, event, error))?;
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Some(existing) = lock(cache).get(&key).cloned() {
+        return Ok(existing);
+    }
+    let schema_value =
+        serde_json::to_value(schema).map_err(|error| event_value_error(kind, event, error))?;
+    let compiled = Arc::new(
+        jsonschema::draft202012::new(&schema_value)
+            .map_err(|error| event_value_error(kind, event, error))?,
+    );
+    lock(cache).insert(key, Arc::clone(&compiled));
+    Ok(compiled)
+}
+
 fn validate_event_value(
     schema: &BTreeMap<String, Value>,
     value: &Value,
     event: &str,
     kind: EventValueKindV2,
 ) -> Result<(), RuntimeV2Error> {
-    let schema =
-        serde_json::to_value(schema).map_err(|error| event_value_error(kind, event, error))?;
-    let validator = jsonschema::draft202012::new(&schema)
-        .map_err(|error| event_value_error(kind, event, error))?;
+    let validator = cached_event_validator(schema, event, kind)?;
     validator
         .validate(value)
         .map_err(|error| event_value_error(kind, event, error))

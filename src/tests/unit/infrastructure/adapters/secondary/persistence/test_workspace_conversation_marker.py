@@ -4,11 +4,11 @@ import pytest
 
 from src.domain.model.agent.conversation.conversation import Conversation as DomainConversation
 from src.domain.model.agent.conversation.conversation_mode import ConversationMode
-from src.infrastructure.adapters.primary.web.workspace_core_task_sessions import _new_conversation
 from src.infrastructure.adapters.secondary.persistence.models import Conversation
 from src.infrastructure.adapters.secondary.persistence.sql_conversation_repository import (
     SqlConversationRepository,
 )
+from src.infrastructure.plugins.v2.task_session_provider import _new_conversation
 
 
 @pytest.mark.unit

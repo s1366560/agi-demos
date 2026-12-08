@@ -8,11 +8,13 @@ from dataclasses import dataclass
 from typing import Any, Protocol, cast, runtime_checkable
 from uuid import uuid4
 
+from plugins.business.agent.backend.builtin.agent_definition import (
+    AgentDefinitionResolverProtocolV2,
+)
 from src.domain.model.agent import Conversation
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.domain.model.project.project import Project
 
-from .agent_definition import AgentDefinitionResolverProtocolV2
 from .conversation_access_services import (
     ConversationAccessResolverProtocolV2,
     ConversationAccessServiceV2,

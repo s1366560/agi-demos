@@ -4,8 +4,8 @@ Exposes:
 - ``GET /api/v1/projects/{project_id}/playbooks`` — distilled playbooks
 - ``GET /api/v1/projects/{project_id}/reflection-verdicts`` — audit log
 
-Both endpoints require the calling user to be a member of the project,
-matching the access policy used by ``/api/v1/projects/{id}``.
+Both endpoints authorize the project read and dispatch the active Agent package
+command; the package shapes the response.
 """
 
 from __future__ import annotations
@@ -13,19 +13,14 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infrastructure.adapters.primary.web.dependencies import get_current_user
-from src.infrastructure.adapters.primary.web.reflection_application_authority_v2 import (
-    ReflectionApplicationAuthorityV2,
-    reflection_application_authority_dependency_v2,
-)
+from src.infrastructure.adapters.secondary.persistence.database import get_db
 from src.infrastructure.adapters.secondary.persistence.models import User
-from src.infrastructure.i18n import gettext as _
-from src.infrastructure.plugins.v2.reflection_services import (
-    ReflectionApplicationServicesV2,
-)
+from src.infrastructure.plugins.v2.reflection_package_execution import run_reflection_command
 
 router = APIRouter(prefix="/api/v1/projects", tags=["reflection"])
 logger = logging.getLogger(__name__)
@@ -62,59 +57,27 @@ class VerdictsResponse(BaseModel):
     items: list[VerdictView]
 
 
-async def _ensure_member(
-    *, services: ReflectionApplicationServicesV2, user_id: str, project_id: str
-) -> None:
-    if not await services.membership.contains(user_id=user_id, project_id=project_id):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=_("Access denied to project"),
-        )
-
-
 @router.get(
     "/{project_id}/playbooks",
     response_model=PlaybooksResponse,
 )
 async def list_playbooks(
     project_id: str,
+    request: Request,
     limit: int = Query(default=100, ge=1, le=500),
     current_user: User = Depends(get_current_user),
-    reflection_application: ReflectionApplicationAuthorityV2 = Depends(
-        reflection_application_authority_dependency_v2
-    ),
+    db: AsyncSession = Depends(get_db),
 ) -> PlaybooksResponse:
     """Return all playbooks visible to the caller for this project."""
-    services = reflection_application.services
-    await _ensure_member(services=services, user_id=current_user.id, project_id=project_id)
-    playbooks = await services.playbooks.find_by_project(project_id, limit=limit)
-    items = [
-        PlaybookView(
-            id=p.id,
-            project_id=p.project_id,
-            name=p.name,
-            status=p.status.value,
-            trigger={
-                "description": p.trigger.description,
-                "friction_kinds": list(p.trigger.friction_kinds),
-                "lane_transitions": [list(pair) for pair in p.trigger.lane_transitions],
-            },
-            steps=[
-                {
-                    "order": s.order,
-                    "instruction": s.instruction,
-                    "rationale": s.rationale,
-                }
-                for s in p.steps
-            ],
-            hit_count=p.hit_count,
-            last_used_at=p.last_used_at.isoformat() if p.last_used_at else None,
-            created_at=p.created_at.isoformat(),
-            updated_at=p.updated_at.isoformat(),
-        )
-        for p in playbooks
-    ]
-    return PlaybooksResponse(items=items)
+    result = await run_reflection_command(
+        request,
+        db,
+        current_user,
+        project_id=project_id,
+        command_id="reflection-playbooks",
+        limit=limit,
+    )
+    return PlaybooksResponse.model_validate(result)
 
 
 @router.get(
@@ -123,33 +86,21 @@ async def list_playbooks(
 )
 async def list_reflection_verdicts(
     project_id: str,
+    request: Request,
     limit: int = Query(default=100, ge=1, le=500),
     current_user: User = Depends(get_current_user),
-    reflection_application: ReflectionApplicationAuthorityV2 = Depends(
-        reflection_application_authority_dependency_v2
-    ),
+    db: AsyncSession = Depends(get_db),
 ) -> VerdictsResponse:
     """Return the most-recent reflection verdicts for this project."""
-    services = reflection_application.services
-    await _ensure_member(services=services, user_id=current_user.id, project_id=project_id)
-    rows = await services.verdicts.list_for_project(project_id, limit=limit)
-    items = [
-        VerdictView(
-            id=row.id,
-            project_id=row.project_id,
-            action=row.verdict.action.value,
-            playbook_id=row.verdict.playbook_id,
-            rationale=row.verdict.rationale,
-            proposed_payload=(
-                dict(row.verdict.proposed_playbook)
-                if row.verdict.proposed_playbook is not None
-                else None
-            ),
-            created_at=row.created_at.isoformat(),
-        )
-        for row in rows
-    ]
-    return VerdictsResponse(items=items)
+    result = await run_reflection_command(
+        request,
+        db,
+        current_user,
+        project_id=project_id,
+        command_id="reflection-verdicts",
+        limit=limit,
+    )
+    return VerdictsResponse.model_validate(result)
 
 
 __all__ = ["router"]

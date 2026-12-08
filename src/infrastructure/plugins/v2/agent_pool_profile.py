@@ -6,18 +6,24 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+from plugins.business.agent.backend.builtin.agent_pool_application import (
+    AGENT_POOL_APPLICATION_MODULE_V2,
+)
+from plugins.business.agent.backend.builtin.agent_pool_runtime import AGENT_POOL_RUNTIME_MODULE_V2
 from src.domain.model.plugins.generated_v2 import (
     PluginManifestV2,
     ProfileEntryV2,
     ProfileSnapshotV2,
 )
 
-from .agent_pool_runtime import AGENT_POOL_RUNTIME_MODULE_V2
+from .agent_pool_read_provider import AGENT_POOL_READ_PROVIDER_MODULE_V2
 from .composer import ProfileDocumentV2, compose_profile_v2, load_profile_document_v2
 from .protocol import parse_plugin_manifest_v2
 from .runtime import RuntimeV2Error
 
 AGENT_POOL_RUNTIME_ENTRY_ID_V2 = "builtin-agent-pool-runtime"
+AGENT_POOL_READ_PROVIDER_ENTRY_ID_V2 = "builtin-agent-pool-read-provider"
+AGENT_POOL_READ_APPLICATION_ENTRY_ID_V2 = "builtin-agent-pool-read-application"
 AGENT_POOL_HTTP_ROUTES_ENTRY_ID_V2 = "builtin-agent-pool-http-routes"
 AGENT_POOL_HTTP_ROUTES_MODULE_V2 = "builtin://memstack/http/agent-pool-routes"
 _AGENT_POOL_PLUGIN_ID_V2 = "memstack-runtime-kernel"
@@ -72,13 +78,14 @@ def agent_pool_profile_matches_v2(
     enabled: bool,
     config: dict[str, object],
 ) -> bool:
-    """Check runtime state plus the required two-row HTTP contribution."""
-    route_entry_active = any(
-        entry.entry_id == AGENT_POOL_HTTP_ROUTES_ENTRY_ID_V2
-        and entry.plugin_ref == _AGENT_POOL_PLUGIN_ID_V2
-        and entry.module_ref == AGENT_POOL_HTTP_ROUTES_MODULE_V2
-        and entry.enabled
-        for entry in snapshot.entries
+    """Check runtime state plus the required read and HTTP contributions."""
+    required_entries_active = all(
+        _entry_active_v2(snapshot, entry_id=entry_id, module_ref=module_ref)
+        for entry_id, module_ref in (
+            (AGENT_POOL_READ_PROVIDER_ENTRY_ID_V2, AGENT_POOL_READ_PROVIDER_MODULE_V2),
+            (AGENT_POOL_READ_APPLICATION_ENTRY_ID_V2, AGENT_POOL_APPLICATION_MODULE_V2),
+            (AGENT_POOL_HTTP_ROUTES_ENTRY_ID_V2, AGENT_POOL_HTTP_ROUTES_MODULE_V2),
+        )
     )
     manifest = next(
         (item for item in snapshot.manifests if item.plugin_id == _AGENT_POOL_PLUGIN_ID_V2),
@@ -89,8 +96,10 @@ def agent_pool_profile_matches_v2(
     )
     return (
         agent_pool_runtime_matches_v2(snapshot, enabled=enabled, config=config)
-        and route_entry_active
+        and required_entries_active
         and AGENT_POOL_RUNTIME_MODULE_V2 in module_refs
+        and AGENT_POOL_READ_PROVIDER_MODULE_V2 in module_refs
+        and AGENT_POOL_APPLICATION_MODULE_V2 in module_refs
         and AGENT_POOL_HTTP_ROUTES_MODULE_V2 in module_refs
     )
 
@@ -111,18 +120,49 @@ def compose_agent_pool_profile_upgrade_v2(
         entry_id=AGENT_POOL_RUNTIME_ENTRY_ID_V2,
         module_ref=AGENT_POOL_RUNTIME_MODULE_V2,
     )
+    read_provider = _canonical_entry_v2(
+        canonical.entries,
+        entry_id=AGENT_POOL_READ_PROVIDER_ENTRY_ID_V2,
+        module_ref=AGENT_POOL_READ_PROVIDER_MODULE_V2,
+    )
+    read_application = _canonical_entry_v2(
+        canonical.entries,
+        entry_id=AGENT_POOL_READ_APPLICATION_ENTRY_ID_V2,
+        module_ref=AGENT_POOL_APPLICATION_MODULE_V2,
+    )
     routes = _canonical_entry_v2(
         canonical.entries,
         entry_id=AGENT_POOL_HTTP_ROUTES_ENTRY_ID_V2,
         module_ref=AGENT_POOL_HTTP_ROUTES_MODULE_V2,
     )
     desired_runtime = replace(runtime, enabled=enabled, config=dict(config))
-    entries = _upsert_entries_v2(snapshot.entries, desired_runtime, routes)
+    entries = _upsert_entries_v2(
+        snapshot.entries,
+        desired_runtime,
+        read_provider,
+        read_application,
+        routes,
+    )
     manifests = _replace_kernel_manifest_v2(snapshot.manifests, manifest_path)
     return compose_profile_v2(
         ProfileDocumentV2(profile_id=snapshot.profile_id, entries=entries),
         {manifest.plugin_id: manifest for manifest in manifests},
         generation=generation,
+    )
+
+
+def _entry_active_v2(
+    snapshot: ProfileSnapshotV2,
+    *,
+    entry_id: str,
+    module_ref: str,
+) -> bool:
+    return any(
+        entry.entry_id == entry_id
+        and entry.plugin_ref == _AGENT_POOL_PLUGIN_ID_V2
+        and entry.module_ref == module_ref
+        and entry.enabled
+        for entry in snapshot.entries
     )
 
 
@@ -148,20 +188,15 @@ def _canonical_entry_v2(
 
 def _upsert_entries_v2(
     existing: tuple[ProfileEntryV2, ...],
-    runtime: ProfileEntryV2,
-    routes: ProfileEntryV2,
+    *desired_entries: ProfileEntryV2,
 ) -> tuple[ProfileEntryV2, ...]:
-    replacements = {runtime.entry_id: runtime, routes.entry_id: routes}
+    replacements = {entry.entry_id: entry for entry in desired_entries}
     merged = [replacements.pop(entry.entry_id, entry) for entry in existing]
     insertion = next(
-        (
-            index
-            for index, entry in enumerate(merged)
-            if entry.entry_id == "builtin-agent-loop"
-        ),
+        (index for index, entry in enumerate(merged) if entry.entry_id == "builtin-agent-loop"),
         len(merged),
     )
-    missing = [entry for entry in (runtime, routes) if entry.entry_id in replacements]
+    missing = [entry for entry in desired_entries if entry.entry_id in replacements]
     merged[insertion:insertion] = missing
     return tuple(merged)
 
@@ -192,6 +227,8 @@ def _replace_kernel_manifest_v2(
 __all__ = [
     "AGENT_POOL_HTTP_ROUTES_ENTRY_ID_V2",
     "AGENT_POOL_HTTP_ROUTES_MODULE_V2",
+    "AGENT_POOL_READ_APPLICATION_ENTRY_ID_V2",
+    "AGENT_POOL_READ_PROVIDER_ENTRY_ID_V2",
     "AGENT_POOL_RUNTIME_ENTRY_ID_V2",
     "agent_pool_profile_matches_v2",
     "agent_pool_runtime_matches_v2",

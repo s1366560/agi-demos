@@ -4,6 +4,11 @@ import json
 
 import pytest
 
+from plugins.business.agent.backend.builtin.tool_set import (
+    TOOL_SET_CATALOG_SERVICE_V2,
+    TOOL_SET_MODULE_V2,
+    PreparedToolProviderV2,
+)
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import (
@@ -14,11 +19,6 @@ from src.infrastructure.plugins.v2.bundle_archive import parse_bundle_archive_v2
 from src.infrastructure.plugins.v2.production_bundle import production_bundle_sources_v2
 from src.infrastructure.plugins.v2.protocol import build_profile_snapshot_v2
 from src.infrastructure.plugins.v2.runtime import GenerationManagerV2, LoaderV2, RuntimeV2Error
-from src.infrastructure.plugins.v2.tool_set import (
-    TOOL_SET_CATALOG_SERVICE_V2,
-    TOOL_SET_MODULE_V2,
-    PreparedToolProviderV2,
-)
 from src.infrastructure.plugins.v2.wasm_tool_runtime import prepare_wasm_operation_tools_v2
 from src.tests.unit.infrastructure.plugins.v2.test_external_wasm_admission import (
     verified,  # noqa: F401
@@ -166,3 +166,20 @@ async def test_root_scope_cannot_prepare_wasm_tools(staged):
         with pytest.raises(RuntimeV2Error, match="scoped session"):
             await prepare_wasm_operation_tools_v2(operation, Authority())
         assert resolve(catalog).definitions == ()
+
+
+@pytest.mark.parametrize("verified", ["invoke"], indirect=True)
+async def test_signed_invoke_reads_content_and_checks_grant(staged):
+    manager, catalog = staged
+    authority = Authority()
+    async with pin_operation_context_v2(manager, operation_id="json", scope=SCOPE) as operation:
+        assert await prepare_wasm_operation_tools_v2(operation, authority) == 1
+        (tool,) = resolve(catalog).definitions
+        for value in ("甲", "乙"):
+            payload = {"query": value, "options": {"limit": 1}}
+            assert json.loads(await tool.execute(**payload)) == payload
+        with pytest.raises(RuntimeV2Error, match="budget"):
+            await tool.execute(query="x" * 65536)
+        authority.allowed = False
+        with pytest.raises(RuntimeV2Error, match="permission"):
+            await tool.execute(query="revoked")

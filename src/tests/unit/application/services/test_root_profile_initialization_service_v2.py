@@ -136,7 +136,7 @@ async def test_source_cas_conflict_does_not_create_desired(db_session):
 
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_explicit_agent_pool_config_is_durable_and_existing_choice_wins(db_session, enabled):
-    from src.infrastructure.plugins.v2.agent_pool_runtime import (
+    from plugins.business.agent.backend.builtin.agent_pool_runtime import (
         default_agent_pool_runtime_config_v2,
     )
 

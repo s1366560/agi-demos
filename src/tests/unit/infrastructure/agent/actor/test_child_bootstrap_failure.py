@@ -21,7 +21,7 @@ async def test_failed_session_child_does_not_stay_running() -> None:
         )
     )
     with patch(
-        "src.infrastructure.plugins.v2.agent_worker_runtime.current_agent_orchestrator_v2",
+        "plugins.business.agent.backend.builtin.agent_worker_runtime.current_agent_orchestrator_v2",
         return_value=orchestrator,
     ):
         status = await execution._resolve_child_terminal_status(
@@ -39,7 +39,7 @@ async def test_successful_session_child_stays_running() -> None:
         )
     )
     with patch(
-        "src.infrastructure.plugins.v2.agent_worker_runtime.current_agent_orchestrator_v2",
+        "plugins.business.agent.backend.builtin.agent_worker_runtime.current_agent_orchestrator_v2",
         return_value=orchestrator,
     ):
         status = await execution._resolve_child_terminal_status(

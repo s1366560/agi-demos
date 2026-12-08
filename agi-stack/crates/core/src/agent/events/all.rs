@@ -168,5 +168,6 @@ impl AgentEventType {
         AgentEventType::TaskExecutionIncidentOpened,
         AgentEventType::TaskRecoveryActionStarted,
         AgentEventType::TaskRecoveryActionCompleted,
+        AgentEventType::RunInputApplied,
     ];
 }

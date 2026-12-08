@@ -16,6 +16,7 @@ from src.domain.model.plugins.generated_v2 import (
     DataPlaneTargetV2,
     DesiredBundleSetV2,
     PluginManifestV2,
+    ProfileEntryV2,
     ProfileLayerKindV2,
     ProfileLayerV2,
     ProfileSourceReferenceV2,
@@ -55,6 +56,23 @@ _SOURCE_PREFIXES_V2 = (
     "repo+rust://",
     "repo+typescript://",
 )
+# The six migrated business packages load as signed guests. The production baseline
+# must not assemble their in-process application adapters.
+_MIGRATED_BUSINESS_PACKAGES_V2 = (
+    "agent",
+    "automation",
+    "billing",
+    "environments",
+    "knowledge",
+    "workspace",
+)
+_MIGRATED_BUSINESS_MODULE_REFS_V2 = frozenset(
+    f"builtin://memstack/package-application/{name}" for name in _MIGRATED_BUSINESS_PACKAGES_V2
+)
+_MIGRATED_BUSINESS_ADAPTER_SOURCES_V2 = frozenset(
+    f"repo+python://plugins/business/{name}/backend/application_adapter.py"
+    for name in _MIGRATED_BUSINESS_PACKAGES_V2
+)
 
 
 class ProductionBundleV2Error(ValueError):
@@ -77,6 +95,10 @@ def production_bundle_sources_v2() -> ProductionBundleSourcesV2:
     manifests = tuple(_load_manifest(path) for path in PRODUCTION_MANIFEST_PATHS_V2)
     base_profile = load_profile_document_v2(PRODUCTION_BASE_PROFILE_PATH_V2)
     target_profile = load_profile_document_v2(PRODUCTION_TARGET_PROFILE_PATH_V2)
+    _reject_migrated_business_packages_v2(
+        manifests,
+        (*base_profile.entries, *target_profile.entries),
+    )
     if base_profile.patches or target_profile.patches:
         raise ProductionBundleV2Error("production v2 baseline cannot contain legacy patches")
 
@@ -153,6 +175,29 @@ def production_bundle_sources_v2() -> ProductionBundleSourcesV2:
         profile_source=profile_source,
         desired_set=desired_set,
     )
+
+
+def _reject_migrated_business_packages_v2(
+    manifests: tuple[PluginManifestV2, ...],
+    entries: tuple[ProfileEntryV2, ...],
+) -> None:
+    """Fail closed when the baseline still carries a migrated business package."""
+    for manifest in manifests:
+        for module in manifest.modules:
+            if (
+                module.module_ref in _MIGRATED_BUSINESS_MODULE_REFS_V2
+                or module.artifact.source in _MIGRATED_BUSINESS_ADAPTER_SOURCES_V2
+            ):
+                raise ProductionBundleV2Error(
+                    "production v2 baseline cannot assemble a migrated business package: "
+                    f"{module.module_ref}"
+                )
+    for entry in entries:
+        if entry.module_ref in _MIGRATED_BUSINESS_MODULE_REFS_V2:
+            raise ProductionBundleV2Error(
+                "production v2 baseline cannot assemble a migrated business package: "
+                f"{entry.module_ref}"
+            )
 
 
 def _load_manifest(path: Path) -> PluginManifestV2:

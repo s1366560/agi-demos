@@ -1,0 +1,2 @@
+# Signed business pages talk to the host through @memstack/plugin-sdk/page.
+# This set is empty. A new host import under plugins/business fails the gate.

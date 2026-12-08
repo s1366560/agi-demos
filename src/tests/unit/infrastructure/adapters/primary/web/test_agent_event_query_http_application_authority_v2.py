@@ -11,6 +11,9 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
+from plugins.business.agent.backend.builtin.agent_event_query_application import (
+    AgentEventQueryServiceV2,
+)
 from src.domain.model.plugins.generated_v2 import ScopeKindV2
 from src.infrastructure.adapters.primary.web.agent_event_query_http_application_authority_v2 import (
     agent_event_query_http_application_authority_dependency_v2,
@@ -80,6 +83,7 @@ async def test_authority_uses_pinned_root_generation_and_operation_session() -> 
                 "method": "GET",
                 "path": "/api/v1/agent/conversations/conversation-a/events",
             }
+            assert isinstance(authority.service, AgentEventQueryServiceV2)
             assert getattr(authority.service.event_repository, "_session", None) is db
             await dependency.aclose()
 

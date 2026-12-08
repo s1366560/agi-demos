@@ -424,7 +424,7 @@ async def test_actor_orchestrator_binds_generation_owned_runtime() -> None:
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.agent_worker_runtime.bind_current_agent_orchestrator_v2",
+            "plugins.business.agent.backend.builtin.agent_worker_runtime.bind_current_agent_orchestrator_v2",
             new=bind_orchestrator,
         ),
         patch(
@@ -520,7 +520,7 @@ async def test_actor_orchestrator_propagates_runtime_v2_errors() -> None:
 
     with (
         patch(
-            "src.infrastructure.plugins.v2.agent_worker_runtime.bind_current_agent_orchestrator_v2",
+            "plugins.business.agent.backend.builtin.agent_worker_runtime.bind_current_agent_orchestrator_v2",
             new=bind_orchestrator,
         ),
         pytest.raises(RuntimeV2Error) as raised,

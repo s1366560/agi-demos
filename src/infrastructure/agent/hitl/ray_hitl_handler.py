@@ -732,13 +732,13 @@ async def _publish_to_unified_event_bus(
     data: dict[str, Any],
 ) -> None:
     try:
+        from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+            current_agent_worker_redis_client_v2,
+        )
         from src.domain.events.envelope import EventEnvelope
         from src.domain.ports.services.unified_event_bus_port import RoutingKey
         from src.infrastructure.adapters.secondary.messaging.redis_unified_event_bus import (
             RedisUnifiedEventBusAdapter,
-        )
-        from src.infrastructure.plugins.v2.agent_worker_runtime import (
-            current_agent_worker_redis_client_v2,
         )
 
         redis_client = current_agent_worker_redis_client_v2()

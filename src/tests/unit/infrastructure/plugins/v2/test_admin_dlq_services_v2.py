@@ -9,6 +9,12 @@ from pathlib import Path
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_orchestration_runtime import (
+    AGENT_ORCHESTRATION_RUNTIME_MODULE_V2,
+)
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
+    AGENT_WORKER_RUNTIME_MODULE_V2,
+)
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.adapters.secondary.messaging.redis_dlq import RedisDLQAdapter
 from src.infrastructure.adapters.secondary.messaging.redis_unified_event_bus import (
@@ -20,10 +26,6 @@ from src.infrastructure.plugins.v2.admin_dlq_services import (
     ADMIN_DLQ_PROVIDER_MODULE_V2,
     AdminDlqApplicationResolverV2,
 )
-from src.infrastructure.plugins.v2.agent_orchestration_runtime import (
-    AGENT_ORCHESTRATION_RUNTIME_MODULE_V2,
-)
-from src.infrastructure.plugins.v2.agent_worker_runtime import AGENT_WORKER_RUNTIME_MODULE_V2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
 from src.infrastructure.plugins.v2.composer import compose_profile_v2, load_profile_document_v2
 from src.infrastructure.plugins.v2.protocol import parse_plugin_manifest_v2

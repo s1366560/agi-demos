@@ -8,15 +8,15 @@ import pytest
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.tenant_skill_config_application import (
+    TenantSkillConfigApplicationServicesV2,
+)
 from src.domain.model.agent.tenant_skill_config import TenantSkillConfig
 from src.infrastructure.adapters.primary.web.routers import tenant_skill_configs as router
 from src.infrastructure.adapters.primary.web.tenant_skill_config_application_authority_v2 import (
     TenantSkillConfigApplicationAuthorityV2,
 )
 from src.infrastructure.adapters.secondary.persistence.models import User
-from src.infrastructure.plugins.v2.tenant_skill_config_services import (
-    TenantSkillConfigApplicationServicesV2,
-)
 
 
 class _FailingTenantSkillConfigRepository:

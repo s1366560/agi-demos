@@ -55,17 +55,6 @@ export interface SlotContextMapV2 {
     readonly streaming: boolean;
     readonly commandsLabel: string;
   };
-  readonly composer_action: SlotOwnerIdentityV2 & {
-    readonly kind: 'composer';
-    readonly draftRevision: string;
-    readonly locked: boolean;
-    readonly templatesLabel: string;
-  };
-  readonly mcp_canvas: SlotOwnerIdentityV2 & {
-    readonly kind: 'canvas';
-    readonly activeTabId: string | null;
-    readonly tabs: readonly SlotDestinationV2[];
-  };
   readonly tool_result_renderer: SlotOwnerIdentityV2 & {
     readonly kind: 'tool-result';
     readonly toolName: string;

@@ -1,0 +1,17 @@
+[package]
+name = "agistack-adapters-external-spill"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# Optional server-only composition. Nothing registers it as the default
+# backend; core and wasm do not depend on this crate.
+[dependencies]
+agistack-core = { path = "../core" }
+agistack-adapters-postgres = { path = "../adapters-postgres" }
+agistack-adapters-s3 = { path = "../adapters-s3" }
+async-trait.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }

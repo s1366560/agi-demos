@@ -6,6 +6,7 @@
 .auto-claude
 
 # Credentials and developer-specific configuration
+.memstack/standard
 .env
 .env.*
 !.env.example
@@ -24,7 +25,9 @@ secrets
 
 # Python environments, caches, and reports
 .venv
+**/.venv
 venv
+**/venv
 env
 **/__pycache__
 *.py[cod]
@@ -68,6 +71,7 @@ logs
 .memstack/workspace
 .memstack/worktrees
 .memstack/git-remotes
+[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]
 
 # IDE and OS metadata
 .idea

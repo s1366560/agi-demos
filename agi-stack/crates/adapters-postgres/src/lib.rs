@@ -25,16 +25,25 @@
 
 use sha2::{Digest, Sha256};
 
+pub use agent_inbox::{
+    ExecutionAllocation, ExecutionAllocationRequest, PgAgentInbox, PgFencedCheckpointStore,
+    SteeringCheckpoint, SteeringReceipt,
+};
+pub use session_surface_repo::{
+    PgSessionSurfaceStore, TeamTaskForkProof, TeamTaskRead, TeamTaskReadRow, TeamTaskReadView,
+};
+pub use spill_reservations::{ConfirmedSpill, PgSpillReservations, ReservationState};
+pub use spill_store::PgSpillStore;
 pub use sqlx::postgres::PgPool;
 
 mod admin_access_repo;
+mod agent_inbox;
 mod artifact_repo;
 mod attachment_repo;
 mod audit_repo;
 mod auth_store;
 mod automation_permission;
 mod backend_store_repo;
-mod billing_repo;
 mod channel_repo;
 mod checkpoint;
 mod conversation_events_repo;
@@ -65,9 +74,12 @@ mod notification_repo;
 mod project_repo;
 mod sandbox_repo;
 mod schema_repo;
+mod session_surface_repo;
 mod share_repo;
 mod skill_evolution_repo;
 mod skill_repo;
+mod spill_reservations;
+mod spill_store;
 mod subagent_template_repo;
 mod support_repo;
 mod tenant_repo;
@@ -100,9 +112,6 @@ pub use automation_permission::{
 pub use backend_store_repo::{
     BackendStoreAccessError, BackendStoreCreate, BackendStoreRecord, BackendStoreUpdate,
     PgGraphStoreRepository, PgRetrievalStoreRepository,
-};
-pub use billing_repo::{
-    BillingTenantRecord, BillingUsageRecord, InvoiceRecord, PgBillingRepository,
 };
 pub use channel_repo::{
     ChannelConfigListQuery, ChannelConfigRecord, ChannelObservabilitySummaryRecord,

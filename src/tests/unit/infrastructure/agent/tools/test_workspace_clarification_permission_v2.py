@@ -5,6 +5,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_orchestration_tools import (
+    _AGENT_ORCHESTRATION_TOOLS_V2,
+)
 from src.domain.model.agent.spawn_mode import SpawnMode
 from src.domain.model.workspace.wtp_envelope import WtpEnvelope, WtpVerb
 from src.domain.ports.services.agent_message_bus_port import AgentMessageType
@@ -12,7 +15,6 @@ from src.infrastructure.agent.core.tool_converter import convert_tools
 from src.infrastructure.agent.orchestration.orchestrator import AgentOrchestrator
 from src.infrastructure.agent.tools import workspace_clarification as clar
 from src.infrastructure.agent.tools.context import ToolContext
-from src.infrastructure.plugins.v2.agent_orchestration_tools import _AGENT_ORCHESTRATION_TOOLS_V2
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
 
 pytestmark = pytest.mark.unit

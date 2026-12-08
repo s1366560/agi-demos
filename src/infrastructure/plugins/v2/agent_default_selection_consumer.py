@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from .agent_default_selection import (
+from plugins.business.agent.backend.builtin.agent_default_selection import (
     AGENT_DEFAULT_SELECTION_SERVICE_V2,
     AgentDefaultSelectionResolutionV2,
     AgentDefaultSelectionResolverProtocolV2,
 )
+
 from .boundary import current_operation_context_v2
 from .runtime import RuntimeV2Error
 

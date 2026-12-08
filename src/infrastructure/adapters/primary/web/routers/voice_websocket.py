@@ -11,20 +11,33 @@ import asyncio
 import logging
 import re
 import uuid
-from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, aclosing
+from collections.abc import AsyncGenerator, Callable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing
+from functools import partial
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.configuration.config import get_settings
+from plugins.business.agent.backend.builtin.voice_session_application import (
+    VoiceConfigInvalidV2,
+    VoiceCredentialsInvalidV2,
+    VoiceGrantRevokedV2,
+    VoiceModeUnsupportedV2,
+)
 from src.domain.model.audio_session import AudioMode
+from src.host.identity.application_scope import application_tenant_for
+from src.host.operations.package_voice_lease import VoiceGrantDenied
+from src.host.operations.voice_scope import voice_conversation_tenant
+from src.infrastructure.adapters.primary.web.voice_session_application_authority_v2 import (
+    voice_session_application_authority_v2,
+)
 from src.infrastructure.adapters.primary.web.websocket.auth import (
     authenticate_websocket,
     extract_websocket_api_key,
+    select_websocket_auth_subprotocol,
 )
-from src.infrastructure.adapters.secondary.persistence.database import get_db
+from src.infrastructure.adapters.secondary.persistence.database import async_session_factory, get_db
 from src.infrastructure.plugins.v2.agent_turn_projection import current_agent_turn_service_v2
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
@@ -33,8 +46,9 @@ from src.infrastructure.plugins.v2.boundary import (
     pin_agent_turn_operation_v2,
 )
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error
+from src.infrastructure.plugins.v2.voice_provider import voice_package_frame_authority_v2
 
-from .voice_protocol import transcript_events, voice_mode
+from .voice_protocol import transcript_events
 from .voice_turns import voice_turns
 
 router = APIRouter(prefix="/api/v1/voice", tags=["voice"])
@@ -73,10 +87,18 @@ async def voice_chat_endpoint(
     if not auth_result:
         await websocket.close(code=4003, reason="Authentication failed")
         return
-    user_id, tenant_id = auth_result
-
-    # 2. Accept WebSocket
-    await websocket.accept()
+    user_id, _ = auth_result
+    tenant_id = await voice_conversation_tenant(
+        db,
+        user_id=user_id,
+        tenant_id=application_tenant_for(user_id),
+        project_id=project_id,
+        conversation_id=conversation_id,
+    )
+    if not tenant_id:
+        await websocket.close(code=4003, reason="Conversation unavailable")
+        return
+    await websocket.accept(subprotocol=select_websocket_auth_subprotocol(websocket))
     logger.info(
         "[Voice WS] Connected user=%s tenant=%s conv=%s",
         user_id[:8],
@@ -93,37 +115,50 @@ async def voice_chat_endpoint(
         await websocket.close(code=4000)
         return
 
-    if config_msg.get("type") != "voice_config":
-        await _send_error(websocket, "First message must be type 'voice_config'")
-        await websocket.close(code=4000)
-        return
+    # 4. Validate the config message and admit an optional signed microphone grant.
+    # The package application owns the protocol mapping and grant policy; the host
+    # provider keeps the database grant check and speech settings.
+    async with voice_session_application_authority_v2(
+        db=db,
+        user_id=user_id,
+        tenant_id=tenant_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
+    ) as authority:
+        try:
+            admission = await authority.application.admit_session(
+                config_msg,
+                package_session=websocket.query_params.get("package_session"),
+                package_ticket_present="package_ticket" in config_msg,
+                package_ticket=config_msg.get("package_ticket"),
+                user_id=user_id,
+                tenant_id=tenant_id,
+                project_id=project_id,
+                conversation_id=conversation_id,
+            )
+        except VoiceConfigInvalidV2:
+            await _send_error(websocket, "First message must be type 'voice_config'")
+            await websocket.close(code=4000)
+            return
+        except VoiceModeUnsupportedV2:
+            await _send_error(websocket, "Unsupported voice mode")
+            await websocket.close(code=4000)
+            return
+        except VoiceGrantRevokedV2:
+            await _send_error(websocket, "voice_grant_revoked")
+            await websocket.close(code=4003)
+            return
+        except VoiceCredentialsInvalidV2 as error:
+            await _send_error(websocket, str(error))
+            await websocket.close(code=4000)
+            return
 
-    try:
-        mode = voice_mode(config_msg)
-    except (ValueError, TypeError):
-        await _send_error(websocket, "Unsupported voice mode")
-        await websocket.close(code=4000)
-        return
-    _sample_rate: int = config_msg.get("sample_rate", 16000)
-    speaker: str = config_msg.get("speaker", "zh_female_tianmeixiaoyuan_moon_bigtts")
-
-    settings = get_settings()
-    from src.infrastructure.adapters.secondary.external.volcengine.speech_credentials import (
-        resolve_speech_credentials,
-    )
-
-    try:
-        credentials = resolve_speech_credentials(
-            settings.speech_profiles_json, tenant_id, config_msg.get("provider_profile_id")
-        )
-    except ValueError as error:
-        await _send_error(websocket, str(error))
-        await websocket.close(code=4000)
-        return
-    speech_access_token = credentials.access_token
-    speech_app_id = credentials.app_id
-
-    speech_ws_proxy: str | None = settings.speech_ws_proxy
+    mode = admission.mode
+    speaker = admission.speaker
+    package_grant = admission.package_grant
+    speech_access_token = admission.access_key
+    speech_app_id = admission.app_key
+    speech_ws_proxy = admission.proxy
 
     from src.infrastructure.adapters.secondary.external.volcengine.asr_streaming_client import (
         AsyncASRStreamingClient,
@@ -145,6 +180,7 @@ async def voice_chat_endpoint(
     shutdown_event = asyncio.Event()
     tasks: list[asyncio.Task[None]] = []
 
+    frame_db = async_session_factory() if package_grant is not None else None
     try:
         # Connect ASR client
         await asr_client.connect()
@@ -152,7 +188,17 @@ async def voice_chat_endpoint(
         # 6. Launch concurrent tasks
         tasks = [
             asyncio.create_task(
-                _audio_receiver(websocket, asr_client, shutdown_event, interrupts=interrupts),
+                _audio_receiver(
+                    websocket,
+                    asr_client,
+                    shutdown_event,
+                    interrupts=interrupts,
+                    frame_authority=partial(
+                        voice_package_frame_authority_v2, frame_db, package_grant
+                    )
+                    if frame_db is not None and package_grant is not None
+                    else None,
+                ),
                 name="audio_receiver",
             ),
             asyncio.create_task(
@@ -224,6 +270,9 @@ async def voice_chat_endpoint(
         if tasks:
             _ = await asyncio.gather(*tasks, return_exceptions=True)
 
+        if frame_db is not None:
+            await frame_db.close()
+
         # Close ASR client
         try:
             await asr_client.close()
@@ -251,10 +300,12 @@ async def _audio_receiver(
     shutdown: asyncio.Event,
     *,
     interrupts: asyncio.Queue[None] | None = None,
+    frame_authority: Callable[[], AbstractAsyncContextManager[None]] | None = None,
 ) -> None:
     """Receive binary PCM audio frames from browser and forward to ASR client."""
     frame_count = 0
     total_bytes = 0
+    grant_valid = True
     try:
         while not shutdown.is_set():
             message = await websocket.receive()
@@ -283,7 +334,17 @@ async def _audio_receiver(
                     frame_count,
                     total_bytes,
                 )
-            await asr_client.send_audio(data, is_last=False)
+            if frame_authority is None:
+                await asr_client.send_audio(data, is_last=False)
+            else:
+                # The frame holds only indexed read locks, bounded until provider admission.
+                async with asyncio.timeout(3), frame_authority():
+                    await asr_client.send_audio(data, is_last=False)
+    except VoiceGrantDenied:
+        grant_valid = False
+        shutdown.set()
+        await _send_error(websocket, "voice_grant_revoked")
+        await websocket.close(code=4003)
     except WebSocketDisconnect:
         logger.info(
             "[Voice WS] Audio receiver: client disconnected (frames=%d bytes=%d)",
@@ -302,7 +363,11 @@ async def _audio_receiver(
         )
         # Signal end of audio to ASR
         try:
-            await asr_client.send_audio(b"", is_last=True)
+            if frame_authority is None:
+                await asr_client.send_audio(b"", is_last=True)
+            elif grant_valid:
+                async with asyncio.timeout(3), frame_authority():
+                    await asr_client.send_audio(b"", is_last=True)
         except Exception:
             pass
         shutdown.set()

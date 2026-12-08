@@ -23,7 +23,7 @@ from src.infrastructure.adapters.secondary.persistence.models import (
     UserProject,
     UserTenant,
 )
-from src.infrastructure.plugins.v2.agent_event_query_services import (
+from src.infrastructure.plugins.v2.agent_event_query_contract import (
     AgentEventExecutionStatusV2,
 )
 from src.infrastructure.plugins.v2.agent_workflow_status_services import (

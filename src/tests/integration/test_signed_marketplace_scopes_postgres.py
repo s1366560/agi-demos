@@ -13,6 +13,7 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from plugins.business.agent.backend.builtin.tool_set import TOOL_SET_CATALOG_SERVICE_V2
 from src.application.services.agent.conversation_manager import ConversationManager
 from src.application.services.marketplace_legacy_retirement_v2 import maintenance_scoped_runtime
 from src.application.services.marketplace_signed_scope_v2 import (
@@ -46,7 +47,6 @@ from src.infrastructure.plugins.v2.boundary import OPERATION_IDENTITY_SERVICE_V2
 from src.infrastructure.plugins.v2.production_bundle import production_bundle_sources_v2
 from src.infrastructure.plugins.v2.protocol import parse_bundle_manifest_v2
 from src.infrastructure.plugins.v2.scoped_boundary import pin_scoped_agent_turn_operation_v2
-from src.infrastructure.plugins.v2.tool_set import TOOL_SET_CATALOG_SERVICE_V2
 from src.infrastructure.plugins.v2.wasm_tool_runtime import prepare_wasm_operation_tools_v2
 from src.tests.integration.test_marketplace_v3_jobs_postgres import migrate
 from src.tests.unit.application.services.test_plugin_marketplace_install_service import (
@@ -204,6 +204,7 @@ async def test_two_tenants_projects_real_signed_wasm_restart_and_disappearance( 
                     lifecycle.mutations,
                     FakeArtifactClient(archive),
                     trusted_public_keys=(key,),
+                    allowed_registries=frozenset({"https://registry.memstack.test"}),
                 ).request_install(request=request, actor_id=user.id)
                 assert decision.status == "approved", decision.reason
                 result = await lifecycle.publish(

@@ -1,34 +1,27 @@
-import { useEffect, useState } from 'react';
+import { SignedSlotMountV2, type SignedMountProps } from '@agistack/plugin-slots';
+import { marketText } from '../../../../packages/plugin-marketplace-ui/src/pluginMarketText';
 
-import {
-  createVerifiedSignedSlotDocumentV2,
-  type SignedSlotResourceV2,
-} from '@agistack/plugin-slots';
-
-type Resource = Omit<SignedSlotResourceV2, 'target'> | null;
-
-/** Desktop mount for a digest-checked slot document. A null resource clears the frame. */
-export function DesktopSignedBusinessMount({ resource }: { resource: Resource }) {
-  const [html, setHtml] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    if (resource === null) {
-      setHtml(null);
-      return () => {
-        cancelled = true;
-      };
-    }
-    void createVerifiedSignedSlotDocumentV2(
-      { ...resource, target: 'desktop-renderer' },
-      'desktop-signed',
-    ).then((value) => {
-      if (!cancelled) setHtml(value);
-    });
-    return () => {
-      cancelled = true;
-      setHtml(null);
-    };
-  }, [resource]);
-  if (html === null) return null;
-  return <iframe title="desktop-signed-business" sandbox="allow-scripts" srcDoc={html} />;
+export function DesktopSignedBusinessMount({
+  resource,
+  generationId,
+  locale,
+  onAction,
+}: Pick<SignedMountProps, 'resource' | 'locale' | 'onAction'> & { generationId?: string }) {
+  if (!resource) return null;
+  const labels = marketText(locale || document.documentElement.lang || navigator.language);
+  return (
+    <SignedSlotMountV2
+      slotId="desktop-signed"
+      title="desktop-signed-business"
+      testId="desktop-signed-business"
+      resource={resource}
+      target="desktop-renderer"
+      generationId={generationId ?? resource.digest}
+      locale={locale}
+      onAction={onAction}
+      loading={labels.loadingDetail}
+      unavailable={labels.rendererUnavailable}
+      retry={labels.retry}
+    />
+  );
 }

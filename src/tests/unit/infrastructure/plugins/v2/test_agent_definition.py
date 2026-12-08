@@ -10,20 +10,20 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.core.react_agent import ReActAgent
-from src.infrastructure.agent.sisyphus.builtin_agent import BUILTIN_ALL_ACCESS_ID
-from src.infrastructure.plugins.v2.agent_definition import (
+from plugins.business.agent.backend.builtin.agent_definition import (
     AGENT_DEFINITION_CONTRIBUTION_MODULE_V2,
     AGENT_DEFINITION_RESOLVER_SERVICE_V2,
     BUILTIN_AGENT_DEFINITION_IDS_V2,
     AgentDefinitionCatalogV2,
     AgentDefinitionResolverV2,
 )
-from src.infrastructure.plugins.v2.agent_persisted_definition import (
+from plugins.business.agent.backend.builtin.agent_persisted_definition import (
     AGENT_PERSISTED_DEFINITION_MODULE_V2,
     AGENT_PERSISTED_DEFINITION_SOURCE_V2,
 )
+from plugins.business.agent.engine.react.react_agent import ReActAgent
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.agent.sisyphus.builtin_agent import BUILTIN_ALL_ACCESS_ID
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     pin_operation_context_v2,
@@ -33,12 +33,17 @@ from src.infrastructure.plugins.v2.composer import compose_profile_v2, load_prof
 from src.infrastructure.plugins.v2.protocol import parse_plugin_manifest_v2
 from src.infrastructure.plugins.v2.runtime import GenerationManagerV2, LoaderV2, RuntimeV2Error
 from src.infrastructure.plugins.v2.runtime_host import PlatformPluginRuntimeHostV2
+from src.tests.unit.routers.agent.test_chat_run_permission_guard_v2 import (  # noqa: F401
+    chat_guard_case,
+    staged,
+    verified,
+)
 
 _ROOT = Path(__file__).resolve().parents[6]
 _PROFILE_PATH = _ROOT / "config/plugin-profiles/memstack-default.v2.yaml"
 _MANIFEST_PATH = _ROOT / "config/plugin-manifests-v2/memstack-runtime-kernel.v2.json"
-_STREAM_MIXIN_PATH = _ROOT / "src/infrastructure/agent/core/react_agent_stream_mixin.py"
-_PROMPT_MIXIN_PATH = _ROOT / "src/infrastructure/agent/core/react_agent_prompt_mixin.py"
+_STREAM_MIXIN_PATH = _ROOT / "plugins/business/agent/engine/react/react_agent_stream_mixin.py"
+_PROMPT_MIXIN_PATH = _ROOT / "plugins/business/agent/engine/react/react_agent_prompt_mixin.py"
 
 
 class _AlternativeAgentDefinitionResolver:
@@ -226,7 +231,7 @@ async def test_stream_requires_upstream_agent_id_before_route_side_effects(monke
 
 @pytest.mark.unit
 async def test_stream_rejects_explicit_missing_definition_without_builtin_fallback(
-    monkeypatch,
+    monkeypatch, chat_guard_case, test_user,  # noqa: F811
 ) -> None:
     agent = ReActAgent(model="test-model", tools={})
     route_event = {"type": "route"}
@@ -244,28 +249,29 @@ async def test_stream_rejects_explicit_missing_definition_without_builtin_fallba
     )
     monkeypatch.setattr(agent, "_load_filesystem_skills", AsyncMock())
     monkeypatch.setattr(
-        "src.infrastructure.agent.core.react_agent_stream_mixin."
+        "plugins.business.agent.engine.react.react_agent_stream_mixin."
         "_resolve_agent_capabilities_from_runtime_v2",
         AsyncMock(return_value=SimpleNamespace(skills=(), subagents=())),
     )
     monkeypatch.setattr(agent, "_load_selected_agent", AsyncMock(return_value=None))
 
     with patch(
-        "src.infrastructure.agent.core.react_agent_stream_mixin.build_builtin_all_access_agent",
+        "plugins.business.agent.engine.react.react_agent_stream_mixin.build_builtin_all_access_agent",
         side_effect=AssertionError("builtin fallback must not be called"),
         create=True,
     ) as builtin_fallback:
-        events = agent.stream(
-            conversation_id="conversation-a",
-            user_message="hello",
-            project_id="project-a",
-            user_id="user-a",
-            tenant_id="tenant-a",
-            agent_id="missing-agent",
-        )
-        assert await anext(events) == route_event
-        with pytest.raises(RuntimeV2Error) as error:
-            await anext(events)
+        async with chat_guard_case() as (run, _):
+            events = agent.stream(
+                conversation_id=run.conversation_id,
+                user_message="hello",
+                project_id=run.project_id,
+                user_id=test_user.id,
+                tenant_id=run.tenant_id,
+                agent_id="missing-agent",
+            )
+            assert await anext(events) == route_event
+            with pytest.raises(RuntimeV2Error) as error:
+                await anext(events)
 
     assert error.value.code == "agent_definition_not_found"
     builtin_fallback.assert_not_called()
@@ -327,7 +333,7 @@ async def test_react_agent_resolves_persisted_definition_from_profile_provider()
 
     try:
         with patch(
-            "src.infrastructure.plugins.v2.agent_persisted_definition._build_agent_registry_v2",
+            "plugins.business.agent.backend.builtin.agent_persisted_definition._build_agent_registry_v2",
             return_value=repository,
         ):
             async with pin_operation_context_v2(
@@ -377,7 +383,7 @@ async def test_definition_resolver_supports_exact_tenant_operation_without_proje
 
     try:
         with patch(
-            "src.infrastructure.plugins.v2.agent_persisted_definition._build_agent_registry_v2",
+            "plugins.business.agent.backend.builtin.agent_persisted_definition._build_agent_registry_v2",
             return_value=repository,
         ):
             async with pin_operation_context_v2(
@@ -459,7 +465,7 @@ async def test_disabling_builtin_agent_entry_removes_capability_without_fallback
 
     try:
         with patch(
-            "src.infrastructure.plugins.v2.agent_persisted_definition._build_agent_registry_v2",
+            "plugins.business.agent.backend.builtin.agent_persisted_definition._build_agent_registry_v2",
             persisted_provider_factory,
         ):
             async with pin_operation_context_v2(
@@ -597,7 +603,7 @@ async def test_persisted_definition_leases_short_session_inside_turn_without_db(
     repository = SimpleNamespace(get_by_id=AsyncMock(side_effect=lookup))
     try:
         with patch(
-            "src.infrastructure.plugins.v2.agent_persisted_definition._build_agent_registry_v2",
+            "plugins.business.agent.backend.builtin.agent_persisted_definition._build_agent_registry_v2",
             return_value=repository,
         ):
             async with pin_operation_context_v2(

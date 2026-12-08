@@ -20,8 +20,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.infrastructure.agent.processor.processor import ProcessorConfig, SessionProcessor
-from src.infrastructure.plugins.v2.system_prompt import SystemPromptSectionsV2
+from plugins.business.agent.backend.builtin.system_prompt import SystemPromptSectionsV2
+from plugins.business.agent.engine.processor.processor import ProcessorConfig, SessionProcessor
 
 LANGUAGE_GUIDANCE_TEXT_ZH = (
     "Respond to the user in Chinese (Simplified) (zh-CN) "

@@ -142,6 +142,11 @@ def _compile_jsonb_for_sqlite(_type, _compiler, **_kw) -> str:
 @pytest.fixture
 async def test_engine():
     """Create a test database engine."""
+    # Register the run-pinned package and release tables before creating the test schema.
+    from src.infrastructure.adapters.secondary.persistence import (
+        project_plugin_installation,  # noqa: F401
+    )
+
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         echo=False,
@@ -1086,8 +1091,10 @@ def pytest_configure(config: pytest.Config) -> None:
     del config
     _compile_gettext_catalogs()
     from src.infrastructure.i18n.translator import clear_translation_cache
+    from src.infrastructure.plugins.v2.guest_runtime_bind import bind_packaged_guest_runtime
 
     clear_translation_cache()
+    bind_packaged_guest_runtime()
 
 
 def _bounded_pytest_phase(item: pytest.Item, phase: str) -> object:

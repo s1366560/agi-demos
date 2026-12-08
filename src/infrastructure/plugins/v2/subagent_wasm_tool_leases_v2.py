@@ -9,12 +9,15 @@ and generation; parent disposal does not revoke the child's independent lease.
 
 from collections.abc import Sequence
 
-from src.infrastructure.agent.processor import ToolDefinition
+from plugins.business.agent.backend.builtin.tool_set import (
+    TOOL_SET_CATALOG_SERVICE_V2,
+    ToolSetContributionCatalogProtocolV2,
+)
+from plugins.business.agent.engine.processor import ToolDefinition
 
 from . import boundary
 from .agent_operation_tool_contributions import _OperationToolAdapterV2
 from .runtime import RuntimeV2Error
-from .tool_set import TOOL_SET_CATALOG_SERVICE_V2, ToolSetContributionCatalogProtocolV2
 from .wasm_tool_runtime import _WasmOperationToolV2
 
 

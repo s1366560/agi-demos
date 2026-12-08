@@ -4,17 +4,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from plugins.business.agent.backend.builtin.agent_sandbox_mcp_tools import (
+    SANDBOX_MCP_TOOL_REQUIRED_TAGS_V2,
+    _agent_sandbox_mcp_tool_set_v2,
+)
+from plugins.business.agent.backend.builtin.tool_set import PreparedToolProviderV2
 from src.infrastructure.agent.permission.rules import classify_sandbox_tool_permission
 from src.infrastructure.agent.tools.custom_tool_status import custom_tools_status
 from src.infrastructure.mcp.sandbox_tool_adapter import (
     SandboxMCPServerToolAdapter,
     create_sandbox_mcp_server_tool,
 )
-from src.infrastructure.plugins.v2.agent_sandbox_mcp_tools import (
-    SANDBOX_MCP_TOOL_REQUIRED_TAGS_V2,
-    _agent_sandbox_mcp_tool_set_v2,
-)
-from src.infrastructure.plugins.v2.tool_set import PreparedToolProviderV2
 
 pytestmark = pytest.mark.unit
 

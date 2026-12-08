@@ -6,6 +6,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from plugins.business.agent.backend.builtin.system_prompt import SystemPromptSectionsV2
+from plugins.business.agent.engine.processor.processor import (
+    ProcessorConfig,
+    ProcessorResult,
+    SessionProcessor,
+)
 from src.domain.events.agent_events import (
     AgentActEvent,
     AgentCompleteEvent,
@@ -14,18 +20,12 @@ from src.domain.events.agent_events import (
     AgentStatusEvent,
 )
 from src.infrastructure.agent.core.llm_stream import StreamEventType
-from src.infrastructure.agent.processor.processor import (
-    ProcessorConfig,
-    ProcessorResult,
-    SessionProcessor,
-)
 from src.infrastructure.agent.workspace.runtime_role_contract import (
     WORKSPACE_ROLE_CONTRACT,
     WORKSPACE_SESSION_ROLE_KEY,
     WORKSPACE_TOOL_MODE_KEY,
     WORKSPACE_TOOL_MODE_TASK_LEDGER_ONLY,
 )
-from src.infrastructure.plugins.v2.system_prompt import SystemPromptSectionsV2
 
 _RE = SessionProcessor._DELEGATE_ESCALATE_RE
 
@@ -448,6 +448,7 @@ class TestEvaluateNoToolResultDelegation:
             "todos": [
                 {
                     "id": "recovery-step",
+                    "evidence_refs": ["protocol_recovery"],
                     "content": (
                         "Protocol recovery: reconcile blocked workspace tasks, verify current "
                         "implementation and architecture docs against the root goal, make only "
@@ -471,6 +472,7 @@ class TestEvaluateNoToolResultDelegation:
                     "verify current implementation and architecture docs against the root goal, "
                     "make only minimal missing fixes, and report build/test evidence."
                 ),
+                "evidence_refs": ["protocol_recovery"],
                 "status": "pending",
                 "priority": "high",
             }
@@ -627,7 +629,7 @@ class TestEvaluateNoToolResultDelegation:
             yield finish
 
         monkeypatch.setattr(
-            "src.infrastructure.agent.processor.processor.LLMStream.generate",
+            "plugins.business.agent.engine.processor.processor.LLMStream.generate",
             fake_generate,
         )
 
@@ -658,7 +660,7 @@ class TestEvaluateNoToolResultDelegation:
             yield
 
         monkeypatch.setattr(
-            "src.infrastructure.agent.processor.processor.LLMStream.generate",
+            "plugins.business.agent.engine.processor.processor.LLMStream.generate",
             fake_generate,
         )
 
@@ -686,7 +688,7 @@ class TestEvaluateNoToolResultDelegation:
             yield error_event
 
         monkeypatch.setattr(
-            "src.infrastructure.agent.processor.processor.LLMStream.generate",
+            "plugins.business.agent.engine.processor.processor.LLMStream.generate",
             fake_generate,
         )
 
@@ -728,7 +730,7 @@ class TestEvaluateNoToolResultDelegation:
             yield finish
 
         monkeypatch.setattr(
-            "src.infrastructure.agent.processor.processor.LLMStream.generate",
+            "plugins.business.agent.engine.processor.processor.LLMStream.generate",
             fake_generate,
         )
 

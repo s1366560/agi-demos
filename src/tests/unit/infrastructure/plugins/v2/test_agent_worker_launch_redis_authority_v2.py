@@ -9,11 +9,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.workspace import worker_launch
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
     current_agent_worker_redis_client_v2,
 )
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.agent.workspace import worker_launch
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_IDENTITY_SERVICE_V2,
     OPERATION_METADATA_SERVICE_V2,

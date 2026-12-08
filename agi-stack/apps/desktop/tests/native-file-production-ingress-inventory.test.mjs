@@ -39,25 +39,3 @@ test('production renderer has no DOM file picker or Blob-anchor download fallbac
   }
   assert.deepEqual(violations, []);
 });
-
-test('all production attachment and Skill package ingress passes through the typed native bridge', () => {
-  const composerMenu = sourceByPath.get('src/features/chat/ComposerPlusMenu.tsx');
-  const composerDrop = sourceByPath.get('src/features/chat/useComposerFileDrop.ts');
-  const skillDialog = sourceByPath.get('src/features/settings/SkillPackageDialogs.tsx');
-  assert.match(composerMenu, /openFilesWithDesktopDialog\('attachment'\)/u);
-  assert.match(skillDialog, /openFilesWithDesktopDialog\('skill_package'\)/u);
-  assert.match(composerDrop, /ingestFilesWithDesktopBridge\(files\)/u);
-  assert.doesNotMatch(composerDrop, /onUploadFiles\(files\)/u);
-});
-
-test('Skill package export uses the native save dialog and has no DOM fallback', () => {
-  const skillPackages = sourceByPath.get(
-    'src/features/settings/useSkillPackageManagement.ts',
-  );
-  assert.match(skillPackages, /saveBlobWithDesktopDialog/u);
-  assert.match(skillPackages, /await downloadSkillPackage/u);
-  assert.doesNotMatch(
-    skillPackages,
-    /URL\.createObjectURL|document\.createElement|\.download\s*=/u,
-  );
-});

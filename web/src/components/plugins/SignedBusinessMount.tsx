@@ -1,47 +1,36 @@
-import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
-import { createVerifiedSignedSlotDocumentV2 } from '@agistack/plugin-slots';
+import {
+  SignedSlotMountV2,
+  type SignedSlotMountResourceV2,
+  type SignedMountProps,
+} from '@agistack/plugin-slots';
 
-export interface SignedBusinessDocumentV2 {
-  readonly moduleRef: string;
-  readonly digest: string;
-  readonly source: string;
-  readonly bytes: Uint8Array;
-}
+export type SignedBusinessDocumentV2 = SignedSlotMountResourceV2;
 
-/** Mount one verified signed document. Unmount drops the document state. */
 export function SignedBusinessMount({
   document,
+  generationId,
+  onAction,
 }: {
-  readonly document: SignedBusinessDocumentV2 | null;
+  document: SignedBusinessDocumentV2 | null;
+  generationId?: string;
+  onAction?: SignedMountProps['onAction'];
 }) {
-  const [html, setHtml] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    if (document === null) {
-      setHtml(null);
-      return () => {
-        cancelled = true;
-      };
-    }
-    void createVerifiedSignedSlotDocumentV2(
-      { ...document, target: 'web' },
-      'signed-business'
-    ).then((value) => {
-      if (!cancelled) setHtml(value);
-    });
-    return () => {
-      cancelled = true;
-      setHtml(null);
-    };
-  }, [document]);
-  if (html === null) return null;
+  const { t, i18n } = useTranslation();
   return (
-    <iframe
+    <SignedSlotMountV2
+      slotId="signed-business"
       title="signed-business-slot"
-      data-testid="signed-business-slot"
-      sandbox="allow-scripts"
-      srcDoc={html}
+      testId="signed-business-slot"
+      resource={document}
+      generationId={generationId ?? document?.digest ?? 'standalone'}
+      target="web"
+      locale={i18n.language}
+      onAction={onAction}
+      loading={t('common.loading')}
+      unavailable={t('plugins.rendererUnavailable')}
+      retry={t('plugins.retryRenderer')}
     />
   );
 }

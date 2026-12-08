@@ -11,6 +11,11 @@ from uuid import uuid4
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins.business.agent.backend.builtin.tenant_skill_config_application import (
+    TENANT_SKILL_CONFIG_APPLICATION_SERVICE_V2,
+    TenantSkillConfigApplicationResolverProtocolV2,
+    TenantSkillConfigApplicationServicesV2,
+)
 from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
 from src.infrastructure.adapters.secondary.persistence.models import User
 from src.infrastructure.plugins.v2.boundary import (
@@ -20,11 +25,6 @@ from src.infrastructure.plugins.v2.boundary import (
     current_generation_v2,
 )
 from src.infrastructure.plugins.v2.runtime import OperationContextV2, RuntimeV2Error
-from src.infrastructure.plugins.v2.tenant_skill_config_services import (
-    TENANT_SKILL_CONFIG_APPLICATION_SERVICE_V2,
-    TenantSkillConfigApplicationResolverProtocolV2,
-    TenantSkillConfigApplicationServicesV2,
-)
 
 
 @dataclass(frozen=True, kw_only=True)

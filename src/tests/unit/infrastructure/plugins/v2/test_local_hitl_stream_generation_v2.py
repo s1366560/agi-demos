@@ -9,11 +9,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.hitl.local_resume_consumer import LocalHITLResumeConsumer
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
     agent_worker_redis_runtime_factory_v2,
 )
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.agent.hitl.local_resume_consumer import LocalHITLResumeConsumer
 from src.infrastructure.plugins.v2.boundary import (
     current_generation_v2,
     current_operation_context_v2,

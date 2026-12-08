@@ -28,7 +28,7 @@ from src.infrastructure.adapters.secondary.persistence.sql_api_key_repository im
     SqlAPIKeyRepository,
 )
 from src.infrastructure.adapters.secondary.persistence.sql_user_repository import SqlUserRepository
-from src.infrastructure.plugins.v2.background_task_services import (
+from src.infrastructure.plugins.v2.background_task_provider import (
     BACKGROUND_TASK_MANAGER_SERVICE_V2,
 )
 from src.infrastructure.plugins.v2.web_public_view import project_web_public_view_v2

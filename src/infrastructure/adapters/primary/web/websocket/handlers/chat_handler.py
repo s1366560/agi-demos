@@ -18,6 +18,10 @@ from typing import TYPE_CHECKING, Any, Protocol, cast, override
 
 from sqlalchemy import exists, select
 
+from plugins.business.agent.backend.builtin.agent_definition import (
+    AGENT_DEFINITION_RESOLVER_SERVICE_V2,
+    AgentDefinitionResolverProtocolV2,
+)
 from src.application.services.agent_service import canonical_agent_client_turn_payload_hash
 from src.application.services.chat_permission_admission_v2 import prepare_chat_permission_snapshot
 from src.domain.model.agent import (
@@ -61,10 +65,6 @@ from src.infrastructure.adapters.secondary.persistence.sql_agent_run_authority i
     stamp_event_envelope,
 )
 from src.infrastructure.i18n import gettext as _
-from src.infrastructure.plugins.v2.agent_definition import (
-    AGENT_DEFINITION_RESOLVER_SERVICE_V2,
-    AgentDefinitionResolverProtocolV2,
-)
 from src.infrastructure.plugins.v2.agent_turn_projection import current_agent_turn_service_v2
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
@@ -1885,6 +1885,7 @@ async def _stream_agent_to_websocket_pinned(  # noqa: PLR0913
                         "type": event.get("type"),
                         "conversation_id": conversation_id,
                         "data": event_data,
+                        "run_id": execution_message_id,
                         "seq": event.get("id"),
                         "timestamp": event.get("timestamp", datetime.now(UTC).isoformat()),
                         "event_time_us": event.get("event_time_us"),

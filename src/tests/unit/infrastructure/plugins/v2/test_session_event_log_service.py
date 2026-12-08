@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -414,3 +416,40 @@ async def test_message_recovery_state_is_empty_for_unknown_message() -> None:
     assert state.has_events is False
     assert state.is_terminal is False
     assert state.cursor == SessionEventCursorV2()
+
+
+@pytest.mark.unit
+async def test_shared_session_append_replay_fixture() -> None:
+    fixture_path = (
+        Path(__file__).resolve().parents[6]
+        / "agi-stack/docs/contracts/session-append-replay-v1.json"
+    )
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    records = [
+        _record(
+            event_id=row["event_id"],
+            event_type=row["python_type"],
+            event_data=row["python_data"],
+            time_us=row["event_time_us"],
+            counter=row["event_counter"],
+        )
+        for row in fixture["events"]
+    ]
+    ordered = sorted(records, key=lambda record: record.cursor)
+    positions = {record.event_id: index for index, record in enumerate(ordered)}
+    assert len(positions) == len(records)
+    assert positions == {row["event_id"]: row["rust_seq"] for row in fixture["events"]}
+
+    service = _service(_MemorySessionEventLogStore(records=records))
+    resume_id = fixture["resume_after_event_id"]
+    resume_index = positions[resume_id]
+    assert (
+        await service.materialize_model_messages(conversation_id="conversation-a", page_size=1)
+        == fixture["expected_messages"]
+    )
+    assert (
+        await service.materialize_model_messages(
+            conversation_id="conversation-a", after=ordered[resume_index].cursor, page_size=1
+        )
+        == fixture["expected_messages"][resume_index + 1 :]
+    )

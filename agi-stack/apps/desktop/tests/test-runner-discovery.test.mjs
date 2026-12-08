@@ -8,8 +8,7 @@ import {
 } from './testDiscovery.mjs';
 
 const REQUIRED_PREVIOUSLY_OMITTED_TESTS = [
-  'agent-definition-events.test.mjs',
-  'sandbox-upload-client.test.mjs',
+  'api-client.test.mjs',
 ];
 
 test('desktop runner discovers every test module in stable order', () => {
@@ -32,7 +31,7 @@ test('desktop runner discovers every test module in stable order', () => {
 test('desktop runner inventory check fails closed when a test is omitted', () => {
   const discovered = discoverTestFiles(new URL('.', import.meta.url));
   const intentionallyIncomplete = discovered.filter(
-    (path) => basename(path) !== 'sandbox-upload-client.test.mjs',
+    (path) => basename(path) !== 'api-client.test.mjs',
   );
 
   assert.throws(
@@ -41,6 +40,6 @@ test('desktop runner inventory check fails closed when a test is omitted', () =>
         testsDirectory: new URL('.', import.meta.url),
         testFiles: intentionallyIncomplete,
       }),
-    /sandbox-upload-client\.test\.mjs/,
+    /api-client\.test\.mjs/,
   );
 });

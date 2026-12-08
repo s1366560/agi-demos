@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.actor.execution import load_hitl_state_for_resume
-from src.infrastructure.plugins.v2.agent_worker_runtime import (
+from plugins.business.agent.backend.builtin.agent_worker_runtime import (
     current_agent_worker_redis_client_v2,
 )
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.agent.actor.execution import load_hitl_state_for_resume
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import builtin_runtime_definitions_v2
 from src.infrastructure.plugins.v2.runtime import RuntimeV2Error

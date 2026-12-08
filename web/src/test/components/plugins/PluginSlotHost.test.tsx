@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeSlotPortMessageV2, type SlotBridgeIdentityV2 } from '@agistack/plugin-slots';
+import { SlotFrame } from '../../../../../agi-stack/packages/plugin-slots/src/SlotFrame';
 import { PluginSlotHost } from '@/components/plugins/PluginSlotHost';
 
 const slot = {
@@ -68,8 +69,17 @@ describe('PluginSlotHost', () => {
     expect(frame.getAttribute('srcdoc')).toContain("connect-src 'none'");
     expect(post.mock.calls[0]![1]).toBe('*');
     expect(post.mock.calls[0]![0]).not.toHaveProperty('payload');
+    expect(port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'slot:hello',
+        protocol: 2,
+        versions: [2],
+        mountId: 'settings_page',
+        generationId: 'g1',
+      })
+    );
     receive(port, { ...identity, instanceNonce: 'stale' }, { type: 'slot:ready' });
-    expect(port.postMessage).not.toHaveBeenCalled();
+    expect(port.postMessage).toHaveBeenCalledTimes(1);
     receive(port, identity, { type: 'slot:ready' });
     expect(frame).toHaveAttribute('data-ready', 'true');
     expect(port.postMessage).toHaveBeenCalledWith(
@@ -108,6 +118,45 @@ describe('PluginSlotHost', () => {
   it('does not fetch missing resources and leaves a visible fallback', () => {
     render(<PluginSlotHost slot={{ ...slot, moduleRef: 'builtin:missing' }} />);
     expect(screen.queryByTestId('plugin-slot-settings')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
     expect(screen.getByTestId('plugin-slot-fallback-settings')).toBeTruthy();
   });
+});
+
+it('times out document preparation and discards a late result after retry', async () => {
+  vi.useFakeTimers();
+  try {
+    let complete!: (html: string) => void;
+    const load = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            complete = resolve;
+          })
+      )
+      .mockReturnValue('<p>new document</p>');
+    const { unmount } = render(
+      <SlotFrame
+        slotId="settings"
+        mountId="web"
+        generationId="one"
+        loadDocument={load}
+        title="settings"
+        testId="settings"
+        fallback="unavailable"
+        retryLabel="retry"
+      />
+    );
+    act(() => vi.advanceTimersByTime(4001));
+    expect(screen.getByRole('status')).toHaveTextContent('unavailable');
+    fireEvent.click(screen.getByRole('button', { name: 'retry' }));
+    const frame = screen.getByTestId('settings');
+    await act(async () => complete('<p>old document</p>'));
+    expect(frame).toHaveAttribute('srcdoc', '<p>new document</p>');
+    expect(load.mock.calls[0]![0].instanceNonce).not.toBe(load.mock.calls[1]![0].instanceNonce);
+    unmount();
+  } finally {
+    vi.useRealTimers();
+  }
 });

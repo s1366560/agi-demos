@@ -28,6 +28,14 @@ ECHO_CHILD = textwrap.dedent(
 )
 
 HANG_CHILD = "import time; time.sleep(30)"
+SLOW_CHILD = textwrap.dedent(
+    """
+    import json, sys, time
+    request = json.load(sys.stdin)
+    time.sleep(0.5)
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": None}))
+    """
+)
 CRASH_CHILD = "import sys; sys.exit(3)"
 GARBAGE_CHILD = "print('not json')"
 
@@ -63,12 +71,37 @@ class TestSubprocessToolHost:
         with pytest.raises(SubprocessHostError, match="invalid JSON-RPC response"):
             await host.call("demo", "")
 
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            "[]",
+            '{"id":1,"result":null}',
+            '{"jsonrpc":"1.0","id":1,"result":null}',
+            '{"jsonrpc":"2.0","result":null}',
+            '{"jsonrpc":"2.0","id":2,"result":null}',
+            '{"jsonrpc":"2.0","id":"1","result":null}',
+            '{"jsonrpc":"2.0","id":true,"result":null}',
+            '{"jsonrpc":"2.0","id":1}',
+            '{"jsonrpc":"2.0","id":1,"result":null,"error":{"code":-1,"message":"error"}}',
+        ],
+    )
+    async def test_requires_matching_response_envelope(self, reply: str) -> None:
+        host = _host([sys.executable, "-c", f"print({reply!r})"])
+        with pytest.raises(SubprocessHostError, match="invalid JSON-RPC response"):
+            await host.call("demo", "")
+
+    async def test_matching_rpc_error_is_reported(self) -> None:
+        reply = '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"unavailable"}}'
+        host = _host([sys.executable, "-c", f"print({reply!r})"])
+        with pytest.raises(SubprocessHostError, match="subprocess tool error: .*unavailable"):
+            await host.call("demo", "")
+
     async def test_concurrency_quota_enforced(self) -> None:
         enforcer = ResourceQuotaEnforcer({"plug": ResourceQuota(max_concurrent_calls=1)})
         import asyncio
 
         host = _host(
-            [sys.executable, "-c", "import time; time.sleep(0.5); print('{}')"],
+            [sys.executable, "-c", SLOW_CHILD],
             quota_enforcer=enforcer,
         )
         first = asyncio.create_task(host.call("demo", ""))
@@ -76,4 +109,4 @@ class TestSubprocessToolHost:
         with pytest.raises(PluginQuotaExceededError):
             await host.call("demo", "")
         outcome = await first
-        assert outcome.result is None  # child printed "{}" with no result field
+        assert outcome.result is None

@@ -13,6 +13,9 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
+from plugins.business.agent.backend.builtin.background_task_application import (
+    BackgroundTaskPageV2,
+)
 from src.domain.model.plugins.generated_v2 import ScopeKindV2
 from src.infrastructure.adapters.primary.web.background_task_application_authority_v2 import (
     BackgroundTaskApplicationAuthorityV2,
@@ -20,7 +23,6 @@ from src.infrastructure.adapters.primary.web.background_task_application_authori
 )
 from src.infrastructure.adapters.primary.web.routers import background_tasks
 from src.infrastructure.adapters.secondary.persistence.models import User
-from src.infrastructure.plugins.v2.background_task_services import BackgroundTaskPageV2
 from src.infrastructure.plugins.v2.boundary import (
     OPERATION_DB_SESSION_SERVICE_V2,
     OPERATION_IDENTITY_SERVICE_V2,

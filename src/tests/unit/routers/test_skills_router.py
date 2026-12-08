@@ -10,10 +10,23 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException, status
 
+from plugins.business.agent.backend.builtin.skill_version_application import (
+    SkillVersionApplicationServicesV2,
+    SkillVersionReadApplicationV2,
+)
 from src.domain.model.agent.skill import Skill, SkillScope
 from src.domain.model.agent.skill.skill_version import SkillVersion
 from src.domain.model.agent.skill_source import SkillSource
 from src.infrastructure.adapters.primary.web.routers import skills as router
+from src.infrastructure.adapters.primary.web.skill_version_application_authority_v2 import (
+    SkillVersionApplicationAuthorityV2,
+)
+from src.infrastructure.plugins.v2.skill_version_read_provider import (
+    SkillVersionPageSnapshotV2,
+    SkillVersionSnapshotV2,
+    skill_version_snapshot_v2,
+    skill_version_summary_snapshot_v2,
+)
 
 SAMPLE_SKILL_MD = """---
 name: alpha-skill
@@ -227,6 +240,47 @@ class _MemoryVersionRepository:
 
     async def count_by_skill(self, skill_id: str) -> int:
         return len([version for version in self._db.versions if version.skill_id == skill_id])
+
+
+class _StubSkillVersionReadProvider:
+    """Operation-owned read provider over the in-memory version repository."""
+
+    def __init__(self, repository: _MemoryVersionRepository) -> None:
+        self._repository = repository
+
+    async def list_versions(
+        self,
+        skill_id: str,
+        *,
+        limit: int,
+        offset: int,
+    ) -> SkillVersionPageSnapshotV2:
+        rows = await self._repository.list_by_skill(skill_id, limit=limit, offset=offset)
+        return SkillVersionPageSnapshotV2(
+            versions=tuple(skill_version_summary_snapshot_v2(row) for row in rows),
+            total=await self._repository.count_by_skill(skill_id),
+        )
+
+    async def version(
+        self,
+        skill_id: str,
+        version_number: int,
+    ) -> SkillVersionSnapshotV2 | None:
+        row = await self._repository.get_by_version(skill_id, version_number)
+        return None if row is None else skill_version_snapshot_v2(row)
+
+
+def _skill_version_authority(
+    repository: _MemoryVersionRepository,
+) -> SkillVersionApplicationAuthorityV2:
+    return SkillVersionApplicationAuthorityV2(
+        operation=SimpleNamespace(),
+        services=SkillVersionApplicationServicesV2(
+            read=SkillVersionReadApplicationV2(
+                provider=_StubSkillVersionReadProvider(repository),
+            )
+        ),
+    )
 
 
 def _plugin_config_repository(config: dict[str, object] | None = None) -> SimpleNamespace:
@@ -734,7 +788,7 @@ async def test_project_skill_raw_id_routes_require_project_access(
             current_user=current_user,
             db=db,
             skill_repository=repo,
-            skill_version_repository=version_repository,
+            application=_skill_version_authority(version_repository),
         ),
         "version": lambda: router.get_skill_version(
             skill_id=skill.id,
@@ -743,7 +797,7 @@ async def test_project_skill_raw_id_routes_require_project_access(
             current_user=current_user,
             db=db,
             skill_repository=repo,
-            skill_version_repository=version_repository,
+            application=_skill_version_authority(version_repository),
         ),
         "evolution": lambda: router.get_skill_evolution(
             skill_id=skill.id,
@@ -1297,7 +1351,7 @@ async def test_get_skill_version_sanitizes_missing_version() -> None:
             db=db,
             tenant={"id": "tenant-1"},
             skill_repository=repo,
-            skill_version_repository=version_repository,
+            application=_skill_version_authority(version_repository),
         )
 
     assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND

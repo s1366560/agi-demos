@@ -8,19 +8,23 @@ from pathlib import Path
 
 import pytest
 
-from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
-from src.infrastructure.agent.core.react_agent_stream_mixin import (
-    _resolve_current_tools_from_runtime_v2,
-)
-from src.infrastructure.agent.core.tool_converter import convert_tools
-from src.infrastructure.agent.plugins.selection_pipeline import ToolSelectionContext
-from src.infrastructure.agent.tools.custom_tool_status import custom_tools_status
-from src.infrastructure.agent.tools.define import ToolInfo
-from src.infrastructure.plugins.v2.agent_custom_tools import (
+from plugins.business.agent.backend.builtin.agent_custom_tools import (
     AGENT_CUSTOM_TOOLS_MODULE_V2,
     AGENT_CUSTOM_TOOLS_SOURCE_V2,
     CUSTOM_TOOL_SOURCE_TAG_V2,
 )
+from plugins.business.agent.backend.builtin.tool_set import (
+    TOOL_SET_MODULE_V2,
+    ToolSetCatalogV2,
+)
+from plugins.business.agent.engine.react.react_agent_stream_mixin import (
+    _resolve_current_tools_from_runtime_v2,
+)
+from src.domain.model.plugins.generated_v2 import ScopeKindV2, ScopeV2
+from src.infrastructure.agent.core.tool_converter import convert_tools
+from src.infrastructure.agent.plugins.selection_pipeline import ToolSelectionContext
+from src.infrastructure.agent.tools.custom_tool_status import custom_tools_status
+from src.infrastructure.agent.tools.define import ToolInfo
 from src.infrastructure.plugins.v2.boundary import pin_operation_context_v2
 from src.infrastructure.plugins.v2.builtin_modules import (
     RUNTIME_BOUNDARY_MODULE_V2,
@@ -29,10 +33,6 @@ from src.infrastructure.plugins.v2.builtin_modules import (
 from src.infrastructure.plugins.v2.composer import compose_profile_v2, load_profile_document_v2
 from src.infrastructure.plugins.v2.protocol import parse_plugin_manifest_v2
 from src.infrastructure.plugins.v2.runtime import GenerationManagerV2, LoaderV2, RuntimeV2Error
-from src.infrastructure.plugins.v2.tool_set import (
-    TOOL_SET_MODULE_V2,
-    ToolSetCatalogV2,
-)
 
 _ROOT = Path(__file__).resolve().parents[6]
 _PROFILE_PATH = _ROOT / "config/plugin-profiles/memstack-default.v2.yaml"
