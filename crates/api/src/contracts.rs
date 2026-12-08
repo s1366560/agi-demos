@@ -288,7 +288,7 @@ impl From<&SessionProjectionsSnapshot> for SessionSnapshotDto {
                     revision: t.revision,
                     subject: t.subject.clone(),
                     description: t.description.clone(),
-                    status: format!("{:?}", t.status).to_lowercase(),
+                    status: format_team_task_status(t.status),
                     owner_id: t.owner_id.clone(),
                     owner_name: t.owner_name.clone(),
                     blocked_by: t.blocked_by.clone(),
@@ -301,6 +301,17 @@ impl From<&SessionProjectionsSnapshot> for SessionSnapshotDto {
             last_turn_end_reason: s.last_turn_end_reason.map(format_turn_end_reason),
         }
     }
+}
+
+fn format_team_task_status(s: agistack_core::agent::session::TeamTaskStatus) -> String {
+    use agistack_core::agent::session::TeamTaskStatus;
+    match s {
+        TeamTaskStatus::Pending => "pending",
+        TeamTaskStatus::InProgress => "in_progress",
+        TeamTaskStatus::Completed => "completed",
+        TeamTaskStatus::Deleted => "deleted",
+    }
+    .to_string()
 }
 
 pub fn format_turn_end_reason(r: TurnEndReason) -> String {
@@ -503,6 +514,74 @@ pub enum ClientWireCommand {
     Cancel {
         session_id: String,
     },
+    ResolveApproval {
+        session_id: String,
+        call_id: String,
+        decision: String,
+        text: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PendingApprovalDto {
+    pub call_id: String,
+    pub session_id: String,
+    pub tool_name: String,
+    pub kind: String,
+    pub reason: String,
+    pub raw_arguments: String,
+    pub options: Vec<String>,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+}
+
+impl From<agistack_harness::PendingApproval> for PendingApprovalDto {
+    fn from(a: agistack_harness::PendingApproval) -> Self {
+        Self {
+            call_id: a.call_id,
+            session_id: a.session_id,
+            tool_name: a.tool_name,
+            kind: a.kind,
+            reason: a.reason,
+            raw_arguments: a.raw_arguments,
+            options: a.options,
+            created_at_ms: a.created_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct ResolveApprovalRequest {
+    /// `"approve_once" | "approve_session" | "deny" | "answer"`
+    pub decision: String,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PermissionPresetDto {
+    pub preset: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct MintApiKeyRequest {
+    pub label: String,
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct MintApiKeyResponse {
+    pub key_id: String,
+    pub prefix: String,
+    pub plaintext_key: String,
+    pub label: String,
+    pub role: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -641,7 +720,28 @@ impl SettingsNamespaceDto {
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct McpServerSummaryDto {
     pub name: String,
+    pub transport: String,
     pub enabled: bool,
     #[ts(type = "number")]
     pub call_timeout_ms: u64,
+    pub tool_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct AddMcpServerRequest {
+    pub name: String,
+    /// `"stdio" | "http" | "ws"`
+    pub transport: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub bearer_token: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub call_timeout_ms: Option<u64>,
 }

@@ -3,23 +3,26 @@
 
 mod cli;
 mod mock_model;
+mod wiring;
 
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use agistack_api::{build_router, ApiState};
-use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_core::agent::session::SessionPersistencePort;
 use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
-use agistack_core::ports::{GraphStore, MemoryRepository};
-use agistack_harness::{HarnessConfig, HarnessRuntime, PresetCatalog};
-use agistack_llm::{build_surface_model, LlmProviderConfig};
+use agistack_core::ports::{GraphStore, MemoryRepository, ToolHost};
+use agistack_harness::{
+    HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog, ScheduleService,
+};
 use agistack_mcp::McpManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
-    Context, ModelSeam, PtcSeam, SessionSeam, SettingsNamespaceSpec, SpillSeam, ToolsSeam,
+    Context, ModelSeam, PtcSeam, ScheduleSeam, SessionSeam, SettingsNamespaceSpec, SpillSeam,
+    ToolsSeam,
 };
 use agistack_storage_pg::PgStore;
 use agistack_storage_sqlite::SqliteStore;
@@ -29,7 +32,10 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::cli::{HostCli, HostProfile};
-use crate::mock_model::LocalEchoModel;
+use crate::wiring::{
+    build_model_from_settings, load_runtime_profile, maybe_connect_lsp, maybe_connect_neo4j,
+    resolve_initial_model, SqliteScheduleAdapter,
+};
 
 type StorageBundle = (
     Arc<dyn SessionPersistencePort>,
@@ -37,8 +43,6 @@ type StorageBundle = (
     Arc<dyn GraphStore>,
     Arc<dyn SpillStorePort>,
 );
-
-type ModelSelection = (String, String, Arc<dyn SurfaceModelPort>);
 
 const BUILTIN_PRESETS_YAML: &str = include_str!("../../../profiles/presets/builtins.yaml");
 
@@ -52,49 +56,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let cli = HostCli::from_env_and_args();
+    let profile_cfg = load_runtime_profile(cli.profile);
     let runtime = Context::root(cli.profile.as_str());
 
-    // Register live Volatile<T> runtime settings exposed to Web/Desktop UI.
-    runtime.register_settings(SettingsNamespaceSpec {
-        namespace: "llm".into(),
-        title: "LLM Provider".into(),
-        description: "Active model provider, base URL, and streaming defaults.".into(),
-        json_schema: json!({
-            "type": "object",
-            "properties": {
-                "provider": { "type": "string", "enum": ["openai", "anthropic", "deepseek", "gemini", "local"] },
-                "model": { "type": "string" },
-                "api_key": { "type": "string" }
-            }
-        }),
-        default_value: json!({
-            "provider": std::env::var("LLM_PROVIDER").unwrap_or_else(|_| "local".into()),
-            "model": std::env::var("LLM_MODEL").unwrap_or_else(|_| "gpt-4o".into()),
-            "api_key": ""
-        }),
-        secret_fields: vec!["api_key".into()],
-    });
-    runtime.register_settings(SettingsNamespaceSpec {
-        namespace: "sandbox".into(),
-        title: "Sandbox Policy".into(),
-        description: "Local OS confinement and execution timeout limits.".into(),
-        json_schema: json!({
-            "type": "object",
-            "properties": {
-                "allow_network": { "type": "boolean" },
-                "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 120000 }
-            }
-        }),
-        default_value: json!({
-            "allow_network": false,
-            "timeout_ms": 30000
-        }),
-        secret_fields: vec![],
-    });
-
-    // Assemble profile-appropriate storage (Cloud PG or single-file Desktop/Headless SQLite).
+    // Assemble profile-appropriate storage (Cloud PG/Neo4j or single-file SQLite).
     let sqlite_path = cli.data_dir.join("agistack.db");
     let sqlite = SqliteStore::open(&sqlite_path)?;
+
+    let graph_store: Arc<dyn GraphStore> = if cli.profile == HostProfile::Cloud {
+        maybe_connect_neo4j()
+            .await
+            .unwrap_or_else(|| Arc::new(sqlite.graph()))
+    } else {
+        Arc::new(sqlite.graph())
+    };
 
     let (sessions, memories, graph, spills): StorageBundle = if cli.profile == HostProfile::Cloud {
         if let Ok(db_url) = std::env::var("DATABASE_URL") {
@@ -103,14 +78,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             (
                 Arc::new(pg.sessions("default", "default")),
                 Arc::new(pg.memories("default")),
-                Arc::new(sqlite.graph()),
+                graph_store,
                 Arc::new(sqlite.spills()),
             )
         } else {
             (
                 Arc::new(sqlite.sessions()),
                 Arc::new(sqlite.memories()),
-                Arc::new(sqlite.graph()),
+                graph_store,
                 Arc::new(sqlite.spills()),
             )
         }
@@ -118,37 +93,102 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (
             Arc::new(sqlite.sessions()),
             Arc::new(sqlite.memories()),
-            Arc::new(sqlite.graph()),
+            graph_store,
             Arc::new(sqlite.spills()),
         )
     };
 
     // Desktop profile opens the encrypted ApplicationCredentialVault (zero OS keychain deps).
     let vault = if cli.profile == HostProfile::Desktop {
-        Some(ApplicationCredentialVault::open(&cli.data_dir)?)
+        Some(Arc::new(ApplicationCredentialVault::open(&cli.data_dir)?))
     } else {
         None
     };
 
-    let (provider_name, model_name, model_port) = resolve_model_port(vault.as_ref())?;
+    let (provider_name, model_name, model_port, enable_llm_intel) =
+        resolve_initial_model(vault.as_deref());
+
+    // Register live Volatile<T> runtime settings exposed to Web/Desktop UI.
+    let llm_cell = runtime.register_settings(SettingsNamespaceSpec {
+        namespace: "llm".into(),
+        title: "LLM Provider".into(),
+        description: "Active model provider, model ID, and encrypted API key (live hot-reload).".into(),
+        json_schema: json!({
+            "type": "object",
+            "properties": {
+                "provider": { "type": "string", "enum": ["openai", "anthropic", "deepseek", "gemini", "auto", "local"] },
+                "model": { "type": "string" },
+                "api_key": { "type": "string" }
+            }
+        }),
+        default_value: json!({
+            "provider": provider_name,
+            "model": model_name,
+            "api_key": ""
+        }),
+        secret_fields: vec!["api_key".into()],
+    });
+    let sandbox_cell = runtime.register_settings(SettingsNamespaceSpec {
+        namespace: "sandbox".into(),
+        title: "Sandbox Policy".into(),
+        description: "Local OS confinement and live tool execution timeout budget.".into(),
+        json_schema: json!({
+            "type": "object",
+            "properties": {
+                "allow_network": { "type": "boolean" },
+                "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 300000 }
+            }
+        }),
+        default_value: json!({
+            "allow_network": profile_cfg.sandbox.allow_network,
+            "timeout_ms": profile_cfg.sandbox.timeout_ms
+        }),
+        secret_fields: vec![],
+    });
+    let permissions_cell = runtime.register_settings(SettingsNamespaceSpec {
+        namespace: "permissions".into(),
+        title: "Tool Permissions".into(),
+        description: "Live tool execution approval mode (read_only, workspace_write, full_access).".into(),
+        json_schema: json!({
+            "type": "object",
+            "properties": {
+                "preset": { "type": "string", "enum": ["read_only", "workspace_write", "full_access"] }
+            }
+        }),
+        default_value: json!({
+            "preset": PermissionPreset::FullAccess.as_str()
+        }),
+        secret_fields: vec![],
+    });
+
     let builtin_tools = Arc::new(
         BuiltinToolsHost::new(&cli.workspace, "default")
             .with_memory_repo(Arc::clone(&memories))
             .with_graph_store(Arc::clone(&graph)),
     );
-    let mcp_manager = Arc::new(McpManager::new());
+    let mcp_manager =
+        Arc::new(McpManager::new().with_config_file(cli.data_dir.join("mcp_servers.json")));
+    for cfg in mcp_manager.read_persisted_configs() {
+        if cfg.enabled {
+            if let Err(err) = mcp_manager.connect_server(cfg.clone()).await {
+                tracing::warn!(server = %cfg.name, error = %err, "failed to reconnect persisted MCP server");
+            }
+        }
+    }
+
     let ptc_runtime = Arc::new(WasmtimePtcRuntime::new());
+    let schedules =
+        ScheduleService::with_persistence(Arc::new(SqliteScheduleAdapter(sqlite.schedules())))?;
 
     // Mount real Capability Seams into the Cordis-inspired Context.
     runtime.provide::<SessionSeam>(Arc::clone(&sessions))?;
     runtime.provide::<ModelSeam>(Arc::clone(&model_port))?;
-    runtime.provide::<ToolsSeam>(
-        Arc::clone(&builtin_tools) as Arc<dyn agistack_core::ports::ToolHost>
-    )?;
+    runtime.provide::<ToolsSeam>(Arc::clone(&builtin_tools) as Arc<dyn ToolHost>)?;
     runtime.provide::<SpillSeam>(Arc::clone(&spills))?;
     runtime.provide::<PtcSeam>(
         Arc::clone(&ptc_runtime) as Arc<dyn agistack_core::agent::ptc::PtcRuntimePort>
     )?;
+    runtime.provide::<ScheduleSeam>(Arc::new(schedules.clone()))?;
 
     let presets = Arc::new(
         PresetCatalog::from_yaml_str(BUILTIN_PRESETS_YAML)
@@ -158,36 +198,98 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pipeline = ToolExecutionPipeline::new(SpillPolicyConfig::default());
     pipeline.add_presenter(BuiltinToolsHost::presenter());
 
+    let mut safe_tools: Vec<String> = CONCURRENCY_SAFE_BUILTIN_TOOLS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    safe_tools.push("team_task_list".into());
+    safe_tools.push("lsp".into());
+
     let cfg = HarnessConfig {
-        default_provider: provider_name,
-        default_model: model_name,
-        concurrency_safe_tools: CONCURRENCY_SAFE_BUILTIN_TOOLS
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
-        use_llm_compaction_summarizer: false,
-        ..HarnessConfig::default()
+        default_provider: provider_name.clone(),
+        default_model: model_name.clone(),
+        default_preset_id: profile_cfg.harness.default_preset.clone(),
+        default_permission_preset: PermissionPreset::FullAccess,
+        default_tool_timeout_ms: profile_cfg.sandbox.timeout_ms,
+        max_steps_per_turn: profile_cfg.harness.max_steps_per_turn,
+        max_parallel_tool_calls: profile_cfg.harness.max_parallel_tool_calls,
+        compaction: profile_cfg.harness.compaction.to_policy(),
+        concurrency_safe_tools: safe_tools,
+        use_llm_compaction_summarizer: enable_llm_intel,
     };
 
-    let harness = Arc::new(
-        HarnessRuntime::new(cfg, Arc::clone(&sessions), model_port)
-            .with_spill(spills)
-            .with_ptc(ptc_runtime)
-            .with_tool_provider(builtin_tools)
-            .with_tool_provider(Arc::clone(&mcp_manager) as Arc<dyn agistack_core::ports::ToolHost>)
-            .with_pipeline(Arc::new(pipeline))
-            .with_presets(presets),
-    );
+    let mut builder = HarnessRuntime::new(cfg, Arc::clone(&sessions), Arc::clone(&model_port))
+        .with_spill(spills)
+        .with_schedules(schedules)
+        .with_tool_provider(builtin_tools)
+        .with_tool_provider(Arc::clone(&mcp_manager) as Arc<dyn ToolHost>)
+        .with_pipeline(Arc::new(pipeline))
+        .with_presets(presets);
+
+    if profile_cfg.harness.ptc_enabled {
+        builder = builder.with_ptc(ptc_runtime);
+    }
+    if let Some(lsp_host) = maybe_connect_lsp(&cli.workspace) {
+        builder = builder.with_tool_provider(lsp_host);
+    }
+
+    let harness = builder.into_arc();
+    if enable_llm_intel {
+        harness.rebind_model(provider_name, model_name, model_port, true);
+    }
+
+    // Bind live Volatile<T> Settings callbacks to HarnessRuntime (zero restart!).
+    {
+        let h = Arc::clone(&harness);
+        let v = vault.clone();
+        llm_cell.subscribe(runtime.effects(), move |val| {
+            let provider = val
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("local");
+            let model = val.get("model").and_then(Value::as_str).unwrap_or("");
+            let api_key = val.get("api_key").and_then(Value::as_str);
+            match build_model_from_settings(provider, model, api_key, v.as_deref()) {
+                Ok((p, m, port, intel)) => {
+                    h.rebind_model(p.clone(), m.clone(), port, intel);
+                    tracing::info!(provider = %p, model = %m, llm_supervisor = intel, "live LLM provider hot-reloaded");
+                }
+                Err(err) => {
+                    tracing::warn!(provider = %provider, error = %err, "live LLM hot-reload skipped");
+                }
+            }
+        });
+    }
+    {
+        let h = Arc::clone(&harness);
+        sandbox_cell.subscribe(runtime.effects(), move |val| {
+            if let Some(ms) = val.get("timeout_ms").and_then(Value::as_u64) {
+                h.set_tool_timeout_ms(ms);
+            }
+        });
+    }
+    {
+        let h = Arc::clone(&harness);
+        permissions_cell.subscribe(runtime.effects(), move |val| {
+            if let Some(raw) = val.get("preset").and_then(Value::as_str) {
+                if let Some(parsed) = PermissionPreset::parse(raw) {
+                    h.set_permission_preset(parsed);
+                }
+            }
+        });
+    }
 
     match cli.profile {
         HostProfile::Headless => run_headless(&cli, &harness).await?,
         HostProfile::Acp => run_acp(&harness).await?,
         HostProfile::Desktop | HostProfile::Cloud => {
-            let default_bind = match cli.profile {
-                HostProfile::Desktop => "127.0.0.1:0",
-                _ => "0.0.0.0:8000",
-            };
-            let bind_addr: SocketAddr = cli.bind.as_deref().unwrap_or(default_bind).parse()?;
+            let _scheduler_handle = harness.start_scheduler_loop(Duration::from_secs(1));
+
+            let bind_addr: SocketAddr = cli
+                .bind
+                .as_deref()
+                .unwrap_or(&profile_cfg.host.bind)
+                .parse()?;
 
             let mut state =
                 ApiState::new(cli.profile.as_str(), runtime.clone(), Arc::clone(&harness))
@@ -199,6 +301,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if !secret.is_empty() {
                     state = state.with_ipc_secret(secret);
                 }
+            }
+            if cli.profile == HostProfile::Cloud
+                && std::env::var("AGISTACK_REQUIRE_AUTH")
+                    .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            {
+                state = state.with_require_auth(true);
             }
             if let Ok(jwt_secret) = std::env::var("SECRET_KEY") {
                 if !jwt_secret.is_empty() {
@@ -232,41 +340,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     runtime.dispose().await;
     Ok(())
-}
-
-fn resolve_model_port(
-    vault: Option<&ApplicationCredentialVault>,
-) -> Result<ModelSelection, Box<dyn std::error::Error>> {
-    let read_key = |env_name: &str, vault_key: &str| -> Option<String> {
-        std::env::var(env_name)
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| vault.and_then(|v| v.get(vault_key).ok().flatten()))
-    };
-
-    if let Some(key) = read_key("ANTHROPIC_API_KEY", "provider:anthropic:api_key") {
-        let model =
-            std::env::var("LLM_MODEL").unwrap_or_else(|_| "claude-sonnet-4-20250514".into());
-        let port = build_surface_model(LlmProviderConfig::anthropic(key, &model))?;
-        return Ok(("anthropic".into(), model, port));
-    }
-    if let Some(key) = read_key("DEEPSEEK_API_KEY", "provider:deepseek:api_key") {
-        let model = std::env::var("LLM_MODEL").unwrap_or_else(|_| "deepseek-chat".into());
-        let port = build_surface_model(LlmProviderConfig::deepseek(key, &model))?;
-        return Ok(("deepseek".into(), model, port));
-    }
-    if let Some(key) = read_key("OPENAI_API_KEY", "provider:openai:api_key") {
-        let model = std::env::var("LLM_MODEL").unwrap_or_else(|_| "gpt-4o".into());
-        let port = build_surface_model(LlmProviderConfig::openai(key, &model))?;
-        return Ok(("openai".into(), model, port));
-    }
-    if let Some(key) = read_key("GEMINI_API_KEY", "provider:gemini:api_key") {
-        let model = std::env::var("LLM_MODEL").unwrap_or_else(|_| "gemini-2.5-pro".into());
-        let port = build_surface_model(LlmProviderConfig::gemini(key, &model))?;
-        return Ok(("gemini".into(), model, port));
-    }
-
-    Ok(("local".into(), "echo".into(), Arc::new(LocalEchoModel)))
 }
 
 async fn run_headless(

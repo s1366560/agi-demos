@@ -1,6 +1,7 @@
 //! Multi-server `McpManager` with live `tools/list_changed` resync and `ToolHost` adapter.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use agistack_core::ports::{CoreError, CoreResult, ToolHost};
@@ -58,11 +59,47 @@ struct ServerEntry {
 pub struct McpManager {
     servers: tokio::sync::RwLock<BTreeMap<String, ServerEntry>>,
     cached_defs: RwLock<Vec<ToolDefinition>>,
+    config_path: RwLock<Option<PathBuf>>,
 }
 
 impl McpManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach a JSON config file where dynamically added/removed MCP server
+    /// definitions are persisted across host restarts.
+    pub fn with_config_file(self, path: PathBuf) -> Self {
+        if let Ok(mut guard) = self.config_path.write() {
+            *guard = Some(path);
+        }
+        self
+    }
+
+    /// Read previously persisted MCP server configs (if any) without mutating live state.
+    pub fn read_persisted_configs(&self) -> Vec<McpServerConfig> {
+        let path = self.config_path.read().ok().and_then(|g| g.clone());
+        let Some(path) = path else {
+            return Vec::new();
+        };
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    async fn persist_configs(&self) {
+        let path = self.config_path.read().ok().and_then(|g| g.clone());
+        let Some(path) = path else {
+            return;
+        };
+        let configs = self.server_configs().await;
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&configs) {
+            let _ = std::fs::write(&path, json);
+        }
     }
 
     pub async fn connect_server(
@@ -113,6 +150,7 @@ impl McpManager {
             );
         }
         self.rebuild_cached_defs().await;
+        self.persist_configs().await;
         Ok(tools)
     }
 
@@ -120,8 +158,22 @@ impl McpManager {
         let removed = self.servers.write().await.remove(name).is_some();
         if removed {
             self.rebuild_cached_defs().await;
+            self.persist_configs().await;
         }
         removed
+    }
+
+    /// Reconnect an already-registered MCP server using its saved config and
+    /// refresh its tool definitions live.
+    pub async fn reload_server(&self, name: &str) -> Result<Vec<McpToolInfo>, McpError> {
+        let config = {
+            let guard = self.servers.read().await;
+            guard
+                .get(name)
+                .map(|entry| entry.config.clone())
+                .ok_or_else(|| McpError::UnknownServer(name.to_string()))?
+        };
+        self.connect_server(config).await
     }
 
     /// Re-fetch tool lists for any server that emitted `notifications/tools/list_changed`.
@@ -160,6 +212,16 @@ impl McpManager {
             .await
             .values()
             .map(|e| e.config.clone())
+            .collect()
+    }
+
+    /// Return each registered server config alongside its active tool count.
+    pub async fn server_summaries(&self) -> Vec<(McpServerConfig, usize)> {
+        self.servers
+            .read()
+            .await
+            .values()
+            .map(|e| (e.config.clone(), e.tools.len()))
             .collect()
     }
 

@@ -33,7 +33,14 @@ pub async fn ws_handler(
     let ipc_hdr = headers
         .get("x-agistack-ipc-secret")
         .and_then(|v| v.to_str().ok());
-    if !state.authorize_ipc(auth_hdr, ipc_hdr, query.token.as_deref()) {
+    let api_key_hdr = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+    if !state.authorize_request(
+        auth_hdr,
+        ipc_hdr,
+        api_key_hdr,
+        query.token.as_deref(),
+        "/api/v1/ws",
+    ) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     ws.on_upgrade(move |socket| handle_socket(socket, state, query.session_id))
@@ -134,9 +141,57 @@ async fn handle_socket(socket: WebSocket, state: ApiState, initial_session: Opti
             ClientWireCommand::Cancel { session_id } => {
                 let _ = state.harness.cancel_session(&session_id).await;
             }
+            ClientWireCommand::ResolveApproval {
+                session_id,
+                call_id,
+                decision,
+                text,
+            } => {
+                subscribed.lock().await.insert(session_id.clone());
+                let parsed = match parse_approval_decision(&decision, text) {
+                    Ok(d) => d,
+                    Err(msg) => {
+                        let _ = out_tx.send(ServerWireFrame::Error { message: msg });
+                        continue;
+                    }
+                };
+                let harness = Arc::clone(&state.harness);
+                let err_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = harness
+                        .resolve_approval(&session_id, &call_id, parsed)
+                        .await
+                    {
+                        let _ = err_tx.send(ServerWireFrame::Error {
+                            message: err.to_string(),
+                        });
+                    }
+                });
+            }
         }
     }
 
     event_task.abort();
     writer_task.abort();
+}
+
+pub(crate) fn parse_approval_decision(
+    decision: &str,
+    text: Option<String>,
+) -> Result<agistack_harness::ApprovalDecision, String> {
+    match decision.trim().to_ascii_lowercase().as_str() {
+        "approve_once" => Ok(agistack_harness::ApprovalDecision::ApproveOnce),
+        "approve_session" => Ok(agistack_harness::ApprovalDecision::ApproveSession),
+        "deny" => Ok(agistack_harness::ApprovalDecision::Deny {
+            reason: text
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "denied by user".into()),
+        }),
+        "answer" => Ok(agistack_harness::ApprovalDecision::Answer {
+            text: text.unwrap_or_default(),
+        }),
+        other => Err(format!(
+            "invalid approval decision '{other}' (expected approve_once|approve_session|deny|answer)"
+        )),
+    }
 }

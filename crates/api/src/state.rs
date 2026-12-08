@@ -1,11 +1,12 @@
 //! Shared Axum application state backed by `HarnessRuntime`, `Context`, and storage ports.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use agistack_core::ports::{GraphStore, MemoryRepository};
 use agistack_harness::HarnessRuntime;
 use agistack_mcp::McpManager;
 use agistack_runtime::Context;
+use agistack_vault_auth::{verify_api_key_hash, verify_session_token, TenantRole};
 
 #[derive(Clone)]
 pub struct ApiState {
@@ -15,10 +16,12 @@ pub struct ApiState {
     pub memories: Option<Arc<dyn MemoryRepository>>,
     pub graph: Option<Arc<dyn GraphStore>>,
     pub mcp: Option<Arc<McpManager>>,
-    /// Required bearer/IPC token for desktop mode (`--profile desktop`),
-    /// or HMAC signing secret for cloud multi-tenant JWT sessions.
+    /// Required bearer/IPC token for desktop mode (`--profile desktop`).
     pub ipc_secret: Option<String>,
+    /// When true in cloud mode, enforces signed HMAC session tokens or `as_sk_` API keys.
+    pub require_auth: bool,
     pub jwt_secret: Vec<u8>,
+    api_key_hashes: Arc<RwLock<Vec<(String, String, TenantRole)>>>,
 }
 
 impl ApiState {
@@ -31,7 +34,9 @@ impl ApiState {
             graph: None,
             mcp: None,
             ipc_secret: None,
+            require_auth: false,
             jwt_secret: b"agistack-dev-signing-secret-change-me".to_vec(),
+            api_key_hashes: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
@@ -55,26 +60,74 @@ impl ApiState {
         self
     }
 
+    pub fn with_require_auth(mut self, enabled: bool) -> Self {
+        self.require_auth = enabled;
+        self
+    }
+
     pub fn with_jwt_secret(mut self, secret: Vec<u8>) -> Self {
         self.jwt_secret = secret;
         self
     }
 
-    /// Check desktop one-shot IPC secret (if configured) on incoming requests.
-    pub fn authorize_ipc(
+    pub fn register_api_key(&self, key_id: String, key_hash: String, role: TenantRole) {
+        if let Ok(mut guard) = self.api_key_hashes.write() {
+            guard.push((key_id, key_hash, role));
+        }
+    }
+
+    /// Check desktop one-shot IPC secret (if configured) or Cloud JWT / `as_sk_` API keys.
+    pub fn authorize_request(
         &self,
         auth_header: Option<&str>,
         ipc_header: Option<&str>,
+        api_key_header: Option<&str>,
         query_token: Option<&str>,
+        path: &str,
     ) -> bool {
-        let Some(expected) = &self.ipc_secret else {
+        if let Some(expected) = &self.ipc_secret {
+            let bearer = auth_header
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .map(str::trim);
+            return bearer == Some(expected.as_str())
+                || ipc_header.map(str::trim) == Some(expected.as_str())
+                || query_token.map(str::trim) == Some(expected.as_str());
+        }
+
+        if !self.require_auth {
             return true;
-        };
-        let bearer = auth_header
+        }
+
+        // Public bootstrap endpoints exempt from Cloud bearer enforcement.
+        if path == "/auth/login" || path == "/profile" || path.ends_with("/auth/login") {
+            return true;
+        }
+
+        let candidate = auth_header
             .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim);
-        bearer == Some(expected.as_str())
-            || ipc_header.map(str::trim) == Some(expected.as_str())
-            || query_token.map(str::trim) == Some(expected.as_str())
+            .map(str::trim)
+            .or_else(|| api_key_header.map(str::trim))
+            .or_else(|| query_token.map(str::trim));
+
+        let Some(token) = candidate.filter(|t| !t.is_empty()) else {
+            return false;
+        };
+
+        if token.starts_with("as_sk_") {
+            return self
+                .api_key_hashes
+                .read()
+                .map(|g| {
+                    g.iter()
+                        .any(|(_, hash, _)| verify_api_key_hash(token, hash))
+                })
+                .unwrap_or(false);
+        }
+
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        verify_session_token(token, &self.jwt_secret, now_secs).is_ok()
     }
 }
