@@ -36,8 +36,9 @@ use agistack_core::agent::tool_pipeline::{
 use agistack_core::agent::types::{AgentAction, Role, TranscriptEntry};
 use agistack_core::agent::{
     project_session_event_to_ws_envelopes, project_stream_frame_to_ws_envelope,
-    record_ptc_dispatches, CostBudget, PtcQuota, PtcRequest, PtcRuntimePort, PtcToolCallRecord,
-    ToolPtcDispatch,
+    record_ptc_dispatches, CharEstimateTokenMeter, CompactionLoopHook, CompactionPolicy,
+    CompactionSeam, CostBudget, ExtractiveCompactionSummarizer, PtcQuota, PtcRequest,
+    PtcRuntimePort, PtcToolCallRecord, SyncedSessionJournal, ToolPtcDispatch,
 };
 use agistack_core::ports::{Clock, CoreError, CoreResult, LlmPort, ToolHost};
 use agistack_core::tool_definition::ToolDefinition;
@@ -472,6 +473,7 @@ pub(super) struct SidecarHarnessV2 {
     spill_store: Arc<SqliteSpillStore>,
     projections: Mutex<HashMap<String, SessionProjectionRegistry>>,
     ptc_runtime: WasmtimePtcRuntime,
+    compaction_policy: CompactionPolicy,
     events: broadcast::Sender<Value>,
     clock: Arc<SystemClock>,
 }
@@ -497,9 +499,16 @@ impl SidecarHarnessV2 {
             spill_store,
             projections: Mutex::new(HashMap::new()),
             ptc_runtime: WasmtimePtcRuntime::new(),
+            compaction_policy: CompactionPolicy::default(),
             events,
             clock: Arc::new(SystemClock),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_compaction_policy(mut self, policy: CompactionPolicy) -> Self {
+        self.compaction_policy = policy;
+        self
     }
 
     pub(super) fn open_in_memory(events: broadcast::Sender<Value>) -> CoreResult<Self> {
@@ -636,13 +645,33 @@ impl SidecarHarnessV2 {
             session_snapshot: Arc::clone(&session_snapshot),
             captured_ptc_records: Arc::clone(&captured_ptc_records),
         };
-        let hook = SidecarLoopHook {
+        let inner_hook = SidecarLoopHook {
             session_id: session_id.to_string(),
             events: self.events.clone(),
             session_snapshot,
             frame_seq: AtomicU64::new(1),
             clock: Arc::clone(&self.clock),
         };
+        let journal = SyncedSessionJournal::new(
+            Arc::clone(&self.persistence) as Arc<dyn SessionPersistencePort>,
+            persisted_len,
+        );
+        let compaction_seam = Arc::new(CompactionSeam {
+            policy: self.compaction_policy.clone(),
+            meter: Arc::new(CharEstimateTokenMeter),
+            summarizer: Arc::new(ExtractiveCompactionSummarizer),
+            spills: Some(Arc::clone(&self.spill_store) as Arc<dyn SpillStorePort>),
+            image_authority: None,
+            provider: header.provider.clone(),
+            model: header.model.clone(),
+            generation_digest: "sidecar-v2".to_string(),
+        });
+        let hook = CompactionLoopHook::new(
+            inner_hook,
+            compaction_seam,
+            journal.clone(),
+            Arc::clone(&self.clock) as Arc<dyn Clock>,
+        );
         let driver = AgentLoopDriver {
             model,
             tools: &composite_tools,
@@ -687,8 +716,8 @@ impl SidecarHarnessV2 {
             )?;
         }
 
+        journal.flush_pending(&session).await?;
         let delta = &session.events()[persisted_len..];
-        self.persistence.append_events(session_id, delta).await?;
 
         for ev in delta {
             for ws in project_session_event_to_ws_envelopes(session_id, ev) {

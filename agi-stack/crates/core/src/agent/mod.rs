@@ -8,6 +8,7 @@
 //! *execution loop itself* pluggable (ADR-0008).
 
 pub mod compaction;
+pub mod compaction_seam;
 pub mod doom_loop;
 pub mod events;
 pub mod harness;
@@ -32,6 +33,11 @@ pub mod tool_pipeline;
 pub mod types;
 pub mod ws_compat;
 
+pub use compaction_seam::{
+    is_context_overflow_error, select_balanced_compaction_span, CharEstimateTokenMeter,
+    CompactionLoopHook, CompactionPolicy, CompactionSeam, CompactionSeamReport,
+    ExtractiveCompactionSummarizer, Stage1Report, SyncedSessionJournal, TokenMeterPort,
+};
 pub use doom_loop::{
     CostBudget, CostTracker, DoomLoopDetector, Health, NextAction, SupervisorPort,
     SupervisorVerdict, TriggerReason,

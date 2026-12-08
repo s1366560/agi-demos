@@ -362,3 +362,122 @@ async fn sidecar_harness_v2_http_routes_expose_projection_and_v2_turn() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+struct OverflowRecoveringModel {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl SurfaceModelPort for OverflowRecoveringModel {
+    async fn generate_step(
+        &self,
+        _header: &EpochHeader,
+        messages: &[DerivedModelMessage],
+    ) -> CoreResult<ModelStepOutput> {
+        let idx = self.calls.fetch_add(1, Ordering::SeqCst);
+        match idx {
+            0 => Ok(ModelStepOutput {
+                content: vec![],
+                tool_calls: vec![ToolCallSpec {
+                    call_id: "c-big-1".into(),
+                    name: "bash".into(),
+                    raw_arguments: json!({ "command": "dump logs" }).to_string(),
+                }],
+                stream: vec![],
+                usage: Some(TokenUsage::default()),
+            }),
+            // Step 2 first attempt simulates provider context_length_exceeded error!
+            1 => Err(agistack_core::CoreError::Llm(
+                "400 context_length_exceeded: maximum context length reached".into(),
+            )),
+            // Retry after CompactionSeam Stage-1 + Stage-2 advances surface must succeed!
+            _ => {
+                let compacted = messages.iter().any(|m| {
+                    m.content.iter().any(|b| match b {
+                        ContentBlock::Text { text } => text.contains("Compacted history summary"),
+                        ContentBlock::SpillPreview { .. } => true,
+                        _ => false,
+                    })
+                });
+                assert!(
+                    compacted,
+                    "overflow recovery retry must receive Stage-1/Stage-2 compacted surface"
+                );
+                Ok(ModelStepOutput {
+                    content: vec![ContentBlock::Text {
+                        text: "Recovered from overflow via two-stage compaction.".into(),
+                    }],
+                    tool_calls: vec![],
+                    stream: vec![],
+                    usage: Some(TokenUsage::default()),
+                })
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn sidecar_harness_v2_recovers_from_context_overflow_via_two_stage_compaction() {
+    let dir = std::env::temp_dir().join(format!("agistack-harness-cmp-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let db_path = dir.join("session-surface-cmp.db");
+    let (tx, _) = broadcast::channel(64);
+    let harness = SidecarHarnessV2::open(
+        &db_path,
+        "local-tenant",
+        "local-project",
+        "local-account",
+        tx,
+    )
+    .expect("open harness")
+    .with_compaction_policy(agistack_core::CompactionPolicy {
+        max_context_tokens: 100_000,
+        pressure_threshold_tokens: 100_000, // Force recovery via on_request_error overflow path
+        target_tokens: 40,
+        protect_recent_nodes: 0,
+        stage1_inline_bytes: 120,
+    });
+
+    let model = OverflowRecoveringModel {
+        calls: AtomicUsize::new(0),
+    };
+    let tools: Arc<dyn ToolHost> = Arc::new(VerticalSliceTools);
+    let header = EpochHeader {
+        provider: "sidecar-v2".into(),
+        model: "overflow-test".into(),
+        reasoning_effort: None,
+        max_tokens: None,
+        tool_names: vec!["bash".into()],
+    };
+    let res = harness
+        .run_turn_with_model(
+            "conv-cmp-1",
+            "Run noisy command and recover on overflow.",
+            &model,
+            tools,
+            header,
+            CostBudget::rounds(6),
+            // Keep inline during tool execution so Stage-1 pruner spills it during overflow!
+            SpillPolicyConfig {
+                max_inline_bytes: 16_384,
+            },
+        )
+        .await
+        .expect("turn must recover after overflow");
+    assert_eq!(res.reason, TurnEndReason::Completed);
+    assert_eq!(
+        res.final_text.as_deref(),
+        Some("Recovered from overflow via two-stage compaction.")
+    );
+    assert!(res.projection.interrupted_compaction.is_none());
+    assert_eq!(model.calls.load(Ordering::SeqCst), 3);
+
+    // Cold reload verifies durable consistency after mid-turn compaction flushes.
+    let reloaded = harness
+        .load_projection("conv-cmp-1")
+        .await
+        .expect("reload compacted projection");
+    assert_eq!(res.projection, reloaded);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
