@@ -5,58 +5,24 @@ REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$REPO_ROOT"
 
 STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACM)
-PY_FILES=()
-WEB_FILES=()
-RUN_REFRESH_SELECT_GUARD=0
+HAS_RS=0
+HAS_TS=0
+
 while IFS= read -r f; do
   [[ -z "$f" ]] && continue
-  if [[ "$f" == *.py ]]; then
-    PY_FILES+=("$f")
-  elif [[ "$f" =~ ^web/.*\.(ts|tsx|js|jsx)$ ]]; then
-    WEB_FILES+=("${f#web/}")
-  fi
-
-  if [[ "$f" == src/application/services/* || "$f" == src/infrastructure/adapters/* || "$f" == scripts/check_refresh_select_execute.py || "$f" == .githooks/pre-commit || "$f" == Makefile ]]; then
-    RUN_REFRESH_SELECT_GUARD=1
+  if [[ "$f" == *.rs ]]; then
+    HAS_RS=1
+  elif [[ "$f" =~ ^apps/(web|desktop)/.*\.(ts|tsx)$ ]]; then
+    HAS_TS=1
   fi
 done <<< "$STAGED_FILES"
 
-if [[ $RUN_REFRESH_SELECT_GUARD -eq 1 ]]; then
-  echo "Running wrapped execute(select(...)) guard..."
-  uv run python scripts/check_refresh_select_execute.py
+if [[ $HAS_RS -eq 1 ]]; then
+  cargo fmt --all -- --check
 fi
 
-# --- Python checks ---
-if [[ ${#PY_FILES[@]} -gt 0 ]]; then
-  # 1. Ruff lint (fast, catches formatting and style issues)
-  uv run ruff check --force-exclude --quiet "${PY_FILES[@]}"
-
-  # 2. Pyright type checking on staged files only
-  #    Filter to files within pyright's include scope (src/, sdk/, scripts/)
-  #    to avoid checking files pyright would normally exclude.
-  PYRIGHT_FILES=()
-  for f in "${PY_FILES[@]}"; do
-    if [[ "$f" == src/* || "$f" == sdk/* || "$f" == scripts/* ]]; then
-      # Skip files in directories excluded by pyrightconfig.json
-      if [[ "$f" == src/tests/* || "$f" == src/alembic/* || "$f" == src/memstack_agent/* ]]; then
-        continue
-      fi
-      PYRIGHT_FILES+=("$f")
-    fi
-  done
-
-  if [[ ${#PYRIGHT_FILES[@]} -gt 0 ]]; then
-    echo "Running pyright on ${#PYRIGHT_FILES[@]} staged file(s)..."
-    # --level error means only fail on errors, not warnings
-    uv run pyright --level error "${PYRIGHT_FILES[@]}"
-  fi
-fi
-
-# --- Web checks ---
-if [[ ${#WEB_FILES[@]} -gt 0 ]]; then
-  pushd web >/dev/null
-  pnpm exec eslint "${WEB_FILES[@]}"
-  popd >/dev/null
+if [[ $HAS_TS -eq 1 ]]; then
+  pnpm -r typecheck
 fi
 
 echo "pre-commit: all checks passed"

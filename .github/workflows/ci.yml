@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main, v2/rust-unified]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust Workspace, Wasm32 & Benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Strict clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Verify wasm32 portability for core and runtime
+        run: cargo build -p memstack-core -p memstack-runtime --target wasm32-unknown-unknown
+
+      - name: Run full Rust test suite and ts-rs contract export
+        run: cargo test --workspace --quiet
+
+      - name: Verify generated TypeScript contracts have no drift
+        run: git diff --exit-code apps/web/src/generated
+
+      - name: Run compiled latency and RSS benchmarks
+        run: cargo test -p memstack-bench --release -- --nocapture
+
+  frontend:
+    name: Web SPA & Electron Shell
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install JS workspace dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck web and desktop
+        run: pnpm -r typecheck
+
+      - name: Test web SPA
+        run: pnpm --filter @memstack/web test
+
+      - name: Build web SPA and enforce <500 KB gzipped JS budget
+        run: |
+          pnpm --filter @memstack/web build
+          total_gz=$(gzip -c apps/web/dist/assets/*.js | wc -c)
+          echo "Total gzipped JS bytes: $total_gz"
+          test "$total_gz" -lt 512000

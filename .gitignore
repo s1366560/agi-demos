@@ -1,171 +1,35 @@
-# Byte-compiled / optimized / DLL files
-__pycache__/
-*.py[cod]
-*$py.class
+# Rust build artifacts
+/target/
+*.rs.bk
+*.prof*
 
-# C extensions
-*.so
+# Node / pnpm / Frontend builds
+node_modules/
+.pnpm-store/
+apps/web/dist/
+apps/desktop/dist/
+*.tsbuildinfo
 
-# Distribution / packaging
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-/^lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
+# Local runtime state & databases
+.memstack-data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+logs/
+*.log
 
-# PyInstaller
-*.manifest
-*.spec
-
-# Installer logs
-pip-log.txt
-pip-delete-this-directory.txt
-
-# Unit test / coverage reports
-htmlcov/
-.tox/
-.nox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.py,cover
-.hypothesis/
-.pytest_cache/
-cover/
-
-# Translations
-*.mo
-*.pot
-
-# Environments
+# Environments & secrets
 .env
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
+.env.*
+!.env.example
+secrets/
 
-# IDEs
+# Editor / OS clutter
+.DS_Store
+Thumbs.db
 .vscode/
 .idea/
 *.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Frontend (TypeScript/Node.js)
-node_modules/
-web/node_modules/
-web/dist/
-web/dist-project-packages/
-web/dist-compat/
-web/build/
-web/playwright-report/
-web/test-results/
-web/coverage-e2e/
-web/coverage-unit/
-web/coverage/
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-
-# Environment variables
-.env.local
-.env.*.local
-
-# Testing
-coverage/
-.nyc_output/
-
-# Misc
 *.tmp
-*.temp
-.cache/
-logs/
-
-# Rust (for some tools)
-*.rlib
-*.prof*
-*.rs.bk
-
-# Database
-*.db
-*.sqlite
-*.sqlite3
-
-# Docker
-# Note: Dockerfiles and the root .dockerignore are tracked.
-
-# Terraform
-.terraform/
-*.tfstate
-*.tfvars
-*.tfstate.backup
-.terraform.lock.hcl
-
-# Helm
-*.secret.yaml
-secrets/
-
-# Universal additions
-.env.*
-!.env.example
-.auto-claude/
-screenshots/enter-plan-mode-form-filled.png
-screenshots/enter-plan-mode-modal.png
-screenshots/plan-mode-entered-success.png
-screenshots/plan-mode-final-layout.png
-screenshots/plan-mode-in-input-bar.png
-screenshots/plan-mode-modal-from-input-bar.png
-
-# Local Sandbox App (Electron build outputs)
-local-sandbox-app/
-.reports/
-.volumes/
-.copilot/
-.mypy_cache/
-.ruff_cache/
-.omx/
-.memstack/git-remotes/
-.memstack/worktrees/
-agi-stack/apps/run-os-prototype/.npm-cache/
-
-# Runtime project workspace directories and manifests created by sandbox lifecycle hooks.
-# Keep tracked plugin/persona assets under .memstack/, but ignore root-level UUID workspaces.
-/*/.memstack/workspace-manifest.json
-/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/
-.pnpm-store/
-
-# TypeScript incremental build caches and tsc outputs of vite.config.ts (web/tsconfig.node.json, composite)
-*.tsbuildinfo
-web/vite.config.js
-web/vite.config.d.ts
-
-# JiuwenSwarm runtime file operation logs
-.agent_history/
-
-.ua/
-
-# Private credentials and signed archives for the checkout-local standard project.
-.memstack/standard/
