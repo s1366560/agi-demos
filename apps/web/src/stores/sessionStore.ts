@@ -9,6 +9,7 @@ import type { PresetSummaryDto } from '@/generated/PresetSummaryDto';
 import type { ServerWireFrame } from '@/generated/ServerWireFrame';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
+import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 import type { StreamFrameDto } from '@/generated/StreamFrameDto';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
 
@@ -89,6 +90,7 @@ export interface SessionStoreState {
   health: HealthResponse | null;
   wsConnected: boolean;
   sessions: string[];
+  sessionSummaries: Record<string, SessionSummaryDto>;
   activeSessionId: string | null;
   presets: PresetSummaryDto[];
   selectedPresetId: string | null;
@@ -107,6 +109,9 @@ export interface SessionStoreState {
   setHealth: (health: HealthResponse) => void;
   setWsConnected: (connected: boolean) => void;
   setSessions: (sessions: string[]) => void;
+  setSessionSummaries: (rows: SessionSummaryDto[]) => void;
+  updateSessionTitle: (sessionId: string, title: string) => void;
+  removeSessionLocal: (sessionId: string) => void;
   addSession: (sessionId: string) => void;
   setActiveSession: (sessionId: string | null) => void;
   setPresets: (presets: PresetSummaryDto[]) => void;
@@ -133,6 +138,7 @@ const initialState = {
   health: null,
   wsConnected: false,
   sessions: [] as string[],
+  sessionSummaries: {} as Record<string, SessionSummaryDto>,
   activeSessionId: null as string | null,
   presets: [] as PresetSummaryDto[],
   selectedPresetId: null as string | null,
@@ -157,6 +163,51 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   setWsConnected: (wsConnected) => set({ wsConnected }),
 
   setSessions: (sessions) => set({ sessions }),
+
+  setSessionSummaries: (rows) =>
+    set((s) => {
+      const map: Record<string, SessionSummaryDto> = { ...s.sessionSummaries };
+      for (const row of rows) {
+        map[row.session_id] = row;
+      }
+      return { sessionSummaries: map };
+    }),
+
+  updateSessionTitle: (sessionId, title) =>
+    set((s) => {
+      const prev = s.sessionSummaries[sessionId];
+      return {
+        sessionSummaries: {
+          ...s.sessionSummaries,
+          [sessionId]: {
+            session_id: sessionId,
+            title,
+            parent_session_id: prev?.parent_session_id ?? null,
+            agent_preset: prev?.agent_preset ?? null,
+            updated_at_ms: Date.now(),
+          },
+        },
+      };
+    }),
+
+  removeSessionLocal: (sessionId) =>
+    set((s) => {
+      const nextSessions = s.sessions.filter((id) => id !== sessionId);
+      const nextSummaries = { ...s.sessionSummaries };
+      delete nextSummaries[sessionId];
+      const nextEvents = { ...s.eventsBySession };
+      delete nextEvents[sessionId];
+      const nextSnaps = { ...s.snapshotsBySession };
+      delete nextSnaps[sessionId];
+      return {
+        sessions: nextSessions,
+        sessionSummaries: nextSummaries,
+        eventsBySession: nextEvents,
+        snapshotsBySession: nextSnaps,
+        activeSessionId:
+          s.activeSessionId === sessionId ? (nextSessions[0] ?? null) : s.activeSessionId,
+      };
+    }),
 
   addSession: (sessionId) =>
     set((s) => ({

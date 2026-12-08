@@ -1,5 +1,5 @@
-import React from 'react';
-import { FileDiff, Layers, Search, Terminal, Wrench } from 'lucide-react';
+import React, { useState } from 'react';
+import { ChevronDown, ChevronRight, FileDiff, Layers, Search, Terminal, Wrench } from 'lucide-react';
 
 import { SlotHost } from '@/slots/SlotRegistry';
 
@@ -16,6 +16,7 @@ function statusBadgeClass(status: string, isError: boolean): string {
 }
 
 function DefaultToolCard({ card }: ToolCardProps): React.JSX.Element {
+  const [expanded, setExpanded] = useState(false);
   const view = card.view;
   const badgeClass = statusBadgeClass(card.status, card.is_error);
 
@@ -30,7 +31,18 @@ function DefaultToolCard({ card }: ToolCardProps): React.JSX.Element {
           {(!view || view.card === 'generic') && <Wrench size={14} />}
           <span>{view?.title ?? card.name}</span>
         </span>
-        <span className={badgeClass}>{card.status}</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className={badgeClass}>{card.status}</span>
+          <button
+            type="button"
+            className="session-action-btn"
+            aria-label={expanded ? `Hide details for ${card.name}` : `Inspect details for ${card.name}`}
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          </button>
+        </span>
       </div>
 
       {view?.card === 'diff' && (
@@ -67,6 +79,36 @@ function DefaultToolCard({ card }: ToolCardProps): React.JSX.Element {
       <div className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
         turn {card.turn} · step {card.step} · {card.name}
       </div>
+
+      {expanded && (
+        <pre
+          className="mono"
+          data-testid={`tool-card-details-${card.call_id}`}
+          style={{
+            margin: 0,
+            padding: 8,
+            borderRadius: 6,
+            background: 'var(--bg-canvas)',
+            border: '1px solid var(--border-subtle)',
+            fontSize: 11,
+            whiteSpace: 'pre-wrap',
+            maxHeight: 200,
+            overflowY: 'auto',
+          }}
+        >
+          {JSON.stringify(
+            {
+              call_id: card.call_id,
+              name: card.name,
+              status: card.status,
+              is_error: card.is_error,
+              view: card.view ?? null,
+            },
+            null,
+            2,
+          )}
+        </pre>
+      )}
     </div>
   );
 }

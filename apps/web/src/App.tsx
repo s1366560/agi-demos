@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Brain,
   CalendarClock,
@@ -16,9 +16,11 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { ChangesDeliverablesPanel } from '@/components/ChangesDeliverablesPanel';
 import { ChatWorkbench } from '@/components/ChatWorkbench';
+import { CommandPalette, type CommandAction } from '@/components/CommandPalette';
 import { McpSettingsPanel } from '@/components/McpSettingsPanel';
 import { MemoryGraphPanel } from '@/components/MemoryGraphPanel';
 import { SchedulesPanel } from '@/components/SchedulesPanel';
+import { SessionSidebarList } from '@/components/SessionSidebarList';
 import { TeamBoardPanel } from '@/components/TeamBoardPanel';
 import { TerminalWorkspacesPanel } from '@/components/TerminalWorkspacesPanel';
 import { apiClient, AgiStackWsClient } from '@/services/apiClient';
@@ -26,6 +28,7 @@ import { SlotHost } from '@/slots/SlotRegistry';
 import { useSessionStore } from '@/stores/sessionStore';
 
 import type { SessionSearchHitDto } from '@/generated/SessionSearchHitDto';
+import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 
 type ActiveTab = 'chat' | 'changes' | 'terminal' | 'team' | 'memory' | 'schedules' | 'settings';
 
@@ -33,19 +36,26 @@ export function App(): React.JSX.Element {
   const [tab, setTab] = useState<ActiveTab>('chat');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<SessionSearchHitDto[]>([]);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const wsRef = useRef<AgiStackWsClient | null>(null);
 
   const {
     health,
     wsConnected,
     sessions,
+    sessionSummaries,
     activeSessionId,
     selectedPresetId,
     activeSnapshot,
+    activeMode,
     lastError,
     setHealth,
     setWsConnected,
     setSessions,
+    setSessionSummaries,
+    updateSessionTitle,
+    removeSessionLocal,
     addSession,
     setActiveSession,
     setPresets,
@@ -64,13 +74,18 @@ export function App(): React.JSX.Element {
       health: s.health,
       wsConnected: s.wsConnected,
       sessions: s.sessions,
+      sessionSummaries: s.sessionSummaries,
       activeSessionId: s.activeSessionId,
       selectedPresetId: s.selectedPresetId,
       activeSnapshot: s.activeSessionId ? s.snapshotsBySession[s.activeSessionId] : undefined,
+      activeMode: s.activeSessionId ? (s.modeBySession[s.activeSessionId] ?? 'execute') : 'execute',
       lastError: s.lastError,
       setHealth: s.setHealth,
       setWsConnected: s.setWsConnected,
       setSessions: s.setSessions,
+      setSessionSummaries: s.setSessionSummaries,
+      updateSessionTitle: s.updateSessionTitle,
+      removeSessionLocal: s.removeSessionLocal,
       addSession: s.addSession,
       setActiveSession: s.setActiveSession,
       setPresets: s.setPresets,
@@ -86,6 +101,15 @@ export function App(): React.JSX.Element {
       clearError: s.clearError,
     })),
   );
+
+  const refreshSummaries = useCallback(async () => {
+    try {
+      const meta = await apiClient.listSessionSummaries();
+      setSessionSummaries(meta);
+    } catch {
+      // Optional metadata endpoint
+    }
+  }, [setSessionSummaries]);
 
   const hydrateAuxState = useCallback(
     async (sessionId: string) => {
@@ -137,6 +161,17 @@ export function App(): React.JSX.Element {
   );
 
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
     if (!activeSessionId || !activeSnapshot) return;
     void hydrateAuxState(activeSessionId);
   }, [
@@ -169,15 +204,17 @@ export function App(): React.JSX.Element {
 
     void (async () => {
       try {
-        const [h, presets, existing, perm] = await Promise.all([
+        const [h, presets, existing, summaries, perm] = await Promise.all([
           apiClient.getHealth(),
           apiClient.listPresets(),
           apiClient.listSessions(),
+          apiClient.listSessionSummaries().catch(() => [] as SessionSummaryDto[]),
           apiClient.getPermissionPreset(),
         ]);
         setHealth(h);
         setPresets(presets);
         setSessions(existing);
+        setSessionSummaries(summaries);
         setPermissionPreset(perm.preset);
         if (existing.length > 0) {
           await selectAndHydrate(existing[0]);
@@ -185,6 +222,7 @@ export function App(): React.JSX.Element {
           const created = await apiClient.createSession();
           addSession(created.session_id);
           await selectAndHydrate(created.session_id);
+          await refreshSummaries();
         }
       } catch {
         // Offline / host starting
@@ -198,23 +236,60 @@ export function App(): React.JSX.Element {
   }, [
     addSession,
     ingestWireFrame,
+    refreshSummaries,
     selectAndHydrate,
     setHealth,
     setPermissionPreset,
     setPresets,
+    setSessionSummaries,
     setSessions,
     setWsConnected,
   ]);
 
-  const handleNewSession = async (): Promise<void> => {
+  const handleNewSession = useCallback(async (): Promise<void> => {
     const created = await apiClient.createSession({
       title: null,
       preset_id: selectedPresetId,
     });
     addSession(created.session_id);
     await selectAndHydrate(created.session_id);
+    await refreshSummaries();
     setTab('chat');
+  }, [addSession, refreshSummaries, selectAndHydrate, selectedPresetId]);
+
+  const handleRenameSession = async (sessionId: string, nextTitle: string): Promise<void> => {
+    try {
+      await apiClient.renameSession(sessionId, { title: nextTitle });
+      updateSessionTitle(sessionId, nextTitle);
+    } catch (err) {
+      setNotice(`Rename failed: ${String(err)}`);
+    }
   };
+
+  const handleDeleteSession = async (sessionId: string): Promise<void> => {
+    try {
+      await apiClient.deleteSession(sessionId);
+      const remaining = sessions.filter((id) => id !== sessionId);
+      removeSessionLocal(sessionId);
+      if (activeSessionId === sessionId && remaining.length > 0) {
+        await selectAndHydrate(remaining[0]);
+      }
+    } catch (err) {
+      setNotice(`Delete failed: ${String(err)}`);
+    }
+  };
+
+  const handleReloadWorkspace = useCallback(async (): Promise<void> => {
+    try {
+      const res = await apiClient.reloadWorkspaceExtensions();
+      setNotice(
+        `Reloaded workspace: ${res.skills_count} skills, ${res.workflows_count} workflows, ${res.rules_count} project rules.`,
+      );
+      setTimeout(() => setNotice(null), 4000);
+    } catch (err) {
+      setNotice(`Workspace reload failed: ${String(err)}`);
+    }
+  }, []);
 
   const handleSend = (message: string, attachmentIds?: string[]): void => {
     if (!activeSessionId) return;
@@ -244,12 +319,13 @@ export function App(): React.JSX.Element {
     });
   };
 
-  const handleFork = async (): Promise<void> => {
+  const handleFork = useCallback(async (): Promise<void> => {
     if (!activeSessionId) return;
     const forked = await apiClient.forkSession(activeSessionId);
     addSession(forked.session_id);
     await selectAndHydrate(forked.session_id);
-  };
+    await refreshSummaries();
+  }, [activeSessionId, addSession, refreshSummaries, selectAndHydrate]);
 
   const handleResolveApproval = async (
     callId: string,
@@ -264,16 +340,22 @@ export function App(): React.JSX.Element {
     await hydrateAuxState(activeSessionId);
   };
 
-  const handleChangePermissionPreset = async (preset: string): Promise<void> => {
-    const updated = await apiClient.setPermissionPreset({ preset });
-    setPermissionPreset(updated.preset);
-  };
+  const handleChangePermissionPreset = useCallback(
+    async (preset: string): Promise<void> => {
+      const updated = await apiClient.setPermissionPreset({ preset });
+      setPermissionPreset(updated.preset);
+    },
+    [setPermissionPreset],
+  );
 
-  const handleChangeExecutionMode = async (mode: 'execute' | 'plan'): Promise<void> => {
-    if (!activeSessionId) return;
-    const updated = await apiClient.setSessionMode(activeSessionId, { mode });
-    setSessionMode(activeSessionId, updated.mode);
-  };
+  const handleChangeExecutionMode = useCallback(
+    async (mode: 'execute' | 'plan'): Promise<void> => {
+      if (!activeSessionId) return;
+      const updated = await apiClient.setSessionMode(activeSessionId, { mode });
+      setSessionMode(activeSessionId, updated.mode);
+    },
+    [activeSessionId, setSessionMode],
+  );
 
   const handleApprovePlan = async (approve: boolean, feedback?: string): Promise<void> => {
     if (!activeSessionId) return;
@@ -287,6 +369,116 @@ export function App(): React.JSX.Element {
     }
     await selectAndHydrate(activeSessionId);
   };
+
+  const commandActions = useMemo<CommandAction[]>(() => {
+    const actions: CommandAction[] = [
+      {
+        id: 'session-new',
+        group: 'Session',
+        label: 'New Session',
+        keywords: 'create chat',
+        run: () => void handleNewSession(),
+      },
+      {
+        id: 'session-fork',
+        group: 'Session',
+        label: 'Fork Active Session',
+        keywords: 'branch clone zero-copy',
+        run: () => void handleFork(),
+      },
+      {
+        id: 'mode-toggle',
+        group: 'Mode',
+        label:
+          activeMode === 'plan'
+            ? 'Switch to Execute Mode'
+            : 'Switch to Plan Mode (Read-Only)',
+        keywords: 'plan execute readonly',
+        run: () => void handleChangeExecutionMode(activeMode === 'plan' ? 'execute' : 'plan'),
+      },
+      {
+        id: 'workspace-reload',
+        group: 'Workspace',
+        label: 'Rescan Skills, Workflows & Project Rules',
+        keywords: 'reload agents.md skill.md',
+        run: () => void handleReloadWorkspace(),
+      },
+      {
+        id: 'perm-readonly',
+        group: 'Security',
+        label: 'Set Permission Tier: Read Only',
+        run: () => void handleChangePermissionPreset('read_only'),
+      },
+      {
+        id: 'perm-write',
+        group: 'Security',
+        label: 'Set Permission Tier: Workspace Write',
+        run: () => void handleChangePermissionPreset('workspace_write'),
+      },
+      {
+        id: 'perm-full',
+        group: 'Security',
+        label: 'Set Permission Tier: Full Access',
+        run: () => void handleChangePermissionPreset('full_access'),
+      },
+      { id: 'tab-chat', group: 'Navigate', label: 'Agent Workbench', run: () => setTab('chat') },
+      {
+        id: 'tab-changes',
+        group: 'Navigate',
+        label: 'Changes & Deliverables',
+        run: () => setTab('changes'),
+      },
+      {
+        id: 'tab-terminal',
+        group: 'Navigate',
+        label: 'Terminal & Workspaces',
+        run: () => setTab('terminal'),
+      },
+      { id: 'tab-team', group: 'Navigate', label: 'Team DAG Board', run: () => setTab('team') },
+      {
+        id: 'tab-memory',
+        group: 'Navigate',
+        label: 'Memory & Graph',
+        run: () => setTab('memory'),
+      },
+      {
+        id: 'tab-schedules',
+        group: 'Navigate',
+        label: 'Schedules & Workflows',
+        run: () => setTab('schedules'),
+      },
+      {
+        id: 'tab-settings',
+        group: 'Navigate',
+        label: 'Skills, MCP & Settings',
+        run: () => setTab('settings'),
+      },
+    ];
+    for (const sid of sessions.slice(0, 20)) {
+      const title = sessionSummaries[sid]?.title;
+      actions.push({
+        id: `switch-${sid}`,
+        group: 'Switch Session',
+        label: title ? `${title} (${sid})` : sid,
+        keywords: sid,
+        run: () => {
+          void selectAndHydrate(sid);
+          setTab('chat');
+        },
+      });
+    }
+    return actions;
+  }, [
+    activeMode,
+    handleChangeExecutionMode,
+    handleChangePermissionPreset,
+    handleFork,
+    handleNewSession,
+    handleReloadWorkspace,
+    selectAndHydrate,
+    sessionSummaries,
+    sessions,
+  ]);
 
   return (
     <div className="app-shell">
@@ -392,51 +584,19 @@ export function App(): React.JSX.Element {
           />
         </div>
 
-        <div className="session-list">
-          {searchQuery.trim() ? (
-            searchHits.length === 0 ? (
-              <div style={{ padding: '6px 10px', fontSize: 12, color: 'var(--text-muted)' }}>
-                No FTS matches
-              </div>
-            ) : (
-              searchHits.map((hit, idx) => (
-                <button
-                  key={`${hit.session_id}-${hit.seq}-${idx}`}
-                  type="button"
-                  className={`session-item ${hit.session_id === activeSessionId ? 'active' : ''}`}
-                  style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}
-                  onClick={() => {
-                    void selectAndHydrate(hit.session_id);
-                    setTab('chat');
-                  }}
-                >
-                  <span className="mono" style={{ fontSize: 11 }}>
-                    {hit.session_id} #{hit.seq}
-                  </span>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
-                    {hit.snippet}
-                  </span>
-                </button>
-              ))
-            )
-          ) : (
-            sessions.map((sid) => (
-              <button
-                key={sid}
-                type="button"
-                className={`session-item ${sid === activeSessionId ? 'active' : ''}`}
-                onClick={() => {
-                  void selectAndHydrate(sid);
-                  setTab('chat');
-                }}
-              >
-                <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {sid}
-                </span>
-              </button>
-            ))
-          )}
-        </div>
+        <SessionSidebarList
+          sessions={sessions}
+          sessionSummaries={sessionSummaries}
+          activeSessionId={activeSessionId}
+          searchQuery={searchQuery}
+          searchHits={searchHits}
+          onSelect={(sid) => {
+            void selectAndHydrate(sid);
+            setTab('chat');
+          }}
+          onRename={handleRenameSession}
+          onDelete={handleDeleteSession}
+        />
 
         <SlotHost
           name="sidebar.footer"
@@ -450,6 +610,25 @@ export function App(): React.JSX.Element {
       </aside>
 
       <main className="main-pane">
+        {notice && (
+          <div
+            style={{
+              padding: '7px 20px',
+              background: 'var(--success-soft)',
+              borderBottom: '1px solid rgba(16, 185, 129, 0.35)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              fontSize: 12,
+            }}
+          >
+            <span style={{ color: '#6ee7b7' }}>{notice}</span>
+            <button type="button" className="btn" style={{ padding: '2px 8px' }} onClick={() => setNotice(null)}>
+              Close
+            </button>
+          </div>
+        )}
+
         {lastError && (
           <div
             style={{
@@ -480,6 +659,9 @@ export function App(): React.JSX.Element {
             onChangePermissionPreset={(preset) => void handleChangePermissionPreset(preset)}
             onChangeExecutionMode={(mode) => void handleChangeExecutionMode(mode)}
             onApprovePlan={(approve, feedback) => void handleApprovePlan(approve, feedback)}
+            onSelectSession={(sid) => void selectAndHydrate(sid)}
+            onReloadWorkspace={() => void handleReloadWorkspace()}
+            onOpenCommandPalette={() => setPaletteOpen(true)}
           />
         )}
 
@@ -519,6 +701,12 @@ export function App(): React.JSX.Element {
           </div>
         )}
       </main>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        actions={commandActions}
+      />
     </div>
   );
 }

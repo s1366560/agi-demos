@@ -1,11 +1,23 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, Plug, Plus, RefreshCw, Save, Sliders, Trash2 } from 'lucide-react';
+import {
+  BookOpen,
+  FileCode2,
+  Plug,
+  Plus,
+  RefreshCw,
+  Save,
+  Sliders,
+  Trash2,
+  Zap,
+} from 'lucide-react';
 
 import { apiClient } from '@/services/apiClient';
 
 import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
+import type { ProjectRuleDto } from '@/generated/ProjectRuleDto';
 import type { SettingsNamespaceDto } from '@/generated/SettingsNamespaceDto';
 import type { SkillSummaryDto } from '@/generated/SkillSummaryDto';
+import type { TestLlmResponse } from '@/generated/TestLlmResponse';
 
 interface JsonSchemaProperty {
   type?: string;
@@ -18,8 +30,12 @@ export function McpSettingsPanel(): React.JSX.Element {
   const [servers, setServers] = useState<McpServerSummaryDto[]>([]);
   const [namespaces, setNamespaces] = useState<SettingsNamespaceDto[]>([]);
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
+  const [rules, setRules] = useState<ProjectRuleDto[]>([]);
   const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>({});
   const [status, setStatus] = useState<string | null>(null);
+  const [rescanBusy, setRescanBusy] = useState(false);
+  const [llmTesting, setLlmTesting] = useState(false);
+  const [llmProbe, setLlmProbe] = useState<TestLlmResponse | null>(null);
 
   const [mcpName, setMcpName] = useState('');
   const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http' | 'ws'>('stdio');
@@ -31,14 +47,16 @@ export function McpSettingsPanel(): React.JSX.Element {
 
   const load = useCallback(async () => {
     try {
-      const [srv, cfg, sk] = await Promise.all([
+      const [srv, cfg, sk, rl] = await Promise.all([
         apiClient.listMcpServers(),
         apiClient.listSettings(),
         apiClient.listSkills().catch(() => [] as SkillSummaryDto[]),
+        apiClient.listProjectRules().catch(() => [] as ProjectRuleDto[]),
       ]);
       setServers(srv);
       setNamespaces(cfg);
       setSkills(sk);
+      setRules(rl);
       const initialDrafts: Record<string, Record<string, unknown>> = {};
       for (const ns of cfg) {
         initialDrafts[ns.namespace] = { ...ns.current_value };
@@ -70,6 +88,44 @@ export function McpSettingsPanel(): React.JSX.Element {
       setStatus(`Updated "${namespace}" live without restart.`);
     } catch (err) {
       setStatus(`Update failed: ${String(err)}`);
+    }
+  };
+
+  const handleRescanWorkspace = async (): Promise<void> => {
+    setRescanBusy(true);
+    try {
+      const res = await apiClient.reloadWorkspaceExtensions();
+      setStatus(
+        `Workspace rescanned: ${res.skills_count} skills, ${res.workflows_count} workflows, ${res.rules_count} project rules.`,
+      );
+      await load();
+    } catch (err) {
+      setStatus(`Workspace rescan failed: ${String(err)}`);
+    } finally {
+      setRescanBusy(false);
+    }
+  };
+
+  const handleTestLlm = async (): Promise<void> => {
+    const llm = drafts.llm ?? {};
+    setLlmTesting(true);
+    try {
+      const res = await apiClient.testLlmConnection({
+        provider: String(llm.provider ?? 'local'),
+        base_url: llm.base_url ? String(llm.base_url) : null,
+        model: llm.model ? String(llm.model) : null,
+        api_key: llm.api_key ? String(llm.api_key) : null,
+      });
+      setLlmProbe(res);
+      setStatus(
+        res.ok
+          ? `LLM connection OK (${res.latency_ms}ms): ${res.message}`
+          : `LLM probe failed: ${res.message}`,
+      );
+    } catch (err) {
+      setStatus(`LLM probe error: ${String(err)}`);
+    } finally {
+      setLlmTesting(false);
     }
   };
 
@@ -137,6 +193,42 @@ export function McpSettingsPanel(): React.JSX.Element {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {status && <div className="pill ok">{status}</div>}
+
+      <div className="card">
+        <div className="card-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <FileCode2 size={15} />
+            Project Rules (AGENTS.md / .agistack/rules)
+          </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <span className="pill">{rules.length} active</span>
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: '4px 9px', fontSize: 12 }}
+              disabled={rescanBusy}
+              onClick={() => void handleRescanWorkspace()}
+              title="Hot-reload SKILL.md, workflows, and AGENTS.md project rules without restart"
+            >
+              <RefreshCw size={12} />
+              {rescanBusy ? 'Scanning...' : 'Rescan Workspace'}
+            </button>
+          </div>
+        </div>
+        {rules.length === 0 ? (
+          <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+            No workspace rule files detected. Add `AGENTS.md` or `.agistack/rules/*.md` for automatic KV-cached system guidance.
+          </div>
+        ) : (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {rules.map((r) => (
+              <span key={r.path} className="pill ok" title={r.path}>
+                {r.name} ({r.byte_len} B)
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="card">
         <div className="card-title">
@@ -389,7 +481,7 @@ export function McpSettingsPanel(): React.JSX.Element {
                 );
               })}
 
-              <div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <button
                   type="button"
                   className="btn primary"
@@ -398,7 +490,58 @@ export function McpSettingsPanel(): React.JSX.Element {
                   <Save size={14} />
                   Apply Live
                 </button>
+                {ns.namespace === 'llm' && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={llmTesting}
+                    onClick={() => void handleTestLlm()}
+                  >
+                    <Zap size={14} />
+                    {llmTesting ? 'Probing...' : 'Test Connection'}
+                  </button>
+                )}
               </div>
+
+              {ns.namespace === 'llm' && llmProbe && (
+                <div
+                  data-testid="llm-probe-result"
+                  style={{
+                    padding: 8,
+                    borderRadius: 6,
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span className={llmProbe.ok ? 'pill ok' : 'pill err'}>
+                      {llmProbe.ok ? `OK · ${llmProbe.latency_ms}ms` : 'FAILED'}
+                    </span>
+                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      {llmProbe.message}
+                    </span>
+                  </div>
+                  {llmProbe.available_models.length > 0 && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {llmProbe.available_models.slice(0, 12).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className="btn"
+                          style={{ padding: '2px 7px', fontSize: 11 }}
+                          onClick={() => updateField('llm', 'model', m)}
+                          title={`Select model ${m}`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}

@@ -22,18 +22,21 @@ export function SchedulesPanel(): React.JSX.Element {
   const [wfPrompt, setWfPrompt] = useState('');
   const [wfGate, setWfGate] = useState(false);
   const [lastRun, setLastRun] = useState<WorkflowRunDto | null>(null);
+  const [recentRuns, setRecentRuns] = useState<WorkflowRunDto[]>([]);
   const [runningWfId, setRunningWfId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       setError(null);
-      const [scheds, wfs] = await Promise.all([
+      const [scheds, wfs, runs] = await Promise.all([
         apiClient.listSchedules('default'),
         apiClient.listWorkflows().catch(() => [] as WorkflowSummaryDto[]),
+        apiClient.listWorkflowRuns().catch(() => [] as WorkflowRunDto[]),
       ]);
       setSchedules(scheds);
       setWorkflows(wfs);
+      setRecentRuns(runs);
     } catch (err) {
       setError(String(err));
     }
@@ -117,6 +120,7 @@ export function SchedulesPanel(): React.JSX.Element {
       setError(null);
       const res = await apiClient.runWorkflow(id, { session_id: sid });
       setLastRun(res);
+      setRecentRuns((prev) => [res, ...prev.filter((r) => r.run_id !== res.run_id)].slice(0, 20));
     } catch (err) {
       setError(String(err));
     } finally {
@@ -316,6 +320,35 @@ export function SchedulesPanel(): React.JSX.Element {
             {lastRun.steps.map((st, idx) => (
               <div key={`${st.step_id}-${idx}`} className="mono" style={{ fontSize: 12 }}>
                 [{st.status}] {st.step_id} ({st.kind}): {st.output}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {recentRuns.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600 }}>
+              Persisted Run History ({recentRuns.length})
+            </div>
+            {recentRuns.slice(0, 8).map((run) => (
+              <div
+                key={run.run_id}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '6px 10px',
+                  borderRadius: 6,
+                  background: 'var(--bg-elevated)',
+                  fontSize: 12,
+                }}
+              >
+                <span className="mono">
+                  {run.workflow_id} · {run.session_id} · {run.steps.length} steps
+                </span>
+                <span className={run.status === 'completed' ? 'pill ok' : 'pill warn'}>
+                  {run.status}
+                </span>
               </div>
             ))}
           </div>

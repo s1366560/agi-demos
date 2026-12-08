@@ -19,7 +19,9 @@ import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
 import type { PermissionPresetDto } from '@/generated/PermissionPresetDto';
 import type { PlanDocumentDto } from '@/generated/PlanDocumentDto';
 import type { PresetSummaryDto } from '@/generated/PresetSummaryDto';
+import type { ProjectRuleDto } from '@/generated/ProjectRuleDto';
 import type { RegisterWorkflowRequest } from '@/generated/RegisterWorkflowRequest';
+import type { RenameSessionRequest } from '@/generated/RenameSessionRequest';
 import type { ResolveApprovalRequest } from '@/generated/ResolveApprovalRequest';
 import type { RevertFileRequest } from '@/generated/RevertFileRequest';
 import type { RunWorkflowRequest } from '@/generated/RunWorkflowRequest';
@@ -31,18 +33,23 @@ import type { SessionEventDto } from '@/generated/SessionEventDto';
 import type { SessionLineageDto } from '@/generated/SessionLineageDto';
 import type { SessionSearchHitDto } from '@/generated/SessionSearchHitDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
+import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 import type { SettingsNamespaceDto } from '@/generated/SettingsNamespaceDto';
 import type { SkillSummaryDto } from '@/generated/SkillSummaryDto';
 import type { SteerRequest } from '@/generated/SteerRequest';
 import type { TerminalClientFrame } from '@/generated/TerminalClientFrame';
 import type { TerminalServerFrame } from '@/generated/TerminalServerFrame';
 import type { TerminalSessionDto } from '@/generated/TerminalSessionDto';
+import type { TestLlmRequest } from '@/generated/TestLlmRequest';
+import type { TestLlmResponse } from '@/generated/TestLlmResponse';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { ToggleSkillRequest } from '@/generated/ToggleSkillRequest';
 import type { UploadAttachmentRequest } from '@/generated/UploadAttachmentRequest';
 import type { WorkflowRunDto } from '@/generated/WorkflowRunDto';
 import type { WorkflowSummaryDto } from '@/generated/WorkflowSummaryDto';
 import type { WorkspaceChangeDto } from '@/generated/WorkspaceChangeDto';
+import type { WorkspaceFileEntryDto } from '@/generated/WorkspaceFileEntryDto';
+import type { WorkspaceReloadResponse } from '@/generated/WorkspaceReloadResponse';
 import type { WorktreeDto } from '@/generated/WorktreeDto';
 
 const API_BASE = '/api/v1';
@@ -334,6 +341,46 @@ export const apiClient = {
       `${API_BASE}/settings/${encodeURIComponent(namespace)}`,
       { method: 'PUT', body: JSON.stringify(value) },
     ),
+
+  listSessionSummaries: (): Promise<SessionSummaryDto[]> =>
+    requestJson<SessionSummaryDto[]>(`${API_BASE}/sessions/meta`),
+
+  renameSession: (
+    sessionId: string,
+    req: RenameSessionRequest,
+  ): Promise<{ session_id: string; title: string; updated: boolean }> =>
+    requestJson<{ session_id: string; title: string; updated: boolean }>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'PATCH', body: JSON.stringify(req) },
+    ),
+
+  deleteSession: (sessionId: string): Promise<{ session_id: string; deleted: boolean }> =>
+    requestJson<{ session_id: string; deleted: boolean }>(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' },
+    ),
+
+  searchWorkspaceFiles: (q: string, limit = 20): Promise<WorkspaceFileEntryDto[]> => {
+    const params = new URLSearchParams({ q, limit: String(limit) });
+    return requestJson<WorkspaceFileEntryDto[]>(
+      `${API_BASE}/workspace/files?${params.toString()}`,
+    );
+  },
+
+  listProjectRules: (): Promise<ProjectRuleDto[]> =>
+    requestJson<ProjectRuleDto[]>(`${API_BASE}/workspace/rules`),
+
+  reloadWorkspaceExtensions: (): Promise<WorkspaceReloadResponse> =>
+    requestJson<WorkspaceReloadResponse>(`${API_BASE}/workspace/reload`, { method: 'POST' }),
+
+  listWorkflowRuns: (): Promise<WorkflowRunDto[]> =>
+    requestJson<WorkflowRunDto[]>(`${API_BASE}/workflows/runs`),
+
+  testLlmConnection: (req: TestLlmRequest): Promise<TestLlmResponse> =>
+    requestJson<TestLlmResponse>(`${API_BASE}/llm/test`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
 };
 
 export class AgiStackWsClient {
