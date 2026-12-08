@@ -1,1 +1,0 @@
-export { classifySessionTimelineWindowChange, isSessionTimelinePinnedToLatest, shouldFollowSessionTimeline, sessionTimelineFollowIntent, timelineScrollFrame, type SessionTimelineWindow, type SessionTimelineWindowChange, type SessionTimelineScrollSource } from '../../../../../packages/plugin-slots/src/ui/sessionTimelineScrollModel';

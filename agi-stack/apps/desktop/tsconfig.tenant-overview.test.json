@@ -1,9 +1,0 @@
-{
-  "extends": "./tsconfig.test.json",
-  "files": [
-    "../../../plugins/business/workspace/ui/desktop/tenant/tenantOverviewClient.ts",
-    "src/features/tenant/tenantOverviewHttpClient.ts",
-    "../../../plugins/business/workspace/ui/desktop/tenant/tenantOverviewPresentationModel.ts",
-    "../../../plugins/business/workspace/ui/desktop/tenant/tenantOverviewController.ts"
-  ]
-}

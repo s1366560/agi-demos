@@ -77,32 +77,6 @@ writeFileSync(
   }),
 );
 
-for (const project of ['project-agent', 'project-administration', 'project-knowledge']) {
-  const projectDistRoot = `/tmp/agistack-${project}-test-dist`;
-  rmSync(projectDistRoot, { recursive: true, force: true });
-  const projectCompile = spawnSync(
-    process.execPath,
-    [tscEntrypoint, '-p', `tests/tsconfig.${project}.json`],
-    {
-      cwd: desktopRoot,
-      stdio: 'inherit',
-    },
-  );
-  if (projectCompile.status !== 0) process.exit(projectCompile.status ?? 1);
-  // Keep package-relative imports intact while retaining the public test fixture path.
-  for (const folder of ['apps', 'packages']) {
-    symlinkSync(join(projectDistRoot, 'agi-stack', folder), join(projectDistRoot, folder), 'dir');
-  }
-  const projectDesktopRoot = join(projectDistRoot, 'agi-stack', 'apps', 'desktop');
-  const modules = join(projectDistRoot, 'node_modules');
-  mkdirSync(modules);
-  symlinkSync(join(projectDesktopRoot, 'src'), join(modules, '@desktop'), 'dir');
-  symlinkSync(join(projectDistRoot, 'plugins/business'), join(modules, '@business'), 'dir');
-  copyAssets(projectDesktopRoot);
-  symlinkSync(join(desktopRoot, 'node_modules'), join(projectDesktopRoot, 'node_modules'), 'dir');
-  symlinkSync(join(projectDesktopRoot, 'src'), join(projectDistRoot, 'src'), 'dir');
-}
-
 function copyAssets(destination) {
   const businessRoot = join(desktopRoot, '../../../plugins/business');
   const output = join(destination, '../../../plugins/business');

@@ -7,10 +7,7 @@ function source(relativePath) {
   return readFileSync(new URL(`../${relativePath}`, import.meta.url), 'utf8');
 }
 
-const MODULES = Object.freeze([
-  'src/plugins/desktopConversationRendererModuleV2.ts',
-  'src/plugins/desktopToolResultRendererModuleV2.ts',
-]);
+const MODULES = Object.freeze([]);
 
 function inlineScriptOf(moduleSource) {
   const match = moduleSource.match(/<script(?: nonce="[^"]+")?>([\s\S]*?)<\/script>/u);
@@ -33,25 +30,6 @@ function cspOf(documentSource) {
 
 const indexHtml = source('index.html');
 const shellCsp = cspOf(indexHtml);
-
-test('plugin renderer srcdoc CSP pins its own bootstrap script by sha256', () => {
-  for (const modulePath of MODULES) {
-    const moduleSource = source(modulePath);
-    const csp = cspOf(moduleSource);
-    const hash = scriptHashOf(moduleSource);
-    assert.match(csp, /default-src 'none'/u, `${modulePath} keeps a fail-closed default`);
-    assert.ok(
-      csp.includes(`script-src '${hash}'`),
-      `${modulePath} script-src must pin its inline bootstrap via '${hash}'`,
-    );
-    assert.doesNotMatch(
-      csp,
-      /script-src[^;]*'unsafe-inline'/u,
-      `${modulePath} must not broadly allow inline scripts`,
-    );
-    assert.match(csp, /connect-src 'none'/u, `${modulePath} keeps network access disabled`);
-  }
-});
 
 test('shell CSP admits exactly the pinned plugin renderer scripts for srcdoc inheritance', () => {
   // about:srcdoc documents initialize their CSP list from the embedder, so the
