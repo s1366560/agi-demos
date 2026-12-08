@@ -617,6 +617,15 @@ impl<H: LoopHookPort> LoopHookPort for CompactionLoopHook<H> {
         self.inner.on_stream_frame(frame);
     }
 
+    async fn on_after_tool_batch(
+        &self,
+        session: &mut SessionLog,
+        turn: u32,
+        step: u32,
+    ) -> CoreResult<()> {
+        self.inner.on_after_tool_batch(session, turn, step).await
+    }
+
     async fn on_request_error(
         &self,
         session: &mut SessionLog,

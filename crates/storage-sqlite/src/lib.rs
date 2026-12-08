@@ -2,6 +2,7 @@
 //! AGI Stack desktop and local headless profiles.
 
 pub mod memory_graph;
+pub mod schedule_store;
 pub mod schema;
 pub mod session_store;
 pub mod spill_store;
@@ -13,6 +14,7 @@ use agistack_core::ports::{CoreError, CoreResult};
 use rusqlite::Connection;
 
 pub use memory_graph::{SqliteGraphStore, SqliteMemoryStore, SqliteVectorIndex};
+pub use schedule_store::{SqliteScheduleStore, StoredScheduleRow};
 pub use session_store::{SessionSearchHit, SqliteSessionHeader, SqliteSessionStore};
 pub use spill_store::SqliteSpillStore;
 
@@ -67,6 +69,10 @@ impl SqliteStore {
 
     pub fn graph(&self) -> SqliteGraphStore {
         SqliteGraphStore::new(Arc::clone(&self.conn))
+    }
+
+    pub fn schedules(&self) -> SqliteScheduleStore {
+        SqliteScheduleStore::new(Arc::clone(&self.conn))
     }
 }
 

@@ -291,6 +291,7 @@ pub struct ToolPipelineOutcome {
     pub meta: Option<Value>,
 }
 
+#[derive(Clone)]
 pub struct ToolExecutionPipeline {
     pre_policies: Vec<Arc<dyn PreExecutePolicy>>,
     guards: Vec<Arc<dyn ToolGuard>>,

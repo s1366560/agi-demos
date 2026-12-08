@@ -434,6 +434,17 @@ impl SessionPersistencePort for SqliteSessionStore {
         Ok(events)
     }
 
+    async fn fork_session_zero_copy(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        inherited_event_count: u64,
+        now_ms: u64,
+    ) -> CoreResult<bool> {
+        self.fork_session(parent_id, child_id, inherited_event_count, now_ms as i64)?;
+        Ok(true)
+    }
+
     async fn list_session_ids(&self) -> CoreResult<Vec<String>> {
         let conn = self
             .conn

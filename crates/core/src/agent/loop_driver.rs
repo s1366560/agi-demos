@@ -91,6 +91,17 @@ pub trait LoopHookPort: Send + Sync {
         Ok(StepErrorRecovery::Fail)
     }
 
+    /// Invoked immediately after a step's tool batch finishes and before `StepEnd`
+    /// (enables in-step `ToolPtcDispatch` persistence before `TurnEnd`).
+    async fn on_after_tool_batch(
+        &self,
+        _session: &mut SessionLog,
+        _turn: u32,
+        _step: u32,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+
     /// Return `Some(injected_prompt)` to prevent turn completion and request another step.
     async fn on_turn_stopping(
         &self,
@@ -764,6 +775,7 @@ impl<'a> AgentLoopDriver<'a> {
                         }
                     }
                 }
+                self.hooks.on_after_tool_batch(session, turn, step).await?;
             }
 
             session.append(

@@ -3,188 +3,66 @@
 //! two-stage compaction, and 3-frame canonical broadcast events.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, Weak};
+use std::time::Duration;
 
 use agistack_core::agent::compaction::CompactionSummarizerPort;
 use agistack_core::agent::compaction_seam::{
-    AnchoredTokenMeter, CompactionLoopHook, CompactionPolicy, CompactionSeam,
-    ExtractiveCompactionSummarizer, PrefixReusingLlmSummarizer, SyncedSessionJournal,
+    AnchoredTokenMeter, CompactionLoopHook, CompactionSeam, ExtractiveCompactionSummarizer,
+    PrefixReusingLlmSummarizer, SyncedSessionJournal,
 };
 use agistack_core::agent::doom_loop::{CostBudget, SupervisorPort};
 use agistack_core::agent::loop_driver::{
-    AgentLoopDriver, LoopCancellation, LoopHookPort, LoopTurnResult, PreStepAdmission,
-    StepErrorRecovery, SurfaceModelPort,
+    AgentLoopDriver, LoopCancellation, LoopTurnResult, SurfaceModelPort,
 };
 use agistack_core::agent::projections::{
-    enqueue_session_input, AssistantStreamFrame, SessionProjectionRegistry,
-    SessionProjectionsSnapshot,
+    enqueue_session_input, SessionProjectionRegistry, SessionProjectionsSnapshot,
 };
-use agistack_core::agent::ptc::{record_ptc_dispatches, PtcRuntimePort};
+use agistack_core::agent::ptc::PtcRuntimePort;
 use agistack_core::agent::session::{
-    ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionEventEnvelope,
-    SessionEventPayload, SessionHeader, SessionLog, SessionPersistencePort, SurfaceOp,
+    ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionEventPayload,
+    SessionHeader, SessionLog, SessionPersistencePort, SurfaceOp,
 };
 use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
-use agistack_core::ports::{Clock, CoreError, CoreResult, ToolHost};
+use agistack_core::ports::{CoreError, CoreResult, ToolHost};
+use agistack_runtime::Volatile;
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Mutex};
 use uuid::Uuid;
 
 use crate::composite_tools::CompositeToolHost;
+use crate::guards::{
+    ApprovalDecision, ApprovalLedger, PendingApproval, PermissionPreset, PermissionPresetPolicy,
+    RepeatToolReminderPolicy, TimeoutAroundMiddleware,
+};
 use crate::orchestration::{GoalService, JobsService, OrchestrationTools, ScheduleService};
 use crate::preset::{AgentPreset, PresetCatalog};
+use crate::runtime_types::{BroadcastLoopHook, SessionSlot, SystemClock};
+use crate::subagent_tools::{CoordinationTools, SubagentRunnerPort, SubagentSpawnOutcome};
+use crate::supervisor::LlmSupervisor;
 
-/// The ONLY 3 canonical wire event frames emitted by the unified AGI Stack harness
-/// (zero legacy 171-event `ws_compat` bridge).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "wire", rename_all = "snake_case")]
-pub enum HarnessEvent {
-    SessionEvent {
-        session_id: String,
-        event: SessionEventEnvelope,
-    },
-    StreamFrame {
-        session_id: String,
-        frame: AssistantStreamFrame,
-    },
-    Projection {
-        session_id: String,
-        snapshot: SessionProjectionsSnapshot,
-    },
-}
+pub use crate::runtime_types::{HarnessConfig, HarnessEvent};
 
-struct SystemClock;
-impl Clock for SystemClock {
-    fn now_ms(&self) -> i64 {
-        chrono::Utc::now().timestamp_millis()
-    }
-}
-
-/// Configuration for [`HarnessRuntime`].
-#[derive(Debug, Clone)]
-pub struct HarnessConfig {
-    pub default_provider: String,
-    pub default_model: String,
-    pub default_preset_id: String,
-    pub max_steps_per_turn: u32,
-    pub max_parallel_tool_calls: usize,
-    pub compaction: CompactionPolicy,
-    pub use_llm_compaction_summarizer: bool,
-    pub concurrency_safe_tools: Vec<String>,
-}
-
-impl Default for HarnessConfig {
-    fn default() -> Self {
-        Self {
-            default_provider: "openai".into(),
-            default_model: "gpt-4o".into(),
-            default_preset_id: "builtin:all-access".into(),
-            max_steps_per_turn: 32,
-            max_parallel_tool_calls: 8,
-            compaction: CompactionPolicy::default(),
-            use_llm_compaction_summarizer: true,
-            concurrency_safe_tools: vec![
-                "read".into(),
-                "list".into(),
-                "glob".into(),
-                "grep".into(),
-                "lsp".into(),
-                "goal_get".into(),
-                "jobs_list".into(),
-                "schedule_list".into(),
-                "memory_search".into(),
-                "graph_query".into(),
-            ],
-        }
-    }
-}
-
-struct SessionSlot {
-    lock: Arc<Mutex<()>>,
-    cancel: Arc<Mutex<Option<LoopCancellation>>>,
-    last_reminder_hash: Arc<Mutex<Option<String>>>,
-}
-
-impl SessionSlot {
-    fn new() -> Self {
-        Self {
-            lock: Arc::new(Mutex::new(())),
-            cancel: Arc::new(Mutex::new(None)),
-            last_reminder_hash: Arc::new(Mutex::new(None)),
-        }
-    }
-}
-
-struct BroadcastLoopHook {
-    session_id: String,
-    tx: broadcast::Sender<HarnessEvent>,
-    goals: GoalService,
-    last_reminder_hash: Arc<Mutex<Option<String>>>,
-    composite: Arc<CompositeToolHost>,
+struct WeakHarnessSubagentRunner {
+    runtime: Weak<HarnessRuntime>,
 }
 
 #[async_trait]
-impl LoopHookPort for BroadcastLoopHook {
-    async fn on_pre_step(&self, _session: &SessionLog, _turn: u32, _step: u32) -> PreStepAdmission {
-        PreStepAdmission::Enter
-    }
-
-    async fn on_before_model(
+impl SubagentRunnerPort for WeakHarnessSubagentRunner {
+    async fn spawn_child(
         &self,
-        session: &mut SessionLog,
-        _turn: u32,
-        _step: u32,
-    ) -> CoreResult<()> {
-        // Sync durable snapshot into CompositeToolHost for spill_read/grep authorization.
-        self.composite.update_session_snapshot(session.clone());
-
-        // Emit change-only trailing `<system-reminder>` when active goal changes
-        // (keeps leading SystemMessage prefix 100% immutable for KV cache reuse).
-        if let Some(goal) = self.goals.get_goal(&self.session_id) {
-            let rendered = format!(
-                "<system-reminder>\nActive Goal: {}\nAcceptance Criteria: {}\n</system-reminder>",
-                goal.title,
-                goal.acceptance_criteria.join("; ")
-            );
-            let mut guard = self.last_reminder_hash.lock().await;
-            if guard.as_deref() != Some(rendered.as_str()) {
-                *guard = Some(rendered.clone());
-                session.append(
-                    SessionEventPayload::UserMessage {
-                        message_id: format!("reminder-{}", Uuid::new_v4()),
-                        content: vec![ContentBlock::Text { text: rendered }],
-                        source: MessageSource::Injected {
-                            producer: "runtime_reminder".into(),
-                        },
-                    },
-                    chrono::Utc::now().timestamp_millis().max(0) as u64,
-                    Some(SurfaceOp::Append),
-                    vec![],
-                    "harness-v2",
-                    false,
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    fn on_stream_frame(&self, frame: &AssistantStreamFrame) {
-        let _ = self.tx.send(HarnessEvent::StreamFrame {
-            session_id: self.session_id.clone(),
-            frame: frame.clone(),
-        });
-    }
-
-    async fn on_request_error(
-        &self,
-        _session: &mut SessionLog,
-        _turn: u32,
-        _step: u32,
-        _error: &CoreError,
-    ) -> CoreResult<StepErrorRecovery> {
-        Ok(StepErrorRecovery::Fail)
+        parent_session_id: &str,
+        prompt: &str,
+        preset_id: Option<&str>,
+        next_depth: u32,
+    ) -> CoreResult<SubagentSpawnOutcome> {
+        let rt = self
+            .runtime
+            .upgrade()
+            .ok_or_else(|| CoreError::Tool("harness runtime dropped".into()))?;
+        rt.spawn_subagent_turn(parent_session_id, prompt, preset_id, next_depth)
+            .await
     }
 }
 
@@ -192,10 +70,15 @@ impl LoopHookPort for BroadcastLoopHook {
 pub struct HarnessRuntime {
     config: HarnessConfig,
     persistence: Arc<dyn SessionPersistencePort>,
-    model: Arc<dyn SurfaceModelPort>,
+    model: Arc<Volatile<Arc<dyn SurfaceModelPort>>>,
+    provider_model: Arc<Volatile<(String, String)>>,
+    use_llm_compaction: Arc<Volatile<bool>>,
+    permission_preset: Arc<Volatile<PermissionPreset>>,
+    tool_timeout_ms: Arc<Volatile<u64>>,
+    approvals: ApprovalLedger,
     spill: Option<Arc<dyn SpillStorePort>>,
     ptc: Option<Arc<dyn PtcRuntimePort>>,
-    supervisor: Option<Arc<dyn SupervisorPort>>,
+    supervisor: Arc<Volatile<Option<Arc<dyn SupervisorPort>>>>,
     tool_providers: Vec<Arc<dyn ToolHost>>,
     pipeline: Arc<ToolExecutionPipeline>,
     presets: Arc<PresetCatalog>,
@@ -204,6 +87,7 @@ pub struct HarnessRuntime {
     schedules: ScheduleService,
     events_tx: broadcast::Sender<HarnessEvent>,
     slots: Mutex<BTreeMap<String, Arc<SessionSlot>>>,
+    self_weak: RwLock<Weak<Self>>,
 }
 
 impl HarnessRuntime {
@@ -213,21 +97,59 @@ impl HarnessRuntime {
         model: Arc<dyn SurfaceModelPort>,
     ) -> Self {
         let (events_tx, _) = broadcast::channel(2048);
+        let provider_model = Arc::new(Volatile::new((
+            config.default_provider.clone(),
+            config.default_model.clone(),
+        )));
+        let use_llm_compaction = Arc::new(Volatile::new(config.use_llm_compaction_summarizer));
+        let permission_preset = Arc::new(Volatile::new(config.default_permission_preset));
+        let tool_timeout_ms = Arc::new(Volatile::new(config.default_tool_timeout_ms));
+        let approvals = ApprovalLedger::new();
+
+        let mut base_pipeline = ToolExecutionPipeline::new(SpillPolicyConfig::default());
+        attach_guardrails(
+            &mut base_pipeline,
+            Arc::clone(&permission_preset),
+            approvals.clone(),
+            Arc::clone(&tool_timeout_ms),
+        );
+
         Self {
             config,
             persistence,
-            model,
+            model: Arc::new(Volatile::new(model)),
+            provider_model,
+            use_llm_compaction,
+            permission_preset,
+            tool_timeout_ms,
+            approvals,
             spill: None,
             ptc: None,
-            supervisor: None,
+            supervisor: Arc::new(Volatile::new(None)),
             tool_providers: Vec::new(),
-            pipeline: Arc::new(ToolExecutionPipeline::new(SpillPolicyConfig::default())),
+            pipeline: Arc::new(base_pipeline),
             presets: Arc::new(PresetCatalog::builtin_default()),
             goals: GoalService::new(),
             jobs: JobsService::new(),
             schedules: ScheduleService::new(),
             events_tx,
             slots: Mutex::new(BTreeMap::new()),
+            self_weak: RwLock::new(Weak::new()),
+        }
+    }
+
+    /// Wrap this runtime in an `Arc` and register its weak back-reference so
+    /// `spawn_subagent` can launch isolated child sessions without cyclic `Arc`s.
+    pub fn into_arc(self) -> Arc<Self> {
+        let arc = Arc::new(self);
+        arc.bind_self();
+        arc
+    }
+
+    /// Register an existing `Arc<HarnessRuntime>`'s weak handle for subagent spawning.
+    pub fn bind_self(self: &Arc<Self>) {
+        if let Ok(mut guard) = self.self_weak.write() {
+            *guard = Arc::downgrade(self);
         }
     }
 
@@ -241,8 +163,8 @@ impl HarnessRuntime {
         self
     }
 
-    pub fn with_supervisor(mut self, supervisor: Arc<dyn SupervisorPort>) -> Self {
-        self.supervisor = Some(supervisor);
+    pub fn with_supervisor(self, supervisor: Arc<dyn SupervisorPort>) -> Self {
+        self.supervisor.set(Some(supervisor));
         self
     }
 
@@ -252,13 +174,86 @@ impl HarnessRuntime {
     }
 
     pub fn with_pipeline(mut self, pipeline: Arc<ToolExecutionPipeline>) -> Self {
-        self.pipeline = pipeline;
+        let mut next = (*pipeline).clone();
+        attach_guardrails(
+            &mut next,
+            Arc::clone(&self.permission_preset),
+            self.approvals.clone(),
+            Arc::clone(&self.tool_timeout_ms),
+        );
+        self.pipeline = Arc::new(next);
         self
     }
 
     pub fn with_presets(mut self, presets: Arc<PresetCatalog>) -> Self {
         self.presets = presets;
         self
+    }
+
+    pub fn with_schedules(mut self, schedules: ScheduleService) -> Self {
+        self.schedules = schedules;
+        self
+    }
+
+    /// Live hot-swap of active model provider, compaction summarizer mode, and
+    /// Agent-First `LlmSupervisor` without restarting the host process.
+    pub fn rebind_model(
+        &self,
+        provider: impl Into<String>,
+        model_name: impl Into<String>,
+        model: Arc<dyn SurfaceModelPort>,
+        enable_llm_intelligence: bool,
+    ) {
+        let provider = provider.into();
+        let model_name = model_name.into();
+        self.model.set(Arc::clone(&model));
+        self.provider_model
+            .set((provider.clone(), model_name.clone()));
+        self.use_llm_compaction.set(enable_llm_intelligence);
+        if enable_llm_intelligence {
+            let header = EpochHeader {
+                provider,
+                model: model_name,
+                reasoning_effort: None,
+                max_tokens: Some(512),
+                tool_names: vec!["submit_supervisor_verdict".into()],
+            };
+            self.supervisor.set(Some(Arc::new(LlmSupervisor::new(
+                "runtime-supervisor",
+                model,
+                header,
+            ))));
+        } else {
+            self.supervisor.set(None);
+        }
+    }
+
+    pub fn current_provider_model(&self) -> (String, String) {
+        self.provider_model.get().as_ref().clone()
+    }
+
+    pub fn permission_preset(&self) -> PermissionPreset {
+        *self.permission_preset.get()
+    }
+
+    pub fn set_permission_preset(&self, preset: PermissionPreset) {
+        self.permission_preset.set(preset);
+    }
+
+    pub fn tool_timeout_ms(&self) -> u64 {
+        *self.tool_timeout_ms.get()
+    }
+
+    pub fn set_tool_timeout_ms(&self, timeout_ms: u64) {
+        self.tool_timeout_ms.set(timeout_ms.clamp(50, 300_000));
+    }
+
+    pub fn approvals(&self) -> &ApprovalLedger {
+        &self.approvals
+    }
+
+    pub fn list_pending_approvals(&self, session_id: &str) -> Vec<PendingApproval> {
+        self.approvals.list_pending(session_id)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<HarnessEvent> {
@@ -279,6 +274,44 @@ impl HarnessRuntime {
 
     pub fn schedules(&self) -> &ScheduleService {
         &self.schedules
+    }
+
+    /// Spawn a background scheduler ticker that polls due schedules and dispatches
+    /// scheduled turns into their owning sessions. Exits automatically when the
+    /// `Arc<HarnessRuntime>` is dropped.
+    pub fn start_scheduler_loop(
+        self: &Arc<Self>,
+        poll_interval: Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(poll_interval);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let Some(rt) = weak.upgrade() else {
+                    break;
+                };
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                for sched in rt.schedules.due_schedules(now_ms) {
+                    if rt.schedules.mark_fired(&sched.id, now_ms).is_none() {
+                        continue;
+                    }
+                    let rt_clone = Arc::clone(&rt);
+                    let session_id = sched.scope_id.clone();
+                    let prompt = format!("[Scheduled Trigger: {}]\n{}", sched.title, sched.prompt);
+                    tokio::spawn(async move {
+                        if let Err(err) = rt_clone.send_message(&session_id, &prompt, None).await {
+                            tracing::warn!(
+                                session_id = %session_id,
+                                error = %err,
+                                "scheduled turn dispatch failed"
+                            );
+                        }
+                    });
+                }
+            }
+        })
     }
 
     async fn slot_for(&self, session_id: &str) -> Arc<SessionSlot> {
@@ -321,27 +354,101 @@ impl HarnessRuntime {
         SessionProjectionRegistry::project(&log)
     }
 
-    /// Fork an existing session at its last closed turn boundary.
+    /// Fork an existing session at its last closed turn boundary using O(1)
+    /// zero-copy segment sharing whenever the persistence backend supports it.
     pub async fn fork_session(&self, parent_id: &str, child_id: &str) -> CoreResult<SessionLog> {
+        self.fork_session_at(parent_id, child_id, None).await
+    }
+
+    async fn fork_session_at(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        boundary_seq: Option<u64>,
+    ) -> CoreResult<SessionLog> {
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let mut parent = self.load_session(parent_id).await?;
-        let child = parent.fork(child_id, None, now_ms)?;
-        self.persistence
-            .write_header(&SessionHeader {
-                session_id: child_id.to_string(),
-                format_version: 3,
-                parent_session_id: Some(parent_id.to_string()),
-                inherited_event_count: child.inherited_event_count(),
-                agent_preset: None,
-                title: None,
-                created_at_ms: now_ms,
-                updated_at_ms: now_ms,
-            })
-            .await?;
-        self.persistence
-            .append_events(child_id, child.events())
-            .await?;
+        let child = parent.fork(child_id, boundary_seq, now_ms)?;
+        let inherited = child.inherited_event_count();
+
+        if self
+            .persistence
+            .fork_session_zero_copy(parent_id, child_id, inherited, now_ms)
+            .await?
+        {
+            // Append only the newly seeded tail event(s) past the shared prefix.
+            let tail = &child.events()[inherited as usize..];
+            if !tail.is_empty() {
+                self.persistence.append_events(child_id, tail).await?;
+            }
+        } else {
+            self.persistence
+                .write_header(&SessionHeader {
+                    session_id: child_id.to_string(),
+                    format_version: 3,
+                    parent_session_id: Some(parent_id.to_string()),
+                    inherited_event_count: inherited,
+                    agent_preset: None,
+                    title: None,
+                    created_at_ms: now_ms,
+                    updated_at_ms: now_ms,
+                })
+                .await?;
+            self.persistence
+                .append_events(child_id, child.events())
+                .await?;
+        }
         Ok(child)
+    }
+
+    /// Resolve a pending HITL approval or `ask_user` prompt and resume execution.
+    pub async fn resolve_approval(
+        &self,
+        session_id: &str,
+        call_id: &str,
+        decision: ApprovalDecision,
+    ) -> CoreResult<LoopTurnResult> {
+        let pending = self
+            .approvals
+            .take_pending(session_id, call_id)
+            .ok_or_else(|| {
+                CoreError::Tool(format!(
+                    "no pending approval '{call_id}' for session '{session_id}'"
+                ))
+            })?;
+
+        let continuation = match decision {
+            ApprovalDecision::ApproveOnce => {
+                self.approvals.grant_once_fingerprint(
+                    session_id,
+                    &pending.tool_name,
+                    &pending.raw_arguments,
+                );
+                format!(
+                    "[HITL Approved Once] User approved tool '{}' (call_id={}) with arguments {}. Proceed to execute it now.",
+                    pending.tool_name, pending.call_id, pending.raw_arguments
+                )
+            }
+            ApprovalDecision::ApproveSession => {
+                self.approvals
+                    .grant_session_tool(session_id, &pending.tool_name);
+                format!(
+                    "[HITL Approved Session] User approved tool '{}' (call_id={}) for the rest of this session. Proceed now.",
+                    pending.tool_name, pending.call_id
+                )
+            }
+            ApprovalDecision::Deny { reason } => {
+                format!(
+                    "[HITL Denied] User denied tool '{}' (call_id={}): {}. Do not execute it; continue accordingly.",
+                    pending.tool_name, pending.call_id, reason
+                )
+            }
+            ApprovalDecision::Answer { text } => {
+                format!("[Human Answer to '{}'] {}", pending.reason, text)
+            }
+        };
+
+        self.send_message(session_id, &continuation, None).await
     }
 
     /// Enqueue a mid-turn `NextStep` steer message into a session.
@@ -374,6 +481,17 @@ impl HarnessRuntime {
         prompt: &str,
         preset_id: Option<&str>,
     ) -> CoreResult<LoopTurnResult> {
+        self.send_message_at_depth(session_id, prompt, preset_id, 0)
+            .await
+    }
+
+    async fn send_message_at_depth(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        preset_id: Option<&str>,
+        depth: u32,
+    ) -> CoreResult<LoopTurnResult> {
         let slot = self.slot_for(session_id).await;
         let _turn_guard = slot.lock.lock().await;
 
@@ -383,7 +501,7 @@ impl HarnessRuntime {
         }
 
         let result = self
-            .run_locked_turn(session_id, prompt, preset_id, &slot, &cancel)
+            .run_locked_turn(session_id, prompt, preset_id, depth, &slot, &cancel)
             .await;
 
         {
@@ -392,11 +510,82 @@ impl HarnessRuntime {
         result
     }
 
+    async fn spawn_subagent_turn(
+        &self,
+        parent_session_id: &str,
+        prompt: &str,
+        preset_id: Option<&str>,
+        next_depth: u32,
+    ) -> CoreResult<SubagentSpawnOutcome> {
+        let child_session_id = format!("sub-{}", &Uuid::new_v4().to_string()[..12]);
+        let resolved_preset = preset_id
+            .and_then(|id| self.presets.get(id))
+            .or_else(|| self.presets.get(&self.config.default_preset_id))
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| self.config.default_preset_id.clone());
+
+        let parent = self.load_session(parent_session_id).await?;
+        let last_closed = parent
+            .events()
+            .iter()
+            .rposition(|ev| matches!(ev.payload, SessionEventPayload::TurnEnd { .. }))
+            .map(|idx| idx as u64);
+
+        if let Some(boundary) = last_closed {
+            self.fork_session_at(parent_session_id, &child_session_id, Some(boundary))
+                .await?;
+        } else {
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let _ = self
+                .persistence
+                .write_header(&SessionHeader {
+                    session_id: child_session_id.clone(),
+                    format_version: 3,
+                    parent_session_id: Some(parent_session_id.to_string()),
+                    inherited_event_count: 0,
+                    agent_preset: Some(resolved_preset.clone()),
+                    title: Some(prompt.chars().take(80).collect()),
+                    created_at_ms: now_ms,
+                    updated_at_ms: now_ms,
+                })
+                .await;
+        }
+
+        let res = self
+            .send_message_at_depth(
+                &child_session_id,
+                prompt,
+                Some(&resolved_preset),
+                next_depth,
+            )
+            .await?;
+
+        let reason = match res.reason {
+            agistack_core::agent::session::TurnEndReason::Completed => "completed",
+            agistack_core::agent::session::TurnEndReason::Aborted => "aborted",
+            agistack_core::agent::session::TurnEndReason::Error => "error",
+            agistack_core::agent::session::TurnEndReason::MaxSteps => "max_steps",
+            agistack_core::agent::session::TurnEndReason::Refusal => "refusal",
+            agistack_core::agent::session::TurnEndReason::AwaitingHuman => "awaiting_human",
+        }
+        .to_string();
+
+        Ok(SubagentSpawnOutcome {
+            child_session_id,
+            preset_id: resolved_preset,
+            turn: res.turn,
+            steps_executed: res.steps_executed,
+            reason,
+            final_text: res.final_text,
+        })
+    }
+
     async fn run_locked_turn(
         &self,
         session_id: &str,
         prompt: &str,
         preset_id: Option<&str>,
+        depth: u32,
         slot: &SessionSlot,
         cancel: &LoopCancellation,
     ) -> CoreResult<LoopTurnResult> {
@@ -466,6 +655,25 @@ impl HarnessRuntime {
             .unwrap_or(0)
             + 1;
 
+        let spawner: Option<Arc<dyn SubagentRunnerPort>> = self
+            .self_weak
+            .read()
+            .ok()
+            .filter(|w| w.strong_count() > 0)
+            .map(|w| {
+                Arc::new(WeakHarnessSubagentRunner { runtime: w.clone() })
+                    as Arc<dyn SubagentRunnerPort>
+            });
+
+        let coordination = Arc::new(CoordinationTools::new(
+            session_id,
+            &session,
+            preset.can_spawn,
+            depth,
+            preset.max_spawn_depth,
+            spawner,
+        ));
+
         let mut composite =
             CompositeToolHost::new(session_id, session.clone(), Arc::clone(&self.pipeline))
                 .with_allowed_patterns(preset.allowed_tools.clone());
@@ -473,12 +681,14 @@ impl HarnessRuntime {
         for provider in &self.tool_providers {
             composite = composite.with_provider(Arc::clone(provider));
         }
-        composite = composite.with_provider(Arc::new(OrchestrationTools::new(
-            session_id,
-            self.goals.clone(),
-            self.jobs.clone(),
-            self.schedules.clone(),
-        )));
+        composite = composite
+            .with_provider(Arc::new(OrchestrationTools::new(
+                session_id,
+                self.goals.clone(),
+                self.jobs.clone(),
+                self.schedules.clone(),
+            )))
+            .with_provider(Arc::clone(&coordination) as Arc<dyn ToolHost>);
         if let Some(spill) = &self.spill {
             composite = composite.with_spill(Arc::clone(spill));
         }
@@ -495,29 +705,33 @@ impl HarnessRuntime {
             .collect();
         let tool_step = composite.build_tool_step(&safe_refs)?;
 
+        let current_model = Arc::clone(self.model.get().as_ref());
+        let (current_provider, current_default_model) = self.provider_model.get().as_ref().clone();
+        let current_supervisor = self.supervisor.get().as_ref().clone();
+        let current_use_llm_compaction = *self.use_llm_compaction.get();
+
         let model_name = if preset.model == "inherit" || preset.model.trim().is_empty() {
-            self.config.default_model.clone()
+            current_default_model
         } else {
             preset.model.clone()
         };
 
         let header = EpochHeader {
-            provider: self.config.default_provider.clone(),
-            model: model_name.clone(),
+            provider: current_provider,
+            model: model_name,
             reasoning_effort: None,
             max_tokens: preset.max_tokens,
             tool_names: tool_step.tool_names(),
         };
 
-        let summarizer: Arc<dyn CompactionSummarizerPort> =
-            if self.config.use_llm_compaction_summarizer {
-                Arc::new(PrefixReusingLlmSummarizer {
-                    model: Arc::clone(&self.model),
-                    header: header.clone(),
-                })
-            } else {
-                Arc::new(ExtractiveCompactionSummarizer)
-            };
+        let summarizer: Arc<dyn CompactionSummarizerPort> = if current_use_llm_compaction {
+            Arc::new(PrefixReusingLlmSummarizer {
+                model: Arc::clone(&current_model),
+                header: header.clone(),
+            })
+        } else {
+            Arc::new(ExtractiveCompactionSummarizer)
+        };
 
         let compaction_seam = Arc::new(CompactionSeam {
             policy: self.config.compaction.clone(),
@@ -537,6 +751,7 @@ impl HarnessRuntime {
             goals: self.goals.clone(),
             last_reminder_hash: Arc::clone(&slot.last_reminder_hash),
             composite: Arc::clone(&composite),
+            coordination: Arc::clone(&coordination),
         };
         let hook = CompactionLoopHook::new(
             broadcast_hook,
@@ -546,13 +761,13 @@ impl HarnessRuntime {
         );
 
         let driver = AgentLoopDriver {
-            model: self.model.as_ref(),
+            model: current_model.as_ref(),
             tools: composite.as_ref(),
             pipeline: self.pipeline.as_ref(),
             spill: self.spill.as_deref(),
             hooks: &hook,
             clock: &SystemClock,
-            supervisor: self.supervisor.as_deref(),
+            supervisor: current_supervisor.as_deref(),
             max_steps_per_turn: preset.max_iterations.min(self.config.max_steps_per_turn),
         };
 
@@ -569,17 +784,6 @@ impl HarnessRuntime {
                 "harness-v2",
             )
             .await;
-
-        // Flush any PTC audit records captured during this turn before persisting.
-        for (parent_call_id, records) in composite.drain_ptc_records() {
-            let _ = record_ptc_dispatches(
-                &mut session,
-                &parent_call_id,
-                &records,
-                chrono::Utc::now().timestamp_millis().max(0) as u64,
-                "harness-v2",
-            );
-        }
 
         // Sync already-flushed length (CompactionSeam may have flushed mid-turn) then persist tail.
         persisted_len = journal.persisted_len();
@@ -614,6 +818,17 @@ impl HarnessRuntime {
         }
         Ok(())
     }
+}
+
+fn attach_guardrails(
+    pipeline: &mut ToolExecutionPipeline,
+    preset: Arc<Volatile<PermissionPreset>>,
+    approvals: ApprovalLedger,
+    timeout_ms: Arc<Volatile<u64>>,
+) {
+    pipeline.add_pre_policy(Arc::new(PermissionPresetPolicy::new(preset, approvals)));
+    pipeline.add_around_middleware(Arc::new(TimeoutAroundMiddleware::new(timeout_ms)));
+    pipeline.add_post_policy(Arc::new(RepeatToolReminderPolicy::new(2)));
 }
 
 #[cfg(test)]

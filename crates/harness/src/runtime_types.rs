@@ -1,0 +1,219 @@
+//! Canonical harness wire events, runtime configuration, per-session locking
+//! slots, and in-step `BroadcastLoopHook` (extracted to keep `session_actor.rs`
+//! focused and concise).
+
+use std::sync::Arc;
+
+use agistack_core::agent::compaction_seam::CompactionPolicy;
+use agistack_core::agent::loop_driver::{
+    LoopCancellation, LoopHookPort, PreStepAdmission, StepErrorRecovery,
+};
+use agistack_core::agent::projections::{AssistantStreamFrame, SessionProjectionsSnapshot};
+use agistack_core::agent::ptc::record_ptc_dispatches;
+use agistack_core::agent::session::{
+    ContentBlock, MessageSource, SessionEventEnvelope, SessionEventPayload, SessionLog, SurfaceOp,
+};
+use agistack_core::ports::{Clock, CoreError, CoreResult};
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{broadcast, Mutex};
+use uuid::Uuid;
+
+use crate::composite_tools::CompositeToolHost;
+use crate::guards::PermissionPreset;
+use crate::orchestration::GoalService;
+use crate::subagent_tools::CoordinationTools;
+
+/// The ONLY 3 canonical wire event frames emitted by the unified AGI Stack harness
+/// (zero legacy 171-event `ws_compat` bridge).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "wire", rename_all = "snake_case")]
+pub enum HarnessEvent {
+    SessionEvent {
+        session_id: String,
+        event: SessionEventEnvelope,
+    },
+    StreamFrame {
+        session_id: String,
+        frame: AssistantStreamFrame,
+    },
+    Projection {
+        session_id: String,
+        snapshot: SessionProjectionsSnapshot,
+    },
+}
+
+pub(crate) struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_ms(&self) -> i64 {
+        chrono::Utc::now().timestamp_millis()
+    }
+}
+
+/// Configuration for [`crate::HarnessRuntime`].
+#[derive(Debug, Clone)]
+pub struct HarnessConfig {
+    pub default_provider: String,
+    pub default_model: String,
+    pub default_preset_id: String,
+    pub default_permission_preset: PermissionPreset,
+    pub default_tool_timeout_ms: u64,
+    pub max_steps_per_turn: u32,
+    pub max_parallel_tool_calls: usize,
+    pub compaction: CompactionPolicy,
+    pub use_llm_compaction_summarizer: bool,
+    pub concurrency_safe_tools: Vec<String>,
+}
+
+impl Default for HarnessConfig {
+    fn default() -> Self {
+        Self {
+            default_provider: "openai".into(),
+            default_model: "gpt-4o".into(),
+            default_preset_id: "builtin:all-access".into(),
+            default_permission_preset: PermissionPreset::FullAccess,
+            default_tool_timeout_ms: 30_000,
+            max_steps_per_turn: 32,
+            max_parallel_tool_calls: 8,
+            compaction: CompactionPolicy::default(),
+            use_llm_compaction_summarizer: true,
+            concurrency_safe_tools: vec![
+                "read".into(),
+                "list".into(),
+                "glob".into(),
+                "grep".into(),
+                "lsp".into(),
+                "goal_get".into(),
+                "jobs_list".into(),
+                "schedule_list".into(),
+                "team_task_list".into(),
+                "memory_search".into(),
+                "graph_query".into(),
+            ],
+        }
+    }
+}
+
+pub(crate) struct SessionSlot {
+    pub lock: Arc<Mutex<()>>,
+    pub cancel: Arc<Mutex<Option<LoopCancellation>>>,
+    pub last_reminder_hash: Arc<Mutex<Option<String>>>,
+}
+
+impl SessionSlot {
+    pub fn new() -> Self {
+        Self {
+            lock: Arc::new(Mutex::new(())),
+            cancel: Arc::new(Mutex::new(None)),
+            last_reminder_hash: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+pub(crate) struct BroadcastLoopHook {
+    pub session_id: String,
+    pub tx: broadcast::Sender<HarnessEvent>,
+    pub goals: GoalService,
+    pub last_reminder_hash: Arc<Mutex<Option<String>>>,
+    pub composite: Arc<CompositeToolHost>,
+    pub coordination: Arc<CoordinationTools>,
+}
+
+#[async_trait]
+impl LoopHookPort for BroadcastLoopHook {
+    async fn on_pre_step(&self, _session: &SessionLog, _turn: u32, _step: u32) -> PreStepAdmission {
+        PreStepAdmission::Enter
+    }
+
+    async fn on_before_model(
+        &self,
+        session: &mut SessionLog,
+        _turn: u32,
+        _step: u32,
+    ) -> CoreResult<()> {
+        // Sync durable snapshot into CompositeToolHost for spill_read/grep authorization.
+        self.composite.update_session_snapshot(session.clone());
+
+        // Emit change-only trailing `<system-reminder>` when active goal changes
+        // (keeps leading SystemMessage prefix 100% immutable for KV cache reuse).
+        if let Some(goal) = self.goals.get_goal(&self.session_id) {
+            let rendered = format!(
+                "<system-reminder>\nActive Goal: {}\nAcceptance Criteria: {}\n</system-reminder>",
+                goal.title,
+                goal.acceptance_criteria.join("; ")
+            );
+            let mut guard = self.last_reminder_hash.lock().await;
+            if guard.as_deref() != Some(rendered.as_str()) {
+                *guard = Some(rendered.clone());
+                session.append(
+                    SessionEventPayload::UserMessage {
+                        message_id: format!("reminder-{}", Uuid::new_v4()),
+                        content: vec![ContentBlock::Text { text: rendered }],
+                        source: MessageSource::Injected {
+                            producer: "runtime_reminder".into(),
+                        },
+                    },
+                    chrono::Utc::now().timestamp_millis().max(0) as u64,
+                    Some(SurfaceOp::Append),
+                    vec![],
+                    "harness-v2",
+                    false,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_after_tool_batch(
+        &self,
+        session: &mut SessionLog,
+        _turn: u32,
+        _step: u32,
+    ) -> CoreResult<()> {
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        // Record PTC dispatches, TeamTaskUpdated snapshots, and SubagentCatalogAdded
+        // strictly inside the step before StepEnd / TurnEnd.
+        for (parent_call_id, records) in self.composite.drain_ptc_records() {
+            record_ptc_dispatches(session, &parent_call_id, &records, now_ms, "harness-v2")?;
+        }
+        for snapshot in self.coordination.drain_task_updates() {
+            session.append(
+                SessionEventPayload::TeamTaskUpdated { snapshot },
+                now_ms,
+                None,
+                vec![],
+                "harness-v2",
+                false,
+            )?;
+        }
+        for entry in self.coordination.drain_subagents() {
+            session.append(
+                SessionEventPayload::SubagentCatalogAdded { entry },
+                now_ms,
+                None,
+                vec![],
+                "harness-v2",
+                false,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn on_stream_frame(&self, frame: &AssistantStreamFrame) {
+        let _ = self.tx.send(HarnessEvent::StreamFrame {
+            session_id: self.session_id.clone(),
+            frame: frame.clone(),
+        });
+    }
+
+    async fn on_request_error(
+        &self,
+        _session: &mut SessionLog,
+        _turn: u32,
+        _step: u32,
+        _error: &CoreError,
+    ) -> CoreResult<StepErrorRecovery> {
+        Ok(StepErrorRecovery::Fail)
+    }
+}

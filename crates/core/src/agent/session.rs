@@ -518,6 +518,19 @@ pub trait SessionPersistencePort: Send + Sync {
         Ok(())
     }
 
+    /// Perform an O(1) zero-copy segment fork when supported by the backend.
+    /// Returns `Ok(true)` if the backend created the child session directly,
+    /// or `Ok(false)` so callers fall back to generic event append.
+    async fn fork_session_zero_copy(
+        &self,
+        _parent_id: &str,
+        _child_id: &str,
+        _inherited_event_count: u64,
+        _now_ms: u64,
+    ) -> CoreResult<bool> {
+        Ok(false)
+    }
+
     async fn list_session_ids(&self) -> CoreResult<Vec<String>>;
 }
 

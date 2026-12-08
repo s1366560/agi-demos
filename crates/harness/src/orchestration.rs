@@ -152,14 +152,40 @@ pub struct ManagedSchedule {
     pub active: bool,
 }
 
+/// Persistence adapter for surviving schedules across host restarts (SQLite / Postgres).
+pub trait SchedulePersistencePort: Send + Sync {
+    fn save_schedule(&self, record: &ManagedSchedule) -> CoreResult<()>;
+    fn load_schedules(&self) -> CoreResult<Vec<ManagedSchedule>>;
+    fn cancel_schedule(&self, id: &str, now_ms: i64) -> CoreResult<bool>;
+    fn update_schedule_fire(
+        &self,
+        id: &str,
+        next_fire_at_ms: Option<i64>,
+        active: bool,
+        now_ms: i64,
+    ) -> CoreResult<()>;
+}
+
 #[derive(Default, Clone)]
 pub struct ScheduleService {
     records: Arc<RwLock<BTreeMap<String, ManagedSchedule>>>,
+    store: Option<Arc<dyn SchedulePersistencePort>>,
 }
 
 impl ScheduleService {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_persistence(store: Arc<dyn SchedulePersistencePort>) -> CoreResult<Self> {
+        let mut map = BTreeMap::new();
+        for rec in store.load_schedules()? {
+            map.insert(rec.id.clone(), rec);
+        }
+        Ok(Self {
+            records: Arc::new(RwLock::new(map)),
+            store: Some(store),
+        })
     }
 
     pub fn create(
@@ -183,6 +209,9 @@ impl ScheduleService {
             next_fire_at_ms: next,
             active: next.is_some(),
         };
+        if let Some(store) = &self.store {
+            store.save_schedule(&record)?;
+        }
         if let Ok(mut guard) = self.records.write() {
             guard.insert(record.id.clone(), record.clone());
         }
@@ -203,22 +232,131 @@ impl ScheduleService {
 
     pub fn mark_fired(&self, id: &str, observed_ms: i64) -> Option<ManagedSchedule> {
         let observed = chrono::DateTime::<Utc>::from_timestamp_millis(observed_ms)?;
-        let mut guard = self.records.write().ok()?;
-        let rec = guard.get_mut(id)?;
-        if rec.spec.is_one_shot() {
-            rec.active = false;
-            rec.next_fire_at_ms = None;
-        } else {
-            match rec.spec.next_fire_after(observed) {
-                Ok(Some(next)) => rec.next_fire_at_ms = Some(next.timestamp_millis()),
-                _ => {
-                    rec.active = false;
-                    rec.next_fire_at_ms = None;
+        let updated = {
+            let mut guard = self.records.write().ok()?;
+            let rec = guard.get_mut(id)?;
+            if rec.spec.is_one_shot() {
+                rec.active = false;
+                rec.next_fire_at_ms = None;
+            } else {
+                match rec.spec.next_fire_after(observed) {
+                    Ok(Some(next)) => rec.next_fire_at_ms = Some(next.timestamp_millis()),
+                    _ => {
+                        rec.active = false;
+                        rec.next_fire_at_ms = None;
+                    }
                 }
             }
+            rec.clone()
+        };
+        if let Some(store) = &self.store {
+            let _ = store.update_schedule_fire(
+                &updated.id,
+                updated.next_fire_at_ms,
+                updated.active,
+                observed_ms,
+            );
         }
-        Some(rec.clone())
+        Some(updated)
     }
+}
+
+fn parse_schedule_create_payload(payload: Value) -> CoreResult<(String, String, ScheduleSpec)> {
+    #[derive(Deserialize)]
+    struct CanonicalArgs {
+        title: String,
+        #[serde(default)]
+        prompt: Option<String>,
+        spec: ScheduleSpec,
+    }
+
+    if payload.get("spec").is_some() {
+        let args: CanonicalArgs = serde_json::from_value(payload)
+            .map_err(|e| CoreError::Plan(format!("invalid schedule payload: {e}")))?;
+        let prompt = args.prompt.unwrap_or_else(|| args.title.clone());
+        return Ok((args.title, prompt, args.spec));
+    }
+
+    // UI shorthand support: { title, prompt?, kind: "every"|"daily"|"cron"|"after", ... }
+    let title = payload
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| CoreError::Plan("schedule title is required".into()))?
+        .to_string();
+    let prompt = payload
+        .get("prompt")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| title.clone());
+    let kind = payload
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("every");
+    let tz = payload
+        .get("timezone")
+        .and_then(Value::as_str)
+        .unwrap_or("UTC")
+        .to_string();
+
+    let now = Utc::now();
+    let spec = match kind {
+        "every" => {
+            let every_seconds = payload
+                .get("interval_secs")
+                .or_else(|| payload.get("every_seconds"))
+                .or_else(|| payload.get("interval_seconds"))
+                .and_then(Value::as_u64)
+                .unwrap_or(300)
+                .max(agistack_schedule::MIN_EVERY_SECONDS);
+            ScheduleSpec::Every {
+                every_seconds,
+                anchor_utc: now,
+            }
+        }
+        "after" => {
+            let after_seconds = payload
+                .get("after_seconds")
+                .or_else(|| payload.get("delay_seconds"))
+                .or_else(|| payload.get("delay_secs"))
+                .and_then(Value::as_u64)
+                .unwrap_or(60)
+                .max(1);
+            ScheduleSpec::After {
+                after_seconds,
+                created_at_utc: now,
+            }
+        }
+        "daily" => {
+            let time = payload
+                .get("time")
+                .and_then(Value::as_str)
+                .unwrap_or("09:00")
+                .to_string();
+            ScheduleSpec::Daily {
+                time,
+                time_zone: tz,
+            }
+        }
+        "cron" => {
+            let expression = payload
+                .get("expression")
+                .and_then(Value::as_str)
+                .unwrap_or("0 9 * * 1-5")
+                .to_string();
+            ScheduleSpec::Cron {
+                expression,
+                time_zone: tz,
+            }
+        }
+        other => {
+            return Err(CoreError::Plan(format!(
+                "unsupported shorthand schedule kind: {other}"
+            )));
+        }
+    };
+    Ok((title, prompt, spec))
 }
 
 #[async_trait]
@@ -246,15 +384,8 @@ impl SchedulePort for ScheduleService {
         scope_id: &str,
         payload: Value,
     ) -> CoreResult<ScheduledTriggerInfo> {
-        #[derive(Deserialize)]
-        struct CreateArgs {
-            title: String,
-            prompt: String,
-            spec: ScheduleSpec,
-        }
-        let args: CreateArgs = serde_json::from_value(payload)
-            .map_err(|e| CoreError::Plan(format!("invalid schedule payload: {e}")))?;
-        let rec = self.create(scope_id, args.title, args.prompt, args.spec)?;
+        let (title, prompt, spec) = parse_schedule_create_payload(payload)?;
+        let rec = self.create(scope_id, title, prompt, spec)?;
         Ok(ScheduledTriggerInfo {
             id: rec.id,
             title: rec.title,
@@ -265,18 +396,29 @@ impl SchedulePort for ScheduleService {
     }
 
     async fn cancel_schedule(&self, scope_id: &str, schedule_id: &str) -> CoreResult<bool> {
-        let mut guard = self
-            .records
-            .write()
-            .map_err(|_| CoreError::Storage("schedule lock poisoned".into()))?;
-        if let Some(rec) = guard.get_mut(schedule_id) {
-            if rec.scope_id == scope_id {
-                rec.active = false;
-                rec.next_fire_at_ms = None;
-                return Ok(true);
+        let cancelled = {
+            let mut guard = self
+                .records
+                .write()
+                .map_err(|_| CoreError::Storage("schedule lock poisoned".into()))?;
+            if let Some(rec) = guard.get_mut(schedule_id) {
+                if rec.scope_id == scope_id {
+                    rec.active = false;
+                    rec.next_fire_at_ms = None;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if cancelled {
+            if let Some(store) = &self.store {
+                let _ = store.cancel_schedule(schedule_id, Utc::now().timestamp_millis());
             }
         }
-        Ok(false)
+        Ok(cancelled)
     }
 }
 
