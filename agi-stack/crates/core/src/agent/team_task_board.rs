@@ -183,8 +183,15 @@ impl TeamTaskBoard {
     /// Detect deterministic write-scope overlaps across active (pending/in_progress)
     /// tasks that are not ordered by a `blocked_by` dependency chain (ADR-0017).
     pub fn write_scope_warnings(&self) -> Vec<WriteScopeWarning> {
-        let active: Vec<&TeamTaskSnapshot> = self
-            .tasks
+        Self::detect_write_scope_overlaps(&self.tasks)
+    }
+
+    /// Pure detector usable directly by `SessionProjectionRegistry` without
+    /// rebuilding a full `TeamTaskBoard`.
+    pub fn detect_write_scope_overlaps(
+        tasks: &BTreeMap<String, TeamTaskSnapshot>,
+    ) -> Vec<WriteScopeWarning> {
+        let active: Vec<&TeamTaskSnapshot> = tasks
             .values()
             .filter(|t| {
                 matches!(
@@ -193,12 +200,30 @@ impl TeamTaskBoard {
                 )
             })
             .collect();
+        let depends = |from: &str, target: &str| -> bool {
+            let mut stack: Vec<&str> = tasks
+                .get(from)
+                .map(|t| t.blocked_by.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let mut visited = BTreeSet::new();
+            while let Some(dep) = stack.pop() {
+                if dep == target {
+                    return true;
+                }
+                if visited.insert(dep) {
+                    if let Some(t) = tasks.get(dep) {
+                        stack.extend(t.blocked_by.iter().map(String::as_str));
+                    }
+                }
+            }
+            false
+        };
         let mut warnings = Vec::new();
         for i in 0..active.len() {
             for j in (i + 1)..active.len() {
                 let a = active[i];
                 let b = active[j];
-                if self.depends_on(&a.id, &b.id) || self.depends_on(&b.id, &a.id) {
+                if depends(&a.id, &b.id) || depends(&b.id, &a.id) {
                     continue;
                 }
                 for sa in &a.write_scopes {
@@ -216,26 +241,6 @@ impl TeamTaskBoard {
             }
         }
         warnings
-    }
-
-    fn depends_on(&self, task_id: &str, ancestor_id: &str) -> bool {
-        let mut stack: Vec<&str> = self
-            .tasks
-            .get(task_id)
-            .map(|t| t.blocked_by.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let mut seen = BTreeSet::new();
-        while let Some(cur) = stack.pop() {
-            if cur == ancestor_id {
-                return true;
-            }
-            if seen.insert(cur) {
-                if let Some(t) = self.tasks.get(cur) {
-                    stack.extend(t.blocked_by.iter().map(String::as_str));
-                }
-            }
-        }
-        false
     }
 }
 

@@ -13,6 +13,7 @@ use crate::agent::session::{
     SessionEventPayload, SessionLog, SessionSeq, SubagentCatalogEntry, TeamTaskSnapshot,
     TokenUsage, TurnEndReason,
 };
+use crate::agent::team_task_board::{TeamTaskBoard, WriteScopeWarning};
 use crate::agent::tool_pipeline::ToolCardView;
 use crate::ports::{CoreError, CoreResult};
 
@@ -75,6 +76,8 @@ pub struct SessionProjectionsSnapshot {
     pub active_header: Option<EpochHeader>,
     pub total_usage: TokenUsage,
     pub team_tasks: Vec<TeamTaskSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub write_scope_warnings: Vec<WriteScopeWarning>,
     pub subagent_catalog: Vec<SubagentCatalogEntry>,
     pub tool_cards: Vec<ToolCardProjection>,
     pub pending_inbox_next_turn: usize,
@@ -472,6 +475,7 @@ impl SessionProjectionRegistry {
             active_header: state.active_header.clone(),
             total_usage: state.total_usage.clone(),
             team_tasks: state.tasks_by_id.values().cloned().collect(),
+            write_scope_warnings: TeamTaskBoard::detect_write_scope_overlaps(&state.tasks_by_id),
             subagent_catalog: state.subagent_catalog.clone(),
             tool_cards: state.cards.clone(),
             pending_inbox_next_turn: state.inbox.next_turn.len(),

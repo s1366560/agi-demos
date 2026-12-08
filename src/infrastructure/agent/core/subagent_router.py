@@ -16,8 +16,7 @@ from src.domain.model.agent.subagent import AgentModel, SubAgent
 from src.domain.model.agent.tool_policy import ToolPolicy, ToolPolicyPrecedence
 
 from .resolver import (
-    DescriptionResolver,
-    KeywordResolver,
+    ExactNameResolver,
     Resolver,
     ResolverChain,
     ResolverResult,
@@ -102,26 +101,13 @@ class SubAgentRouter:
         self.default_confidence_threshold = default_confidence_threshold
         self._extra_resolvers = list(extra_resolvers) if extra_resolvers else []
 
-        # Build keyword index for fast matching
-        self._keyword_index: dict[str, list[str]] = {}  # keyword -> [subagent_names]
-        for subagent in subagents:
-            if not subagent.enabled:
-                continue
-            for keyword in subagent.trigger.keywords:
-                keyword_lower = keyword.lower()
-                if keyword_lower not in self._keyword_index:
-                    self._keyword_index[keyword_lower] = []
-                self._keyword_index[keyword_lower].append(subagent.name)
-
-        # Build the resolver chain
+        # Build deterministic structural resolver chain (Agent-First compliant:
+        # no keyword or word-overlap heuristics).
         self._resolver_chain = self._build_chain()
 
     def _build_chain(self) -> ResolverChain:
-        """Build the resolver chain from built-in + extra resolvers."""
-        resolvers: list[Resolver] = [
-            KeywordResolver(self._keyword_index, self.subagents),
-            DescriptionResolver(self.subagents),
-        ]
+        """Build the resolver chain from exact structural lookup + extra resolvers."""
+        resolvers: list[Resolver] = [ExactNameResolver(self.subagents)]
         resolvers.extend(self._extra_resolvers)
         return ResolverChain(resolvers)
 
@@ -240,18 +226,8 @@ class SubAgentRouter:
             project_id=project_id,
         )
 
-        # Add to router and rebuild chain
+        # Add to router and rebuild structural chain
         self.subagents["explore-agent"] = explore_agent
-
-        # Update keyword index
-        for keyword in explore_agent.trigger.keywords:
-            keyword_lower = keyword.lower()
-            if keyword_lower not in self._keyword_index:
-                self._keyword_index[keyword_lower] = []
-            if "explore-agent" not in self._keyword_index[keyword_lower]:
-                self._keyword_index[keyword_lower].append("explore-agent")
-
-        # Rebuild resolver chain so new subagent is visible to all resolvers
         self._resolver_chain = self._build_chain()
 
         logger.info(f"Created explore-agent for tenant {tenant_id}")
