@@ -1,0 +1,83 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { ChatWorkbench } from '@/components/ChatWorkbench';
+import { useSessionStore } from '@/stores/sessionStore';
+
+describe('ChatWorkbench', () => {
+  afterEach(() => {
+    act(() => {
+      useSessionStore.getState().reset();
+    });
+  });
+
+  it('renders HITL awaiting_human banner, usage metrics, and submits messages', () => {
+    const onSend = vi.fn();
+    const onSteer = vi.fn();
+    const onCancel = vi.fn();
+    const onFork = vi.fn();
+
+    const store = useSessionStore.getState();
+    store.setActiveSession('sess-hitl');
+    store.setPresets([
+      {
+        id: 'default',
+        name: 'default',
+        display_name: 'MemStack General',
+        model: 'gpt-4o',
+        max_iterations: 24,
+        can_spawn: true,
+        allowed_tools: ['*'],
+      },
+    ]);
+    store.hydrateSession(
+      'sess-hitl',
+      [
+        {
+          seq: 1,
+          timestamp_ms: 1700000000000,
+          event_type: 'user_message',
+          text: 'Deploy release build',
+          payload: { type: 'user_message' },
+        },
+      ],
+      {
+        session_id: 'sess-hitl',
+        event_count: 1,
+        active_surface_count: 1,
+        current_turn: 1,
+        total_usage: {
+          prompt_tokens: 400,
+          completion_tokens: 60,
+          cached_tokens: 200,
+          cache_write_tokens: 45,
+        },
+        tool_cards: [],
+        team_tasks: [],
+        pending_inbox_next_turn: 0,
+        pending_inbox_next_step: 0,
+        pending_hitl_calls: ['call-deploy'],
+        last_turn_end_reason: 'awaiting_human',
+      },
+    );
+
+    render(
+      <ChatWorkbench
+        onSend={onSend}
+        onSteer={onSteer}
+        onCancel={onCancel}
+        onFork={onFork}
+      />,
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/call-deploy/);
+    expect(screen.getByText('Deploy release build')).toBeInTheDocument();
+    expect(screen.getByText('cache_w 45')).toBeInTheDocument();
+
+    const input = screen.getByPlaceholderText(/Ask MemStack/i);
+    fireEvent.change(input, { target: { value: 'Approved, proceed' } });
+    fireEvent.click(screen.getByRole('button', { name: /Send/i }));
+
+    expect(onSend).toHaveBeenCalledWith('Approved, proceed');
+  });
+});

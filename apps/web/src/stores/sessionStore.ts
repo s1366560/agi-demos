@@ -1,0 +1,244 @@
+import { create } from 'zustand';
+
+import type { HealthResponse } from '@/generated/HealthResponse';
+import type { PresetSummaryDto } from '@/generated/PresetSummaryDto';
+import type { ServerWireFrame } from '@/generated/ServerWireFrame';
+import type { SessionEventDto } from '@/generated/SessionEventDto';
+import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
+import type { StreamFrameDto } from '@/generated/StreamFrameDto';
+
+export interface ActiveStreamState {
+  turn: number;
+  step: number;
+  text: string;
+  thinking: string;
+  toolCallDeltas: Record<string, string>;
+  active: boolean;
+}
+
+interface PendingStreamBatch {
+  sessionId: string;
+  frame: StreamFrameDto;
+}
+
+let pendingStreamQueue: PendingStreamBatch[] = [];
+let rafHandle: number | null = null;
+
+function applyStreamFrame(
+  prev: ActiveStreamState | undefined,
+  frame: StreamFrameDto,
+): ActiveStreamState {
+  switch (frame.frame) {
+    case 'start':
+      return {
+        turn: frame.turn,
+        step: frame.step,
+        text: '',
+        thinking: '',
+        toolCallDeltas: {},
+        active: true,
+      };
+    case 'text_delta':
+      return {
+        turn: frame.turn,
+        step: frame.step,
+        text: (prev?.text ?? '') + frame.text,
+        thinking: prev?.thinking ?? '',
+        toolCallDeltas: prev?.toolCallDeltas ?? {},
+        active: true,
+      };
+    case 'thinking_delta':
+      return {
+        turn: frame.turn,
+        step: frame.step,
+        text: prev?.text ?? '',
+        thinking: (prev?.thinking ?? '') + frame.text,
+        toolCallDeltas: prev?.toolCallDeltas ?? {},
+        active: true,
+      };
+    case 'tool_call_delta': {
+      const nextCalls = { ...(prev?.toolCallDeltas ?? {}) };
+      nextCalls[frame.call_id] = (nextCalls[frame.call_id] ?? '') + frame.delta;
+      return {
+        turn: frame.turn,
+        step: frame.step,
+        text: prev?.text ?? '',
+        thinking: prev?.thinking ?? '',
+        toolCallDeltas: nextCalls,
+        active: true,
+      };
+    }
+    case 'end':
+      return {
+        turn: frame.turn,
+        step: frame.step,
+        text: prev?.text ?? '',
+        thinking: prev?.thinking ?? '',
+        toolCallDeltas: prev?.toolCallDeltas ?? {},
+        active: false,
+      };
+  }
+}
+
+export interface SessionStoreState {
+  health: HealthResponse | null;
+  wsConnected: boolean;
+  sessions: string[];
+  activeSessionId: string | null;
+  presets: PresetSummaryDto[];
+  selectedPresetId: string | null;
+  eventsBySession: Record<string, SessionEventDto[]>;
+  snapshotsBySession: Record<string, SessionSnapshotDto>;
+  streamingBySession: Record<string, ActiveStreamState>;
+  lastError: string | null;
+
+  setHealth: (health: HealthResponse) => void;
+  setWsConnected: (connected: boolean) => void;
+  setSessions: (sessions: string[]) => void;
+  addSession: (sessionId: string) => void;
+  setActiveSession: (sessionId: string | null) => void;
+  setPresets: (presets: PresetSummaryDto[]) => void;
+  setSelectedPresetId: (presetId: string | null) => void;
+  hydrateSession: (
+    sessionId: string,
+    events: SessionEventDto[],
+    snapshot: SessionSnapshotDto,
+  ) => void;
+  ingestWireFrame: (frame: ServerWireFrame) => void;
+  flushStreamBuffer: () => void;
+  clearError: () => void;
+  reset: () => void;
+}
+
+const initialState = {
+  health: null,
+  wsConnected: false,
+  sessions: [] as string[],
+  activeSessionId: null as string | null,
+  presets: [] as PresetSummaryDto[],
+  selectedPresetId: null as string | null,
+  eventsBySession: {} as Record<string, SessionEventDto[]>,
+  snapshotsBySession: {} as Record<string, SessionSnapshotDto>,
+  streamingBySession: {} as Record<string, ActiveStreamState>,
+  lastError: null as string | null,
+};
+
+export const useSessionStore = create<SessionStoreState>((set, get) => ({
+  ...initialState,
+
+  setHealth: (health) => set({ health }),
+
+  setWsConnected: (wsConnected) => set({ wsConnected }),
+
+  setSessions: (sessions) => set({ sessions }),
+
+  addSession: (sessionId) =>
+    set((s) => ({
+      sessions: s.sessions.includes(sessionId) ? s.sessions : [sessionId, ...s.sessions],
+    })),
+
+  setActiveSession: (activeSessionId) => set({ activeSessionId }),
+
+  setPresets: (presets) =>
+    set((s) => ({
+      presets,
+      selectedPresetId: s.selectedPresetId ?? presets[0]?.id ?? null,
+    })),
+
+  setSelectedPresetId: (selectedPresetId) => set({ selectedPresetId }),
+
+  hydrateSession: (sessionId, events, snapshot) =>
+    set((s) => ({
+      sessions: s.sessions.includes(sessionId) ? s.sessions : [sessionId, ...s.sessions],
+      eventsBySession: { ...s.eventsBySession, [sessionId]: events },
+      snapshotsBySession: { ...s.snapshotsBySession, [sessionId]: snapshot },
+    })),
+
+  flushStreamBuffer: () => {
+    if (rafHandle !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafHandle);
+      rafHandle = null;
+    }
+    if (pendingStreamQueue.length === 0) return;
+    const batch = pendingStreamQueue;
+    pendingStreamQueue = [];
+    set((s) => {
+      const nextStreaming = { ...s.streamingBySession };
+      for (const item of batch) {
+        nextStreaming[item.sessionId] = applyStreamFrame(
+          nextStreaming[item.sessionId],
+          item.frame,
+        );
+      }
+      return { streamingBySession: nextStreaming };
+    });
+  },
+
+  ingestWireFrame: (wireFrame) => {
+    switch (wireFrame.wire) {
+      case 'session_event': {
+        // Flush any buffered streaming chunks prior to appending durable event.
+        get().flushStreamBuffer();
+        const { session_id, event } = wireFrame;
+        set((s) => {
+          const existing = s.eventsBySession[session_id] ?? [];
+          const already = existing.some((e) => e.seq === event.seq);
+          const nextEvents = already ? existing : [...existing, event];
+          const nextStreaming = { ...s.streamingBySession };
+          if (event.event_type === 'assistant_message' || event.event_type === 'turn_ended') {
+            delete nextStreaming[session_id];
+          }
+          return {
+            sessions: s.sessions.includes(session_id)
+              ? s.sessions
+              : [session_id, ...s.sessions],
+            eventsBySession: { ...s.eventsBySession, [session_id]: nextEvents },
+            streamingBySession: nextStreaming,
+          };
+        });
+        break;
+      }
+      case 'stream_frame': {
+        pendingStreamQueue.push({
+          sessionId: wireFrame.session_id,
+          frame: wireFrame.frame,
+        });
+        if (typeof requestAnimationFrame === 'function') {
+          if (rafHandle === null) {
+            rafHandle = requestAnimationFrame(() => {
+              rafHandle = null;
+              get().flushStreamBuffer();
+            });
+          }
+        } else {
+          get().flushStreamBuffer();
+        }
+        break;
+      }
+      case 'projection': {
+        set((s) => ({
+          snapshotsBySession: {
+            ...s.snapshotsBySession,
+            [wireFrame.session_id]: wireFrame.snapshot,
+          },
+        }));
+        break;
+      }
+      case 'error': {
+        set({ lastError: wireFrame.message });
+        break;
+      }
+    }
+  },
+
+  clearError: () => set({ lastError: null }),
+
+  reset: () => {
+    pendingStreamQueue = [];
+    if (rafHandle !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafHandle);
+      rafHandle = null;
+    }
+    set(initialState);
+  },
+}));

@@ -1,0 +1,17 @@
+{
+  "name": "@memstack/desktop",
+  "version": "0.2.0",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "tsc -p tsconfig.json && electron dist/main.js"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.15.2",
+    "electron": "^35.2.0",
+    "typescript": "^5.8.3"
+  }
+}
