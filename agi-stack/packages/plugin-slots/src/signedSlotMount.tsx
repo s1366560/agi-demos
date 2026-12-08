@@ -24,6 +24,11 @@ function hostTheme() {
   return root.dataset.theme === 'dark' || root.classList.contains('dark') ? 'dark' : 'light';
 }
 
+/** Re-render the caller whenever the host document's language changes. */
+export function useHostLocale(): string {
+  return useSyncExternalStore(subscribeAppearance, hostLocale);
+}
+
 export type SignedSlotActionHandlerV2 = (id: string, payload?: Record<string, unknown>) => void;
 
 export interface SignedMountProps {
