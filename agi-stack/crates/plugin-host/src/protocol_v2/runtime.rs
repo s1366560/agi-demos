@@ -21,9 +21,12 @@ use super::contract_runtime::{
     entry_order, event_contract_catalog, parse_target_catalog, preflight_entries, same_targets,
     validate_runtime_contract,
 };
+use super::runtime_policy::{
+    DegradedEntryV2, FailurePolicyV2, VolatileConfigListenerV2, VolatileConfigStoreV2,
+};
 use super::{
     DataPlaneTargetV2, EventContractV2, PluginContractV2, ProfileEntryV2, ProfileSnapshotV2,
-    ScopeV2, PLUGIN_MODULE_CATALOG_DIGEST_V2, PLUGIN_MODULE_CATALOG_V2_JSON,
+    PublicationStatusV2, ScopeV2, PLUGIN_MODULE_CATALOG_DIGEST_V2, PLUGIN_MODULE_CATALOG_V2_JSON,
 };
 
 type BoxEffectFutureV2 = Pin<Box<dyn Future<Output = Result<(), RuntimeV2Error>> + Send + 'static>>;
@@ -130,6 +133,10 @@ pub enum RuntimeV2Error {
     GenerationDisposed,
     #[error("generation lease count underflow")]
     LeaseUnderflow,
+    #[error("entry {entry_id} config key {key} is not marked x-memstack-volatile")]
+    NonVolatileConfigKey { entry_id: String, key: String },
+    #[error("config entry {0} does not exist in active generation")]
+    UnknownConfigEntry(String),
     #[error("plugin module failed: {0}")]
     Module(String),
 }
@@ -177,6 +184,8 @@ impl RuntimeV2Error {
             Self::GenerationRetired => "generation_retired",
             Self::GenerationDisposed => "generation_disposed",
             Self::LeaseUnderflow => "lease_underflow",
+            Self::NonVolatileConfigKey { .. } => "non_volatile_config_key",
+            Self::UnknownConfigEntry(_) => "unknown_config_entry",
             Self::Module(_) => "module_failed",
         }
     }
@@ -343,6 +352,14 @@ impl LoaderV2 {
         &self,
         snapshot: ProfileSnapshotV2,
     ) -> Result<Arc<RuntimeGenerationV2>, RuntimeV2Error> {
+        self.stage_with_policies(snapshot, &BTreeMap::new()).await
+    }
+
+    pub async fn stage_with_policies(
+        &self,
+        snapshot: ProfileSnapshotV2,
+        failure_policies: &BTreeMap<String, FailurePolicyV2>,
+    ) -> Result<Arc<RuntimeGenerationV2>, RuntimeV2Error> {
         let catalog =
             parse_target_catalog(&self.catalog_json, self.expected_catalog_digest.as_deref())?;
         #[cfg(all(feature = "external-wasm-v2", not(target_arch = "wasm32")))]
@@ -459,28 +476,47 @@ impl LoaderV2 {
         let services = service_store_v2();
         let events = event_store_v2();
         let mut fibers: Vec<FiberV2> = Vec::with_capacity(order.len());
+        let mut degraded_entries: Vec<DegradedEntryV2> = Vec::new();
+        let mut config_entries = Vec::with_capacity(order.len());
         for entry_id in order {
+            let entry = entries[&entry_id].clone();
+            let contract = modules[&entry_id].contract.clone();
             let mut fiber = FiberV2::new(
-                entries[&entry_id].clone(),
+                entry.clone(),
                 definitions[&entry_id].clone(),
-                Arc::new(modules[&entry_id].contract.clone()),
+                Arc::new(contract.clone()),
                 Arc::clone(&event_contracts),
                 Arc::clone(&services),
                 Arc::clone(&events),
             );
             if let Err(error) = fiber.start().await {
                 fiber.dispose().await;
+                let policy = failure_policies
+                    .get(&entry_id)
+                    .copied()
+                    .unwrap_or(FailurePolicyV2::Required);
+                if policy == FailurePolicyV2::Optional {
+                    degraded_entries.push(DegradedEntryV2 {
+                        entry_id: entry.entry_id,
+                        module_ref: entry.module_ref,
+                        reason: error.to_string(),
+                    });
+                    continue;
+                }
                 for active in fibers.iter_mut().rev() {
                     active.dispose().await;
                 }
                 return Err(error);
             }
+            config_entries.push((entry.entry_id, entry.config, contract.config_schema));
             fibers.push(fiber);
         }
         Ok(Arc::new(RuntimeGenerationV2 {
             snapshot,
             services,
             fibers: Mutex::new(Some(fibers)),
+            degraded_entries,
+            volatile_configs: VolatileConfigStoreV2::from_entries(config_entries),
             lifecycle: Mutex::new(GenerationLifecycleV2::default()),
         }))
     }
@@ -515,6 +551,8 @@ pub struct RuntimeGenerationV2 {
     pub snapshot: ProfileSnapshotV2,
     services: ServiceStoreV2,
     fibers: Mutex<Option<Vec<FiberV2>>>,
+    degraded_entries: Vec<DegradedEntryV2>,
+    volatile_configs: VolatileConfigStoreV2,
     lifecycle: Mutex<GenerationLifecycleV2>,
 }
 
@@ -565,6 +603,44 @@ impl RuntimeGenerationV2 {
             .as_ref()
             .map(|fibers| fibers.iter().map(FiberV2::phase).collect())
             .unwrap_or_default()
+    }
+
+    pub fn degraded_entries(&self) -> &[DegradedEntryV2] {
+        &self.degraded_entries
+    }
+
+    pub fn publication_status(&self) -> PublicationStatusV2 {
+        if self.degraded_entries.is_empty() {
+            PublicationStatusV2::Ready
+        } else {
+            PublicationStatusV2::Degraded
+        }
+    }
+
+    pub fn live_config(&self, entry_id: &str) -> Option<BTreeMap<String, Value>> {
+        self.volatile_configs.get(entry_id)
+    }
+
+    pub fn volatile_config_keys(
+        &self,
+        entry_id: &str,
+    ) -> Option<std::collections::BTreeSet<String>> {
+        self.volatile_configs.volatile_keys(entry_id)
+    }
+
+    pub fn on_volatile_config_change(&self, listener: VolatileConfigListenerV2) {
+        self.volatile_configs.subscribe(listener);
+    }
+
+    pub fn apply_volatile_config(
+        &self,
+        entry_id: &str,
+        patch: BTreeMap<String, Value>,
+    ) -> Result<BTreeMap<String, Value>, RuntimeV2Error> {
+        if lock(&self.lifecycle).disposed {
+            return Err(RuntimeV2Error::GenerationDisposed);
+        }
+        self.volatile_configs.apply_patch(entry_id, patch)
     }
 
     pub(super) async fn dispose(&self) {

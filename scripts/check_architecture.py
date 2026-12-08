@@ -86,6 +86,11 @@ class ArchitectureChecker:
         if not self.check_file_size_ratchet():
             all_passed = False
 
+        # 6. 跨边界 AST 导入棘轮门禁 (src <-> plugins, P3-1)
+        print_header("6. 跨边界 AST 导入棘轮检查 (src <-> plugins)")
+        if not self.check_cross_boundary_import_ratchet():
+            all_passed = False
+
         # 总结
         print_header("检查结果")
         if all_passed:
@@ -285,6 +290,26 @@ class ArchitectureChecker:
         print_success(
             f"文件行数棘轮门禁通过 (默认上限={MAX_FILE_LINES}, 存量棘轮基线={len(baseline)} 项)"
         )
+        return True
+
+    def check_cross_boundary_import_ratchet(self) -> bool:
+        """检查 src/ 与 plugins/ 间直接跨边界导入只降不升 (P3-1)"""
+        from scripts.cross_boundary_import_ratchet import (
+            DEFAULT_BASELINE_REL_PATH,
+            check_ratchet,
+            load_baseline,
+        )
+
+        baseline_path = self.project_root / DEFAULT_BASELINE_REL_PATH
+        baseline = load_baseline(baseline_path)
+        violations = check_ratchet(self.project_root, baseline, strict_baseline=True)
+        if violations:
+            print_error(f"跨边界导入棘轮门禁有 {len(violations)} 个违规:")
+            for item in violations:
+                print(f"  - {item}")
+                self.violations.append((baseline_path, item))
+            return False
+        print_success(f"跨边界导入棘轮门禁通过 (存量基线={len(baseline)} 文件)")
         return True
 
 
