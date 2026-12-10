@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS session_headers (
     inherited_event_count INTEGER NOT NULL DEFAULT 0,
     agent_preset TEXT,
     title TEXT,
+    workspace_root TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );
@@ -230,5 +233,36 @@ CREATE INDEX IF NOT EXISTS idx_audit_events_created
 "#;
 
 pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
-    conn.execute_batch(SCHEMA_SQL)
+    conn.execute_batch(SCHEMA_SQL)?;
+    ensure_session_header_columns(conn)
+}
+
+fn ensure_session_header_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let mut existing = std::collections::BTreeSet::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(session_headers)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for col in rows {
+            existing.insert(col?);
+        }
+    }
+    for (col, ddl) in [
+        (
+            "workspace_root",
+            "ALTER TABLE session_headers ADD COLUMN workspace_root TEXT",
+        ),
+        (
+            "pinned",
+            "ALTER TABLE session_headers ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "archived",
+            "ALTER TABLE session_headers ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+        ),
+    ] {
+        if !existing.contains(col) {
+            conn.execute(ddl, [])?;
+        }
+    }
+    Ok(())
 }

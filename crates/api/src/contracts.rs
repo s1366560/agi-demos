@@ -63,12 +63,43 @@ pub struct PresetSummaryDto {
 pub struct CreateSessionRequest {
     pub title: Option<String>,
     pub preset_id: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct CreateSessionResponse {
     pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct SessionSummaryDto {
+    pub session_id: String,
+    pub title: Option<String>,
+    pub parent_session_id: Option<String>,
+    pub agent_preset: Option<String>,
+    pub workspace_root: Option<String>,
+    pub pinned: bool,
+    pub archived: bool,
+    #[ts(type = "number")]
+    pub created_at_ms: u64,
+    #[ts(type = "number")]
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct UpdateSessionMetaRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub archived: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -700,4 +731,54 @@ pub struct AddMcpServerRequest {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub call_timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct DirectoryEntryDto {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_hidden: bool,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct WorkspaceMetadataDto {
+    pub git_branch: Option<String>,
+    pub skills_count: usize,
+    pub rules_count: usize,
+    pub detected_languages: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct DirectoryListResponse {
+    pub path: String,
+    pub parent_path: Option<String>,
+    pub home_path: Option<String>,
+    pub entries: Vec<DirectoryEntryDto>,
+    pub metadata: WorkspaceMetadataDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct CreateDirectoryRequest {
+    pub parent: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct FileContentResponse {
+    pub path: String,
+    pub language: String,
+    pub content: String,
+    pub line_count: usize,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    pub truncated: bool,
+    pub is_binary: bool,
 }

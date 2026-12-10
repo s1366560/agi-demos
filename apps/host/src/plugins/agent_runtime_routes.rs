@@ -7,6 +7,7 @@ use agistack_api::contracts::{
     format_turn_end_reason, PendingApprovalDto, PresetSummaryDto, SendMessageResponse,
     SessionEventDto, SessionSnapshotDto,
 };
+use agistack_core::agent::session::SessionMetaUpdate;
 use agistack_harness::PermissionPreset;
 use agistack_runtime::{route_handler, PluginHttpResponse, RuntimeResult, ScopedHostApi};
 use base64::Engine;
@@ -101,12 +102,39 @@ impl AgentRuntimePlugin {
             )?;
         }
         {
+            let h = Arc::clone(&self.harness);
             host.routes_register(
                 "POST",
                 "/sessions",
-                route_handler(move |_req| async move {
-                    let session_id = format!("sess-{}", &Uuid::new_v4().simple().to_string()[..12]);
-                    PluginHttpResponse::ok_json(&json!({ "session_id": session_id }))
+                route_handler(move |req| {
+                    let rt = Arc::clone(&h);
+                    async move {
+                        let body = req.json_value().unwrap_or_else(|_| json!({}));
+                        let title = body
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let preset_id = body
+                            .get("preset_id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let workspace_root = body
+                            .get("workspace_root")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let session_id =
+                            format!("sess-{}", &Uuid::new_v4().simple().to_string()[..12]);
+                        let _ = rt
+                            .create_session_header(&session_id, title, preset_id, workspace_root)
+                            .await;
+                        PluginHttpResponse::ok_json(&json!({ "session_id": session_id }))
+                    }
                 }),
             )?;
         }
@@ -184,6 +212,43 @@ impl AgentRuntimePlugin {
                         };
                         let title = body.get("title").and_then(Value::as_str).unwrap_or("");
                         match rt.rename_session(sid, title).await {
+                            Ok(ok) => PluginHttpResponse::ok_json(&json!({ "updated": ok })),
+                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
+                        }
+                    }
+                }),
+            )?;
+        }
+        {
+            let h = Arc::clone(&self.harness);
+            host.routes_register(
+                "PUT",
+                "/sessions/{id}/meta",
+                route_handler(move |req| {
+                    let rt = Arc::clone(&h);
+                    async move {
+                        let sid = req.param("id").unwrap_or("");
+                        let body = match req.json_value() {
+                            Ok(v) => v,
+                            Err(e) => return PluginHttpResponse::error(400, e),
+                        };
+                        let update = SessionMetaUpdate {
+                            title: body
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string),
+                            workspace_root: body
+                                .get("workspace_root")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string),
+                            pinned: body.get("pinned").and_then(Value::as_bool),
+                            archived: body.get("archived").and_then(Value::as_bool),
+                        };
+                        match rt.update_session_meta(sid, &update).await {
                             Ok(ok) => PluginHttpResponse::ok_json(&json!({ "updated": ok })),
                             Err(e) => PluginHttpResponse::error(400, e.to_string()),
                         }

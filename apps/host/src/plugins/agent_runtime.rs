@@ -196,6 +196,12 @@ impl AgentRuntimePlugin {
                 "Rename a session",
             ),
             route(
+                "PUT",
+                "/sessions/{id}/meta",
+                write_p.clone(),
+                "Update session workspace, pin, archive, or title metadata",
+            ),
+            route(
                 "GET",
                 "/sessions/{id}/events",
                 read_p.clone(),

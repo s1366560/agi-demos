@@ -265,4 +265,98 @@ mod tests {
             assert_eq!(sub.relationships.len(), 1);
         });
     }
+
+    #[test]
+    fn session_headers_migrates_legacy_db_and_persists_meta() {
+        use agistack_core::agent::session::{SessionHeader, SessionMetaUpdate};
+
+        // 1. Create a legacy database missing workspace_root, pinned, archived columns.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_headers (
+                session_id            TEXT PRIMARY KEY,
+                format_version        INTEGER NOT NULL DEFAULT 3,
+                parent_session_id     TEXT,
+                inherited_event_count INTEGER NOT NULL DEFAULT 0,
+                agent_preset          TEXT,
+                title                 TEXT,
+                created_at_ms         INTEGER NOT NULL,
+                updated_at_ms         INTEGER NOT NULL
+            );
+            INSERT INTO session_headers (session_id, format_version, inherited_event_count, title, created_at_ms, updated_at_ms)
+            VALUES ('legacy-1', 3, 0, 'Legacy', 100, 100);",
+        )
+        .unwrap();
+        schema::init_schema(&conn).unwrap();
+
+        let sessions = SqliteSessionStore::new(Arc::new(Mutex::new(conn)));
+        futures::executor::block_on(async {
+            let legacy = SessionPersistencePort::read_header(&sessions, "legacy-1")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(legacy.title.as_deref(), Some("Legacy"));
+            assert_eq!(legacy.workspace_root, None);
+            assert!(!legacy.pinned);
+            assert!(!legacy.archived);
+
+            // 2. Write another header with workspace_root and pin legacy-1.
+            sessions
+                .write_header(&SessionHeader {
+                    session_id: "new-2".into(),
+                    format_version: 3,
+                    parent_session_id: None,
+                    inherited_event_count: 0,
+                    agent_preset: None,
+                    title: Some("Newer".into()),
+                    workspace_root: Some("/work/repo-a".into()),
+                    pinned: false,
+                    archived: false,
+                    created_at_ms: 200,
+                    updated_at_ms: 500,
+                })
+                .await
+                .unwrap();
+
+            sessions
+                .update_session_meta(
+                    "legacy-1",
+                    &SessionMetaUpdate {
+                        title: Some("Pinned Legacy".into()),
+                        workspace_root: Some("/work/repo-a".into()),
+                        pinned: Some(true),
+                        archived: None,
+                    },
+                    300,
+                )
+                .await
+                .unwrap();
+
+            let ordered = sessions.list_session_headers().await.unwrap();
+            assert_eq!(ordered[0].session_id, "legacy-1");
+            assert!(ordered[0].pinned);
+            assert_eq!(ordered[0].workspace_root.as_deref(), Some("/work/repo-a"));
+
+            // Archiving automatically unpins.
+            sessions
+                .update_session_meta(
+                    "legacy-1",
+                    &SessionMetaUpdate {
+                        title: None,
+                        workspace_root: None,
+                        pinned: None,
+                        archived: Some(true),
+                    },
+                    400,
+                )
+                .await
+                .unwrap();
+            let archived = SessionPersistencePort::read_header(&sessions, "legacy-1")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(archived.archived);
+            assert!(!archived.pinned);
+        });
+    }
 }

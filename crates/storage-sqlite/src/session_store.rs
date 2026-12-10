@@ -9,8 +9,8 @@
 use std::sync::{Arc, Mutex};
 
 use agistack_core::agent::session::{
-    ContentBlock, SessionEventEnvelope, SessionEventPayload, SessionHeader, SessionPersistencePort,
-    SessionSeq,
+    ContentBlock, SessionEventEnvelope, SessionEventPayload, SessionHeader, SessionMetaUpdate,
+    SessionPersistencePort, SessionSeq,
 };
 use agistack_core::ports::{CoreError, CoreResult};
 use async_trait::async_trait;
@@ -33,6 +33,9 @@ pub struct SqliteSessionHeader {
     pub inherited_event_count: u64,
     pub agent_preset: Option<String>,
     pub title: Option<String>,
+    pub workspace_root: Option<String>,
+    pub pinned: bool,
+    pub archived: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -85,11 +88,27 @@ impl SqliteSessionStore {
             out
         };
 
+        let parent_workspace: Option<String> = tx
+            .query_row(
+                "SELECT workspace_root FROM session_headers WHERE session_id = ?1",
+                params![parent_session_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| CoreError::Storage(e.to_string()))?
+            .flatten();
+
         tx.execute(
             "INSERT INTO session_headers
-             (session_id, format_version, parent_session_id, inherited_event_count, created_at_ms, updated_at_ms)
-             VALUES (?1, 3, ?2, ?3, ?4, ?4)",
-            params![child_session_id, parent_session_id, inherited_event_count as i64, now_ms],
+             (session_id, format_version, parent_session_id, inherited_event_count, workspace_root, created_at_ms, updated_at_ms)
+             VALUES (?1, 3, ?2, ?3, ?4, ?5, ?5)",
+            params![
+                child_session_id,
+                parent_session_id,
+                inherited_event_count as i64,
+                parent_workspace,
+                now_ms
+            ],
         )
         .map_err(|e| CoreError::Storage(format!("insert child header: {e}")))?;
 
@@ -144,7 +163,7 @@ impl SqliteSessionStore {
             .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
         conn.query_row(
             "SELECT session_id, format_version, parent_session_id, inherited_event_count,
-                    agent_preset, title, created_at_ms, updated_at_ms
+                    agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms
              FROM session_headers WHERE session_id = ?1",
             params![session_id],
             |r| {
@@ -155,8 +174,11 @@ impl SqliteSessionStore {
                     inherited_event_count: r.get::<_, i64>(3)? as u64,
                     agent_preset: r.get(4)?,
                     title: r.get(5)?,
-                    created_at_ms: r.get(6)?,
-                    updated_at_ms: r.get(7)?,
+                    workspace_root: r.get(6)?,
+                    pinned: r.get::<_, i64>(7)? != 0,
+                    archived: r.get::<_, i64>(8)? != 0,
+                    created_at_ms: r.get(9)?,
+                    updated_at_ms: r.get(10)?,
                 })
             },
         )
@@ -444,6 +466,9 @@ impl SessionPersistencePort for SqliteSessionStore {
                 inherited_event_count: h.inherited_event_count,
                 agent_preset: h.agent_preset,
                 title: h.title,
+                workspace_root: h.workspace_root,
+                pinned: h.pinned,
+                archived: h.archived,
                 created_at_ms: h.created_at_ms.max(0) as u64,
                 updated_at_ms: h.updated_at_ms.max(0) as u64,
             }),
@@ -458,8 +483,8 @@ impl SessionPersistencePort for SqliteSessionStore {
         conn.execute(
             "INSERT INTO session_headers
              (session_id, format_version, parent_session_id, inherited_event_count,
-              agent_preset, title, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+              agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(session_id) DO UPDATE SET
                format_version = excluded.format_version,
                parent_session_id = COALESCE(session_headers.parent_session_id, excluded.parent_session_id),
@@ -469,6 +494,7 @@ impl SessionPersistencePort for SqliteSessionStore {
                END,
                agent_preset = COALESCE(excluded.agent_preset, session_headers.agent_preset),
                title = COALESCE(excluded.title, session_headers.title),
+               workspace_root = COALESCE(session_headers.workspace_root, excluded.workspace_root),
                updated_at_ms = excluded.updated_at_ms",
             params![
                 &header.session_id,
@@ -477,6 +503,9 @@ impl SessionPersistencePort for SqliteSessionStore {
                 header.inherited_event_count as i64,
                 &header.agent_preset,
                 &header.title,
+                &header.workspace_root,
+                i64::from(header.pinned),
+                i64::from(header.archived),
                 header.created_at_ms as i64,
                 header.updated_at_ms as i64,
             ],
@@ -502,7 +531,7 @@ impl SessionPersistencePort for SqliteSessionStore {
             .lock()
             .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
         let mut stmt = conn
-            .prepare("SELECT session_id FROM session_headers ORDER BY updated_at_ms DESC, session_id ASC")
+            .prepare("SELECT session_id FROM session_headers ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC")
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         let ids = stmt
             .query_map([], |r| r.get(0))
@@ -535,6 +564,56 @@ impl SessionPersistencePort for SqliteSessionStore {
                 params![title, now_ms as i64, session_id],
             )
             .map_err(|e| CoreError::Storage(format!("rename session: {e}")))?;
+        Ok(changed > 0)
+    }
+
+    async fn update_session_meta(
+        &self,
+        session_id: &str,
+        update: &SessionMetaUpdate,
+        now_ms: u64,
+    ) -> CoreResult<bool> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        // Ensure a header row exists even for sessions created before their first turn.
+        conn.execute(
+            "INSERT INTO session_headers
+             (session_id, format_version, inherited_event_count, created_at_ms, updated_at_ms)
+             VALUES (?1, 3, 0, ?2, ?2)
+             ON CONFLICT(session_id) DO NOTHING",
+            params![session_id, now_ms as i64],
+        )
+        .map_err(|e| CoreError::Storage(format!("ensure session header: {e}")))?;
+
+        let pinned_val = update.pinned.map(i64::from);
+        let archived_val = update.archived.map(i64::from);
+        let unpin_on_archive = update.archived == Some(true);
+        let effective_pinned = if unpin_on_archive {
+            Some(0i64)
+        } else {
+            pinned_val
+        };
+        let changed = conn
+            .execute(
+                "UPDATE session_headers
+                 SET title = COALESCE(?1, title),
+                     workspace_root = COALESCE(?2, workspace_root),
+                     pinned = COALESCE(?3, pinned),
+                     archived = COALESCE(?4, archived),
+                     updated_at_ms = ?5
+                 WHERE session_id = ?6",
+                params![
+                    update.title.as_deref(),
+                    update.workspace_root.as_deref(),
+                    effective_pinned,
+                    archived_val,
+                    now_ms as i64,
+                    session_id,
+                ],
+            )
+            .map_err(|e| CoreError::Storage(format!("update session meta: {e}")))?;
         Ok(changed > 0)
     }
 
@@ -578,9 +657,9 @@ impl SessionPersistencePort for SqliteSessionStore {
         let mut stmt = conn
             .prepare(
                 "SELECT session_id, format_version, parent_session_id, inherited_event_count,
-                        agent_preset, title, created_at_ms, updated_at_ms
+                        agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms
                  FROM session_headers
-                 ORDER BY updated_at_ms DESC, session_id ASC",
+                 ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC",
             )
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         let rows = stmt
@@ -592,8 +671,11 @@ impl SessionPersistencePort for SqliteSessionStore {
                     inherited_event_count: r.get::<_, i64>(3)?.max(0) as u64,
                     agent_preset: r.get(4)?,
                     title: r.get(5)?,
-                    created_at_ms: r.get::<_, i64>(6)?.max(0) as u64,
-                    updated_at_ms: r.get::<_, i64>(7)?.max(0) as u64,
+                    workspace_root: r.get(6)?,
+                    pinned: r.get::<_, i64>(7)? != 0,
+                    archived: r.get::<_, i64>(8)? != 0,
+                    created_at_ms: r.get::<_, i64>(9)?.max(0) as u64,
+                    updated_at_ms: r.get::<_, i64>(10)?.max(0) as u64,
                 })
             })
             .map_err(|e| CoreError::Storage(e.to_string()))?

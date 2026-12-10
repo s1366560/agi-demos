@@ -619,6 +619,9 @@ impl HarnessRuntime {
                     inherited_event_count: inherited,
                     agent_preset: None,
                     title: None,
+                    workspace_root: None,
+                    pinned: false,
+                    archived: false,
                     created_at_ms: now_ms,
                     updated_at_ms: now_ms,
                 })
@@ -793,6 +796,9 @@ impl HarnessRuntime {
                     inherited_event_count: 0,
                     agent_preset: Some(resolved_preset.clone()),
                     title: Some(prompt.chars().take(80).collect()),
+                    workspace_root: None,
+                    pinned: false,
+                    archived: false,
                     created_at_ms: now_ms,
                     updated_at_ms: now_ms,
                 })
@@ -879,6 +885,9 @@ impl HarnessRuntime {
                         inherited_event_count: 0,
                         agent_preset: Some(preset.id.clone()),
                         title: Some(prompt.chars().take(80).collect()),
+                        workspace_root: None,
+                        pinned: false,
+                        archived: false,
                         created_at_ms: now_ms,
                         updated_at_ms: now_ms,
                     })

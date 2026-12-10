@@ -10,6 +10,7 @@ pub mod agent_runtime;
 mod agent_runtime_routes;
 pub mod deliverables_team;
 pub mod dev_workspace;
+mod dev_workspace_fs;
 pub mod llm_and_tools;
 pub mod mcp_plugin;
 pub mod memory_observability;

@@ -70,7 +70,8 @@ impl DevWorkspacePlugin {
             format!("event:publish:{TOPIC_WORKSPACE_SWITCHED}"),
             format!("event:publish:{TOPIC_WORKSPACE_RELOAD}"),
             "route:register:/workspace*".into(),
-            "route:register:/files".into(),
+            "route:register:/files*".into(),
+            "route:register:/fs/*".into(),
             "route:register:/worktrees*".into(),
             "route:register:/terminals*".into(),
             "storage:self".into(),
@@ -105,11 +106,31 @@ impl DevWorkspacePlugin {
             ),
             route("POST", "/workspace/switch", "Switch active workspace root"),
             route(
+                "DELETE",
+                "/workspace/recent",
+                "Remove a workspace path from recent workspaces list (non-destructive)",
+            ),
+            route(
                 "POST",
                 "/workspace/reload",
                 "Broadcast workspace reload event",
             ),
             route("GET", "/files", "List files inside the active workspace"),
+            route(
+                "GET",
+                "/files/content",
+                "Read bounded UTF-8 file content strictly inside active workspace",
+            ),
+            route(
+                "GET",
+                "/fs/list",
+                "List directory entries and project metadata for Miller directory browser",
+            ),
+            route(
+                "POST",
+                "/fs/mkdir",
+                "Create a new subfolder inside an existing directory",
+            ),
             route("GET", "/worktrees", "List Git worktrees"),
             route("POST", "/worktrees", "Create a Git worktree"),
             route("DELETE", "/worktrees", "Remove a Git worktree"),
@@ -245,6 +266,47 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
         }
         {
             let root = Arc::clone(&self.current_root);
+            let recent = Arc::clone(&self.recent);
+            let h = host.clone();
+            host.routes_register(
+                "DELETE",
+                "/workspace/recent",
+                route_handler(move |req| {
+                    let r = Arc::clone(&root);
+                    let rec = Arc::clone(&recent);
+                    let host_c = h.clone();
+                    async move {
+                        let target = req.query_param("path").unwrap_or("").trim().to_string();
+                        if target.is_empty() {
+                            return PluginHttpResponse::error(400, "missing path query param");
+                        }
+                        let cur = r
+                            .read()
+                            .map(|g| g.to_string_lossy().into_owned())
+                            .unwrap_or_else(|_| ".".into());
+                        let recent_list = if let Ok(mut g) = rec.write() {
+                            g.retain(|p| p != &target);
+                            g.clone()
+                        } else {
+                            Vec::new()
+                        };
+                        let _ = host_c
+                            .storage_set(
+                                &req.principal.tenant_id,
+                                "workspaces",
+                                json!({ "current_root": cur, "recent": recent_list }),
+                            )
+                            .await;
+                        PluginHttpResponse::ok_json(&json!({
+                            "current_root": cur,
+                            "recent_workspaces": recent_list,
+                        }))
+                    }
+                }),
+            )?;
+        }
+        {
+            let root = Arc::clone(&self.current_root);
             let h = host.clone();
             host.routes_register(
                 "POST",
@@ -288,6 +350,73 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                             .map(|g| g.clone())
                             .unwrap_or_else(|_| PathBuf::from("."));
                         PluginHttpResponse::ok_json(&list_workspace_files(&ws, query, limit))
+                    }
+                }),
+            )?;
+        }
+        {
+            let root = Arc::clone(&self.current_root);
+            host.routes_register(
+                "GET",
+                "/files/content",
+                route_handler(move |req| {
+                    let r = Arc::clone(&root);
+                    async move {
+                        let target = req.query_param("path").unwrap_or("");
+                        let max_bytes = req
+                            .query_param("max_bytes")
+                            .and_then(|s| s.parse::<usize>().ok());
+                        let ws = r
+                            .read()
+                            .map(|g| g.clone())
+                            .unwrap_or_else(|_| PathBuf::from("."));
+                        match super::dev_workspace_fs::read_workspace_file_content(
+                            &ws, target, max_bytes,
+                        ) {
+                            Ok(resp) => PluginHttpResponse::ok_json(&resp),
+                            Err(msg) => PluginHttpResponse::error(400, msg),
+                        }
+                    }
+                }),
+            )?;
+        }
+        {
+            let root = Arc::clone(&self.current_root);
+            host.routes_register(
+                "GET",
+                "/fs/list",
+                route_handler(move |req| {
+                    let r = Arc::clone(&root);
+                    async move {
+                        let path = req.query_param("path");
+                        let show_hidden =
+                            matches!(req.query_param("show_hidden"), Some("1" | "true" | "yes"));
+                        let ws = r
+                            .read()
+                            .map(|g| g.clone())
+                            .unwrap_or_else(|_| PathBuf::from("."));
+                        match super::dev_workspace_fs::list_directory(path, &ws, show_hidden) {
+                            Ok(resp) => PluginHttpResponse::ok_json(&resp),
+                            Err(msg) => PluginHttpResponse::error(400, msg),
+                        }
+                    }
+                }),
+            )?;
+        }
+        {
+            host.routes_register(
+                "POST",
+                "/fs/mkdir",
+                route_handler(move |req| async move {
+                    let body = match req.json_value() {
+                        Ok(v) => v,
+                        Err(e) => return PluginHttpResponse::error(400, e),
+                    };
+                    let parent = body.get("parent").and_then(Value::as_str).unwrap_or("");
+                    let name = body.get("name").and_then(Value::as_str).unwrap_or("");
+                    match super::dev_workspace_fs::create_directory(parent, name) {
+                        Ok(path) => PluginHttpResponse::ok_json(&json!({ "path": path })),
+                        Err(msg) => PluginHttpResponse::error(400, msg),
                     }
                 }),
             )?;

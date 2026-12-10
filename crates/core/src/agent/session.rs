@@ -552,6 +552,16 @@ pub trait SessionPersistencePort: Send + Sync {
         Ok(false)
     }
 
+    /// Update mutable session metadata (`title`, `workspace_root`, `pinned`, `archived`).
+    async fn update_session_meta(
+        &self,
+        _session_id: &str,
+        _update: &SessionMetaUpdate,
+        _now_ms: u64,
+    ) -> CoreResult<bool> {
+        Ok(false)
+    }
+
     /// Delete a session and its associated metadata/index rows.
     async fn delete_session(&self, _session_id: &str) -> CoreResult<bool> {
         Ok(false)
@@ -572,6 +582,9 @@ pub trait SessionPersistencePort: Send + Sync {
                     inherited_event_count: 0,
                     agent_preset: None,
                     title: None,
+                    workspace_root: None,
+                    pinned: false,
+                    archived: false,
                     created_at_ms: 0,
                     updated_at_ms: 0,
                 });

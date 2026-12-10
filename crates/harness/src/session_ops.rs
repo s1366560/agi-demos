@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::LoopTurnResult;
 use agistack_core::agent::ptc::{PtcQuota, PtcRequest, ToolPtcDispatch};
-use agistack_core::agent::session::{ContentBlock, SessionEventPayload, SessionHeader};
+use agistack_core::agent::session::{
+    ContentBlock, SessionEventPayload, SessionHeader, SessionMetaUpdate,
+};
 use agistack_core::ports::{CoreError, CoreResult};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -44,6 +46,42 @@ pub struct SessionLineage {
 impl HarnessRuntime {
     pub async fn list_session_headers(&self) -> CoreResult<Vec<SessionHeader>> {
         self.persistence.list_session_headers().await
+    }
+
+    pub async fn create_session_header(
+        &self,
+        session_id: &str,
+        title: Option<String>,
+        agent_preset: Option<String>,
+        workspace_root: Option<String>,
+    ) -> CoreResult<()> {
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        self.persistence
+            .write_header(&SessionHeader {
+                session_id: session_id.to_string(),
+                format_version: 3,
+                parent_session_id: None,
+                inherited_event_count: 0,
+                agent_preset,
+                title,
+                workspace_root,
+                pinned: false,
+                archived: false,
+                created_at_ms: now_ms,
+                updated_at_ms: now_ms,
+            })
+            .await
+    }
+
+    pub async fn update_session_meta(
+        &self,
+        session_id: &str,
+        update: &SessionMetaUpdate,
+    ) -> CoreResult<bool> {
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        self.persistence
+            .update_session_meta(session_id, update, now_ms)
+            .await
     }
 
     pub async fn rename_session(&self, session_id: &str, title: &str) -> CoreResult<bool> {
