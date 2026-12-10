@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   Bot,
   Brain,
+  Check,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
   Code2,
@@ -12,9 +14,12 @@ import {
   Globe,
   Info,
   Layers,
+  MessageCircle,
+  RotateCcw,
   Search,
   Terminal,
   Wrench,
+  X,
 } from 'lucide-react';
 
 import { MarkdownBody } from '@/components/MarkdownBody';
@@ -47,6 +52,8 @@ export interface TimelineTurnViewProps {
   onOpenFile?: (path: string, line?: number) => void;
   onOpenChanges?: (path?: string) => void;
   onFork?: () => void;
+  onRetry?: (prompt: string) => void;
+  onEditPrompt?: (prompt: string) => void;
 }
 
 const CATEGORY_KEY: Record<ProcessCategory, I18nKey> = {
@@ -143,7 +150,22 @@ function ReasoningRow({
   onOpenFile?: (path: string, line?: number) => void;
 }): React.JSX.Element {
   const { t, formatDuration } = useI18n();
-  const [open, setOpen] = useState(false);
+  const userToggledRef = useRef(false);
+  const [open, setOpen] = useState(Boolean(item.streaming));
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!userToggledRef.current && item.streaming) {
+      setOpen(true);
+    }
+  }, [item.streaming]);
+
+  useEffect(() => {
+    if (!item.streaming || !item.startedAtMs) return undefined;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [item.startedAtMs, item.streaming]);
 
   const lines = useMemo(
     () =>
@@ -155,8 +177,18 @@ function ReasoningRow({
   );
   const preview = item.streaming ? (lines[lines.length - 1] ?? '') : (lines[0] ?? '');
 
+  const liveElapsedMs =
+    item.streaming && item.startedAtMs && item.startedAtMs > 0
+      ? Math.max(0, nowMs - item.startedAtMs)
+      : 0;
+
   const title = item.streaming
-    ? t('timeline.runningThinking')
+    ? liveElapsedMs >= 1000
+      ? t('timeline.runningElapsed', {
+          label: t('timeline.runningThinking'),
+          elapsed: formatDuration(liveElapsedMs),
+        })
+      : t('timeline.runningThinking')
     : item.durationMs
       ? t('timeline.thoughtFor', { duration: formatDuration(item.durationMs) })
       : t('timeline.thoughtLabel');
@@ -174,11 +206,16 @@ function ReasoningRow({
       expandable
       open={open}
       sticky={open}
-      onToggle={() => setOpen((v) => !v)}
+      onToggle={() => {
+        userToggledRef.current = true;
+        setOpen((v) => !v);
+      }}
       testId={`reasoning-${item.id}`}
     >
       <div className="reasoning-body-indent">
-        <MarkdownBody text={item.text} variant="compact" onOpenFile={onOpenFile} />
+        <div className="reasoning-rail">
+          <MarkdownBody text={item.text} variant="compact" onOpenFile={onOpenFile} />
+        </div>
       </div>
     </DisclosureRow>
   );
@@ -255,14 +292,17 @@ function ProcessGroupRow({
   const { timelineDensity } = useTheme();
   const flatUncapped =
     timelineDensity === 'verbose' || (timelineDensity === 'detailed' && group.running);
+  const userToggledRef = useRef(false);
   const [open, setOpen] = useState(flatUncapped || group.running);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const [fadeTop, setFadeTop] = useState(false);
   const [fadeBottom, setFadeBottom] = useState(false);
 
   useEffect(() => {
-    if (flatUncapped) setOpen(true);
-  }, [flatUncapped]);
+    if (flatUncapped || (group.running && !userToggledRef.current)) {
+      setOpen(true);
+    }
+  }, [flatUncapped, group.running]);
 
   const updateFades = (): void => {
     const el = scrollBodyRef.current;
@@ -354,7 +394,10 @@ function ProcessGroupRow({
         running={group.running}
         expandable
         open={open}
-        onToggle={() => setOpen((v) => !v)}
+        onToggle={() => {
+          userToggledRef.current = true;
+          setOpen((v) => !v);
+        }}
       >
         <div
           ref={scrollBodyRef}
@@ -376,6 +419,8 @@ export function TimelineTurnView({
   onOpenFile,
   onOpenChanges,
   onFork,
+  onRetry,
+  onEditPrompt,
 }: TimelineTurnViewProps): React.JSX.Element {
   const { t, formatDuration } = useI18n();
   const { timelineDensity, autoCollapseTurns, collapseTiming, foldedReplies } = useTheme();
@@ -404,6 +449,11 @@ export function TimelineTurnView({
   );
   const lastReply = replies.length > 0 ? replies[replies.length - 1] : undefined;
   const lastReplyText = lastReply?.text ?? '';
+  const openingPrompt = turn.userMessages
+    .map((u) => u.text)
+    .filter(Boolean)
+    .join('\n')
+    .trim();
 
   const categorySummary = turn.summaryCategories.map((c) => t(CATEGORY_KEY[c])).join(' · ');
   const formattedDuration = turn.durationMs !== null ? formatDuration(turn.durationMs) : null;
@@ -452,6 +502,7 @@ export function TimelineTurnView({
             data-testid={item.streaming ? 'streaming-message' : `assistant-reply-${item.seq}`}
           >
             <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
+            {item.streaming && <span className="streaming-caret" aria-hidden="true" />}
             {item.interrupted && (
               <div className="assistant-interrupted-row">
                 <span className="stopped-inline-pill">{t('timeline.stoppedBadge')}</span>
@@ -473,9 +524,45 @@ export function TimelineTurnView({
               copyText={item.text}
               timestampMs={item.timestampMs}
               alwaysVisible={false}
+              onEditPrompt={onEditPrompt && item.text ? () => onEditPrompt(item.text) : undefined}
             />
           </div>
         );
+      case 'hitl_resolution': {
+        const toolLabel = item.toolName || 'tool';
+        const icon =
+          item.decision === 'approve_once' ? (
+            <Check size={13} />
+          ) : item.decision === 'approve_session' ? (
+            <CheckCheck size={13} />
+          ) : item.decision === 'deny' ? (
+            <X size={13} />
+          ) : (
+            <MessageCircle size={13} />
+          );
+        const label =
+          item.decision === 'approve_once'
+            ? t('hitl.decisionApprovedOnce', { tool: toolLabel })
+            : item.decision === 'approve_session'
+              ? t('hitl.decisionApprovedSession', { tool: toolLabel })
+              : item.decision === 'deny'
+                ? t('hitl.decisionDenied', { tool: toolLabel })
+                : t('hitl.decisionAnswered');
+        return (
+          <div
+            key={item.id}
+            className={`hitl-resolution-row ${item.decision} ${item.pending ? 'pending' : ''}`.trim()}
+            data-testid={`hitl-resolution-${item.callId ?? item.seq}`}
+          >
+            <span className="hitl-resolution-icon" aria-hidden="true">
+              {icon}
+            </span>
+            <span className="hitl-resolution-label">{label}</span>
+            {item.detail && <span className="hitl-resolution-detail">{item.detail}</span>}
+            {item.pending && <span className="hitl-resolution-pending">{t('hitl.resolving')}</span>}
+          </div>
+        );
+      }
       case 'compaction':
         return (
           <div key={item.id} className="compaction-divider" data-testid={`compaction-${item.seq}`}>
@@ -495,6 +582,16 @@ export function TimelineTurnView({
               {item.reason === 'refusal' ? t('timeline.refusalTitle') : t('timeline.errorTitle')}
             </span>
             {item.message && <span className="turn-terminal-detail">{item.message}</span>}
+            {onRetry && openingPrompt && (
+              <button
+                type="button"
+                className="turn-retry-inline-btn"
+                onClick={() => onRetry(openingPrompt)}
+              >
+                <RotateCcw size={12} />
+                <span>{t('timeline.retryTurn')}</span>
+              </button>
+            )}
           </div>
         );
       case 'turn_max_tokens':
@@ -522,7 +619,14 @@ export function TimelineTurnView({
     }
   };
 
-  const showTurnProcessBar = hasProcess && (turn.status !== 'running' || !isLatestTurn);
+  const showTurnProcessBar =
+    hasProcess &&
+    ((turn.status !== 'running' && turn.status !== 'awaiting_human') || !isLatestTurn);
+
+  const showAssistantActions =
+    turn.status !== 'running' &&
+    turn.status !== 'awaiting_human' &&
+    Boolean(lastReplyText || (onRetry && openingPrompt));
 
   return (
     <section
@@ -549,6 +653,7 @@ export function TimelineTurnView({
             copyText={u.text}
             timestampMs={u.timestampMs}
             alwaysVisible={isLatestTurn && idx === turn.userMessages.length - 1}
+            onEditPrompt={onEditPrompt && u.text ? () => onEditPrompt(u.text) : undefined}
           />
         </div>
       ))}
@@ -612,7 +717,7 @@ export function TimelineTurnView({
         ),
       )}
 
-      {(turn.modifiedFiles.length > 0 || (turn.status !== 'running' && lastReplyText)) && (
+      {(turn.modifiedFiles.length > 0 || showAssistantActions) && (
         <div className="turn-tail-bar">
           {turn.modifiedFiles.length > 0 && (
             <div className="turn-tail-deliverables">
@@ -633,13 +738,14 @@ export function TimelineTurnView({
             <SlotHost name="conversation.chat.turnTail" props={{ turn }} />
           )}
 
-          {turn.status !== 'running' && lastReplyText && (
+          {showAssistantActions && (
             <MessageIconActions
               variant="assistant"
               copyText={lastReplyText}
               timestampMs={turn.endedAtMs ?? lastReply?.timestampMs}
               alwaysVisible={isLatestTurn}
               onFork={onFork}
+              onRetry={onRetry && openingPrompt ? () => onRetry(openingPrompt) : undefined}
               usage={turn.usage}
             />
           )}

@@ -110,6 +110,17 @@ pub trait LoopHookPort: Send + Sync {
     ) -> CoreResult<Option<String>> {
         Ok(None)
     }
+
+    /// Invoked after durable turn/step milestones (`UserMessage`, `AssistantMessage`+`ToolCall`,
+    /// `ToolResult`+`StepEnd`) so hosts can flush and broadcast events incrementally during a turn.
+    async fn on_session_progress(
+        &self,
+        _session: &SessionLog,
+        _turn: u32,
+        _step: u32,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
 }
 
 pub struct NoopLoopHook;
@@ -494,6 +505,7 @@ impl<'a> AgentLoopDriver<'a> {
             }
 
             self.hooks.on_before_model(session, turn, step).await?;
+            self.hooks.on_session_progress(session, turn, step).await?;
             let mut attempt_retries = 0u32;
             let model_out = loop {
                 self.hooks
@@ -675,6 +687,8 @@ impl<'a> AgentLoopDriver<'a> {
                     }
                 }
 
+                self.hooks.on_session_progress(session, turn, step).await?;
+
                 for (mode, group) in partition_tool_batch(&model_out.tool_calls, tool_step) {
                     if cancel.is_some_and(LoopCancellation::is_cancelled) {
                         recover_orphaned_tool_calls(
@@ -786,6 +800,8 @@ impl<'a> AgentLoopDriver<'a> {
                 generation_digest,
                 false,
             )?;
+
+            self.hooks.on_session_progress(session, turn, step).await?;
 
             if awaiting_human {
                 return self.finish_turn(

@@ -269,9 +269,14 @@ impl BuiltinFoldState {
         match &event.payload {
             SessionEventPayload::TurnStart { turn } => {
                 self.current_turn = (*turn).max(self.current_turn);
+                self.last_turn_end_reason = None;
+                self.pending_hitl_calls.clear();
             }
             SessionEventPayload::TurnEnd { reason, .. } => {
                 self.last_turn_end_reason = Some(*reason);
+                if *reason != TurnEndReason::AwaitingHuman {
+                    self.pending_hitl_calls.clear();
+                }
             }
             SessionEventPayload::RequestHeader { header, .. } => {
                 self.active_header = Some(header.clone());
@@ -769,5 +774,143 @@ mod tests {
         assert_eq!(after.tool_cards, before.tool_cards);
         assert_eq!(after.total_usage, before.total_usage);
         assert!(after.active_surface_count < before.active_surface_count);
+    }
+
+    #[test]
+    fn projection_clears_pending_hitl_calls_on_resumed_turn_and_completion() {
+        let mut s = SessionLog::new("s-hitl-clear");
+        s.append(
+            SessionEventPayload::TurnStart { turn: 1 },
+            1,
+            None,
+            vec![],
+            "",
+            false,
+        )
+        .unwrap();
+        s.append(
+            SessionEventPayload::ToolCall {
+                turn: 1,
+                step: 1,
+                call_id: "c-hitl-1".into(),
+                name: "bash".into(),
+                raw_arguments: r#"{"command":"ls"}"#.into(),
+            },
+            2,
+            None,
+            vec![],
+            "",
+            false,
+        )
+        .unwrap();
+        s.append(
+            SessionEventPayload::ToolResult {
+                turn: 1,
+                step: 1,
+                call_id: "c-hitl-1".into(),
+                is_error: true,
+                content: vec![ContentBlock::Text {
+                    text: "Approval required".into(),
+                }],
+                error: Some(crate::agent::session::ToolErrorInfo {
+                    name: "ApprovalRequired".into(),
+                    code: "APPROVAL_REQUIRED".into(),
+                    reason: Some("Approval required".into()),
+                }),
+                meta: None,
+            },
+            3,
+            Some(SurfaceOp::Append),
+            vec![],
+            "",
+            false,
+        )
+        .unwrap();
+        s.append(
+            SessionEventPayload::TurnEnd {
+                turn: 1,
+                reason: TurnEndReason::AwaitingHuman,
+            },
+            4,
+            None,
+            vec![],
+            "",
+            false,
+        )
+        .unwrap();
+
+        let paused = SessionProjectionRegistry::project(&s).unwrap();
+        assert_eq!(
+            paused.last_turn_end_reason,
+            Some(TurnEndReason::AwaitingHuman)
+        );
+        assert_eq!(paused.pending_hitl_calls, vec!["c-hitl-1".to_string()]);
+
+        // Starting the resumed turn clears both stale last_turn_end_reason and pending_hitl_calls.
+        s.append(
+            SessionEventPayload::TurnStart { turn: 2 },
+            5,
+            None,
+            vec![],
+            "",
+            false,
+        )
+        .unwrap();
+        let mid_resume = SessionProjectionRegistry::project(&s).unwrap();
+        assert_eq!(mid_resume.last_turn_end_reason, None);
+        assert!(mid_resume.pending_hitl_calls.is_empty());
+
+        // Completing the resumed turn with a different call_id keeps pending_hitl_calls empty.
+        s.append(
+            SessionEventPayload::ToolCall {
+                turn: 2,
+                step: 1,
+                call_id: "c-bash-approved".into(),
+                name: "bash".into(),
+                raw_arguments: r#"{"command":"ls"}"#.into(),
+            },
+            6,
+            None,
+            vec![],
+            "",
+            false,
+        )
+        .unwrap();
+        s.append(
+            SessionEventPayload::ToolResult {
+                turn: 2,
+                step: 1,
+                call_id: "c-bash-approved".into(),
+                is_error: false,
+                content: vec![ContentBlock::Text { text: "ok".into() }],
+                error: None,
+                meta: None,
+            },
+            7,
+            Some(SurfaceOp::Append),
+            vec![],
+            "",
+            false,
+        )
+        .unwrap();
+        s.append(
+            SessionEventPayload::TurnEnd {
+                turn: 2,
+                reason: TurnEndReason::Completed,
+            },
+            8,
+            None,
+            vec![],
+            "",
+            false,
+        )
+        .unwrap();
+
+        let completed = SessionProjectionRegistry::project(&s).unwrap();
+        assert_eq!(
+            completed.last_turn_end_reason,
+            Some(TurnEndReason::Completed)
+        );
+        assert!(completed.pending_hitl_calls.is_empty());
     }
 }

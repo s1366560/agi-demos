@@ -1,5 +1,6 @@
 import type { TokenUsageDto } from '@/generated/TokenUsageDto';
 import type { ToolCardDto } from '@/generated/ToolCardDto';
+import type { ToolCardViewDto } from '@/generated/ToolCardViewDto';
 
 export type ProcessCategory =
   | 'read'
@@ -14,7 +15,15 @@ export type ProcessCategory =
   | 'memory'
   | 'tools';
 
-export type TimelineToolStatus = 'preparing' | 'running' | 'succeeded' | 'failed' | 'stopped';
+export type TimelineToolStatus =
+  | 'preparing'
+  | 'running'
+  | 'awaiting_human'
+  | 'succeeded'
+  | 'failed'
+  | 'stopped';
+
+export type HitlDecisionKind = 'approve_once' | 'approve_session' | 'deny' | 'answer';
 
 export interface TimelineToolItem {
   callId: string;
@@ -25,6 +34,8 @@ export interface TimelineToolItem {
   status: TimelineToolStatus;
   isError: boolean;
   isAborted?: boolean;
+  hitlDecision?: HitlDecisionKind;
+  hitlReason?: string;
   rawArguments?: string;
   outputPreview?: string;
   card?: ToolCardDto;
@@ -38,6 +49,7 @@ export interface TimelineReasoningItem {
   id: string;
   text: string;
   streaming: boolean;
+  startedAtMs?: number;
   durationMs?: number;
   seq?: number;
 }
@@ -109,6 +121,17 @@ export type TimelineBodyItem =
     }
   | {
       id: string;
+      kind: 'hitl_resolution';
+      seq: number;
+      callId?: string;
+      toolName?: string;
+      decision: HitlDecisionKind;
+      detail?: string;
+      timestampMs: number;
+      pending?: boolean;
+    }
+  | {
+      id: string;
       kind: 'compaction';
       seq: number;
       shadowedTokens: number;
@@ -143,7 +166,7 @@ export interface TimelineModifiedFile {
 export interface TimelineTurn {
   turn: number;
   anchorSeq: number;
-  status: 'running' | 'completed' | 'stopped' | 'failed';
+  status: 'running' | 'awaiting_human' | 'completed' | 'stopped' | 'failed';
   endReason: string | null;
   hasHumanInterruption: boolean;
   startedAtMs: number;
@@ -385,3 +408,131 @@ export function extractQueuedInputText(item: unknown): string {
   }
   return '';
 }
+
+export interface ParsedHitlResolution {
+  decision: HitlDecisionKind;
+  callId?: string;
+  toolName?: string;
+  detail?: string;
+}
+
+export function normalizeHitlDecision(raw: string): HitlDecisionKind | null {
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'approve_once') return 'approve_once';
+  if (norm === 'approve_session') return 'approve_session';
+  if (norm === 'deny') return 'deny';
+  if (norm === 'answer') return 'answer';
+  return null;
+}
+
+function extractAnswerDetail(text: string): string | undefined {
+  const m = text.match(/^\[Human Answer to '[\s\S]*?'\]\s*([\s\S]*)$/);
+  if (m) return m[1].trim() || undefined;
+  return text.trim() || undefined;
+}
+
+function extractDenyDetail(text: string): string | undefined {
+  const m = text.match(/\):\s*([\s\S]*?)(?:\.\s*Do not execute it;.*)?$/);
+  const cleaned = m?.[1]?.trim();
+  if (!cleaned || cleaned === 'Denied in workbench' || cleaned === 'denied by user') {
+    return undefined;
+  }
+  return cleaned;
+}
+
+/**
+ * Recognizes both structured `MessageSource::Injected { producer: "hitl_resolution|..." }`
+ * events and legacy persisted `[HITL Approved Once]` / `[Human Answer to '...']` messages
+ * so HITL click resolutions never render as raw system-prompt user bubbles.
+ */
+export function parseHitlResolution(
+  source: Record<string, unknown> | undefined,
+  text: string,
+): ParsedHitlResolution | null {
+  const trimmed = text.trim();
+  const producer = typeof source?.producer === 'string' ? source.producer : '';
+
+  if (source?.kind === 'injected' && producer.startsWith('hitl_resolution|')) {
+    const parts = producer.split('|');
+    const decision = normalizeHitlDecision(parts[1] ?? '');
+    if (decision) {
+      const callId = parts[2]?.trim() || undefined;
+      const toolName = parts.slice(3).join('|').trim() || undefined;
+      const detail =
+        decision === 'answer'
+          ? extractAnswerDetail(trimmed)
+          : decision === 'deny'
+            ? extractDenyDetail(trimmed)
+            : undefined;
+      return { decision, callId, toolName, detail };
+    }
+  }
+
+  if (trimmed.startsWith('[HITL Approved Once]')) {
+    const m = trimmed.match(/User approved tool '([^']+)' \(call_id=([^)]+)\)/);
+    return {
+      decision: 'approve_once',
+      toolName: m?.[1],
+      callId: m?.[2],
+    };
+  }
+
+  if (trimmed.startsWith('[HITL Approved Session]')) {
+    const m = trimmed.match(/User approved tool '([^']+)' \(call_id=([^)]+)\)/);
+    return {
+      decision: 'approve_session',
+      toolName: m?.[1],
+      callId: m?.[2],
+    };
+  }
+
+  if (trimmed.startsWith('[HITL Denied]')) {
+    const m = trimmed.match(/User denied tool '([^']+)' \(call_id=([^)]+)\)/);
+    return {
+      decision: 'deny',
+      toolName: m?.[1],
+      callId: m?.[2],
+      detail: extractDenyDetail(trimmed),
+    };
+  }
+
+  if (trimmed.startsWith("[Human Answer to '")) {
+    return {
+      decision: 'answer',
+      toolName: 'ask_user',
+      detail: extractAnswerDetail(trimmed),
+    };
+  }
+
+  return null;
+}
+
+export function extractToolErrorInfo(data: Record<string, unknown>): {
+  code?: string;
+  reason?: string;
+} {
+  const err = data.error;
+  if (!err || typeof err !== 'object') return {};
+  const obj = err as Record<string, unknown>;
+  return {
+    code: typeof obj.code === 'string' ? obj.code : undefined,
+    reason: typeof obj.reason === 'string' ? obj.reason : undefined,
+  };
+}
+
+export function extractToolCardViewFromMeta(meta: unknown): ToolCardViewDto | undefined {
+  if (!meta || typeof meta !== 'object') return undefined;
+  const obj = meta as Record<string, unknown>;
+  if (typeof obj.card !== 'string' || typeof obj.title !== 'string') return undefined;
+  if (
+    obj.card === 'generic' ||
+    obj.card === 'diff' ||
+    obj.card === 'terminal' ||
+    obj.card === 'search' ||
+    obj.card === 'mcp_app'
+  ) {
+    return obj as unknown as ToolCardViewDto;
+  }
+  return undefined;
+}
+

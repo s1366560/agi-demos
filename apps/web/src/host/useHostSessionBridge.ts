@@ -55,6 +55,8 @@ export function useHostSessionBridge({
     setPresets,
     setPermissionPreset,
     setApprovals,
+    markApprovalResolving,
+    clearApprovalResolving,
     setSessionMode,
     setSessionPlan,
     setSessionTodos,
@@ -87,6 +89,8 @@ export function useHostSessionBridge({
       setPresets: s.setPresets,
       setPermissionPreset: s.setPermissionPreset,
       setApprovals: s.setApprovals,
+      markApprovalResolving: s.markApprovalResolving,
+      clearApprovalResolving: s.clearApprovalResolving,
       setSessionMode: s.setSessionMode,
       setSessionPlan: s.setSessionPlan,
       setSessionTodos: s.setSessionTodos,
@@ -156,13 +160,30 @@ export function useHostSessionBridge({
   useEffect(() => {
     if (!activeSessionId || !activeSnapshot) return;
     void hydrateAuxState(activeSessionId);
+    if (activeSnapshot.last_turn_end_reason !== null) {
+      void refreshSummaries();
+    }
   }, [
     activeSessionId,
     activeSnapshot?.event_count,
     activeSnapshot?.last_turn_end_reason,
     activeSnapshot?.pending_hitl_calls.length,
     hydrateAuxState,
+    refreshSummaries,
   ]);
+
+  const prevWsConnectedRef = useRef(false);
+  const hasConnectedOnceRef = useRef(false);
+  useEffect(() => {
+    const prev = prevWsConnectedRef.current;
+    prevWsConnectedRef.current = wsConnected;
+    if (wsConnected && !prev) {
+      if (hasConnectedOnceRef.current && activeSessionId) {
+        void selectAndHydrate(activeSessionId);
+      }
+      hasConnectedOnceRef.current = true;
+    }
+  }, [activeSessionId, selectAndHydrate, wsConnected]);
 
   useEffect(() => {
     const ws = new AgiStackWsClient(ingestWireFrame, setWsConnected);
@@ -312,6 +333,13 @@ export function useHostSessionBridge({
         addSession(sid);
         setActiveSession(sid);
       }
+      const trimmed = message.trim();
+      if (trimmed) {
+        const existingTitle = useSessionStore.getState().sessionSummaries[sid]?.title;
+        if (!existingTitle) {
+          updateSessionTitle(sid, trimmed.slice(0, 80));
+        }
+      }
       addPendingInput(sid, {
         id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         text: message,
@@ -327,7 +355,14 @@ export function useHostSessionBridge({
         attachment_ids: attachmentIds,
       });
     },
-    [activeSessionId, addPendingInput, addSession, selectedPresetId, setActiveSession],
+    [
+      activeSessionId,
+      addPendingInput,
+      addSession,
+      selectedPresetId,
+      setActiveSession,
+      updateSessionTitle,
+    ],
   );
 
   const handleSteer = useCallback(
@@ -361,13 +396,35 @@ export function useHostSessionBridge({
   const handleResolveApproval = useCallback(
     async (callId: string, decision: string, text?: string): Promise<void> => {
       if (!activeSessionId) return;
-      await apiClient.resolveApproval(activeSessionId, callId, {
-        decision,
-        text: text ?? null,
-      });
-      await hydrateAuxState(activeSessionId);
+      const sid = activeSessionId;
+      const state = useSessionStore.getState();
+      if (state.resolvingApprovalsBySession[sid]?.[callId]) {
+        return;
+      }
+      const approval = state.approvalsBySession[sid]?.find((a) => a.call_id === callId);
+      const toolName = approval?.tool_name ?? 'tool';
+      markApprovalResolving(sid, callId, toolName, decision, text);
+      try {
+        await apiClient.resolveApproval(sid, callId, {
+          decision,
+          text: text ?? null,
+        });
+      } catch (err) {
+        clearApprovalResolving(sid, callId);
+        onNotify(`Failed to resolve approval: ${String(err)}`);
+      } finally {
+        await hydrateAuxState(sid);
+        void refreshSummaries();
+      }
     },
-    [activeSessionId, hydrateAuxState],
+    [
+      activeSessionId,
+      clearApprovalResolving,
+      hydrateAuxState,
+      markApprovalResolving,
+      onNotify,
+      refreshSummaries,
+    ],
   );
 
   const handleChangePermissionPreset = useCallback(
@@ -390,15 +447,21 @@ export function useHostSessionBridge({
   const handleApprovePlan = useCallback(
     async (approve: boolean, feedback?: string): Promise<void> => {
       if (!activeSessionId) return;
-      const res = await apiClient.approveSessionPlan(activeSessionId, {
-        approve,
-        feedback: feedback ?? null,
-      });
-      setSessionPlan(activeSessionId, res.plan);
-      if (approve) setSessionMode(activeSessionId, 'execute');
-      await selectAndHydrate(activeSessionId);
+      const sid = activeSessionId;
+      try {
+        const res = await apiClient.approveSessionPlan(sid, {
+          approve,
+          feedback: feedback ?? null,
+        });
+        setSessionPlan(sid, res.plan);
+        if (approve) setSessionMode(sid, 'execute');
+        await selectAndHydrate(sid);
+        void refreshSummaries();
+      } catch (err) {
+        onNotify(`Plan approval failed: ${String(err)}`);
+      }
     },
-    [activeSessionId, selectAndHydrate, setSessionMode, setSessionPlan],
+    [activeSessionId, onNotify, refreshSummaries, selectAndHydrate, setSessionMode, setSessionPlan],
   );
 
   const handleReloadWorkspace = useCallback(async (): Promise<void> => {

@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { CheckCircle2, ClipboardList, FileText, GitBranch, X } from 'lucide-react';
 
+import { useI18n } from '@/i18n/localeRuntime';
+
 import type { PlanDocumentDto } from '@/generated/PlanDocumentDto';
 import type { SessionLineageDto } from '@/generated/SessionLineageDto';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
@@ -11,6 +13,7 @@ export interface ChatStatusCardsProps {
   onCloseLineage: () => void;
   onSelectSession?: (sessionId: string) => void;
   plan: PlanDocumentDto | null;
+  planBusy?: boolean;
   onApprovePlan?: (approve: boolean, feedback?: string) => void;
   onOpenPlanSidebar?: () => void;
   todos: TodoItemDto[];
@@ -23,13 +26,15 @@ export function ChatStatusCards({
   onCloseLineage,
   onSelectSession,
   plan,
+  planBusy = false,
   onApprovePlan,
   onOpenPlanSidebar,
   todos,
   showTodos = true,
 }: ChatStatusCardsProps): React.JSX.Element {
+  const { t } = useI18n();
   const [planFeedback, setPlanFeedback] = useState('');
-  const completedTodos = todos.filter((t) => t.status === 'completed').length;
+  const completedTodos = todos.filter((item) => item.status === 'completed').length;
   const todoPct = todos.length > 0 ? Math.round((completedTodos / todos.length) * 100) : 0;
 
   return (
@@ -43,7 +48,7 @@ export function ChatStatusCards({
             </span>
             <button type="button" className="btn ghost sm" onClick={onCloseLineage}>
               <X size={12} />
-              Close
+              {t('common.close')}
             </button>
           </div>
           {!lineage ? (
@@ -95,15 +100,15 @@ export function ChatStatusCards({
         <section className="plan-card" data-testid="plan-review-card">
           <div className="hitl-header">
             <span className="hitl-title-group">
-              <span className="pill warn caps">pending approval</span>
+              <span className="pill warn caps">{t('hitl.planPending')}</span>
               <FileText size={14} style={{ color: 'var(--warning-text)' }} />
               <strong>
-                Plan Review v{plan.version}: {plan.title}
+                {t('hitl.planReview', { version: plan.version, title: plan.title })}
               </strong>
             </span>
             <span className="hitl-status">
               <span className="status-dot warn" />
-              plan_gate
+              {planBusy ? t('hitl.planResolving') : 'plan_gate'}
             </span>
           </div>
           <pre className="code-well" style={{ maxHeight: 240, overflowY: 'auto' }}>
@@ -114,34 +119,45 @@ export function ChatStatusCards({
               aria-label="Plan feedback"
               className="text-input"
               style={{ flex: 1, minWidth: 180 }}
-              placeholder="Optional feedback or revision notes..."
+              placeholder={t('hitl.planFeedbackPlaceholder')}
               value={planFeedback}
+              disabled={planBusy}
               onChange={(e) => setPlanFeedback(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Enter' && !planBusy) {
+                  e.preventDefault();
+                  onApprovePlan?.(true, planFeedback.trim() || undefined);
+                  setPlanFeedback('');
+                }
+              }}
             />
             <button
               type="button"
               className="btn primary"
+              disabled={planBusy}
               onClick={() => {
                 onApprovePlan?.(true, planFeedback.trim() || undefined);
                 setPlanFeedback('');
               }}
             >
               <CheckCircle2 size={14} />
-              Approve &amp; Execute
+              {planBusy ? t('hitl.planResolving') : t('hitl.planApprove')}
             </button>
             <button
               type="button"
               className="btn danger"
+              disabled={planBusy}
               onClick={() => {
                 onApprovePlan?.(false, planFeedback.trim() || undefined);
                 setPlanFeedback('');
               }}
             >
-              Request Revision
+              {t('hitl.planRevise')}
             </button>
             {onOpenPlanSidebar && (
               <button type="button" className="btn ghost" onClick={onOpenPlanSidebar}>
-                Inspect Plan in Sidebar
+                {t('hitl.openPlanSidebar')}
               </button>
             )}
           </div>

@@ -3,6 +3,7 @@
 //! two-stage compaction, and 3-frame canonical broadcast events.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
@@ -57,6 +58,7 @@ struct TurnInput<'a> {
     preset_id: Option<&'a str>,
     attachment_ids: &'a [String],
     depth: u32,
+    source: MessageSource,
 }
 
 struct WeakHarnessSubagentRunner {
@@ -649,38 +651,53 @@ impl HarnessRuntime {
                 ))
             })?;
 
-        let continuation = match decision {
+        let (decision_tag, continuation) = match decision {
             ApprovalDecision::ApproveOnce => {
                 self.approvals.grant_once_fingerprint(
                     session_id,
                     &pending.tool_name,
                     &pending.raw_arguments,
                 );
-                format!(
-                    "[HITL Approved Once] User approved tool '{}' (call_id={}) with arguments {}. Proceed to execute it now.",
-                    pending.tool_name, pending.call_id, pending.raw_arguments
+                (
+                    "approve_once",
+                    format!(
+                        "[HITL Approved Once] User approved tool '{}' (call_id={}) with arguments {}. Proceed to execute it now.",
+                        pending.tool_name, pending.call_id, pending.raw_arguments
+                    ),
                 )
             }
             ApprovalDecision::ApproveSession => {
                 self.approvals
                     .grant_session_tool(session_id, &pending.tool_name);
-                format!(
-                    "[HITL Approved Session] User approved tool '{}' (call_id={}) for the rest of this session. Proceed now.",
-                    pending.tool_name, pending.call_id
+                (
+                    "approve_session",
+                    format!(
+                        "[HITL Approved Session] User approved tool '{}' (call_id={}) for the rest of this session. Proceed now.",
+                        pending.tool_name, pending.call_id
+                    ),
                 )
             }
-            ApprovalDecision::Deny { reason } => {
+            ApprovalDecision::Deny { reason } => (
+                "deny",
                 format!(
                     "[HITL Denied] User denied tool '{}' (call_id={}): {}. Do not execute it; continue accordingly.",
                     pending.tool_name, pending.call_id, reason
-                )
-            }
-            ApprovalDecision::Answer { text } => {
-                format!("[Human Answer to '{}'] {}", pending.reason, text)
-            }
+                ),
+            ),
+            ApprovalDecision::Answer { text } => (
+                "answer",
+                format!("[Human Answer to '{}'] {}", pending.reason, text),
+            ),
         };
 
-        self.send_message(session_id, &continuation, None).await
+        let source = MessageSource::Injected {
+            producer: format!(
+                "hitl_resolution|{}|{}|{}",
+                decision_tag, pending.call_id, pending.tool_name
+            ),
+        };
+        self.send_message_at_depth(session_id, &continuation, None, &[], 0, source)
+            .await
     }
 
     /// Enqueue a mid-turn `NextStep` steer message into a session.
@@ -702,7 +719,7 @@ impl HarnessRuntime {
             },
             now_ms,
         )?;
-        self.flush_and_broadcast(session_id, &session, prev_len)
+        self.flush_and_broadcast(session_id, &session, prev_len, prev_len)
             .await
     }
 
@@ -713,7 +730,7 @@ impl HarnessRuntime {
         prompt: &str,
         preset_id: Option<&str>,
     ) -> CoreResult<LoopTurnResult> {
-        self.send_message_at_depth(session_id, prompt, preset_id, &[], 0)
+        self.send_message_at_depth(session_id, prompt, preset_id, &[], 0, MessageSource::User)
             .await
     }
 
@@ -726,8 +743,15 @@ impl HarnessRuntime {
         preset_id: Option<&str>,
         attachment_ids: &[String],
     ) -> CoreResult<LoopTurnResult> {
-        self.send_message_at_depth(session_id, prompt, preset_id, attachment_ids, 0)
-            .await
+        self.send_message_at_depth(
+            session_id,
+            prompt,
+            preset_id,
+            attachment_ids,
+            0,
+            MessageSource::User,
+        )
+        .await
     }
 
     async fn send_message_at_depth(
@@ -737,9 +761,11 @@ impl HarnessRuntime {
         preset_id: Option<&str>,
         attachment_ids: &[String],
         depth: u32,
+        source: MessageSource,
     ) -> CoreResult<LoopTurnResult> {
         let slot = self.slot_for(session_id).await;
         let _turn_guard = slot.lock.lock().await;
+        self.approvals.clear_pending(session_id);
 
         let cancel = LoopCancellation::new();
         {
@@ -752,6 +778,7 @@ impl HarnessRuntime {
             preset_id,
             attachment_ids,
             depth,
+            source,
         };
         let result = self.run_locked_turn(req, &slot, &cancel).await;
 
@@ -812,6 +839,7 @@ impl HarnessRuntime {
                 Some(&resolved_preset),
                 &[],
                 next_depth,
+                MessageSource::User,
             )
             .await?;
 
@@ -847,6 +875,7 @@ impl HarnessRuntime {
             preset_id,
             attachment_ids,
             depth,
+            source,
         } = req;
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let preset = preset_id
@@ -876,19 +905,40 @@ impl HarnessRuntime {
                 static_prompt.push_str(&rules_block);
             }
             if !static_prompt.trim().is_empty() {
+                let existing = self
+                    .persistence
+                    .read_header(session_id)
+                    .await
+                    .ok()
+                    .flatten();
+                let auto_title =
+                    if matches!(source, MessageSource::User) && !prompt.trim().is_empty() {
+                        Some(prompt.trim().chars().take(80).collect())
+                    } else {
+                        None
+                    };
+                let title = existing
+                    .as_ref()
+                    .and_then(|h| h.title.clone())
+                    .filter(|t| !t.trim().is_empty())
+                    .or(auto_title);
                 let _ = self
                     .persistence
                     .write_header(&SessionHeader {
                         session_id: session_id.to_string(),
                         format_version: 3,
-                        parent_session_id: None,
-                        inherited_event_count: 0,
+                        parent_session_id: existing
+                            .as_ref()
+                            .and_then(|h| h.parent_session_id.clone()),
+                        inherited_event_count: existing
+                            .as_ref()
+                            .map_or(0, |h| h.inherited_event_count),
                         agent_preset: Some(preset.id.clone()),
-                        title: Some(prompt.chars().take(80).collect()),
-                        workspace_root: None,
-                        pinned: false,
-                        archived: false,
-                        created_at_ms: now_ms,
+                        title,
+                        workspace_root: existing.as_ref().and_then(|h| h.workspace_root.clone()),
+                        pinned: existing.as_ref().is_some_and(|h| h.pinned),
+                        archived: existing.as_ref().is_some_and(|h| h.archived),
+                        created_at_ms: existing.as_ref().map_or(now_ms, |h| h.created_at_ms),
                         updated_at_ms: now_ms,
                     })
                     .await;
@@ -911,9 +961,12 @@ impl HarnessRuntime {
             }
         }
 
-        let mut user_blocks = vec![ContentBlock::Text {
-            text: prompt.to_string(),
-        }];
+        let mut user_blocks = Vec::new();
+        if !prompt.is_empty() || attachment_ids.is_empty() {
+            user_blocks.push(ContentBlock::Text {
+                text: prompt.to_string(),
+            });
+        }
         if let Some(store) = &self.attachments {
             for att_id in attachment_ids {
                 if let Some((meta, bytes)) = store.read_bytes(att_id)? {
@@ -952,7 +1005,7 @@ impl HarnessRuntime {
             QueuedInput {
                 message_id: format!("msg-{}", Uuid::new_v4()),
                 content: user_blocks,
-                source: MessageSource::User,
+                source,
             },
             now_ms,
         )?;
@@ -1106,9 +1159,12 @@ impl HarnessRuntime {
         });
 
         let journal = SyncedSessionJournal::new(Arc::clone(&self.persistence), persisted_len);
+        let broadcasted_len = Arc::new(AtomicUsize::new(persisted_len));
         let broadcast_hook = BroadcastLoopHook {
             session_id: session_id.to_string(),
             tx: self.events_tx.clone(),
+            journal: journal.clone(),
+            broadcasted_len: Arc::clone(&broadcasted_len),
             goals: self.goals.clone(),
             skills: self.skills.clone(),
             event_bus: self.event_bus.clone(),
@@ -1149,9 +1205,10 @@ impl HarnessRuntime {
             )
             .await;
 
-        // Sync already-flushed length (CompactionSeam may have flushed mid-turn) then persist tail.
+        // Sync already-flushed lengths (mid-turn progress/compaction hooks may have flushed) then persist & broadcast tail.
         persisted_len = journal.persisted_len();
-        self.flush_and_broadcast(session_id, &session, persisted_len)
+        let already_broadcasted = broadcasted_len.swap(session.events().len(), Ordering::SeqCst);
+        self.flush_and_broadcast(session_id, &session, persisted_len, already_broadcasted)
             .await?;
 
         turn_res
@@ -1162,12 +1219,15 @@ impl HarnessRuntime {
         session_id: &str,
         session: &SessionLog,
         already_persisted: usize,
+        already_broadcasted: usize,
     ) -> CoreResult<()> {
         let events = session.events();
         if already_persisted < events.len() {
             let delta = &events[already_persisted..];
             self.persistence.append_events(session_id, delta).await?;
-            for ev in delta {
+        }
+        if already_broadcasted < events.len() {
+            for ev in &events[already_broadcasted..] {
                 let _ = self.events_tx.send(HarnessEvent::SessionEvent {
                     session_id: session_id.to_string(),
                     event: ev.clone(),
@@ -1320,13 +1380,45 @@ mod tests {
         let mut saw_event = false;
         let mut saw_stream = false;
         let mut saw_proj = false;
+        let mut seen_seqs = std::collections::BTreeSet::new();
+        let mut saw_step1_result_before_step2_stream = false;
+        let mut saw_step1_tool_result = false;
         while let Ok(ev) = rx.try_recv() {
             match ev {
-                HarnessEvent::SessionEvent { .. } => saw_event = true,
-                HarnessEvent::StreamFrame { .. } => saw_stream = true,
+                HarnessEvent::SessionEvent { event, .. } => {
+                    saw_event = true;
+                    assert!(
+                        seen_seqs.insert(event.seq),
+                        "duplicate session event seq {} broadcast",
+                        event.seq
+                    );
+                    if matches!(
+                        event.payload,
+                        SessionEventPayload::ToolResult { step: 1, .. }
+                    ) {
+                        saw_step1_tool_result = true;
+                    }
+                }
+                HarnessEvent::StreamFrame { frame, .. } => {
+                    saw_stream = true;
+                    if matches!(
+                        frame,
+                        agistack_core::agent::projections::AssistantStreamFrame::Start {
+                            step: 2,
+                            ..
+                        }
+                    ) && saw_step1_tool_result
+                    {
+                        saw_step1_result_before_step2_stream = true;
+                    }
+                }
                 HarnessEvent::Projection { .. } => saw_proj = true,
             }
         }
         assert!(saw_event && saw_stream && saw_proj);
+        assert!(
+            saw_step1_result_before_step2_stream,
+            "step 1 ToolResult must be broadcast before step 2 streaming begins"
+        );
     }
 }

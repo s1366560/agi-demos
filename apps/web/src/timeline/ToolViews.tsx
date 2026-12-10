@@ -50,6 +50,7 @@ export function DisclosureRow({
   trailing,
   running = false,
   failed = false,
+  awaiting = false,
   expandable = true,
   open = false,
   sticky = false,
@@ -64,6 +65,7 @@ export function DisclosureRow({
   trailing?: React.ReactNode;
   running?: boolean;
   failed?: boolean;
+  awaiting?: boolean;
   expandable?: boolean;
   open?: boolean;
   sticky?: boolean;
@@ -97,7 +99,7 @@ export function DisclosureRow({
 
   return (
     <div
-      className={`disclosure-row ${open ? 'open' : ''} ${failed ? 'failed' : ''}`}
+      className={`disclosure-row ${open ? 'open' : ''} ${failed ? 'failed' : ''} ${awaiting ? 'awaiting' : ''}`.trim()}
       data-testid={testId}
     >
       {expandable && onToggle ? (
@@ -228,8 +230,9 @@ export function SpecializedToolRow({
   const view = tool.card?.view;
   const isPreparing = tool.status === 'preparing';
   const isRunning = tool.status === 'running' || isPreparing;
-  const isFailed = tool.status === 'failed' || tool.isError;
-  const isStopped = tool.status === 'stopped' || tool.isAborted;
+  const isAwaitingHuman = tool.status === 'awaiting_human';
+  const isFailed = !isAwaitingHuman && (tool.status === 'failed' || tool.isError);
+  const isStopped = tool.status === 'stopped' || Boolean(tool.isAborted);
 
   const parsedFields = useMemo(
     () => (tool.rawArguments ? scanTopLevelPartialStrings(tool.rawArguments) : {}),
@@ -370,7 +373,32 @@ export function SpecializedToolRow({
       );
     }
 
-    if (isStopped) {
+    if (isAwaitingHuman) {
+      items.push(
+        <span key="awaiting" className="tool-awaiting-pill" data-testid="tool-awaiting-pill">
+          {tool.name === 'ask_user' ? t('timeline.awaitingAnswer') : t('timeline.awaitingApproval')}
+        </span>,
+      );
+    } else if (tool.hitlDecision) {
+      const decisionLabel =
+        tool.hitlDecision === 'approve_once'
+          ? t('hitl.resolvedApproveOnce')
+          : tool.hitlDecision === 'approve_session'
+            ? t('hitl.resolvedApproveSession')
+            : tool.hitlDecision === 'deny'
+              ? t('hitl.resolvedDeny')
+              : t('hitl.resolvedAnswer');
+      items.push(
+        <span
+          key="hitl-resolved"
+          className={`tool-resolved-pill ${tool.hitlDecision === 'deny' ? 'denied' : 'approved'}`}
+        >
+          {decisionLabel}
+        </span>,
+      );
+    }
+
+    if (isStopped && tool.hitlDecision !== 'deny') {
       items.push(
         <span key="stopped" className="stopped-inline-pill">
           {t('timeline.stoppedBadge')}
@@ -379,7 +407,7 @@ export function SpecializedToolRow({
     }
 
     return items.length > 0 ? <>{items}</> : null;
-  }, [isPreparing, isStopped, partialByteSize, t, view]);
+  }, [isAwaitingHuman, isPreparing, isStopped, partialByteSize, t, tool.hitlDecision, tool.name, view]);
 
   const isProgramCall = tool.category === 'code' || tool.subCalls.length > 0;
   const activeSubCall =
@@ -435,6 +463,7 @@ export function SpecializedToolRow({
         trailing={trailingNode}
         running={isRunning}
         failed={isFailed}
+        awaiting={isAwaitingHuman}
         expandable={!isPreparing}
         open={!isPreparing && expanded}
         onToggle={() => setExpanded((v) => !v)}

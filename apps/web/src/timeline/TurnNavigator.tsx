@@ -69,11 +69,18 @@ export function TurnNavigator({
             : t('timeline.turnNavLabel', { turn: turn.turn });
           const isActive = effectiveActive === turn.turn;
 
+          const statusClass =
+            turn.status === 'awaiting_human'
+              ? 'awaiting'
+              : turn.status === 'running' || turn.status === 'failed' || turn.status === 'stopped'
+                ? turn.status
+                : '';
+
           return (
             <button
-              key={turn.turn}
+              key={`${turn.turn}-${turn.anchorSeq}`}
               type="button"
-              className={`turn-nav-tick ${isActive ? 'active' : ''}`}
+              className={`turn-nav-tick ${isActive ? 'active' : ''} ${statusClass}`.trim()}
               aria-label={label}
               aria-current={isActive ? 'true' : undefined}
               onMouseEnter={() => setHoveredTurn(turn.turn)}

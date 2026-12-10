@@ -18,7 +18,11 @@ import { MarkdownBody } from '@/components/MarkdownBody';
 import { useI18n } from '@/i18n/localeRuntime';
 import { apiClient } from '@/services/apiClient';
 import { SlotHost } from '@/slots/SlotRegistry';
-import { useSessionStore, type PendingUserInput } from '@/stores/sessionStore';
+import {
+  useSessionStore,
+  type PendingUserInput,
+  type ResolvingApproval,
+} from '@/stores/sessionStore';
 import { RunningStatus, UserAttachments } from '@/timeline/MessagePrimitives';
 import { assembleTimeline } from '@/timeline/timelineAssembler';
 import { TimelineTurnView } from '@/timeline/TimelineTurnView';
@@ -36,10 +40,10 @@ export interface ChatWorkbenchProps {
   onSteer: (message: string) => void;
   onCancel: () => void;
   onFork: () => void;
-  onResolveApproval?: (callId: string, decision: string, text?: string) => void;
+  onResolveApproval?: (callId: string, decision: string, text?: string) => void | Promise<void>;
   onChangePermissionPreset?: (preset: string) => void;
   onChangeExecutionMode?: (mode: 'execute' | 'plan') => void;
-  onApprovePlan?: (approve: boolean, feedback?: string) => void;
+  onApprovePlan?: (approve: boolean, feedback?: string) => void | Promise<void>;
   onSelectSession?: (sessionId: string) => void;
   onReloadWorkspace?: () => void;
   onOpenCommandPalette?: () => void;
@@ -68,6 +72,7 @@ function readFileAsBase64(file: File): Promise<string> {
 
 const EMPTY_EVENTS: SessionEventDto[] = [];
 const EMPTY_APPROVALS: PendingApprovalDto[] = [];
+const EMPTY_RESOLVING_APPROVALS: Record<string, ResolvingApproval> = {};
 const EMPTY_TODOS: TodoItemDto[] = [];
 const EMPTY_ATTACHMENTS: AttachmentMetaDto[] = [];
 const EMPTY_PENDING_INPUTS: PendingUserInput[] = [];
@@ -98,9 +103,13 @@ export function ChatWorkbench({
   const [stagedAttachments, setStagedAttachments] = useState<AttachmentMetaDto[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
+  const [planBusy, setPlanBusy] = useState(false);
   const [lineageOpen, setLineageOpen] = useState(false);
   const [lineage, setLineage] = useState<SessionLineageDto | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const draftsBySessionRef = useRef<Map<string, string>>(new Map());
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   const {
     activeSessionId,
@@ -108,6 +117,7 @@ export function ChatWorkbench({
     events,
     snapshot,
     approvals,
+    resolvingApprovals,
     executionMode,
     plan,
     todos,
@@ -128,6 +138,9 @@ export function ChatWorkbench({
         events: sid ? (s.eventsBySession[sid] ?? EMPTY_EVENTS) : EMPTY_EVENTS,
         snapshot: sid ? s.snapshotsBySession[sid] : undefined,
         approvals: sid ? (s.approvalsBySession[sid] ?? EMPTY_APPROVALS) : EMPTY_APPROVALS,
+        resolvingApprovals: sid
+          ? (s.resolvingApprovalsBySession[sid] ?? EMPTY_RESOLVING_APPROVALS)
+          : EMPTY_RESOLVING_APPROVALS,
         executionMode: sid ? (s.modeBySession[sid] ?? 'execute') : 'execute',
         plan: sid ? (s.planBySession[sid] ?? null) : null,
         todos: sid ? (s.todosBySession[sid] ?? EMPTY_TODOS) : EMPTY_TODOS,
@@ -147,11 +160,26 @@ export function ChatWorkbench({
     }),
   );
 
+  const prevSessionIdRef = useRef<string | null>(activeSessionId);
+
   const isStreaming = Boolean(streaming?.active);
+  const resolvingIds = useMemo(
+    () => new Set(Object.keys(resolvingApprovals)),
+    [resolvingApprovals],
+  );
+  const effectiveApprovals = useMemo(
+    () => approvals.filter((ap) => !resolvingIds.has(ap.call_id)),
+    [approvals, resolvingIds],
+  );
+  const unresolvedHitlCalls = useMemo(
+    () => (snapshot?.pending_hitl_calls ?? []).filter((cid) => !resolvingIds.has(cid)),
+    [resolvingIds, snapshot?.pending_hitl_calls],
+  );
+  const hasResolvingApprovals = resolvingIds.size > 0;
   const awaitingHuman =
-    snapshot?.last_turn_end_reason === 'awaiting_human' ||
-    (snapshot?.pending_hitl_calls.length ?? 0) > 0 ||
-    approvals.length > 0;
+    effectiveApprovals.length > 0 ||
+    unresolvedHitlCalls.length > 0 ||
+    (snapshot?.last_turn_end_reason === 'awaiting_human' && !hasResolvingApprovals);
 
   const turnPendingInputs = useMemo(
     () => pendingInputs.filter((p) => p.placement === 'turn'),
@@ -163,8 +191,8 @@ export function ChatWorkbench({
   );
 
   const timelineTurns = useMemo(
-    () => assembleTimeline(events, streaming, snapshot, turnPendingInputs),
-    [events, streaming, snapshot, turnPendingInputs],
+    () => assembleTimeline(events, streaming, snapshot, turnPendingInputs, resolvingApprovals),
+    [events, resolvingApprovals, snapshot, streaming, turnPendingInputs],
   );
 
   const attachmentMetaById = useMemo(() => {
@@ -178,18 +206,27 @@ export function ChatWorkbench({
   const lastTurn = timelineTurns[timelineTurns.length - 1];
   const isTurnActivelyRunning =
     !awaitingHuman &&
-    (isStreaming || lastTurn?.status === 'running' || turnPendingInputs.length > 0);
+    (isStreaming ||
+      hasResolvingApprovals ||
+      lastTurn?.status === 'running' ||
+      turnPendingInputs.length > 0);
   const runningPhase: 'working' | 'thinking' =
     streaming?.active && streaming.thinking.trim().length > 0 && !streaming.text
       ? 'thinking'
       : 'working';
   const runningStartedAtMs = streaming?.startedAtMs ?? lastTurn?.startedAtMs;
 
+  const streamingToolChars = streaming?.toolCallDeltas
+    ? Object.values(streaming.toolCallDeltas).reduce((sum, v) => sum + v.length, 0)
+    : 0;
   const contentSignal =
     events.length * 1_000_000 +
     (streaming?.text.length ?? 0) +
     (streaming?.thinking.length ?? 0) +
-    pendingInputs.length * 100;
+    streamingToolChars +
+    pendingInputs.length * 100 +
+    effectiveApprovals.length * 50 +
+    resolvingIds.size * 25;
 
   const {
     scrollContainerRef,
@@ -211,14 +248,26 @@ export function ChatWorkbench({
     !streaming?.active &&
     pendingInputs.length === 0 &&
     !awaitingHuman &&
+    !hasResolvingApprovals &&
     !hasPendingPlan &&
     !lineageOpen &&
     todos.length === 0 &&
     (snapshot?.tool_cards.length ?? 0) === 0;
 
   useEffect(() => {
-    setLineageOpen(false);
-    setLineage(null);
+    const prev = prevSessionIdRef.current;
+    if (prev !== activeSessionId) {
+      if (prev) {
+        draftsBySessionRef.current.set(prev, draftRef.current);
+      }
+      prevSessionIdRef.current = activeSessionId;
+      setDraft(activeSessionId ? (draftsBySessionRef.current.get(activeSessionId) ?? '') : '');
+      setStagedAttachments([]);
+      setUploadErr(null);
+      setPlanBusy(false);
+      setLineageOpen(false);
+      setLineage(null);
+    }
   }, [activeSessionId]);
 
   const toggleLineage = async (): Promise<void> => {
@@ -305,11 +354,12 @@ export function ChatWorkbench({
 
   const submit = (): void => {
     const trimmed = draft.trim();
-    if (!trimmed) return;
+    if (!trimmed && stagedAttachments.length === 0) return;
     if (trimmed.startsWith('/') && executeSlashCommand(trimmed.toLowerCase())) {
+      if (activeSessionId) draftsBySessionRef.current.delete(activeSessionId);
       return;
     }
-    if (isStreaming) {
+    if (isTurnActivelyRunning && trimmed && stagedAttachments.length === 0) {
       onSteer(trimmed);
     } else if (stagedAttachments.length > 0) {
       onSend(
@@ -321,12 +371,36 @@ export function ChatWorkbench({
       onSend(trimmed);
     }
     setDraft('');
+    if (activeSessionId) draftsBySessionRef.current.delete(activeSessionId);
     scrollToBottom('smooth');
   };
 
   const handleStarterSelect = (prompt: string): void => {
     setDraft(prompt);
     textareaRef.current?.focus();
+  };
+
+  const handleRetryTurn = (prompt: string): void => {
+    const trimmed = prompt.trim();
+    if (!trimmed || isTurnActivelyRunning) return;
+    onSend(trimmed);
+    scrollToBottom('smooth');
+  };
+
+  const handleEditPrompt = (prompt: string): void => {
+    setDraft(prompt);
+    textareaRef.current?.focus();
+  };
+
+  const handleApprovePlanAction = (approve: boolean, feedback?: string): void => {
+    if (!onApprovePlan || planBusy) return;
+    const result = onApprovePlan(approve, feedback);
+    if (result && typeof (result as Promise<unknown>).finally === 'function') {
+      setPlanBusy(true);
+      void (result as Promise<unknown>).finally(() => {
+        setPlanBusy(false);
+      });
+    }
   };
 
   const starterPrompts = [
@@ -341,14 +415,18 @@ export function ChatWorkbench({
     : (activeSessionId ?? 'Local Workspace');
 
   const composerElement = (
-    <SlotHost name="conversation.composer" props={{ sessionId: activeSessionId, isStreaming }}>
+    <SlotHost
+      name="conversation.composer"
+      props={{ sessionId: activeSessionId, isStreaming: isTurnActivelyRunning }}
+    >
       <div className={`composer-takeover-stack ${isWelcomeEmpty ? 'centered' : ''}`}>
-        {approvals.length > 0 && (
+        {effectiveApprovals.length > 0 && (
           <div className="composer-gate-wrap">
-            {approvals.map((ap) => (
+            {effectiveApprovals.map((ap) => (
               <ApprovalCard
                 key={ap.call_id}
                 approval={ap}
+                busy={Boolean(resolvingApprovals[ap.call_id])}
                 onResolve={(callId, decision, text) =>
                   onResolveApproval?.(callId, decision, text)
                 }
@@ -357,14 +435,16 @@ export function ChatWorkbench({
           </div>
         )}
 
-        {awaitingHuman && approvals.length === 0 && (
+        {awaitingHuman && effectiveApprovals.length === 0 && (
           <div className="composer-gate-wrap">
-            <div className="hitl-banner" role="alert">
+            <div className="hitl-banner" role="alert" data-testid="hitl-fallback-banner">
               <div className="hitl-header">
                 <div className="hitl-title-group">
                   <AlertTriangle size={15} style={{ color: 'var(--warning-text)' }} />
                   <strong>
-                    Awaiting human response ({snapshot?.pending_hitl_calls.join(', ') || 'hitl'})
+                    {t('hitl.fallbackTitle', {
+                      calls: unresolvedHitlCalls.join(', ') || 'hitl',
+                    })}
                   </strong>
                 </div>
                 <span className="hitl-status">
@@ -372,9 +452,7 @@ export function ChatWorkbench({
                   {t('hitl.awaitingHuman')}
                 </span>
               </div>
-              <div className="hitl-reason">
-                Type your approval or guidance below to resume execution.
-              </div>
+              <div className="hitl-reason">{t('hitl.fallbackHint')}</div>
             </div>
           </div>
         )}
@@ -386,7 +464,8 @@ export function ChatWorkbench({
               lineage={null}
               onCloseLineage={() => {}}
               plan={plan}
-              onApprovePlan={onApprovePlan}
+              planBusy={planBusy}
+              onApprovePlan={handleApprovePlanAction}
               onOpenPlanSidebar={onOpenPlanSidebar}
               todos={EMPTY_TODOS}
               showTodos={false}
@@ -398,7 +477,7 @@ export function ChatWorkbench({
           activeSessionId={activeSessionId}
           draft={draft}
           onDraftChange={setDraft}
-          isStreaming={isStreaming}
+          isStreaming={isTurnActivelyRunning}
           isWelcomeEmpty={isWelcomeEmpty}
           executionMode={executionMode}
           permissionPreset={permissionPreset}
@@ -567,16 +646,22 @@ export function ChatWorkbench({
                   />
                 )}
 
-                <div className="timeline-list" data-testid="agent-timeline">
+                <div
+                  key={activeSessionId ?? 'no-session'}
+                  className="timeline-list"
+                  data-testid="agent-timeline"
+                >
                   {timelineTurns.map((turn, idx) => (
                     <TimelineTurnView
-                      key={`${turn.turn}-${turn.anchorSeq}`}
+                      key={`turn-${turn.turn}`}
                       turn={turn}
                       isLatestTurn={idx === timelineTurns.length - 1}
                       attachmentMetaById={attachmentMetaById}
                       onOpenFile={onOpenFile}
                       onOpenChanges={onOpenChanges}
                       onFork={onFork}
+                      onRetry={handleRetryTurn}
+                      onEditPrompt={handleEditPrompt}
                     />
                   ))}
                 </div>

@@ -211,26 +211,30 @@ async fn handle_socket(
                 decision,
                 text,
             } => {
-                if let Err(err) = state
-                    .kernel
-                    .events()
-                    .request(EventEnvelope::new(
-                        "agent.command.resolve_approval",
-                        "host.ws",
-                        &principal,
-                        json!({
-                            "session_id": session_id,
-                            "call_id": call_id,
-                            "decision": decision,
-                            "text": text,
-                        }),
-                    ))
-                    .await
-                {
-                    let _ = out_tx.send(ServerWireFrame::Error {
-                        message: err.to_string(),
-                    });
-                }
+                subscribed.lock().await.insert(session_id.clone());
+                let events = state.kernel.events().clone();
+                let p = principal.clone();
+                let err_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = events
+                        .request(EventEnvelope::new(
+                            "agent.command.resolve_approval",
+                            "host.ws",
+                            &p,
+                            json!({
+                                "session_id": session_id,
+                                "call_id": call_id,
+                                "decision": decision,
+                                "text": text,
+                            }),
+                        ))
+                        .await
+                    {
+                        let _ = err_tx.send(ServerWireFrame::Error {
+                            message: err.to_string(),
+                        });
+                    }
+                });
             }
         }
     }

@@ -2,13 +2,16 @@
 //! slots, and in-step `BroadcastLoopHook` (extracted to keep `session_actor.rs`
 //! focused and concise).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use agistack_core::agent::compaction_seam::CompactionPolicy;
+use agistack_core::agent::compaction_seam::{CompactionPolicy, SyncedSessionJournal};
 use agistack_core::agent::loop_driver::{
     LoopCancellation, LoopHookPort, PreStepAdmission, StepErrorRecovery,
 };
-use agistack_core::agent::projections::{AssistantStreamFrame, SessionProjectionsSnapshot};
+use agistack_core::agent::projections::{
+    AssistantStreamFrame, SessionProjectionRegistry, SessionProjectionsSnapshot,
+};
 use agistack_core::agent::ptc::record_ptc_dispatches;
 use agistack_core::agent::session::{
     ContentBlock, MessageSource, SessionEventEnvelope, SessionEventPayload, SessionLog, SurfaceOp,
@@ -121,6 +124,8 @@ impl SessionSlot {
 pub(crate) struct BroadcastLoopHook {
     pub session_id: String,
     pub tx: broadcast::Sender<HarnessEvent>,
+    pub journal: SyncedSessionJournal,
+    pub broadcasted_len: Arc<AtomicUsize>,
     pub goals: GoalService,
     pub skills: SkillCatalog,
     pub event_bus: Option<agistack_runtime::HostEventBus>,
@@ -270,5 +275,31 @@ impl LoopHookPort for BroadcastLoopHook {
         _error: &CoreError,
     ) -> CoreResult<StepErrorRecovery> {
         Ok(StepErrorRecovery::Fail)
+    }
+
+    async fn on_session_progress(
+        &self,
+        session: &SessionLog,
+        _turn: u32,
+        _step: u32,
+    ) -> CoreResult<()> {
+        self.journal.flush_pending(session).await?;
+        let events = session.events();
+        let prev = self.broadcasted_len.swap(events.len(), Ordering::SeqCst);
+        if prev < events.len() {
+            for ev in &events[prev..] {
+                let _ = self.tx.send(HarnessEvent::SessionEvent {
+                    session_id: self.session_id.clone(),
+                    event: ev.clone(),
+                });
+            }
+            if let Ok(snap) = SessionProjectionRegistry::project(session) {
+                let _ = self.tx.send(HarnessEvent::Projection {
+                    session_id: self.session_id.clone(),
+                    snapshot: snap,
+                });
+            }
+        }
+        Ok(())
     }
 }

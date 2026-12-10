@@ -373,6 +373,35 @@
   min-width: 0;
 }
 
+@keyframes agi-streaming-caret {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  55%,
+  100% {
+    opacity: 0.2;
+  }
+}
+
+.streaming-caret {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  margin-top: 2px;
+  border-radius: 2px;
+  background: var(--running-accent);
+  vertical-align: text-bottom;
+  animation: agi-streaming-caret 1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .streaming-caret {
+    animation: none;
+    opacity: 0.75;
+  }
+}
+
 .assistant-interrupted-row {
   margin-top: 6px;
 }
@@ -554,6 +583,10 @@
   color: var(--danger-text);
 }
 
+.disclosure-row.awaiting > .disclosure-header .disclosure-lead {
+  color: var(--warning-text);
+}
+
 .disclosure-lead {
   position: relative;
   width: 16px;
@@ -656,7 +689,7 @@
   padding: 4px 0 6px 22px;
 }
 
-/* Reasoning row: borderless 22px indent + 48px preview fade mask */
+/* Reasoning row: borderless 22px indent + DeepThink vertical left rail + 48px preview fade mask */
 
 .reasoning-preview-fade {
   display: block;
@@ -667,7 +700,13 @@
 }
 
 .reasoning-body-indent {
-  padding: 4px 0 8px 22px;
+  padding: 4px 0 8px 10px;
+}
+
+.reasoning-rail {
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--border-subtle);
+  color: var(--text-secondary);
 }
 
 /* Borderless Process Group + 24px dynamic scroll fade mask */
@@ -727,6 +766,41 @@
 .tool-trailing-muted {
   font-size: 11.5px;
   color: var(--text-muted);
+}
+
+.tool-awaiting-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
+}
+
+.tool-resolved-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+}
+
+.tool-resolved-pill.approved {
+  background: var(--success-soft);
+  border: 1px solid var(--success-border);
+  color: var(--success-text);
+}
+
+.tool-resolved-pill.denied {
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text);
 }
 
 .tool-diff-stat {
@@ -1086,6 +1160,89 @@
   word-break: break-word;
 }
 
+.turn-retry-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--danger-border);
+  background: transparent;
+  color: var(--danger-text);
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background 110ms ease;
+}
+
+.turn-retry-inline-btn:hover {
+  background: var(--danger-hover);
+}
+
+.hitl-resolution-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-self: flex-start;
+  margin: 4px 0;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.hitl-resolution-row.approve_once,
+.hitl-resolution-row.approve_session {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+
+.hitl-resolution-row.deny {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.hitl-resolution-row.answer {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle-tint);
+  color: var(--text-primary);
+}
+
+.hitl-resolution-row.pending {
+  opacity: 0.85;
+}
+
+.hitl-resolution-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.hitl-resolution-label {
+  font-weight: 500;
+}
+
+.hitl-resolution-detail {
+  color: var(--text-secondary);
+  padding-left: 6px;
+  border-left: 1px solid var(--border-subtle);
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hitl-resolution-pending {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 .turn-system-note {
   padding: 6px 10px;
   border-left: 2px solid var(--border-subtle);
@@ -1300,6 +1457,18 @@
   background: var(--border-strong);
   cursor: pointer;
   transition: background 120ms ease, transform 120ms ease;
+}
+
+.turn-nav-tick.running {
+  background: var(--running-accent);
+}
+
+.turn-nav-tick.awaiting {
+  background: var(--warning);
+}
+
+.turn-nav-tick.failed {
+  background: var(--danger);
 }
 
 .turn-nav-tick:hover,

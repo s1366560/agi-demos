@@ -1355,7 +1355,7 @@
 }
 
 .composer-textarea {
-  overflow-y: hidden;
+  overflow-y: auto;
 }
 
 .scroll-bottom-btn {

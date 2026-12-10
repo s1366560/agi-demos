@@ -131,6 +131,12 @@ impl ApprovalLedger {
         })
     }
 
+    pub fn clear_pending(&self, session_id: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.pending.retain(|(sid, _), _| sid != session_id);
+        }
+    }
+
     pub fn grant_session_tool(&self, session_id: &str, tool_name: &str) {
         if let Ok(mut guard) = self.inner.write() {
             guard

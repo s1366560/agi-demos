@@ -201,6 +201,16 @@ async fn snapshot_04_hitl_approval_suspend_and_resume() {
     );
     assert!(harness.list_pending_approvals("snap-hitl").is_empty());
 
+    let snap_after = harness.snapshot("snap-hitl").await.unwrap();
+    assert!(
+        snap_after.pending_hitl_calls.is_empty(),
+        "pending_hitl_calls must clear after approval resolution"
+    );
+    assert_eq!(
+        snap_after.last_turn_end_reason,
+        Some(TurnEndReason::Completed)
+    );
+
     let log = harness.load_session("snap-hitl").await.unwrap();
     let saw_bash_output = log.events().iter().any(|ev| {
         if let SessionEventPayload::ToolResult {

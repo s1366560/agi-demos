@@ -199,4 +199,143 @@ describe('ChatWorkbench', () => {
       'Inspect the current workspace Git diff and summarize the key changes.',
     );
   });
+
+  it('immediately hides ApprovalCard without flashing fallback banner and transitions to RunningStatus when HITL is resolved', () => {
+    const store = useSessionStore.getState();
+    store.setActiveSession('sess-hitl-click');
+    store.hydrateSession(
+      'sess-hitl-click',
+      [
+        { seq: 1, timestamp_ms: 100, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
+        { seq: 2, timestamp_ms: 110, event_type: 'user_message', text: 'Run build', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Run build' }] } } },
+        { seq: 3, timestamp_ms: 120, event_type: 'tool_call', text: null, payload: { type: 'tool_call', data: { turn: 1, step: 1, call_id: 'c-bash-1', name: 'bash', raw_arguments: '{"command":"cargo build"}' } } },
+        {
+          seq: 4,
+          timestamp_ms: 130,
+          event_type: 'tool_result',
+          text: 'Approval required',
+          payload: { type: 'tool_result', data: { call_id: 'c-bash-1', is_error: true, error: { code: 'APPROVAL_REQUIRED' }, content: [{ kind: 'text', text: 'Approval required' }] } },
+        },
+        { seq: 5, timestamp_ms: 140, event_type: 'turn_end', text: null, payload: { type: 'turn_end', data: { turn: 1, reason: 'awaiting_human' } } },
+      ],
+      {
+        session_id: 'sess-hitl-click',
+        event_count: 5,
+        active_surface_count: 5,
+        current_turn: 1,
+        total_usage: { prompt_tokens: 100, completion_tokens: 20, cached_tokens: 0, cache_write_tokens: 0 },
+        tool_cards: [],
+        team_tasks: [],
+        pending_inbox_next_turn: 0,
+        pending_inbox_next_step: 0,
+        pending_hitl_calls: ['c-bash-1'],
+        last_turn_end_reason: 'awaiting_human',
+      },
+    );
+    store.setApprovals('sess-hitl-click', [
+      {
+        call_id: 'c-bash-1',
+        session_id: 'sess-hitl-click',
+        tool_name: 'bash',
+        kind: 'tool_approval',
+        reason: 'Approve bash command',
+        raw_arguments: '{"command":"cargo build"}',
+        options: [],
+        created_at_ms: 135,
+      },
+    ]);
+
+    const onResolveApproval = vi.fn((callId: string, decision: string, text?: string) => {
+      useSessionStore
+        .getState()
+        .markApprovalResolving('sess-hitl-click', callId, 'bash', decision, text);
+    });
+
+    render(
+      <ChatWorkbench
+        onSend={vi.fn()}
+        onSteer={vi.fn()}
+        onCancel={vi.fn()}
+        onFork={vi.fn()}
+        onResolveApproval={onResolveApproval}
+      />,
+    );
+
+    expect(screen.getByTestId('approval-card-c-bash-1')).toHaveTextContent('$ cargo build');
+    expect(screen.queryByTestId('running-status')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Approve Once/i }));
+
+    expect(onResolveApproval).toHaveBeenCalledWith('c-bash-1', 'approve_once', undefined);
+    // Card disappears immediately, fallback yellow banner does NOT flash, inline HITL badge and RunningStatus appear
+    expect(screen.queryByTestId('approval-card-c-bash-1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('hitl-fallback-banner')).not.toBeInTheDocument();
+    expect(screen.getByTestId('hitl-resolution-c-bash-1')).toBeInTheDocument();
+    expect(screen.getByTestId('running-status')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Stop/i })).toBeInTheDocument();
+  });
+
+  it('keeps Stop and Steer active during tool execution, preserves per-session drafts, and respects IME composition', () => {
+    const onSend = vi.fn();
+    const onSteer = vi.fn();
+    const onCancel = vi.fn();
+
+    const store = useSessionStore.getState();
+    store.setActiveSession('sess-tool-run');
+    store.hydrateSession(
+      'sess-tool-run',
+      [
+        { seq: 1, timestamp_ms: 100, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
+        { seq: 2, timestamp_ms: 110, event_type: 'user_message', text: 'Run checks', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Run checks' }] } } },
+        { seq: 3, timestamp_ms: 120, event_type: 'tool_call', text: null, payload: { type: 'tool_call', data: { turn: 1, step: 1, call_id: 'c1', name: 'bash', raw_arguments: '{"command":"sleep 5"}' } } },
+      ],
+      {
+        session_id: 'sess-tool-run',
+        event_count: 3,
+        active_surface_count: 3,
+        current_turn: 1,
+        total_usage: { prompt_tokens: 50, completion_tokens: 10, cached_tokens: 0, cache_write_tokens: 0 },
+        tool_cards: [],
+        team_tasks: [],
+        pending_inbox_next_turn: 0,
+        pending_inbox_next_step: 0,
+        pending_hitl_calls: [],
+        last_turn_end_reason: null,
+      },
+    );
+
+    render(
+      <ChatWorkbench
+        onSend={onSend}
+        onSteer={onSteer}
+        onCancel={onCancel}
+        onFork={vi.fn()}
+      />,
+    );
+
+    // Even without an active stream_frame, Stop & Steer stay active during running tool execution
+    expect(screen.getByRole('button', { name: /Stop/i })).toBeInTheDocument();
+    const input = screen.getByPlaceholderText(/steer/i);
+    fireEvent.change(input, { target: { value: 'Skip slow tests' } });
+
+    // IME composition Enter (keyCode 229) must NOT submit
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    expect(onSteer).not.toHaveBeenCalled();
+
+    // Switching sessions saves draft for sess-tool-run and clears composer for sess-other
+    act(() => {
+      useSessionStore.getState().setActiveSession('sess-other');
+    });
+    expect(screen.getByPlaceholderText(/Ask AGI Stack/i)).toHaveValue('');
+
+    // Returning to sess-tool-run restores its draft and submits via Steer
+    act(() => {
+      useSessionStore.getState().setActiveSession('sess-tool-run');
+    });
+    const restoredInput = screen.getByPlaceholderText(/steer/i);
+    expect(restoredInput).toHaveValue('Skip slow tests');
+    fireEvent.keyDown(restoredInput, { key: 'Enter' });
+    expect(onSteer).toHaveBeenCalledWith('Skip slow tests');
+    expect(onSend).not.toHaveBeenCalled();
+  });
 });

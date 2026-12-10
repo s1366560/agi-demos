@@ -197,6 +197,11 @@
   gap: 12px;
   width: 100%;
   box-shadow: var(--shadow-composer);
+  transition: opacity 120ms ease;
+}
+
+.hitl-banner.busy {
+  opacity: 0.72;
 }
 
 .hitl-header {

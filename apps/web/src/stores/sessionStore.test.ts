@@ -217,4 +217,183 @@ describe('sessionStore', () => {
     });
     expect(useSessionStore.getState().pendingInputsBySession['s3']).toBeUndefined();
   });
+
+  it('isolates stream deltas across steps/turns and prevents stale step_end from wiping newer active stream', () => {
+    const store = useSessionStore.getState();
+
+    store.ingestWireFrame({
+      wire: 'stream_frame',
+      session_id: 's-multi',
+      frame: { frame: 'start', turn: 1, step: 1 },
+    });
+    store.ingestWireFrame({
+      wire: 'stream_frame',
+      session_id: 's-multi',
+      frame: { frame: 'thinking_delta', turn: 1, step: 1, text: 'Step 1 thought' },
+    });
+    store.ingestWireFrame({
+      wire: 'stream_frame',
+      session_id: 's-multi',
+      frame: { frame: 'text_delta', turn: 1, step: 1, text: 'Step 1 text' },
+    });
+    store.flushStreamBuffer();
+
+    const step1 = useSessionStore.getState().streamingBySession['s-multi'];
+    expect(step1?.thinkingStartedAtMs).toBeTypeOf('number');
+    expect(step1?.thinkingEndedAtMs).toBeTypeOf('number');
+
+    // Step 2 delta arrives without an intermediate end -> must NOT concatenate Step 1 text
+    store.ingestWireFrame({
+      wire: 'stream_frame',
+      session_id: 's-multi',
+      frame: { frame: 'text_delta', turn: 1, step: 2, text: 'Step 2 fresh text' },
+    });
+    store.flushStreamBuffer();
+
+    const step2 = useSessionStore.getState().streamingBySession['s-multi'];
+    expect(step2?.turn).toBe(1);
+    expect(step2?.step).toBe(2);
+    expect(step2?.text).toBe('Step 2 fresh text');
+    expect(step2?.thinking).toBe('');
+
+    // Late step_end for step 1 must NOT wipe active stream for step 2
+    store.ingestWireFrame({
+      wire: 'session_event',
+      session_id: 's-multi',
+      event: {
+        seq: 10,
+        timestamp_ms: 1700000010000,
+        event_type: 'step_end',
+        text: null,
+        payload: { type: 'step_end', data: { turn: 1, step: 1 } },
+      },
+    });
+    expect(useSessionStore.getState().streamingBySession['s-multi']?.step).toBe(2);
+    expect(useSessionStore.getState().streamingBySession['s-multi']?.text).toBe('Step 2 fresh text');
+
+    // Matching step_end for step 2 DOES clear the stream
+    store.ingestWireFrame({
+      wire: 'session_event',
+      session_id: 's-multi',
+      event: {
+        seq: 11,
+        timestamp_ms: 1700000011000,
+        event_type: 'step_end',
+        text: null,
+        payload: { type: 'step_end', data: { turn: 1, step: 2 } },
+      },
+    });
+    expect(useSessionStore.getState().streamingBySession['s-multi']).toBeUndefined();
+  });
+
+  it('orders out-of-order session_event seqs, preserves newer live events on stale hydration, and handles HITL resolving lifecycle', () => {
+    const store = useSessionStore.getState();
+
+    // Out-of-order seq insertion + duplicate seq deduplication
+    store.ingestWireFrame({
+      wire: 'session_event',
+      session_id: 's-order',
+      event: { seq: 3, timestamp_ms: 300, event_type: 'assistant_message', text: 'Hi', payload: { type: 'assistant_message' } },
+    });
+    store.ingestWireFrame({
+      wire: 'session_event',
+      session_id: 's-order',
+      event: { seq: 1, timestamp_ms: 100, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
+    });
+    store.ingestWireFrame({
+      wire: 'session_event',
+      session_id: 's-order',
+      event: { seq: 2, timestamp_ms: 200, event_type: 'user_message', text: 'Hello', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Hello' }] } } },
+    });
+    store.ingestWireFrame({
+      wire: 'session_event',
+      session_id: 's-order',
+      event: { seq: 2, timestamp_ms: 200, event_type: 'user_message', text: 'Hello', payload: { type: 'user_message' } },
+    });
+    expect(useSessionStore.getState().eventsBySession['s-order']?.map((e) => e.seq)).toEqual([1, 2, 3]);
+
+    // Stale HTTP hydrateSession with only seq 1..2 must NOT clobber newer live seq 3
+    store.addPendingInput('s-order', {
+      id: 'p-hello',
+      text: 'Hello',
+      placement: 'turn',
+      attachmentIds: [],
+      createdAtMs: 190,
+    });
+    store.hydrateSession(
+      's-order',
+      [
+        { seq: 1, timestamp_ms: 100, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
+        { seq: 2, timestamp_ms: 200, event_type: 'user_message', text: 'Hello', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Hello' }] } } },
+      ],
+      {
+        session_id: 's-order',
+        event_count: 2,
+        active_surface_count: 2,
+        current_turn: 1,
+        total_usage: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 },
+        tool_cards: [],
+        team_tasks: [],
+        pending_inbox_next_turn: 0,
+        pending_inbox_next_step: 0,
+        pending_hitl_calls: [],
+        last_turn_end_reason: null,
+      },
+    );
+    expect(useSessionStore.getState().eventsBySession['s-order']?.map((e) => e.seq)).toEqual([1, 2, 3]);
+    // Hydration also reconciled matching pending input
+    expect(useSessionStore.getState().pendingInputsBySession['s-order']).toBeUndefined();
+
+    // HITL markApprovalResolving -> cleared when user_message arrives, NOT prematurely on bare turn_start
+    store.setApprovals('s-order', [
+      {
+        call_id: 'call-99',
+        session_id: 's-order',
+        tool_name: 'bash',
+        kind: 'tool_approval',
+        reason: 'Needs approval',
+        raw_arguments: '{"command":"ls"}',
+        options: [],
+        created_at_ms: 350,
+      },
+    ]);
+    store.markApprovalResolving('s-order', 'call-99', 'bash', 'approve_once');
+    expect(useSessionStore.getState().approvalsBySession['s-order']).toHaveLength(0);
+    expect(useSessionStore.getState().resolvingApprovalsBySession['s-order']?.['call-99']?.decision).toBe('approve_once');
+
+    store.ingestWireFrame({
+      wire: 'session_event',
+      session_id: 's-order',
+      event: { seq: 4, timestamp_ms: 400, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 2 } } },
+    });
+    expect(useSessionStore.getState().resolvingApprovalsBySession['s-order']?.['call-99']).toBeDefined();
+
+    // HITL continuation user_message clears resolvingApprovals AND does NOT consume a queued human pendingInput
+    store.addPendingInput('s-order', {
+      id: 'p-next',
+      text: 'Next question',
+      placement: 'turn',
+      attachmentIds: [],
+      createdAtMs: 405,
+    });
+    store.ingestWireFrame({
+      wire: 'session_event',
+      session_id: 's-order',
+      event: {
+        seq: 5,
+        timestamp_ms: 410,
+        event_type: 'user_message',
+        text: "[HITL Approved Once] User approved tool 'bash' (call_id=call-99).",
+        payload: {
+          type: 'user_message',
+          data: {
+            source: { kind: 'injected', producer: 'hitl_resolution|approve_once|call-99|bash' },
+            content: [{ kind: 'text', text: "[HITL Approved Once] User approved tool 'bash' (call_id=call-99)." }],
+          },
+        },
+      },
+    });
+    expect(useSessionStore.getState().resolvingApprovalsBySession['s-order']).toBeUndefined();
+    expect(useSessionStore.getState().pendingInputsBySession['s-order']).toHaveLength(1);
+  });
 });

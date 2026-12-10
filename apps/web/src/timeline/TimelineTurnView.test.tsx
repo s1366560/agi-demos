@@ -325,4 +325,116 @@ describe('Quiet Studio TimelineTurnView, ToolViews, PartialJson, TurnNavigator &
     fireEvent.click(wrapBtn);
     expect(wrapBtn).toHaveAttribute('aria-pressed', 'true');
   });
+
+  it('auto-expands live DeepThink streaming reasoning, shows streaming caret, cache hit rate, HITL pills, and Retry/Edit callbacks', () => {
+    const onRetry = vi.fn();
+    const onEditPrompt = vi.fn();
+
+    // 1. Live streaming turn with active thinking + text
+    const [streamingTurn] = assembleTimeline(
+      [
+        { seq: 1, timestamp_ms: 1000, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
+        { seq: 2, timestamp_ms: 1010, event_type: 'user_message', text: 'Explain Rust lifetimes', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Explain Rust lifetimes' }] } } },
+      ],
+      {
+        turn: 1,
+        step: 1,
+        text: 'Lifetimes ensure references stay valid.',
+        thinking: 'First explain borrow checker basics.',
+        toolCallDeltas: {},
+        active: true,
+        startedAtMs: 1020,
+        thinkingStartedAtMs: 1020,
+      },
+    );
+
+    const { container, rerender } = render(
+      <TimelineTurnView
+        turn={streamingTurn}
+        isLatestTurn
+        onRetry={onRetry}
+        onEditPrompt={onEditPrompt}
+      />,
+    );
+
+    // Streaming caret is rendered on active reply
+    expect(container.querySelector('.streaming-caret')).not.toBeNull();
+
+    // Streaming thinking without text auto-expands DeepThink rail
+    const [thinkingOnlyTurn] = assembleTimeline(
+      [
+        { seq: 1, timestamp_ms: 1000, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
+        { seq: 2, timestamp_ms: 1010, event_type: 'user_message', text: 'Explain Rust lifetimes', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Explain Rust lifetimes' }] } } },
+      ],
+      {
+        turn: 1,
+        step: 1,
+        text: '',
+        thinking: 'Checking borrow checker rules step by step.',
+        toolCallDeltas: {},
+        active: true,
+        startedAtMs: 1020,
+        thinkingStartedAtMs: 1020,
+      },
+    );
+    rerender(
+      <TimelineTurnView
+        turn={thinkingOnlyTurn}
+        isLatestTurn
+        onRetry={onRetry}
+        onEditPrompt={onEditPrompt}
+      />,
+    );
+    expect(screen.getByText('Checking borrow checker rules step by step.')).toBeVisible();
+    expect(container.querySelector('.reasoning-rail')).not.toBeNull();
+
+    // 2. Paused HITL tool renders amber awaiting badge (never red .failed)
+    const [hitlPausedTurn] = assembleTimeline([
+      { seq: 1, timestamp_ms: 1000, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
+      { seq: 2, timestamp_ms: 1010, event_type: 'user_message', text: 'Run tests', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Run tests' }] } } },
+      { seq: 3, timestamp_ms: 1020, event_type: 'tool_call', text: null, payload: { type: 'tool_call', data: { turn: 1, step: 1, call_id: 'c-hitl', name: 'bash', raw_arguments: '{"command":"cargo test"}' } } },
+      {
+        seq: 4,
+        timestamp_ms: 1030,
+        event_type: 'tool_result',
+        text: 'Approval required',
+        payload: { type: 'tool_result', data: { call_id: 'c-hitl', is_error: true, error: { code: 'APPROVAL_REQUIRED' }, content: [{ kind: 'text', text: 'Approval required' }] } },
+      },
+      { seq: 5, timestamp_ms: 1040, event_type: 'turn_end', text: null, payload: { type: 'turn_end', data: { turn: 1, reason: 'awaiting_human' } } },
+    ]);
+    rerender(
+      <TimelineTurnView
+        turn={hitlPausedTurn}
+        isLatestTurn
+        onRetry={onRetry}
+        onEditPrompt={onEditPrompt}
+      />,
+    );
+    fireEvent.click(screen.getByTestId(/^process-group-/).querySelector('[role="button"]')!);
+    const toolRow = screen.getByTestId('timeline-tool-c-hitl');
+    expect(toolRow).toHaveClass('awaiting');
+    expect(toolRow).not.toHaveClass('failed');
+    expect(screen.getByTestId('tool-awaiting-pill')).toHaveTextContent('Awaiting approval');
+
+    // 3. Completed turn with usage cache hit rate, Retry button, and Edit-in-input button
+    const { events, snapshot } = buildMultiStepEvents();
+    const [completedTurn] = assembleTimeline(events, undefined, snapshot);
+    rerender(
+      <TimelineTurnView
+        turn={completedTurn}
+        isLatestTurn
+        onRetry={onRetry}
+        onEditPrompt={onEditPrompt}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('turn-usage-pill'));
+    expect(screen.getByRole('dialog', { name: /Turn token usage/i })).toHaveTextContent('42%');
+
+    fireEvent.click(screen.getByRole('button', { name: /Regenerate/i }));
+    expect(onRetry).toHaveBeenCalledWith('Refactor timeline');
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit in input/i }));
+    expect(onEditPrompt).toHaveBeenCalledWith('Refactor timeline');
+  });
 });

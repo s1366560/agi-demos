@@ -1,5 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Download, FileText, GitFork, Sparkles, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Download,
+  FileText,
+  GitFork,
+  Pencil,
+  RotateCcw,
+  Sparkles,
+  X,
+} from 'lucide-react';
 
 import { useI18n } from '@/i18n/localeRuntime';
 import { apiClient } from '@/services/apiClient';
@@ -232,6 +242,10 @@ export function TurnUsagePopover({ usage }: { usage: TokenUsageDto }): React.JSX
   }, [open]);
 
   const total = usage.prompt_tokens + usage.completion_tokens;
+  const cacheHitRate =
+    usage.cached_tokens > 0 && usage.prompt_tokens > 0
+      ? Math.min(100, Math.round((usage.cached_tokens / usage.prompt_tokens) * 100))
+      : null;
 
   return (
     <div ref={wrapRef} className="usage-popover-wrap">
@@ -263,6 +277,12 @@ export function TurnUsagePopover({ usage }: { usage: TokenUsageDto }): React.JSX
               <span className="mono">{usage.cached_tokens.toLocaleString()}</span>
             </div>
           )}
+          {cacheHitRate !== null && (
+            <div className="usage-popover-row">
+              <span>{t('timeline.usageCacheHitRate')}</span>
+              <span className="mono">{cacheHitRate}%</span>
+            </div>
+          )}
           {usage.cache_write_tokens > 0 && (
             <div className="usage-popover-row">
               <span>{t('timeline.usageCacheWrite')}</span>
@@ -289,6 +309,8 @@ export function MessageIconActions({
   timestampMs,
   alwaysVisible,
   onFork,
+  onRetry,
+  onEditPrompt,
   usage,
 }: {
   variant: 'user' | 'assistant';
@@ -296,6 +318,8 @@ export function MessageIconActions({
   timestampMs?: number;
   alwaysVisible: boolean;
   onFork?: () => void;
+  onRetry?: () => void;
+  onEditPrompt?: () => void;
   usage?: TokenUsageDto | null;
 }): React.JSX.Element {
   const { t } = useI18n();
@@ -315,6 +339,17 @@ export function MessageIconActions({
     return (
       <div className={`msg-icon-actions user ${alwaysVisible ? 'visible' : ''}`}>
         {clock && <span className="msg-action-time mono">{clock}</span>}
+        {onEditPrompt && copyText && (
+          <button
+            type="button"
+            className="msg-action-btn"
+            title={t('timeline.reusePrompt')}
+            aria-label={t('timeline.reusePrompt')}
+            onClick={onEditPrompt}
+          >
+            <Pencil size={13} />
+          </button>
+        )}
         {copyText && (
           <button
             type="button"
@@ -341,6 +376,17 @@ export function MessageIconActions({
           onClick={handleCopy}
         >
           {copied ? <Check size={13} /> : <Copy size={13} />}
+        </button>
+      )}
+      {onRetry && (
+        <button
+          type="button"
+          className="msg-action-btn"
+          title={t('timeline.retryTurn')}
+          aria-label={t('timeline.retryTurn')}
+          onClick={onRetry}
+        >
+          <RotateCcw size={13} />
         </button>
       )}
       {onFork && (

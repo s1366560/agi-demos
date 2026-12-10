@@ -34,7 +34,11 @@ function ScrollHarness({
         ref={scrollContainerRef}
         data-testid="scroll-pane"
         data-following={isFollowing ? 'true' : 'false'}
-      />
+      >
+        <button type="button" data-testid="inline-timeline-btn">
+          Expand details
+        </button>
+      </div>
       {showScrollBottom && (
         <button type="button" onClick={() => scrollToBottom('auto')}>
           Jump to bottom
@@ -76,6 +80,10 @@ describe('useChatScroll', () => {
 
     expect(pane).toHaveAttribute('data-following', 'true');
 
+    // Clicking an interactive button inside the timeline must NOT detach auto-follow
+    fireEvent.pointerDown(screen.getByTestId('inline-timeline-btn'));
+    expect(pane).toHaveAttribute('data-following', 'true');
+
     // User scrolls up with wheel during streaming -> must immediately detach auto-follow
     fireEvent.wheel(pane, { deltaY: -120 });
     expect(pane).toHaveAttribute('data-following', 'false');
@@ -98,5 +106,60 @@ describe('useChatScroll', () => {
     // Clicking jump-to-bottom re-pins and scrolls to bottom
     fireEvent.click(screen.getByRole('button', { name: 'Jump to bottom' }));
     expect(pane).toHaveAttribute('data-following', 'true');
+  });
+
+  it('restores saved scroll position when returning to a session after visiting an empty Welcome session', () => {
+    const { rerender } = render(
+      <ScrollHarness
+        mounted={true}
+        sessionId="sess-a"
+        turnCount={2}
+        contentSignal={200}
+        isStreaming={false}
+      />,
+    );
+
+    const paneA = screen.getByTestId('scroll-pane');
+    Object.defineProperty(paneA, 'scrollHeight', { value: 2000, configurable: true });
+    Object.defineProperty(paneA, 'clientHeight', { value: 500, configurable: true });
+    fireEvent.wheel(paneA, { deltaY: -120 });
+    paneA.scrollTop = 320;
+    fireEvent.scroll(paneA);
+    rerender(
+      <ScrollHarness
+        mounted={true}
+        sessionId="sess-a"
+        turnCount={2}
+        contentSignal={201}
+        isStreaming={false}
+      />,
+    );
+    expect(paneA.scrollTop).toBe(320);
+
+    // Switch to empty Welcome session (unmounts scroll container)
+    rerender(
+      <ScrollHarness
+        mounted={false}
+        sessionId="sess-empty-b"
+        turnCount={0}
+        contentSignal={0}
+        isStreaming={false}
+      />,
+    );
+    expect(screen.getByTestId('welcome-stage')).toBeInTheDocument();
+
+    // Switch back to sess-a -> scroll position must be restored to 320 (not reset to top/bottom)
+    rerender(
+      <ScrollHarness
+        mounted={true}
+        sessionId="sess-a"
+        turnCount={2}
+        contentSignal={201}
+        isStreaming={false}
+      />,
+    );
+    const paneAReturn = screen.getByTestId('scroll-pane');
+    expect(paneAReturn.scrollTop).toBe(320);
+    expect(paneAReturn).toHaveAttribute('data-following', 'false');
   });
 });

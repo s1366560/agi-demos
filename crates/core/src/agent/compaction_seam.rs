@@ -655,6 +655,15 @@ impl<H: LoopHookPort> LoopHookPort for CompactionLoopHook<H> {
     ) -> CoreResult<Option<String>> {
         self.inner.on_turn_stopping(session, turn).await
     }
+
+    async fn on_session_progress(
+        &self,
+        session: &SessionLog,
+        turn: u32,
+        step: u32,
+    ) -> CoreResult<()> {
+        self.inner.on_session_progress(session, turn, step).await
+    }
 }
 
 #[cfg(test)]

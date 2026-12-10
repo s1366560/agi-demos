@@ -108,12 +108,13 @@ export function useChatScroll({
   const syncScrollMetrics = useCallback(() => {
     const el = containerNodeRef.current;
     if (!el) return;
+    const scrollable = el.scrollHeight > el.clientHeight;
     const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
     if (programmaticRef.current) {
       if (distFromBottom <= BOTTOM_FOLLOW_THRESHOLD_PX) {
         clearProgrammaticLock();
       }
-    } else if (distFromBottom <= BOTTOM_FOLLOW_THRESHOLD_PX) {
+    } else if (scrollable && distFromBottom <= BOTTOM_FOLLOW_THRESHOLD_PX) {
       if (!followingRef.current) {
         followingRef.current = true;
         setIsFollowing(true);
@@ -123,7 +124,7 @@ export function useChatScroll({
       setIsFollowing(false);
     }
     setShowScrollBottom(!followingRef.current && distFromBottom > JUMP_BUTTON_THRESHOLD_PX);
-    if (sessionId) {
+    if (sessionId && scrollable) {
       cacheScrollState(sessionId, {
         scrollTop: el.scrollTop,
         pinnedToBottom: followingRef.current,
@@ -186,7 +187,11 @@ export function useChatScroll({
 
   // Restore scroll anchor on session switch or snap to bottom on first visit
   useEffect(() => {
-    if (!scrollContainer || turnCount === 0) return;
+    if (!scrollContainer) {
+      lastSessionRef.current = null;
+      return;
+    }
+    if (turnCount === 0) return;
     if (lastSessionRef.current === sessionId) return;
     lastSessionRef.current = sessionId;
 
@@ -237,6 +242,17 @@ export function useChatScroll({
       if (ev.deltaY < 0) detach();
     };
 
+    const onPointerDown = (ev: PointerEvent): void => {
+      const target = ev.target;
+      if (
+        target instanceof Element &&
+        target.closest('button, a, input, select, textarea, [role="button"]')
+      ) {
+        return;
+      }
+      detach();
+    };
+
     const onScroll = (): void => {
       if (typeof requestAnimationFrame !== 'function') {
         syncScrollMetrics();
@@ -250,13 +266,13 @@ export function useChatScroll({
     };
 
     scrollContainer.addEventListener('wheel', onWheel, { passive: true });
-    scrollContainer.addEventListener('pointerdown', detach, { passive: true });
+    scrollContainer.addEventListener('pointerdown', onPointerDown, { passive: true });
     scrollContainer.addEventListener('touchstart', detach, { passive: true });
     scrollContainer.addEventListener('scroll', onScroll, { passive: true });
 
     return () => {
       scrollContainer.removeEventListener('wheel', onWheel);
-      scrollContainer.removeEventListener('pointerdown', detach);
+      scrollContainer.removeEventListener('pointerdown', onPointerDown);
       scrollContainer.removeEventListener('touchstart', detach);
       scrollContainer.removeEventListener('scroll', onScroll);
       if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') {

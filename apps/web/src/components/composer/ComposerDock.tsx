@@ -135,6 +135,18 @@ export function ComposerDock({
   const activeMode: TriggerMode = detected ? detected.mode : plusOpen ? 'plus' : null;
 
   useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const maxHeight = 168;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(el.scrollHeight, maxHeight);
+    if (nextHeight > 0) {
+      el.style.height = `${nextHeight}px`;
+    }
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }, [draft, isWelcomeEmpty, textareaRef]);
+
+  useEffect(() => {
     if (activeMode !== 'at') {
       setAtFiles([]);
       return;
@@ -515,6 +527,7 @@ export function ComposerDock({
               }
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (activeMode && flatIndexed.length > 0) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
@@ -647,7 +660,7 @@ export function ComposerDock({
               <button
                 type="button"
                 className="btn primary composer-send-btn"
-                disabled={!draft.trim() || uploading}
+                disabled={(!draft.trim() && stagedAttachments.length === 0) || uploading}
                 onClick={onSubmit}
               >
                 {isStreaming ? (
