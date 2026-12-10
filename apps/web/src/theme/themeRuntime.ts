@@ -4,6 +4,7 @@ export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
 export type TimelineDensity = 'compact' | 'standard' | 'detailed' | 'verbose';
 export type CollapseTiming = 'on_completion' | 'on_next_input';
+export type FoldedRepliesMode = 'all' | 'final';
 
 export interface FontSizes {
   text: number;
@@ -18,6 +19,7 @@ export interface HostUiPreferencesSnapshot {
   timelineDensity: TimelineDensity;
   collapseTiming: CollapseTiming;
   autoCollapseTurns: boolean;
+  foldedReplies: FoldedRepliesMode;
   revision: number;
 }
 
@@ -29,6 +31,7 @@ const STORAGE_KEYS = {
   density: 'agistack.timeline.density',
   collapseTiming: 'agistack.timeline.collapseTiming',
   autoCollapse: 'agistack.timeline.autoCollapse',
+  foldedReplies: 'agistack.timeline.foldedReplies',
 } as const;
 
 function readStorage(key: string): string | null {
@@ -83,6 +86,11 @@ function parseCollapseTiming(raw: string | null): CollapseTiming {
   return 'on_completion';
 }
 
+function parseFoldedReplies(raw: string | null): FoldedRepliesMode {
+  if (raw === 'all' || raw === 'final') return raw;
+  return 'all';
+}
+
 /**
  * Host Theme & UI Preferences Runtime.
  *
@@ -110,6 +118,7 @@ export class ThemeRuntime {
     const collapseTiming = parseCollapseTiming(readStorage(STORAGE_KEYS.collapseTiming));
     const autoCollapseRaw = readStorage(STORAGE_KEYS.autoCollapse);
     const autoCollapseTurns = autoCollapseRaw === null ? true : autoCollapseRaw !== 'false';
+    const foldedReplies = parseFoldedReplies(readStorage(STORAGE_KEYS.foldedReplies));
 
     this.snapshot = {
       preference,
@@ -118,6 +127,7 @@ export class ThemeRuntime {
       timelineDensity,
       collapseTiming,
       autoCollapseTurns,
+      foldedReplies,
       revision: 0,
     };
 
@@ -200,6 +210,11 @@ export class ThemeRuntime {
     this.commit({ ...this.snapshot, autoCollapseTurns });
   }
 
+  setFoldedReplies(foldedReplies: FoldedRepliesMode): void {
+    writeStorage(STORAGE_KEYS.foldedReplies, foldedReplies);
+    this.commit({ ...this.snapshot, foldedReplies });
+  }
+
   resetDefaults(): void {
     this.setPreference('dark');
     this.setFontSize('text', 14);
@@ -208,6 +223,7 @@ export class ThemeRuntime {
     this.setTimelineDensity('standard');
     this.setCollapseTiming('on_completion');
     this.setAutoCollapseTurns(true);
+    this.setFoldedReplies('all');
   }
 
   private commit(next: HostUiPreferencesSnapshot): void {

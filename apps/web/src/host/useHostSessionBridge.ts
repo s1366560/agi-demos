@@ -60,6 +60,7 @@ export function useHostSessionBridge({
     setSessionTodos,
     setSessionDeliverables,
     setSessionAttachments,
+    addPendingInput,
     hydrateSession,
     ingestWireFrame,
     clearError,
@@ -91,6 +92,7 @@ export function useHostSessionBridge({
       setSessionTodos: s.setSessionTodos,
       setSessionDeliverables: s.setSessionDeliverables,
       setSessionAttachments: s.setSessionAttachments,
+      addPendingInput: s.addPendingInput,
       hydrateSession: s.hydrateSession,
       ingestWireFrame: s.ingestWireFrame,
       clearError: s.clearError,
@@ -310,6 +312,13 @@ export function useHostSessionBridge({
         addSession(sid);
         setActiveSession(sid);
       }
+      addPendingInput(sid, {
+        id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        text: message,
+        placement: 'turn',
+        attachmentIds,
+        createdAtMs: Date.now(),
+      });
       wsRef.current?.send({
         type: 'send_message',
         session_id: sid,
@@ -318,15 +327,22 @@ export function useHostSessionBridge({
         attachment_ids: attachmentIds,
       });
     },
-    [activeSessionId, addSession, selectedPresetId, setActiveSession],
+    [activeSessionId, addPendingInput, addSession, selectedPresetId, setActiveSession],
   );
 
   const handleSteer = useCallback(
     async (message: string): Promise<void> => {
       if (!activeSessionId) return;
+      addPendingInput(activeSessionId, {
+        id: `pending-steer-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        text: message,
+        placement: 'steering',
+        attachmentIds: [],
+        createdAtMs: Date.now(),
+      });
       wsRef.current?.send({ type: 'steer', session_id: activeSessionId, message });
     },
-    [activeSessionId],
+    [activeSessionId, addPendingInput],
   );
 
   const handleCancel = useCallback(async (): Promise<void> => {

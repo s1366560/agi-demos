@@ -14,13 +14,16 @@ import { useShallow } from 'zustand/react/shallow';
 import { ApprovalCard } from '@/components/ApprovalCard';
 import { ChatStatusCards } from '@/components/ChatStatusCards';
 import { ComposerDock } from '@/components/composer/ComposerDock';
+import { MarkdownBody } from '@/components/MarkdownBody';
 import { useI18n } from '@/i18n/localeRuntime';
 import { apiClient } from '@/services/apiClient';
 import { SlotHost } from '@/slots/SlotRegistry';
-import { useSessionStore } from '@/stores/sessionStore';
+import { useSessionStore, type PendingUserInput } from '@/stores/sessionStore';
+import { RunningStatus, UserAttachments } from '@/timeline/MessagePrimitives';
 import { assembleTimeline } from '@/timeline/timelineAssembler';
 import { TimelineTurnView } from '@/timeline/TimelineTurnView';
 import { TurnNavigator } from '@/timeline/TurnNavigator';
+import { useChatScroll } from '@/timeline/useChatScroll';
 
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
@@ -66,6 +69,7 @@ const EMPTY_EVENTS: SessionEventDto[] = [];
 const EMPTY_APPROVALS: PendingApprovalDto[] = [];
 const EMPTY_TODOS: TodoItemDto[] = [];
 const EMPTY_ATTACHMENTS: AttachmentMetaDto[] = [];
+const EMPTY_PENDING_INPUTS: PendingUserInput[] = [];
 
 export function ChatWorkbench({
   onSend,
@@ -94,10 +98,7 @@ export function ChatWorkbench({
   const [uploadErr, setUploadErr] = useState<string | null>(null);
   const [lineageOpen, setLineageOpen] = useState(false);
   const [lineage, setLineage] = useState<SessionLineageDto | null>(null);
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const bottomSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const {
     activeSessionId,
@@ -110,6 +111,7 @@ export function ChatWorkbench({
     todos,
     sessionAttachments,
     streaming,
+    pendingInputs,
     presets,
     selectedPresetId,
     permissionPreset,
@@ -131,6 +133,9 @@ export function ChatWorkbench({
           ? (s.attachmentsBySession[sid] ?? EMPTY_ATTACHMENTS)
           : EMPTY_ATTACHMENTS,
         streaming: sid ? s.streamingBySession[sid] : undefined,
+        pendingInputs: sid
+          ? (s.pendingInputsBySession[sid] ?? EMPTY_PENDING_INPUTS)
+          : EMPTY_PENDING_INPUTS,
         presets: s.presets,
         selectedPresetId: s.selectedPresetId,
         permissionPreset: s.permissionPreset,
@@ -146,15 +151,63 @@ export function ChatWorkbench({
     (snapshot?.pending_hitl_calls.length ?? 0) > 0 ||
     approvals.length > 0;
 
-  const timelineTurns = useMemo(
-    () => assembleTimeline(events, streaming, snapshot),
-    [events, streaming, snapshot],
+  const turnPendingInputs = useMemo(
+    () => pendingInputs.filter((p) => p.placement === 'turn'),
+    [pendingInputs],
   );
+  const steeringPendingInputs = useMemo(
+    () => pendingInputs.filter((p) => p.placement === 'steering'),
+    [pendingInputs],
+  );
+
+  const timelineTurns = useMemo(
+    () => assembleTimeline(events, streaming, snapshot, turnPendingInputs),
+    [events, streaming, snapshot, turnPendingInputs],
+  );
+
+  const attachmentMetaById = useMemo(() => {
+    const map = new Map<string, AttachmentMetaDto>();
+    for (const att of sessionAttachments) {
+      map.set(att.id, att);
+    }
+    return map;
+  }, [sessionAttachments]);
+
+  const lastTurn = timelineTurns[timelineTurns.length - 1];
+  const isTurnActivelyRunning =
+    !awaitingHuman &&
+    (isStreaming || lastTurn?.status === 'running' || turnPendingInputs.length > 0);
+  const runningPhase: 'working' | 'thinking' =
+    streaming?.active && streaming.thinking.trim().length > 0 && !streaming.text
+      ? 'thinking'
+      : 'working';
+  const runningStartedAtMs = streaming?.startedAtMs ?? lastTurn?.startedAtMs;
+
+  const contentSignal =
+    events.length * 1_000_000 +
+    (streaming?.text.length ?? 0) +
+    (streaming?.thinking.length ?? 0) +
+    pendingInputs.length * 100;
+
+  const {
+    scrollContainerRef,
+    isFollowing,
+    showScrollBottom,
+    activeTurn,
+    scrollToBottom,
+    scrollToTurn,
+  } = useChatScroll({
+    sessionId: activeSessionId,
+    turnCount: timelineTurns.length,
+    contentSignal,
+    isStreaming: isTurnActivelyRunning,
+  });
 
   const hasPendingPlan = Boolean(plan && plan.status === 'pending_approval');
   const isWelcomeEmpty =
     timelineTurns.length === 0 &&
-    !streaming &&
+    !streaming?.active &&
+    pendingInputs.length === 0 &&
     !awaitingHuman &&
     !hasPendingPlan &&
     !lineageOpen &&
@@ -165,19 +218,6 @@ export function ChatWorkbench({
     setLineageOpen(false);
     setLineage(null);
   }, [activeSessionId]);
-
-  const handleScroll = (): void => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setShowScrollBottom(distanceFromBottom > 180);
-  };
-
-  const scrollToBottom = (): void => {
-    if (typeof bottomSentinelRef.current?.scrollIntoView === 'function') {
-      bottomSentinelRef.current.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
 
   const toggleLineage = async (): Promise<void> => {
     if (!activeSessionId) return;
@@ -279,6 +319,7 @@ export function ChatWorkbench({
       onSend(trimmed);
     }
     setDraft('');
+    scrollToBottom('smooth');
   };
 
   const handleStarterSelect = (prompt: string): void => {
@@ -507,7 +548,7 @@ export function ChatWorkbench({
           <div
             ref={scrollContainerRef}
             className="chat-scroll-pane"
-            onScroll={handleScroll}
+            data-following={isFollowing ? 'true' : undefined}
           >
             <div className="chat-column">
               {lineageOpen && (
@@ -528,26 +569,50 @@ export function ChatWorkbench({
                     key={`${turn.turn}-${turn.anchorSeq}`}
                     turn={turn}
                     isLatestTurn={idx === timelineTurns.length - 1}
+                    attachmentMetaById={attachmentMetaById}
                     onOpenFile={onOpenFile}
                     onOpenChanges={onOpenChanges}
                     onFork={onFork}
                   />
                 ))}
               </div>
-              <div ref={bottomSentinelRef} />
+
+              <RunningStatus
+                active={isTurnActivelyRunning}
+                startedAtMs={runningStartedAtMs}
+                phase={runningPhase}
+              />
+
+              {steeringPendingInputs.map((item) => (
+                <div
+                  key={item.id}
+                  className="user-turn-row steering pending"
+                  data-testid={`pending-steer-${item.id}`}
+                >
+                  <UserAttachments
+                    imageIds={item.attachmentIds}
+                    attachmentMetaById={attachmentMetaById}
+                  />
+                  <article className="message-card user">
+                    <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
+                  </article>
+                  <span className="pending-input-hint">{t('timeline.sending')}</span>
+                </div>
+              ))}
             </div>
           </div>
 
           <TurnNavigator
             turns={timelineTurns}
-            activeTurn={timelineTurns[timelineTurns.length - 1]?.turn}
+            activeTurn={activeTurn}
+            onJumpToTurn={scrollToTurn}
           />
 
           {showScrollBottom && (
             <button
               type="button"
               className="scroll-bottom-btn"
-              onClick={scrollToBottom}
+              onClick={() => scrollToBottom('smooth')}
               aria-label={t('timeline.scrollToBottom')}
             >
               <ArrowDown size={14} />

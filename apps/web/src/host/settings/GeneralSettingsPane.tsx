@@ -18,6 +18,7 @@ export function GeneralSettingsPane(): React.JSX.Element {
     timelineDensity,
     autoCollapseTurns,
     collapseTiming,
+    foldedReplies,
   } = useTheme();
   const [showExtraFonts, setShowExtraFonts] = useState(false);
 
@@ -32,6 +33,11 @@ export function GeneralSettingsPane(): React.JSX.Element {
     { id: 'standard', label: t('settings.timeline.standard') },
     { id: 'detailed', label: t('settings.timeline.detailed') },
     { id: 'verbose', label: t('settings.timeline.verbose') },
+  ];
+
+  const foldedReplyOptions: { id: 'all' | 'final'; label: string }[] = [
+    { id: 'all', label: t('settings.timeline.foldedAll') },
+    { id: 'final', label: t('settings.timeline.foldedFinal') },
   ];
 
   return (
@@ -245,6 +251,32 @@ export function GeneralSettingsPane(): React.JSX.Element {
                   <span className="toggle-thumb" />
                 </span>
               </label>
+            </div>
+          </div>
+
+          <div className="settings-row vertical">
+            <div className="settings-row-info">
+              <span className="settings-row-label">{t('settings.timeline.foldedRepliesLabel')}</span>
+              <span className="settings-row-desc">{t('settings.timeline.foldedRepliesDesc')}</span>
+            </div>
+            <div
+              className="segmented-control"
+              role="radiogroup"
+              aria-label={t('settings.timeline.foldedRepliesLabel')}
+              data-testid="settings-folded-replies"
+            >
+              {foldedReplyOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={foldedReplies === opt.id}
+                  className={foldedReplies === opt.id ? 'active' : ''}
+                  onClick={() => themeRuntime.setFoldedReplies(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
           </div>
         </div>

@@ -405,9 +405,14 @@ fn harness_event_to_acp_update(target_session: &str, event: HarnessEvent) -> Opt
                 "sessionUpdate": "agent_thought_chunk",
                 "content": { "type": "text", "text": text }
             })),
-            CompactStreamFrame::ToolCallDelta { call_id, delta } => Some(json!({
+            CompactStreamFrame::ToolCallDelta {
+                call_id,
+                name,
+                delta,
+            } => Some(json!({
                 "sessionUpdate": "tool_call_delta",
                 "toolCallId": call_id,
+                "name": name,
                 "delta": delta,
             })),
         },

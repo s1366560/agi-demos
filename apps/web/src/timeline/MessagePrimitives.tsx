@@ -1,0 +1,361 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Copy, Download, FileText, GitFork, Sparkles, X } from 'lucide-react';
+
+import { useI18n } from '@/i18n/localeRuntime';
+import { apiClient } from '@/services/apiClient';
+
+import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
+import type { TokenUsageDto } from '@/generated/TokenUsageDto';
+
+export function formatMessageClock(timestampMs?: number): string {
+  if (!timestampMs || !Number.isFinite(timestampMs) || timestampMs <= 0) return '';
+  const d = new Date(timestampMs);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatCompactTokens(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
+  return String(count);
+}
+
+/**
+ * Dual-layer 105-degree sweep shimmer text aligned with deepseek-harness `TextShimmer`.
+ * Automatically degrades to plain text when `active` is false or `prefers-reduced-motion` is set.
+ */
+export function TextShimmer({
+  children,
+  active = true,
+  className = '',
+}: {
+  children: React.ReactNode;
+  active?: boolean;
+  className?: string;
+}): React.JSX.Element {
+  return (
+    <span className={`text-shimmer ${active ? 'active' : ''} ${className}`.trim()}>
+      {children}
+    </span>
+  );
+}
+
+/**
+ * 28px bottom running status strip matching `TurnTail` height for zero layout jump.
+ * Holds an invisible 28px placeholder briefly after completion while TurnTail settles.
+ */
+export function RunningStatus({
+  active,
+  startedAtMs,
+  phase = 'working',
+}: {
+  active: boolean;
+  startedAtMs?: number;
+  phase?: 'working' | 'thinking';
+}): React.JSX.Element | null {
+  const { t, formatDuration } = useI18n();
+  const [holding, setHolding] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const wasActiveRef = useRef(active);
+
+  useEffect(() => {
+    if (active) {
+      wasActiveRef.current = true;
+      setHolding(false);
+      setNowMs(Date.now());
+      const timer = setInterval(() => setNowMs(Date.now()), 1000);
+      return () => clearInterval(timer);
+    }
+    if (wasActiveRef.current) {
+      wasActiveRef.current = false;
+      setHolding(true);
+      const holdTimer = setTimeout(() => setHolding(false), 180);
+      return () => clearTimeout(holdTimer);
+    }
+    return undefined;
+  }, [active]);
+
+  if (!active && !holding) return null;
+
+  const elapsedMs = startedAtMs && startedAtMs > 0 ? Math.max(0, nowMs - startedAtMs) : 0;
+  const label = phase === 'thinking' ? t('timeline.runningThinking') : t('timeline.runningWorking');
+  const display =
+    elapsedMs >= 1000
+      ? t('timeline.runningElapsed', { label, elapsed: formatDuration(elapsedMs) })
+      : label;
+
+  return (
+    <div
+      className={`running-status-bar ${holding ? 'holding' : ''}`}
+      data-testid="running-status"
+      aria-live="polite"
+    >
+      <span className="running-status-mark" aria-hidden="true">
+        <Sparkles size={13} />
+      </span>
+      <TextShimmer active={active} className="running-status-text">
+        {display}
+      </TextShimmer>
+    </div>
+  );
+}
+
+/**
+ * Renders user image thumbnails and file attachment cards ABOVE the user bubble,
+ * matching deepseek-harness user attachment layout (single image <= 240px, multi 64x64 tiles).
+ */
+export function UserAttachments({
+  imageIds,
+  attachmentMetaById,
+}: {
+  imageIds: readonly string[];
+  attachmentMetaById?: ReadonlyMap<string, AttachmentMetaDto>;
+}): React.JSX.Element | null {
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  if (imageIds.length === 0) return null;
+
+  const imageEntries: Array<{ id: string; src: string; name: string }> = [];
+  const fileEntries: Array<{ id: string; name: string; mime: string }> = [];
+
+  for (const id of imageIds) {
+    const meta = attachmentMetaById?.get(id);
+    const mime = meta?.mime_type ?? 'image/png';
+    const name = meta?.filename || id;
+    if (mime.startsWith('image/')) {
+      imageEntries.push({ id, src: apiClient.attachmentUrl(id), name });
+    } else {
+      fileEntries.push({ id, name, mime });
+    }
+  }
+
+  const singleImage = imageEntries.length === 1 && fileEntries.length === 0;
+
+  return (
+    <>
+      <div className="user-attachments" data-testid="user-attachments">
+        {imageEntries.length > 0 && (
+          <div className={`user-image-grid ${singleImage ? 'single' : 'multi'}`}>
+            {imageEntries.map((img) => (
+              <button
+                key={img.id}
+                type="button"
+                className={`user-image-tile ${singleImage ? 'single' : 'multi'}`}
+                onClick={() => setLightbox({ src: img.src, alt: img.name })}
+                title={img.name}
+              >
+                <img src={img.src} alt={img.name} />
+              </button>
+            ))}
+          </div>
+        )}
+        {fileEntries.length > 0 && (
+          <div className="user-file-grid">
+            {fileEntries.map((file) => (
+              <a
+                key={file.id}
+                className="user-file-card"
+                href={apiClient.attachmentUrl(file.id)}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <FileText size={14} />
+                <span className="user-file-name">{file.name}</span>
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {lightbox && (
+        <div
+          className="lightbox-backdrop"
+          role="dialog"
+          aria-label={`Image preview ${lightbox.alt}`}
+          onClick={() => setLightbox(null)}
+        >
+          <div className="lightbox-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-title">
+              <span className="mono">{lightbox.alt}</span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <a
+                  className="btn sm"
+                  href={lightbox.src}
+                  download={lightbox.alt}
+                  style={{ textDecoration: 'none' }}
+                >
+                  <Download size={12} />
+                  Download
+                </a>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => setLightbox(null)}
+                >
+                  <X size={12} />
+                  Close
+                </button>
+              </div>
+            </div>
+            <img src={lightbox.src} alt={lightbox.alt} className="lightbox-img" />
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
+ * Clickable token usage summary pill with breakdown popover for completed turns.
+ */
+export function TurnUsagePopover({ usage }: { usage: TokenUsageDto }): React.JSX.Element {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDocDown = (ev: MouseEvent): void => {
+      if (wrapRef.current && !wrapRef.current.contains(ev.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const total = usage.prompt_tokens + usage.completion_tokens;
+
+  return (
+    <div ref={wrapRef} className="usage-popover-wrap">
+      <button
+        type="button"
+        className="msg-action-pill mono"
+        aria-expanded={open}
+        aria-label={t('timeline.usageTitle')}
+        title={t('timeline.usageTitle')}
+        onClick={() => setOpen((v) => !v)}
+        data-testid="turn-usage-pill"
+      >
+        {formatCompactTokens(total)} tok
+      </button>
+      {open && (
+        <div className="usage-popover-card" role="dialog" aria-label={t('timeline.usageTitle')}>
+          <div className="usage-popover-title">{t('timeline.usageTitle')}</div>
+          <div className="usage-popover-row">
+            <span>{t('timeline.usagePrompt')}</span>
+            <span className="mono">{usage.prompt_tokens.toLocaleString()}</span>
+          </div>
+          <div className="usage-popover-row">
+            <span>{t('timeline.usageCompletion')}</span>
+            <span className="mono">{usage.completion_tokens.toLocaleString()}</span>
+          </div>
+          {usage.cached_tokens > 0 && (
+            <div className="usage-popover-row">
+              <span>{t('timeline.usageCacheRead')}</span>
+              <span className="mono">{usage.cached_tokens.toLocaleString()}</span>
+            </div>
+          )}
+          {usage.cache_write_tokens > 0 && (
+            <div className="usage-popover-row">
+              <span>{t('timeline.usageCacheWrite')}</span>
+              <span className="mono">{usage.cache_write_tokens.toLocaleString()}</span>
+            </div>
+          )}
+          <div className="usage-popover-row total">
+            <span>{t('timeline.usageTotal')}</span>
+            <span className="mono">{total.toLocaleString()}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Quiet Studio hover action strip aligned with deepseek-harness `MessageIconActions`.
+ * Fixed 28px height prevents layout shift when fading in on hover.
+ */
+export function MessageIconActions({
+  variant,
+  copyText,
+  timestampMs,
+  alwaysVisible,
+  onFork,
+  usage,
+}: {
+  variant: 'user' | 'assistant';
+  copyText: string;
+  timestampMs?: number;
+  alwaysVisible: boolean;
+  onFork?: () => void;
+  usage?: TokenUsageDto | null;
+}): React.JSX.Element {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = (): void => {
+    if (copyText && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(copyText).catch(() => {});
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1400);
+  };
+
+  const clock = formatMessageClock(timestampMs);
+
+  if (variant === 'user') {
+    return (
+      <div className={`msg-icon-actions user ${alwaysVisible ? 'visible' : ''}`}>
+        {clock && <span className="msg-action-time mono">{clock}</span>}
+        {copyText && (
+          <button
+            type="button"
+            className="msg-action-btn"
+            title={copied ? t('common.copied') : t('common.copy')}
+            aria-label={t('common.copy')}
+            onClick={handleCopy}
+          >
+            {copied ? <Check size={13} /> : <Copy size={13} />}
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className={`msg-icon-actions assistant ${alwaysVisible ? 'visible' : ''}`}>
+      {copyText && (
+        <button
+          type="button"
+          className="msg-action-btn"
+          title={copied ? t('common.copied') : t('common.copy')}
+          aria-label={t('common.copy')}
+          onClick={handleCopy}
+        >
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+        </button>
+      )}
+      {onFork && (
+        <button
+          type="button"
+          className="msg-action-btn"
+          title={t('timeline.forkTurn')}
+          aria-label={t('timeline.forkTurn')}
+          onClick={onFork}
+        >
+          <GitFork size={13} />
+        </button>
+      )}
+      {usage && <TurnUsagePopover usage={usage} />}
+      {clock && <span className="msg-action-time mono">{clock}</span>}
+    </div>
+  );
+}

@@ -115,4 +115,106 @@ describe('sessionStore', () => {
     expect(state?.text.length).toBe(totalFrames);
     expect(elapsedMs).toBeLessThan(250);
   });
+
+  it('clears streaming state on turn_end and step_end and preserves tool names across tool_call_delta', () => {
+    const store = useSessionStore.getState();
+
+    store.ingestWireFrame({
+      wire: 'stream_frame',
+      session_id: 's2',
+      frame: { frame: 'start', turn: 1, step: 1 },
+    });
+    store.ingestWireFrame({
+      wire: 'stream_frame',
+      session_id: 's2',
+      frame: { frame: 'tool_call_delta', turn: 1, step: 1, call_id: 'c-read', name: 'read', delta: '' },
+    });
+    store.ingestWireFrame({
+      wire: 'stream_frame',
+      session_id: 's2',
+      frame: {
+        frame: 'tool_call_delta',
+        turn: 1,
+        step: 1,
+        call_id: 'c-read',
+        delta: '{"path":"Cargo.toml"}',
+      },
+    });
+    store.ingestWireFrame({
+      wire: 'stream_frame',
+      session_id: 's2',
+      frame: { frame: 'end', turn: 1, step: 1, interrupted: false },
+    });
+    store.flushStreamBuffer();
+
+    const mid = useSessionStore.getState().streamingBySession['s2'];
+    expect(mid?.active).toBe(false);
+    expect(mid?.toolCalls?.['c-read']).toEqual({
+      callId: 'c-read',
+      name: 'read',
+      rawArguments: '{"path":"Cargo.toml"}',
+    });
+
+    // Rust emits `turn_end` (not `turn_ended`) — must wipe transient streaming cleanly.
+    store.ingestWireFrame({
+      wire: 'session_event',
+      session_id: 's2',
+      event: {
+        seq: 5,
+        timestamp_ms: 1700000005000,
+        event_type: 'turn_end',
+        text: null,
+        payload: { type: 'turn_end', turn: 1, reason: 'completed' },
+      },
+    });
+    expect(useSessionStore.getState().streamingBySession['s2']).toBeUndefined();
+  });
+
+  it('queues optimistic pendingInputs and deduplicates on matching human user_message only', () => {
+    const store = useSessionStore.getState();
+    store.addPendingInput('s3', {
+      id: 'p-1',
+      text: 'Fix session timeline',
+      placement: 'turn',
+      attachmentIds: [],
+      createdAtMs: 1000,
+    });
+    expect(useSessionStore.getState().pendingInputsBySession['s3']).toHaveLength(1);
+
+    // Non-human injected user_message must NOT consume the pending human input
+    store.ingestWireFrame({
+      wire: 'session_event',
+      session_id: 's3',
+      event: {
+        seq: 1,
+        timestamp_ms: 1010,
+        event_type: 'user_message',
+        text: 'system context',
+        payload: {
+          type: 'user_message',
+          source: { kind: 'injected', producer: 'memory' },
+          content: [{ kind: 'text', text: 'system context' }],
+        },
+      },
+    });
+    expect(useSessionStore.getState().pendingInputsBySession['s3']).toHaveLength(1);
+
+    // Matching human user_message atomically removes optimistic pending input
+    store.ingestWireFrame({
+      wire: 'session_event',
+      session_id: 's3',
+      event: {
+        seq: 2,
+        timestamp_ms: 1020,
+        event_type: 'user_message',
+        text: 'Fix session timeline',
+        payload: {
+          type: 'user_message',
+          source: { kind: 'user' },
+          content: [{ kind: 'text', text: 'Fix session timeline' }],
+        },
+      },
+    });
+    expect(useSessionStore.getState().pendingInputsBySession['s3']).toBeUndefined();
+  });
 });

@@ -292,10 +292,10 @@
 
 .message-card.user {
   align-self: flex-end;
-  max-width: 78%;
+  max-width: min(70.2%, 82%);
   padding: 10px 16px;
   border-radius: var(--radius-xl);
-  background: var(--bg-elevated);
+  background: var(--bg-user-bubble);
   border: none;
 }
 
@@ -340,11 +340,10 @@
 }
 
 .message-body {
-  white-space: pre-wrap;
   word-break: break-word;
   color: var(--text-primary);
-  font-size: calc(var(--font-size-text) + 1px);
-  line-height: 1.65;
+  font-size: var(--font-size-text);
+  line-height: 1.71;
 }
 
 .thinking-box {

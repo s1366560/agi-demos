@@ -16,9 +16,16 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: calc(var(--font-size-text) + 1px);
-  line-height: 1.65;
+  font-size: var(--font-size-text);
+  line-height: 1.71;
   color: var(--text-primary);
+}
+
+.md-body.compact {
+  gap: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-muted);
 }
 
 .md-body h1,
@@ -26,15 +33,29 @@
 .md-body h3,
 .md-body h4 {
   margin: 6px 0 2px;
-  line-height: 1.3;
+  line-height: 1.32;
   letter-spacing: -0.015em;
   color: var(--text-primary);
+}
+
+.md-body.compact h1,
+.md-body.compact h2,
+.md-body.compact h3,
+.md-body.compact h4 {
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 
 .md-paragraph {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.md-hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 6px 0;
 }
 
 .md-inline-code {
@@ -47,6 +68,17 @@
   color: var(--text-primary);
 }
 
+.md-inline-file-link {
+  cursor: pointer;
+  text-decoration: underline dotted var(--border-strong);
+  text-underline-offset: 2px;
+}
+
+.md-inline-file-link:hover {
+  color: var(--link-color);
+  border-color: var(--border-strong);
+}
+
 .md-inline-link {
   color: var(--link-color);
   text-decoration: underline;
@@ -57,28 +89,109 @@
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-terminal);
-  overflow: hidden;
+  overflow: clip;
+}
+
+.md-code-block.compact {
+  border-radius: var(--radius-sm);
 }
 
 .md-code-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 12px;
+  gap: 8px;
+  padding: 5px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-hairline);
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11.5px;
+}
+
+.md-code-header.sticky {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.md-code-lang {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.md-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.md-code-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 500;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.md-code-action-btn:hover,
+.md-code-action-btn.active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
 }
 
 .md-code-block pre {
   margin: 0;
-  padding: 12px 14px;
+  padding: 11px 14px;
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: var(--font-size-code);
   line-height: 1.55;
   color: var(--text-primary);
+}
+
+.md-code-block pre.wrap {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.md-diff-pre {
+  padding: 6px 0;
+}
+
+.md-diff-pre code {
+  display: flex;
+  flex-direction: column;
+}
+
+.md-diff-line {
+  display: block;
+  padding: 0 12px 0 10px;
+  border-left: 3px solid transparent;
+}
+
+.md-diff-line.add {
+  background: var(--diff-add-bg);
+  border-left-color: var(--diff-bar-add);
+  color: var(--success-text);
+}
+
+.md-diff-line.del {
+  background: var(--diff-del-bg);
+  border-left-color: var(--diff-bar-del);
+  color: var(--danger-text);
+}
+
+.md-diff-line.hunk {
+  background: var(--diff-hunk-bg);
+  color: var(--violet);
 }
 
 .md-quote {
@@ -96,6 +209,38 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.md-task-item {
+  list-style: none;
+  margin-left: -18px;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.md-task-item input[type='checkbox'] {
+  margin-top: 4px;
+  accent-color: var(--accent);
+}
+
+.md-task-done {
+  color: var(--text-secondary);
+}
+
+.md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.md-table-wrap.md-table-wide {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.md-table-wrap.md-table-wide .md-table {
+  width: max-content;
+  min-width: 100%;
 }
 
 .md-table {

@@ -361,22 +361,38 @@ impl AnthropicStreamAccumulator {
                 let idx = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 if let Some(cb) = payload.get("content_block") {
                     if cb.get("type").and_then(Value::as_str) == Some("tool_use") {
+                        let id = cb
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let name = cb
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
                         self.tools.insert(
                             idx,
                             AnthropicToolAcc {
-                                id: cb
-                                    .get("id")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string(),
-                                name: cb
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string(),
+                                id: id.clone(),
+                                name: name.clone(),
                                 arguments: String::new(),
                             },
                         );
+                        if !id.is_empty() || !name.is_empty() {
+                            let call_id = if id.is_empty() {
+                                format!("tool_{idx}")
+                            } else {
+                                id
+                            };
+                            let f = CompactStreamFrame::ToolCallDelta {
+                                call_id,
+                                name: (!name.is_empty()).then_some(name),
+                                delta: String::new(),
+                            };
+                            on_frame(f.clone());
+                            self.frames.push(f);
+                        }
                     }
                 }
             }
@@ -415,8 +431,14 @@ impl AnthropicStreamAccumulator {
                             if !partial.is_empty() {
                                 let acc = self.tools.entry(idx).or_default();
                                 acc.arguments.push_str(partial);
+                                let call_id = if acc.id.is_empty() {
+                                    format!("tool_{idx}")
+                                } else {
+                                    acc.id.clone()
+                                };
                                 let f = CompactStreamFrame::ToolCallDelta {
-                                    call_id: acc.id.clone(),
+                                    call_id,
+                                    name: (!acc.name.is_empty()).then(|| acc.name.clone()),
                                     delta: partial.to_string(),
                                 };
                                 on_frame(f.clone());
@@ -653,25 +675,45 @@ mod tests {
     #[test]
     fn anthropic_accumulator_parses_cache_usage_thinking_and_tool_use() {
         let mut acc = AnthropicStreamAccumulator::default();
+        let frames = std::sync::Mutex::new(Vec::new());
+        let cb = |f: CompactStreamFrame| frames.lock().unwrap().push(f);
         acc.apply_event(
             Some("message_start"),
             &json!({"message":{"usage":{"input_tokens":50,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200}}}),
-            &|_| {},
+            &cb,
         );
         acc.apply_event(
             Some("content_block_start"),
             &json!({"index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"read"}}),
-            &|_| {},
+            &cb,
         );
         acc.apply_event(
             Some("content_block_delta"),
             &json!({"index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"x\"}"}}),
-            &|_| {},
+            &cb,
         );
         acc.apply_event(
             Some("message_delta"),
             &json!({"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":33}}),
-            &|_| {},
+            &cb,
+        );
+
+        let emitted = frames.lock().unwrap().clone();
+        assert_eq!(
+            emitted[0],
+            CompactStreamFrame::ToolCallDelta {
+                call_id: "toolu_1".into(),
+                name: Some("read".into()),
+                delta: String::new(),
+            }
+        );
+        assert_eq!(
+            emitted[1],
+            CompactStreamFrame::ToolCallDelta {
+                call_id: "toolu_1".into(),
+                name: Some("read".into()),
+                delta: "{\"path\":\"x\"}".into(),
+            }
         );
 
         let out = acc.finalize("anthropic", "claude").unwrap();

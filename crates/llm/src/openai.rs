@@ -388,26 +388,37 @@ impl OpenAiStreamAccumulator {
                     }
                 }
                 if let Some(func) = item.get("function") {
+                    let mut name_updated = false;
                     if let Some(name) = func.get("name").and_then(Value::as_str) {
                         if !name.is_empty() {
                             acc.name.push_str(name);
+                            name_updated = true;
                         }
                     }
-                    if let Some(args) = func.get("arguments").and_then(Value::as_str) {
-                        if !args.is_empty() {
-                            acc.arguments.push_str(args);
-                            let call_id = if acc.id.is_empty() {
-                                format!("call_{idx}")
-                            } else {
-                                acc.id.clone()
-                            };
-                            let frame = CompactStreamFrame::ToolCallDelta {
-                                call_id,
-                                delta: args.to_string(),
-                            };
-                            on_frame(frame.clone());
-                            self.frames.push(frame);
-                        }
+                    let call_id = if acc.id.is_empty() {
+                        format!("call_{idx}")
+                    } else {
+                        acc.id.clone()
+                    };
+                    let tool_name = (!acc.name.is_empty()).then(|| acc.name.clone());
+                    let args = func.get("arguments").and_then(Value::as_str).unwrap_or("");
+                    if !args.is_empty() {
+                        acc.arguments.push_str(args);
+                        let frame = CompactStreamFrame::ToolCallDelta {
+                            call_id,
+                            name: tool_name,
+                            delta: args.to_string(),
+                        };
+                        on_frame(frame.clone());
+                        self.frames.push(frame);
+                    } else if name_updated {
+                        let frame = CompactStreamFrame::ToolCallDelta {
+                            call_id,
+                            name: tool_name,
+                            delta: String::new(),
+                        };
+                        on_frame(frame.clone());
+                        self.frames.push(frame);
                     }
                 }
             }
@@ -666,5 +677,44 @@ mod tests {
         assert_eq!(usage.completion_tokens, 45);
         assert_eq!(usage.cached_tokens, 90);
         assert!(seen.lock().unwrap().len() >= 5);
+    }
+
+    #[test]
+    fn openai_accumulator_emits_tool_name_before_and_with_argument_deltas() {
+        let mut acc = OpenAiStreamAccumulator::default();
+        let seen = Mutex::new(Vec::new());
+        let cb = |frame: CompactStreamFrame| seen.lock().unwrap().push(frame);
+
+        acc.apply_chunk(
+            &json!({"choices":[{"delta":{"tool_calls":[
+                {"index":0,"id":"call_read_1","function":{"name":"read","arguments":""}}
+            ]}}]}),
+            &cb,
+        );
+        acc.apply_chunk(
+            &json!({"choices":[{"delta":{"tool_calls":[
+                {"index":0,"function":{"arguments":"{\"path\":\"Cargo.toml\"}"}}
+            ]},"finish_reason":"tool_calls"}]}),
+            &cb,
+        );
+
+        let frames = seen.lock().unwrap().clone();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(
+            frames[0],
+            CompactStreamFrame::ToolCallDelta {
+                call_id: "call_read_1".into(),
+                name: Some("read".into()),
+                delta: String::new(),
+            }
+        );
+        assert_eq!(
+            frames[1],
+            CompactStreamFrame::ToolCallDelta {
+                call_id: "call_read_1".into(),
+                name: Some("read".into()),
+                delta: "{\"path\":\"Cargo.toml\"}".into(),
+            }
+        );
     }
 }

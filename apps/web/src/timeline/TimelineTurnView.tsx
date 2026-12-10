@@ -1,42 +1,49 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   Bot,
   Brain,
-  Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Copy,
-  ExternalLink,
+  Code2,
   FileCode2,
   FileDiff,
-  GitFork,
+  Globe,
+  Info,
   Layers,
-  Loader2,
   Search,
   Terminal,
   Wrench,
-  XCircle,
 } from 'lucide-react';
 
 import { MarkdownBody } from '@/components/MarkdownBody';
-import { ToolCard } from '@/components/ToolCard';
 import { useI18n } from '@/i18n/localeRuntime';
 import { SlotHost } from '@/slots/SlotRegistry';
 import { useTheme } from '@/theme/themeRuntime';
+import {
+  MessageIconActions,
+  UserAttachments,
+} from '@/timeline/MessagePrimitives';
+import { extractPartialField } from '@/timeline/partialJson';
+import { DisclosureRow, SpecializedToolRow } from '@/timeline/ToolViews';
 
+import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { I18nKey } from '@/i18n/dictionaries/en';
 import type {
   ProcessCategory,
+  TimelineBodyItem,
+  TimelineContextItem,
   TimelineProcessGroup,
   TimelineReasoningItem,
-  TimelineToolItem,
   TimelineTurn,
+  TimelineTurnTrigger,
 } from '@/timeline/timelineAssembler';
 
 export interface TimelineTurnViewProps {
   turn: TimelineTurn;
   isLatestTurn: boolean;
+  attachmentMetaById?: ReadonlyMap<string, AttachmentMetaDto>;
   onOpenFile?: (path: string, line?: number) => void;
   onOpenChanges?: (path?: string) => void;
   onFork?: () => void;
@@ -56,217 +63,182 @@ const CATEGORY_KEY: Record<ProcessCategory, I18nKey> = {
   tools: 'timeline.process.tools',
 };
 
-function ReasoningRow({
-  item,
-  compact,
-}: {
-  item: TimelineReasoningItem;
-  compact: boolean;
-}): React.JSX.Element {
-  const { t, formatDuration } = useI18n();
-  const [open, setOpen] = useState(false);
+function pickCategoryIcon(category?: ProcessCategory): React.ReactNode {
+  switch (category) {
+    case 'read':
+      return <FileCode2 size={14} />;
+    case 'search':
+      return <Search size={14} />;
+    case 'edit':
+    case 'write':
+      return <FileDiff size={14} />;
+    case 'commands':
+      return <Terminal size={14} />;
+    case 'code':
+      return <Code2 size={14} />;
+    case 'web':
+      return <Globe size={14} />;
+    case 'subagents':
+      return <Bot size={14} />;
+    case 'memory':
+    case 'plan':
+      return <Layers size={14} />;
+    default:
+      return <Wrench size={14} />;
+  }
+}
 
-  const lines = item.text
-    .split('\n')
-    .map((l) => l.replace(/\*\*/g, '').trim())
-    .filter(Boolean);
-  const preview = item.streaming ? (lines[lines.length - 1] ?? '') : (lines[0] ?? '');
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delayMs);
+    return () => clearTimeout(timer);
+  }, [delayMs, value]);
+  return debounced;
+}
+
+/**
+ * Searchable folding container (`hidden="until-found"` + `beforematch`) that
+ * preserves exact chronological position inside a turn while letting browser
+ * Ctrl+F automatically expand folded segments.
+ */
+function FoldableSegment({
+  folded,
+  onReveal,
+  children,
+}: {
+  folded: boolean;
+  onReveal: () => void;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const ref = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const handleBeforeMatch = (): void => onReveal();
+    el.addEventListener('beforematch', handleBeforeMatch);
+    return () => el.removeEventListener('beforematch', handleBeforeMatch);
+  }, [onReveal]);
 
   return (
-    <div className="reasoning-disclosure">
-      <button
-        type="button"
-        className="reasoning-header"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        <Brain size={13} />
-        <span style={{ flexShrink: 0, fontWeight: 500 }}>
-          {item.streaming
-            ? t('timeline.thinking')
-            : item.durationMs
-              ? t('timeline.thoughtFor', { duration: formatDuration(item.durationMs) })
-              : t('timeline.thinking').replace('...', '')}
-        </span>
-        {!open && !compact && preview && <span className="reasoning-preview">— {preview}</span>}
-      </button>
-      {open && <div className="thinking-box">{item.text}</div>}
+    <div
+      ref={ref}
+      className="turn-foldable-segment"
+      // React 19 forwards `until-found`; cast keeps strict TS happy across DOM lib versions.
+      hidden={(folded ? 'until-found' : undefined) as unknown as boolean}
+    >
+      {children}
     </div>
   );
 }
 
-function SpecializedToolRow({
-  tool,
+function ReasoningRow({
+  item,
+  compact,
   onOpenFile,
-  onOpenChanges,
 }: {
-  tool: TimelineToolItem;
+  item: TimelineReasoningItem;
+  compact: boolean;
   onOpenFile?: (path: string, line?: number) => void;
-  onOpenChanges?: (path?: string) => void;
 }): React.JSX.Element {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const [subLimit, setSubLimit] = useState(20);
-  const view = tool.card?.view;
+  const { t, formatDuration } = useI18n();
+  const [open, setOpen] = useState(false);
 
-  // Allow plugin-registered keyed `tool.call.toolview` override when present
-  const defaultRow = (() => {
-    const statusIcon =
-      tool.status === 'failed' || tool.isError ? (
-        <XCircle size={13} style={{ color: 'var(--danger-text)', flexShrink: 0 }} />
-      ) : tool.status === 'succeeded' ? (
-        <CheckCircle2 size={13} style={{ color: 'var(--success-text)', flexShrink: 0 }} />
-      ) : (
-        <Loader2 size={13} style={{ color: 'var(--warning-text)', flexShrink: 0 }} />
-      );
+  const lines = useMemo(
+    () =>
+      item.text
+        .split('\n')
+        .map((l) => l.replace(/\*\*/g, '').replace(/^#+\s*/, '').trim())
+        .filter(Boolean),
+    [item.text],
+  );
+  const preview = item.streaming ? (lines[lines.length - 1] ?? '') : (lines[0] ?? '');
 
-    let filePath: string | null = null;
-    if (view?.card === 'diff') {
-      filePath = view.path;
-    } else if (tool.rawArguments) {
-      try {
-        const parsed = JSON.parse(tool.rawArguments) as Record<string, unknown>;
-        const p = parsed.path ?? parsed.file_path ?? parsed.target;
-        if (typeof p === 'string' && p.trim()) filePath = p.trim();
-      } catch {
-        // Streaming partial JSON
-      }
-    }
-
-    return (
-      <div
-        className={`tool-row-compact ${tool.isError || tool.status === 'failed' ? 'failed' : ''}`}
-        data-testid={`timeline-tool-${tool.callId}`}
-      >
-        <div className="tool-row-line">
-          <div className="tool-row-main">
-            {view?.card === 'diff' ? (
-              <FileDiff size={14} style={{ color: 'var(--success-text)', flexShrink: 0 }} />
-            ) : view?.card === 'terminal' || tool.category === 'commands' ? (
-              <Terminal size={14} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
-            ) : view?.card === 'search' || tool.category === 'search' ? (
-              <Search size={14} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
-            ) : view?.card === 'mcp_app' ? (
-              <Layers size={14} style={{ color: 'var(--violet)', flexShrink: 0 }} />
-            ) : filePath ? (
-              <FileCode2 size={14} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
-            ) : (
-              <Wrench size={14} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
-            )}
-
-            {view?.card === 'diff' ? (
-              <>
-                <button
-                  type="button"
-                  className="tool-row-link"
-                  onClick={() => (onOpenChanges ? onOpenChanges(view.path) : onOpenFile?.(view.path))}
-                  title={t('timeline.openFile', { path: view.path })}
-                >
-                  {view.path}
-                </button>
-                <span className="diff-stats">
-                  <span className="diff-add">+{view.added_lines}</span>
-                  <span className="diff-del">-{view.removed_lines}</span>
-                </span>
-              </>
-            ) : view?.card === 'terminal' ? (
-              <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                $ {view.command}
-                {view.exit_code !== null && ` (exit ${view.exit_code})`}
-              </span>
-            ) : view?.card === 'search' ? (
-              <span className="mono" style={{ color: 'var(--text-secondary)' }}>
-                {view.query} ({view.hit_count})
-              </span>
-            ) : filePath ? (
-              <button
-                type="button"
-                className="tool-row-link"
-                onClick={() => onOpenFile?.(filePath)}
-                title={t('timeline.openFile', { path: filePath })}
-              >
-                {tool.name}: {filePath}
-              </button>
-            ) : (
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {view?.title ?? tool.name}
-              </span>
-            )}
-          </div>
-
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-            {filePath && (onOpenFile || onOpenChanges) && (
-              <button
-                type="button"
-                className="session-action-btn"
-                title={t('timeline.reviewInSidebar')}
-                aria-label={t('timeline.openFile', { path: filePath })}
-                onClick={() =>
-                  view?.card === 'diff' && onOpenChanges
-                    ? onOpenChanges(filePath)
-                    : onOpenFile?.(filePath)
-                }
-              >
-                <ExternalLink size={12} />
-              </button>
-            )}
-            {statusIcon}
-            <button
-              type="button"
-              className="session-action-btn"
-              aria-label={`${t('timeline.inspectRaw')} ${tool.name}`}
-              aria-expanded={expanded}
-              onClick={() => setExpanded((v) => !v)}
-            >
-              {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            </button>
-          </div>
-        </div>
-
-        {expanded && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 20 }}>
-            {tool.card && <ToolCard card={tool.card} />}
-            {!tool.card && (tool.rawArguments || tool.outputPreview) && (
-              <pre className="code-well" style={{ maxHeight: 180, overflowY: 'auto' }}>
-                {tool.rawArguments ? `IN: ${tool.rawArguments}\n` : ''}
-                {tool.outputPreview ? `OUT: ${tool.outputPreview}` : ''}
-              </pre>
-            )}
-            {tool.subCalls.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                {tool.subCalls.slice(0, subLimit).map((sub) => (
-                  <SpecializedToolRow
-                    key={sub.callId}
-                    tool={sub}
-                    onOpenFile={onOpenFile}
-                    onOpenChanges={onOpenChanges}
-                  />
-                ))}
-                {tool.subCalls.length > subLimit && (
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    onClick={() => setSubLimit((n) => n * 2)}
-                  >
-                    {t('workspace.showMore', { count: tool.subCalls.length - subLimit })}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  })();
+  const title = item.streaming
+    ? t('timeline.runningThinking')
+    : item.durationMs
+      ? t('timeline.thoughtFor', { duration: formatDuration(item.durationMs) })
+      : t('timeline.thoughtLabel');
 
   return (
-    <SlotHost
-      name="tool.call.toolview"
-      matchKey={tool.name}
-      props={{ tool, onOpenFile, onOpenChanges }}
-      fallback={defaultRow}
-    />
+    <DisclosureRow
+      icon={<Brain size={14} />}
+      title={title}
+      summary={
+        !open && !compact && preview ? (
+          <span className="reasoning-preview-fade">{preview}</span>
+        ) : undefined
+      }
+      running={item.streaming}
+      expandable
+      open={open}
+      sticky={open}
+      onToggle={() => setOpen((v) => !v)}
+      testId={`reasoning-${item.id}`}
+    >
+      <div className="reasoning-body-indent">
+        <MarkdownBody text={item.text} variant="compact" onOpenFile={onOpenFile} />
+      </div>
+    </DisclosureRow>
+  );
+}
+
+function ContextRow({
+  item,
+  onOpenFile,
+}: {
+  item: TimelineContextItem;
+  onOpenFile?: (path: string, line?: number) => void;
+}): React.JSX.Element {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const preview = item.text.replace(/\s+/g, ' ').trim().slice(0, 90);
+
+  return (
+    <DisclosureRow
+      icon={<Info size={14} />}
+      title={item.producer ? `${t('timeline.contextInjected')} (${item.producer})` : t('timeline.contextInjected')}
+      summary={!open && preview ? preview : undefined}
+      open={open}
+      onToggle={() => setOpen((v) => !v)}
+      testId={`context-${item.id}`}
+    >
+      <div className="reasoning-body-indent">
+        <MarkdownBody text={item.text} variant="compact" onOpenFile={onOpenFile} />
+      </div>
+    </DisclosureRow>
+  );
+}
+
+function TurnTriggerRow({
+  trigger,
+  onOpenFile,
+}: {
+  trigger: TimelineTurnTrigger;
+  onOpenFile?: (path: string, line?: number) => void;
+}): React.JSX.Element {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const title =
+    trigger.kind === 'subagent_settled'
+      ? t('timeline.triggerSubagent')
+      : t('timeline.triggerAgent');
+
+  return (
+    <div className="turn-trigger-row" data-testid={`turn-trigger-${trigger.seq}`}>
+      <DisclosureRow
+        icon={<Bot size={14} />}
+        title={title}
+        summary={trigger.summary || trigger.senderSessionId}
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+      >
+        <div className="reasoning-body-indent">
+          <MarkdownBody text={trigger.text || trigger.summary} variant="compact" onOpenFile={onOpenFile} />
+        </div>
+      </DisclosureRow>
+    </div>
   );
 }
 
@@ -284,58 +256,115 @@ function ProcessGroupRow({
   const flatUncapped =
     timelineDensity === 'verbose' || (timelineDensity === 'detailed' && group.running);
   const [open, setOpen] = useState(flatUncapped || group.running);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const [fadeTop, setFadeTop] = useState(false);
+  const [fadeBottom, setFadeBottom] = useState(false);
 
   useEffect(() => {
     if (flatUncapped) setOpen(true);
   }, [flatUncapped]);
 
-  const summary =
-    group.categories.length > 0
-      ? group.categories.map((c) => t(CATEGORY_KEY[c])).join(' · ')
-      : t('timeline.thinking');
+  const updateFades = (): void => {
+    const el = scrollBodyRef.current;
+    if (!el) return;
+    setFadeTop(el.scrollTop > 4);
+    setFadeBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 4);
+  };
 
-  const body = (
-    <div className={`process-group-body ${flatUncapped ? 'uncapped' : ''}`}>
-      {group.reasoning.map((r) => (
-        <ReasoningRow key={r.id} item={r} compact={timelineDensity === 'compact'} />
-      ))}
-      {group.tools.map((tool) => (
+  useEffect(() => {
+    if (!open || flatUncapped) return undefined;
+    updateFades();
+    const el = scrollBodyRef.current;
+    if (!el) return undefined;
+    el.addEventListener('scroll', updateFades, { passive: true });
+    return () => el.removeEventListener('scroll', updateFades);
+  }, [flatUncapped, group.entries.length, open]);
+
+  const activeTool = useMemo(
+    () =>
+      [...group.tools]
+        .reverse()
+        .find((tool) => tool.status === 'running' || tool.status === 'preparing'),
+    [group.tools],
+  );
+
+  const rawTitle = useMemo(() => {
+    if (group.categories.length > 0) {
+      const joined = group.categories.map((c) => t(CATEGORY_KEY[c])).join(' · ');
+      return group.running ? t('timeline.process.running', { label: joined }) : joined;
+    }
+    return group.running ? t('timeline.runningThinking') : t('timeline.thoughtLabel');
+  }, [group.categories, group.running, t]);
+
+  const rawDetail = useMemo(() => {
+    if (group.running && activeTool) {
+      const argPreview = extractPartialField(activeTool.rawArguments, undefined, 72);
+      return argPreview ? `${activeTool.name}: ${argPreview}` : activeTool.name;
+    }
+    if (group.tools.length > 0) {
+      return t('timeline.stepsCount', { count: group.tools.length });
+    }
+    return '';
+  }, [activeTool, group.running, group.tools.length, t]);
+
+  const stableTitle = useDebouncedValue(rawTitle, group.running ? 150 : 0);
+  const stableDetail = useDebouncedValue(rawDetail, group.running ? 150 : 0);
+  const leadIcon =
+    group.categories.length > 0 ? pickCategoryIcon(group.categories[0]) : <Brain size={14} />;
+
+  const renderEntries = (): React.ReactNode =>
+    group.entries.map((entry) => {
+      if (entry.kind === 'reasoning') {
+        return (
+          <ReasoningRow
+            key={entry.item.id}
+            item={entry.item}
+            compact={timelineDensity === 'compact'}
+            onOpenFile={onOpenFile}
+          />
+        );
+      }
+      if (entry.kind === 'context') {
+        return <ContextRow key={entry.item.id} item={entry.item} onOpenFile={onOpenFile} />;
+      }
+      return (
         <SpecializedToolRow
-          key={tool.callId}
-          tool={tool}
+          key={entry.item.callId}
+          tool={entry.item}
           onOpenFile={onOpenFile}
           onOpenChanges={onOpenChanges}
         />
-      ))}
-    </div>
-  );
+      );
+    });
 
   if (flatUncapped) {
-    return <div data-testid={`process-group-${group.id}`}>{body}</div>;
+    return (
+      <div className="process-group-flat" data-testid={`process-group-${group.id}`}>
+        {renderEntries()}
+      </div>
+    );
   }
 
   return (
-    <div className="process-group-box" data-testid={`process-group-${group.id}`}>
-      <button
-        type="button"
-        className="process-group-header"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+    <div className="process-group-borderless" data-testid={`process-group-${group.id}`}>
+      <DisclosureRow
+        icon={leadIcon}
+        title={stableTitle}
+        summary={stableDetail || undefined}
+        running={group.running}
+        expandable
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
       >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          {group.running && <span className="status-dot warn" />}
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {group.running ? t('timeline.process.running', { label: summary }) : summary}
-          </span>
-        </span>
-        {group.tools.length > 0 && (
-          <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', flexShrink: 0 }}>
-            {t('timeline.stepsCount', { count: group.tools.length })}
-          </span>
-        )}
-      </button>
-      {open && body}
+        <div
+          ref={scrollBodyRef}
+          className="process-group-scroll"
+          data-fade-top={fadeTop ? 'true' : undefined}
+          data-fade-bottom={fadeBottom ? 'true' : undefined}
+        >
+          {renderEntries()}
+        </div>
+      </DisclosureRow>
     </div>
   );
 }
@@ -343,165 +372,250 @@ function ProcessGroupRow({
 export function TimelineTurnView({
   turn,
   isLatestTurn,
+  attachmentMetaById,
   onOpenFile,
   onOpenChanges,
   onFork,
 }: TimelineTurnViewProps): React.JSX.Element {
   const { t, formatDuration } = useI18n();
-  const { timelineDensity, autoCollapseTurns, collapseTiming } = useTheme();
-  const [copied, setCopied] = useState(false);
+  const { timelineDensity, autoCollapseTurns, collapseTiming, foldedReplies } = useTheme();
 
   const hasProcess = turn.items.some((it) => it.kind === 'process_group');
-  const canFoldTurn =
-    autoCollapseTurns &&
-    timelineDensity !== 'verbose' &&
+  const isTurnFoldable =
     hasProcess &&
     turn.status === 'completed' &&
-    !turn.hasHumanInterruption &&
+    !turn.hasHumanInterruption;
+
+  const shouldAutoFold =
+    autoCollapseTurns &&
+    timelineDensity !== 'verbose' &&
+    isTurnFoldable &&
     !(collapseTiming === 'on_next_input' && isLatestTurn);
 
-  const [turnFolded, setTurnFolded] = useState(canFoldTurn);
-  const hiddenContainerRef = useRef<HTMLDivElement | null>(null);
+  const [turnFolded, setTurnFolded] = useState(shouldAutoFold);
 
   useEffect(() => {
-    setTurnFolded(canFoldTurn);
-  }, [canFoldTurn]);
+    setTurnFolded(shouldAutoFold);
+  }, [shouldAutoFold]);
 
-  // Support Ctrl+F searchable folding via `beforematch`
-  useEffect(() => {
-    const el = hiddenContainerRef.current;
-    if (!el) return;
-    const onBeforeMatch = (): void => setTurnFolded(false);
-    el.addEventListener('beforematch', onBeforeMatch);
-    return () => el.removeEventListener('beforematch', onBeforeMatch);
-  }, []);
-
-  const replies = turn.items.filter((it) => it.kind === 'assistant_reply');
-  const lastReplyText =
-    replies.length > 0 && replies[replies.length - 1].kind === 'assistant_reply'
-      ? (replies[replies.length - 1] as { text: string }).text
-      : '';
+  const replies = turn.items.filter(
+    (it): it is Extract<TimelineBodyItem, { kind: 'assistant_reply' }> =>
+      it.kind === 'assistant_reply',
+  );
+  const lastReply = replies.length > 0 ? replies[replies.length - 1] : undefined;
+  const lastReplyText = lastReply?.text ?? '';
 
   const categorySummary = turn.summaryCategories.map((c) => t(CATEGORY_KEY[c])).join(' · ');
-  const durationLabel =
-    turn.durationMs !== null
-      ? t('timeline.turnCompleted', { duration: formatDuration(turn.durationMs) })
-      : turn.status === 'stopped'
-        ? t('timeline.turnStopped')
-        : turn.status === 'failed'
-          ? t('timeline.turnFailed')
-          : t('timeline.turnRunning');
+  const formattedDuration = turn.durationMs !== null ? formatDuration(turn.durationMs) : null;
 
-  const handleCopyReply = (): void => {
-    if (lastReplyText && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(lastReplyText).catch(() => {});
+  const isItemFoldable = (item: TimelineBodyItem): boolean => {
+    if (!isTurnFoldable) return false;
+    if (item.kind === 'process_group') return true;
+    if (item.kind === 'assistant_reply') {
+      if (item.streaming) return false;
+      return foldedReplies === 'final' && !item.isFinalAnswer;
     }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1400);
+    return false;
   };
 
-  const processItems = turn.items.filter((it) => it.kind === 'process_group');
-  const nonProcessItems = turn.items.filter((it) => it.kind !== 'process_group');
+  // Partition turn.items into contiguous visible vs foldable segments while strictly preserving order
+  const chronologicalSegments = useMemo(() => {
+    const segs: Array<{ foldable: boolean; items: TimelineBodyItem[] }> = [];
+    for (const item of turn.items) {
+      const foldable = isItemFoldable(item);
+      const prev = segs[segs.length - 1];
+      if (prev && prev.foldable === foldable) {
+        prev.items.push(item);
+      } else {
+        segs.push({ foldable, items: [item] });
+      }
+    }
+    return segs;
+  }, [foldedReplies, isTurnFoldable, turn.items]);
+
+  const renderBodyItem = (item: TimelineBodyItem): React.ReactNode => {
+    switch (item.kind) {
+      case 'process_group':
+        return (
+          <ProcessGroupRow
+            key={item.id}
+            group={item}
+            onOpenFile={onOpenFile}
+            onOpenChanges={onOpenChanges}
+          />
+        );
+      case 'assistant_reply':
+        return (
+          <article
+            key={item.id}
+            className="assistant-prose"
+            data-testid={item.streaming ? 'streaming-message' : `assistant-reply-${item.seq}`}
+          >
+            <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
+            {item.interrupted && (
+              <div className="assistant-interrupted-row">
+                <span className="stopped-inline-pill">{t('timeline.stoppedBadge')}</span>
+              </div>
+            )}
+          </article>
+        );
+      case 'steering':
+        return (
+          <div key={item.id} className="user-turn-row steering" data-testid={`steering-${item.seq}`}>
+            <UserAttachments imageIds={item.images} attachmentMetaById={attachmentMetaById} />
+            {item.text && (
+              <article className="message-card user">
+                <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
+              </article>
+            )}
+            <MessageIconActions
+              variant="user"
+              copyText={item.text}
+              timestampMs={item.timestampMs}
+              alwaysVisible={false}
+            />
+          </div>
+        );
+      case 'compaction':
+        return (
+          <div key={item.id} className="compaction-divider" data-testid={`compaction-${item.seq}`}>
+            <span>{t('timeline.compactionNotice', { tokens: item.shadowedTokens })}</span>
+          </div>
+        );
+      case 'turn_error':
+        return (
+          <div
+            key={item.id}
+            className="turn-terminal-notice error"
+            role="status"
+            data-testid={`turn-error-${item.seq}`}
+          >
+            <AlertCircle size={14} className="turn-terminal-icon" />
+            <span className="turn-terminal-title">
+              {item.reason === 'refusal' ? t('timeline.refusalTitle') : t('timeline.errorTitle')}
+            </span>
+            {item.message && <span className="turn-terminal-detail">{item.message}</span>}
+          </div>
+        );
+      case 'turn_max_tokens':
+        return (
+          <div
+            key={item.id}
+            className="turn-terminal-notice warn"
+            role="status"
+            data-testid={`turn-max-tokens-${item.seq}`}
+          >
+            <AlertTriangle size={14} className="turn-terminal-icon" />
+            <span className="turn-terminal-title">
+              {item.reason === 'max_steps'
+                ? t('timeline.maxStepsTitle')
+                : t('timeline.maxTokensTitle')}
+            </span>
+          </div>
+        );
+      case 'system':
+        return (
+          <div key={item.id} className="turn-system-note">
+            <MarkdownBody text={item.text} variant="compact" onOpenFile={onOpenFile} />
+          </div>
+        );
+    }
+  };
+
+  const showTurnProcessBar = hasProcess && (turn.status !== 'running' || !isLatestTurn);
 
   return (
     <section
       className="timeline-turn"
       id={`timeline-turn-${turn.turn}`}
+      data-turn-anchor={turn.turn}
       data-testid={`timeline-turn-${turn.turn}`}
     >
-      {turn.userMessages.map((u) => (
-        <article key={u.seq} className="message-card user">
-          <MarkdownBody text={u.text} onOpenFile={onOpenFile} />
-        </article>
+      {turn.trigger && <TurnTriggerRow trigger={turn.trigger} onOpenFile={onOpenFile} />}
+
+      {turn.userMessages.map((u, idx) => (
+        <div
+          key={`${u.seq}-${u.pendingId ?? idx}`}
+          className={`user-turn-row ${u.pending ? 'pending' : ''}`}
+        >
+          <UserAttachments imageIds={u.images} attachmentMetaById={attachmentMetaById} />
+          {u.text && (
+            <article className="message-card user">
+              <MarkdownBody text={u.text} onOpenFile={onOpenFile} />
+            </article>
+          )}
+          <MessageIconActions
+            variant="user"
+            copyText={u.text}
+            timestampMs={u.timestampMs}
+            alwaysVisible={isLatestTurn && idx === turn.userMessages.length - 1}
+          />
+        </div>
       ))}
 
-      {hasProcess && (turn.status !== 'running' || !isLatestTurn) && (
-        <button
-          type="button"
-          className="turn-fold-bar"
-          data-testid={`turn-fold-${turn.turn}`}
-          aria-expanded={!turnFolded}
-          onClick={() => setTurnFolded((v) => !v)}
-        >
-          {turnFolded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-          <span>{durationLabel}</span>
-          {categorySummary && (
-            <span style={{ color: 'var(--text-muted)' }}>· {categorySummary}</span>
-          )}
-        </button>
-      )}
-
-      {processItems.length > 0 && (
-        <div
-          ref={hiddenContainerRef}
-          // React 19 passes `until-found` cleanly; cast keeps strict TS happy
-          hidden={(turnFolded ? 'until-found' : undefined) as unknown as boolean}
-          style={{ display: turnFolded ? undefined : 'flex', flexDirection: 'column', gap: 10 }}
-        >
-          {processItems.map((item) =>
-            item.kind === 'process_group' ? (
-              <ProcessGroupRow
-                key={item.id}
-                group={item}
-                onOpenFile={onOpenFile}
-                onOpenChanges={onOpenChanges}
-              />
-            ) : null,
-          )}
-        </div>
-      )}
-
-      {nonProcessItems.map((item) => {
-        if (item.kind === 'assistant_reply') {
-          return (
-            <article
-              key={item.id}
-              className="message-card assistant"
-              data-testid={item.streaming ? 'streaming-message' : undefined}
-            >
-              <span className="assistant-avatar" aria-hidden="true">
-                <Bot size={14} />
+      {showTurnProcessBar &&
+        (isTurnFoldable ? (
+          <button
+            type="button"
+            className="turn-fold-bar"
+            data-testid={`turn-fold-${turn.turn}`}
+            aria-expanded={!turnFolded}
+            onClick={() => setTurnFolded((v) => !v)}
+          >
+            <span className="turn-fold-label">
+              {formattedDuration ? (
+                <>
+                  <span>{t('timeline.completedPrefix')}</span>
+                  <span className="turn-fold-duration mono">{formattedDuration}</span>
+                </>
+              ) : (
+                <span>{t('timeline.completedPrefix')}</span>
+              )}
+              {categorySummary && <span className="turn-fold-cats">· {categorySummary}</span>}
+            </span>
+            <span className="turn-fold-caret" aria-hidden="true">
+              {turnFolded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+            </span>
+          </button>
+        ) : (
+          <div
+            className={`turn-fold-bar static ${turn.status}`}
+            data-testid={`turn-fold-${turn.turn}`}
+          >
+            <span className="turn-fold-label">
+              <span>
+                {turn.status === 'stopped'
+                  ? t('timeline.turnStopped')
+                  : turn.status === 'failed'
+                    ? t('timeline.turnFailed')
+                    : t('timeline.completedPrefix')}
               </span>
-              <div className="assistant-content">
-                <div className="message-meta">
-                  <span>{item.streaming ? 'assistant · streaming' : 'assistant'}</span>
-                  {item.seq !== Number.MAX_SAFE_INTEGER && (
-                    <span className="mono">#{item.seq}</span>
-                  )}
-                </div>
-                <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
-              </div>
-            </article>
-          );
-        }
-        if (item.kind === 'compaction') {
-          return (
-            <div key={item.id} className="pill neutral" style={{ alignSelf: 'center' }}>
-              {t('timeline.compactionNotice', { tokens: item.shadowedTokens })}
-            </div>
-          );
-        }
-        if (item.kind === 'steer') {
-          return (
-            <div key={item.id} className="pill warn" style={{ alignSelf: 'flex-end' }}>
-              {t('timeline.steerNotice')}: {item.text}
-            </div>
-          );
-        }
-        if (item.kind === 'system') {
-          return (
-            <div key={item.id} className="card" style={{ padding: '10px 14px', fontSize: 12.5 }}>
-              <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
-            </div>
-          );
-        }
-        return null;
-      })}
+              {formattedDuration && (
+                <span className="turn-fold-duration mono">{formattedDuration}</span>
+              )}
+              {categorySummary && <span className="turn-fold-cats">· {categorySummary}</span>}
+            </span>
+          </div>
+        ))}
+
+      {chronologicalSegments.map((seg, segIdx) =>
+        seg.foldable ? (
+          <FoldableSegment
+            key={`fold-${segIdx}`}
+            folded={turnFolded}
+            onReveal={() => setTurnFolded(false)}
+          >
+            {seg.items.map(renderBodyItem)}
+          </FoldableSegment>
+        ) : (
+          <React.Fragment key={`vis-${segIdx}`}>{seg.items.map(renderBodyItem)}</React.Fragment>
+        ),
+      )}
 
       {(turn.modifiedFiles.length > 0 || (turn.status !== 'running' && lastReplyText)) && (
         <div className="turn-tail-bar">
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {turn.modifiedFiles.length > 0 && (
+          {turn.modifiedFiles.length > 0 && (
+            <div className="turn-tail-deliverables">
               <button
                 type="button"
                 className="turn-deliverable-chip"
@@ -511,33 +625,23 @@ export function TimelineTurnView({
                 <span>{t('timeline.modifiedFiles', { count: turn.modifiedFiles.length })}</span>
                 <span style={{ color: 'var(--text-muted)' }}>· {t('timeline.reviewInSidebar')}</span>
               </button>
-            )}
+              <SlotHost name="conversation.chat.turnTail" props={{ turn }} />
+            </div>
+          )}
+
+          {turn.modifiedFiles.length === 0 && (
             <SlotHost name="conversation.chat.turnTail" props={{ turn }} />
-          </div>
+          )}
 
           {turn.status !== 'running' && lastReplyText && (
-            <div className="turn-actions">
-              <button
-                type="button"
-                className="session-action-btn"
-                title={copied ? t('common.copied') : t('common.copy')}
-                aria-label={t('common.copy')}
-                onClick={handleCopyReply}
-              >
-                {copied ? <Check size={13} /> : <Copy size={13} />}
-              </button>
-              {onFork && (
-                <button
-                  type="button"
-                  className="session-action-btn"
-                  title={t('timeline.forkTurn')}
-                  aria-label={t('timeline.forkTurn')}
-                  onClick={onFork}
-                >
-                  <GitFork size={13} />
-                </button>
-              )}
-            </div>
+            <MessageIconActions
+              variant="assistant"
+              copyText={lastReplyText}
+              timestampMs={turn.endedAtMs ?? lastReply?.timestampMs}
+              alwaysVisible={isLatestTurn}
+              onFork={onFork}
+              usage={turn.usage}
+            />
           )}
         </div>
       )}

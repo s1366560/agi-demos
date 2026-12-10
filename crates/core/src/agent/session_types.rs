@@ -59,9 +59,18 @@ pub enum MessageSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CompactStreamFrame {
-    TextDelta { text: String },
-    ThinkingDelta { text: String },
-    ToolCallDelta { call_id: String, delta: String },
+    TextDelta {
+        text: String,
+    },
+    ThinkingDelta {
+        text: String,
+    },
+    ToolCallDelta {
+        call_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        delta: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -428,4 +437,35 @@ pub struct DerivedModelMessage {
     pub call_id: Option<String>,
     #[serde(default)]
     pub is_error: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_call_delta_deserializes_with_and_without_name() {
+        let legacy: CompactStreamFrame = serde_json::from_str(
+            r#"{"kind":"tool_call_delta","call_id":"c1","delta":"{\"path\":\"a.rs\"}"}"#,
+        )
+        .expect("legacy json without name must deserialize");
+        assert_eq!(
+            legacy,
+            CompactStreamFrame::ToolCallDelta {
+                call_id: "c1".into(),
+                name: None,
+                delta: r#"{"path":"a.rs"}"#.into(),
+            }
+        );
+
+        let named = CompactStreamFrame::ToolCallDelta {
+            call_id: "c2".into(),
+            name: Some("read".into()),
+            delta: String::new(),
+        };
+        let encoded = serde_json::to_string(&named).expect("serialize named delta");
+        assert!(encoded.contains(r#""name":"read""#));
+        let decoded: CompactStreamFrame = serde_json::from_str(&encoded).expect("roundtrip");
+        assert_eq!(decoded, named);
+    }
 }

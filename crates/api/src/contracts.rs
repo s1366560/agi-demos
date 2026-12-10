@@ -370,6 +370,9 @@ pub enum StreamFrameDto {
         turn: u32,
         step: u32,
         call_id: String,
+        #[serde(default)]
+        #[ts(optional)]
+        name: Option<String>,
         delta: String,
     },
     End {
@@ -397,10 +400,15 @@ impl From<&AssistantStreamFrame> for StreamFrameDto {
                     step: *step,
                     text: text.clone(),
                 },
-                CompactStreamFrame::ToolCallDelta { call_id, delta } => Self::ToolCallDelta {
+                CompactStreamFrame::ToolCallDelta {
+                    call_id,
+                    name,
+                    delta,
+                } => Self::ToolCallDelta {
                     turn: *turn,
                     step: *step,
                     call_id: call_id.clone(),
+                    name: name.clone(),
                     delta: delta.clone(),
                 },
             },
