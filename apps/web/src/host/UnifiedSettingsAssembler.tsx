@@ -4,6 +4,7 @@ import { RefreshCw, Sliders } from 'lucide-react';
 import { clientPluginRegistry, createPluginUiSdk } from '@/host/PluginUiSdk';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
+import { useI18n } from '@/i18n/localeRuntime';
 import { apiClient } from '@/services/apiClient';
 import { SlotHost } from '@/slots/SlotRegistry';
 
@@ -16,6 +17,8 @@ export interface UnifiedSettingsAssemblerProps {
   onNavigateView: (viewId: string) => void;
   onNotify: (message: string) => void;
   onRefreshAssembly: () => Promise<void>;
+  title?: string;
+  showFilter?: boolean;
 }
 
 /**
@@ -31,7 +34,10 @@ export function UnifiedSettingsAssembler({
   onNavigateView,
   onNotify,
   onRefreshAssembly,
+  title,
+  showFilter = true,
 }: UnifiedSettingsAssemblerProps): React.JSX.Element {
+  const { t } = useI18n();
   const [filter, setFilter] = useState('');
 
   const visible = useMemo(() => {
@@ -69,25 +75,27 @@ export function UnifiedSettingsAssembler({
         }}
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-          <Sliders size={16} />
-          Unified Plugin Settings ({sections.length})
+          <Sliders size={15} />
+          {title ?? `Unified Plugin Settings (${sections.length})`}
         </span>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <input
-            aria-label="Filter plugin settings"
-            className="text-input"
-            style={{ width: 220 }}
-            placeholder="Filter settings..."
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
+          {showFilter && (
+            <input
+              aria-label="Filter plugin settings"
+              className="text-input"
+              style={{ width: 200 }}
+              placeholder={t('settings.filterPlaceholder')}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+          )}
           <button
             type="button"
             className="btn ghost sm"
             onClick={() => void onRefreshAssembly()}
           >
             <RefreshCw size={12} />
-            Refresh
+            {t('common.refresh')}
           </button>
         </div>
       </div>
@@ -96,7 +104,7 @@ export function UnifiedSettingsAssembler({
 
       {visible.length === 0 ? (
         <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-          No active plugins expose configurable settings matching your filter.
+          {t('settings.noSections')}
         </div>
       ) : (
         visible.map((section) => {

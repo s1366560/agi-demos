@@ -6,11 +6,13 @@ import { useSessionStore } from '@/stores/sessionStore';
 
 import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
+import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
 
 export interface HostSessionBridgeArgs {
   onNotify: (msg: string) => void;
   onNavigateView: (viewId: string) => void;
   onOpenCommandPalette: () => void;
+  onOpenSettings?: () => void;
   onBootstrapHost: () => Promise<UiAssemblyDto | null>;
 }
 
@@ -24,6 +26,7 @@ export function useHostSessionBridge({
   onNotify,
   onNavigateView,
   onOpenCommandPalette,
+  onOpenSettings,
   onBootstrapHost,
 }: HostSessionBridgeArgs) {
   const wsRef = useRef<AgiStackWsClient | null>(null);
@@ -33,6 +36,7 @@ export function useHostSessionBridge({
   const {
     health,
     wsConnected,
+    workspaceInfo,
     sessions,
     activeSessionId,
     selectedPresetId,
@@ -40,9 +44,11 @@ export function useHostSessionBridge({
     lastError,
     setHealth,
     setWsConnected,
+    setWorkspaceInfo,
     setSessions,
     setSessionSummaries,
     updateSessionTitle,
+    updateSessionMetaLocal,
     removeSessionLocal,
     addSession,
     setActiveSession,
@@ -61,6 +67,7 @@ export function useHostSessionBridge({
     useShallow((s) => ({
       health: s.health,
       wsConnected: s.wsConnected,
+      workspaceInfo: s.workspaceInfo,
       sessions: s.sessions,
       activeSessionId: s.activeSessionId,
       selectedPresetId: s.selectedPresetId,
@@ -68,9 +75,11 @@ export function useHostSessionBridge({
       lastError: s.lastError,
       setHealth: s.setHealth,
       setWsConnected: s.setWsConnected,
+      setWorkspaceInfo: s.setWorkspaceInfo,
       setSessions: s.setSessions,
       setSessionSummaries: s.setSessionSummaries,
       updateSessionTitle: s.updateSessionTitle,
+      updateSessionMetaLocal: s.updateSessionMetaLocal,
       removeSessionLocal: s.removeSessionLocal,
       addSession: s.addSession,
       setActiveSession: s.setActiveSession,
@@ -159,11 +168,13 @@ export function useHostSessionBridge({
     ws.connect();
 
     void (async () => {
-      const [h, asm] = await Promise.all([
+      const [h, asm, wsInfo] = await Promise.all([
         apiClient.getHealth().catch(() => null),
         bootstrapRef.current().catch(() => null),
+        apiClient.getWorkspaceInfo().catch(() => null),
       ]);
       if (h) setHealth(h);
+      if (wsInfo) setWorkspaceInfo(wsInfo);
 
       const agentActive = asm?.active_plugins.includes('agistack.agent-runtime') ?? false;
       if (!agentActive) return;
@@ -182,7 +193,9 @@ export function useHostSessionBridge({
         if (existing.length > 0) {
           await selectAndHydrate(existing[0]);
         } else {
-          const created = await apiClient.createSession();
+          const created = await apiClient.createSession({
+            workspace_root: wsInfo?.current_root ?? null,
+          });
           addSession(created.session_id);
           await selectAndHydrate(created.session_id);
           await refreshSummaries();
@@ -206,16 +219,32 @@ export function useHostSessionBridge({
     setPresets,
     setSessionSummaries,
     setSessions,
+    setWorkspaceInfo,
     setWsConnected,
   ]);
 
-  const handleNewSession = useCallback(async (): Promise<void> => {
-    const created = await apiClient.createSession({ title: null, preset_id: selectedPresetId });
-    addSession(created.session_id);
-    await selectAndHydrate(created.session_id);
-    await refreshSummaries();
-    onNavigateView('agistack.agent-runtime:chat');
-  }, [addSession, onNavigateView, refreshSummaries, selectAndHydrate, selectedPresetId]);
+  const handleNewSession = useCallback(
+    async (workspaceRoot?: string): Promise<void> => {
+      const effectiveRoot = workspaceRoot ?? workspaceInfo?.current_root ?? null;
+      const created = await apiClient.createSession({
+        title: null,
+        preset_id: selectedPresetId,
+        workspace_root: effectiveRoot,
+      });
+      addSession(created.session_id);
+      await selectAndHydrate(created.session_id);
+      await refreshSummaries();
+      onNavigateView('agistack.agent-runtime:chat');
+    },
+    [
+      addSession,
+      onNavigateView,
+      refreshSummaries,
+      selectAndHydrate,
+      selectedPresetId,
+      workspaceInfo?.current_root,
+    ],
+  );
 
   useEffect(() => {
     const unsub = window.agistackDesktop?.onMenuCommand?.((cmd) => {
@@ -223,12 +252,14 @@ export function useHostSessionBridge({
         void handleNewSession();
       } else if (cmd === 'command-palette') {
         onOpenCommandPalette();
+      } else if (cmd === 'open-settings') {
+        onOpenSettings?.();
       }
     });
     return () => {
       unsub?.();
     };
-  }, [handleNewSession, onOpenCommandPalette]);
+  }, [handleNewSession, onOpenCommandPalette, onOpenSettings]);
 
   const handleRenameSession = useCallback(
     async (sessionId: string, title: string): Promise<void> => {
@@ -240,6 +271,18 @@ export function useHostSessionBridge({
       }
     },
     [onNotify, updateSessionTitle],
+  );
+
+  const handleUpdateSessionMeta = useCallback(
+    async (sessionId: string, update: Partial<UpdateSessionMetaRequest>): Promise<void> => {
+      try {
+        await apiClient.updateSessionMeta(sessionId, update);
+        updateSessionMetaLocal(sessionId, update);
+      } catch (err) {
+        onNotify(`Update session metadata failed: ${String(err)}`);
+      }
+    },
+    [onNotify, updateSessionMetaLocal],
   );
 
   const handleDeleteSession = useCallback(
@@ -362,6 +405,7 @@ export function useHostSessionBridge({
     handleNewSession,
     selectAndHydrate,
     handleRenameSession,
+    handleUpdateSessionMeta,
     handleDeleteSession,
     handleSendMessage,
     handleSteer,

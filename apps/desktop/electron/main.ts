@@ -5,6 +5,7 @@ import {
   ipcMain,
   Menu,
   type MenuItemConstructorOptions,
+  nativeTheme,
   session,
   shell,
 } from 'electron';
@@ -237,15 +238,16 @@ async function pickWorkspaceFolder(): Promise<string | null> {
   return result.filePaths[0] ?? null;
 }
 
-function installAppMenu(): void {
+function installAppMenu(locale = 'en'): void {
   const isMac = process.platform === 'darwin';
+  const isZh = locale.toLowerCase().startsWith('zh');
   const template: MenuItemConstructorOptions[] = [
     ...(isMac ? [{ role: 'appMenu' as const }] : []),
     {
-      label: 'File',
+      label: isZh ? '文件' : 'File',
       submenu: [
         {
-          label: 'Open Workspace...',
+          label: isZh ? '打开工作区...' : 'Open Workspace...',
           accelerator: 'CmdOrCtrl+O',
           click: () => {
             void pickWorkspaceFolder().then((chosen) => {
@@ -256,7 +258,7 @@ function installAppMenu(): void {
           },
         },
         {
-          label: 'New Session',
+          label: isZh ? '新建会话' : 'New Session',
           accelerator: 'CmdOrCtrl+N',
           click: () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
@@ -265,11 +267,20 @@ function installAppMenu(): void {
           },
         },
         {
-          label: 'Command Palette',
+          label: isZh ? '命令面板' : 'Command Palette',
           accelerator: 'CmdOrCtrl+K',
           click: () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('desktop:menu-command', 'command-palette');
+            }
+          },
+        },
+        {
+          label: isZh ? '设置...' : 'Settings...',
+          accelerator: 'CmdOrCtrl+,',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('desktop:menu-command', 'open-settings');
             }
           },
         },
@@ -292,6 +303,46 @@ ipcMain.handle('desktop:get-info', (): DesktopInfo => ({
 }));
 
 ipcMain.handle('desktop:pick-workspace', async (): Promise<string | null> => pickWorkspaceFolder());
+
+ipcMain.handle('desktop:set-theme-source', (_event, rawSource: unknown): boolean => {
+  if (rawSource !== 'light' && rawSource !== 'dark' && rawSource !== 'system') {
+    return false;
+  }
+  nativeTheme.themeSource = rawSource;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const isDark =
+      rawSource === 'dark' || (rawSource === 'system' && nativeTheme.shouldUseDarkColors);
+    mainWindow.setBackgroundColor(isDark ? '#212121' : '#ffffff');
+  }
+  return true;
+});
+
+ipcMain.handle('desktop:set-locale', (_event, rawLocale: unknown): boolean => {
+  if (typeof rawLocale !== 'string' || rawLocale.trim().length === 0) {
+    return false;
+  }
+  installAppMenu(rawLocale.trim());
+  return true;
+});
+
+ipcMain.handle('desktop:reveal-path', (_event, rawPath: unknown): boolean => {
+  if (typeof rawPath !== 'string' || rawPath.trim().length === 0 || !fs.existsSync(rawPath)) {
+    return false;
+  }
+  shell.showItemInFolder(rawPath);
+  return true;
+});
+
+ipcMain.handle(
+  'desktop:open-in-app',
+  async (_event, rawPath: unknown, _appName: unknown): Promise<boolean> => {
+    if (typeof rawPath !== 'string' || rawPath.trim().length === 0 || !fs.existsSync(rawPath)) {
+      return false;
+    }
+    const err = await shell.openPath(rawPath);
+    return err === '';
+  },
+);
 
 ipcMain.handle('desktop:open-external', async (_event, rawUrl: unknown) => {
   if (typeof rawUrl !== 'string') {

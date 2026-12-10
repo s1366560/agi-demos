@@ -1,0 +1,624 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Check,
+  ChevronRight,
+  Folder,
+  FolderGit2,
+  FolderPlus,
+  HardDrive,
+  Pencil,
+  Plug,
+  Server,
+  X,
+} from 'lucide-react';
+
+import { useI18n } from '@/i18n/localeRuntime';
+import { apiClient } from '@/services/apiClient';
+
+import type { DirectoryListResponse } from '@/generated/DirectoryListResponse';
+import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
+import type { WorktreeDto } from '@/generated/WorktreeDto';
+
+export interface MillerDirectoryModalProps {
+  open: boolean;
+  initialPath?: string;
+  recentWorkspaces: string[];
+  onClose: () => void;
+  onSwitched: (res: SwitchWorkspaceResponse) => void;
+  onNotify: (msg: string) => void;
+}
+
+type ModalTab = 'local' | 'worktree' | 'remote';
+
+function basename(p: string): string {
+  const trimmed = p.replace(/[\\/]+$/, '');
+  if (!trimmed) return '/';
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || '/';
+}
+
+function buildBreadcrumbs(
+  path: string,
+  homePath: string | null,
+): { label: string; fullPath: string }[] {
+  if (!path) return [];
+  const normalized = path.replace(/\\/g, '/');
+  if (homePath && normalized.startsWith(homePath.replace(/\\/g, '/'))) {
+    const cleanHome = homePath.replace(/\\/g, '/').replace(/\/+$/, '');
+    const rest = normalized.slice(cleanHome.length).replace(/^\/+/, '');
+    const crumbs: { label: string; fullPath: string }[] = [{ label: '~', fullPath: cleanHome }];
+    if (rest) {
+      let acc = cleanHome;
+      for (const seg of rest.split('/')) {
+        if (!seg) continue;
+        acc = `${acc}/${seg}`;
+        crumbs.push({ label: seg, fullPath: acc });
+      }
+    }
+    return crumbs;
+  }
+  const parts = normalized.split('/').filter(Boolean);
+  const crumbs: { label: string; fullPath: string }[] = [{ label: '/', fullPath: '/' }];
+  let acc = '';
+  for (const seg of parts) {
+    acc = `${acc}/${seg}`;
+    crumbs.push({ label: seg, fullPath: acc });
+  }
+  return crumbs;
+}
+
+export function MillerDirectoryModal({
+  open,
+  initialPath,
+  recentWorkspaces,
+  onClose,
+  onSwitched,
+  onNotify,
+}: MillerDirectoryModalProps): React.JSX.Element | null {
+  const { t } = useI18n();
+  const [tab, setTab] = useState<ModalTab>('local');
+  const [showHidden, setShowHidden] = useState(false);
+  const [leftCol, setLeftCol] = useState<DirectoryListResponse | null>(null);
+  const [rightCol, setRightCol] = useState<DirectoryListResponse | null>(null);
+  const [selectedPath, setSelectedPath] = useState<string>(initialPath ?? '');
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathDraft, setPathDraft] = useState('');
+  const [creatingDir, setCreatingDir] = useState(false);
+  const [newDirName, setNewDirName] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [recentList, setRecentList] = useState<string[]>(recentWorkspaces);
+
+  // Worktree tab state
+  const [worktrees, setWorktrees] = useState<WorktreeDto[]>([]);
+  const [wtBranch, setWtBranch] = useState('');
+  const [wtDir, setWtDir] = useState('');
+
+  // Remote execd tab state
+  const [execdName, setExecdName] = useState('');
+  const [execdMode, setExecdMode] = useState<'docker' | 'ssh' | 'local'>('docker');
+  const [execdTarget, setExecdTarget] = useState('');
+  const [execdWorkspace, setExecdWorkspace] = useState('/workspace');
+
+  useEffect(() => {
+    setRecentList(recentWorkspaces);
+  }, [recentWorkspaces]);
+
+  const loadDirectoryPair = useCallback(
+    async (targetPath?: string) => {
+      setError(null);
+      try {
+        const current = await apiClient.listDirectory(targetPath, showHidden);
+        setRightCol(current);
+        setSelectedPath(current.path);
+        setPathDraft(current.path);
+        if (current.parent_path) {
+          const parent = await apiClient
+            .listDirectory(current.parent_path, showHidden)
+            .catch(() => current);
+          setLeftCol(parent);
+        } else {
+          setLeftCol(current);
+        }
+      } catch (err) {
+        setError(String(err));
+      }
+    },
+    [showHidden],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    if (tab === 'local') {
+      void loadDirectoryPair(initialPath || undefined);
+    } else if (tab === 'worktree') {
+      void apiClient
+        .listWorktrees()
+        .then(setWorktrees)
+        .catch(() => setWorktrees([]));
+    }
+  }, [open, tab, initialPath, loadDirectoryPair]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const handleSelectLeftDir = async (dirPath: string): Promise<void> => {
+    setError(null);
+    setSelectedPath(dirPath);
+    setPathDraft(dirPath);
+    try {
+      const listed = await apiClient.listDirectory(dirPath, showHidden);
+      setRightCol(listed);
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleOpenRightDir = async (dirPath: string): Promise<void> => {
+    await loadDirectoryPair(dirPath);
+  };
+
+  const handleCreateDir = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    const trimmed = newDirName.trim();
+    if (!trimmed || !rightCol?.path) return;
+    setError(null);
+    try {
+      const res = await apiClient.createDirectory({ parent: rightCol.path, name: trimmed });
+      setNewDirName('');
+      setCreatingDir(false);
+      await loadDirectoryPair(res.path);
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleConfirmSwitch = async (targetPath: string): Promise<void> => {
+    const clean = targetPath.trim();
+    if (!clean) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiClient.switchWorkspace({ path: clean });
+      onSwitched(res);
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveRecent = async (path: string): Promise<void> => {
+    try {
+      const res = await apiClient.removeRecentWorkspace(path);
+      setRecentList(res.recent_workspaces);
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleCreateWorktree = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!wtBranch.trim() || !wtDir.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await apiClient.createWorktree({
+        branch: wtBranch.trim(),
+        dir_name: wtDir.trim(),
+      });
+      setWtBranch('');
+      setWtDir('');
+      onNotify(`Created Git worktree ${created.branch}`);
+      await handleConfirmSwitch(created.path);
+    } catch (err) {
+      setError(String(err));
+      setBusy(false);
+    }
+  };
+
+  const handleConnectRemote = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!execdName.trim() || !execdWorkspace.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const mounted = await apiClient.connectExecdWorkspace({
+        name: execdName.trim(),
+        mode: execdMode,
+        target: execdTarget.trim() || null,
+        workspace_root: execdWorkspace.trim(),
+        binary_path: null,
+        call_timeout_ms: null,
+      });
+      onNotify(`Mounted remote execd workspace "${mounted.name}" (${mounted.tool_count} tools).`);
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const crumbs = buildBreadcrumbs(selectedPath, rightCol?.home_path ?? null);
+  const leftDirs = (leftCol?.entries ?? []).filter((e) => e.is_dir);
+  const rightEntries = rightCol?.entries ?? [];
+  const meta = rightCol?.metadata;
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="miller-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('workspace.modalTitle')}
+        data-testid="miller-directory-modal"
+      >
+        <header className="miller-header">
+          <div className="miller-title-row">
+            <HardDrive size={16} />
+            <h2>{t('workspace.modalTitle')}</h2>
+          </div>
+          <button
+            type="button"
+            className="btn ghost icon-only"
+            aria-label={t('common.close')}
+            onClick={onClose}
+          >
+            <X size={15} />
+          </button>
+        </header>
+
+        <div className="miller-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'local'}
+            className={`miller-tab ${tab === 'local' ? 'active' : ''}`}
+            onClick={() => setTab('local')}
+          >
+            <Folder size={13} />
+            {t('workspace.tabLocal')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'worktree'}
+            className={`miller-tab ${tab === 'worktree' ? 'active' : ''}`}
+            onClick={() => setTab('worktree')}
+          >
+            <FolderGit2 size={13} />
+            {t('workspace.tabWorktree')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'remote'}
+            className={`miller-tab ${tab === 'remote' ? 'active' : ''}`}
+            onClick={() => setTab('remote')}
+          >
+            <Server size={13} />
+            {t('workspace.tabRemote')}
+          </button>
+        </div>
+
+        {error && <div className="miller-error">{error}</div>}
+
+        {tab === 'local' && (
+          <>
+            <div className="miller-breadcrumb-bar">
+              {editingPath ? (
+                <form
+                  className="miller-path-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setEditingPath(false);
+                    void loadDirectoryPair(pathDraft.trim());
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="text-input mono"
+                    aria-label={t('workspace.editPath')}
+                    value={pathDraft}
+                    onChange={(e) => setPathDraft(e.target.value)}
+                    autoFocus
+                  />
+                  <button type="submit" className="btn primary sm">
+                    <Check size={12} />
+                  </button>
+                </form>
+              ) : (
+                <div className="miller-crumbs">
+                  {crumbs.map((c, idx) => (
+                    <React.Fragment key={c.fullPath}>
+                      {idx > 0 && <ChevronRight size={12} className="crumb-sep" />}
+                      <button
+                        type="button"
+                        className="miller-crumb-btn"
+                        onClick={() => void loadDirectoryPair(c.fullPath)}
+                      >
+                        {c.label}
+                      </button>
+                    </React.Fragment>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn ghost icon-only"
+                    aria-label={t('workspace.editPath')}
+                    title={t('workspace.editPath')}
+                    onClick={() => setEditingPath(true)}
+                  >
+                    <Pencil size={12} />
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => setCreatingDir((v) => !v)}
+              >
+                <FolderPlus size={13} />
+                {t('workspace.newFolder')}
+              </button>
+            </div>
+
+            {creatingDir && (
+              <form className="miller-mkdir-bar" onSubmit={(e) => void handleCreateDir(e)}>
+                <input
+                  type="text"
+                  className="text-input"
+                  placeholder={t('workspace.newFolderPlaceholder')}
+                  value={newDirName}
+                  onChange={(e) => setNewDirName(e.target.value)}
+                  autoFocus
+                />
+                <button type="submit" className="btn primary sm">
+                  {t('common.create')}
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() => setCreatingDir(false)}
+                >
+                  {t('common.cancel')}
+                </button>
+              </form>
+            )}
+
+            <div className="miller-columns">
+              <div className="miller-col" aria-label="Parent directories">
+                {leftDirs.length === 0 ? (
+                  <div className="miller-empty">{t('workspace.emptyDir')}</div>
+                ) : (
+                  leftDirs.map((entry) => {
+                    const active = entry.path === selectedPath;
+                    return (
+                      <button
+                        key={entry.path}
+                        type="button"
+                        className={`miller-row ${active ? 'active' : ''}`}
+                        onClick={() => void handleSelectLeftDir(entry.path)}
+                        onDoubleClick={() => void handleOpenRightDir(entry.path)}
+                      >
+                        <Folder size={13} />
+                        <span className="miller-row-name">{entry.name}</span>
+                        <ChevronRight size={12} className="miller-row-arrow" />
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="miller-col" aria-label="Selected directory contents">
+                {rightEntries.length === 0 ? (
+                  <div className="miller-empty">{t('workspace.emptyDir')}</div>
+                ) : (
+                  rightEntries.map((entry) => (
+                    <button
+                      key={entry.path}
+                      type="button"
+                      className={`miller-row ${entry.is_dir ? 'dir' : 'file'}`}
+                      onClick={() => {
+                        if (entry.is_dir) void handleOpenRightDir(entry.path);
+                      }}
+                      disabled={!entry.is_dir}
+                    >
+                      <Folder size={13} style={{ opacity: entry.is_dir ? 1 : 0.35 }} />
+                      <span className="miller-row-name">{entry.name}</span>
+                      {entry.is_dir && <ChevronRight size={12} className="miller-row-arrow" />}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {meta && (
+              <div className="miller-meta-strip">
+                {meta.git_branch && (
+                  <span className="pill ok">
+                    {t('workspace.metaBranch', { branch: meta.git_branch })}
+                  </span>
+                )}
+                {meta.skills_count > 0 && (
+                  <span className="pill">
+                    {t('workspace.metaSkills', { count: meta.skills_count })}
+                  </span>
+                )}
+                {meta.rules_count > 0 && (
+                  <span className="pill">
+                    {t('workspace.metaRules', { count: meta.rules_count })}
+                  </span>
+                )}
+                {meta.detected_languages.map((lang) => (
+                  <span key={lang} className="pill neutral">
+                    {lang}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {recentList.length > 0 && (
+              <div className="miller-recent-strip">
+                <span className="miller-recent-label">{t('workspace.recentWorkspaces')}:</span>
+                {recentList.slice(0, 5).map((r) => (
+                  <span key={r} className="miller-recent-chip">
+                    <button
+                      type="button"
+                      className="miller-recent-btn"
+                      title={r}
+                      onClick={() => void loadDirectoryPair(r)}
+                    >
+                      {basename(r)}
+                    </button>
+                    <button
+                      type="button"
+                      className="miller-recent-del"
+                      aria-label={`${t('workspace.remove')} ${basename(r)}`}
+                      onClick={() => void handleRemoveRecent(r)}
+                    >
+                      <X size={10} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <footer className="miller-footer">
+              <label className="miller-hidden-toggle">
+                <input
+                  type="checkbox"
+                  checked={showHidden}
+                  onChange={(e) => setShowHidden(e.target.checked)}
+                />
+                <span>{t('workspace.showHidden')}</span>
+              </label>
+
+              <div className="miller-footer-actions">
+                <button type="button" className="btn ghost" onClick={onClose}>
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={busy || !selectedPath}
+                  onClick={() => void handleConfirmSwitch(selectedPath)}
+                  data-testid="miller-confirm-btn"
+                >
+                  {t('workspace.addAndOpen')}
+                </button>
+              </div>
+            </footer>
+          </>
+        )}
+
+        {tab === 'worktree' && (
+          <div className="miller-alt-body">
+            <div className="miller-alt-list">
+              {worktrees.map((wt) => (
+                <div key={wt.path} className="miller-alt-row">
+                  <div>
+                    <div className="mono" style={{ fontWeight: 600 }}>
+                      {wt.branch}
+                    </div>
+                    <div className="mono muted-sm">{wt.path}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    onClick={() => void handleConfirmSwitch(wt.path)}
+                  >
+                    {t('common.open')}
+                  </button>
+                </div>
+              ))}
+            </div>
+            <form className="miller-alt-form" onSubmit={(e) => void handleCreateWorktree(e)}>
+              <input
+                type="text"
+                className="text-input"
+                placeholder="Branch name (e.g. feat/ui-v2)"
+                value={wtBranch}
+                onChange={(e) => setWtBranch(e.target.value)}
+              />
+              <input
+                type="text"
+                className="text-input"
+                placeholder="Worktree folder name"
+                value={wtDir}
+                onChange={(e) => setWtDir(e.target.value)}
+              />
+              <button type="submit" className="btn primary sm" disabled={busy}>
+                <FolderGit2 size={13} />
+                {t('common.create')}
+              </button>
+            </form>
+          </div>
+        )}
+
+        {tab === 'remote' && (
+          <form className="miller-alt-body" onSubmit={(e) => void handleConnectRemote(e)}>
+            <div className="miller-alt-form-grid">
+              <input
+                type="text"
+                className="text-input"
+                placeholder="Mount name (e.g. prod-docker)"
+                value={execdName}
+                onChange={(e) => setExecdName(e.target.value)}
+              />
+              <select
+                aria-label="Remote execd mode"
+                className="select-input"
+                value={execdMode}
+                onChange={(e) => setExecdMode(e.target.value as 'docker' | 'ssh' | 'local')}
+              >
+                <option value="docker">Docker container</option>
+                <option value="ssh">SSH host</option>
+                <option value="local">Local execd</option>
+              </select>
+              <input
+                type="text"
+                className="text-input"
+                placeholder="Container ID or user@host"
+                value={execdTarget}
+                onChange={(e) => setExecdTarget(e.target.value)}
+              />
+              <input
+                type="text"
+                className="text-input mono"
+                placeholder="Remote workspace path"
+                value={execdWorkspace}
+                onChange={(e) => setExecdWorkspace(e.target.value)}
+              />
+            </div>
+            <div className="miller-footer-actions" style={{ marginTop: 12 }}>
+              <button type="submit" className="btn primary sm" disabled={busy}>
+                <Plug size={13} />
+                {t('workspace.tabRemote')}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

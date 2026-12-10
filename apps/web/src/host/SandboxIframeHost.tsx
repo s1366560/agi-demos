@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 
+import { useI18n } from '@/i18n/localeRuntime';
+import { useTheme } from '@/theme/themeRuntime';
+
 import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 interface IframeSdkRequest {
@@ -21,7 +24,8 @@ export interface SandboxIframeHostProps {
 /**
  * Mounts third-party external plugin HTML UI inside a strict opaque-origin
  * sandboxed iframe (`sandbox="allow-scripts"` -- NO `allow-same-origin`!)
- * communicating solely over a typed `postMessage` bridge scoped to `sdk`.
+ * communicating solely over a typed `postMessage` bridge scoped to `sdk`,
+ * while automatically pushing Host theme and locale context updates.
  */
 export function SandboxIframeHost({
   pluginId,
@@ -32,6 +36,27 @@ export function SandboxIframeHost({
 }: SandboxIframeHostProps): React.JSX.Element {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [bridgeCount, setBridgeCount] = useState(0);
+  const theme = useTheme();
+  const { locale } = useI18n();
+
+  const pushHostContext = (): void => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(
+      {
+        type: 'agistack:sdk:host-context',
+        theme: theme.resolved,
+        themePreference: theme.preference,
+        locale,
+        fontSizes: theme.fontSizes,
+      },
+      '*',
+    );
+  };
+
+  useEffect(() => {
+    pushHostContext();
+  }, [theme.resolved, theme.preference, theme.fontSizes, locale]);
 
   useEffect(() => {
     const onMessage = async (event: MessageEvent): Promise<void> => {
@@ -85,6 +110,17 @@ export function SandboxIframeHost({
             reply({ result: { ok: true } });
             break;
           }
+          case 'host.context': {
+            reply({
+              result: {
+                theme: theme.resolved,
+                themePreference: theme.preference,
+                locale,
+                fontSizes: theme.fontSizes,
+              },
+            });
+            break;
+          }
           case 'auth.principal': {
             reply({ result: sdk.auth.getPrincipal() });
             break;
@@ -102,7 +138,7 @@ export function SandboxIframeHost({
     };
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
-  }, [sdk]);
+  }, [locale, sdk, theme.fontSizes, theme.preference, theme.resolved]);
 
   return (
     <div
@@ -133,6 +169,7 @@ export function SandboxIframeHost({
         title={`${title} (${pluginId})`}
         src={assetUrl}
         sandbox="allow-scripts"
+        onLoad={pushHostContext}
         style={{
           width: '100%',
           height,

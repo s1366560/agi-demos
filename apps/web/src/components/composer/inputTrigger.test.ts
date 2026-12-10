@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  buildCommandItems,
+  detectDraftTrigger,
+  filterTriggerItems,
+} from '@/components/composer/inputTrigger';
+
+describe('Composer unified + / @ inputTrigger engine', () => {
+  it('detects leading / slash triggers and trailing @ mention tokens', () => {
+    expect(detectDraftTrigger('/pla')).toEqual({
+      mode: 'slash',
+      query: 'pla',
+      startIndex: 0,
+    });
+    expect(detectDraftTrigger('/plan extra args')).toBeNull();
+    expect(detectDraftTrigger('Check @crates/core/src')).toEqual({
+      mode: 'at',
+      query: 'crates/core/src',
+      startIndex: 6,
+    });
+    expect(detectDraftTrigger('Plain message without triggers')).toBeNull();
+  });
+
+  it('builds ADD & COMMANDS sections switching between Plan and Execute modes', () => {
+    const execItems = buildCommandItems({ executionMode: 'execute', t: (k) => k });
+    expect(execItems.some((i) => i.section === 'add' && i.value === '__attach__')).toBe(true);
+    expect(execItems.some((i) => i.section === 'add' && i.value === '/plan')).toBe(true);
+    expect(execItems.some((i) => i.section === 'commands' && i.value === '/fork')).toBe(true);
+
+    const planItems = buildCommandItems({ executionMode: 'plan', t: (k) => k });
+    expect(planItems.some((i) => i.section === 'add' && i.value === '/execute')).toBe(true);
+
+    const filtered = filterTriggerItems(execItems, 'fork');
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].value).toBe('/fork');
+  });
+});

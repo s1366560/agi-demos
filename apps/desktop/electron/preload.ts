@@ -12,6 +12,14 @@ contextBridge.exposeInMainWorld('agistackDesktop', {
   openExternal: (url: string): Promise<boolean> =>
     ipcRenderer.invoke('desktop:open-external', url),
   pickWorkspace: (): Promise<string | null> => ipcRenderer.invoke('desktop:pick-workspace'),
+  revealPath: (targetPath: string): Promise<boolean> =>
+    ipcRenderer.invoke('desktop:reveal-path', targetPath),
+  openPathInApp: (targetPath: string, appName?: string): Promise<boolean> =>
+    ipcRenderer.invoke('desktop:open-in-app', targetPath, appName ?? null),
+  setThemeSource: (source: 'light' | 'dark' | 'system'): Promise<boolean> =>
+    ipcRenderer.invoke('desktop:set-theme-source', source),
+  setLocale: (locale: string): Promise<boolean> =>
+    ipcRenderer.invoke('desktop:set-locale', locale),
   onWorkspacePicked: (cb: (workspacePath: string) => void): (() => void) => {
     const listener = (_event: IpcRendererEvent, workspacePath: unknown): void => {
       if (typeof workspacePath === 'string' && workspacePath.length > 0) {

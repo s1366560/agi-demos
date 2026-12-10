@@ -1,10 +1,37 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-theme-source="system">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23171717'/%3E%3Cpath d='M9 22l7-12 7 12h-3.2l-3.8-6.8L12.2 22H9z' fill='%23ffffff'/%3E%3C/svg%3E" />
     <title>AGI Stack — Unified Agent Runtime</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('agistack.theme.preference') || 'dark';
+          var dark =
+            pref === 'dark' ||
+            (pref === 'system' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var theme = dark ? 'dark' : 'light';
+          var root = document.documentElement;
+          root.setAttribute('data-theme', theme);
+          root.setAttribute('data-theme-source', pref);
+          root.style.colorScheme = theme;
+          root.style.backgroundColor = dark ? '#212121' : '#ffffff';
+          var textSize = localStorage.getItem('agistack.font.text');
+          var codeSize = localStorage.getItem('agistack.font.code');
+          var termSize = localStorage.getItem('agistack.font.terminal');
+          if (textSize) root.style.setProperty('--font-size-text', textSize + 'px');
+          if (codeSize) root.style.setProperty('--font-size-code', codeSize + 'px');
+          if (termSize) root.style.setProperty('--font-size-terminal', termSize + 'px');
+          var locale = localStorage.getItem('agistack.locale');
+          if (locale) root.lang = locale;
+        } catch (_e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

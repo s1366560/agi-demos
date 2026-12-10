@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff, Save } from 'lucide-react';
+import { Eye, EyeOff, RotateCcw, Save } from 'lucide-react';
+
+import { useI18n } from '@/i18n/localeRuntime';
 
 interface JsonSchemaProperty {
   type?: string;
@@ -8,6 +10,7 @@ interface JsonSchemaProperty {
   enum?: string[];
   minimum?: number;
   maximum?: number;
+  default?: unknown;
 }
 
 interface UiFieldMeta {
@@ -35,7 +38,8 @@ export interface SchemaSettingsRendererProps {
  * for any active plugin (`native_module`, `wasm_js`, `mcp`, or `declarative`).
  *
  * Supports string, enum select, password secret fields (`[REDACTED]` aware),
- * boolean toggles, numeric bounds, and JSON fallback.
+ * macOS-style boolean toggle switches, numeric bounds, per-field Overridden
+ * badges with Reset to schema default, and JSON fallback.
  */
 export function SchemaSettingsRenderer({
   pluginId,
@@ -49,6 +53,7 @@ export function SchemaSettingsRenderer({
   onSave,
   extraActions,
 }: SchemaSettingsRendererProps): React.JSX.Element {
+  const { t } = useI18n();
   const [draft, setDraft] = useState<Record<string, unknown>>({ ...value });
   const [rawJson, setRawJson] = useState<string>(() => JSON.stringify(value ?? {}, null, 2));
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
@@ -74,12 +79,43 @@ export function SchemaSettingsRenderer({
     try {
       const payload = propsMap ? draft : (JSON.parse(rawJson) as Record<string, unknown>);
       await onSave(pluginId, payload);
-      setSavedMsg('Saved live');
+      setSavedMsg(t('common.saved'));
     } catch (err) {
       setError(String(err));
     } finally {
       setSaving(false);
     }
+  };
+
+  const renderFieldHeader = (
+    key: string,
+    label: string,
+    prop: JsonSchemaProperty,
+    current: unknown,
+  ): React.JSX.Element => {
+    const hasDefault = prop.default !== undefined;
+    const isOverridden =
+      hasDefault && current !== undefined && JSON.stringify(current) !== JSON.stringify(prop.default);
+
+    return (
+      <span className="schema-field-head">
+        <span style={{ fontWeight: 500 }}>{label}</span>
+        {isOverridden && (
+          <span className="schema-override-group">
+            <span className="pill warn">{t('common.overridden')}</span>
+            <button
+              type="button"
+              className="btn ghost icon-only"
+              title={`${t('common.reset')} ${label}`}
+              aria-label={`${t('common.reset')} ${label}`}
+              onClick={() => setDraft((prev) => ({ ...prev, [key]: prop.default }))}
+            >
+              <RotateCcw size={11} />
+            </button>
+          </span>
+        )}
+      </span>
+    );
   };
 
   return (
@@ -108,7 +144,13 @@ export function SchemaSettingsRenderer({
       )}
 
       {propsMap ? (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+            gap: 12,
+          }}
+        >
           {Object.entries(propsMap).map(([key, prop]) => {
             const uiMeta = (uiSchema[key] as UiFieldMeta | undefined) ?? {};
             const label = uiMeta.label ?? prop.title ?? key;
@@ -116,38 +158,41 @@ export function SchemaSettingsRenderer({
             const current = draft[key];
 
             if (prop.type === 'boolean') {
+              const checked = Boolean(current);
               return (
-                <label
-                  key={key}
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                    fontSize: 12,
-                  }}
-                >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
+                <div key={key} className="schema-bool-row">
+                  <div className="schema-bool-meta">
+                    {renderFieldHeader(key, label, prop, current)}
+                    {uiMeta.help && (
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        {uiMeta.help}
+                      </span>
+                    )}
+                  </div>
+                  <label className="toggle-switch">
                     <input
                       aria-label={label}
                       type="checkbox"
-                      checked={Boolean(current)}
+                      checked={checked}
                       onChange={(e) =>
                         setDraft((prev) => ({ ...prev, [key]: e.target.checked }))
                       }
                     />
-                    {label}
-                  </span>
-                  {uiMeta.help && (
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{uiMeta.help}</span>
-                  )}
-                </label>
+                    <span className="toggle-track" aria-hidden="true">
+                      <span className="toggle-thumb" />
+                    </span>
+                  </label>
+                </div>
               );
             }
 
             if (Array.isArray(prop.enum) && prop.enum.length > 0) {
               return (
-                <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-                  <span style={{ fontWeight: 500 }}>{label}</span>
+                <label
+                  key={key}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}
+                >
+                  {renderFieldHeader(key, label, prop, current)}
                   <select
                     aria-label={label}
                     className="select-input"
@@ -169,8 +214,11 @@ export function SchemaSettingsRenderer({
 
             if (prop.type === 'integer' || prop.type === 'number') {
               return (
-                <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-                  <span style={{ fontWeight: 500 }}>{label}</span>
+                <label
+                  key={key}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}
+                >
+                  {renderFieldHeader(key, label, prop, current)}
                   <input
                     aria-label={label}
                     type="number"
@@ -197,8 +245,11 @@ export function SchemaSettingsRenderer({
             }
 
             return (
-              <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-                <span style={{ fontWeight: 500 }}>{label}</span>
+              <label
+                key={key}
+                style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}
+              >
+                {renderFieldHeader(key, label, prop, current)}
                 <div style={{ display: 'flex', gap: 4 }}>
                   <input
                     aria-label={label}
@@ -247,7 +298,7 @@ export function SchemaSettingsRenderer({
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <button type="submit" className="btn primary sm" disabled={saving}>
           <Save size={12} />
-          {saving ? 'Saving...' : 'Save Settings'}
+          {saving ? t('common.saving') : t('settings.saveButton')}
         </button>
         {extraActions}
       </div>

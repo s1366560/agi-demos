@@ -5,6 +5,7 @@ import { apiClient } from '@/services/apiClient';
 
 export interface MarkdownBodyProps {
   text: string;
+  onOpenFile?: (path: string, line?: number) => void;
 }
 
 type BlockNode =
@@ -146,9 +147,16 @@ function parseBlocks(src: string): BlockNode[] {
 const INLINE_PATTERN =
   /(\[image:([A-Za-z0-9._-]+)\]|!\[([^\]]*)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|~~([^~]+)~~|\[([^\]]+)\]\(([^)]+)\))/g;
 
+function looksLikeWorkspacePath(token: string): boolean {
+  if (!token || token.includes(' ') || token.length > 180) return false;
+  if (token.startsWith('http://') || token.startsWith('https://')) return false;
+  return /^(?:@?[\w.-]+\/)+[\w.-]+(?::\d+)?$/.test(token);
+}
+
 function renderInline(
   text: string,
   onOpenImage: (src: string, alt: string) => void,
+  onOpenFile?: (path: string, line?: number) => void,
 ): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   let lastIndex = 0;
@@ -193,11 +201,31 @@ function renderInline(
         </button>,
       );
     } else if (match[5]) {
-      out.push(
-        <code key={`code-${key++}`} className="md-inline-code">
-          {match[5]}
-        </code>,
-      );
+      const codeToken = match[5];
+      if (onOpenFile && looksLikeWorkspacePath(codeToken)) {
+        const clean = codeToken.replace(/^@/, '');
+        const lineMatch = clean.match(/^(.*):(\d+)$/);
+        const filePath = lineMatch ? lineMatch[1] : clean;
+        const lineNum = lineMatch ? Number(lineMatch[2]) : undefined;
+        out.push(
+          <button
+            key={`file-${key++}`}
+            type="button"
+            className="md-inline-code"
+            style={{ cursor: 'pointer' }}
+            onClick={() => onOpenFile(filePath, lineNum)}
+            title={`Open ${filePath}`}
+          >
+            {codeToken}
+          </button>,
+        );
+      } else {
+        out.push(
+          <code key={`code-${key++}`} className="md-inline-code">
+            {codeToken}
+          </code>,
+        );
+      }
     } else if (match[6]) {
       out.push(<strong key={`b-${key++}`}>{match[6]}</strong>);
     } else if (match[7]) {
@@ -209,7 +237,7 @@ function renderInline(
           href={match[9].trim()}
           target="_blank"
           rel="noreferrer"
-          style={{ color: '#a5b4fc' }}
+          className="md-inline-link"
         >
           {match[8]}
         </a>,
@@ -259,7 +287,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }): React.JSX.El
   );
 }
 
-export function MarkdownBody({ text }: MarkdownBodyProps): React.JSX.Element {
+export function MarkdownBody({ text, onOpenFile }: MarkdownBodyProps): React.JSX.Element {
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
   const blocks = parseBlocks(text);
 
@@ -268,6 +296,7 @@ export function MarkdownBody({ text }: MarkdownBodyProps): React.JSX.Element {
   }
 
   const openImage = (src: string, alt: string): void => setLightbox({ src, alt });
+  const renderLine = (line: string): React.ReactNode[] => renderInline(line, openImage, onOpenFile);
 
   return (
     <div className="message-body md-body">
@@ -281,13 +310,13 @@ export function MarkdownBody({ text }: MarkdownBodyProps): React.JSX.Element {
               | 'h2'
               | 'h3'
               | 'h4';
-            return <Tag key={idx}>{renderInline(block.text, openImage)}</Tag>;
+            return <Tag key={idx}>{renderLine(block.text)}</Tag>;
           }
           case 'quote':
             return (
               <blockquote key={idx} className="md-quote">
                 {block.lines.map((l, li) => (
-                  <div key={li}>{renderInline(l, openImage)}</div>
+                  <div key={li}>{renderLine(l)}</div>
                 ))}
               </blockquote>
             );
@@ -295,7 +324,7 @@ export function MarkdownBody({ text }: MarkdownBodyProps): React.JSX.Element {
             return (
               <ul key={idx} className="md-list">
                 {block.items.map((item, ii) => (
-                  <li key={ii}>{renderInline(item, openImage)}</li>
+                  <li key={ii}>{renderLine(item)}</li>
                 ))}
               </ul>
             );
@@ -303,7 +332,7 @@ export function MarkdownBody({ text }: MarkdownBodyProps): React.JSX.Element {
             return (
               <ol key={idx} className="md-list">
                 {block.items.map((item, ii) => (
-                  <li key={ii}>{renderInline(item, openImage)}</li>
+                  <li key={ii}>{renderLine(item)}</li>
                 ))}
               </ol>
             );
@@ -314,7 +343,7 @@ export function MarkdownBody({ text }: MarkdownBodyProps): React.JSX.Element {
                   <thead>
                     <tr>
                       {block.headers.map((h, hi) => (
-                        <th key={hi}>{renderInline(h, openImage)}</th>
+                        <th key={hi}>{renderLine(h)}</th>
                       ))}
                     </tr>
                   </thead>
@@ -322,7 +351,7 @@ export function MarkdownBody({ text }: MarkdownBodyProps): React.JSX.Element {
                     {block.rows.map((row, ri) => (
                       <tr key={ri}>
                         {row.map((cell, ci) => (
-                          <td key={ci}>{renderInline(cell, openImage)}</td>
+                          <td key={ci}>{renderLine(cell)}</td>
                         ))}
                       </tr>
                     ))}
@@ -333,7 +362,7 @@ export function MarkdownBody({ text }: MarkdownBodyProps): React.JSX.Element {
           case 'paragraph':
             return (
               <p key={idx} className="md-paragraph">
-                {renderInline(block.text, openImage)}
+                {renderLine(block.text)}
               </p>
             );
         }

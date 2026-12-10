@@ -1,36 +1,32 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowUp,
-  Bot,
+  ArrowDown,
   Command,
   Download,
-  FileCode,
   GitBranch,
   GitFork,
   PanelLeft,
-  Paperclip,
-  Shield,
-  Square,
-  X,
-  Zap,
+  PanelRight,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { ApprovalCard } from '@/components/ApprovalCard';
 import { ChatStatusCards } from '@/components/ChatStatusCards';
-import { MarkdownBody } from '@/components/MarkdownBody';
-import { ToolCard } from '@/components/ToolCard';
+import { ComposerDock } from '@/components/composer/ComposerDock';
+import { useI18n } from '@/i18n/localeRuntime';
 import { apiClient } from '@/services/apiClient';
 import { SlotHost } from '@/slots/SlotRegistry';
 import { useSessionStore } from '@/stores/sessionStore';
+import { assembleTimeline } from '@/timeline/timelineAssembler';
+import { TimelineTurnView } from '@/timeline/TimelineTurnView';
+import { TurnNavigator } from '@/timeline/TurnNavigator';
 
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
 import type { SessionLineageDto } from '@/generated/SessionLineageDto';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
-import type { WorkspaceFileEntryDto } from '@/generated/WorkspaceFileEntryDto';
 
 export interface ChatWorkbenchProps {
   onSend: (message: string, attachmentIds?: string[]) => void;
@@ -44,50 +40,13 @@ export interface ChatWorkbenchProps {
   onSelectSession?: (sessionId: string) => void;
   onReloadWorkspace?: () => void;
   onOpenCommandPalette?: () => void;
+  onOpenFile?: (path: string, line?: number) => void;
+  onOpenChanges?: (path?: string) => void;
+  onOpenPlanSidebar?: () => void;
   sidebarOpen?: boolean;
   onToggleSidebar?: () => void;
-}
-
-interface SlashCommandSpec {
-  cmd: string;
-  description: string;
-}
-
-const SLASH_COMMANDS: SlashCommandSpec[] = [
-  { cmd: '/plan', description: 'Switch active session to Plan Mode (read-only)' },
-  { cmd: '/execute', description: 'Switch active session to Execute Mode' },
-  { cmd: '/fork', description: 'Zero-copy fork current session' },
-  { cmd: '/reload', description: 'Hot-reload skills, workflows, and AGENTS.md rules' },
-  { cmd: '/export-md', description: 'Download Markdown transcript' },
-  { cmd: '/export-jsonl', description: 'Download JSONL event log' },
-  { cmd: '/clear', description: 'Clear composer input' },
-];
-
-const STARTER_PROMPTS = [
-  {
-    label: 'Inspect workspace Git diff',
-    prompt: 'Inspect the current workspace Git diff and summarize the key changes.',
-  },
-  {
-    label: 'Draft an implementation plan',
-    prompt: 'Analyze the repository architecture and draft a concise implementation plan.',
-  },
-  {
-    label: 'Run workspace cargo test',
-    prompt: 'Run cargo test across the workspace and report any failing tests.',
-  },
-  {
-    label: 'Search persistent memory',
-    prompt: 'Search persistent project memories and knowledge graph facts for recent context.',
-  },
-];
-
-function isRenderableMessage(ev: SessionEventDto): boolean {
-  return (
-    ev.event_type === 'user_message' ||
-    ev.event_type === 'assistant_message' ||
-    ev.event_type === 'system_message'
-  );
+  rightbarOpen?: boolean;
+  onToggleRightbar?: () => void;
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -120,18 +79,25 @@ export function ChatWorkbench({
   onSelectSession,
   onReloadWorkspace,
   onOpenCommandPalette,
+  onOpenFile,
+  onOpenChanges,
+  onOpenPlanSidebar,
   sidebarOpen = true,
   onToggleSidebar,
+  rightbarOpen = false,
+  onToggleRightbar,
 }: ChatWorkbenchProps): React.JSX.Element {
+  const { t } = useI18n();
   const [draft, setDraft] = useState('');
   const [stagedAttachments, setStagedAttachments] = useState<AttachmentMetaDto[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
   const [lineageOpen, setLineageOpen] = useState(false);
   const [lineage, setLineage] = useState<SessionLineageDto | null>(null);
-  const [atSuggestions, setAtSuggestions] = useState<WorkspaceFileEntryDto[]>([]);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const bottomSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const {
     activeSessionId,
@@ -180,10 +146,14 @@ export function ChatWorkbench({
     (snapshot?.pending_hitl_calls.length ?? 0) > 0 ||
     approvals.length > 0;
 
-  const renderableMessages = events.filter(isRenderableMessage);
+  const timelineTurns = useMemo(
+    () => assembleTimeline(events, streaming, snapshot),
+    [events, streaming, snapshot],
+  );
+
   const hasPendingPlan = Boolean(plan && plan.status === 'pending_approval');
   const isWelcomeEmpty =
-    renderableMessages.length === 0 &&
+    timelineTurns.length === 0 &&
     !streaming &&
     !awaitingHuman &&
     !hasPendingPlan &&
@@ -191,37 +161,23 @@ export function ChatWorkbench({
     todos.length === 0 &&
     (snapshot?.tool_cards.length ?? 0) === 0;
 
-  const atMatch = useMemo(() => {
-    if (draft.trimStart().startsWith('/')) return null;
-    const m = draft.match(/(?:^|\s)@([\w./-]*)$/);
-    return m ? m[1] : null;
-  }, [draft]);
-
-  const slashSuggestions = useMemo(() => {
-    const trimmed = draft.trimStart();
-    if (!trimmed.startsWith('/') || trimmed.includes(' ')) return [];
-    const lower = trimmed.toLowerCase();
-    return SLASH_COMMANDS.filter((s) => s.cmd.startsWith(lower));
-  }, [draft]);
-
-  useEffect(() => {
-    if (atMatch === null) {
-      setAtSuggestions([]);
-      return;
-    }
-    const timer = setTimeout(() => {
-      void apiClient
-        .searchWorkspaceFiles(atMatch, 10)
-        .then(setAtSuggestions)
-        .catch(() => setAtSuggestions([]));
-    }, 100);
-    return () => clearTimeout(timer);
-  }, [atMatch]);
-
   useEffect(() => {
     setLineageOpen(false);
     setLineage(null);
   }, [activeSessionId]);
+
+  const handleScroll = (): void => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBottom(distanceFromBottom > 180);
+  };
+
+  const scrollToBottom = (): void => {
+    if (typeof bottomSentinelRef.current?.scrollIntoView === 'function') {
+      bottomSentinelRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  };
 
   const toggleLineage = async (): Promise<void> => {
     if (!activeSessionId) return;
@@ -236,12 +192,6 @@ export function ChatWorkbench({
     } catch {
       setLineage(null);
     }
-  };
-
-  const applyAtSuggestion = (path: string): void => {
-    setDraft((prev) => prev.replace(/@[\w./-]*$/, `@${path} `));
-    setAtSuggestions([]);
-    textareaRef.current?.focus();
   };
 
   const executeSlashCommand = (cmd: string): boolean => {
@@ -308,7 +258,6 @@ export function ChatWorkbench({
       setUploadErr(`Attachment upload failed: ${String(err)}`);
     } finally {
       setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -330,7 +279,6 @@ export function ChatWorkbench({
       onSend(trimmed);
     }
     setDraft('');
-    setAtSuggestions([]);
   };
 
   const handleStarterSelect = (prompt: string): void => {
@@ -338,326 +286,214 @@ export function ChatWorkbench({
     textareaRef.current?.focus();
   };
 
+  const starterPrompts = [
+    { label: t('timeline.starter.diff.label'), prompt: t('timeline.starter.diff.prompt') },
+    { label: t('timeline.starter.plan.label'), prompt: t('timeline.starter.plan.prompt') },
+    { label: t('timeline.starter.test.label'), prompt: t('timeline.starter.test.prompt') },
+    { label: t('timeline.starter.memory.label'), prompt: t('timeline.starter.memory.prompt') },
+  ];
+
   const sessionChipLabel = activeSummary?.title
     ? `${activeSummary.title} (${activeSessionId})`
     : (activeSessionId ?? 'Local Workspace');
 
-  const composerDock = (
-    <SlotHost name="chat.composer_wrap" props={{ sessionId: activeSessionId, isStreaming }}>
-      <footer className={`composer-dock ${isWelcomeEmpty ? 'centered' : ''}`}>
-        {slashSuggestions.length > 0 && (
-          <div className="composer-popover" data-testid="slash-popover">
-            {slashSuggestions.map((item) => (
-              <button
-                key={item.cmd}
-                type="button"
-                className="popover-row"
-                onClick={() => executeSlashCommand(item.cmd)}
-              >
-                <span className="mono" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-                  {item.cmd}
-                </span>
-                <span style={{ color: 'var(--text-secondary)' }}>{item.description}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {atSuggestions.length > 0 && (
-          <div className="composer-popover" data-testid="at-file-popover">
-            {atSuggestions.map((file) => (
-              <button
-                key={file.path}
-                type="button"
-                className="popover-row"
-                onClick={() => applyAtSuggestion(file.path)}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <FileCode size={12} style={{ color: 'var(--text-muted)' }} />
-                  <span className="mono">{file.path}</span>
-                </span>
-                <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-                  {file.size_bytes} B
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="composer-pill">
-          {uploadErr && <div className="pill err">{uploadErr}</div>}
-
-          {stagedAttachments.length > 0 && (
-            <div className="composer-attachments">
-              {stagedAttachments.map((att) => (
-                <span key={att.id} className="pill neutral">
-                  {att.mime_type.startsWith('image/') && (
-                    <img
-                      src={att.url}
-                      alt={att.filename}
-                      style={{ width: 16, height: 16, borderRadius: 4, objectFit: 'cover' }}
-                    />
-                  )}
-                  <span>{att.filename}</span>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${att.filename}`}
-                    className="terminal-tab-close"
-                    onClick={() =>
-                      setStagedAttachments((prev) => prev.filter((x) => x.id !== att.id))
-                    }
-                  >
-                    <X size={11} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-
-          <textarea
-            ref={textareaRef}
-            className="composer-textarea"
-            rows={isWelcomeEmpty ? 2 : 1}
-            placeholder={
-              isStreaming
-                ? 'Type mid-turn steer guidance (applied on next step)...'
-                : executionMode === 'plan'
-                  ? 'Plan Mode (read-only): ask AGI Stack to inspect files (@file) and submit a plan...'
-                  : 'Ask AGI Stack to inspect files (@file), run /plan, or coordinate subagents...'
-            }
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Tab' && atSuggestions.length > 0) {
-                e.preventDefault();
-                applyAtSuggestion(atSuggestions[0].path);
-              } else if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                submit();
-              }
-            }}
-          />
-
-          <div className="composer-actions">
-            <div className="composer-actions-left">
-              <input
-                ref={fileInputRef}
-                type="file"
-                aria-label="Attach local file"
-                multiple
-                style={{ display: 'none' }}
-                onChange={(e) => void handleAttachFiles(e.target.files)}
+  const composerElement = (
+    <SlotHost name="conversation.composer" props={{ sessionId: activeSessionId, isStreaming }}>
+      <div className={`composer-takeover-stack ${isWelcomeEmpty ? 'centered' : ''}`}>
+        {approvals.length > 0 && (
+          <div className="composer-gate-wrap">
+            {approvals.map((ap) => (
+              <ApprovalCard
+                key={ap.call_id}
+                approval={ap}
+                onResolve={(callId, decision, text) =>
+                  onResolveApproval?.(callId, decision, text)
+                }
               />
-              <button
-                type="button"
-                className="btn ghost icon-only"
-                disabled={!activeSessionId || uploading}
-                onClick={() => fileInputRef.current?.click()}
-                title="Attach local image or file (stored locally in data_dir/blobs)"
-                aria-label="Attach file"
-              >
-                <Paperclip size={15} />
-              </button>
-              <SlotHost name="composer.toolbar" props={{ sessionId: activeSessionId }} />
-              {executionMode === 'plan' && (
-                <span className="pill warn">Plan Mode (read-only)</span>
-              )}
-            </div>
+            ))}
+          </div>
+        )}
 
-            <div className="composer-actions-right">
-              {isStreaming && (
-                <button
-                  type="button"
-                  className="btn danger sm"
-                  onClick={onCancel}
-                  title="Cancel active turn"
-                >
-                  <Square size={12} />
-                  Stop
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn primary composer-send-btn"
-                disabled={!draft.trim()}
-                onClick={submit}
-              >
-                {isStreaming ? (
-                  <>
-                    <Zap size={13} />
-                    Steer
-                  </>
-                ) : (
-                  <>
-                    <ArrowUp size={14} />
-                    Send
-                  </>
-                )}
-              </button>
+        {awaitingHuman && approvals.length === 0 && (
+          <div className="composer-gate-wrap">
+            <div className="hitl-banner" role="alert">
+              <div className="hitl-header">
+                <div className="hitl-title-group">
+                  <AlertTriangle size={15} style={{ color: 'var(--warning-text)' }} />
+                  <strong>
+                    Awaiting human response ({snapshot?.pending_hitl_calls.join(', ') || 'hitl'})
+                  </strong>
+                </div>
+                <span className="hitl-status">
+                  <span className="status-dot warn" />
+                  {t('hitl.awaitingHuman')}
+                </span>
+              </div>
+              <div className="hitl-reason">
+                Type your approval or guidance below to resume execution.
+              </div>
             </div>
           </div>
-        </div>
-      </footer>
+        )}
+
+        {hasPendingPlan && (
+          <div className="composer-gate-wrap">
+            <ChatStatusCards
+              lineageOpen={false}
+              lineage={null}
+              onCloseLineage={() => {}}
+              plan={plan}
+              onApprovePlan={onApprovePlan}
+              onOpenPlanSidebar={onOpenPlanSidebar}
+              todos={EMPTY_TODOS}
+              showTodos={false}
+            />
+          </div>
+        )}
+
+        <ComposerDock
+          activeSessionId={activeSessionId}
+          draft={draft}
+          onDraftChange={setDraft}
+          isStreaming={isStreaming}
+          isWelcomeEmpty={isWelcomeEmpty}
+          executionMode={executionMode}
+          permissionPreset={permissionPreset}
+          presets={presets}
+          selectedPresetId={selectedPresetId}
+          onSelectPreset={setSelectedPresetId}
+          onChangePermissionPreset={onChangePermissionPreset}
+          onChangeExecutionMode={onChangeExecutionMode}
+          stagedAttachments={stagedAttachments}
+          uploading={uploading}
+          uploadErr={uploadErr}
+          onAttachFiles={handleAttachFiles}
+          onRemoveAttachment={(id) =>
+            setStagedAttachments((prev) => prev.filter((item) => item.id !== id))
+          }
+          todos={todos}
+          snapshot={snapshot}
+          onExecuteCommand={executeSlashCommand}
+          onSubmit={submit}
+          onCancel={onCancel}
+          textareaRef={textareaRef}
+        />
+      </div>
     </SlotHost>
   );
 
   return (
-    <>
-      <header className="topbar borderless">
-        <div className="topbar-left">
+    <div className="chat-workbench">
+      <header className="chat-topbar">
+        <div className="chat-topbar-left">
           {!sidebarOpen && onToggleSidebar && (
             <button
               type="button"
               className="btn ghost icon-only"
               onClick={onToggleSidebar}
-              aria-label="Open sidebar"
-              title="Open sidebar"
+              aria-label={t('shell.openSidebar')}
+              title={t('shell.openSidebar')}
             >
               <PanelLeft size={16} />
             </button>
           )}
-
-          {presets.length > 0 ? (
-            <select
-              aria-label="Agent preset"
-              className="model-select"
-              value={selectedPresetId ?? ''}
-              onChange={(e) => setSelectedPresetId(e.target.value || null)}
-            >
-              {presets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.display_name} ({p.model})
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="topbar-title">AGI Stack</span>
-          )}
-
-          <span className="topbar-session-id" title={sessionChipLabel}>
+          <span className="session-title-chip" title={sessionChipLabel}>
             {sessionChipLabel}
           </span>
-
-          {snapshot && (
-            <div className="usage-bar">
-              <span className="usage-bar-turn">turn {snapshot.current_turn}</span>
-              <span>in {snapshot.total_usage.prompt_tokens}</span>
-              <span>out {snapshot.total_usage.completion_tokens}</span>
-              <span className="usage-bar-cache">cache_r {snapshot.total_usage.cached_tokens}</span>
-              <span>cache_w {snapshot.total_usage.cache_write_tokens}</span>
-            </div>
-          )}
         </div>
 
-        <div className="topbar-right">
-          <div role="group" aria-label="Execution mode" className="mode-switch">
+        <div className="chat-topbar-right">
+          <div className="mode-toggle" role="group" aria-label="Execution mode">
             <button
               type="button"
-              className={`mode-switch-btn ${executionMode === 'execute' ? 'execute-active' : ''}`}
+              className={executionMode === 'execute' ? 'active' : ''}
               onClick={() => onChangeExecutionMode?.('execute')}
             >
-              Execute
+              {t('composer.mode.execute')}
             </button>
             <button
               type="button"
-              className={`mode-switch-btn ${executionMode === 'plan' ? 'plan-active' : ''}`}
+              className={executionMode === 'plan' ? 'active' : ''}
               onClick={() => onChangeExecutionMode?.('plan')}
             >
-              Plan
+              {t('composer.mode.plan')}
             </button>
           </div>
 
-          <label className="perm-select-wrap" title="Live tool execution permission tier">
-            <Shield size={13} style={{ color: 'var(--success-text)', flexShrink: 0 }} />
-            <select
-              aria-label="Permission preset"
-              className="select-input perm-select"
-              value={permissionPreset}
-              onChange={(e) => onChangePermissionPreset?.(e.target.value)}
-            >
-              <option value="read_only">Read Only</option>
-              <option value="workspace_write">Workspace Write</option>
-              <option value="full_access">Full Access</option>
-            </select>
-          </label>
-
           <button
             type="button"
-            className="btn ghost sm"
+            className="btn ghost icon-only"
+            onClick={() => void toggleLineage()}
             disabled={!activeSessionId}
-            onClick={onFork}
-            title="Zero-copy fork current session"
+            aria-label={t('timeline.lineage')}
+            title={t('timeline.lineage')}
           >
-            <GitFork size={13} />
-            Fork
+            <GitBranch size={14} />
           </button>
 
           <button
             type="button"
-            className="btn ghost sm"
-            aria-label="Session lineage"
+            className="btn ghost icon-only"
+            onClick={onFork}
             disabled={!activeSessionId}
-            onClick={() => void toggleLineage()}
-            title="Inspect session fork tree (ancestors & children)"
+            aria-label={t('timeline.forkTurn')}
+            title={t('timeline.forkTurn')}
           >
-            <GitBranch size={13} />
-            Lineage
+            <GitFork size={14} />
           </button>
 
           {activeSessionId && (
-            <>
-              <a
-                className="btn ghost sm"
-                href={apiClient.exportSessionUrl(activeSessionId, 'md')}
-                download={`${activeSessionId}.md`}
-                title="Export session transcript as Markdown"
-              >
-                <Download size={13} />
-                MD
-              </a>
-              <a
-                className="btn ghost sm"
-                href={apiClient.exportSessionUrl(activeSessionId, 'jsonl')}
-                download={`${activeSessionId}.jsonl`}
-                title="Export session event log as JSONL"
-              >
-                JSONL
-              </a>
-            </>
+            <a
+              className="btn ghost icon-only"
+              href={apiClient.exportSessionUrl(activeSessionId, 'md')}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={t('timeline.exportMd')}
+              title={t('timeline.exportMd')}
+            >
+              <Download size={14} />
+            </a>
           )}
 
           {onOpenCommandPalette && (
             <button
               type="button"
-              className="btn ghost sm"
+              className="btn ghost icon-only"
               onClick={onOpenCommandPalette}
-              title="Open Command Palette (Cmd/Ctrl+K)"
+              aria-label={t('shell.commandPalette')}
+              title={`${t('shell.commandPalette')} (Cmd/Ctrl+K)`}
             >
-              <Command size={12} />K
+              <Command size={14} />
             </button>
           )}
 
-          <SlotHost name="header.actions" props={{ sessionId: activeSessionId }} />
+          {onToggleRightbar && (
+            <button
+              type="button"
+              className={`btn ghost icon-only ${rightbarOpen ? 'active-chrome' : ''}`}
+              onClick={onToggleRightbar}
+              aria-label={t('shell.openRightSidebar')}
+              title={`${t('shell.openRightSidebar')} (Cmd/Ctrl+Alt+B)`}
+              data-testid="toggle-rightbar-btn"
+            >
+              <PanelRight size={15} />
+            </button>
+          )}
         </div>
       </header>
 
       {isWelcomeEmpty ? (
-        <div className="workspace-body welcome-mode">
-          <div className="welcome-stage">
-            <div className="welcome-header">
-              <h1 className="welcome-heading">What can we build together?</h1>
-              <p className="welcome-subtitle">
-                Type `@` to reference workspace files, `/` for commands, or `Cmd/Ctrl+K` for quick
-                actions
-              </p>
-            </div>
-            {composerDock}
-            <div className="starter-pills" aria-label="Starter prompts">
-              {STARTER_PROMPTS.map((item) => (
+        <div className="welcome-stage">
+          <div className="welcome-inner">
+            <h1 className="welcome-heading">{t('timeline.welcomeHeading')}</h1>
+            <p className="welcome-subtitle">{t('timeline.welcomeSubtitle')}</p>
+            {composerElement}
+            <div className="starter-grid">
+              {starterPrompts.map((item) => (
                 <button
                   key={item.label}
                   type="button"
-                  className="starter-pill"
+                  className="starter-chip"
                   onClick={() => handleStarterSelect(item.prompt)}
                 >
                   {item.label}
@@ -667,111 +503,61 @@ export function ChatWorkbench({
           </div>
         </div>
       ) : (
-        <>
-          <div className="workspace-body">
-            <div className="workbench-column">
-              <ChatStatusCards
-                lineageOpen={lineageOpen}
-                lineage={lineage}
-                onCloseLineage={() => setLineageOpen(false)}
-                onSelectSession={onSelectSession}
-                plan={plan}
-                onApprovePlan={onApprovePlan}
-                todos={todos}
-              />
-
-              {approvals.length > 0 ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  {approvals.map((item) => (
-                    <ApprovalCard
-                      key={item.call_id}
-                      approval={item}
-                      onResolve={(callId, decision, text) =>
-                        onResolveApproval?.(callId, decision, text)
-                      }
-                    />
-                  ))}
-                </div>
-              ) : (
-                awaitingHuman && (
-                  <div className="hitl-banner" role="alert">
-                    <div className="hitl-header">
-                      <span className="hitl-title-group">
-                        <span className="pill warn caps">awaiting human</span>
-                        <AlertTriangle size={15} style={{ color: 'var(--warning-text)' }} />
-                        <span>
-                          Session paused awaiting human decision
-                          {snapshot && snapshot.pending_hitl_calls.length > 0
-                            ? ` (${snapshot.pending_hitl_calls.join(', ')})`
-                            : ''}
-                          . Send a response below to resume.
-                        </span>
-                      </span>
-                    </div>
-                  </div>
-                )
+        <div className="chat-active-shell">
+          <div
+            ref={scrollContainerRef}
+            className="chat-scroll-pane"
+            onScroll={handleScroll}
+          >
+            <div className="chat-column">
+              {lineageOpen && (
+                <ChatStatusCards
+                  lineageOpen={lineageOpen}
+                  lineage={lineage}
+                  onCloseLineage={() => setLineageOpen(false)}
+                  onSelectSession={onSelectSession}
+                  plan={null}
+                  todos={EMPTY_TODOS}
+                  showTodos={false}
+                />
               )}
 
-              <div className="message-list">
-                {renderableMessages.map((ev) => {
-                  const isUser = ev.event_type === 'user_message';
-                  if (isUser) {
-                    return (
-                      <article key={ev.seq} className="message-card user">
-                        <MarkdownBody text={ev.text ?? ''} />
-                      </article>
-                    );
-                  }
-                  return (
-                    <article key={ev.seq} className="message-card assistant">
-                      <span className="assistant-avatar" aria-hidden="true">
-                        <Bot size={15} />
-                      </span>
-                      <div className="assistant-content">
-                        <div className="message-meta">
-                          <span>{ev.event_type.replace('_message', '')}</span>
-                          <span className="mono">#{ev.seq}</span>
-                        </div>
-                        <MarkdownBody text={ev.text ?? ''} />
-                      </div>
-                    </article>
-                  );
-                })}
-
-                {streaming && (streaming.text || streaming.thinking || streaming.active) && (
-                  <article className="message-card assistant" data-testid="streaming-message">
-                    <span className="assistant-avatar" aria-hidden="true">
-                      <Bot size={15} />
-                    </span>
-                    <div className="assistant-content">
-                      <div className="message-meta">
-                        <span>assistant · streaming</span>
-                        <span className="mono">
-                          turn {streaming.turn} · step {streaming.step}
-                        </span>
-                      </div>
-                      {streaming.thinking && (
-                        <div className="thinking-box">{streaming.thinking}</div>
-                      )}
-                      <MarkdownBody text={streaming.text || '...'} />
-                    </div>
-                  </article>
-                )}
+              <div className="timeline-list" data-testid="agent-timeline">
+                {timelineTurns.map((turn, idx) => (
+                  <TimelineTurnView
+                    key={`${turn.turn}-${turn.anchorSeq}`}
+                    turn={turn}
+                    isLatestTurn={idx === timelineTurns.length - 1}
+                    onOpenFile={onOpenFile}
+                    onOpenChanges={onOpenChanges}
+                    onFork={onFork}
+                  />
+                ))}
               </div>
-
-              {snapshot && snapshot.tool_cards.length > 0 && (
-                <div className="tool-grid">
-                  {snapshot.tool_cards.map((card) => (
-                    <ToolCard key={card.call_id} card={card} />
-                  ))}
-                </div>
-              )}
+              <div ref={bottomSentinelRef} />
             </div>
           </div>
 
-          {composerDock}
-        </>
+          <TurnNavigator
+            turns={timelineTurns}
+            activeTurn={timelineTurns[timelineTurns.length - 1]?.turn}
+          />
+
+          {showScrollBottom && (
+            <button
+              type="button"
+              className="scroll-bottom-btn"
+              onClick={scrollToBottom}
+              aria-label={t('timeline.scrollToBottom')}
+            >
+              <ArrowDown size={14} />
+              <span>{t('timeline.scrollToBottom')}</span>
+            </button>
+          )}
+
+          {composerElement}
+        </div>
       )}
-    </>
+    </div>
   );
 }

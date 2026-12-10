@@ -1,5 +1,4 @@
-import React, { useEffect, useState } from 'react';
-import { Search, SquarePen } from 'lucide-react';
+import React, { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { ChangesDeliverablesPanel } from '@/components/ChangesDeliverablesPanel';
@@ -7,20 +6,21 @@ import { ChatWorkbench } from '@/components/ChatWorkbench';
 import { McpSettingsPanel } from '@/components/McpSettingsPanel';
 import { MemoryGraphPanel } from '@/components/MemoryGraphPanel';
 import { ObservabilityPanel } from '@/components/ObservabilityPanel';
+import { ChangesReviewTab } from '@/components/rightbar/ChangesReviewTab';
+import { FilesExplorerTab } from '@/components/rightbar/FilesExplorerTab';
+import { PlanPreviewTab } from '@/components/rightbar/PlanPreviewTab';
+import { TerminalDockTab } from '@/components/rightbar/TerminalDockTab';
 import { SchedulesPanel } from '@/components/SchedulesPanel';
-import { SessionSidebarList } from '@/components/SessionSidebarList';
 import { TeamBoardPanel } from '@/components/TeamBoardPanel';
 import { TerminalWorkspacesPanel } from '@/components/TerminalWorkspacesPanel';
-import { WorkspaceSwitcher } from '@/components/WorkspaceSwitcher';
+import { WorkspaceTreeSidebar } from '@/components/workspace/WorkspaceTreeSidebar';
 import {
   clientPluginRegistry,
   type ClientPluginViewProps,
   type PluginSettingsActionProps,
 } from '@/host/PluginUiSdk';
-import { apiClient } from '@/services/apiClient';
+import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { useSessionStore } from '@/stores/sessionStore';
-
-import type { SessionSearchHitDto } from '@/generated/SessionSearchHitDto';
 
 function AgentChatPluginView({ host }: ClientPluginViewProps): React.JSX.Element {
   return (
@@ -38,8 +38,21 @@ function AgentChatPluginView({ host }: ClientPluginViewProps): React.JSX.Element
       onSelectSession={(sid) => void host.onSelectSession(sid)}
       onReloadWorkspace={() => void host.onReloadWorkspace()}
       onOpenCommandPalette={host.onOpenCommandPalette}
+      onOpenFile={host.onOpenFile}
+      onOpenChanges={host.onOpenChanges}
+      onOpenPlanSidebar={() => {
+        const sid = host.activeSessionId ?? 'default';
+        useRightbarStore.getState().openTab(sid, {
+          id: 'tab:plan',
+          kind: 'plan',
+          title: 'Plan',
+          closable: true,
+        });
+      }}
       sidebarOpen={host.sidebarOpen}
       onToggleSidebar={host.onToggleSidebar}
+      rightbarOpen={host.rightbarOpen}
+      onToggleRightbar={host.onToggleRightbar}
     />
   );
 }
@@ -103,88 +116,8 @@ function ObservabilityPluginView(): React.JSX.Element {
   );
 }
 
-function DevWorkspaceSidebarWidget({ host }: ClientPluginViewProps): React.JSX.Element {
-  return (
-    <WorkspaceSwitcher
-      onSwitched={(res) => {
-        host.onNotify(
-          `Switched workspace to ${res.current_root} (${res.skills_count} skills, ${res.workflows_count} workflows, ${res.rules_count} rules${res.lsp_active ? `, LSP: ${res.lsp_language ?? 'active'}` : ''}).`,
-        );
-      }}
-      onError={(msg) => host.onNotify(msg)}
-    />
-  );
-}
-
-function AgentSessionsSidebarWidget({ host }: ClientPluginViewProps): React.JSX.Element {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchHits, setSearchHits] = useState<SessionSearchHitDto[]>([]);
-
-  const { sessions, sessionSummaries, activeSessionId } = useSessionStore(
-    useShallow((s) => ({
-      sessions: s.sessions,
-      sessionSummaries: s.sessionSummaries,
-      activeSessionId: s.activeSessionId,
-    })),
-  );
-
-  useEffect(() => {
-    const trimmed = searchQuery.trim();
-    if (!trimmed) {
-      setSearchHits([]);
-      return;
-    }
-    const timer = setTimeout(() => {
-      void apiClient
-        .searchSessions(trimmed, 12)
-        .then(setSearchHits)
-        .catch(() => setSearchHits([]));
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <div
-        className="section-label"
-        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-      >
-        <span>Sessions</span>
-        <button
-          type="button"
-          className="btn ghost icon-only"
-          aria-label="New session"
-          title="New session"
-          onClick={() => void host.onNewSession()}
-        >
-          <SquarePen size={13} />
-        </button>
-      </div>
-      <div className="sidebar-search">
-        <Search size={13} className="sidebar-search-icon" />
-        <input
-          aria-label="Search sessions (FTS5)"
-          className="text-input sidebar-search-input"
-          placeholder="Search sessions..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-        />
-      </div>
-      <SessionSidebarList
-        sessions={sessions}
-        sessionSummaries={sessionSummaries}
-        activeSessionId={activeSessionId}
-        searchQuery={searchQuery}
-        searchHits={searchHits}
-        onSelect={(sid) => {
-          void host.onSelectSession(sid);
-          host.onNavigateView('agistack.agent-runtime:chat');
-        }}
-        onRename={host.onRenameSession}
-        onDelete={host.onDeleteSession}
-      />
-    </div>
-  );
+function WorkspaceSessionsSidebarWidget({ host }: ClientPluginViewProps): React.JSX.Element {
+  return <WorkspaceTreeSidebar host={host} />;
 }
 
 function LlmRouterSettingsAction({ sdk, value }: PluginSettingsActionProps): React.JSX.Element {
@@ -237,9 +170,10 @@ function LlmRouterSettingsAction({ sdk, value }: PluginSettingsActionProps): Rea
 let registered = false;
 
 /**
- * Registers all packaged zero-privilege frontend plugin views and sidebar
- * widgets into `clientPluginRegistry`. None of these are mounted unless the
- * corresponding backend plugin is enabled and emitted in `/api/v1/ui/assembly`.
+ * Registers all packaged zero-privilege frontend plugin views, sidebar
+ * widgets, right sidebar tabs, and settings actions into `clientPluginRegistry`.
+ * None of these are mounted unless the corresponding backend plugin is enabled
+ * and emitted in `/api/v1/ui/assembly`.
  */
 export function registerPackagedClientPlugins(): void {
   if (registered) return;
@@ -258,22 +192,54 @@ export function registerPackagedClientPlugins(): void {
     OrchestrationSchedulesPluginView,
   );
   clientPluginRegistry.registerView('agistack.mcp:mcp', McpServersPluginView);
-  clientPluginRegistry.registerView(
-    'agistack.observability:observability',
-    ObservabilityPluginView,
-  );
+  clientPluginRegistry.registerView('agistack.observability:telemetry', ObservabilityPluginView);
 
   clientPluginRegistry.registerSidebarWidget({
-    pluginId: 'agistack.dev-workspace',
-    id: 'workspace-switcher',
-    order: 10,
-    component: DevWorkspaceSidebarWidget,
-  });
-  clientPluginRegistry.registerSidebarWidget({
     pluginId: 'agistack.agent-runtime',
-    id: 'session-sidebar',
+    id: 'workspace-sessions',
+    order: 10,
+    component: WorkspaceSessionsSidebarWidget,
+  });
+
+  clientPluginRegistry.registerRightbarTab({
+    pluginId: 'agistack.dev-workspace',
+    kind: 'files',
+    titleKey: 'rightbar.tab.files',
+    icon: 'files',
+    order: 10,
+    component: ({ host, params, revision }) => (
+      <FilesExplorerTab host={host} params={params} revision={revision} />
+    ),
+  });
+
+  clientPluginRegistry.registerRightbarTab({
+    pluginId: 'agistack.deliverables',
+    kind: 'changes',
+    titleKey: 'rightbar.tab.changes',
+    icon: 'changes',
     order: 20,
-    component: AgentSessionsSidebarWidget,
+    component: ({ host, params, revision }) => (
+      <ChangesReviewTab host={host} params={params} revision={revision} />
+    ),
+  });
+
+  clientPluginRegistry.registerRightbarTab({
+    pluginId: 'agistack.dev-workspace',
+    kind: 'terminal',
+    titleKey: 'rightbar.tab.terminal',
+    icon: 'terminal',
+    order: 30,
+    multiple: true,
+    component: () => <TerminalDockTab />,
+  });
+
+  clientPluginRegistry.registerRightbarTab({
+    pluginId: 'agistack.plan-todo',
+    kind: 'plan',
+    titleKey: 'rightbar.tab.plan',
+    icon: 'plan',
+    order: 40,
+    component: ({ host }) => <PlanPreviewTab host={host} />,
   });
 
   clientPluginRegistry.registerSettingsAction('agistack.llm-router', LlmRouterSettingsAction);

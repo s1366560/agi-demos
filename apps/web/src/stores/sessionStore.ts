@@ -12,6 +12,8 @@ import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
 import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 import type { StreamFrameDto } from '@/generated/StreamFrameDto';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
+import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
+import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 
 export interface ActiveStreamState {
   turn: number;
@@ -89,6 +91,7 @@ function applyStreamFrame(
 export interface SessionStoreState {
   health: HealthResponse | null;
   wsConnected: boolean;
+  workspaceInfo: WorkspaceInfoDto | null;
   sessions: string[];
   sessionSummaries: Record<string, SessionSummaryDto>;
   activeSessionId: string | null;
@@ -108,9 +111,14 @@ export interface SessionStoreState {
 
   setHealth: (health: HealthResponse) => void;
   setWsConnected: (connected: boolean) => void;
+  setWorkspaceInfo: (info: WorkspaceInfoDto | null) => void;
   setSessions: (sessions: string[]) => void;
   setSessionSummaries: (rows: SessionSummaryDto[]) => void;
   updateSessionTitle: (sessionId: string, title: string) => void;
+  updateSessionMetaLocal: (
+    sessionId: string,
+    update: Partial<UpdateSessionMetaRequest>,
+  ) => void;
   removeSessionLocal: (sessionId: string) => void;
   addSession: (sessionId: string) => void;
   setActiveSession: (sessionId: string | null) => void;
@@ -137,6 +145,7 @@ export interface SessionStoreState {
 const initialState = {
   health: null,
   wsConnected: false,
+  workspaceInfo: null as WorkspaceInfoDto | null,
   sessions: [] as string[],
   sessionSummaries: {} as Record<string, SessionSummaryDto>,
   activeSessionId: null as string | null,
@@ -162,6 +171,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   setWsConnected: (wsConnected) => set({ wsConnected }),
 
+  setWorkspaceInfo: (workspaceInfo) => set({ workspaceInfo }),
+
   setSessions: (sessions) => set({ sessions }),
 
   setSessionSummaries: (rows) =>
@@ -176,6 +187,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   updateSessionTitle: (sessionId, title) =>
     set((s) => {
       const prev = s.sessionSummaries[sessionId];
+      const now = Date.now();
       return {
         sessionSummaries: {
           ...s.sessionSummaries,
@@ -184,7 +196,38 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             title,
             parent_session_id: prev?.parent_session_id ?? null,
             agent_preset: prev?.agent_preset ?? null,
-            updated_at_ms: Date.now(),
+            workspace_root: prev?.workspace_root ?? s.workspaceInfo?.current_root ?? null,
+            pinned: prev?.pinned ?? false,
+            archived: prev?.archived ?? false,
+            created_at_ms: prev?.created_at_ms ?? now,
+            updated_at_ms: now,
+          },
+        },
+      };
+    }),
+
+  updateSessionMetaLocal: (sessionId, update) =>
+    set((s) => {
+      const prev = s.sessionSummaries[sessionId];
+      const now = Date.now();
+      const nextArchived = update.archived ?? prev?.archived ?? false;
+      const nextPinned = nextArchived ? false : (update.pinned ?? prev?.pinned ?? false);
+      return {
+        sessionSummaries: {
+          ...s.sessionSummaries,
+          [sessionId]: {
+            session_id: sessionId,
+            title: update.title !== undefined && update.title !== null ? update.title : (prev?.title ?? null),
+            parent_session_id: prev?.parent_session_id ?? null,
+            agent_preset: prev?.agent_preset ?? null,
+            workspace_root:
+              update.workspace_root !== undefined && update.workspace_root !== null
+                ? update.workspace_root
+                : (prev?.workspace_root ?? s.workspaceInfo?.current_root ?? null),
+            pinned: nextPinned,
+            archived: nextArchived,
+            created_at_ms: prev?.created_at_ms ?? now,
+            updated_at_ms: now,
           },
         },
       };

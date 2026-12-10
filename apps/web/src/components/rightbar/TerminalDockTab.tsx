@@ -1,0 +1,173 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Plus, Terminal, Trash2 } from 'lucide-react';
+
+import { useI18n } from '@/i18n/localeRuntime';
+import { AgiStackTerminalWsClient, apiClient } from '@/services/apiClient';
+
+import type { TerminalSessionDto } from '@/generated/TerminalSessionDto';
+
+function stripAnsi(raw: string): string {
+  return raw
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '');
+}
+
+export function TerminalDockTab(): React.JSX.Element {
+  const { t } = useI18n();
+  const [terminals, setTerminals] = useState<TerminalSessionDto[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [output, setOutput] = useState('');
+  const [connected, setConnected] = useState(false);
+  const [cmdInput, setCmdInput] = useState('');
+  const wsRef = useRef<AgiStackTerminalWsClient | null>(null);
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  const loadTerminals = useCallback(async () => {
+    try {
+      const list = await apiClient.listTerminals();
+      setTerminals(list);
+      setActiveId((prev) =>
+        prev && list.some((item) => item.terminal_id === prev)
+          ? prev
+          : (list[0]?.terminal_id ?? null),
+      );
+    } catch {
+      // Optional when dev-workspace plugin disabled
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTerminals();
+  }, [loadTerminals]);
+
+  useEffect(() => {
+    wsRef.current?.close();
+    wsRef.current = null;
+    setConnected(false);
+    setOutput('');
+    if (!activeId) return;
+
+    const client = new AgiStackTerminalWsClient(
+      activeId,
+      (frame) => {
+        if (frame.type === 'output') {
+          setOutput((prev) => (prev + stripAnsi(frame.data)).slice(-65_536));
+        } else if (frame.type === 'exit') {
+          setOutput((prev) => `${prev}\n[${frame.message}]\n`);
+        }
+      },
+      setConnected,
+    );
+    wsRef.current = client;
+    client.connect();
+
+    return () => {
+      client.close();
+      wsRef.current = null;
+    };
+  }, [activeId]);
+
+  useEffect(() => {
+    if (typeof endRef.current?.scrollIntoView === 'function') {
+      endRef.current.scrollIntoView({ behavior: 'auto' });
+    }
+  }, [output]);
+
+  const handleCreate = async (): Promise<void> => {
+    try {
+      const created = await apiClient.createTerminal({ cwd: null, cols: 100, rows: 24 });
+      setTerminals((prev) => [...prev, created]);
+      setActiveId(created.terminal_id);
+    } catch {
+      // Ignore spawn error
+    }
+  };
+
+  const handleClose = async (id: string): Promise<void> => {
+    try {
+      await apiClient.closeTerminal(id);
+      await loadTerminals();
+    } catch {
+      // Ignore close error
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent): void => {
+    e.preventDefault();
+    if (!activeId) return;
+    wsRef.current?.send({ type: 'input', data: `${cmdInput}\n` });
+    setCmdInput('');
+  };
+
+  return (
+    <div className="terminal-dock-tab" data-testid="rightbar-terminal-tab">
+      <div className="rightbar-toolbar">
+        <div className="terminal-tabs-inline">
+          {terminals.map((term, idx) => (
+            <div
+              key={term.terminal_id}
+              className={`terminal-pill ${term.terminal_id === activeId ? 'active' : ''}`}
+            >
+              <button
+                type="button"
+                className="terminal-pill-btn"
+                onClick={() => setActiveId(term.terminal_id)}
+              >
+                <Terminal size={11} />
+                <span>
+                  {term.shell.split(/[\\/]/).pop() ?? 'sh'} #{idx + 1}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="terminal-pill-close"
+                aria-label={`${t('common.close')} ${term.terminal_id}`}
+                onClick={() => void handleClose(term.terminal_id)}
+              >
+                <Trash2 size={10} />
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => void handleCreate()}
+          >
+            <Plus size={12} />
+            {t('rightbar.tab.terminal')}
+          </button>
+        </div>
+        <span className={`pill ${connected ? 'ok' : 'neutral'}`}>
+          {connected ? t('shell.online') : t('shell.offline')}
+        </span>
+      </div>
+
+      {!activeId ? (
+        <div className="rightbar-empty">
+          <button type="button" className="btn primary sm" onClick={() => void handleCreate()}>
+            <Plus size={13} />
+            {t('rightbar.tab.terminal')}
+          </button>
+        </div>
+      ) : (
+        <>
+          <pre className="terminal-dock-output">
+            {output || '$ '}
+            <div ref={endRef} />
+          </pre>
+          <form className="terminal-dock-input" onSubmit={handleSubmit}>
+            <span className="terminal-prompt">$</span>
+            <input
+              type="text"
+              className="terminal-cmd-field"
+              aria-label="Terminal command input"
+              placeholder="Run command..."
+              value={cmdInput}
+              onChange={(e) => setCmdInput(e.target.value)}
+            />
+          </form>
+        </>
+      )}
+    </div>
+  );
+}

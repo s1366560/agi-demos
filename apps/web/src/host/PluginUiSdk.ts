@@ -42,13 +42,22 @@ export interface HostViewContext {
   activeSessionId: string | null;
   principal: PrincipalDto | null;
   sidebarOpen: boolean;
+  rightbarOpen: boolean;
   onToggleSidebar: () => void;
+  onToggleRightbar: () => void;
+  onOpenFile: (path: string, line?: number) => void;
+  onOpenChanges: (path?: string) => void;
+  onOpenSettings: (category?: string) => void;
   onOpenCommandPalette: () => void;
   onNavigateView: (viewId: string) => void;
   onNotify: (message: string) => void;
-  onNewSession: () => Promise<void>;
+  onNewSession: (workspaceRoot?: string) => Promise<void>;
   onSelectSession: (sessionId: string) => Promise<void>;
   onRenameSession: (sessionId: string, title: string) => Promise<void>;
+  onUpdateSessionMeta: (
+    sessionId: string,
+    update: { title?: string; workspace_root?: string; pinned?: boolean; archived?: boolean },
+  ) => Promise<void>;
   onDeleteSession: (sessionId: string) => Promise<void>;
   onSendMessage: (message: string, attachmentIds?: string[]) => Promise<void>;
   onSteer: (message: string) => Promise<void>;
@@ -60,6 +69,22 @@ export interface HostViewContext {
   onApprovePlan: (approve: boolean, feedback?: string) => Promise<void>;
   onReloadWorkspace: () => Promise<void>;
   onAssemblyChanged: () => Promise<void>;
+}
+
+export interface RightbarTabRegistration {
+  pluginId: string;
+  kind: string;
+  titleKey: string;
+  descriptionKey?: string;
+  icon: string;
+  order: number;
+  multiple?: boolean;
+  component: React.ComponentType<{
+    sdk: PluginUiSdk;
+    host: HostViewContext;
+    params?: Record<string, unknown>;
+    revision: number;
+  }>;
 }
 
 export interface ClientPluginViewProps {
@@ -131,8 +156,8 @@ export function createPluginUiSdk(
 }
 
 /**
- * Decoupled client-side view, sidebar widget, and settings action registry
- * mapping Schema v2 plugin/view IDs to self-contained React components.
+ * Decoupled client-side view, sidebar widget, rightbar tab, and settings action
+ * registry mapping Schema v2 plugin/view IDs to self-contained React components.
  *
  * `HostAppShell` and `UnifiedSettingsAssembler` have ZERO static imports of
  * business feature panels or plugin IDs; they resolve active UI strictly from
@@ -141,6 +166,7 @@ export function createPluginUiSdk(
 class ClientPluginRegistry {
   private readonly views = new Map<string, ClientPluginViewComponent>();
   private readonly sidebarWidgets = new Map<string, SidebarWidgetEntry>();
+  private readonly rightbarTabs = new Map<string, RightbarTabRegistration>();
   private readonly settingsActions = new Map<string, PluginSettingsActionComponent>();
 
   registerView(fullViewId: string, component: ClientPluginViewComponent): () => void {
@@ -175,6 +201,26 @@ class ClientPluginRegistry {
     return Array.from(this.sidebarWidgets.values())
       .filter((entry) => activeSet.has(entry.pluginId))
       .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+  }
+
+  registerRightbarTab(entry: RightbarTabRegistration): () => void {
+    this.rightbarTabs.set(entry.kind, entry);
+    return () => {
+      if (this.rightbarTabs.get(entry.kind) === entry) {
+        this.rightbarTabs.delete(entry.kind);
+      }
+    };
+  }
+
+  getRightbarTab(kind: string): RightbarTabRegistration | undefined {
+    return this.rightbarTabs.get(kind);
+  }
+
+  getActiveRightbarTabs(activePlugins: string[]): RightbarTabRegistration[] {
+    const activeSet = new Set(activePlugins);
+    return Array.from(this.rightbarTabs.values())
+      .filter((entry) => activeSet.has(entry.pluginId))
+      .sort((a, b) => a.order - b.order || a.kind.localeCompare(b.kind));
   }
 
   registerSettingsAction(

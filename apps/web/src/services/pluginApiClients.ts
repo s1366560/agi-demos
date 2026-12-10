@@ -7,14 +7,17 @@ import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { AuditEntryDto } from '@/generated/AuditEntryDto';
 import type { CapabilitiesStatusDto } from '@/generated/CapabilitiesStatusDto';
 import type { ConnectExecdRequest } from '@/generated/ConnectExecdRequest';
+import type { CreateDirectoryRequest } from '@/generated/CreateDirectoryRequest';
 import type { CreateMemoryRequest } from '@/generated/CreateMemoryRequest';
 import type { CreateSessionRequest } from '@/generated/CreateSessionRequest';
 import type { CreateSessionResponse } from '@/generated/CreateSessionResponse';
 import type { CreateTerminalRequest } from '@/generated/CreateTerminalRequest';
 import type { CreateWorktreeRequest } from '@/generated/CreateWorktreeRequest';
 import type { DeliverableDto } from '@/generated/DeliverableDto';
+import type { DirectoryListResponse } from '@/generated/DirectoryListResponse';
 import type { DistillSessionResponse } from '@/generated/DistillSessionResponse';
 import type { ExecutionModeDto } from '@/generated/ExecutionModeDto';
+import type { FileContentResponse } from '@/generated/FileContentResponse';
 import type { ForkSessionRequest } from '@/generated/ForkSessionRequest';
 import type { GraphSliceDto } from '@/generated/GraphSliceDto';
 import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
@@ -48,6 +51,7 @@ import type { TestLlmRequest } from '@/generated/TestLlmRequest';
 import type { TestLlmResponse } from '@/generated/TestLlmResponse';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { ToggleSkillRequest } from '@/generated/ToggleSkillRequest';
+import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
 import type { UploadAttachmentRequest } from '@/generated/UploadAttachmentRequest';
 import type { WorkflowRunDto } from '@/generated/WorkflowRunDto';
 import type { WorkflowSummaryDto } from '@/generated/WorkflowSummaryDto';
@@ -62,6 +66,9 @@ interface RawSessionHeader {
   title?: string | null;
   parent_session_id?: string | null;
   agent_preset?: string | null;
+  workspace_root?: string | null;
+  pinned?: boolean;
+  archived?: boolean;
   created_at_ms?: number;
   updated_at_ms?: number;
 }
@@ -97,6 +104,9 @@ export const pluginApiClients = {
       title: r.title ?? null,
       parent_session_id: r.parent_session_id ?? null,
       agent_preset: r.agent_preset ?? null,
+      workspace_root: r.workspace_root ?? null,
+      pinned: Boolean(r.pinned),
+      archived: Boolean(r.archived),
       created_at_ms: r.created_at_ms ?? 0,
       updated_at_ms: r.updated_at_ms ?? 0,
     }));
@@ -111,11 +121,15 @@ export const pluginApiClients = {
   },
 
   createSession: (
-    req: CreateSessionRequest = { title: null, preset_id: null },
+    req: Partial<CreateSessionRequest> = {},
   ): Promise<CreateSessionResponse> =>
     pluginFetch<CreateSessionResponse>(PLUGIN_IDS.AGENT_RUNTIME, '/sessions', {
       method: 'POST',
-      body: JSON.stringify(req),
+      body: JSON.stringify({
+        title: req.title ?? null,
+        preset_id: req.preset_id ?? null,
+        workspace_root: req.workspace_root ?? null,
+      } satisfies CreateSessionRequest),
     }),
 
   getSnapshot: (sessionId: string): Promise<SessionSnapshotDto> =>
@@ -133,6 +147,24 @@ export const pluginApiClients = {
       `/sessions/${encodeURIComponent(sessionId)}/title`,
       { method: 'PUT', body: JSON.stringify(req) },
     ).then((res) => ({ session_id: sessionId, title: req.title, updated: res.updated })),
+
+  updateSessionMeta: (
+    sessionId: string,
+    req: Partial<UpdateSessionMetaRequest>,
+  ): Promise<{ session_id: string; updated: boolean }> =>
+    pluginFetch<{ session_id: string; updated: boolean }>(
+      PLUGIN_IDS.AGENT_RUNTIME,
+      `/sessions/${encodeURIComponent(sessionId)}/meta`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          title: req.title ?? null,
+          workspace_root: req.workspace_root ?? null,
+          pinned: req.pinned ?? null,
+          archived: req.archived ?? null,
+        } satisfies UpdateSessionMetaRequest),
+      },
+    ),
 
   deleteSession: (sessionId: string): Promise<{ session_id: string; deleted: boolean }> =>
     pluginFetch<{ id: string; deleted: boolean }>(
@@ -342,6 +374,15 @@ export const pluginApiClients = {
     };
   },
 
+  removeRecentWorkspace: (path: string): Promise<{ recent_workspaces: string[] }> => {
+    const params = new URLSearchParams({ path });
+    return pluginFetch<{ recent_workspaces: string[] }>(
+      PLUGIN_IDS.DEV_WORKSPACE,
+      `/workspace/recent?${params.toString()}`,
+      { method: 'DELETE' },
+    );
+  },
+
   searchWorkspaceFiles: (q: string, limit = 20): Promise<WorkspaceFileEntryDto[]> => {
     const params = new URLSearchParams({ q, limit: String(limit) });
     return pluginFetch<WorkspaceFileEntryDto[]>(
@@ -349,6 +390,32 @@ export const pluginApiClients = {
       `/files?${params.toString()}`,
     );
   },
+
+  readWorkspaceFileContent: (path: string, maxBytes?: number): Promise<FileContentResponse> => {
+    const params = new URLSearchParams({ path });
+    if (maxBytes !== undefined) params.set('max_bytes', String(maxBytes));
+    return pluginFetch<FileContentResponse>(
+      PLUGIN_IDS.DEV_WORKSPACE,
+      `/files/content?${params.toString()}`,
+    );
+  },
+
+  listDirectory: (path?: string, showHidden = false): Promise<DirectoryListResponse> => {
+    const params = new URLSearchParams();
+    if (path) params.set('path', path);
+    if (showHidden) params.set('show_hidden', 'true');
+    const qs = params.toString();
+    return pluginFetch<DirectoryListResponse>(
+      PLUGIN_IDS.DEV_WORKSPACE,
+      `/fs/list${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  createDirectory: (req: CreateDirectoryRequest): Promise<{ path: string; created: boolean }> =>
+    pluginFetch<{ path: string; created: boolean }>(PLUGIN_IDS.DEV_WORKSPACE, '/fs/mkdir', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
 
   listWorktrees: (): Promise<WorktreeDto[]> =>
     pluginFetch<WorktreeDto[]>(PLUGIN_IDS.DEV_WORKSPACE, '/worktrees'),

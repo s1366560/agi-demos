@@ -12,7 +12,9 @@ export interface ChatStatusCardsProps {
   onSelectSession?: (sessionId: string) => void;
   plan: PlanDocumentDto | null;
   onApprovePlan?: (approve: boolean, feedback?: string) => void;
+  onOpenPlanSidebar?: () => void;
   todos: TodoItemDto[];
+  showTodos?: boolean;
 }
 
 export function ChatStatusCards({
@@ -22,7 +24,9 @@ export function ChatStatusCards({
   onSelectSession,
   plan,
   onApprovePlan,
+  onOpenPlanSidebar,
   todos,
+  showTodos = true,
 }: ChatStatusCardsProps): React.JSX.Element {
   const [planFeedback, setPlanFeedback] = useState('');
   const completedTodos = todos.filter((t) => t.status === 'completed').length;
@@ -135,11 +139,16 @@ export function ChatStatusCards({
             >
               Request Revision
             </button>
+            {onOpenPlanSidebar && (
+              <button type="button" className="btn ghost" onClick={onOpenPlanSidebar}>
+                Inspect Plan in Sidebar
+              </button>
+            )}
           </div>
         </section>
       )}
 
-      {todos.length > 0 && (
+      {showTodos && todos.length > 0 && (
         <section className="card checklist-card" data-testid="todo-checklist">
           <div className="card-title">
             <span className="card-title-left">

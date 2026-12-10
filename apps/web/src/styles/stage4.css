@@ -16,7 +16,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 15px;
+  font-size: calc(var(--font-size-text) + 1px);
   line-height: 1.65;
   color: var(--text-primary);
 }
@@ -39,12 +39,18 @@
 
 .md-inline-code {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--font-size-code);
   padding: 1px 6px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-inline-code);
   border: 1px solid var(--border-hairline);
   color: var(--text-primary);
+}
+
+.md-inline-link {
+  color: var(--link-color);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .md-code-block {
@@ -70,7 +76,7 @@
   padding: 12px 14px;
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--font-size-code);
   line-height: 1.55;
   color: var(--text-primary);
 }
@@ -78,8 +84,8 @@
 .md-quote {
   margin: 0;
   padding: 6px 14px;
-  border-left: 2px solid rgba(255, 255, 255, 0.24);
-  background: rgba(255, 255, 255, 0.03);
+  border-left: 2px solid var(--border-strong);
+  background: var(--bg-subtle-tint);
   color: var(--text-secondary);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 }
@@ -141,11 +147,13 @@
 }
 
 .lightbox-backdrop,
-.cmdk-backdrop {
+.cmdk-backdrop,
+.modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgba(0, 0, 0, 0.72);
+  background: var(--bg-backdrop);
+  backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -155,14 +163,14 @@
 .lightbox-card {
   max-width: 90vw;
   max-height: 90vh;
-  background: var(--bg-surface);
+  background: var(--bg-elevated-card);
   border: 1px solid var(--border-strong);
   border-radius: 16px;
   padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-modal);
 }
 
 .lightbox-img {
@@ -175,11 +183,11 @@
 .cmdk-dialog {
   width: 100%;
   max-width: 560px;
-  background: var(--bg-surface);
+  background: var(--bg-elevated-card);
   border: 1px solid var(--border-strong);
   border-radius: 16px;
   overflow: hidden;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-modal);
 }
 
 .cmdk-search-row {
@@ -235,7 +243,7 @@
 }
 
 .composer-popover {
-  max-width: 768px;
+  max-width: 740px;
   width: 100%;
   margin: 0 auto 8px;
   border-radius: 14px;
@@ -245,9 +253,18 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 210px;
+  max-height: 320px;
   overflow-y: auto;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+  box-shadow: var(--shadow-popover);
+}
+
+.popover-section-header {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding: 6px 10px 3px;
 }
 
 .popover-row {
@@ -267,7 +284,8 @@
   transition: background 100ms ease;
 }
 
-.popover-row:hover {
+.popover-row:hover,
+.popover-row.active {
   background: var(--bg-active);
 }
 
