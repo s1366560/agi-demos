@@ -55,6 +55,66 @@ impl AnthropicClient {
         self
     }
 
+    pub fn messages_url(&self) -> String {
+        let base = self.config.base_url.trim().trim_end_matches('/');
+        if base.ends_with("/messages") {
+            base.to_string()
+        } else if base.ends_with("/v1") {
+            format!("{base}/messages")
+        } else {
+            format!("{base}/v1/messages")
+        }
+    }
+
+    pub fn models_url(&self) -> String {
+        let base = self.config.base_url.trim().trim_end_matches('/');
+        if base.ends_with("/models") {
+            base.to_string()
+        } else if base.ends_with("/v1") {
+            format!("{base}/models")
+        } else {
+            format!("{base}/v1/models")
+        }
+    }
+
+    /// Probe `GET {base_url}/v1/models` with `x-api-key` and `anthropic-version`.
+    pub async fn list_models(&self) -> CoreResult<Vec<String>> {
+        let url = self.models_url();
+        let mut req = self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(8))
+            .header("x-api-key", &self.config.api_key)
+            .header("anthropic-version", ANTHROPIC_VERSION);
+        for (k, v) in &self.config.extra_headers {
+            req = req.header(k, v);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| CoreError::Llm(format!("anthropic model probe failed: {e}")))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(classify_http_error(status, &err_body));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| CoreError::Llm(format!("invalid anthropic /models json: {e}")))?;
+        let mut models = Vec::new();
+        if let Some(arr) = body.get("data").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(id) = item.get("id").and_then(Value::as_str) {
+                    models.push(id.to_string());
+                }
+            }
+        }
+        models.sort();
+        models.dedup();
+        Ok(models)
+    }
+
     pub fn build_messages_request_body(&self, req: &ModelStepRequest<'_>) -> Value {
         let model = if req.header.model.trim().is_empty() {
             self.config.default_model.clone()
@@ -465,8 +525,7 @@ impl SurfaceModelPort for AnthropicClient {
             return Err(aborted_error());
         }
 
-        let base = self.config.base_url.trim_end_matches('/');
-        let url = format!("{base}/v1/messages");
+        let url = self.messages_url();
         let body = self.build_messages_request_body(request);
 
         let mut req_builder = self
@@ -677,6 +736,34 @@ mod tests {
         assert_eq!(
             body["messages"][0]["content"][0]["source"]["data"],
             "UklGRg=="
+        );
+    }
+
+    #[test]
+    fn resolves_messages_and_models_urls_without_duplicate_v1() {
+        let std_client =
+            AnthropicClient::new(LlmProviderConfig::anthropic("k", "claude-sonnet-4-6")).unwrap();
+        assert_eq!(
+            std_client.messages_url(),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            std_client.models_url(),
+            "https://api.anthropic.com/v1/models"
+        );
+
+        let minimax_client = AnthropicClient::new(
+            LlmProviderConfig::anthropic("k", "MiniMax-M2.5")
+                .with_base_url(Some("https://api.minimax.io/anthropic/v1")),
+        )
+        .unwrap();
+        assert_eq!(
+            minimax_client.messages_url(),
+            "https://api.minimax.io/anthropic/v1/messages"
+        );
+        assert_eq!(
+            minimax_client.models_url(),
+            "https://api.minimax.io/anthropic/v1/models"
         );
     }
 }

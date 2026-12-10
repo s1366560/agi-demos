@@ -3,6 +3,7 @@
 
 pub mod contracts;
 pub mod contracts_host;
+pub mod contracts_llm;
 pub mod contracts_plugins;
 pub mod dynamic_router;
 pub mod routes;

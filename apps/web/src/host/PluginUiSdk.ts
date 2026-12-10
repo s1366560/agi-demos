@@ -3,6 +3,7 @@ import type React from 'react';
 import { apiClient, pluginAssetUrl, pluginFetch, pluginRouteUrl } from '@/services/apiClient';
 
 import type { PrincipalDto } from '@/generated/PrincipalDto';
+import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
 
 /**
  * Strictly scoped Host SDK passed into every frontend plugin view (both
@@ -108,6 +109,15 @@ export interface PluginSettingsActionProps {
 
 export type PluginSettingsActionComponent = React.ComponentType<PluginSettingsActionProps>;
 
+export interface PluginSettingsViewProps {
+  sdk: PluginUiSdk;
+  section: UiAssemblySettingsSectionDto;
+  onSave: (pluginId: string, nextValue: Record<string, unknown>) => Promise<void>;
+  onRefreshAssembly: () => Promise<void>;
+}
+
+export type PluginSettingsViewComponent = React.ComponentType<PluginSettingsViewProps>;
+
 export function createPluginUiSdk(
   pluginId: string,
   opts: {
@@ -156,8 +166,9 @@ export function createPluginUiSdk(
 }
 
 /**
- * Decoupled client-side view, sidebar widget, rightbar tab, and settings action
- * registry mapping Schema v2 plugin/view IDs to self-contained React components.
+ * Decoupled client-side view, sidebar widget, rightbar tab, settings view, and
+ * settings action registry mapping Schema v2 plugin/view IDs to self-contained
+ * React components.
  *
  * `HostAppShell` and `UnifiedSettingsAssembler` have ZERO static imports of
  * business feature panels or plugin IDs; they resolve active UI strictly from
@@ -168,6 +179,7 @@ class ClientPluginRegistry {
   private readonly sidebarWidgets = new Map<string, SidebarWidgetEntry>();
   private readonly rightbarTabs = new Map<string, RightbarTabRegistration>();
   private readonly settingsActions = new Map<string, PluginSettingsActionComponent>();
+  private readonly settingsViews = new Map<string, PluginSettingsViewComponent>();
 
   registerView(fullViewId: string, component: ClientPluginViewComponent): () => void {
     this.views.set(fullViewId, component);
@@ -237,6 +249,22 @@ class ClientPluginRegistry {
 
   getSettingsAction(pluginId: string): PluginSettingsActionComponent | undefined {
     return this.settingsActions.get(pluginId);
+  }
+
+  registerSettingsView(
+    fullViewId: string,
+    component: PluginSettingsViewComponent,
+  ): () => void {
+    this.settingsViews.set(fullViewId, component);
+    return () => {
+      if (this.settingsViews.get(fullViewId) === component) {
+        this.settingsViews.delete(fullViewId);
+      }
+    };
+  }
+
+  getSettingsView(fullViewId: string): PluginSettingsViewComponent | undefined {
+    return this.settingsViews.get(fullViewId);
   }
 }
 

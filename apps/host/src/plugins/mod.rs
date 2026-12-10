@@ -12,6 +12,8 @@ pub mod deliverables_team;
 pub mod dev_workspace;
 mod dev_workspace_fs;
 pub mod llm_and_tools;
+pub mod llm_catalog_dto;
+pub mod llm_catalog_routes;
 pub mod mcp_plugin;
 pub mod memory_observability;
 pub mod optional_adapters;
@@ -26,7 +28,7 @@ use std::sync::Arc;
 use agistack_api::state::HostWsRegistry;
 use agistack_core::ports::{EmbeddingPort, GraphStore, MemoryRepository, VectorIndexPort};
 use agistack_harness::{HarnessRuntime, SchedulePersistencePort, StatePersistencePort};
-use agistack_llm::ImageBlobResolver;
+use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
 use agistack_plugins::{PluginFactory, PluginManager, PluginToolsFactory};
 use agistack_runtime::{
     PrincipalContext, RuntimeError, RuntimeResult, SandboxExecRequest, SandboxExecResult,
@@ -240,6 +242,7 @@ pub struct PackagedPluginsInput {
     pub data_dir: PathBuf,
     pub harness: Arc<HarnessRuntime>,
     pub model_slot: SharedModelSlot,
+    pub models_registry: Arc<ModelsDevRegistry>,
     pub builtin_tools: Arc<BuiltinToolsHost>,
     pub memories: Arc<dyn MemoryRepository>,
     pub graph: Arc<dyn GraphStore>,
@@ -267,6 +270,7 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
     let factories: Vec<Arc<dyn PluginFactory>> = vec![
         Arc::new(LlmRouterFactory::new(
             input.model_slot.clone(),
+            input.models_registry,
             input.vault,
             input.image_resolver,
             input.default_provider,

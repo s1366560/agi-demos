@@ -15,8 +15,9 @@ use agistack_harness::{
     WorkflowDefinition, WorkflowRunResult,
 };
 use agistack_llm::{
-    build_surface_model_with_media, AutoBroker, HttpEmbeddingClient, ImageBlobResolver,
-    LlmProviderConfig, LocalHashEmbedder, ModelTarget, ModelTargetMeta,
+    build_surface_model_with_media, find_env_key_for_provider, AutoBroker, HttpEmbeddingClient,
+    ImageBlobResolver, LlmProviderConfig, LocalHashEmbedder, ModelTarget, ModelTargetMeta,
+    ModelsDevCatalog, ModelsDevModel,
 };
 use agistack_schedule::ScheduleSpec;
 use agistack_storage_graph::Neo4jGraphStore;
@@ -394,77 +395,155 @@ impl StatePersistencePort for SqliteStateAdapter {
     }
 }
 
-fn read_provider_key(
-    env_name: &str,
-    vault_key: &str,
-    vault: Option<&ApplicationCredentialVault>,
-) -> Option<String> {
-    std::env::var(env_name)
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| vault.and_then(|v| v.get(vault_key).ok().flatten()))
+pub const PRIORITY_PROVIDERS: &[&str] = &[
+    "anthropic",
+    "openai",
+    "deepseek",
+    "google",
+    "openrouter",
+    "moonshotai",
+    "zhipuai",
+    "alibaba",
+    "minimax",
+    "groq",
+    "xai",
+    "mistral",
+    "togetherai",
+    "fireworks-ai",
+    "siliconflow",
+    "cerebras",
+    "deepinfra",
+    "perplexity",
+    "cohere",
+    "volcengine",
+];
+
+pub fn vault_key_for_provider(provider_id: &str) -> String {
+    let canonical = ModelsDevCatalog::canonical_provider_id(provider_id);
+    format!("provider:{canonical}:api_key")
 }
 
-pub fn resolve_initial_model(
+/// Resolve a provider's API key from encrypted `ApplicationCredentialVault` first,
+/// falling back to any environment variable declared in the provider's `models.dev` `env` list.
+/// Returns `(api_key, key_source, matched_env_var)` where `key_source` is `"vault"` or `"env"`.
+pub fn resolve_provider_api_key(
+    provider_id: &str,
+    catalog: &ModelsDevCatalog,
+    vault: Option<&ApplicationCredentialVault>,
+) -> Option<(String, &'static str, Option<String>)> {
+    let canonical = ModelsDevCatalog::canonical_provider_id(provider_id);
+    if let Some(v) = vault {
+        if let Ok(Some(key)) = v.get(&format!("provider:{canonical}:api_key")) {
+            if !key.trim().is_empty() {
+                return Some((key, "vault", None));
+            }
+        }
+        // Backwards compatibility with pre-models.dev `provider:gemini:api_key` vault entries.
+        if canonical == "google" {
+            if let Ok(Some(key)) = v.get("provider:gemini:api_key") {
+                if !key.trim().is_empty() {
+                    return Some((key, "vault", None));
+                }
+            }
+        }
+    }
+
+    if let Some(prov) = catalog.provider(&canonical) {
+        if let Some((env_name, val)) = find_env_key_for_provider(prov) {
+            return Some((val, "env", Some(env_name)));
+        }
+    }
+
+    if canonical == "openai_compatible" {
+        if let Ok(val) = std::env::var("OPENAI_COMPATIBLE_API_KEY") {
+            if !val.trim().is_empty() {
+                return Some((val, "env", Some("OPENAI_COMPATIBLE_API_KEY".into())));
+            }
+        }
+    }
+
+    None
+}
+
+/// List every runtime-supported `models.dev` provider that currently has a valid API key
+/// in either `ApplicationCredentialVault` or process environment variables.
+pub fn list_configured_providers(
+    catalog: &ModelsDevCatalog,
+    vault: Option<&ApplicationCredentialVault>,
+) -> Vec<String> {
+    let mut configured = Vec::new();
+    for id in ordered_catalog_provider_ids(catalog) {
+        if let Some(prov) = catalog.provider(&id) {
+            if prov.is_runtime_supported()
+                && resolve_provider_api_key(&prov.id, catalog, vault).is_some()
+            {
+                configured.push(prov.id.clone());
+            }
+        }
+    }
+    configured
+}
+
+pub fn ordered_catalog_provider_ids(catalog: &ModelsDevCatalog) -> Vec<String> {
+    let mut out = Vec::with_capacity(catalog.providers.len());
+    for &pid in PRIORITY_PROVIDERS {
+        if catalog.providers.contains_key(pid) {
+            out.push(pid.to_string());
+        }
+    }
+    for pid in catalog.providers.keys() {
+        if !PRIORITY_PROVIDERS.contains(&pid.as_str()) {
+            out.push(pid.clone());
+        }
+    }
+    out
+}
+
+pub fn resolve_initial_model_with_catalog(
     vault: Option<&ApplicationCredentialVault>,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
+    catalog: &ModelsDevCatalog,
 ) -> ModelSelection {
     let explicit_provider = std::env::var("LLM_PROVIDER").ok();
     let explicit_model = std::env::var("LLM_MODEL").ok();
     let explicit_base_url = std::env::var("LLM_BASE_URL").ok();
 
     if let Some(provider) = explicit_provider.as_deref() {
-        if let Ok(sel) = build_model_from_settings(
+        if let Ok(sel) = build_model_from_settings_with_catalog(
             provider,
             explicit_model.as_deref().unwrap_or(""),
             explicit_base_url.as_deref(),
             None,
-            vault,
-            image_resolver.clone(),
-            None,
+            ModelBuildContext {
+                vault,
+                image_resolver: image_resolver.clone(),
+                audit_log: None,
+                catalog,
+            },
         ) {
             return sel;
         }
     }
 
-    if let Some(key) = read_provider_key("ANTHROPIC_API_KEY", "provider:anthropic:api_key", vault) {
-        let model = explicit_model
-            .clone()
-            .unwrap_or_else(|| "claude-sonnet-4-20250514".into());
-        if let Ok(port) = build_surface_model_with_media(
-            LlmProviderConfig::anthropic(key, &model).with_base_url(explicit_base_url.as_deref()),
-            image_resolver.clone(),
-        ) {
-            return ("anthropic".into(), model, port, true);
+    for pid in ordered_catalog_provider_ids(catalog) {
+        let Some(prov) = catalog.provider(&pid) else {
+            continue;
+        };
+        if !prov.is_runtime_supported() || prov.needs_base_url() {
+            continue;
         }
-    }
-    if let Some(key) = read_provider_key("DEEPSEEK_API_KEY", "provider:deepseek:api_key", vault) {
-        let model = explicit_model
-            .clone()
-            .unwrap_or_else(|| "deepseek-chat".into());
-        if let Ok(port) = build_surface_model_with_media(
-            LlmProviderConfig::deepseek(key, &model).with_base_url(explicit_base_url.as_deref()),
-            image_resolver.clone(),
-        ) {
-            return ("deepseek".into(), model, port, true);
-        }
-    }
-    if let Some(key) = read_provider_key("OPENAI_API_KEY", "provider:openai:api_key", vault) {
-        let model = explicit_model.clone().unwrap_or_else(|| "gpt-4o".into());
-        if let Ok(port) = build_surface_model_with_media(
-            LlmProviderConfig::openai(key, &model).with_base_url(explicit_base_url.as_deref()),
-            image_resolver.clone(),
-        ) {
-            return ("openai".into(), model, port, true);
-        }
-    }
-    if let Some(key) = read_provider_key("GEMINI_API_KEY", "provider:gemini:api_key", vault) {
-        let model = explicit_model.unwrap_or_else(|| "gemini-2.5-pro".into());
-        if let Ok(port) = build_surface_model_with_media(
-            LlmProviderConfig::gemini(key, &model).with_base_url(explicit_base_url.as_deref()),
-            image_resolver,
-        ) {
-            return ("gemini".into(), model, port, true);
+        if let Some((key, _, _)) = resolve_provider_api_key(&prov.id, catalog, vault) {
+            if let Ok(resolved) = prov.build_provider_config(
+                key,
+                explicit_model.as_deref(),
+                explicit_base_url.as_deref(),
+            ) {
+                if let Ok(port) =
+                    build_surface_model_with_media(resolved.config, image_resolver.clone())
+                {
+                    return (resolved.provider_id, resolved.model_id, port, true);
+                }
+            }
         }
     }
 
@@ -476,37 +555,90 @@ pub fn resolve_initial_model(
     )
 }
 
-/// Build or hot-swap a concrete `SurfaceModelPort` from live UI settings
-/// (supporting OpenAI, Anthropic, DeepSeek, Gemini, local Ollama, custom
-/// `openai_compatible` gateways, AutoBroker, and offline local echo).
-pub fn build_model_from_settings(
+/// Resolve concrete `LlmProviderConfig` + metadata for any `models.dev` provider,
+/// Ollama, or custom OpenAI-compatible gateway without mutating the vault.
+pub fn resolve_provider_config_for_probe(
     provider: &str,
     model_override: &str,
     base_url_override: Option<&str>,
     supplied_api_key: Option<&str>,
     vault: Option<&ApplicationCredentialVault>,
-    image_resolver: Option<Arc<dyn ImageBlobResolver>>,
-    audit_log: Option<AuditLogService>,
+    catalog: &ModelsDevCatalog,
+) -> Result<(LlmProviderConfig, String, String, Option<ModelsDevModel>), String> {
+    let provider_norm = provider.trim().to_ascii_lowercase();
+    let fresh_key = supplied_api_key
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && *k != "[REDACTED]");
+    let model_opt = (!model_override.trim().is_empty()).then_some(model_override.trim());
+
+    match provider_norm.as_str() {
+        "ollama" => {
+            let model = model_opt.unwrap_or("llama3.2").to_string();
+            let cfg = LlmProviderConfig::ollama(base_url_override, &model);
+            Ok((cfg, "ollama".into(), model, None))
+        }
+        "openai_compatible" => {
+            let base = base_url_override
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "openai_compatible provider requires base_url".to_string())?;
+            let key = fresh_key
+                .map(str::to_string)
+                .or_else(|| {
+                    resolve_provider_api_key("openai_compatible", catalog, vault).map(|(k, _, _)| k)
+                })
+                .unwrap_or_default();
+            let model = model_opt.unwrap_or("default").to_string();
+            let cfg = LlmProviderConfig::openai_compatible(base, key, &model);
+            Ok((cfg, "openai_compatible".into(), model, None))
+        }
+        _ => {
+            let prov = catalog
+                .provider(&provider_norm)
+                .ok_or_else(|| format!("unsupported provider '{provider_norm}'"))?;
+            let key = fresh_key
+                .map(str::to_string)
+                .or_else(|| resolve_provider_api_key(&prov.id, catalog, vault).map(|(k, _, _)| k))
+                .unwrap_or_default();
+            let resolved = prov.build_provider_config(key, model_opt, base_url_override)?;
+            Ok((
+                resolved.config,
+                resolved.provider_id,
+                resolved.model_id,
+                resolved.model_meta,
+            ))
+        }
+    }
+}
+
+/// Runtime dependencies used when resolving and constructing a `SurfaceModelPort`.
+pub struct ModelBuildContext<'a> {
+    pub vault: Option<&'a ApplicationCredentialVault>,
+    pub image_resolver: Option<Arc<dyn ImageBlobResolver>>,
+    pub audit_log: Option<AuditLogService>,
+    pub catalog: &'a ModelsDevCatalog,
+}
+
+/// Build or hot-swap a concrete `SurfaceModelPort` from live UI settings backed by
+/// the live/cached `models.dev` catalog (supporting any `models.dev` provider with
+/// API-key-only setup, local Ollama, custom `openai_compatible`, AutoBroker, and local echo).
+pub fn build_model_from_settings_with_catalog(
+    provider: &str,
+    model_override: &str,
+    base_url_override: Option<&str>,
+    supplied_api_key: Option<&str>,
+    ctx: ModelBuildContext<'_>,
 ) -> Result<ModelSelection, String> {
     let provider_norm = provider.trim().to_ascii_lowercase();
     let fresh_key = supplied_api_key
         .map(str::trim)
         .filter(|k| !k.is_empty() && *k != "[REDACTED]");
 
-    if let (Some(v), Some(key)) = (vault, fresh_key) {
-        if matches!(
-            provider_norm.as_str(),
-            "openai" | "anthropic" | "deepseek" | "gemini" | "openai_compatible"
-        ) {
-            let _ = v.put(&format!("provider:{provider_norm}:api_key"), key);
+    if let (Some(v), Some(key)) = (ctx.vault, fresh_key) {
+        if !matches!(provider_norm.as_str(), "" | "local" | "ollama" | "auto") {
+            let _ = v.put(&vault_key_for_provider(&provider_norm), key);
         }
     }
-
-    let key_for = |env_name: &str, p: &str| -> Option<String> {
-        fresh_key
-            .map(str::to_string)
-            .or_else(|| read_provider_key(env_name, &format!("provider:{p}:api_key"), vault))
-    };
 
     match provider_norm.as_str() {
         "local" => Ok((
@@ -515,154 +647,82 @@ pub fn build_model_from_settings(
             Arc::new(LocalEchoModel),
             false,
         )),
-        "ollama" => {
-            let model = if model_override.trim().is_empty() {
-                "llama3.2".to_string()
-            } else {
-                model_override.trim().to_string()
-            };
-            let port = build_surface_model_with_media(
-                LlmProviderConfig::ollama(base_url_override, &model),
-                image_resolver,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(("ollama".into(), model, port, true))
+        "auto" => build_auto_broker_with_catalog(
+            ctx.vault,
+            ctx.image_resolver,
+            ctx.audit_log,
+            ctx.catalog,
+        ),
+        _ => {
+            let (cfg, prov_id, model_id, _) = resolve_provider_config_for_probe(
+                &provider_norm,
+                model_override,
+                base_url_override,
+                fresh_key,
+                ctx.vault,
+                ctx.catalog,
+            )?;
+            let port = build_surface_model_with_media(cfg, ctx.image_resolver)
+                .map_err(|e| e.to_string())?;
+            Ok((prov_id, model_id, port, true))
         }
-        "openai_compatible" => {
-            let base = base_url_override
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "openai_compatible provider requires base_url".to_string())?;
-            let key = key_for("OPENAI_COMPATIBLE_API_KEY", "openai_compatible").unwrap_or_default();
-            let model = if model_override.trim().is_empty() {
-                "default".to_string()
-            } else {
-                model_override.trim().to_string()
-            };
-            let port = build_surface_model_with_media(
-                LlmProviderConfig::openai_compatible(base, key, &model),
-                image_resolver,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(("openai_compatible".into(), model, port, true))
-        }
-        "openai" => {
-            let key = key_for("OPENAI_API_KEY", "openai")
-                .ok_or_else(|| "missing OPENAI_API_KEY".to_string())?;
-            let model = if model_override.trim().is_empty() {
-                "gpt-4o".to_string()
-            } else {
-                model_override.trim().to_string()
-            };
-            let port = build_surface_model_with_media(
-                LlmProviderConfig::openai(key, &model).with_base_url(base_url_override),
-                image_resolver,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(("openai".into(), model, port, true))
-        }
-        "anthropic" => {
-            let key = key_for("ANTHROPIC_API_KEY", "anthropic")
-                .ok_or_else(|| "missing ANTHROPIC_API_KEY".to_string())?;
-            let model = if model_override.trim().is_empty() {
-                "claude-sonnet-4-20250514".to_string()
-            } else {
-                model_override.trim().to_string()
-            };
-            let port = build_surface_model_with_media(
-                LlmProviderConfig::anthropic(key, &model).with_base_url(base_url_override),
-                image_resolver,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(("anthropic".into(), model, port, true))
-        }
-        "deepseek" => {
-            let key = key_for("DEEPSEEK_API_KEY", "deepseek")
-                .ok_or_else(|| "missing DEEPSEEK_API_KEY".to_string())?;
-            let model = if model_override.trim().is_empty() {
-                "deepseek-chat".to_string()
-            } else {
-                model_override.trim().to_string()
-            };
-            let port = build_surface_model_with_media(
-                LlmProviderConfig::deepseek(key, &model).with_base_url(base_url_override),
-                image_resolver,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(("deepseek".into(), model, port, true))
-        }
-        "gemini" => {
-            let key = key_for("GEMINI_API_KEY", "gemini")
-                .ok_or_else(|| "missing GEMINI_API_KEY".to_string())?;
-            let model = if model_override.trim().is_empty() {
-                "gemini-2.5-pro".to_string()
-            } else {
-                model_override.trim().to_string()
-            };
-            let port = build_surface_model_with_media(
-                LlmProviderConfig::gemini(key, &model).with_base_url(base_url_override),
-                image_resolver,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(("gemini".into(), model, port, true))
-        }
-        "auto" => build_auto_broker(vault, image_resolver, audit_log),
-        other => Err(format!("unsupported provider '{other}'")),
     }
 }
 
-fn build_auto_broker(
+fn build_auto_broker_with_catalog(
     vault: Option<&ApplicationCredentialVault>,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
     audit_log: Option<AuditLogService>,
+    catalog: &ModelsDevCatalog,
 ) -> Result<ModelSelection, String> {
     let mut targets = Vec::new();
-    let specs = [
-        (
-            "anthropic",
-            "ANTHROPIC_API_KEY",
-            "claude-sonnet-4-20250514",
-            true,
-            200_000u64,
-        ),
-        ("openai", "OPENAI_API_KEY", "gpt-4o", true, 128_000u64),
-        (
-            "deepseek",
-            "DEEPSEEK_API_KEY",
-            "deepseek-chat",
-            false,
-            128_000u64,
-        ),
-        (
-            "gemini",
-            "GEMINI_API_KEY",
-            "gemini-2.5-pro",
-            true,
-            1_000_000u64,
-        ),
-    ];
-    for (prov, env_key, model, vision, ctx_tokens) in specs {
-        if let Some(key) = read_provider_key(env_key, &format!("provider:{prov}:api_key"), vault) {
-            let cfg = match prov {
-                "anthropic" => LlmProviderConfig::anthropic(key, model),
-                "openai" => LlmProviderConfig::openai(key, model),
-                "deepseek" => LlmProviderConfig::deepseek(key, model),
-                _ => LlmProviderConfig::gemini(key, model),
-            };
-            if let Ok(port) = build_surface_model_with_media(cfg, image_resolver.clone()) {
-                targets.push(ModelTarget {
-                    meta: ModelTargetMeta {
-                        id: format!("{prov}:{model}"),
-                        provider: prov.into(),
-                        model: model.into(),
-                        description: format!("{prov} {model}"),
-                        supports_vision: vision,
-                        supports_tools: true,
-                        max_context_tokens: ctx_tokens,
-                    },
-                    port,
-                });
-            }
+    for pid in ordered_catalog_provider_ids(catalog) {
+        let Some(prov) = catalog.provider(&pid) else {
+            continue;
+        };
+        if !prov.is_runtime_supported() || prov.needs_base_url() {
+            continue;
+        }
+        let Some((key, _, _)) = resolve_provider_api_key(&prov.id, catalog, vault) else {
+            continue;
+        };
+        let Ok(resolved) = prov.build_provider_config(key, None, None) else {
+            continue;
+        };
+        let supports_vision = resolved
+            .model_meta
+            .as_ref()
+            .is_some_and(ModelsDevModel::supports_vision);
+        let supports_tools = resolved
+            .model_meta
+            .as_ref()
+            .map(|m| m.tool_call)
+            .unwrap_or(true);
+        let max_context_tokens = resolved
+            .model_meta
+            .as_ref()
+            .map(ModelsDevModel::context_limit)
+            .filter(|&c| c > 0)
+            .unwrap_or(128_000);
+        let description = resolved
+            .model_meta
+            .as_ref()
+            .and_then(|m| m.description.clone())
+            .unwrap_or_else(|| format!("{} {}", resolved.provider_name, resolved.model_name));
+
+        if let Ok(port) = build_surface_model_with_media(resolved.config, image_resolver.clone()) {
+            targets.push(ModelTarget {
+                meta: ModelTargetMeta {
+                    id: format!("{}:{}", resolved.provider_id, resolved.model_id),
+                    provider: resolved.provider_id,
+                    model: resolved.model_id,
+                    description,
+                    supports_vision,
+                    supports_tools,
+                    max_context_tokens,
+                },
+                port,
+            });
         }
     }
     if targets.is_empty() {

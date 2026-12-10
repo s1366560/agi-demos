@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { ChangesDeliverablesPanel } from '@/components/ChangesDeliverablesPanel';
 import { ChatWorkbench } from '@/components/ChatWorkbench';
+import { LlmModelsSettingsPanel } from '@/components/LlmModelsSettingsPanel';
 import { McpSettingsPanel } from '@/components/McpSettingsPanel';
 import { MemoryGraphPanel } from '@/components/MemoryGraphPanel';
 import { ObservabilityPanel } from '@/components/ObservabilityPanel';
@@ -243,4 +244,8 @@ export function registerPackagedClientPlugins(): void {
   });
 
   clientPluginRegistry.registerSettingsAction('agistack.llm-router', LlmRouterSettingsAction);
+  clientPluginRegistry.registerSettingsView(
+    'agistack.llm-router:models-config',
+    LlmModelsSettingsPanel,
+  );
 }

@@ -729,17 +729,19 @@ impl PluginManager {
             1
         };
 
-        if let Ok(mut patch) = self.patch.write() {
-            patch.set_config(plugin_id, next_config.clone(), &manifest.settings.defaults);
-            patch.save(&self.patch_path)?;
-        }
-
         let redacted = self
             .kernel
             .context()
             .settings()
             .get_redacted(&ns)
-            .unwrap_or(next_config);
+            .unwrap_or_else(|| {
+                redact_secret_fields(&next_config, &manifest.settings.secret_fields)
+            });
+
+        if let Ok(mut patch) = self.patch.write() {
+            patch.set_config(plugin_id, redacted.clone(), &manifest.settings.defaults);
+            patch.save(&self.patch_path)?;
+        }
 
         self.logs.record(
             "info",
@@ -824,5 +826,36 @@ impl PluginManager {
                 recorded_at_ms: Utc::now().timestamp_millis(),
             });
         }
+    }
+}
+
+fn redact_secret_fields(value: &Value, secret_fields: &[String]) -> Value {
+    if secret_fields.is_empty() {
+        return value.clone();
+    }
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if secret_fields.iter().any(|s| s == k) {
+                    let is_empty_str = v.as_str().is_some_and(|s| s.trim().is_empty());
+                    if is_empty_str || v.is_null() {
+                        out.insert(k.clone(), v.clone());
+                    } else {
+                        out.insert(k.clone(), Value::String("[REDACTED]".to_string()));
+                    }
+                } else {
+                    out.insert(k.clone(), redact_secret_fields(v, secret_fields));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|i| redact_secret_fields(i, secret_fields))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }

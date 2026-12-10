@@ -23,8 +23,8 @@ use agistack_harness::{
     SkillCatalog, TodoItem, TodoStatus, WorkflowDefinition, WorkflowService, WorkflowStep,
 };
 use agistack_llm::{
-    probe_provider_models, AnthropicClient, ImageBlobResolver, LlmProviderConfig,
-    OpenAiCompatibleClient,
+    build_surface_model, probe_provider_models, AnthropicClient, ImageBlobResolver,
+    LlmProviderConfig, ModelsDevRegistry, OpenAiCompatibleClient,
 };
 use agistack_runtime::{Context, SettingsNamespaceSpec};
 use agistack_storage_sqlite::{SqliteAttachmentStore, SqliteStore};
@@ -639,4 +639,113 @@ async fn snapshot_26_sandbox_allow_network_volatile_propagation_to_builtin_bash(
     assert!(!builtin.allow_network());
 
     runtime.dispose().await;
+}
+
+#[tokio::test]
+async fn snapshot_27_models_dev_catalog_api_key_only_streaming_and_disk_cache() {
+    let dir = tempdir().unwrap();
+
+    // 1. Mock Anthropic-compatible SSE inference endpoint (modeling MiniMax `/anthropic/v1` style).
+    let anth_sse = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"models-dev-ready\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+    let anth_http = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        anth_sse.len(),
+        anth_sse
+    );
+    let (llm_base, llm_cap) = spawn_capture_server(anth_http).await;
+
+    // 2. Mock models.dev catalog server returning a custom provider pointing to the mock LLM endpoint.
+    let catalog_body = json!({
+        "providers": {
+            "mock-minimax": {
+                "id": "mock-minimax",
+                "name": "Mock MiniMax",
+                "npm": "@ai-sdk/anthropic",
+                "api": format!("{llm_base}/anthropic/v1"),
+                "env": ["MOCK_MINIMAX_API_KEY"],
+                "doc": "https://platform.minimax.io/docs",
+                "models": {
+                    "minimax-deprecated": {
+                        "id": "minimax-deprecated",
+                        "name": "MiniMax Old",
+                        "status": "deprecated",
+                        "tool_call": true,
+                        "last_updated": "2026-12-01",
+                        "limit": { "context": 200000, "output": 32768 },
+                        "modalities": { "input": ["text"], "output": ["text"] }
+                    },
+                    "MiniMax-M2.5": {
+                        "id": "MiniMax-M2.5",
+                        "name": "MiniMax M2.5",
+                        "canonical_model_id": "minimax/m2.5",
+                        "tool_call": true,
+                        "reasoning": true,
+                        "last_updated": "2026-09-01",
+                        "limit": { "context": 204800, "output": 65536 },
+                        "modalities": { "input": ["text"], "output": ["text"] }
+                    }
+                }
+            }
+        },
+        "models": {}
+    })
+    .to_string();
+    let catalog_http = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        catalog_body.len(),
+        catalog_body
+    );
+    let (catalog_base, catalog_cap) = spawn_capture_server(catalog_http).await;
+
+    let cache_path = dir.path().join("models_dev_catalog.json");
+    let registry = ModelsDevRegistry::new(Some(cache_path.clone()), Some(catalog_base));
+    let sync = registry.refresh().await.unwrap();
+    assert_eq!(sync.source, "live");
+    assert_eq!(sync.provider_count, 1);
+    let raw_catalog_req = catalog_cap.await.unwrap();
+    assert!(raw_catalog_req.contains("/catalog.json?type=all"));
+
+    // 3. Configure strictly with API key only — endpoint, wire protocol, and non-deprecated default model auto-resolve.
+    let resolved = registry
+        .resolve_provider_config("mock-minimax", None, None, "mm-live-secret")
+        .unwrap();
+    assert_eq!(resolved.model_id, "MiniMax-M2.5");
+    assert!(resolved.config.base_url.ends_with("/anthropic/v1"));
+
+    let port = build_surface_model(resolved.config).unwrap();
+    let header = EpochHeader {
+        provider: resolved.provider_id,
+        model: resolved.model_id,
+        reasoning_effort: None,
+        max_tokens: Some(128),
+        tool_names: vec![],
+    };
+    let messages = vec![DerivedModelMessage {
+        seq: 1,
+        role: DerivedRole::User,
+        content: vec![ContentBlock::Text {
+            text: "ping".into(),
+        }],
+        tool_calls: vec![],
+        call_id: None,
+        is_error: false,
+    }];
+    let out = port.generate_step(&header, &messages).await.unwrap();
+    assert!(matches!(
+        out.content.first(),
+        Some(ContentBlock::Text { text }) if text == "models-dev-ready"
+    ));
+
+    // Verify `/anthropic/v1` did not double-append `/v1` and carried the API key.
+    let raw_llm_req = llm_cap.await.unwrap();
+    assert!(
+        raw_llm_req.contains("POST /anthropic/v1/messages "),
+        "unexpected Anthropic request line: {raw_llm_req}"
+    );
+    assert!(raw_llm_req.contains("x-api-key: mm-live-secret"));
+
+    // Verify disk cache survives registry restart.
+    let reloaded = ModelsDevRegistry::new(Some(cache_path), None);
+    assert_eq!(reloaded.status().source, "cache");
+    assert!(reloaded.snapshot().provider("mock-minimax").is_some());
 }

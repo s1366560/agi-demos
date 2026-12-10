@@ -45,6 +45,13 @@ import type { SkillSummaryDto } from '@/generated/SkillSummaryDto';
 import type { SteerRequest } from '@/generated/SteerRequest';
 import type { SwitchWorkspaceRequest } from '@/generated/SwitchWorkspaceRequest';
 import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
+import type { ConfigureLlmProviderRequest } from '@/generated/ConfigureLlmProviderRequest';
+import type { ConfigureLlmProviderResponse } from '@/generated/ConfigureLlmProviderResponse';
+import type { LlmRouterStatusDto } from '@/generated/LlmRouterStatusDto';
+import type { ModelsDevCanonicalModelDto } from '@/generated/ModelsDevCanonicalModelDto';
+import type { ModelsDevCatalogResponseDto } from '@/generated/ModelsDevCatalogResponseDto';
+import type { ModelsDevCatalogStatusDto } from '@/generated/ModelsDevCatalogStatusDto';
+import type { ModelsDevProviderDetailDto } from '@/generated/ModelsDevProviderDetailDto';
 import type { TelemetrySummaryDto } from '@/generated/TelemetrySummaryDto';
 import type { TerminalSessionDto } from '@/generated/TerminalSessionDto';
 import type { TestLlmRequest } from '@/generated/TestLlmRequest';
@@ -523,6 +530,91 @@ export const pluginApiClients = {
       method: 'POST',
       body: JSON.stringify(req),
     }),
+
+  getLlmStatus: (): Promise<LlmRouterStatusDto> =>
+    pluginFetch<LlmRouterStatusDto>(PLUGIN_IDS.LLM_ROUTER, '/status'),
+
+  getLlmCatalog: (opts?: {
+    q?: string;
+    configuredOnly?: boolean;
+    supportedOnly?: boolean;
+  }): Promise<ModelsDevCatalogResponseDto> => {
+    const params = new URLSearchParams();
+    if (opts?.q?.trim()) params.set('q', opts.q.trim());
+    if (opts?.configuredOnly) params.set('configured_only', 'true');
+    if (opts?.supportedOnly) params.set('supported_only', 'true');
+    const qs = params.toString();
+    return pluginFetch<ModelsDevCatalogResponseDto>(
+      PLUGIN_IDS.LLM_ROUTER,
+      `/catalog${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getLlmCatalogProvider: (
+    providerId: string,
+    opts?: {
+      q?: string;
+      toolCall?: boolean;
+      vision?: boolean;
+      reasoning?: boolean;
+      includeDeprecated?: boolean;
+    },
+  ): Promise<ModelsDevProviderDetailDto> => {
+    const params = new URLSearchParams();
+    if (opts?.q?.trim()) params.set('q', opts.q.trim());
+    if (opts?.toolCall) params.set('tool_call', 'true');
+    if (opts?.vision) params.set('vision', 'true');
+    if (opts?.reasoning) params.set('reasoning', 'true');
+    if (opts?.includeDeprecated) params.set('include_deprecated', 'true');
+    const qs = params.toString();
+    return pluginFetch<ModelsDevProviderDetailDto>(
+      PLUGIN_IDS.LLM_ROUTER,
+      `/catalog/providers/${encodeURIComponent(providerId)}${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  searchLlmCatalogModels: (opts?: {
+    q?: string;
+    toolCall?: boolean;
+    vision?: boolean;
+    reasoning?: boolean;
+    limit?: number;
+  }): Promise<ModelsDevCanonicalModelDto[]> => {
+    const params = new URLSearchParams();
+    if (opts?.q?.trim()) params.set('q', opts.q.trim());
+    if (opts?.toolCall) params.set('tool_call', 'true');
+    if (opts?.vision) params.set('vision', 'true');
+    if (opts?.reasoning) params.set('reasoning', 'true');
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return pluginFetch<ModelsDevCanonicalModelDto[]>(
+      PLUGIN_IDS.LLM_ROUTER,
+      `/catalog/models${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  refreshLlmCatalog: (baseUrl?: string): Promise<ModelsDevCatalogStatusDto> =>
+    pluginFetch<ModelsDevCatalogStatusDto>(PLUGIN_IDS.LLM_ROUTER, '/catalog/refresh', {
+      method: 'POST',
+      body: JSON.stringify(baseUrl ? { base_url: baseUrl } : {}),
+    }),
+
+  configureLlmProvider: (
+    req: ConfigureLlmProviderRequest,
+  ): Promise<ConfigureLlmProviderResponse> =>
+    pluginFetch<ConfigureLlmProviderResponse>(PLUGIN_IDS.LLM_ROUTER, '/configure', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  deleteLlmProviderKey: (
+    providerId: string,
+  ): Promise<{ provider_id: string; removed: boolean; key_source: string }> =>
+    pluginFetch<{ provider_id: string; removed: boolean; key_source: string }>(
+      PLUGIN_IDS.LLM_ROUTER,
+      `/providers/${encodeURIComponent(providerId)}/key`,
+      { method: 'DELETE' },
+    ),
 
   testLlmConnection: (req: TestLlmRequest): Promise<TestLlmResponse> =>
     pluginFetch<TestLlmResponse>(PLUGIN_IDS.LLM_ROUTER, '/test', {

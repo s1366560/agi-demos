@@ -9,12 +9,15 @@ use agistack_core::ports::ToolHost;
 use agistack_harness::event_contracts::{
     TOPIC_LLM_REBIND, TOPIC_SANDBOX_CONFIG_UPDATED, TOPIC_TOOLS_CATALOG, TOPIC_WORKSPACE_SWITCHED,
 };
-use agistack_llm::ImageBlobResolver;
+use agistack_llm::{
+    models_dev::current_time_ms, ImageBlobResolver, ModelsDevRegistry, DEFAULT_MODELS_DEV_BASE_URL,
+};
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, EventHandleSpec, EventInterceptSpec, EventPublishSpec, EventSubscribeSpec,
-    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext,
-    RouteAuthMode, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiRenderer,
+    PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeResult, ScopedHostApi,
+    ZeroPrivilegePlugin,
 };
 use agistack_tools_builtin::{
     BuiltinToolsHost, SandboxBackendMode, CONCURRENCY_SAFE_BUILTIN_TOOLS,
@@ -24,7 +27,10 @@ use agistack_vault_auth::ApplicationCredentialVault;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use crate::wiring::build_model_from_settings;
+use crate::plugins::llm_catalog_routes::{
+    register_llm_routes, LlmRouteDeps, ACTIVE_BINDING_STORAGE_KEY,
+};
+use crate::wiring::{build_model_from_settings_with_catalog, ModelBuildContext};
 
 pub const LLM_PLUGIN_ID: &str = "agistack.llm-router";
 pub const TOOLS_PLUGIN_ID: &str = "agistack.tools-workspace";
@@ -45,6 +51,7 @@ pub struct SharedModelSlot {
 
 pub struct LlmRouterPlugin {
     model_slot: SharedModelSlot,
+    models_registry: Arc<ModelsDevRegistry>,
     vault: Option<Arc<ApplicationCredentialVault>>,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
     default_provider: String,
@@ -55,6 +62,7 @@ pub struct LlmRouterPlugin {
 impl LlmRouterPlugin {
     pub fn new(
         model_slot: SharedModelSlot,
+        models_registry: Arc<ModelsDevRegistry>,
         vault: Option<Arc<ApplicationCredentialVault>>,
         image_resolver: Option<Arc<dyn ImageBlobResolver>>,
         default_provider: String,
@@ -63,6 +71,7 @@ impl LlmRouterPlugin {
     ) -> Self {
         Self {
             model_slot,
+            models_registry,
             vault,
             image_resolver,
             default_provider,
@@ -74,20 +83,27 @@ impl LlmRouterPlugin {
     pub fn build_manifest(provider: &str, model: &str, base_url: &str) -> PluginManifestV2 {
         let mut m = PluginManifestV2::new(
             LLM_PLUGIN_ID,
-            "LLM Provider & AutoBroker",
+            "LLM Providers & Models.dev Catalog",
             env!("CARGO_PKG_VERSION"),
             PluginRuntimeKind::NativeModule,
         );
         m.description =
-            "Streaming OpenAI, Anthropic, DeepSeek, Gemini, Ollama, and AutoBroker model routing."
+            "Configure any models.dev provider with just an API key, plus Ollama, custom gateways, and Agent-First AutoBroker."
                 .into();
         m.category = "models".into();
         m.provides = vec!["capability:llm".into()];
         m.permissions.required = vec![
             format!("event:publish:{TOPIC_LLM_REBIND}"),
-            "route:register:/test".into(),
             "route:register:/status".into(),
+            "route:register:/test".into(),
+            "route:register:/catalog".into(),
+            "route:register:/catalog/providers/{provider_id}".into(),
+            "route:register:/catalog/models".into(),
+            "route:register:/catalog/refresh".into(),
+            "route:register:/configure".into(),
+            "route:register:/providers/{provider_id}/key".into(),
             "secret:self".into(),
+            "storage:kv:self".into(),
         ];
         m.events.publishes = vec![EventPublishSpec {
             topic: TOPIC_LLM_REBIND.into(),
@@ -100,7 +116,8 @@ impl LlmRouterPlugin {
                 path: "/status".into(),
                 auth: RouteAuthMode::Required,
                 permission: None,
-                description: "Inspect active LLM provider and model".into(),
+                description: "Inspect active LLM provider, model capabilities, and configured keys"
+                    .into(),
                 request_schema: None,
                 response_schema: None,
             },
@@ -109,36 +126,112 @@ impl LlmRouterPlugin {
                 path: "/test".into(),
                 auth: RouteAuthMode::Required,
                 permission: None,
-                description: "Test LLM provider connectivity and latency".into(),
+                description: "Test LLM provider connectivity, auth, and latency".into(),
+                request_schema: None,
+                response_schema: None,
+            },
+            PluginRouteSpec {
+                method: "GET".into(),
+                path: "/catalog".into(),
+                auth: RouteAuthMode::Required,
+                permission: None,
+                description: "List models.dev providers with logos, env vars, and key status"
+                    .into(),
+                request_schema: None,
+                response_schema: None,
+            },
+            PluginRouteSpec {
+                method: "GET".into(),
+                path: "/catalog/providers/{provider_id}".into(),
+                auth: RouteAuthMode::Required,
+                permission: None,
+                description: "List models, pricing, limits, and modalities for a provider".into(),
+                request_schema: None,
+                response_schema: None,
+            },
+            PluginRouteSpec {
+                method: "GET".into(),
+                path: "/catalog/models".into(),
+                auth: RouteAuthMode::Required,
+                permission: None,
+                description: "Search provider-agnostic canonical models across all providers"
+                    .into(),
+                request_schema: None,
+                response_schema: None,
+            },
+            PluginRouteSpec {
+                method: "POST".into(),
+                path: "/catalog/refresh".into(),
+                auth: RouteAuthMode::Required,
+                permission: None,
+                description: "Fetch and cache latest provider/model metadata from models.dev"
+                    .into(),
+                request_schema: None,
+                response_schema: None,
+            },
+            PluginRouteSpec {
+                method: "POST".into(),
+                path: "/configure".into(),
+                auth: RouteAuthMode::Required,
+                permission: None,
+                description: "Configure and activate any models.dev provider with just an API key"
+                    .into(),
+                request_schema: None,
+                response_schema: None,
+            },
+            PluginRouteSpec {
+                method: "DELETE".into(),
+                path: "/providers/{provider_id}/key".into(),
+                auth: RouteAuthMode::Required,
+                permission: None,
+                description: "Remove a provider API key from the encrypted credential vault".into(),
                 request_schema: None,
                 response_schema: None,
             },
         ];
+        m.ui.settings_view = Some(PluginUiViewSpec {
+            id: "models-config".into(),
+            title: "Models & Providers".into(),
+            description:
+                "Browse models.dev providers and models, and connect with just an API key.".into(),
+            icon: "cpu".into(),
+            nav_group: "settings".into(),
+            order: 10,
+            renderer: PluginUiRenderer::ClientModule,
+            entry: None,
+            declarative_spec: None,
+        });
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {
                 "provider": {
                     "type": "string",
-                    "enum": ["local", "openai", "anthropic", "deepseek", "gemini", "ollama", "auto"],
+                    "minLength": 1,
                     "title": "Provider"
                 },
                 "base_url": { "type": "string", "title": "Base URL (Optional)" },
-                "model": { "type": "string", "title": "Model Name" },
-                "api_key": { "type": "string", "title": "API Key" }
+                "model": { "type": "string", "title": "Model Name (Optional)" },
+                "api_key": { "type": "string", "title": "API Key" },
+                "catalog_url": { "type": "string", "title": "Models.dev Catalog URL" },
+                "auto_sync_catalog": { "type": "boolean", "title": "Auto-sync models.dev Catalog" }
             }
         }));
         m.settings.defaults = json!({
             "provider": provider,
             "base_url": base_url,
             "model": model,
-            "api_key": ""
+            "api_key": "",
+            "catalog_url": DEFAULT_MODELS_DEV_BASE_URL,
+            "auto_sync_catalog": true
         });
         m.settings.secret_fields = vec!["api_key".into()];
         m.settings.ui_schema = json!({
             "provider": { "label": "Provider" },
-            "base_url": { "label": "Custom Base URL" },
-            "model": { "label": "Model" },
-            "api_key": { "label": "API Key", "widget": "password" }
+            "base_url": { "label": "Custom Base URL (Optional)" },
+            "model": { "label": "Model (Auto-selected from models.dev if empty)" },
+            "api_key": { "label": "API Key", "widget": "password" },
+            "catalog_url": { "label": "Models.dev Data Source URL" },
+            "auto_sync_catalog": { "label": "Auto-sync models.dev Metadata" }
         });
         m
     }
@@ -155,12 +248,102 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        let active_base_url = Arc::new(RwLock::new(self.default_base_url.clone()));
+
+        // Apply custom catalog_url if stored in settings.
+        let initial_settings = host.settings_get();
+        if let Some(url) = initial_settings.get("catalog_url").and_then(Value::as_str) {
+            if !url.trim().is_empty() {
+                self.models_registry.set_base_url(url);
+            }
+        }
+
+        // Restore persisted active binding (from KV storage or plugin settings) on startup.
+        let stored_binding = host
+            .storage_get("default", ACTIVE_BINDING_STORAGE_KEY)
+            .await
+            .ok()
+            .flatten();
+        let boot_cfg = stored_binding.as_ref().unwrap_or(&initial_settings);
+        if let Some(prov) = boot_cfg
+            .get("provider")
+            .and_then(Value::as_str)
+            .filter(|p| !p.trim().is_empty() && *p != "local")
+        {
+            let mdl = boot_cfg.get("model").and_then(Value::as_str).unwrap_or("");
+            let base = boot_cfg.get("base_url").and_then(Value::as_str);
+            let catalog = self.models_registry.snapshot();
+            if let Ok((p, m, port, intel)) = build_model_from_settings_with_catalog(
+                prov,
+                mdl,
+                base,
+                None,
+                ModelBuildContext {
+                    vault: self.vault.as_deref(),
+                    image_resolver: self.image_resolver.clone(),
+                    audit_log: None,
+                    catalog: &catalog,
+                },
+            ) {
+                if let Ok(mut g) = self.model_slot.inner.write() {
+                    *g = (p.clone(), m.clone(), port, intel);
+                }
+                if let Ok(mut g) = active_base_url.write() {
+                    *g = base.unwrap_or("").to_string();
+                }
+                let _ = host
+                    .events_publish(
+                        &PrincipalContext::system(),
+                        TOPIC_LLM_REBIND,
+                        json!({ "provider": p, "model": m, "llm_intelligence": intel }),
+                    )
+                    .await;
+            }
+        }
+
+        // Background non-blocking refresh from models.dev when stale and online.
+        let auto_sync = initial_settings
+            .get("auto_sync_catalog")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let offline = std::env::var("AGISTACK_MODELS_DEV_OFFLINE")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        if auto_sync && !offline && self.models_registry.needs_refresh(current_time_ms()) {
+            let reg_bg = Arc::clone(&self.models_registry);
+            let handle = tokio::spawn(async move {
+                match reg_bg.refresh().await {
+                    Ok(st) => {
+                        tracing::info!(
+                            providers = st.provider_count,
+                            models = st.model_count,
+                            source = %st.source,
+                            "synced models.dev catalog in background"
+                        );
+                    }
+                    Err(err) => {
+                        tracing::debug!(
+                            error = %err,
+                            "models.dev background sync unavailable; continuing with local catalog"
+                        );
+                    }
+                }
+            });
+            host.on_dispose_sync(move || handle.abort());
+        }
+
         let slot = self.model_slot.clone();
+        let active_base_cb = Arc::clone(&active_base_url);
+        let registry_cb = Arc::clone(&self.models_registry);
         let vault = self.vault.clone();
         let resolver = self.image_resolver.clone();
         let host_for_cb = host.clone();
 
         host.on_settings_change(move |val| {
+            if let Some(url) = val.get("catalog_url").and_then(Value::as_str) {
+                if !url.trim().is_empty() {
+                    registry_cb.set_base_url(url);
+                }
+            }
             let provider = val
                 .get("provider")
                 .and_then(Value::as_str)
@@ -168,17 +351,41 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             let base_url = val.get("base_url").and_then(Value::as_str);
             let model = val.get("model").and_then(Value::as_str).unwrap_or("");
             let api_key = val.get("api_key").and_then(Value::as_str);
-            if let Ok((p, m, port, intel)) = build_model_from_settings(
+            let has_fresh_key = api_key
+                .map(str::trim)
+                .is_some_and(|k| !k.is_empty() && k != "[REDACTED]");
+
+            // Skip redundant rebind if triggered internally after POST /configure already bound it.
+            let unchanged = !has_fresh_key
+                && slot
+                    .inner
+                    .read()
+                    .is_ok_and(|g| g.0 == provider && g.1 == model)
+                && active_base_cb
+                    .read()
+                    .is_ok_and(|b| b.as_str() == base_url.unwrap_or(""));
+            if unchanged {
+                return;
+            }
+
+            let catalog = registry_cb.snapshot();
+            if let Ok((p, m, port, intel)) = build_model_from_settings_with_catalog(
                 provider,
                 model,
                 base_url,
                 api_key,
-                vault.as_deref(),
-                resolver.clone(),
-                None,
+                ModelBuildContext {
+                    vault: vault.as_deref(),
+                    image_resolver: resolver.clone(),
+                    audit_log: None,
+                    catalog: &catalog,
+                },
             ) {
                 if let Ok(mut g) = slot.inner.write() {
                     *g = (p.clone(), m.clone(), port, intel);
+                }
+                if let Ok(mut g) = active_base_cb.write() {
+                    *g = base_url.unwrap_or("").to_string();
                 }
                 let h = host_for_cb.clone();
                 tokio::spawn(async move {
@@ -193,78 +400,16 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             }
         });
 
-        {
-            let slot_r = self.model_slot.clone();
-            host.routes_register(
-                "GET",
-                "/status",
-                route_handler(move |_| {
-                    let s = slot_r.clone();
-                    async move {
-                        let (provider, model, intel) = s
-                            .inner
-                            .read()
-                            .map(|g| (g.0.clone(), g.1.clone(), g.3))
-                            .unwrap_or_else(|_| ("local".into(), "mock".into(), false));
-                        PluginHttpResponse::ok_json(&json!({
-                            "provider": provider,
-                            "model": model,
-                            "llm_intelligence": intel,
-                        }))
-                    }
-                }),
-            )?;
-        }
-        {
-            let vault_t = self.vault.clone();
-            let resolver_t = self.image_resolver.clone();
-            host.routes_register(
-                "POST",
-                "/test",
-                route_handler(move |req| {
-                    let v = vault_t.clone();
-                    let r = resolver_t.clone();
-                    async move {
-                        let started = std::time::Instant::now();
-                        let body = match req.json_value() {
-                            Ok(val) => val,
-                            Err(e) => return PluginHttpResponse::error(400, e),
-                        };
-                        let provider = body
-                            .get("provider")
-                            .and_then(Value::as_str)
-                            .unwrap_or("local");
-                        let model = body.get("model").and_then(Value::as_str).unwrap_or("");
-                        let base_url = body.get("base_url").and_then(Value::as_str);
-                        let api_key = body.get("api_key").and_then(Value::as_str);
-                        match build_model_from_settings(
-                            provider,
-                            model,
-                            base_url,
-                            api_key,
-                            v.as_deref(),
-                            r,
-                            None,
-                        ) {
-                            Ok((p, m, _, _)) => PluginHttpResponse::ok_json(&json!({
-                                "ok": true,
-                                "provider": p,
-                                "model": m,
-                                "latency_ms": started.elapsed().as_millis() as u64,
-                                "message": format!("Provider '{p}' ({m}) configured cleanly."),
-                            })),
-                            Err(e) => PluginHttpResponse::ok_json(&json!({
-                                "ok": false,
-                                "provider": provider,
-                                "model": model,
-                                "latency_ms": started.elapsed().as_millis() as u64,
-                                "message": e,
-                            })),
-                        }
-                    }
-                }),
-            )?;
-        }
+        register_llm_routes(
+            host,
+            LlmRouteDeps {
+                slot: self.model_slot.clone(),
+                active_base_url,
+                registry: Arc::clone(&self.models_registry),
+                vault: self.vault.clone(),
+                image_resolver: self.image_resolver.clone(),
+            },
+        )?;
 
         Ok(())
     }
@@ -272,6 +417,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
 
 pub struct LlmRouterFactory {
     model_slot: SharedModelSlot,
+    models_registry: Arc<ModelsDevRegistry>,
     vault: Option<Arc<ApplicationCredentialVault>>,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
     default_provider: String,
@@ -282,6 +428,7 @@ pub struct LlmRouterFactory {
 impl LlmRouterFactory {
     pub fn new(
         model_slot: SharedModelSlot,
+        models_registry: Arc<ModelsDevRegistry>,
         vault: Option<Arc<ApplicationCredentialVault>>,
         image_resolver: Option<Arc<dyn ImageBlobResolver>>,
         default_provider: String,
@@ -290,6 +437,7 @@ impl LlmRouterFactory {
     ) -> Self {
         Self {
             model_slot,
+            models_registry,
             vault,
             image_resolver,
             default_provider,
@@ -310,6 +458,7 @@ impl PluginFactory for LlmRouterFactory {
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         Arc::new(LlmRouterPlugin::new(
             self.model_slot.clone(),
+            Arc::clone(&self.models_registry),
             self.vault.clone(),
             self.image_resolver.clone(),
             self.default_provider.clone(),

@@ -29,7 +29,7 @@ use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeli
 use agistack_core::ports::{GraphStore, MemoryRepository};
 use agistack_harness::acp::run_acp_stdio;
 use agistack_harness::{HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog};
-use agistack_llm::ImageBlobResolver;
+use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
 use agistack_plugins::PluginManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::HostKernel;
@@ -50,9 +50,9 @@ use crate::plugins::{
     PackagedPluginsInput, SqliteScopedStorageAdapter, VaultScopedSecretAdapter,
 };
 use crate::wiring::{
-    build_local_embedder, build_model_from_settings, load_runtime_profile, maybe_connect_neo4j,
-    resolve_initial_model, SqliteAttachmentAdapter, SqliteAuditAdapter, SqliteScheduleAdapter,
-    SqliteStateAdapter,
+    build_local_embedder, build_model_from_settings_with_catalog, load_runtime_profile,
+    maybe_connect_neo4j, resolve_initial_model_with_catalog, ModelBuildContext,
+    SqliteAttachmentAdapter, SqliteAuditAdapter, SqliteScheduleAdapter, SqliteStateAdapter,
 };
 
 type StorageBundle = (
@@ -107,6 +107,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let legacy = load_legacy_settings_map(&state_store);
     let local_attachments = Arc::new(SqliteAttachmentAdapter(sqlite.attachments()));
     let image_resolver: Arc<dyn ImageBlobResolver> = Arc::clone(&local_attachments) as _;
+    let models_registry = Arc::new(ModelsDevRegistry::new(
+        Some(cli.data_dir.join("models_dev_catalog.json")),
+        None,
+    ));
+    let boot_catalog = models_registry.snapshot();
     let saved_base_url = legacy
         .get("llm")
         .and_then(|v| v.get("base_url"))
@@ -120,20 +125,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .and_then(Value::as_str)
                 .unwrap_or("local");
             let mdl = llm_val.get("model").and_then(Value::as_str).unwrap_or("");
-            build_model_from_settings(
+            build_model_from_settings_with_catalog(
                 prov,
                 mdl,
                 Some(&saved_base_url),
                 None,
-                vault.as_deref(),
-                Some(Arc::clone(&image_resolver)),
-                None,
+                ModelBuildContext {
+                    vault: vault.as_deref(),
+                    image_resolver: Some(Arc::clone(&image_resolver)),
+                    audit_log: None,
+                    catalog: &boot_catalog,
+                },
             )
             .unwrap_or_else(|_| {
-                resolve_initial_model(vault.as_deref(), Some(Arc::clone(&image_resolver)))
+                resolve_initial_model_with_catalog(
+                    vault.as_deref(),
+                    Some(Arc::clone(&image_resolver)),
+                    &boot_catalog,
+                )
             })
         } else {
-            resolve_initial_model(vault.as_deref(), Some(Arc::clone(&image_resolver)))
+            resolve_initial_model_with_catalog(
+                vault.as_deref(),
+                Some(Arc::clone(&image_resolver)),
+                &boot_catalog,
+            )
         };
 
     let model_slot = SharedModelSlot {
@@ -264,6 +280,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             data_dir: cli.data_dir.clone(),
             harness: Arc::clone(&harness),
             model_slot,
+            models_registry,
             builtin_tools,
             memories,
             graph,

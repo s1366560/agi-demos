@@ -10,6 +10,7 @@ pub mod broker;
 pub mod config;
 pub mod embeddings;
 pub mod error;
+pub mod models_dev;
 pub mod openai;
 pub mod sse;
 
@@ -26,6 +27,13 @@ pub use config::{
 };
 pub use embeddings::{EmbeddingApiFlavor, HttpEmbeddingClient, LocalHashEmbedder};
 pub use error::LlmErrorCode;
+pub use models_dev::{
+    find_env_key_for_provider, CanonicalModelEntry, CanonicalModelOffering,
+    ModelsDevCanonicalModel, ModelsDevCatalog, ModelsDevCost, ModelsDevLimit, ModelsDevModalities,
+    ModelsDevModel, ModelsDevModelProviderOverride, ModelsDevProvider, ModelsDevRegistry,
+    ModelsDevSyncStatus, ResolvedModelConfig, ResolvedProviderEndpoint,
+    DEFAULT_MODELS_DEV_BASE_URL,
+};
 pub use openai::{OpenAiCompatibleClient, OpenAiStreamAccumulator};
 pub use sse::{SseEvent, SseParser};
 
@@ -63,14 +71,13 @@ pub fn build_surface_model_with_media(
     }
 }
 
-/// Probe connectivity and list available models for OpenAI-compatible/Ollama endpoints.
+/// Probe connectivity and list available models for OpenAI-compatible/Ollama/Anthropic endpoints.
 pub async fn probe_provider_models(config: &LlmProviderConfig) -> CoreResult<Vec<String>> {
     match config.kind {
-        ProviderKind::Anthropic => Ok(vec![
-            "claude-sonnet-4-20250514".into(),
-            "claude-3-7-sonnet-20250219".into(),
-            "claude-3-5-haiku-20241022".into(),
-        ]),
+        ProviderKind::Anthropic => {
+            let client = AnthropicClient::new(config.clone())?;
+            client.list_models().await
+        }
         _ => {
             let client = OpenAiCompatibleClient::new(config.clone())?;
             client.list_models().await

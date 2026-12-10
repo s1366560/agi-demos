@@ -128,6 +128,22 @@ export function UnifiedSettingsAssembler({
             );
           }
 
+          if (section.settings_view?.renderer === 'client_module') {
+            const fullSettingsViewId = `${section.plugin_id}:${section.settings_view.id}`;
+            const SettingsViewComp = clientPluginRegistry.getSettingsView(fullSettingsViewId);
+            if (SettingsViewComp) {
+              return (
+                <SettingsViewComp
+                  key={section.plugin_id}
+                  sdk={sdk}
+                  section={section}
+                  onSave={handleSave}
+                  onRefreshAssembly={onRefreshAssembly}
+                />
+              );
+            }
+          }
+
           const ExtraActionComp = clientPluginRegistry.getSettingsAction(section.plugin_id);
 
           return (

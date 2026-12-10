@@ -147,10 +147,22 @@ impl OpenAiCompatibleClient {
     }
 
     fn endpoint_url(&self) -> String {
-        let base = self.config.base_url.trim_end_matches('/');
+        let base = self.config.base_url.trim().trim_end_matches('/');
         match self.config.kind {
-            ProviderKind::OpenAiResponses => format!("{base}/responses"),
-            _ => format!("{base}/chat/completions"),
+            ProviderKind::OpenAiResponses => {
+                if base.ends_with("/responses") {
+                    base.to_string()
+                } else {
+                    format!("{base}/responses")
+                }
+            }
+            _ => {
+                if base.ends_with("/chat/completions") {
+                    base.to_string()
+                } else {
+                    format!("{base}/chat/completions")
+                }
+            }
         }
     }
 }
