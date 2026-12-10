@@ -1,5 +1,22 @@
 # AGI Stack Desktop Profile — single-file SQLite + AES-GCM Vault + OS sandbox
 profile: desktop
+plugins:
+  - agistack.llm-router
+  - agistack.tools-workspace
+  - agistack.ptc-wasm
+  - agistack.agent-runtime
+  - agistack.plan-todo
+  - agistack.orchestration
+  - agistack.skills-rules
+  - agistack.workflows
+  - agistack.deliverables
+  - agistack.subagent-team
+  - agistack.memory-graph
+  - agistack.dev-workspace
+  - agistack.mcp
+  - agistack.lsp
+  - agistack.observability
+  - agistack.plugin-tools
 host:
   bind: "127.0.0.1:0"
   require_ipc_secret: true

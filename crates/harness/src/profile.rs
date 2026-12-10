@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub struct RuntimeProfileConfig {
     pub profile: String,
     #[serde(default)]
+    pub plugins: Vec<String>,
+    #[serde(default)]
     pub host: HostProfileSection,
     #[serde(default)]
     pub storage: StorageProfileSection,

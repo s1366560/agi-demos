@@ -20,8 +20,15 @@ use serde_json::Value;
 
 pub const ASK_USER_TOOL: &str = "ask_user";
 
-const MUTATING_TOOLS: &[&str] = &["write", "edit", "patch", "bash", "worktree"];
-const ELEVATED_TOOLS: &[&str] = &["bash", "worktree"];
+const MUTATING_TOOLS: &[&str] = &[
+    "write",
+    "edit",
+    "patch",
+    "bash",
+    "worktree",
+    "plugin_manager",
+];
+const ELEVATED_TOOLS: &[&str] = &["bash", "worktree", "plugin_manager"];
 
 /// Live permission tier controlling pre-execution tool gating.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

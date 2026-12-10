@@ -36,6 +36,7 @@ struct LoadedRule {
 #[derive(Clone, Default)]
 pub struct ProjectRulesCatalog {
     workspace_root: Arc<RwLock<Option<PathBuf>>>,
+    plugin_dirs: Arc<RwLock<std::collections::BTreeMap<String, PathBuf>>>,
     rules: Arc<RwLock<Vec<LoadedRule>>>,
 }
 
@@ -50,6 +51,7 @@ impl ProjectRulesCatalog {
     pub fn discover(workspace_root: &Path) -> Self {
         let catalog = Self {
             workspace_root: Arc::new(RwLock::new(Some(workspace_root.to_path_buf()))),
+            plugin_dirs: Arc::new(RwLock::new(std::collections::BTreeMap::new())),
             rules: Arc::new(RwLock::new(Vec::new())),
         };
         catalog.reload();
@@ -63,38 +65,79 @@ impl ProjectRulesCatalog {
         self.reload()
     }
 
+    /// Hot-mount a plugin's markdown rules directory.
+    pub fn register_plugin_dir(&self, plugin_id: &str, dir: PathBuf) -> usize {
+        if let Ok(mut guard) = self.plugin_dirs.write() {
+            guard.insert(plugin_id.to_string(), dir);
+        }
+        self.reload()
+    }
+
+    /// Hot-unmount a plugin's markdown rules directory.
+    pub fn unregister_plugin_dir(&self, plugin_id: &str) -> usize {
+        if let Ok(mut guard) = self.plugin_dirs.write() {
+            guard.remove(plugin_id);
+        }
+        self.reload()
+    }
+
     pub fn reload(&self) -> usize {
         let root_opt = self.workspace_root.read().ok().and_then(|g| g.clone());
-        let Some(root) = root_opt.as_deref() else {
-            return 0;
-        };
+        let plugin_dirs = self
+            .plugin_dirs
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
         let mut seen_canon = BTreeSet::<PathBuf>::new();
         let mut loaded = Vec::<LoadedRule>::new();
 
-        for rel in ["AGENTS.md", "CLAUDE.md"] {
-            try_load_rule(root, &root.join(rel), rel, &mut seen_canon, &mut loaded);
+        if let Some(root) = root_opt.as_deref() {
+            for rel in ["AGENTS.md", "CLAUDE.md"] {
+                try_load_rule(root, &root.join(rel), rel, &mut seen_canon, &mut loaded);
+            }
+
+            let rules_dir = root.join(".agistack").join("rules");
+            if let Ok(entries) = std::fs::read_dir(&rules_dir) {
+                let mut paths: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_file()
+                            && p.extension()
+                                .and_then(|s| s.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+                    })
+                    .collect();
+                paths.sort();
+                for p in paths {
+                    let rel = p
+                        .strip_prefix(root)
+                        .unwrap_or(&p)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    try_load_rule(root, &p, &rel, &mut seen_canon, &mut loaded);
+                }
+            }
         }
 
-        let rules_dir = root.join(".agistack").join("rules");
-        if let Ok(entries) = std::fs::read_dir(&rules_dir) {
-            let mut paths: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.is_file()
-                        && p.extension()
-                            .and_then(|s| s.to_str())
-                            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-                })
-                .collect();
-            paths.sort();
-            for p in paths {
-                let rel = p
-                    .strip_prefix(root)
-                    .unwrap_or(&p)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                try_load_rule(root, &p, &rel, &mut seen_canon, &mut loaded);
+        for (plugin_id, dir) in plugin_dirs {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                let mut paths: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_file()
+                            && p.extension()
+                                .and_then(|s| s.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+                    })
+                    .collect();
+                paths.sort();
+                for p in paths {
+                    let file_name = p.file_name().and_then(|s| s.to_str()).unwrap_or("rule.md");
+                    let rel = format!("plugin:{plugin_id}/{file_name}");
+                    try_load_rule(&dir, &p, &rel, &mut seen_canon, &mut loaded);
+                }
             }
         }
 

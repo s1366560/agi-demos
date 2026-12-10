@@ -95,6 +95,8 @@ impl Default for HarnessConfig {
                 "load_skill".into(),
                 "read_skill_resource".into(),
                 "session_search".into(),
+                "plugin_market".into(),
+                "runtime_inspect".into(),
             ],
         }
     }
@@ -121,6 +123,8 @@ pub(crate) struct BroadcastLoopHook {
     pub tx: broadcast::Sender<HarnessEvent>,
     pub goals: GoalService,
     pub skills: SkillCatalog,
+    pub event_bus: Option<agistack_runtime::HostEventBus>,
+    pub event_bus_only: bool,
     pub last_reminder_hash: Arc<Mutex<Option<String>>>,
     pub composite: Arc<CompositeToolHost>,
     pub coordination: Arc<CoordinationTools>,
@@ -135,32 +139,58 @@ impl LoopHookPort for BroadcastLoopHook {
     async fn on_before_model(
         &self,
         session: &mut SessionLog,
-        _turn: u32,
-        _step: u32,
+        turn: u32,
+        step: u32,
     ) -> CoreResult<()> {
         // Sync durable snapshot into CompositeToolHost for spill_read/grep authorization.
         self.composite.update_session_snapshot(session.clone());
 
-        // Emit change-only trailing `<system-reminder>` combining active Goal and
-        // enabled Skills index (keeps leading SystemMessage prefix 100% immutable
-        // for KV cache reuse).
+        // Emit change-only trailing `<system-reminder>` keeping leading SystemMessage
+        // immutable for KV cache reuse.
         let mut sections = Vec::new();
-        if let Some(goal) = self.goals.get_goal(&self.session_id) {
-            sections.push(format!(
-                "Active Goal: {}\nAcceptance Criteria: {}",
-                goal.title,
-                goal.acceptance_criteria.join("; ")
-            ));
-        }
-        if let Some(skill_index) = self.skills.render_index_reminder() {
-            let trimmed = skill_index
-                .trim()
-                .trim_start_matches("<system-reminder>")
-                .trim_end_matches("</system-reminder>")
-                .trim()
-                .to_string();
-            if !trimmed.is_empty() {
-                sections.push(trimmed);
+        if self.event_bus_only {
+            if let Some(bus) = &self.event_bus {
+                sections.extend(
+                    crate::event_bridge::collect_event_bus_prompt_sections(
+                        bus,
+                        &self.session_id,
+                        "runtime_reminder",
+                        turn,
+                        step,
+                    )
+                    .await,
+                );
+            }
+        } else {
+            if let Some(goal) = self.goals.get_goal(&self.session_id) {
+                sections.push(format!(
+                    "Active Goal: {}\nAcceptance Criteria: {}",
+                    goal.title,
+                    goal.acceptance_criteria.join("; ")
+                ));
+            }
+            if let Some(skill_index) = self.skills.render_index_reminder() {
+                let trimmed = skill_index
+                    .trim()
+                    .trim_start_matches("<system-reminder>")
+                    .trim_end_matches("</system-reminder>")
+                    .trim()
+                    .to_string();
+                if !trimmed.is_empty() {
+                    sections.push(trimmed);
+                }
+            }
+            if let Some(bus) = &self.event_bus {
+                sections.extend(
+                    crate::event_bridge::collect_event_bus_prompt_sections(
+                        bus,
+                        &self.session_id,
+                        "runtime_reminder",
+                        turn,
+                        step,
+                    )
+                    .await,
+                );
             }
         }
         if !sections.is_empty() {

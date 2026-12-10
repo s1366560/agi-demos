@@ -24,7 +24,7 @@ pub const TEAM_TASK_UPDATE_TOOL: &str = "team_task_update";
 pub const TEAM_TASK_LIST_TOOL: &str = "team_task_list";
 
 /// Outcome returned when `spawn_subagent` completes a child turn.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SubagentSpawnOutcome {
     pub child_session_id: String,
     pub preset_id: String,

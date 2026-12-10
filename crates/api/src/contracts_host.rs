@@ -1,0 +1,561 @@
+//! Host Admin, Identity (Tenants/Users/Memberships), Permissions, Event Bus,
+//! Dynamic Route Table, and UI Assembly wire contracts exported strictly via `ts-rs`.
+
+use agistack_plugins::{
+    PluginPermissionsUpdateResult, UiAssemblyCommand, UiAssemblySettingsSection, UiAssemblySlot,
+    UiAssemblySnapshot, UiAssemblyView,
+};
+use agistack_runtime::{
+    CatalogPermissionEntry, EventAuditEntry, PluginRouteSpec, PluginUiCommandSpec,
+    PluginUiRenderer, PluginUiSlotSpec, PluginUiViewSpec, PrincipalContext, RegisteredRouteInfo,
+    RouteAuthMode, SecurityAuditRecord, SettingsScope, TopicCatalogEntry, TopicKind,
+};
+use agistack_vault_auth::{ApiKeySummary, TenantMembershipRecord, TenantRecord, UserRecord};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PrincipalDto {
+    pub tenant_id: String,
+    pub user_id: String,
+    pub email: String,
+    pub role: String,
+    pub permissions: Vec<String>,
+    pub auth_method: String,
+}
+
+impl From<PrincipalContext> for PrincipalDto {
+    fn from(p: PrincipalContext) -> Self {
+        Self {
+            tenant_id: p.tenant_id,
+            user_id: p.user_id,
+            email: p.email,
+            role: p.role,
+            permissions: p.permissions.into_iter().collect(),
+            auth_method: p.auth_method,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct TenantDto {
+    pub id: String,
+    pub name: String,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+}
+
+impl From<TenantRecord> for TenantDto {
+    fn from(r: TenantRecord) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            created_at_ms: r.created_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct CreateTenantRequest {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct UserDto {
+    pub id: String,
+    pub email: String,
+    pub display_name: String,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+}
+
+impl From<UserRecord> for UserDto {
+    fn from(r: UserRecord) -> Self {
+        Self {
+            id: r.id,
+            email: r.email,
+            display_name: r.display_name,
+            created_at_ms: r.created_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct CreateUserRequest {
+    pub email: String,
+    pub display_name: String,
+    pub password: String,
+    pub tenant_id: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct MembershipDto {
+    pub tenant_id: String,
+    pub user_id: String,
+    pub email: String,
+    pub role: String,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+}
+
+impl From<TenantMembershipRecord> for MembershipDto {
+    fn from(r: TenantMembershipRecord) -> Self {
+        Self {
+            tenant_id: r.tenant_id,
+            user_id: r.user_id,
+            email: r.email,
+            role: r.role.as_str().to_string(),
+            created_at_ms: r.created_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct AssignMembershipRequest {
+    pub user_id: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct ApiKeySummaryDto {
+    pub id: String,
+    pub tenant_id: String,
+    pub user_id: String,
+    pub label: String,
+    pub key_prefix: String,
+    pub role: String,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+}
+
+impl From<ApiKeySummary> for ApiKeySummaryDto {
+    fn from(k: ApiKeySummary) -> Self {
+        Self {
+            id: k.id,
+            tenant_id: k.tenant_id,
+            user_id: k.user_id,
+            label: k.label,
+            key_prefix: k.key_prefix,
+            role: k.role.as_str().to_string(),
+            created_at_ms: k.created_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PermissionCatalogDto {
+    pub id: String,
+    pub owner: String,
+    pub description: String,
+    pub default_roles: Vec<String>,
+}
+
+impl From<CatalogPermissionEntry> for PermissionCatalogDto {
+    fn from(e: CatalogPermissionEntry) -> Self {
+        Self {
+            id: e.id,
+            owner: e.owner,
+            description: e.description,
+            default_roles: e.default_roles,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct SecurityAuditDto {
+    #[ts(type = "number")]
+    pub seq: u64,
+    pub plugin_id: String,
+    pub tenant_id: String,
+    pub capability: String,
+    pub allowed: bool,
+    pub reason: String,
+}
+
+impl From<SecurityAuditRecord> for SecurityAuditDto {
+    fn from(r: SecurityAuditRecord) -> Self {
+        Self {
+            seq: r.seq,
+            plugin_id: r.plugin_id,
+            tenant_id: r.tenant_id,
+            capability: r.capability,
+            allowed: r.allowed,
+            reason: r.reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct UpdatePluginPermissionsRequest {
+    pub granted_permissions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct UpdatePluginPermissionsResponse {
+    pub plugin_id: String,
+    pub granted_permissions: Vec<String>,
+    pub reloaded: bool,
+}
+
+impl From<PluginPermissionsUpdateResult> for UpdatePluginPermissionsResponse {
+    fn from(r: PluginPermissionsUpdateResult) -> Self {
+        Self {
+            plugin_id: r.plugin_id,
+            granted_permissions: r.granted_permissions,
+            reloaded: r.reloaded,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct EventCatalogDto {
+    pub topic: String,
+    pub kind: String,
+    pub owner_plugin: String,
+    pub description: String,
+    #[ts(type = "Record<string, unknown> | null")]
+    pub schema: Option<Value>,
+}
+
+impl From<TopicCatalogEntry> for EventCatalogDto {
+    fn from(e: TopicCatalogEntry) -> Self {
+        Self {
+            topic: e.topic,
+            kind: format_topic_kind(e.kind).to_string(),
+            owner_plugin: e.owner_plugin,
+            description: e.description,
+            schema: e.schema,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct EventAuditDto {
+    #[ts(type = "number")]
+    pub seq: u64,
+    pub event_id: String,
+    pub topic: String,
+    pub kind: String,
+    pub source_plugin: String,
+    pub tenant_id: String,
+    pub user_id: String,
+    pub delivered_count: usize,
+    pub error: Option<String>,
+    pub payload_preview: String,
+}
+
+impl From<EventAuditEntry> for EventAuditDto {
+    fn from(e: EventAuditEntry) -> Self {
+        Self {
+            seq: e.seq,
+            event_id: e.event_id,
+            topic: e.topic,
+            kind: format_topic_kind(e.kind).to_string(),
+            source_plugin: e.source_plugin,
+            tenant_id: e.tenant_id,
+            user_id: e.user_id,
+            delivered_count: e.delivered_count,
+            error: e.error,
+            payload_preview: e.payload_preview,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PublishEventRequest {
+    pub topic: String,
+    #[ts(type = "Record<string, unknown>")]
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct RegisteredRouteDto {
+    pub plugin_id: String,
+    pub method: String,
+    pub relative_path: String,
+    pub full_path: String,
+    pub auth: String,
+    pub permission: Option<String>,
+    pub description: String,
+}
+
+impl From<RegisteredRouteInfo> for RegisteredRouteDto {
+    fn from(r: RegisteredRouteInfo) -> Self {
+        Self {
+            plugin_id: r.plugin_id,
+            method: r.method,
+            relative_path: r.relative_path,
+            full_path: r.full_path,
+            auth: format_auth_mode(r.auth).to_string(),
+            permission: r.permission,
+            description: r.description,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PluginRouteSpecDto {
+    pub method: String,
+    pub path: String,
+    pub auth: String,
+    pub permission: Option<String>,
+    pub description: String,
+}
+
+impl From<PluginRouteSpec> for PluginRouteSpecDto {
+    fn from(r: PluginRouteSpec) -> Self {
+        Self {
+            method: r.method,
+            path: r.path,
+            auth: format_auth_mode(r.auth).to_string(),
+            permission: r.permission,
+            description: r.description,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PluginUiViewDto {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub icon: String,
+    pub nav_group: String,
+    pub order: i32,
+    pub renderer: String,
+    pub entry: Option<String>,
+    #[ts(type = "Record<string, unknown> | null")]
+    pub declarative_spec: Option<Value>,
+}
+
+impl From<PluginUiViewSpec> for PluginUiViewDto {
+    fn from(v: PluginUiViewSpec) -> Self {
+        Self {
+            id: v.id,
+            title: v.title,
+            description: v.description,
+            icon: v.icon,
+            nav_group: v.nav_group,
+            order: v.order,
+            renderer: format_renderer(v.renderer).to_string(),
+            entry: v.entry,
+            declarative_spec: v.declarative_spec,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PluginUiCommandDto {
+    pub id: String,
+    pub title: String,
+    pub keywords: Vec<String>,
+    pub view_id: Option<String>,
+    pub event_topic: Option<String>,
+}
+
+impl From<PluginUiCommandSpec> for PluginUiCommandDto {
+    fn from(c: PluginUiCommandSpec) -> Self {
+        Self {
+            id: c.id,
+            title: c.title,
+            keywords: c.keywords,
+            view_id: c.view_id,
+            event_topic: c.event_topic,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct UiAssemblyViewDto {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub full_view_id: String,
+    pub view: PluginUiViewDto,
+    pub asset_url: Option<String>,
+}
+
+impl From<UiAssemblyView> for UiAssemblyViewDto {
+    fn from(v: UiAssemblyView) -> Self {
+        Self {
+            plugin_id: v.plugin_id,
+            plugin_name: v.plugin_name,
+            full_view_id: v.full_view_id,
+            view: v.view.into(),
+            asset_url: v.asset_url,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct UiAssemblySlotDto {
+    pub plugin_id: String,
+    pub slot: String,
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub order: i32,
+    pub badge: Option<String>,
+    pub renderer: String,
+    pub action_view: Option<String>,
+    pub action_event: Option<String>,
+}
+
+impl From<UiAssemblySlot> for UiAssemblySlotDto {
+    fn from(s: UiAssemblySlot) -> Self {
+        Self {
+            plugin_id: s.plugin_id,
+            slot: s.slot.slot,
+            id: s.slot.id,
+            title: s.slot.title,
+            description: s.slot.description,
+            order: s.slot.order,
+            badge: s.slot.badge,
+            renderer: format_renderer(s.slot.renderer).to_string(),
+            action_view: s.slot.action_view,
+            action_event: s.slot.action_event,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct UiAssemblyCommandDto {
+    pub plugin_id: String,
+    pub command: PluginUiCommandDto,
+}
+
+impl From<UiAssemblyCommand> for UiAssemblyCommandDto {
+    fn from(c: UiAssemblyCommand) -> Self {
+        Self {
+            plugin_id: c.plugin_id,
+            command: c.command.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct UiAssemblySettingsSectionDto {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub description: String,
+    pub scope: String,
+    #[ts(type = "Record<string, unknown> | null")]
+    pub schema: Option<Value>,
+    #[ts(type = "Record<string, unknown>")]
+    pub ui_schema: Value,
+    pub secret_fields: Vec<String>,
+    #[ts(type = "Record<string, unknown>")]
+    pub value: Value,
+    pub settings_view: Option<PluginUiViewDto>,
+    pub settings_asset_url: Option<String>,
+}
+
+impl From<UiAssemblySettingsSection> for UiAssemblySettingsSectionDto {
+    fn from(s: UiAssemblySettingsSection) -> Self {
+        Self {
+            plugin_id: s.plugin_id,
+            plugin_name: s.plugin_name,
+            description: s.description,
+            scope: format_settings_scope(s.scope).to_string(),
+            schema: s.schema,
+            ui_schema: s.ui_schema,
+            secret_fields: s.secret_fields,
+            value: s.value,
+            settings_view: s.settings_view.map(Into::into),
+            settings_asset_url: s.settings_asset_url,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct UiAssemblyDto {
+    pub active_plugins: Vec<String>,
+    pub views: Vec<UiAssemblyViewDto>,
+    pub slots: Vec<UiAssemblySlotDto>,
+    pub commands: Vec<UiAssemblyCommandDto>,
+    pub settings_sections: Vec<UiAssemblySettingsSectionDto>,
+}
+
+impl From<UiAssemblySnapshot> for UiAssemblyDto {
+    fn from(s: UiAssemblySnapshot) -> Self {
+        Self {
+            active_plugins: s.active_plugins,
+            views: s.views.into_iter().map(Into::into).collect(),
+            slots: s.slots.into_iter().map(Into::into).collect(),
+            commands: s.commands.into_iter().map(Into::into).collect(),
+            settings_sections: s.settings_sections.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+pub fn format_topic_kind(k: TopicKind) -> &'static str {
+    match k {
+        TopicKind::Publish => "publish",
+        TopicKind::Subscribe => "subscribe",
+        TopicKind::RequestReply => "request_reply",
+        TopicKind::Intercept => "intercept",
+    }
+}
+
+pub fn format_auth_mode(m: RouteAuthMode) -> &'static str {
+    match m {
+        RouteAuthMode::Required => "required",
+        RouteAuthMode::Optional => "optional",
+        RouteAuthMode::Public => "public",
+    }
+}
+
+pub fn format_renderer(r: PluginUiRenderer) -> &'static str {
+    match r {
+        PluginUiRenderer::ClientModule => "client_module",
+        PluginUiRenderer::SandboxIframe => "sandbox_iframe",
+        PluginUiRenderer::Declarative => "declarative",
+    }
+}
+
+pub fn format_settings_scope(s: SettingsScope) -> &'static str {
+    match s {
+        SettingsScope::Global => "global",
+        SettingsScope::Tenant => "tenant",
+        SettingsScope::User => "user",
+        SettingsScope::Workspace => "workspace",
+    }
+}
+
+pub fn format_ui_slot(s: PluginUiSlotSpec) -> crate::contracts_plugins::UiSlotContributionDto {
+    crate::contracts_plugins::UiSlotContributionDto {
+        slot: s.slot,
+        id: s.id,
+        title: s.title,
+        description: s.description,
+        order: s.order,
+        badge: s.badge,
+        action_tab: s.action_view,
+    }
+}

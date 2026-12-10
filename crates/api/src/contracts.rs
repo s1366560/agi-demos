@@ -12,7 +12,6 @@ use agistack_core::agent::session::{
 };
 use agistack_core::agent::tool_pipeline::ToolCardView;
 use agistack_core::model::{GraphEntity, Memory, Relationship};
-use agistack_harness::{AgentPreset, HarnessEvent};
 use agistack_runtime::{ScheduledTriggerInfo, SettingsNamespaceSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,6 +24,7 @@ pub struct HealthResponse {
     pub profile: String,
     pub version: String,
     pub active_seams: Vec<String>,
+    pub active_plugins: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -32,12 +32,15 @@ pub struct HealthResponse {
 pub struct AuthLoginRequest {
     pub email: String,
     pub password: String,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct AuthLoginResponse {
     pub token: String,
+    pub user_id: String,
     pub email: String,
     pub tenant_id: String,
     pub role: String,
@@ -53,20 +56,6 @@ pub struct PresetSummaryDto {
     pub max_iterations: u32,
     pub can_spawn: bool,
     pub allowed_tools: Vec<String>,
-}
-
-impl From<&AgentPreset> for PresetSummaryDto {
-    fn from(p: &AgentPreset) -> Self {
-        Self {
-            id: p.id.clone(),
-            name: p.name.clone(),
-            display_name: p.display_name.clone(),
-            model: p.model.clone(),
-            max_iterations: p.max_iterations,
-            can_spawn: p.can_spawn,
-            allowed_tools: p.allowed_tools.clone(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -474,28 +463,6 @@ pub enum ServerWireFrame {
     },
 }
 
-impl From<&HarnessEvent> for ServerWireFrame {
-    fn from(ev: &HarnessEvent) -> Self {
-        match ev {
-            HarnessEvent::SessionEvent { session_id, event } => Self::SessionEvent {
-                session_id: session_id.clone(),
-                event: SessionEventDto::from(event),
-            },
-            HarnessEvent::StreamFrame { session_id, frame } => Self::StreamFrame {
-                session_id: session_id.clone(),
-                frame: StreamFrameDto::from(frame),
-            },
-            HarnessEvent::Projection {
-                session_id,
-                snapshot,
-            } => Self::Projection {
-                session_id: session_id.clone(),
-                snapshot: SessionSnapshotDto::from(snapshot),
-            },
-        }
-    }
-}
-
 /// Canonical WebSocket client-to-server commands.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
@@ -538,21 +505,6 @@ pub struct PendingApprovalDto {
     pub options: Vec<String>,
     #[ts(type = "number")]
     pub created_at_ms: i64,
-}
-
-impl From<agistack_harness::PendingApproval> for PendingApprovalDto {
-    fn from(a: agistack_harness::PendingApproval) -> Self {
-        Self {
-            call_id: a.call_id,
-            session_id: a.session_id,
-            tool_name: a.tool_name,
-            kind: a.kind,
-            reason: a.reason,
-            raw_arguments: a.raw_arguments,
-            options: a.options,
-            created_at_ms: a.created_at_ms,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -1,5 +1,21 @@
 # AGI Stack Cloud Profile — multi-tenant server deployment
 profile: cloud
+plugins:
+  - agistack.llm-router
+  - agistack.tools-workspace
+  - agistack.ptc-wasm
+  - agistack.agent-runtime
+  - agistack.plan-todo
+  - agistack.orchestration
+  - agistack.skills-rules
+  - agistack.workflows
+  - agistack.deliverables
+  - agistack.subagent-team
+  - agistack.memory-graph
+  - agistack.dev-workspace
+  - agistack.mcp
+  - agistack.observability
+  - agistack.plugin-tools
 host:
   bind: "0.0.0.0:8000"
   cors_origins:

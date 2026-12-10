@@ -1,0 +1,335 @@
+//! Inspection, market search, compatibility exemptions, log queries, and
+//! runtime diagnostics routines for [`PluginManager`].
+
+use std::collections::BTreeMap;
+
+use agistack_runtime::{FiberState, PluginManifestV2};
+use chrono::Utc;
+use serde_json::json;
+
+use crate::builtin_catalog::find_curated_plugin;
+use crate::diagnostics::{check_dir_writable, IndexHealthCheck, PluginDiagnosticsReport};
+use crate::fiber_bridge::PluginInspectResult;
+use crate::log_store::{PluginLogEntry, PluginLogQuery};
+use crate::manager::PluginManager;
+use crate::manager_install::resolve_local_path;
+use crate::manifest::{
+    current_host_platform, load_package_manifest, parse_manifest_value, verify_package_entries,
+    CompatibilityExemption, AGISTACK_PLUGIN_API_VERSION,
+};
+use crate::market::{
+    read_package_readme, MarketIndexConfig, MarketIndexKind, MarketSearchQuery,
+    MarketSearchResponse, MarketVersionEntry,
+};
+
+impl PluginManager {
+    pub async fn inspect_spec(&self, spec: &str) -> Result<PluginInspectResult, String> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return Err("plugin spec must not be empty".into());
+        }
+
+        // 1. Check installed disk package by ID.
+        if let Some(pkg) = self
+            .packages
+            .read()
+            .ok()
+            .and_then(|g| g.get(trimmed).cloned())
+        {
+            let entry_check = verify_package_entries(&pkg.dir, &pkg.manifest);
+            return Ok(self.inspect_from_manifest(
+                &pkg.manifest,
+                pkg.readme,
+                entry_check,
+                true,
+                Some(pkg.manifest.version.clone()),
+            ));
+        }
+
+        // 2. Check packaged native_module factory by ID.
+        if let Some(factory) = self
+            .native_factories
+            .read()
+            .ok()
+            .and_then(|g| g.get(trimmed).cloned())
+        {
+            let manifest = factory.manifest();
+            return Ok(self.inspect_from_manifest(
+                &manifest,
+                factory.readme_markdown(),
+                Ok(()),
+                true,
+                Some(manifest.version.clone()),
+            ));
+        }
+
+        // 3. Check local filesystem path (`file:/path` or existing directory).
+        if let Some(local_path) = resolve_local_path(trimmed) {
+            let manifest = load_package_manifest(&local_path)?;
+            let entry_check = verify_package_entries(&local_path, &manifest);
+            let readme = read_package_readme(&local_path);
+            let inst_v = self.manifest_for(&manifest.id).map(|m| m.version);
+            return Ok(self.inspect_from_manifest(
+                &manifest,
+                readme,
+                entry_check,
+                inst_v.is_some(),
+                inst_v,
+            ));
+        }
+
+        // 4. Check official curated catalog.
+        if let Some(curated) = find_curated_plugin(trimmed) {
+            let manifest = parse_manifest_value(curated.manifest_json)?;
+            let inst_v = self.manifest_for(&manifest.id).map(|m| m.version);
+            return Ok(self.inspect_from_manifest(
+                &manifest,
+                Some(curated.readme_markdown),
+                Ok(()),
+                inst_v.is_some(),
+                inst_v,
+            ));
+        }
+
+        Err(format!("plugin or package path '{spec}' not found"))
+    }
+
+    fn inspect_from_manifest(
+        &self,
+        manifest: &PluginManifestV2,
+        readme_markdown: Option<String>,
+        entry_check: Result<(), String>,
+        installed: bool,
+        installed_version: Option<String>,
+    ) -> PluginInspectResult {
+        PluginInspectResult {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            description: manifest.description.clone(),
+            kind: manifest.runtime.kind,
+            author: manifest.author.clone(),
+            category: manifest.category.clone(),
+            engine_range: manifest.compatibility.host_api.clone(),
+            platforms: manifest.compatibility.platforms.clone(),
+            provides: manifest.provides.clone(),
+            dependencies: manifest.required_dependency_targets(),
+            permissions_required: manifest.permissions.required.clone(),
+            declared_permissions: manifest.permissions.declares.clone(),
+            declared_tools: manifest
+                .runtime
+                .tools
+                .iter()
+                .map(|t| t.name.clone())
+                .collect(),
+            declared_routes: manifest.routes.clone(),
+            declared_ui_views: manifest.ui.views.clone(),
+            declared_ui_slots: manifest.ui.slots.clone(),
+            has_skills: manifest.assets.skills_dir.is_some(),
+            has_workflows: manifest.assets.workflows_dir.is_some(),
+            has_rules: manifest.assets.rules_dir.is_some(),
+            has_ui_assets: manifest.assets.ui_dir.is_some(),
+            entries_valid: entry_check.is_ok(),
+            entry_error: entry_check.err(),
+            compatibility: self.evaluate_manifest_compat(manifest),
+            installed,
+            installed_version,
+            readme_markdown,
+            config_schema: manifest.settings.schema.clone(),
+        }
+    }
+
+    pub async fn search_market(&self, query: &MarketSearchQuery) -> MarketSearchResponse {
+        let installed: BTreeMap<String, String> = self
+            .packages
+            .read()
+            .map(|g| {
+                g.iter()
+                    .map(|(k, v)| (k.clone(), v.manifest.version.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let compat = self
+            .compatibility
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        self.market.search(query, &installed, &compat).await
+    }
+
+    pub async fn market_versions(
+        &self,
+        plugin_id: &str,
+    ) -> Result<Vec<MarketVersionEntry>, String> {
+        self.market.versions_for(plugin_id).await
+    }
+
+    pub fn list_indexes(&self) -> Vec<MarketIndexConfig> {
+        self.market.list_indexes()
+    }
+
+    pub fn replace_indexes(
+        &self,
+        next: Vec<MarketIndexConfig>,
+    ) -> Result<Vec<MarketIndexConfig>, String> {
+        let saved = self.market.replace_indexes(next)?;
+        self.logs.record(
+            "info",
+            "market",
+            None,
+            None,
+            format!("Updated market indexes ({} configured)", saved.len()),
+            json!({}),
+        );
+        Ok(saved)
+    }
+
+    pub fn list_exemptions(&self) -> Vec<CompatibilityExemption> {
+        self.compatibility
+            .read()
+            .map(|g| g.exemptions.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn set_exemption(
+        &self,
+        plugin_id: &str,
+        allowed_version: &str,
+        accept_risk: bool,
+        reason: &str,
+    ) -> Result<CompatibilityExemption, String> {
+        if !accept_risk {
+            return Err(
+                "granting a compatibility exemption strictly requires accept_risk=true".into(),
+            );
+        }
+        let ex = CompatibilityExemption {
+            plugin_id: plugin_id.to_string(),
+            allowed_version: allowed_version.to_string(),
+            reason: if reason.trim().is_empty() {
+                "operator accepted compatibility risk".to_string()
+            } else {
+                reason.trim().to_string()
+            },
+            granted_at_ms: Utc::now().timestamp_millis(),
+        };
+        if let Ok(mut guard) = self.compatibility.write() {
+            guard.exemptions.insert(plugin_id.to_string(), ex.clone());
+            guard.save(&self.compat_path)?;
+        }
+        self.logs.record(
+            "warn",
+            "compatibility",
+            Some(plugin_id),
+            None,
+            format!(
+                "Granted risk exemption for '{plugin_id}' v{allowed_version}: {}",
+                ex.reason
+            ),
+            json!({ "allowed_version": allowed_version }),
+        );
+        Ok(ex)
+    }
+
+    pub fn revoke_exemption(&self, plugin_id: &str) -> Result<bool, String> {
+        let removed = if let Ok(mut guard) = self.compatibility.write() {
+            let existed = guard.exemptions.remove(plugin_id).is_some();
+            if existed {
+                guard.save(&self.compat_path)?;
+            }
+            existed
+        } else {
+            false
+        };
+        if removed {
+            self.logs.record(
+                "info",
+                "compatibility",
+                Some(plugin_id),
+                None,
+                format!("Revoked compatibility exemption for '{plugin_id}'"),
+                json!({}),
+            );
+        }
+        Ok(removed)
+    }
+
+    pub fn query_logs(&self, q: &PluginLogQuery) -> Vec<PluginLogEntry> {
+        self.logs.query(q)
+    }
+
+    pub fn clear_logs(&self) -> Result<(), String> {
+        self.logs.clear();
+        Ok(())
+    }
+
+    pub async fn diagnostics(&self) -> PluginDiagnosticsReport {
+        let fibers = self.kernel.context().list_fibers();
+        let active_fibers_count = fibers
+            .iter()
+            .filter(|f| f.state == FiberState::Active)
+            .count();
+        let active_seams_count = self.kernel.context().active_seams().len();
+        let installed_packages_count = self.packages.read().map(|g| g.len()).unwrap_or(0);
+        let profile_dir_writable = check_dir_writable(&self.profile_dir);
+
+        let all_indexes = self.market.list_indexes();
+        let enabled_indexes_count = all_indexes.iter().filter(|i| i.enabled).count();
+        let mut index_checks = Vec::new();
+        for idx in all_indexes {
+            if !idx.enabled {
+                continue;
+            }
+            match idx.kind {
+                MarketIndexKind::Builtin => index_checks.push(IndexHealthCheck {
+                    id: idx.id,
+                    name: idx.name,
+                    url: idx.url,
+                    enabled: idx.enabled,
+                    ok: true,
+                    message: "embedded curated catalog ready".into(),
+                }),
+                MarketIndexKind::DshV1 | MarketIndexKind::DshHubApi => {
+                    let res = reqwest::Client::builder()
+                        .timeout(std::time::Duration::from_secs(4))
+                        .build()
+                        .ok();
+                    let (ok, message) = if let Some(client) = res {
+                        match client.get(&idx.url).send().await {
+                            Ok(resp) if resp.status().is_success() => {
+                                (true, format!("HTTP {}", resp.status().as_u16()))
+                            }
+                            Ok(resp) => (false, format!("HTTP {}", resp.status().as_u16())),
+                            Err(err) => (false, format!("unreachable: {err}")),
+                        }
+                    } else {
+                        (false, "http client unavailable".into())
+                    };
+                    index_checks.push(IndexHealthCheck {
+                        id: idx.id,
+                        name: idx.name,
+                        url: idx.url,
+                        enabled: idx.enabled,
+                        ok,
+                        message,
+                    });
+                }
+            }
+        }
+
+        PluginDiagnosticsReport {
+            profile: self.profile_name.clone(),
+            host_api_version: AGISTACK_PLUGIN_API_VERSION.to_string(),
+            platform: current_host_platform().to_string(),
+            profile_dir: self.profile_dir.to_string_lossy().to_string(),
+            profile_dir_writable,
+            wasm_ptc_ready: true,
+            active_fibers_count,
+            active_seams_count,
+            installed_packages_count,
+            enabled_indexes_count,
+            pending_restarts: self.pending_restarts(),
+            index_checks,
+        }
+    }
+}

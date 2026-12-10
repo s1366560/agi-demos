@@ -324,8 +324,8 @@ impl WorkflowExecutorPort for HarnessRuntime {
             .ok_or_else(|| CoreError::Tool("PTC WASM runtime is not configured".into()))?;
         let session = self.load_session(session_id).await?;
         let mut composite = CompositeToolHost::new(session_id, session, Arc::clone(&self.pipeline));
-        for provider in &self.tool_providers {
-            composite = composite.with_provider(Arc::clone(provider));
+        for provider in self.all_tool_providers() {
+            composite = composite.with_provider(provider);
         }
         if let Some(spill) = &self.spill {
             composite = composite.with_spill(Arc::clone(spill));

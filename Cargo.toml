@@ -20,6 +20,7 @@ members = [
     "crates/adapters-mem",
     "crates/adapters-browser",
     "crates/adapters-cua",
+    "crates/plugins",
     "crates/api",
     "apps/execd",
     "apps/host",

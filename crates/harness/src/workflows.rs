@@ -88,6 +88,8 @@ pub trait WorkflowExecutorPort: Send + Sync {
 #[derive(Default)]
 struct WorkflowState {
     workspace_root: Option<std::path::PathBuf>,
+    plugin_dirs: BTreeMap<String, std::path::PathBuf>,
+    plugin_workflow_ids: BTreeMap<String, Vec<String>>,
     defs: BTreeMap<String, WorkflowDefinition>,
     runs: Vec<WorkflowRunResult>,
     persistence: Option<Arc<dyn crate::state_ports::StatePersistencePort>>,
@@ -120,6 +122,27 @@ impl WorkflowService {
         self.reload()
     }
 
+    /// Hot-mount a plugin's workflows directory.
+    pub fn register_plugin_dir(&self, plugin_id: &str, dir: std::path::PathBuf) -> usize {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.plugin_dirs.insert(plugin_id.to_string(), dir);
+        }
+        self.reload()
+    }
+
+    /// Hot-unmount a plugin's workflows directory and remove its workflow definitions.
+    pub fn unregister_plugin_dir(&self, plugin_id: &str) -> usize {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.plugin_dirs.remove(plugin_id);
+            if let Some(ids) = guard.plugin_workflow_ids.remove(plugin_id) {
+                for id in ids {
+                    guard.defs.remove(&id);
+                }
+            }
+        }
+        self.reload()
+    }
+
     pub fn attach_persistence(
         &self,
         store: Arc<dyn crate::state_ports::StatePersistencePort>,
@@ -136,33 +159,38 @@ impl WorkflowService {
         Ok(())
     }
 
-    /// Re-scan `.agents/workflows/*.{yaml,yml,json}` live while retaining
-    /// dynamically registered/persisted definitions.
+    /// Re-scan plugin workflow dirs and `.agents/workflows/*.{yaml,yml,json}` live
+    /// while retaining dynamically registered/persisted definitions.
     pub fn reload(&self) -> usize {
-        let root = self
+        let (root, plugin_dirs) = self
             .inner
             .read()
             .ok()
-            .and_then(|g| g.workspace_root.clone());
+            .map(|g| (g.workspace_root.clone(), g.plugin_dirs.clone()))
+            .unwrap_or((None, BTreeMap::new()));
+
+        for (plugin_id, dir) in plugin_dirs {
+            let loaded = load_workflows_from_dir(&dir);
+            if let Ok(mut guard) = self.inner.write() {
+                if let Some(old_ids) = guard.plugin_workflow_ids.remove(&plugin_id) {
+                    for old in old_ids {
+                        guard.defs.remove(&old);
+                    }
+                }
+                let mut new_ids = Vec::new();
+                for def in loaded {
+                    new_ids.push(def.id.clone());
+                    guard.defs.insert(def.id.clone(), def);
+                }
+                guard.plugin_workflow_ids.insert(plugin_id, new_ids);
+            }
+        }
+
         if let Some(ws) = root {
             let dir = ws.join(".agents").join("workflows");
-            if let Ok(entries) = std::fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    let ext = path
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
-                    if matches!(ext.as_str(), "yaml" | "yml" | "json") {
-                        if let Ok(raw) = std::fs::read_to_string(&path) {
-                            if let Ok(def) = serde_yaml::from_str::<WorkflowDefinition>(&raw) {
-                                if let Ok(mut guard) = self.inner.write() {
-                                    guard.defs.insert(def.id.clone(), def);
-                                }
-                            }
-                        }
-                    }
+            for def in load_workflows_from_dir(&dir) {
+                if let Ok(mut guard) = self.inner.write() {
+                    guard.defs.insert(def.id.clone(), def);
                 }
             }
         }
@@ -245,6 +273,30 @@ impl WorkflowService {
 
         Ok(result)
     }
+}
+
+fn load_workflows_from_dir(dir: &Path) -> Vec<WorkflowDefinition> {
+    let mut loaded = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return loaded;
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "yaml" | "yml" | "json") {
+            if let Ok(raw) = std::fs::read_to_string(&path) {
+                if let Ok(def) = serde_yaml::from_str::<WorkflowDefinition>(&raw) {
+                    loaded.push(def);
+                }
+            }
+        }
+    }
+    loaded
 }
 
 fn execute_step<'a>(

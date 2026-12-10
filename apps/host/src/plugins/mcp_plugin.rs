@@ -1,0 +1,501 @@
+//! Zero-privilege `agistack.mcp` plugin:
+//! Concurrent multiplexed stdio, Streamable HTTP, and WebSocket MCP client manager
+//! with `mcp.server.{connect,disconnect}` EventBus handlers and `/api/v1/p/agistack.mcp/*`.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use agistack_core::ports::ToolHost;
+use agistack_harness::event_contracts::{
+    TOPIC_MCP_CONNECT, TOPIC_MCP_DISCONNECT, TOPIC_TOOLS_CATALOG,
+};
+use agistack_harness::{build_execd_mcp_config, ExecdMountSpec, ExecdTransportMode};
+use agistack_mcp::{McpManager, McpServerConfig, McpTransportConfig};
+use agistack_plugins::PluginFactory;
+use agistack_runtime::{
+    route_handler, EventHandleSpec, EventInterceptSpec, PluginHttpResponse, PluginManifestV2,
+    PluginRouteSpec, PluginRuntimeKind, PluginUiRenderer, PluginUiViewSpec, RouteAuthMode,
+    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+};
+use async_trait::async_trait;
+use serde_json::{json, Value};
+
+pub const MCP_PLUGIN_ID: &str = "agistack.mcp";
+
+pub struct McpClientPlugin {
+    manager: Arc<McpManager>,
+}
+
+impl McpClientPlugin {
+    pub fn new(config_file: PathBuf) -> Self {
+        Self {
+            manager: Arc::new(McpManager::new().with_config_file(config_file)),
+        }
+    }
+
+    pub fn build_manifest() -> PluginManifestV2 {
+        let mut m = PluginManifestV2::new(
+            MCP_PLUGIN_ID,
+            "MCP Client Manager",
+            env!("CARGO_PKG_VERSION"),
+            PluginRuntimeKind::NativeModule,
+        );
+        m.description =
+            "Concurrent multiplexed stdio, Streamable HTTP, and WebSocket MCP server client."
+                .into();
+        m.category = "integrations".into();
+        m.provides = vec!["capability:mcp".into()];
+        m.permissions.required = vec![
+            format!("event:intercept:{TOPIC_TOOLS_CATALOG}"),
+            "event:handle:tools.invoke.mcp__*".into(),
+            format!("event:handle:{TOPIC_MCP_CONNECT}"),
+            format!("event:handle:{TOPIC_MCP_DISCONNECT}"),
+            "route:register:/servers*".into(),
+            "route:register:/execd/*".into(),
+            "ui:view".into(),
+        ];
+        m.events.intercepts = vec![EventInterceptSpec {
+            topic: TOPIC_TOOLS_CATALOG.into(),
+            priority: 35,
+            description: "Advertise live connected MCP server tools".into(),
+        }];
+        m.events.handles = vec![
+            EventHandleSpec {
+                topic: "tools.invoke.mcp__*".into(),
+                description: "Dispatch namespaced MCP tool invocations".into(),
+                input_schema: None,
+                output_schema: None,
+            },
+            EventHandleSpec {
+                topic: TOPIC_MCP_CONNECT.into(),
+                description: "Connect an MCP server on behalf of an external MCP plugin".into(),
+                input_schema: None,
+                output_schema: None,
+            },
+            EventHandleSpec {
+                topic: TOPIC_MCP_DISCONNECT.into(),
+                description: "Disconnect an MCP server on plugin unload".into(),
+                input_schema: None,
+                output_schema: None,
+            },
+        ];
+        let route = |method: &str, path: &str, desc: &str| PluginRouteSpec {
+            method: method.into(),
+            path: path.into(),
+            auth: RouteAuthMode::Required,
+            permission: None,
+            description: desc.into(),
+            request_schema: None,
+            response_schema: None,
+        };
+        m.routes = vec![
+            route("GET", "/servers", "List connected MCP servers"),
+            route("POST", "/servers", "Connect a new MCP server"),
+            route("DELETE", "/servers/{name}", "Disconnect an MCP server"),
+            route("POST", "/servers/{name}/reload", "Reload an MCP server"),
+            route(
+                "POST",
+                "/execd/mount",
+                "Mount agistack-execd over local, docker, or ssh",
+            ),
+        ];
+        m.ui.views.push(PluginUiViewSpec {
+            id: "mcp".into(),
+            title: "MCP Servers".into(),
+            description: "Manage stdio, Streamable HTTP, WebSocket, and execd MCP servers".into(),
+            icon: "plug".into(),
+            nav_group: "workspace".into(),
+            order: 65,
+            renderer: PluginUiRenderer::ClientModule,
+            entry: None,
+            declarative_spec: None,
+        });
+        m
+    }
+}
+
+fn parse_mcp_config_from_json(v: &Value) -> Result<McpServerConfig, String> {
+    let name = v
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "missing MCP server name".to_string())?
+        .to_string();
+    let transport_kind = v
+        .get("transport")
+        .and_then(Value::as_str)
+        .unwrap_or("stdio")
+        .to_ascii_lowercase();
+    let call_timeout_ms = v
+        .get("call_timeout_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(30_000);
+    let transport = match transport_kind.as_str() {
+        "http" | "streamable_http" => {
+            let url = v
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "http transport requires url".to_string())?
+                .to_string();
+            let bearer_token = v
+                .get("bearer_token")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            McpTransportConfig::StreamableHttp {
+                url,
+                bearer_token,
+                headers: BTreeMap::new(),
+            }
+        }
+        "ws" | "websocket" => {
+            let url = v
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "ws transport requires url".to_string())?
+                .to_string();
+            let bearer_token = v
+                .get("bearer_token")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            McpTransportConfig::WebSocket { url, bearer_token }
+        }
+        _ => {
+            let command = v
+                .get("command")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "stdio transport requires command".to_string())?
+                .to_string();
+            let args = v
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let env = v
+                .get("env")
+                .and_then(Value::as_object)
+                .map(|obj| {
+                    obj.iter()
+                        .filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let cwd = v.get("cwd").and_then(Value::as_str).map(str::to_string);
+            McpTransportConfig::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            }
+        }
+    };
+    Ok(McpServerConfig {
+        name,
+        transport,
+        call_timeout_ms,
+        enabled: true,
+    })
+}
+
+#[async_trait]
+impl ZeroPrivilegePlugin for McpClientPlugin {
+    fn manifest(&self) -> PluginManifestV2 {
+        Self::build_manifest()
+    }
+
+    async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        for cfg in self.manager.read_persisted_configs() {
+            if cfg.enabled {
+                if let Err(err) = self.manager.connect_server(cfg.clone()).await {
+                    tracing::warn!(server = %cfg.name, error = %err, "failed to reconnect persisted MCP server");
+                }
+            }
+        }
+
+        // Dynamic `tools.catalog` interceptor querying live connected MCP tools.
+        {
+            let mgr = Arc::clone(&self.manager);
+            host.events_intercept(
+                TOPIC_TOOLS_CATALOG,
+                35,
+                Arc::new(move |mut env, next| {
+                    let m = Arc::clone(&mgr);
+                    Box::pin(async move {
+                        let defs = m.tool_definitions().unwrap_or_default();
+                        let mut arr = env
+                            .payload
+                            .get("tools")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        for d in defs {
+                            arr.push(json!({
+                                "plugin_id": MCP_PLUGIN_ID,
+                                "name": d.name,
+                                "description": d.description,
+                                "input_schema": d.input_schema,
+                                "read_only": false,
+                                "mutating": true,
+                                "elevated": false,
+                            }));
+                        }
+                        env.payload["tools"] = Value::Array(arr);
+                        next(env).await
+                    })
+                }),
+            )?;
+        }
+
+        // Wildcard `tools.invoke.mcp__*` handler.
+        {
+            let mgr = Arc::clone(&self.manager);
+            host.events_handle(
+                "tools.invoke.mcp__*",
+                Arc::new(move |env| {
+                    let m = Arc::clone(&mgr);
+                    Box::pin(async move {
+                        let tool_name = env
+                            .topic
+                            .strip_prefix("tools.invoke.")
+                            .unwrap_or(&env.topic);
+                        let args = env
+                            .payload
+                            .get("arguments")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        let raw = serde_json::to_string(&args)
+                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        let out = m
+                            .call(tool_name, &raw)
+                            .await
+                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        Ok(json!({ "output": out }))
+                    })
+                }),
+            )?;
+        }
+
+        // External MCP plugin connect / disconnect handlers.
+        {
+            let mgr = Arc::clone(&self.manager);
+            host.events_handle(
+                TOPIC_MCP_CONNECT,
+                Arc::new(move |env| {
+                    let m = Arc::clone(&mgr);
+                    Box::pin(async move {
+                        let cfg = parse_mcp_config_from_json(&env.payload)
+                            .map_err(RuntimeError::Other)?;
+                        let tools = m
+                            .connect_server(cfg)
+                            .await
+                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        Ok(json!({ "connected": true, "tool_count": tools.len() }))
+                    })
+                }),
+            )?;
+        }
+        {
+            let mgr = Arc::clone(&self.manager);
+            host.events_handle(
+                TOPIC_MCP_DISCONNECT,
+                Arc::new(move |env| {
+                    let m = Arc::clone(&mgr);
+                    Box::pin(async move {
+                        let name = env
+                            .payload
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let disconnected = m.disconnect_server(name).await;
+                        Ok(json!({ "disconnected": disconnected }))
+                    })
+                }),
+            )?;
+        }
+
+        // HTTP routes under `/api/v1/p/agistack.mcp/*`.
+        {
+            let mgr = Arc::clone(&self.manager);
+            host.routes_register(
+                "GET",
+                "/servers",
+                route_handler(move |_| {
+                    let m = Arc::clone(&mgr);
+                    async move {
+                        let list: Vec<agistack_api::contracts::McpServerSummaryDto> = m
+                            .server_summaries()
+                            .await
+                            .into_iter()
+                            .map(|(cfg, tool_count)| {
+                                let transport = match cfg.transport {
+                                    McpTransportConfig::Stdio { .. } => "stdio",
+                                    McpTransportConfig::StreamableHttp { .. } => "http",
+                                    McpTransportConfig::WebSocket { .. } => "ws",
+                                }
+                                .to_string();
+                                agistack_api::contracts::McpServerSummaryDto {
+                                    name: cfg.name,
+                                    transport,
+                                    enabled: cfg.enabled,
+                                    call_timeout_ms: cfg.call_timeout_ms,
+                                    tool_count,
+                                }
+                            })
+                            .collect();
+                        PluginHttpResponse::ok_json(&list)
+                    }
+                }),
+            )?;
+        }
+        {
+            let mgr = Arc::clone(&self.manager);
+            host.routes_register(
+                "POST",
+                "/servers",
+                route_handler(move |req| {
+                    let m = Arc::clone(&mgr);
+                    async move {
+                        let body = match req.json_value() {
+                            Ok(v) => v,
+                            Err(e) => return PluginHttpResponse::error(400, e),
+                        };
+                        let cfg = match parse_mcp_config_from_json(&body) {
+                            Ok(c) => c,
+                            Err(e) => return PluginHttpResponse::error(400, e),
+                        };
+                        let name = cfg.name.clone();
+                        match m.connect_server(cfg).await {
+                            Ok(tools) => PluginHttpResponse::ok_json(&json!({
+                                "name": name,
+                                "tool_count": tools.len(),
+                            })),
+                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
+                        }
+                    }
+                }),
+            )?;
+        }
+        {
+            let mgr = Arc::clone(&self.manager);
+            host.routes_register(
+                "DELETE",
+                "/servers/{name}",
+                route_handler(move |req| {
+                    let m = Arc::clone(&mgr);
+                    async move {
+                        let name = req.param("name").unwrap_or("");
+                        let removed = m.disconnect_server(name).await;
+                        PluginHttpResponse::ok_json(&json!({ "name": name, "removed": removed }))
+                    }
+                }),
+            )?;
+        }
+        {
+            let mgr = Arc::clone(&self.manager);
+            host.routes_register(
+                "POST",
+                "/servers/{name}/reload",
+                route_handler(move |req| {
+                    let m = Arc::clone(&mgr);
+                    async move {
+                        let name = req.param("name").unwrap_or("");
+                        match m.reload_server(name).await {
+                            Ok(tools) => PluginHttpResponse::ok_json(&json!({
+                                "name": name,
+                                "tool_count": tools.len(),
+                            })),
+                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
+                        }
+                    }
+                }),
+            )?;
+        }
+        {
+            let mgr = Arc::clone(&self.manager);
+            host.routes_register(
+                "POST",
+                "/execd/mount",
+                route_handler(move |req| {
+                    let m = Arc::clone(&mgr);
+                    async move {
+                        let body = match req.json_value() {
+                            Ok(v) => v,
+                            Err(e) => return PluginHttpResponse::error(400, e),
+                        };
+                        let mode_raw = body.get("mode").and_then(Value::as_str).unwrap_or("local");
+                        let Some(mode) = ExecdTransportMode::parse(mode_raw) else {
+                            return PluginHttpResponse::error(
+                                400,
+                                format!("invalid mode '{mode_raw}'"),
+                            );
+                        };
+                        let spec = ExecdMountSpec {
+                            name: body
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("execd")
+                                .to_string(),
+                            mode,
+                            target: body
+                                .get("target")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            workspace_root: body
+                                .get("workspace_root")
+                                .and_then(Value::as_str)
+                                .unwrap_or(".")
+                                .to_string(),
+                            binary_path: body
+                                .get("binary_path")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            call_timeout_ms: body
+                                .get("call_timeout_ms")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(30_000),
+                        };
+                        let cfg = match build_execd_mcp_config(&spec) {
+                            Ok(c) => c,
+                            Err(e) => return PluginHttpResponse::error(400, e.to_string()),
+                        };
+                        match m.connect_server(cfg).await {
+                            Ok(tools) => PluginHttpResponse::ok_json(&json!({
+                                "name": spec.name,
+                                "tool_count": tools.len(),
+                            })),
+                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
+                        }
+                    }
+                }),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub struct McpClientFactory {
+    config_file: PathBuf,
+}
+
+impl McpClientFactory {
+    pub fn new(config_file: PathBuf) -> Self {
+        Self { config_file }
+    }
+}
+
+impl PluginFactory for McpClientFactory {
+    fn manifest(&self) -> PluginManifestV2 {
+        McpClientPlugin::build_manifest()
+    }
+    fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
+        Arc::new(McpClientPlugin::new(self.config_file.clone()))
+    }
+}

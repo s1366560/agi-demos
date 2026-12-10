@@ -85,6 +85,30 @@ impl SkillCatalog {
         self.reload()
     }
 
+    /// Hot-mount a plugin's skills directory (overridable by workspace skills).
+    pub fn register_plugin_root(&self, plugin_id: &str, dir: PathBuf) -> usize {
+        let scope_tag = format!("plugin:{plugin_id}");
+        if let Ok(mut roots) = self.roots.write() {
+            roots.retain(|(_, scope)| scope != &scope_tag);
+            // Insert before workspace root so workspace-local skills retain highest precedence.
+            let insert_idx = roots
+                .iter()
+                .position(|(_, scope)| scope == "workspace")
+                .unwrap_or(roots.len());
+            roots.insert(insert_idx, (dir, scope_tag));
+        }
+        self.reload()
+    }
+
+    /// Hot-unmount a plugin's skills directory.
+    pub fn unregister_plugin_root(&self, plugin_id: &str) -> usize {
+        let scope_tag = format!("plugin:{plugin_id}");
+        if let Ok(mut roots) = self.roots.write() {
+            roots.retain(|(_, scope)| scope != &scope_tag);
+        }
+        self.reload()
+    }
+
     /// Re-scan configured skill directories live without restarting the host,
     /// preserving any existing enabled/disabled toggles.
     pub fn reload(&self) -> usize {

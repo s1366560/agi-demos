@@ -1,0 +1,349 @@
+//! Pure Host Admin routes covering the 5 Host responsibilities:
+//! - Auth, Tenants, Users, Memberships, API Keys (`/auth/*`, `/tenants/*`, `/users/*`)
+//! - Open RBAC Permissions Catalog & Security Audit (`/permissions/*`)
+//! - Event Bus Management (`/events/*`)
+//! - Dynamic Route Inspection (`/routes`)
+//! - Live UI Assembly (`/ui/assembly`)
+
+use agistack_runtime::{
+    EventEnvelope, PrincipalContext, HOST_PERM_EVENTS_INSPECT, HOST_PERM_EVENTS_PUBLISH,
+    HOST_PERM_ROUTES_INSPECT, HOST_PERM_TENANTS_ADMIN, HOST_PERM_USERS_MANAGE,
+};
+use agistack_vault_auth::{sign_session_token, AuthClaims, TenantRole};
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::contracts::{
+    AuthLoginRequest, AuthLoginResponse, MintApiKeyRequest, MintApiKeyResponse,
+};
+use crate::contracts_host::{
+    ApiKeySummaryDto, AssignMembershipRequest, CreateTenantRequest, CreateUserRequest,
+    EventAuditDto, EventCatalogDto, MembershipDto, PermissionCatalogDto, PrincipalDto,
+    PublishEventRequest, RegisteredRouteDto, SecurityAuditDto, TenantDto, UiAssemblyDto, UserDto,
+};
+use crate::state::ApiState;
+
+pub fn host_admin_routes() -> Router<ApiState> {
+    Router::new()
+        .route("/auth/login", post(auth_login))
+        .route("/auth/me", get(auth_me))
+        .route("/auth/api-keys", get(list_api_keys).post(create_api_key))
+        .route("/tenants", get(list_tenants).post(create_tenant))
+        .route(
+            "/tenants/{id}/members",
+            get(list_memberships).post(assign_membership),
+        )
+        .route("/users", get(list_users).post(create_user))
+        .route("/permissions/catalog", get(list_permissions_catalog))
+        .route("/permissions/audit", get(list_security_audit))
+        .route("/events/catalog", get(list_event_catalog))
+        .route("/events/log", get(list_event_log))
+        .route("/events/publish", post(publish_admin_event))
+        .route("/routes", get(list_registered_routes))
+        .route("/ui/assembly", get(get_ui_assembly))
+}
+
+fn require_perm(
+    state: &ApiState,
+    principal: &PrincipalContext,
+    perm: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    state
+        .kernel
+        .permissions()
+        .check_principal_permission(principal, perm)
+        .map_err(|detail| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "forbidden", "permission": perm, "detail": detail })),
+            )
+        })
+}
+
+fn bad_req(msg: String) -> (StatusCode, Json<Value>) {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": msg })))
+}
+
+async fn auth_login(
+    State(state): State<ApiState>,
+    Json(req): Json<AuthLoginRequest>,
+) -> Result<Json<AuthLoginResponse>, (StatusCode, Json<Value>)> {
+    if req.email.trim().is_empty() || req.password.is_empty() {
+        return Err(bad_req("email and password are required".into()));
+    }
+    let (user, tenant_id, role) = state
+        .identity
+        .authenticate_user(&req.email, &req.password, req.tenant_id.as_deref())
+        .map_err(|e| (StatusCode::UNAUTHORIZED, Json(json!({ "error": e }))))?;
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let claims = AuthClaims {
+        user_id: user.id.clone(),
+        tenant_id: tenant_id.clone(),
+        email: user.email.clone(),
+        role,
+        session_id: format!("auth-{}", Uuid::new_v4()),
+        issued_at_secs: now_secs,
+        expires_at_secs: now_secs + 86_400,
+    };
+    let token = sign_session_token(&claims, &state.jwt_secret).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(AuthLoginResponse {
+        token,
+        user_id: user.id,
+        email: user.email,
+        tenant_id,
+        role: role.as_str().to_string(),
+    }))
+}
+
+async fn auth_me(Extension(principal): Extension<PrincipalContext>) -> Json<PrincipalDto> {
+    Json(principal.into())
+}
+
+async fn list_api_keys(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<Vec<ApiKeySummaryDto>>, (StatusCode, Json<Value>)> {
+    let items = state
+        .identity
+        .list_api_keys(&principal.tenant_id)
+        .map_err(bad_req)?;
+    Ok(Json(items.into_iter().map(Into::into).collect()))
+}
+
+async fn create_api_key(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<MintApiKeyRequest>,
+) -> Result<Json<MintApiKeyResponse>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_TENANTS_ADMIN)?;
+    let label = req.label.trim().to_string();
+    if label.is_empty() {
+        return Err(bad_req("api key label is required".into()));
+    }
+    let role =
+        TenantRole::parse(req.role.as_deref().unwrap_or("member")).unwrap_or(TenantRole::Member);
+    let (summary, minted) = state
+        .identity
+        .mint_tenant_api_key(&principal.tenant_id, &principal.user_id, &label, role)
+        .map_err(bad_req)?;
+    Ok(Json(MintApiKeyResponse {
+        key_id: summary.id,
+        prefix: minted.key_prefix,
+        plaintext_key: minted.plaintext_once,
+        label,
+        role: role.as_str().to_string(),
+    }))
+}
+
+async fn list_tenants(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<Vec<TenantDto>>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_TENANTS_ADMIN)?;
+    let items = state.identity.list_tenants().map_err(bad_req)?;
+    Ok(Json(items.into_iter().map(Into::into).collect()))
+}
+
+async fn create_tenant(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<CreateTenantRequest>,
+) -> Result<Json<TenantDto>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_TENANTS_ADMIN)?;
+    let record = state
+        .identity
+        .ensure_tenant(&req.id, &req.name)
+        .map_err(bad_req)?;
+    Ok(Json(record.into()))
+}
+
+async fn list_users(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<Vec<UserDto>>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_USERS_MANAGE)?;
+    let items = state.identity.list_users().map_err(bad_req)?;
+    Ok(Json(items.into_iter().map(Into::into).collect()))
+}
+
+async fn create_user(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<CreateUserRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_USERS_MANAGE)?;
+    let role = TenantRole::parse(&req.role)
+        .ok_or_else(|| bad_req(format!("invalid role '{}'", req.role)))?;
+    let (user, membership) = state
+        .identity
+        .create_user(
+            &req.email,
+            &req.display_name,
+            &req.password,
+            &req.tenant_id,
+            role,
+        )
+        .map_err(bad_req)?;
+    Ok(Json(json!({
+        "user": UserDto::from(user),
+        "membership": MembershipDto::from(membership),
+    })))
+}
+
+async fn list_memberships(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Path(tenant_id): Path<String>,
+) -> Result<Json<Vec<MembershipDto>>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_TENANTS_ADMIN)?;
+    let items = state
+        .identity
+        .list_memberships(&tenant_id)
+        .map_err(bad_req)?;
+    Ok(Json(items.into_iter().map(Into::into).collect()))
+}
+
+async fn assign_membership(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Path(tenant_id): Path<String>,
+    Json(req): Json<AssignMembershipRequest>,
+) -> Result<Json<MembershipDto>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_TENANTS_ADMIN)?;
+    let role = TenantRole::parse(&req.role)
+        .ok_or_else(|| bad_req(format!("invalid role '{}'", req.role)))?;
+    let rec = state
+        .identity
+        .assign_membership(&tenant_id, &req.user_id, role)
+        .map_err(bad_req)?;
+    Ok(Json(rec.into()))
+}
+
+async fn list_permissions_catalog(
+    State(state): State<ApiState>,
+) -> Json<Vec<PermissionCatalogDto>> {
+    let items = state
+        .kernel
+        .permissions()
+        .catalog()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    Json(items)
+}
+
+#[derive(Deserialize)]
+struct LimitQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn list_security_audit(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Query(q): Query<LimitQuery>,
+) -> Result<Json<Vec<SecurityAuditDto>>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_EVENTS_INSPECT)?;
+    let limit = q.limit.unwrap_or(100).clamp(1, 512);
+    let items = state
+        .kernel
+        .permissions()
+        .audit_log(limit)
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    Ok(Json(items))
+}
+
+async fn list_event_catalog(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<Vec<EventCatalogDto>>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_EVENTS_INSPECT)?;
+    let items = state
+        .kernel
+        .events()
+        .catalog()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    Ok(Json(items))
+}
+
+async fn list_event_log(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Query(q): Query<LimitQuery>,
+) -> Result<Json<Vec<EventAuditDto>>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_EVENTS_INSPECT)?;
+    let limit = q.limit.unwrap_or(100).clamp(1, 512);
+    let tenant_filter = if principal.role == "owner" {
+        None
+    } else {
+        Some(principal.tenant_id.as_str())
+    };
+    let items = state
+        .kernel
+        .events()
+        .recent_events(tenant_filter, limit)
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    Ok(Json(items))
+}
+
+async fn publish_admin_event(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<PublishEventRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_EVENTS_PUBLISH)?;
+    let topic = req.topic.trim();
+    if topic.is_empty() {
+        return Err(bad_req("topic must not be empty".into()));
+    }
+    let delivered = state
+        .kernel
+        .events()
+        .publish(EventEnvelope::new(
+            topic.to_string(),
+            "host.admin",
+            &principal,
+            req.payload,
+        ))
+        .await;
+    Ok(Json(json!({ "topic": topic, "delivered": delivered })))
+}
+
+async fn list_registered_routes(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<Vec<RegisteredRouteDto>>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_ROUTES_INSPECT)?;
+    let items = state
+        .kernel
+        .routes()
+        .list()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    Ok(Json(items))
+}
+
+async fn get_ui_assembly(State(state): State<ApiState>) -> Json<UiAssemblyDto> {
+    Json(state.plugin_manager.ui_assembly().await.into())
+}

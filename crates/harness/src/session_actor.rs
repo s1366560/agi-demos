@@ -109,6 +109,8 @@ pub struct HarnessRuntime {
     pub(crate) workflows: WorkflowService,
     pub(crate) project_rules: ProjectRulesCatalog,
     pub(crate) audit: crate::audit_log::AuditLogService,
+    pub(crate) event_bus: Option<agistack_runtime::HostEventBus>,
+    event_bus_only_tools: bool,
     events_tx: broadcast::Sender<HarnessEvent>,
     slots: Mutex<BTreeMap<String, Arc<SessionSlot>>>,
     self_weak: RwLock<Weak<Self>>,
@@ -137,7 +139,8 @@ impl HarnessRuntime {
             Arc::clone(&permission_preset),
             approvals.clone(),
             Arc::clone(&tool_timeout_ms),
-            plans.clone(),
+            Some(plans.clone()),
+            None,
         );
 
         Self {
@@ -167,10 +170,42 @@ impl HarnessRuntime {
             workflows: WorkflowService::new(),
             project_rules: ProjectRulesCatalog::new(),
             audit: crate::audit_log::AuditLogService::new(),
+            event_bus: None,
+            event_bus_only_tools: false,
             events_tx,
             slots: Mutex::new(BTreeMap::new()),
             self_weak: RwLock::new(Weak::new()),
         }
+    }
+
+    /// Attach the Host's [`agistack_runtime::HostEventBus`]. When `event_bus_only_tools`
+    /// is true, ALL feature tools, policies, and prompt sections are discovered and
+    /// invoked strictly via the Event Bus (zero hardcoded feature coupling).
+    pub fn with_event_bus(
+        mut self,
+        bus: agistack_runtime::HostEventBus,
+        event_bus_only_tools: bool,
+    ) -> Self {
+        let mut next = (*self.pipeline).clone();
+        if event_bus_only_tools {
+            next = ToolExecutionPipeline::new(SpillPolicyConfig::default());
+            attach_guardrails(
+                &mut next,
+                Arc::clone(&self.permission_preset),
+                self.approvals.clone(),
+                Arc::clone(&self.tool_timeout_ms),
+                None,
+                Some(bus.clone()),
+            );
+        } else {
+            next.add_pre_policy(Arc::new(crate::event_bridge::EventBusToolPolicy::new(
+                bus.clone(),
+            )));
+        }
+        self.pipeline = Arc::new(next);
+        self.event_bus = Some(bus);
+        self.event_bus_only_tools = event_bus_only_tools;
+        self
     }
 
     /// Wrap this runtime in an `Arc` and register its weak back-reference so
@@ -215,7 +250,8 @@ impl HarnessRuntime {
             Arc::clone(&self.permission_preset),
             self.approvals.clone(),
             Arc::clone(&self.tool_timeout_ms),
-            self.plans.clone(),
+            (!self.event_bus_only_tools).then(|| self.plans.clone()),
+            self.event_bus.clone(),
         );
         self.pipeline = Arc::new(next);
         self
@@ -302,6 +338,41 @@ impl HarnessRuntime {
             }
         }
         all
+    }
+
+    /// List all currently registered tool definitions across static and dynamic plugin providers.
+    pub fn list_tool_definitions(&self) -> Vec<agistack_core::tool_definition::ToolDefinition> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut defs = Vec::new();
+        for provider in self.all_tool_providers() {
+            if let Ok(list) = provider.tool_definitions() {
+                for def in list {
+                    if seen.insert(def.name.clone()) {
+                        defs.push(def);
+                    }
+                }
+            }
+        }
+        defs
+    }
+
+    /// Return a redacted snapshot of the active harness runtime configuration.
+    pub fn config_summary(&self) -> serde_json::Value {
+        let (provider, model) = self.current_provider_model();
+        serde_json::json!({
+            "provider": provider,
+            "model": model,
+            "default_preset_id": self.config.default_preset_id,
+            "permission_preset": self.permission_preset().as_str(),
+            "tool_timeout_ms": self.tool_timeout_ms(),
+            "max_steps_per_turn": self.config.max_steps_per_turn,
+            "max_parallel_tool_calls": self.config.max_parallel_tool_calls,
+            "ptc_enabled": self.ptc.is_some(),
+            "dynamic_providers": self.list_dynamic_tool_providers(),
+            "skills_count": self.skills.list().len(),
+            "workflows_count": self.workflows.list().len(),
+            "rules_count": self.project_rules.list().len(),
+        })
     }
 
     pub(crate) fn active_model(&self) -> Arc<dyn SurfaceModelPort> {
@@ -687,7 +758,7 @@ impl HarnessRuntime {
         result
     }
 
-    async fn spawn_subagent_turn(
+    pub async fn spawn_subagent_turn(
         &self,
         parent_session_id: &str,
         prompt: &str,
@@ -781,11 +852,21 @@ impl HarnessRuntime {
         let mut session = self.load_session(session_id).await?;
         let mut persisted_len = session.events().len();
 
-        // Write static SystemMessage (+ discovered AGENTS.md / .agistack/rules)
-        // ONCE at seq 0 for KV-cache prefix stability.
+        // Write static SystemMessage ONCE at seq 0 for KV-cache prefix stability.
         if session.next_seq() == 0 {
             let mut static_prompt = preset.system_prompt.clone();
-            if let Some(rules_block) = self.project_rules.render_static_section() {
+            if self.event_bus_only_tools {
+                if let Some(bus) = &self.event_bus {
+                    for sec in crate::event_bridge::collect_event_bus_prompt_sections(
+                        bus, session_id, "static", 0, 0,
+                    )
+                    .await
+                    {
+                        static_prompt.push_str("\n\n");
+                        static_prompt.push_str(&sec);
+                    }
+                }
+            } else if let Some(rules_block) = self.project_rules.render_static_section() {
                 static_prompt.push_str(&rules_block);
             }
             if !static_prompt.trim().is_empty() {
@@ -900,30 +981,66 @@ impl HarnessRuntime {
             CompositeToolHost::new(session_id, session.clone(), Arc::clone(&self.pipeline))
                 .with_allowed_patterns(preset.allowed_tools.clone());
 
-        for provider in self.all_tool_providers() {
-            composite = composite.with_provider(provider);
-        }
-        composite = composite
-            .with_provider(Arc::new(OrchestrationTools::new(
-                session_id,
-                self.goals.clone(),
-                self.jobs.clone(),
-                self.schedules.clone(),
-            )))
-            .with_provider(Arc::new(PlanTodoTools::new(
-                session_id,
-                self.plans.clone(),
-                self.todos.clone(),
-            )))
-            .with_provider(Arc::new(SkillTools::new(self.skills.clone())))
-            .with_provider(Arc::new(DeliverablesTools::new(
-                session_id,
-                self.deliverables.clone(),
-            )))
-            .with_provider(Arc::new(SessionQueryTools::new(Arc::clone(
+        let mut dynamic_safe_names: Vec<String> = self.config.concurrency_safe_tools.clone();
+
+        if self.event_bus_only_tools {
+            if let Some(bus) = &self.event_bus {
+                let event_tools = crate::event_bridge::EventBusToolHost::discover(
+                    session_id,
+                    bus.clone(),
+                    agistack_runtime::PrincipalContext::system(),
+                )
+                .await;
+                for name in event_tools.concurrency_safe_names() {
+                    if !dynamic_safe_names.contains(&name) {
+                        dynamic_safe_names.push(name);
+                    }
+                }
+                composite = composite.with_provider(Arc::new(event_tools));
+            }
+            composite = composite.with_provider(Arc::new(SessionQueryTools::new(Arc::clone(
                 &self.persistence,
-            ))))
-            .with_provider(Arc::clone(&coordination) as Arc<dyn ToolHost>);
+            ))));
+        } else {
+            for provider in self.all_tool_providers() {
+                composite = composite.with_provider(provider);
+            }
+            composite = composite
+                .with_provider(Arc::new(OrchestrationTools::new(
+                    session_id,
+                    self.goals.clone(),
+                    self.jobs.clone(),
+                    self.schedules.clone(),
+                )))
+                .with_provider(Arc::new(PlanTodoTools::new(
+                    session_id,
+                    self.plans.clone(),
+                    self.todos.clone(),
+                )))
+                .with_provider(Arc::new(SkillTools::new(self.skills.clone())))
+                .with_provider(Arc::new(DeliverablesTools::new(
+                    session_id,
+                    self.deliverables.clone(),
+                )))
+                .with_provider(Arc::new(SessionQueryTools::new(Arc::clone(
+                    &self.persistence,
+                ))))
+                .with_provider(Arc::clone(&coordination) as Arc<dyn ToolHost>);
+            if let Some(bus) = &self.event_bus {
+                let event_tools = crate::event_bridge::EventBusToolHost::discover(
+                    session_id,
+                    bus.clone(),
+                    agistack_runtime::PrincipalContext::system(),
+                )
+                .await;
+                for name in event_tools.concurrency_safe_names() {
+                    if !dynamic_safe_names.contains(&name) {
+                        dynamic_safe_names.push(name);
+                    }
+                }
+                composite = composite.with_provider(Arc::new(event_tools));
+            }
+        }
         if let Some(spill) = &self.spill {
             composite = composite.with_spill(Arc::clone(spill));
         }
@@ -932,12 +1049,7 @@ impl HarnessRuntime {
         }
         let composite = Arc::new(composite);
 
-        let safe_refs: Vec<&str> = self
-            .config
-            .concurrency_safe_tools
-            .iter()
-            .map(String::as_str)
-            .collect();
+        let safe_refs: Vec<&str> = dynamic_safe_names.iter().map(String::as_str).collect();
         let tool_step = composite.build_tool_step(&safe_refs)?;
 
         let current_model = Arc::clone(self.model.get().as_ref());
@@ -990,6 +1102,8 @@ impl HarnessRuntime {
             tx: self.events_tx.clone(),
             goals: self.goals.clone(),
             skills: self.skills.clone(),
+            event_bus: self.event_bus.clone(),
+            event_bus_only: self.event_bus_only_tools,
             last_reminder_hash: Arc::clone(&slot.last_reminder_hash),
             composite: Arc::clone(&composite),
             coordination: Arc::clone(&coordination),
@@ -1066,9 +1180,15 @@ fn attach_guardrails(
     preset: Arc<Volatile<PermissionPreset>>,
     approvals: ApprovalLedger,
     timeout_ms: Arc<Volatile<u64>>,
-    plans: PlanService,
+    plans: Option<PlanService>,
+    event_bus: Option<agistack_runtime::HostEventBus>,
 ) {
-    pipeline.add_pre_policy(Arc::new(PlanModePolicy::new(plans)));
+    if let Some(plan_svc) = plans {
+        pipeline.add_pre_policy(Arc::new(PlanModePolicy::new(plan_svc)));
+    }
+    if let Some(bus) = event_bus {
+        pipeline.add_pre_policy(Arc::new(crate::event_bridge::EventBusToolPolicy::new(bus)));
+    }
     pipeline.add_pre_policy(Arc::new(PermissionPresetPolicy::new(preset, approvals)));
     pipeline.add_around_middleware(Arc::new(TimeoutAroundMiddleware::new(timeout_ms)));
     pipeline.add_post_policy(Arc::new(RepeatToolReminderPolicy::new(2)));

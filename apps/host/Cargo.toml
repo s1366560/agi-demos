@@ -19,9 +19,11 @@ agistack-harness = { path = "../../crates/harness" }
 agistack-llm = { path = "../../crates/llm" }
 agistack-lsp = { path = "../../crates/lsp" }
 agistack-mcp = { path = "../../crates/mcp" }
+agistack-plugins = { path = "../../crates/plugins" }
 agistack-ptc-wasm = { path = "../../crates/ptc-wasm" }
 agistack-runtime = { path = "../../crates/runtime" }
 agistack-sandbox-docker = { path = "../../crates/sandbox-docker" }
+agistack-sandbox-local = { path = "../../crates/sandbox-local" }
 agistack-schedule = { path = "../../crates/schedule" }
 agistack-storage-graph = { path = "../../crates/storage-graph" }
 agistack-storage-pg = { path = "../../crates/storage-pg" }
@@ -29,9 +31,10 @@ agistack-storage-sqlite = { path = "../../crates/storage-sqlite" }
 agistack-tools-builtin = { path = "../../crates/tools-builtin" }
 agistack-vault-auth = { path = "../../crates/vault-auth" }
 async-trait.workspace = true
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 chrono = "0.4"
+futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

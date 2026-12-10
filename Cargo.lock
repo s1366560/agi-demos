@@ -103,16 +103,13 @@ dependencies = [
 name = "agistack-api"
 version = "0.2.0"
 dependencies = [
- "agistack-adapters-mem",
  "agistack-core",
- "agistack-harness",
- "agistack-llm",
- "agistack-mcp",
+ "agistack-plugins",
+ "agistack-ptc-wasm",
  "agistack-runtime",
  "agistack-vault-auth",
  "async-trait",
  "axum",
- "base64 0.22.1",
  "futures",
  "serde",
  "serde_json",
@@ -196,9 +193,11 @@ dependencies = [
  "agistack-llm",
  "agistack-lsp",
  "agistack-mcp",
+ "agistack-plugins",
  "agistack-ptc-wasm",
  "agistack-runtime",
  "agistack-sandbox-docker",
+ "agistack-sandbox-local",
  "agistack-schedule",
  "agistack-storage-graph",
  "agistack-storage-pg",
@@ -209,6 +208,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "futures",
  "serde",
  "serde_json",
  "tokio",
@@ -261,6 +261,28 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.24.0",
  "tracing",
+]
+
+[[package]]
+name = "agistack-plugins"
+version = "0.2.0"
+dependencies = [
+ "agistack-adapters-mem",
+ "agistack-core",
+ "agistack-ptc-wasm",
+ "agistack-runtime",
+ "async-trait",
+ "chrono",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -326,21 +348,26 @@ dependencies = [
 name = "agistack-snapshots"
 version = "0.2.0"
 dependencies = [
+ "agistack-api",
  "agistack-core",
  "agistack-harness",
  "agistack-llm",
  "agistack-mcp",
+ "agistack-plugins",
  "agistack-ptc-wasm",
  "agistack-runtime",
  "agistack-schedule",
  "agistack-storage-sqlite",
  "agistack-tools-builtin",
+ "agistack-vault-auth",
  "async-trait",
+ "axum",
  "base64 0.22.1",
  "chrono",
  "serde_json",
  "tempfile",
  "tokio",
+ "tower",
 ]
 
 [[package]]

@@ -110,8 +110,18 @@ impl HarnessRuntime {
             return Ok(outcome);
         }
 
-        // Gather real `memory_save` and `graph_upsert` definitions from mounted providers.
-        let providers = self.all_tool_providers();
+        // Gather real `memory_save` and `graph_upsert` definitions from mounted providers
+        // and active EventBus plugins.
+        let mut providers = self.all_tool_providers();
+        if let Some(bus) = &self.event_bus {
+            let eb_host = crate::event_bridge::EventBusToolHost::discover(
+                session_id,
+                bus.clone(),
+                agistack_runtime::PrincipalContext::system(),
+            )
+            .await;
+            providers.push(Arc::new(eb_host));
+        }
         let mut tools = Vec::new();
         let mut mem_provider: Option<Arc<dyn ToolHost>> = None;
         let mut graph_provider: Option<Arc<dyn ToolHost>> = None;

@@ -1,80 +1,123 @@
-//! `agistack-api`: unified Axum HTTP + multiplexed WebSocket RPC server with
-//! automatic `ts-rs` TypeScript contract export.
+//! `agistack-api`: thin Zero-Privilege Host Axum HTTP + multiplexed 3-frame
+//! WebSocket transport shell with automatic `ts-rs` TypeScript contract export.
 
 pub mod contracts;
-pub mod contracts_dev;
-pub mod contracts_stage5;
+pub mod contracts_host;
+pub mod contracts_plugins;
+pub mod dynamic_router;
 pub mod routes;
-pub mod routes_dev;
-pub mod routes_stage5;
-pub mod routes_workspace;
+pub mod routes_host_admin;
+pub mod routes_plugins;
 pub mod state;
-pub mod terminal_ws;
 pub mod ws;
 
 pub use routes::build_router;
-pub use state::ApiState;
+pub use state::{ApiState, HostWsRegistry, PluginWsHandler};
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use agistack_adapters_mem::InMemorySessionPersistence;
-    use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
-    use agistack_core::agent::session::{
-        CompactStreamFrame, ContentBlock, DerivedModelMessage, EpochHeader, StopReason,
+    use agistack_plugins::{PluginFactory, PluginManager};
+    use agistack_ptc_wasm::WasmtimePtcRuntime;
+    use agistack_runtime::{
+        route_handler, DeclaredPermission, HostKernel, PluginHttpResponse, PluginManifestV2,
+        PluginRouteSpec, PluginRuntimeKind, RouteAuthMode, RuntimeResult, ScopedHostApi,
+        ZeroPrivilegePlugin,
     };
-    use agistack_core::ports::CoreResult;
-    use agistack_harness::{HarnessConfig, HarnessRuntime};
-    use agistack_runtime::Context;
+    use agistack_vault_auth::{TenantRole, TenantUserStore};
+    use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use serde_json::{json, Value};
     use tower::ServiceExt;
 
     use super::*;
 
-    struct StaticModel;
-    #[async_trait::async_trait]
-    impl SurfaceModelPort for StaticModel {
-        async fn generate_step(
-            &self,
-            _header: &EpochHeader,
-            _messages: &[DerivedModelMessage],
-        ) -> CoreResult<ModelStepOutput> {
-            Ok(ModelStepOutput {
-                content: vec![ContentBlock::Text {
-                    text: "hello from unified api".into(),
-                }],
-                tool_calls: vec![],
-                stream: vec![CompactStreamFrame::TextDelta {
-                    text: "hello from unified api".into(),
-                }],
-                usage: None,
-                stop_reason: Some(StopReason::EndTurn),
-            })
+    struct SamplePlugin;
+
+    impl SamplePlugin {
+        fn build_manifest() -> PluginManifestV2 {
+            let mut m = PluginManifestV2::new(
+                "demo.hello",
+                "Demo Hello",
+                "1.0.0",
+                PluginRuntimeKind::NativeModule,
+            );
+            m.permissions.required = vec!["route:register:/greet".into()];
+            m.permissions.declares.push(DeclaredPermission {
+                id: "demo.hello:read".into(),
+                description: "Read demo greeting".into(),
+                default_roles: vec!["owner".into(), "admin".into(), "member".into()],
+            });
+            m.routes.push(PluginRouteSpec {
+                method: "GET".into(),
+                path: "/greet".into(),
+                auth: RouteAuthMode::Required,
+                permission: Some("demo.hello:read".into()),
+                description: "Returns greeting with tenant".into(),
+                request_schema: None,
+                response_schema: None,
+            });
+            m
+        }
+    }
+
+    #[async_trait]
+    impl ZeroPrivilegePlugin for SamplePlugin {
+        fn manifest(&self) -> PluginManifestV2 {
+            Self::build_manifest()
+        }
+
+        async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+            host.routes_register(
+                "GET",
+                "/greet",
+                route_handler(|req| async move {
+                    PluginHttpResponse::ok_json(&json!({
+                        "hello": req.principal.user_id,
+                        "tenant": req.principal.tenant_id,
+                    }))
+                }),
+            )?;
+            Ok(())
+        }
+    }
+
+    struct SampleFactory;
+    impl PluginFactory for SampleFactory {
+        fn manifest(&self) -> PluginManifestV2 {
+            SamplePlugin::build_manifest()
+        }
+        fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
+            Arc::new(SamplePlugin)
         }
     }
 
     #[tokio::test]
-    async fn api_enforces_ipc_secret_and_completes_session_turn() {
-        let store = Arc::new(InMemorySessionPersistence::new());
-        let model = Arc::new(StaticModel);
-        let cfg = HarnessConfig {
-            use_llm_compaction_summarizer: false,
-            ..HarnessConfig::default()
-        };
-        let harness = Arc::new(HarnessRuntime::new(cfg, store, model));
+    async fn host_enforces_ipc_secret_dynamic_routes_and_rbac_permissions() {
+        let dir = std::env::temp_dir().join(format!("agistack-api-host-{}", uuid::Uuid::new_v4()));
+        let kernel = HostKernel::new("desktop");
+        let pm = PluginManager::new(
+            "desktop",
+            &dir,
+            kernel.clone(),
+            Arc::new(WasmtimePtcRuntime::new()),
+        );
+        pm.register_native_plugin(Arc::new(SampleFactory));
+        pm.bootstrap_all(&["demo.hello".into()]).await;
 
-        let state = ApiState::new("desktop", Context::root("desktop"), harness)
-            .with_ipc_secret("one-shot-secret-xyz");
+        let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
+        let state =
+            ApiState::new("desktop", kernel, pm, identity).with_ipc_secret("one-shot-secret-xyz");
         let app = build_router(state, None);
 
-        // Unauthorized request to /api/v1/sessions MUST return 401.
+        // Unauthorized request MUST return 401.
         let unauth = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/sessions")
+                    .uri("/api/v1/p/demo.hello/greet")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -82,54 +125,98 @@ mod tests {
             .unwrap();
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
-        // Authorized POST /api/v1/sessions/s1/messages completes cleanly.
+        // Authorized request dispatches strictly to /api/v1/p/demo.hello/greet.
         let ok = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/sessions/s1/messages")
+                    .uri("/api/v1/p/demo.hello/greet")
                     .header("authorization", "Bearer one-shot-secret-xyz")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"message":"hi"}"#))
+                    .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(ok.status(), StatusCode::OK);
-        assert!(ok.headers().contains_key("x-trace-id"));
-        assert!(ok.headers().contains_key("traceparent"));
-    }
+        let bytes = axum::body::to_bytes(ok.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["tenant"], "default");
 
-    #[tokio::test]
-    async fn cloud_auth_enforces_jwt_and_as_sk_api_keys_and_live_permissions() {
-        let store = Arc::new(InMemorySessionPersistence::new());
-        let model = Arc::new(StaticModel);
-        let cfg = HarnessConfig {
-            use_llm_compaction_summarizer: false,
-            ..HarnessConfig::default()
-        };
-        let harness = Arc::new(HarnessRuntime::new(cfg, store, model));
-        let state = ApiState::new("cloud", Context::root("cloud"), Arc::clone(&harness))
-            .with_require_auth(true)
-            .with_jwt_secret(b"test-cloud-secret-key".to_vec());
-        let app = build_router(state, None);
-
-        // Unauthenticated call to protected route -> 401.
-        let unauth = app
+        // Disabling plugin immediately unregisters its route -> 503 plugin_disabled!
+        let toggle = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/permissions")
+                    .method("POST")
+                    .uri("/api/v1/plugins/demo.hello/toggle")
+                    .header("authorization", "Bearer one-shot-secret-xyz")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(toggle.status(), StatusCode::OK);
+
+        let after = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/p/demo.hello/greet")
+                    .header("authorization", "Bearer one-shot-secret-xyz")
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(after.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-        // Login issues signed HMAC token.
-        let login = app
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cloud_mode_enforces_tenant_rbac_on_plugin_declared_permissions() {
+        let dir = std::env::temp_dir().join(format!("agistack-api-rbac-{}", uuid::Uuid::new_v4()));
+        let kernel = HostKernel::new("cloud");
+        let pm = PluginManager::new(
+            "cloud",
+            &dir,
+            kernel.clone(),
+            Arc::new(WasmtimePtcRuntime::new()),
+        );
+        pm.register_native_plugin(Arc::new(SampleFactory));
+        pm.bootstrap_all(&["demo.hello".into()]).await;
+
+        let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
+        identity.ensure_tenant("acme", "Acme").unwrap();
+        let (_, _) = identity
+            .create_user(
+                "viewer@acme.io",
+                "Viewer",
+                "pass1234",
+                "acme",
+                TenantRole::Viewer,
+            )
+            .unwrap();
+        let (_, _) = identity
+            .create_user(
+                "member@acme.io",
+                "Member",
+                "pass1234",
+                "acme",
+                TenantRole::Member,
+            )
+            .unwrap();
+
+        let state = ApiState::new("cloud", kernel, pm, identity)
+            .with_require_auth(true)
+            .with_jwt_secret(b"test-secret".to_vec());
+        let app = build_router(state, None);
+
+        // Login as Viewer -> lacks `demo.hello:read` -> 403 Forbidden!
+        let login_viewer = app
             .clone()
             .oneshot(
                 Request::builder()
@@ -137,59 +224,77 @@ mod tests {
                     .uri("/api/v1/auth/login")
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        r#"{"email":"ops@agistack.dev","password":"secret"}"#,
+                        r#"{"email":"viewer@acme.io","password":"pass1234","tenant_id":"acme"}"#,
                     ))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(login.status(), StatusCode::OK);
-        let login_bytes = axum::body::to_bytes(login.into_body(), 16_384)
+        assert_eq!(login_viewer.status(), StatusCode::OK);
+        let viewer_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(login_viewer.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let viewer_tok = viewer_json["token"].as_str().unwrap();
+
+        let denied = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/p/demo.hello/greet")
+                    .header("authorization", format!("Bearer {viewer_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
-        let login_json: serde_json::Value = serde_json::from_slice(&login_bytes).unwrap();
-        let jwt = login_json["token"].as_str().unwrap().to_string();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
 
-        // Mint an `as_sk_` API key with the JWT.
-        let mint = app
+        // Login as Member -> has `demo.hello:read` -> 200 OK with tenant="acme"!
+        let login_member = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/api/v1/auth/api-keys")
-                    .header("authorization", format!("Bearer {jwt}"))
+                    .uri("/api/v1/auth/login")
                     .header("content-type", "application/json")
-                    .body(Body::from(r#"{"label":"ci-runner","role":"admin"}"#))
+                    .body(Body::from(
+                        r#"{"email":"member@acme.io","password":"pass1234","tenant_id":"acme"}"#,
+                    ))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(mint.status(), StatusCode::OK);
-        let mint_bytes = axum::body::to_bytes(mint.into_body(), 16_384)
-            .await
-            .unwrap();
-        let mint_json: serde_json::Value = serde_json::from_slice(&mint_bytes).unwrap();
-        let api_key = mint_json["plaintext_key"].as_str().unwrap().to_string();
-        assert!(api_key.starts_with("as_sk_"));
+        let member_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(login_member.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let member_tok = member_json["token"].as_str().unwrap();
 
-        // Authenticate PUT /api/v1/permissions with the minted `as_sk_` key.
-        let set_perm = app
+        let allowed = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .method("PUT")
-                    .uri("/api/v1/permissions")
-                    .header("x-api-key", &api_key)
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"preset":"workspace_write"}"#))
+                    .uri("/api/v1/p/demo.hello/greet")
+                    .header("authorization", format!("Bearer {member_tok}"))
+                    .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(set_perm.status(), StatusCode::OK);
-        assert_eq!(
-            harness.permission_preset(),
-            agistack_harness::PermissionPreset::WorkspaceWrite
-        );
+        assert_eq!(allowed.status(), StatusCode::OK);
+        let allowed_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(allowed.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(allowed_json["tenant"], "acme");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

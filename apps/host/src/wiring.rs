@@ -47,6 +47,7 @@ pub fn load_runtime_profile(profile: HostProfile) -> RuntimeProfileConfig {
         tracing::warn!(error = %err, "failed to parse embedded runtime profile; using defaults");
         RuntimeProfileConfig {
             profile: profile.as_str().into(),
+            plugins: Vec::new(),
             host: Default::default(),
             storage: Default::default(),
             sandbox: Default::default(),

@@ -1,135 +1,157 @@
-//! Shared Axum application state backed by `HarnessRuntime`, `Context`, and storage ports.
+//! Pure Host `ApiState` owning strictly the 5 Host responsibilities:
+//! 1. Plugin lifecycle (`PluginManager` + `HostKernel`)
+//! 2. UI assembly (`PluginManager::ui_assembly`)
+//! 3. Event-driven IPC & event management (`HostKernel::events`)
+//! 4. Dynamic route & WebSocket registration (`HostKernel::routes` + `HostWsRegistry`)
+//! 5. Security, permissions, users, and tenants (`TenantUserStore` + `PermissionGrantTable`)
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
-use agistack_core::ports::{GraphStore, MemoryRepository};
-use agistack_harness::{HarnessRuntime, TerminalManager, WorkspaceChangesService, WorktreeService};
-use agistack_mcp::McpManager;
-use agistack_runtime::Context;
-use agistack_vault_auth::{
-    verify_api_key_hash, verify_session_token, ApplicationCredentialVault, TenantRole,
-};
-use async_trait::async_trait;
+use agistack_plugins::PluginManager;
+use agistack_runtime::{EffectStack, HostKernel, PrincipalContext, RouteAuthMode};
+use agistack_vault_auth::{verify_session_token, TenantUserStore};
+use axum::extract::ws::WebSocket;
+use futures::future::BoxFuture;
 
-#[derive(Debug, Clone, Default)]
-pub struct HostCapabilitiesSnapshot {
-    pub lsp_active: bool,
-    pub lsp_language: Option<String>,
-    pub lsp_command: Option<String>,
-    pub detected_languages: Vec<String>,
-    pub docker_available: bool,
-    pub sandbox_backend: String,
-    pub browser_mounted: bool,
-    pub cua_mounted: bool,
-    pub vector_index_enabled: bool,
-    pub dynamic_providers: Vec<String>,
+pub type PluginWsHandler = Arc<
+    dyn Fn(WebSocket, BTreeMap<String, String>, PrincipalContext) -> BoxFuture<'static, ()>
+        + Send
+        + Sync,
+>;
+
+struct WsRouteEntry {
+    plugin_id: String,
+    relative_path: String,
+    segments: Vec<String>,
+    auth: RouteAuthMode,
+    permission: Option<String>,
+    handler: PluginWsHandler,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct WorkspaceInfoSnapshot {
-    pub current_root: String,
-    pub recent_workspaces: Vec<String>,
+pub struct MatchedWsRoute {
+    pub plugin_id: String,
+    pub relative_path: String,
+    pub path_params: BTreeMap<String, String>,
+    pub auth: RouteAuthMode,
+    pub permission: Option<String>,
+    pub handler: PluginWsHandler,
 }
 
-#[derive(Debug, Clone)]
-pub struct WorkspaceSwitchOutcome {
-    pub current_root: String,
-    pub recent_workspaces: Vec<String>,
-    pub skills_count: usize,
-    pub workflows_count: usize,
-    pub rules_count: usize,
-    pub lsp_active: bool,
-    pub lsp_language: Option<String>,
+/// Dynamic WebSocket handler registry strictly isolated under `/api/v1/p/{plugin_id}/*`.
+#[derive(Clone, Default)]
+pub struct HostWsRegistry {
+    entries: Arc<RwLock<Vec<WsRouteEntry>>>,
 }
 
-/// Host-level control hook bridging `agistack-api` to runtime capabilities
-/// (LSP auto-detect, Docker daemon check, Browser/CUA mount state, multi-workspace switch).
-#[async_trait]
-pub trait HostControlPort: Send + Sync {
-    async fn capabilities(&self) -> HostCapabilitiesSnapshot;
-    fn workspace_info(&self) -> WorkspaceInfoSnapshot;
-    async fn switch_workspace(&self, path: &str) -> Result<WorkspaceSwitchOutcome, String>;
+impl HostWsRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(
+        &self,
+        plugin_id: impl Into<String>,
+        relative_path: impl Into<String>,
+        auth: RouteAuthMode,
+        permission: Option<String>,
+        handler: PluginWsHandler,
+        effects: &EffectStack,
+    ) {
+        let plugin_id = plugin_id.into();
+        let relative_path = relative_path.into();
+        let segments: Vec<String> = relative_path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if let Ok(mut guard) = self.entries.write() {
+            guard.retain(|e| !(e.plugin_id == plugin_id && e.relative_path == relative_path));
+            guard.push(WsRouteEntry {
+                plugin_id: plugin_id.clone(),
+                relative_path: relative_path.clone(),
+                segments,
+                auth,
+                permission,
+                handler,
+            });
+        }
+        let entries = Arc::clone(&self.entries);
+        effects.push_sync(move || {
+            if let Ok(mut guard) = entries.write() {
+                guard.retain(|e| !(e.plugin_id == plugin_id && e.relative_path == relative_path));
+            }
+        });
+    }
+
+    pub fn match_ws(&self, plugin_id: &str, relative_path: &str) -> Option<MatchedWsRoute> {
+        let parts: Vec<&str> = relative_path.split('/').filter(|s| !s.is_empty()).collect();
+        let guard = self.entries.read().ok()?;
+        for entry in guard.iter() {
+            if entry.plugin_id != plugin_id || entry.segments.len() != parts.len() {
+                continue;
+            }
+            let mut params = BTreeMap::new();
+            let mut matched = true;
+            for (tpl, actual) in entry.segments.iter().zip(parts.iter()) {
+                if let Some(name) = tpl.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                    params.insert(name.to_string(), (*actual).to_string());
+                } else if tpl != actual {
+                    matched = false;
+                    break;
+                }
+            }
+            if matched {
+                return Some(MatchedWsRoute {
+                    plugin_id: entry.plugin_id.clone(),
+                    relative_path: entry.relative_path.clone(),
+                    path_params: params,
+                    auth: entry.auth,
+                    permission: entry.permission.clone(),
+                    handler: Arc::clone(&entry.handler),
+                });
+            }
+        }
+        None
+    }
 }
 
+/// Pure Host Axum application state (zero business domain service fields).
 #[derive(Clone)]
 pub struct ApiState {
     pub profile: String,
-    pub runtime: Context,
-    pub harness: Arc<HarnessRuntime>,
-    pub memories: Option<Arc<dyn MemoryRepository>>,
-    pub graph: Option<Arc<dyn GraphStore>>,
-    pub mcp: Option<Arc<McpManager>>,
-    pub workspace_changes: Option<WorkspaceChangesService>,
-    pub worktrees: Option<WorktreeService>,
-    pub terminals: Option<TerminalManager>,
-    pub vault: Option<Arc<ApplicationCredentialVault>>,
-    pub host_control: Option<Arc<dyn HostControlPort>>,
+    pub kernel: HostKernel,
+    pub plugin_manager: Arc<PluginManager>,
+    pub identity: Arc<TenantUserStore>,
+    pub ws_registry: HostWsRegistry,
     /// Required bearer/IPC token for desktop mode (`--profile desktop`).
     pub ipc_secret: Option<String>,
     /// When true in cloud mode, enforces signed HMAC session tokens or `as_sk_` API keys.
     pub require_auth: bool,
     pub jwt_secret: Vec<u8>,
-    api_key_hashes: Arc<RwLock<Vec<(String, String, TenantRole)>>>,
 }
 
 impl ApiState {
-    pub fn new(profile: impl Into<String>, runtime: Context, harness: Arc<HarnessRuntime>) -> Self {
+    pub fn new(
+        profile: impl Into<String>,
+        kernel: HostKernel,
+        plugin_manager: Arc<PluginManager>,
+        identity: Arc<TenantUserStore>,
+    ) -> Self {
         Self {
             profile: profile.into(),
-            runtime,
-            harness,
-            memories: None,
-            graph: None,
-            mcp: None,
-            workspace_changes: None,
-            worktrees: None,
-            terminals: None,
-            vault: None,
-            host_control: None,
+            kernel,
+            plugin_manager,
+            identity,
+            ws_registry: HostWsRegistry::new(),
             ipc_secret: None,
             require_auth: false,
             jwt_secret: b"agistack-dev-signing-secret-change-me".to_vec(),
-            api_key_hashes: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
-    pub fn with_memories(mut self, repo: Arc<dyn MemoryRepository>) -> Self {
-        self.memories = Some(repo);
-        self
-    }
-
-    pub fn with_graph(mut self, graph: Arc<dyn GraphStore>) -> Self {
-        self.graph = Some(graph);
-        self
-    }
-
-    pub fn with_mcp(mut self, mcp: Arc<McpManager>) -> Self {
-        self.mcp = Some(mcp);
-        self
-    }
-
-    pub fn with_workspace_changes(mut self, svc: WorkspaceChangesService) -> Self {
-        self.workspace_changes = Some(svc);
-        self
-    }
-
-    pub fn with_worktrees(mut self, svc: WorktreeService) -> Self {
-        self.worktrees = Some(svc);
-        self
-    }
-
-    pub fn with_terminals(mut self, mgr: TerminalManager) -> Self {
-        self.terminals = Some(mgr);
-        self
-    }
-
-    pub fn with_vault(mut self, vault: Arc<ApplicationCredentialVault>) -> Self {
-        self.vault = Some(vault);
-        self
-    }
-
-    pub fn with_host_control(mut self, ctrl: Arc<dyn HostControlPort>) -> Self {
-        self.host_control = Some(ctrl);
+    pub fn with_ws_registry(mut self, ws_registry: HostWsRegistry) -> Self {
+        self.ws_registry = ws_registry;
         self
     }
 
@@ -148,64 +170,94 @@ impl ApiState {
         self
     }
 
-    pub fn register_api_key(&self, key_id: String, key_hash: String, role: TenantRole) {
-        if let Ok(mut guard) = self.api_key_hashes.write() {
-            guard.push((key_id, key_hash, role));
-        }
-    }
-
-    /// Check desktop one-shot IPC secret (if configured) or Cloud JWT / `as_sk_` API keys.
-    pub fn authorize_request(
+    /// Resolve authenticated [`PrincipalContext`] from Desktop IPC secret, Cloud JWT,
+    /// or `as_sk_` API key (failing closed when credentials are required and invalid).
+    pub fn resolve_principal(
         &self,
         auth_header: Option<&str>,
         ipc_header: Option<&str>,
         api_key_header: Option<&str>,
         query_token: Option<&str>,
         path: &str,
-    ) -> bool {
+    ) -> Option<PrincipalContext> {
+        let bearer = auth_header
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim);
+
+        // 1. Desktop one-shot CSPRNG IPC secret enforcement.
         if let Some(expected) = &self.ipc_secret {
-            let bearer = auth_header
-                .and_then(|v| v.strip_prefix("Bearer "))
-                .map(str::trim);
-            return bearer == Some(expected.as_str())
+            let valid = bearer == Some(expected.as_str())
                 || ipc_header.map(str::trim) == Some(expected.as_str())
                 || query_token.map(str::trim) == Some(expected.as_str());
+            return if valid {
+                Some(PrincipalContext::local_desktop())
+            } else {
+                None
+            };
         }
 
-        if !self.require_auth {
-            return true;
-        }
-
-        // Public bootstrap endpoints exempt from Cloud bearer enforcement.
-        if path == "/auth/login" || path == "/profile" || path.ends_with("/auth/login") {
-            return true;
-        }
-
-        let candidate = auth_header
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim)
+        // 2. Attempt explicit token resolution whenever a credential is presented.
+        let candidate = bearer
             .or_else(|| api_key_header.map(str::trim))
-            .or_else(|| query_token.map(str::trim));
+            .or_else(|| query_token.map(str::trim))
+            .filter(|t| !t.is_empty());
 
-        let Some(token) = candidate.filter(|t| !t.is_empty()) else {
-            return false;
-        };
-
-        if token.starts_with("as_sk_") {
-            return self
-                .api_key_hashes
-                .read()
-                .map(|g| {
-                    g.iter()
-                        .any(|(_, hash, _)| verify_api_key_hash(token, hash))
-                })
-                .unwrap_or(false);
+        if let Some(token) = candidate {
+            if token.starts_with("as_sk_") {
+                if let Some(verified) = self.identity.verify_api_key(token) {
+                    let role = verified.role.as_str().to_string();
+                    let perms = self
+                        .kernel
+                        .permissions()
+                        .effective_permissions_for_role(&role);
+                    return Some(PrincipalContext {
+                        tenant_id: verified.tenant_id,
+                        user_id: verified.user_id,
+                        email: String::new(),
+                        role,
+                        permissions: perms,
+                        auth_method: "api_key".into(),
+                    });
+                }
+                if self.require_auth {
+                    return None;
+                }
+            } else {
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if let Ok(claims) = verify_session_token(token, &self.jwt_secret, now_secs) {
+                    let role = claims.role.as_str().to_string();
+                    let perms = self
+                        .kernel
+                        .permissions()
+                        .effective_permissions_for_role(&role);
+                    return Some(PrincipalContext {
+                        tenant_id: claims.tenant_id,
+                        user_id: claims.user_id,
+                        email: claims.email,
+                        role,
+                        permissions: perms,
+                        auth_method: "jwt".into(),
+                    });
+                }
+                if self.require_auth {
+                    return None;
+                }
+            }
         }
 
-        let now_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        verify_session_token(token, &self.jwt_secret, now_secs).is_ok()
+        // 3. Public bootstrap endpoints exempt from Cloud bearer enforcement.
+        if path == "/auth/login" || path == "/profile" || path.ends_with("/auth/login") {
+            return Some(PrincipalContext::anonymous("default"));
+        }
+
+        if self.require_auth {
+            return None;
+        }
+
+        // 4. Local/dev unauthenticated default falls back to local owner principal.
+        Some(PrincipalContext::local_desktop())
     }
 }

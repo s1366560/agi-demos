@@ -17,7 +17,14 @@ pub const SUBMIT_PLAN_TOOL: &str = "submit_plan";
 pub const TODO_WRITE_TOOL: &str = "todo_write";
 pub const TODO_READ_TOOL: &str = "todo_read";
 
-const PLAN_BLOCKED_TOOLS: &[&str] = &["write", "edit", "patch", "bash", "worktree"];
+const PLAN_BLOCKED_TOOLS: &[&str] = &[
+    "write",
+    "edit",
+    "patch",
+    "bash",
+    "worktree",
+    "plugin_manager",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -8,18 +8,23 @@ rust-version.workspace = true
 publish = false
 
 [dev-dependencies]
+agistack-api = { path = "../../crates/api" }
 agistack-core = { path = "../../crates/core" }
 agistack-harness = { path = "../../crates/harness" }
 agistack-llm = { path = "../../crates/llm" }
 agistack-mcp = { path = "../../crates/mcp" }
+agistack-plugins = { path = "../../crates/plugins" }
 agistack-runtime = { path = "../../crates/runtime" }
 agistack-storage-sqlite = { path = "../../crates/storage-sqlite" }
 agistack-ptc-wasm = { path = "../../crates/ptc-wasm" }
 agistack-schedule = { path = "../../crates/schedule" }
 agistack-tools-builtin = { path = "../../crates/tools-builtin" }
+agistack-vault-auth = { path = "../../crates/vault-auth" }
 async-trait.workspace = true
+axum = "0.8"
 base64 = "0.22"
 chrono = "0.4"
 serde_json.workspace = true
 tokio.workspace = true
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

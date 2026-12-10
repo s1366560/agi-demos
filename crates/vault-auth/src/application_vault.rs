@@ -151,6 +151,39 @@ impl ApplicationCredentialVault {
         Ok(())
     }
 
+    /// Put a secret strictly isolated inside `(tenant_id, plugin_id, key)`.
+    /// Rejects path/delimiter escapes so plugins cannot read or overwrite other plugins' secrets.
+    pub fn put_scoped(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+        plaintext: &str,
+    ) -> Result<(), ApplicationVaultError> {
+        let scoped = build_scoped_key(tenant_id, plugin_id, key)?;
+        self.put(&scoped, plaintext)
+    }
+
+    pub fn get_scoped(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+    ) -> Result<Option<String>, ApplicationVaultError> {
+        let scoped = build_scoped_key(tenant_id, plugin_id, key)?;
+        self.get(&scoped)
+    }
+
+    pub fn clear_scoped(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+    ) -> Result<(), ApplicationVaultError> {
+        let scoped = build_scoped_key(tenant_id, plugin_id, key)?;
+        self.clear(&scoped)
+    }
+
     fn encrypt(&self, record_key: &str, plaintext: &str) -> Result<String, ApplicationVaultError> {
         let cipher = Aes256Gcm::new_from_slice(&self.state.master_key)
             .map_err(|_| ApplicationVaultError::Unavailable)?;
@@ -239,6 +272,26 @@ impl ApplicationCredentialVault {
             .map_err(|_| ApplicationVaultError::Unavailable)?;
         Ok(())
     }
+}
+
+fn build_scoped_key(
+    tenant_id: &str,
+    plugin_id: &str,
+    key: &str,
+) -> Result<String, ApplicationVaultError> {
+    for seg in [tenant_id, plugin_id, key] {
+        if seg.is_empty()
+            || seg.contains(':')
+            || seg.contains("..")
+            || seg.contains('/')
+            || seg.chars().any(char::is_control)
+        {
+            return Err(ApplicationVaultError::InvalidKey);
+        }
+    }
+    let full = format!("tenant:{tenant_id}:plugin:{plugin_id}:{key}");
+    validate_record_key(&full)?;
+    Ok(full)
 }
 
 fn validate_record_key(record_key: &str) -> Result<(), ApplicationVaultError> {

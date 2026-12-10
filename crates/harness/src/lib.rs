@@ -7,6 +7,8 @@ pub mod audit_log;
 pub mod composite_tools;
 pub mod deliverables;
 pub mod distill;
+pub mod event_bridge;
+pub mod event_contracts;
 pub mod execd_transport;
 pub mod guards;
 pub mod lsp_detect;

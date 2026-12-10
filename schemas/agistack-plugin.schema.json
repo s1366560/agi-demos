@@ -1,0 +1,373 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agistack.dev/schemas/agistack-plugin.schema.json",
+  "title": "AGI Stack Zero-Privilege Plugin Manifest v2",
+  "description": "Complete self-describing manifest for every AGI Stack plugin (native_module, wasm_js, mcp, or declarative). There are no privileged or built-in plugins: every plugin declares its permissions, event contracts, isolated routes, settings schema, and self-contained UI.",
+  "type": "object",
+  "required": ["schema_version", "id", "name", "version", "runtime"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "2.0",
+      "description": "Manifest schema version."
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$",
+      "description": "Globally unique, URL-safe plugin identifier (also determines /api/v1/p/{id}/* route namespace and isolated storage/vault namespace)."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable display name."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$",
+      "description": "Strict SemVer 2.0.0 version."
+    },
+    "description": {
+      "type": "string",
+      "default": ""
+    },
+    "author": { "type": ["string", "null"] },
+    "homepage": { "type": ["string", "null"] },
+    "repository": { "type": ["string", "null"] },
+    "license": { "type": ["string", "null"] },
+    "category": {
+      "type": "string",
+      "default": "extensions"
+    },
+    "keywords": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": []
+    },
+    "listed_by_default": {
+      "type": "boolean",
+      "default": true
+    },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "host_api": {
+          "type": ["string", "null"],
+          "description": "SemVer range required for AGI Stack Host API (e.g. '^2.0.0')."
+        },
+        "platforms": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["*"]
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["native_module", "wasm_js", "mcp", "declarative"],
+          "description": "Execution packaging format. All runtime kinds share identical zero-privilege security boundaries."
+        },
+        "entry": {
+          "type": ["string", "null"],
+          "description": "Relative entry file path for wasm_js plugins (e.g. 'index.js')."
+        },
+        "tools": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["name", "description"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "description": { "type": "string" },
+              "input_schema": { "type": "object", "default": { "type": "object", "properties": {} } },
+              "read_only": { "type": "boolean", "default": false },
+              "mutating": { "type": "boolean", "default": false },
+              "elevated": { "type": "boolean", "default": false }
+            }
+          }
+        },
+        "allowed_host_tools": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "mcp_servers": {
+          "type": "array",
+          "items": { "type": "object" },
+          "default": []
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_fuel": { "type": ["integer", "null"], "minimum": 100000 },
+            "max_wall_ms": { "type": ["integer", "null"], "minimum": 100, "maximum": 30000 }
+          }
+        }
+      }
+    },
+    "dependencies": {
+      "type": "array",
+      "default": [],
+      "description": "Plugin IDs or logical capabilities that must be active prior to activating this plugin.",
+      "items": {
+        "type": "object",
+        "required": ["target"],
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "Plugin ID, event topic capability (e.g. 'event:tools.catalog'), or logical capability string."
+          },
+          "version_range": { "type": ["string", "null"] },
+          "optional": { "type": "boolean", "default": false }
+        }
+      }
+    },
+    "provides": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Logical capabilities and tools advertised by this plugin."
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Host capability permissions required by this plugin (Fail-Closed enforced on every ScopedHostApi call)."
+        },
+        "optional": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "declares": {
+          "type": "array",
+          "default": [],
+          "description": "Domain-specific RBAC permissions introduced by this plugin (namespaced as '{plugin_id}:{action}').",
+          "items": {
+            "type": "object",
+            "required": ["id", "description"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "description": { "type": "string" },
+              "default_roles": {
+                "type": "array",
+                "items": { "type": "string", "enum": ["owner", "admin", "member", "viewer"] },
+                "default": ["owner", "admin"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "events": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "publishes": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["topic"],
+            "properties": {
+              "topic": { "type": "string" },
+              "description": { "type": "string", "default": "" },
+              "payload_schema": { "type": ["object", "null"] }
+            }
+          }
+        },
+        "subscribes": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["topic"],
+            "properties": {
+              "topic": { "type": "string" },
+              "description": { "type": "string", "default": "" }
+            }
+          }
+        },
+        "handles": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["topic"],
+            "properties": {
+              "topic": { "type": "string" },
+              "description": { "type": "string", "default": "" },
+              "input_schema": { "type": ["object", "null"] },
+              "output_schema": { "type": ["object", "null"] }
+            }
+          }
+        },
+        "intercepts": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["topic"],
+            "properties": {
+              "topic": { "type": "string" },
+              "priority": { "type": "integer", "default": 0 },
+              "description": { "type": "string", "default": "" }
+            }
+          }
+        }
+      }
+    },
+    "routes": {
+      "type": "array",
+      "default": [],
+      "description": "HTTP/WS routes dynamically registered under the strictly isolated prefix /api/v1/p/{plugin_id}/.",
+      "items": {
+        "type": "object",
+        "required": ["method", "path"],
+        "additionalProperties": false,
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "WS"]
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^/.*",
+            "description": "Relative route template mounted strictly under /api/v1/p/{plugin_id}{path}."
+          },
+          "auth": {
+            "type": "string",
+            "enum": ["required", "optional", "public"],
+            "default": "required"
+          },
+          "permission": {
+            "type": ["string", "null"],
+            "description": "Optional RBAC permission enforced by the Host before dispatching to the plugin."
+          },
+          "description": { "type": "string", "default": "" },
+          "request_schema": { "type": ["object", "null"] },
+          "response_schema": { "type": ["object", "null"] }
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["global", "tenant", "user", "workspace"],
+          "default": "tenant"
+        },
+        "schema": { "type": ["object", "null"] },
+        "defaults": { "type": "object", "default": {} },
+        "secret_fields": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "ui_schema": { "type": "object", "default": {} }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "views": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "renderer"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "description": { "type": "string", "default": "" },
+              "icon": { "type": "string", "default": "box" },
+              "nav_group": { "type": "string", "default": "workspace" },
+              "order": { "type": "integer", "default": 100 },
+              "renderer": {
+                "type": "string",
+                "enum": ["client_module", "sandbox_iframe", "declarative"]
+              },
+              "entry": { "type": ["string", "null"] },
+              "declarative_spec": { "type": ["object", "null"] }
+            }
+          }
+        },
+        "slots": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["slot", "id", "title"],
+            "additionalProperties": false,
+            "properties": {
+              "slot": { "type": "string" },
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "description": { "type": "string", "default": "" },
+              "order": { "type": "integer", "default": 100 },
+              "badge": { "type": ["string", "null"] },
+              "renderer": {
+                "type": "string",
+                "enum": ["client_module", "sandbox_iframe", "declarative"],
+                "default": "declarative"
+              },
+              "action_view": { "type": ["string", "null"] },
+              "action_event": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "settings_view": {
+          "type": ["object", "null"],
+          "description": "Optional custom self-contained settings panel view replacing generic schema-driven form."
+        },
+        "commands": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["id", "title"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "keywords": { "type": "array", "items": { "type": "string" }, "default": [] },
+              "view_id": { "type": ["string", "null"] },
+              "event_topic": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ui_dir": { "type": ["string", "null"] },
+        "skills_dir": { "type": ["string", "null"] },
+        "workflows_dir": { "type": ["string", "null"] },
+        "rules_dir": { "type": ["string", "null"] },
+        "patch_file": { "type": ["string", "null"] }
+      }
+    }
+  }
+}
