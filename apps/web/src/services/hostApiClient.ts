@@ -1,0 +1,273 @@
+import { API_BASE, requestJson } from '@/services/httpBase';
+
+import type { ApiKeySummaryDto } from '@/generated/ApiKeySummaryDto';
+import type { AssignMembershipRequest } from '@/generated/AssignMembershipRequest';
+import type { AuthLoginRequest } from '@/generated/AuthLoginRequest';
+import type { AuthLoginResponse } from '@/generated/AuthLoginResponse';
+import type { CompatibilityExemptionDto } from '@/generated/CompatibilityExemptionDto';
+import type { CreateTenantRequest } from '@/generated/CreateTenantRequest';
+import type { CreateUserRequest } from '@/generated/CreateUserRequest';
+import type { EventAuditDto } from '@/generated/EventAuditDto';
+import type { EventCatalogDto } from '@/generated/EventCatalogDto';
+import type { HealthResponse } from '@/generated/HealthResponse';
+import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
+import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
+import type { MarketVersionDto } from '@/generated/MarketVersionDto';
+import type { MembershipDto } from '@/generated/MembershipDto';
+import type { MintApiKeyRequest } from '@/generated/MintApiKeyRequest';
+import type { MintApiKeyResponse } from '@/generated/MintApiKeyResponse';
+import type { PermissionCatalogDto } from '@/generated/PermissionCatalogDto';
+import type { PluginConfigUpdateRequest } from '@/generated/PluginConfigUpdateRequest';
+import type { PluginConfigUpdateResponse } from '@/generated/PluginConfigUpdateResponse';
+import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
+import type { PluginInspectDto } from '@/generated/PluginInspectDto';
+import type { PluginInspectRequest } from '@/generated/PluginInspectRequest';
+import type { PluginInstallRequestDto } from '@/generated/PluginInstallRequestDto';
+import type { PluginLogEntryDto } from '@/generated/PluginLogEntryDto';
+import type { PluginOverviewDto } from '@/generated/PluginOverviewDto';
+import type { PluginTaskDto } from '@/generated/PluginTaskDto';
+import type { PluginToggleRequest } from '@/generated/PluginToggleRequest';
+import type { PluginToggleResponse } from '@/generated/PluginToggleResponse';
+import type { PrincipalDto } from '@/generated/PrincipalDto';
+import type { PublishEventRequest } from '@/generated/PublishEventRequest';
+import type { RegisteredRouteDto } from '@/generated/RegisteredRouteDto';
+import type { SecurityAuditDto } from '@/generated/SecurityAuditDto';
+import type { SetExemptionRequest } from '@/generated/SetExemptionRequest';
+import type { TenantDto } from '@/generated/TenantDto';
+import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
+import type { UpdatePluginPermissionsRequest } from '@/generated/UpdatePluginPermissionsRequest';
+import type { UpdatePluginPermissionsResponse } from '@/generated/UpdatePluginPermissionsResponse';
+import type { UserDto } from '@/generated/UserDto';
+
+/**
+ * Pure 5-Responsibility Host Platform APIs:
+ * - Health & UI Assembly (`/health`, `/api/v1/ui/assembly`)
+ * - Auth, Tenants, Users, API Keys, RBAC & Audit (`/api/v1/auth/*`, `/api/v1/tenants/*`, `/api/v1/users`, `/api/v1/permissions/*`)
+ * - Event Management & Dynamic Route Registry (`/api/v1/events/*`, `/api/v1/routes`)
+ * - Plugin Lifecycle, Permissions, Config, Market Hub & Diagnostics (`/api/v1/plugins/*`)
+ */
+export const hostApiClient = {
+  getHealth: (): Promise<HealthResponse> => requestJson<HealthResponse>('/health'),
+
+  getUiAssembly: (): Promise<UiAssemblyDto> => requestJson<UiAssemblyDto>(`${API_BASE}/ui/assembly`),
+
+  login: (req: AuthLoginRequest): Promise<AuthLoginResponse> =>
+    requestJson<AuthLoginResponse>(`${API_BASE}/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  getPrincipal: (): Promise<PrincipalDto> => requestJson<PrincipalDto>(`${API_BASE}/auth/me`),
+
+  listApiKeys: (): Promise<ApiKeySummaryDto[]> =>
+    requestJson<ApiKeySummaryDto[]>(`${API_BASE}/auth/api-keys`),
+
+  mintApiKey: (req: MintApiKeyRequest): Promise<MintApiKeyResponse> =>
+    requestJson<MintApiKeyResponse>(`${API_BASE}/auth/api-keys`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  revokeApiKey: (keyId: string): Promise<{ key_id: string; revoked: boolean }> =>
+    requestJson<{ key_id: string; revoked: boolean }>(
+      `${API_BASE}/auth/api-keys/${encodeURIComponent(keyId)}`,
+      { method: 'DELETE' },
+    ),
+
+  listTenants: (): Promise<TenantDto[]> => requestJson<TenantDto[]>(`${API_BASE}/tenants`),
+
+  createTenant: (req: CreateTenantRequest): Promise<TenantDto> =>
+    requestJson<TenantDto>(`${API_BASE}/tenants`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  listTenantMembers: (tenantId: string): Promise<MembershipDto[]> =>
+    requestJson<MembershipDto[]>(`${API_BASE}/tenants/${encodeURIComponent(tenantId)}/members`),
+
+  assignTenantMembership: (
+    tenantId: string,
+    req: AssignMembershipRequest,
+  ): Promise<MembershipDto> =>
+    requestJson<MembershipDto>(`${API_BASE}/tenants/${encodeURIComponent(tenantId)}/members`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  listUsers: (): Promise<UserDto[]> => requestJson<UserDto[]>(`${API_BASE}/users`),
+
+  createUser: (req: CreateUserRequest): Promise<UserDto> =>
+    requestJson<UserDto>(`${API_BASE}/users`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  listPermissionCatalog: (): Promise<PermissionCatalogDto[]> =>
+    requestJson<PermissionCatalogDto[]>(`${API_BASE}/permissions/catalog`),
+
+  listSecurityAudit: (limit = 100): Promise<SecurityAuditDto[]> =>
+    requestJson<SecurityAuditDto[]>(`${API_BASE}/permissions/audit?limit=${limit}`),
+
+  listEventCatalog: (): Promise<EventCatalogDto[]> =>
+    requestJson<EventCatalogDto[]>(`${API_BASE}/events/catalog`),
+
+  listEventAudit: (limit = 100): Promise<EventAuditDto[]> =>
+    requestJson<EventAuditDto[]>(`${API_BASE}/events/log?limit=${limit}`),
+
+  publishEvent: (req: PublishEventRequest): Promise<{ topic: string; delivered: number }> =>
+    requestJson<{ topic: string; delivered: number }>(`${API_BASE}/events/publish`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  listRegisteredRoutes: (): Promise<RegisteredRouteDto[]> =>
+    requestJson<RegisteredRouteDto[]>(`${API_BASE}/routes`),
+
+  getPluginsOverview: (): Promise<PluginOverviewDto> =>
+    requestJson<PluginOverviewDto>(`${API_BASE}/plugins`),
+
+  inspectPlugin: (req: PluginInspectRequest): Promise<PluginInspectDto> =>
+    requestJson<PluginInspectDto>(`${API_BASE}/plugins/inspect`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  installPlugin: (req: PluginInstallRequestDto): Promise<PluginTaskDto> =>
+    requestJson<PluginTaskDto>(`${API_BASE}/plugins/install`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  togglePlugin: (
+    pluginId: string,
+    req: { enabled: boolean; cascade?: boolean },
+  ): Promise<PluginToggleResponse> =>
+    requestJson<PluginToggleResponse>(
+      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/toggle`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          enabled: req.enabled,
+          cascade: req.cascade ?? false,
+        } satisfies PluginToggleRequest),
+      },
+    ),
+
+  updatePluginConfig: (
+    pluginId: string,
+    req: PluginConfigUpdateRequest,
+  ): Promise<PluginConfigUpdateResponse> =>
+    requestJson<PluginConfigUpdateResponse>(
+      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/config`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(req),
+      },
+    ),
+
+  updatePluginPermissions: (
+    pluginId: string,
+    req: UpdatePluginPermissionsRequest,
+  ): Promise<UpdatePluginPermissionsResponse> =>
+    requestJson<UpdatePluginPermissionsResponse>(
+      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/permissions`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(req),
+      },
+    ),
+
+  updatePlugin: (pluginId: string): Promise<PluginTaskDto> =>
+    requestJson<PluginTaskDto>(`${API_BASE}/plugins/${encodeURIComponent(pluginId)}/update`, {
+      method: 'POST',
+    }),
+
+  uninstallPlugin: (pluginId: string): Promise<PluginTaskDto> =>
+    requestJson<PluginTaskDto>(`${API_BASE}/plugins/${encodeURIComponent(pluginId)}`, {
+      method: 'DELETE',
+    }),
+
+  listPluginTasks: (): Promise<PluginTaskDto[]> =>
+    requestJson<PluginTaskDto[]>(`${API_BASE}/plugins/tasks`),
+
+  cancelPluginTask: (taskId: string): Promise<PluginTaskDto> =>
+    requestJson<PluginTaskDto>(
+      `${API_BASE}/plugins/tasks/${encodeURIComponent(taskId)}/cancel`,
+      { method: 'POST' },
+    ),
+
+  listMarketIndexes: (): Promise<MarketIndexConfigDto[]> =>
+    requestJson<MarketIndexConfigDto[]>(`${API_BASE}/plugins/market/indexes`),
+
+  replaceMarketIndexes: (indexes: MarketIndexConfigDto[]): Promise<MarketIndexConfigDto[]> =>
+    requestJson<MarketIndexConfigDto[]>(`${API_BASE}/plugins/market/indexes`, {
+      method: 'PUT',
+      body: JSON.stringify(indexes),
+    }),
+
+  searchPluginMarket: (opts?: {
+    q?: string;
+    category?: string;
+    kind?: string;
+    index_id?: string;
+    sort?: string;
+    installed_only?: boolean;
+    page?: number;
+    page_size?: number;
+  }): Promise<MarketSearchResponseDto> => {
+    const params = new URLSearchParams();
+    if (opts?.q) params.set('q', opts.q);
+    if (opts?.category) params.set('category', opts.category);
+    if (opts?.kind) params.set('kind', opts.kind);
+    if (opts?.index_id) params.set('index_id', opts.index_id);
+    if (opts?.sort) params.set('sort', opts.sort);
+    if (opts?.installed_only) params.set('installed_only', 'true');
+    if (opts?.page) params.set('page', String(opts.page));
+    if (opts?.page_size) params.set('page_size', String(opts.page_size));
+    const qs = params.toString();
+    return requestJson<MarketSearchResponseDto>(
+      `${API_BASE}/plugins/market/search${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listMarketVersions: (pluginId: string): Promise<MarketVersionDto[]> =>
+    requestJson<MarketVersionDto[]>(
+      `${API_BASE}/plugins/market/${encodeURIComponent(pluginId)}/versions`,
+    ),
+
+  listPluginExemptions: (): Promise<CompatibilityExemptionDto[]> =>
+    requestJson<CompatibilityExemptionDto[]>(`${API_BASE}/plugins/exemptions`),
+
+  setPluginExemption: (req: SetExemptionRequest): Promise<CompatibilityExemptionDto> =>
+    requestJson<CompatibilityExemptionDto>(`${API_BASE}/plugins/exemptions`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  revokePluginExemption: (pluginId: string): Promise<{ plugin_id: string; revoked: boolean }> =>
+    requestJson<{ plugin_id: string; revoked: boolean }>(
+      `${API_BASE}/plugins/exemptions/${encodeURIComponent(pluginId)}`,
+      { method: 'DELETE' },
+    ),
+
+  listPluginLogs: (opts?: {
+    category?: string;
+    level?: string;
+    plugin_id?: string;
+    limit?: number;
+  }): Promise<PluginLogEntryDto[]> => {
+    const params = new URLSearchParams();
+    if (opts?.category) params.set('category', opts.category);
+    if (opts?.level) params.set('level', opts.level);
+    if (opts?.plugin_id) params.set('plugin_id', opts.plugin_id);
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return requestJson<PluginLogEntryDto[]>(`${API_BASE}/plugins/logs${qs ? `?${qs}` : ''}`);
+  },
+
+  clearPluginLogs: (): Promise<{ cleared: boolean }> =>
+    requestJson<{ cleared: boolean }>(`${API_BASE}/plugins/logs`, { method: 'DELETE' }),
+
+  getPluginDiagnostics: (): Promise<PluginDiagnosticsDto> =>
+    requestJson<PluginDiagnosticsDto>(`${API_BASE}/plugins/diagnostics`),
+};

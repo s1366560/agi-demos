@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Check, Copy, Download, X } from 'lucide-react';
 
+import { apiClient } from '@/services/apiClient';
+
 export interface MarkdownBodyProps {
   text: string;
 }
@@ -162,7 +164,7 @@ function renderInline(
     if (match[2]) {
       // [image:att-...] local attachment reference
       const attId = match[2];
-      const src = `/api/v1/attachments/${encodeURIComponent(attId)}`;
+      const src = apiClient.attachmentUrl(attId);
       out.push(
         <button
           key={`img-${key++}`}

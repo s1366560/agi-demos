@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 
 import { apiClient } from '@/services/apiClient';
+import { SlotHost } from '@/slots/SlotRegistry';
 
 import type { CapabilitiesStatusDto } from '@/generated/CapabilitiesStatusDto';
 import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
@@ -203,6 +204,8 @@ export function McpSettingsPanel(): React.JSX.Element {
           <span className="pill ok">{status}</span>
         </div>
       )}
+
+      <SlotHost name="settings.section" props={{}} />
 
       {capabilities && (
         <section className="card" data-testid="capabilities-summary">

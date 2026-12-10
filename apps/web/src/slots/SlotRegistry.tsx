@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useSyncExternalStore } from 'react';
+import React, { createContext, useCallback, useContext, useState, useSyncExternalStore } from 'react';
 
 export type SlotMode = 'single' | 'list' | 'keyed' | 'chain' | 'hoc';
 
@@ -21,10 +21,17 @@ interface SlotBucket {
 /**
  * Fine-grained declarative Slot algebra supporting all five composition modes:
  * `single`, `list`, `keyed`, `chain`, and `hoc`.
+ *
+ * Improvements inspired by DeepSeek Harness `@dsh/ui-slots`:
+ * - Per-slot version subscriptions so updating one slot never re-renders unrelated hosts.
+ * - React error-boundary abdication so a crashing plugin entry drops cleanly without
+ *   bringing down the workbench shell.
  */
 export class SlotRegistry {
   private readonly buckets = new Map<string, SlotBucket>();
-  private readonly listeners = new Set<() => void>();
+  private readonly globalListeners = new Set<() => void>();
+  private readonly slotListeners = new Map<string, Set<() => void>>();
+  private readonly slotVersions = new Map<string, number>();
   private version = 0;
 
   defineSlot(name: string, mode: SlotMode): void {
@@ -34,7 +41,7 @@ export class SlotRegistry {
     } else {
       this.buckets.set(name, { mode, entries: [] });
     }
-    this.notify();
+    this.notifySlot(name);
   }
 
   register<P>(name: string, contribution: SlotContribution<P>): () => void {
@@ -48,13 +55,16 @@ export class SlotRegistry {
       ...bucket.entries.filter((e) => e.id !== contribution.id),
       cast,
     ].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
-    this.notify();
+    this.notifySlot(name);
 
     return () => {
       const current = this.buckets.get(name);
       if (!current) return;
+      const before = current.entries.length;
       current.entries = current.entries.filter((e) => e.id !== contribution.id);
-      this.notify();
+      if (current.entries.length !== before) {
+        this.notifySlot(name);
+      }
     };
   }
 
@@ -64,29 +74,60 @@ export class SlotRegistry {
 
   getVersion = (): number => this.version;
 
+  getSlotVersion(name: string): number {
+    return this.slotVersions.get(name) ?? 0;
+  }
+
   subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
+    this.globalListeners.add(listener);
     return () => {
-      this.listeners.delete(listener);
+      this.globalListeners.delete(listener);
     };
   };
 
-  private notify(): void {
+  subscribeSlot(name: string, listener: () => void): () => void {
+    let set = this.slotListeners.get(name);
+    if (!set) {
+      set = new Set();
+      this.slotListeners.set(name, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.slotListeners.get(name);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.slotListeners.delete(name);
+      }
+    };
+  }
+
+  private notifySlot(name: string): void {
     this.version += 1;
-    for (const listener of this.listeners) {
+    this.slotVersions.set(name, (this.slotVersions.get(name) ?? 0) + 1);
+    const targeted = this.slotListeners.get(name);
+    if (targeted) {
+      for (const listener of targeted) {
+        listener();
+      }
+    }
+    for (const listener of this.globalListeners) {
       listener();
     }
   }
 }
 
-const defaultRegistry = new SlotRegistry();
-defaultRegistry.defineSlot('header.actions', 'list');
-defaultRegistry.defineSlot('chat.tool_card', 'keyed');
-defaultRegistry.defineSlot('chat.composer_wrap', 'hoc');
-defaultRegistry.defineSlot('chat.message_pipeline', 'chain');
-defaultRegistry.defineSlot('sidebar.footer', 'single');
+export const defaultSlotRegistry = new SlotRegistry();
+defaultSlotRegistry.defineSlot('header.actions', 'list');
+defaultSlotRegistry.defineSlot('chat.tool_card', 'keyed');
+defaultSlotRegistry.defineSlot('chat.composer_wrap', 'hoc');
+defaultSlotRegistry.defineSlot('chat.message_pipeline', 'chain');
+defaultSlotRegistry.defineSlot('composer.toolbar', 'list');
+defaultSlotRegistry.defineSlot('settings.section', 'list');
+defaultSlotRegistry.defineSlot('plugins.header', 'list');
+defaultSlotRegistry.defineSlot('sidebar.footer', 'single');
 
-const SlotRegistryContext = createContext<SlotRegistry>(defaultRegistry);
+const SlotRegistryContext = createContext<SlotRegistry>(defaultSlotRegistry);
 
 export function SlotRegistryProvider({
   registry,
@@ -106,6 +147,57 @@ export function useSlotRegistry(): SlotRegistry {
   return useContext(SlotRegistryContext);
 }
 
+interface SlotBoundaryProps {
+  entryId: string;
+  onAbdicate: (entryId: string) => void;
+  fallback?: React.ReactNode;
+  children: React.ReactNode;
+}
+
+interface SlotBoundaryState {
+  crashed: boolean;
+}
+
+export class SlotEntryBoundary extends React.Component<SlotBoundaryProps, SlotBoundaryState> {
+  state: SlotBoundaryState = { crashed: false };
+
+  static getDerivedStateFromError(): SlotBoundaryState {
+    return { crashed: true };
+  }
+
+  componentDidCatch(_error: Error): void {
+    this.props.onAbdicate(this.props.entryId);
+  }
+
+  render(): React.ReactNode {
+    if (this.state.crashed) {
+      return this.props.fallback ?? null;
+    }
+    return this.props.children;
+  }
+}
+
+function IsolatedSlotEntry<P>({
+  entry,
+  props,
+  next,
+  children,
+  onAbdicate,
+}: {
+  entry: SlotContribution<unknown>;
+  props: P;
+  next?: (overrideProps?: unknown) => React.ReactNode;
+  children?: React.ReactNode;
+  onAbdicate: (entryId: string) => void;
+}): React.JSX.Element {
+  const Inner = (): React.ReactNode => entry.render(props, next, children);
+  return (
+    <SlotEntryBoundary entryId={entry.id} onAbdicate={onAbdicate}>
+      <Inner />
+    </SlotEntryBoundary>
+  );
+}
+
 export interface SlotHostProps<P> {
   name: string;
   props: P;
@@ -122,51 +214,106 @@ export function SlotHost<P>({
   children,
 }: SlotHostProps<P>): React.ReactNode {
   const registry = useSlotRegistry();
-  useSyncExternalStore(registry.subscribe, registry.getVersion, registry.getVersion);
+  const [abdicated, setAbdicated] = useState<string[]>([]);
+
+  const subscribe = useCallback(
+    (cb: () => void) => registry.subscribeSlot(name, cb),
+    [registry, name],
+  );
+  const getSnapshot = useCallback(() => registry.getSlotVersion(name), [registry, name]);
+  useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  const handleAbdicate = useCallback((entryId: string) => {
+    setAbdicated((prev) => (prev.includes(entryId) ? prev : [...prev, entryId]));
+  }, []);
+
   const bucket = registry.getBucket(name);
-  if (!bucket || bucket.entries.length === 0) {
+  const entries = bucket ? bucket.entries.filter((e) => !abdicated.includes(e.id)) : [];
+  if (!bucket || entries.length === 0) {
     return children ?? fallback;
   }
 
   switch (bucket.mode) {
     case 'single': {
-      const top = bucket.entries[0];
-      return top ? top.render(props, undefined, children) : (children ?? fallback);
+      const top = entries[0];
+      return top ? (
+        <IsolatedSlotEntry
+          key={top.id}
+          entry={top}
+          props={props}
+          onAbdicate={handleAbdicate}
+        >
+          {children}
+        </IsolatedSlotEntry>
+      ) : (
+        (children ?? fallback)
+      );
     }
     case 'list': {
       return (
         <>
-          {bucket.entries.map((entry) => (
-            <React.Fragment key={entry.id}>
-              {entry.render(props, undefined, children)}
-            </React.Fragment>
+          {entries.map((entry) => (
+            <IsolatedSlotEntry
+              key={entry.id}
+              entry={entry}
+              props={props}
+              onAbdicate={handleAbdicate}
+            >
+              {children}
+            </IsolatedSlotEntry>
           ))}
         </>
       );
     }
     case 'keyed': {
       const matched =
-        bucket.entries.find((e) => e.matchKey === matchKey) ??
-        bucket.entries.find((e) => e.matchKey === '*');
-      return matched ? matched.render(props, undefined, children) : (children ?? fallback);
+        entries.find((e) => e.matchKey === matchKey) ??
+        entries.find((e) => e.matchKey === '*');
+      return matched ? (
+        <IsolatedSlotEntry
+          key={matched.id}
+          entry={matched}
+          props={props}
+          onAbdicate={handleAbdicate}
+        >
+          {children}
+        </IsolatedSlotEntry>
+      ) : (
+        (children ?? fallback)
+      );
     }
     case 'chain': {
       const dispatch = (index: number, currentProps: unknown): React.ReactNode => {
-        const entry = bucket.entries[index];
+        const entry = entries[index];
         if (!entry) {
           return children ?? fallback;
         }
-        return entry.render(
-          currentProps,
-          (overrideProps) => dispatch(index + 1, overrideProps ?? currentProps),
-          children,
+        return (
+          <IsolatedSlotEntry
+            key={entry.id}
+            entry={entry}
+            props={currentProps}
+            next={(overrideProps) => dispatch(index + 1, overrideProps ?? currentProps)}
+            onAbdicate={handleAbdicate}
+          >
+            {children}
+          </IsolatedSlotEntry>
         );
       };
       return dispatch(0, props);
     }
     case 'hoc': {
-      return bucket.entries.reduceRight<React.ReactNode>(
-        (acc, entry) => entry.render(props, undefined, acc),
+      return entries.reduceRight<React.ReactNode>(
+        (acc, entry) => (
+          <IsolatedSlotEntry
+            key={entry.id}
+            entry={entry}
+            props={props}
+            onAbdicate={handleAbdicate}
+          >
+            {acc}
+          </IsolatedSlotEntry>
+        ),
         children ?? fallback,
       );
     }

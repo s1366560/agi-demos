@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { SlotHost, SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 
@@ -62,5 +62,57 @@ describe('SlotRegistry algebra', () => {
     expect(screen.getByText('CustomDiff')).toBeInTheDocument();
     expect(screen.getByTestId('chain').textContent).toBe('seed+c1+c2');
     expect(screen.getByTestId('hoc-wrap').textContent).toBe('InnerChild');
+  });
+
+  it('notifies only listeners subscribed to the mutated slot', () => {
+    const reg = new SlotRegistry();
+    reg.defineSlot('slot.a', 'list');
+    reg.defineSlot('slot.b', 'list');
+
+    const listenerA = vi.fn();
+    const listenerB = vi.fn();
+    const unsubA = reg.subscribeSlot('slot.a', listenerA);
+    const unsubB = reg.subscribeSlot('slot.b', listenerB);
+
+    const disposeEntry = reg.register('slot.a', { id: 'p1', render: () => <span>P1</span> });
+    expect(listenerA).toHaveBeenCalledTimes(1);
+    expect(listenerB).toHaveBeenCalledTimes(0);
+
+    disposeEntry();
+    expect(listenerA).toHaveBeenCalledTimes(2);
+    expect(listenerB).toHaveBeenCalledTimes(0);
+
+    unsubA();
+    unsubB();
+  });
+
+  it('abdicates crashing plugin slot entries without crashing the host shell', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reg = new SlotRegistry();
+    reg.defineSlot('s.safe', 'single');
+
+    reg.register('s.safe', {
+      id: 'broken-plugin',
+      order: 1,
+      render: () => {
+        throw new Error('plugin render crash');
+      },
+    });
+    reg.register('s.safe', {
+      id: 'healthy-fallback',
+      order: 2,
+      render: () => <span>HealthySurvivor</span>,
+    });
+
+    render(
+      <SlotRegistryProvider registry={reg}>
+        <div data-testid="shell">
+          <SlotHost name="s.safe" props={{}} fallback={<span>DefaultFallback</span>} />
+        </div>
+      </SlotRegistryProvider>,
+    );
+
+    expect(screen.getByText('HealthySurvivor')).toBeInTheDocument();
+    errorSpy.mockRestore();
   });
 });

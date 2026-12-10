@@ -1,0 +1,414 @@
+import type React from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { DeclarativeViewRenderer } from '@/host/DeclarativeViewRenderer';
+import { HostAppShell } from '@/host/HostAppShell';
+import {
+  clientPluginRegistry,
+  createPluginUiSdk,
+  type PluginUiSdk,
+} from '@/host/PluginUiSdk';
+import { SandboxIframeHost } from '@/host/SandboxIframeHost';
+import { UnifiedSettingsAssembler } from '@/host/UnifiedSettingsAssembler';
+import { apiClient } from '@/services/apiClient';
+import { SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
+
+import type { PrincipalDto } from '@/generated/PrincipalDto';
+import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
+
+const samplePrincipal: PrincipalDto = {
+  user_id: 'usr-admin',
+  email: 'admin@agistack.local',
+  tenant_id: 'default',
+  role: 'owner',
+  permissions: ['*'],
+  auth_method: 'local',
+};
+
+const baseAssembly: UiAssemblyDto = {
+  active_plugins: ['demo.alpha', 'demo.declarative', 'demo.sandbox'],
+  views: [
+    {
+      plugin_id: 'demo.alpha',
+      plugin_name: 'Alpha Plugin',
+      full_view_id: 'demo.alpha:main',
+      view: {
+        id: 'main',
+        title: 'Alpha Studio',
+        description: 'Client module plugin view',
+        icon: 'box',
+        nav_group: 'workspace',
+        order: 10,
+        renderer: 'client_module',
+        entry: null,
+        declarative_spec: null,
+      },
+      asset_url: null,
+    },
+    {
+      plugin_id: 'demo.declarative',
+      plugin_name: 'Text Metrics',
+      full_view_id: 'demo.declarative:analyzer',
+      view: {
+        id: 'analyzer',
+        title: 'Text Analyzer',
+        description: 'Zero-code declarative plugin view',
+        icon: 'file-text',
+        nav_group: 'workspace',
+        order: 20,
+        renderer: 'declarative',
+        entry: null,
+        declarative_spec: {
+          title: 'Text Metrics Analyzer',
+          action: {
+            label: 'Analyze',
+            method: 'POST',
+            path: '/analyze',
+            fields: [
+              { name: 'text', label: 'Input Text', type: 'textarea', placeholder: 'Enter text...' },
+            ],
+          },
+        },
+      },
+      asset_url: null,
+    },
+    {
+      plugin_id: 'demo.sandbox',
+      plugin_name: 'JSON Playground',
+      full_view_id: 'demo.sandbox:playground',
+      view: {
+        id: 'playground',
+        title: 'JSON Playground',
+        description: 'Sandboxed third-party HTML UI',
+        icon: 'braces',
+        nav_group: 'workspace',
+        order: 30,
+        renderer: 'sandbox_iframe',
+        entry: 'ui/index.html',
+        declarative_spec: null,
+      },
+      asset_url: '/api/v1/plugins/demo.sandbox/assets/ui/index.html',
+    },
+  ],
+  slots: [],
+  commands: [
+    {
+      plugin_id: 'demo.alpha',
+      command: {
+        id: 'open-alpha',
+        title: 'Open Alpha Studio',
+        keywords: ['alpha'],
+        view_id: 'main',
+        event_topic: null,
+      },
+    },
+  ],
+  settings_sections: [
+    {
+      plugin_id: 'demo.alpha',
+      plugin_name: 'Alpha Plugin',
+      description: 'Alpha plugin settings',
+      scope: 'tenant',
+      schema: {
+        type: 'object',
+        properties: {
+          endpoint: { type: 'string', title: 'Endpoint URL' },
+          api_token: { type: 'string', title: 'API Token' },
+        },
+      },
+      ui_schema: {},
+      secret_fields: ['api_token'],
+      settings_view: null,
+      settings_asset_url: null,
+      value: { endpoint: 'https://alpha.example', api_token: '[REDACTED]' },
+    },
+  ],
+};
+
+class StubWebSocket {
+  static OPEN = 1;
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  send = vi.fn();
+  close = vi.fn();
+}
+
+describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
+  const disposers: (() => void)[] = [];
+  const origWebSocket = globalThis.WebSocket;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = StubWebSocket;
+    vi.spyOn(apiClient, 'getHealth').mockResolvedValue({
+      status: 'ok',
+      profile: 'desktop',
+      version: '0.2.0',
+      active_seams: [],
+      active_plugins: ['demo.alpha', 'demo.declarative', 'demo.sandbox'],
+    });
+    vi.spyOn(apiClient, 'getPrincipal').mockResolvedValue(samplePrincipal);
+    vi.spyOn(apiClient, 'getUiAssembly').mockResolvedValue(baseAssembly);
+  });
+
+  afterEach(() => {
+    while (disposers.length > 0) {
+      disposers.pop()?.();
+    }
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWebSocket;
+  });
+
+  it('dynamically assembles plugin views, sandboxed iframes, declarative views, and sidebar widgets from /api/v1/ui/assembly', async () => {
+    disposers.push(
+      clientPluginRegistry.registerView('demo.alpha:main', ({ sdk }) => (
+        <div data-testid="alpha-client-view">Alpha Mounted ({sdk.pluginId})</div>
+      )),
+    );
+    disposers.push(
+      clientPluginRegistry.registerSidebarWidget({
+        pluginId: 'demo.alpha',
+        id: 'alpha-sidebar',
+        order: 1,
+        component: () => <div data-testid="alpha-sidebar-widget">Alpha Sidebar</div>,
+      }),
+    );
+
+    const reg = new SlotRegistry();
+    render(
+      <SlotRegistryProvider registry={reg}>
+        <HostAppShell />
+      </SlotRegistryProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('nav-view-demo.alpha:main')).toBeInTheDocument();
+      expect(screen.getByTestId('nav-view-demo.declarative:analyzer')).toBeInTheDocument();
+      expect(screen.getByTestId('nav-view-demo.sandbox:playground')).toBeInTheDocument();
+      expect(screen.getByTestId('alpha-client-view')).toHaveTextContent('Alpha Mounted (demo.alpha)');
+      expect(screen.getByTestId('alpha-sidebar-widget')).toBeInTheDocument();
+    });
+
+    // Switch to sandbox_iframe view and verify strict opaque sandbox without allow-same-origin
+    fireEvent.click(screen.getByTestId('nav-view-demo.sandbox:playground'));
+    const iframeHost = await screen.findByTestId('sandbox-iframe-host-demo.sandbox');
+    const iframe = iframeHost.querySelector('iframe');
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(iframe?.getAttribute('src')).toBe('/api/v1/plugins/demo.sandbox/assets/ui/index.html');
+
+    // Switch to declarative view
+    fireEvent.click(screen.getByTestId('nav-view-demo.declarative:analyzer'));
+    expect(await screen.findByTestId('declarative-view-demo.declarative')).toBeInTheDocument();
+
+    // Switch to Host Unified Settings Assembler
+    fireEvent.click(screen.getByTestId('nav-host:settings'));
+    expect(await screen.findByTestId('unified-settings-assembler')).toBeInTheDocument();
+    expect(screen.getByTestId('schema-settings-demo.alpha')).toBeInTheDocument();
+  });
+
+  it('isolates crashing plugin views via SlotEntryBoundary without crashing Host navigation', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const CrashingView = (): React.JSX.Element => {
+      throw new Error('simulated plugin crash');
+    };
+    disposers.push(clientPluginRegistry.registerView('demo.alpha:main', CrashingView));
+
+    render(
+      <SlotRegistryProvider registry={new SlotRegistry()}>
+        <HostAppShell />
+      </SlotRegistryProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('plugin-view-crashed')).toBeInTheDocument();
+    });
+
+    // Host Platform navigation remains completely responsive
+    fireEvent.click(screen.getByTestId('nav-host:settings'));
+    expect(await screen.findByTestId('unified-settings-assembler')).toBeInTheDocument();
+    consoleSpy.mockRestore();
+  });
+
+  it('dispatches DeclarativeViewRenderer submissions through PluginUiSdk scoped route', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ words: 3, chars: 15 });
+    const sdk: PluginUiSdk = {
+      ...createPluginUiSdk('demo.declarative', {
+        getPrincipal: () => samplePrincipal,
+        navigate: vi.fn(),
+        notify: vi.fn(),
+      }),
+      routes: {
+        url: (p) => `/api/v1/p/demo.declarative${p}`,
+        fetch: fetchMock,
+      },
+    };
+
+    render(
+      <DeclarativeViewRenderer
+        pluginId="demo.declarative"
+        title="Text Analyzer"
+        spec={baseAssembly.views[1].view.declarative_spec}
+        sdk={sdk}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Input Text'), {
+      target: { value: 'hello zero priv' },
+    });
+    fireEvent.click(screen.getByText('Analyze'));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/analyze',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ text: 'hello zero priv' }),
+        }),
+      );
+      expect(screen.getByTestId('declarative-result-demo.declarative')).toHaveTextContent(
+        '"words": 3',
+      );
+    });
+  });
+
+  it('bridges SandboxIframeHost postMessage SDK requests and responds cleanly', async () => {
+    const notifySpy = vi.fn();
+    const sdk = createPluginUiSdk('demo.sandbox', {
+      getPrincipal: () => samplePrincipal,
+      navigate: vi.fn(),
+      notify: notifySpy,
+    });
+
+    const { container } = render(
+      <SandboxIframeHost
+        pluginId="demo.sandbox"
+        title="JSON Playground"
+        assetUrl="/api/v1/plugins/demo.sandbox/assets/ui/index.html"
+        sdk={sdk}
+      />,
+    );
+
+    const iframe = container.querySelector('iframe') as HTMLIFrameElement;
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    const mockPostMessage = vi.fn();
+    Object.defineProperty(iframe, 'contentWindow', {
+      value: { postMessage: mockPostMessage },
+      configurable: true,
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: iframe.contentWindow,
+          data: {
+            type: 'agistack:sdk:request',
+            id: 42,
+            method: 'ui.notify',
+            params: { message: 'hello from sandbox iframe' },
+          },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(notifySpy).toHaveBeenCalledWith('hello from sandbox iframe');
+      expect(mockPostMessage).toHaveBeenCalledWith(
+        { type: 'agistack:sdk:response', id: 42, result: { ok: true } },
+        '*',
+      );
+    });
+  });
+
+  it('removes disabled plugin views and sidebar widgets live when assembly refreshes', async () => {
+    disposers.push(
+      clientPluginRegistry.registerView('demo.alpha:main', ({ host }) => (
+        <button
+          type="button"
+          data-testid="trigger-assembly-refresh"
+          onClick={() => void host.onAssemblyChanged()}
+        >
+          Refresh Assembly
+        </button>
+      )),
+    );
+    disposers.push(
+      clientPluginRegistry.registerSidebarWidget({
+        pluginId: 'demo.alpha',
+        id: 'alpha-sidebar',
+        order: 1,
+        component: () => <div data-testid="alpha-sidebar-widget">Alpha Sidebar</div>,
+      }),
+    );
+
+    const reducedAssembly: UiAssemblyDto = {
+      ...baseAssembly,
+      active_plugins: ['demo.declarative'],
+      views: [baseAssembly.views[1]],
+      settings_sections: [],
+    };
+    const asmSpy = vi
+      .spyOn(apiClient, 'getUiAssembly')
+      .mockResolvedValueOnce(baseAssembly)
+      .mockResolvedValueOnce(reducedAssembly);
+
+    render(
+      <SlotRegistryProvider registry={new SlotRegistry()}>
+        <HostAppShell />
+      </SlotRegistryProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('nav-view-demo.alpha:main')).toBeInTheDocument();
+      expect(screen.getByTestId('alpha-sidebar-widget')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('trigger-assembly-refresh'));
+
+    await waitFor(() => {
+      expect(asmSpy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId('nav-view-demo.alpha:main')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('alpha-sidebar-widget')).not.toBeInTheDocument();
+      expect(screen.getByTestId('declarative-view-demo.declarative')).toBeInTheDocument();
+    });
+  });
+
+  it('saves plugin settings through UnifiedSettingsAssembler and refreshes assembly', async () => {
+    const updateSpy = vi.spyOn(apiClient, 'updatePluginConfig').mockResolvedValue({
+      plugin_id: 'demo.alpha',
+      config: { endpoint: 'https://updated.example', api_token: '[REDACTED]' },
+      revision: 2,
+    });
+    const refreshSpy = vi.fn().mockResolvedValue(undefined);
+    const notifySpy = vi.fn();
+
+    render(
+      <SlotRegistryProvider registry={new SlotRegistry()}>
+        <UnifiedSettingsAssembler
+          sections={baseAssembly.settings_sections}
+          principal={samplePrincipal}
+          onNavigateView={vi.fn()}
+          onNotify={notifySpy}
+          onRefreshAssembly={refreshSpy}
+        />
+      </SlotRegistryProvider>,
+    );
+
+    const endpointInput = screen.getByDisplayValue('https://alpha.example');
+    fireEvent.change(endpointInput, { target: { value: 'https://updated.example' } });
+    fireEvent.click(screen.getByText('Save Settings'));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        'demo.alpha',
+        expect.objectContaining({
+          config: expect.objectContaining({ endpoint: 'https://updated.example' }),
+        }),
+      );
+      expect(refreshSpy).toHaveBeenCalled();
+    });
+  });
+});

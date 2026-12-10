@@ -458,6 +458,7 @@ export function ChatWorkbench({
               >
                 <Paperclip size={15} />
               </button>
+              <SlotHost name="composer.toolbar" props={{ sessionId: activeSessionId }} />
               {executionMode === 'plan' && (
                 <span className="pill warn">Plan Mode (read-only)</span>
               )}

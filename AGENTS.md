@@ -38,9 +38,9 @@ One Rust core, four runtime profiles (`agistack-host --profile cloud|desktop|hea
 ```
 crates/
 ├── core/              # Pure wasm32-clean domain, SessionLog, LoopDriver, Compaction, ToolPipeline, Projections, TeamTaskBoard
-├── runtime/           # Pure wasm32-clean Cordis-inspired microkernel (Context, Fiber, EffectStack, Waterfall, Volatile<T>, 12 Seams)
+├── runtime/           # Pure wasm32-clean Zero-Privilege Host microkernel (HostKernel, ScopedHostApi, HostEventBus, RouteRegistry, Security/RBAC, Schema v2 manifest)
 ├── llm/               # Native async streaming OpenAI, Anthropic (prompt caching), DeepSeek, Gemini + Agent-First AutoBroker
-├── harness/           # Unified HarnessRuntime, SessionActor, CompositeToolHost, LlmSupervisor, PresetCatalog, Goals/Jobs/Schedules
+├── harness/           # Unified HarnessRuntime, SessionActor, EventBusToolHost bridge, LlmSupervisor, PresetCatalog, Goals/Jobs/Schedules
 ├── storage-sqlite/    # Single-file SQLite (zero-copy segment forks, FTS5, Spill, Memories, Vector cosine, petgraph GraphStore)
 ├── storage-pg/        # Clean 15-table PostgreSQL schema with composite (tenant_id, project_id, session_id) PK and fenced leases
 ├── storage-s3/        # S3 / MinIO blob and artifact storage adapter
@@ -51,22 +51,24 @@ crates/
 ├── mcp/               # Unified concurrent Rust MCP client (stdio, Streamable HTTP, WebSocket, OAuth Bearer, live list_changed resync)
 ├── lsp/               # Closed 4-operation stdio LSP host (goToDefinition, findReferences, goToImplementation, hover)
 ├── ptc-wasm/          # Wasmtime + QuickJS-NG WASM programmatic tool calling (`run_code`)
-├── vault-auth/        # ApplicationCredentialVault (AES-256-GCM + Argon2id, zero OS keychain deps), HMAC sessions, RBAC, PKCE S256
+├── vault-auth/        # ApplicationCredentialVault (AES-256-GCM + Argon2id, tenant/plugin scoped AAD), TenantUserStore, HMAC sessions, RBAC, PKCE S256
 ├── schedule/          # All 7 civil-time schedule kinds (After, At, Every, Daily, Weekly, Cron, RRule) with DST-safe resolution
-├── api/               # Axum 0.8 HTTP + multiplexed WebSocket RPC (3 canonical frames) + ts-rs automatic TS contract export
+├── plugins/           # Zero-Privilege PluginManager: Schema v2 + DSH lift, QuickJS-NG WASM/MCP/Native hot-mount, UI assembly, Market Hub, FIFO tasks
+├── api/               # Pure 5-responsibility Host Axum 0.8 shell: /api/v1/p/{plugin_id}/* dynamic router, Auth/Tenants/RBAC/Events/UI-Assembly, 3-frame WS, ts-rs
 ├── adapters-mem/      # In-memory test adapters
 ├── adapters-browser/  # Browser automation adapter
 └── adapters-cua/      # Computer-use adapter
 
 apps/
-├── host/              # Single unified Rust binary: agistack-host --profile cloud|desktop|headless|acp
+├── host/              # Single unified Rust Host bootloader + 18 packaged zero-privilege native_module plugins (`agistack-host --profile cloud|desktop|headless|acp`)
 ├── execd/             # Static Rust MCP stdio sandbox execution daemon: agistack-execd
-├── web/               # Single React 19 + Vite + TypeScript + Zustand SPA (<100 KB gzipped JS)
+├── web/               # Pure Host UI Assembler Shell + self-contained frontend plugins (`PluginUiSdk`, `SandboxIframeHost`, `DeclarativeViewRenderer`, <125 KB gzipped JS)
 └── desktop/           # Thin Electron shell (<300 LoC) spawning agistack-host on 127.0.0.1:0
 
+schemas/               # Canonical JSON Schema Draft 2020-12 contracts (`agistack-plugin.schema.json`)
 profiles/              # Declarative YAML runtime profiles (cloud, desktop, headless) and agent presets (presets/builtins.yaml)
 tests/
-├── snapshots/         # Recorded end-to-end architectural snapshot integration tests
+├── snapshots/         # Recorded end-to-end architectural snapshot integration tests (including zero-privilege plugin scenarios)
 └── bench/             # Real compiled latency and Linux VmRSS budget benchmarks
 ```
 
@@ -78,6 +80,7 @@ tests/
 4. **Tool Pipeline & Recovery**: Every guard denial, cancellation, or error runs through `ToolPresenter` and `post_policies`; aborted or crashed turns synthesize error `ToolResult` entries via `recover_orphaned_tool_calls`; `SupervisorPort::review` always receives real bounded `TranscriptEntry` slices.
 5. **Desktop Security**: Local credentials stay exclusively in `ApplicationCredentialVault` (never add OS keychain / `keyring` / Secret Service dependencies). `apps/desktop` spawns `agistack-host --profile desktop --bind 127.0.0.1:0` with a one-shot CSPRNG `AGISTACK_IPC_SECRET` injected strictly via `webRequest.onBeforeSendHeaders`, with `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true`.
 6. **Zero Clippy Exemptions**: `cargo clippy --workspace --all-targets -- -D warnings` MUST pass cleanly with zero `-A clippy::await_holding_lock` or similar suppressions.
+7. **Zero-Privilege Plugin Architecture**: No privileged or protected plugins exist. The Host owns strictly 5 platform responsibilities (plugin lifecycle, UI/settings assembly, event-driven inter-plugin communication, isolated `/api/v1/p/{plugin_id}/*` route & WS management, and security/permissions/users/tenants/events). Every plugin (packaged `native_module`, `wasm_js`, `mcp`, or `declarative`) declares a Schema v2 manifest, runs Fail-Closed behind `ScopedHostApi` / `PluginUiSdk`, and can be toggled, permission-scoped, or replaced at runtime subject only to dependency-graph integrity.
 
 ## Frontend Rules (`apps/web`)
 
