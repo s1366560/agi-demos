@@ -39,6 +39,7 @@ function AgentChatPluginView({ host }: ClientPluginViewProps): React.JSX.Element
       onSelectSession={(sid) => void host.onSelectSession(sid)}
       onReloadWorkspace={() => void host.onReloadWorkspace()}
       onOpenCommandPalette={host.onOpenCommandPalette}
+      onOpenModelsSettings={() => host.onOpenSettings('models')}
       onOpenFile={host.onOpenFile}
       onOpenChanges={host.onOpenChanges}
       onOpenPlanSidebar={() => {

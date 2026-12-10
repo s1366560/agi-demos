@@ -19,6 +19,7 @@ import { ProviderLogo } from '@/components/llm/ProviderLogo';
 import { RuntimeModesTab } from '@/components/llm/RuntimeModesTab';
 import type { PluginSettingsViewProps } from '@/host/PluginUiSdk';
 import { useI18n } from '@/i18n/localeRuntime';
+import { useLlmStore } from '@/stores/llmStore';
 
 import type { ConfigureLlmProviderRequest } from '@/generated/ConfigureLlmProviderRequest';
 import type { ConfigureLlmProviderResponse } from '@/generated/ConfigureLlmProviderResponse';
@@ -230,6 +231,10 @@ export function LlmModelsSettingsPanel({
       setApiKeyDraft('');
       setNotice({ kind: 'ok', text: res.message });
       sdk.ui.notify(res.message);
+      if (req.activate) {
+        useLlmStore.getState().applyConfigureResult(res);
+      }
+      void useLlmStore.getState().notifyChanged();
       await Promise.all([
         loadCatalog(),
         selectedProviderId ? loadProviderDetail(selectedProviderId) : Promise.resolve(),
@@ -279,6 +284,7 @@ export function LlmModelsSettingsPanel({
         method: 'DELETE',
       });
       setApiKeyDraft('');
+      void useLlmStore.getState().notifyChanged();
       await Promise.all([loadCatalog(), loadProviderDetail(providerId)]);
     } catch (err) {
       setNotice({ kind: 'err', text: String(err) });

@@ -28,6 +28,7 @@ import {
   type TriggerItem,
   type TriggerMode,
 } from '@/components/composer/inputTrigger';
+import { ModelSelector } from '@/components/composer/ModelSelector';
 import { useI18n } from '@/i18n/localeRuntime';
 import { apiClient } from '@/services/apiClient';
 import { SlotHost } from '@/slots/SlotRegistry';
@@ -52,6 +53,7 @@ export interface ComposerDockProps {
   onSelectPreset: (presetId: string | null) => void;
   onChangePermissionPreset?: (preset: string) => void;
   onChangeExecutionMode?: (mode: 'execute' | 'plan') => void;
+  onOpenModelsSettings?: () => void;
   stagedAttachments: readonly AttachmentMetaDto[];
   uploading: boolean;
   uploadErr: string | null;
@@ -106,6 +108,7 @@ export function ComposerDock({
   onSelectPreset,
   onChangePermissionPreset,
   onChangeExecutionMode,
+  onOpenModelsSettings,
   stagedAttachments,
   uploading,
   uploadErr,
@@ -663,19 +666,22 @@ export function ComposerDock({
           </div>
         </div>
 
-        {snapshot && (
-          <div className="composer-footer-meter">
-            <span>turn {snapshot.current_turn}</span>
-            <span>·</span>
-            <span>in {snapshot.total_usage.prompt_tokens}</span>
-            <span>·</span>
-            <span>out {snapshot.total_usage.completion_tokens}</span>
-            <span>·</span>
-            <span>cache_r {snapshot.total_usage.cached_tokens}</span>
-            <span>·</span>
-            <span>cache_w {snapshot.total_usage.cache_write_tokens}</span>
-          </div>
-        )}
+        <div className="composer-subbar">
+          <ModelSelector onOpenModelsSettings={onOpenModelsSettings} />
+          {snapshot && (
+            <div className="composer-footer-meter">
+              <span>turn {snapshot.current_turn}</span>
+              <span>·</span>
+              <span>in {snapshot.total_usage.prompt_tokens}</span>
+              <span>·</span>
+              <span>out {snapshot.total_usage.completion_tokens}</span>
+              <span>·</span>
+              <span>cache_r {snapshot.total_usage.cached_tokens}</span>
+              <span>·</span>
+              <span>cache_w {snapshot.total_usage.cache_write_tokens}</span>
+            </div>
+          )}
+        </div>
       </footer>
 
       {riskConfirmOpen && (

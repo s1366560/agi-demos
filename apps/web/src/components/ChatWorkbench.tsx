@@ -43,6 +43,7 @@ export interface ChatWorkbenchProps {
   onSelectSession?: (sessionId: string) => void;
   onReloadWorkspace?: () => void;
   onOpenCommandPalette?: () => void;
+  onOpenModelsSettings?: () => void;
   onOpenFile?: (path: string, line?: number) => void;
   onOpenChanges?: (path?: string) => void;
   onOpenPlanSidebar?: () => void;
@@ -83,6 +84,7 @@ export function ChatWorkbench({
   onSelectSession,
   onReloadWorkspace,
   onOpenCommandPalette,
+  onOpenModelsSettings,
   onOpenFile,
   onOpenChanges,
   onOpenPlanSidebar,
@@ -405,6 +407,7 @@ export function ChatWorkbench({
           onSelectPreset={setSelectedPresetId}
           onChangePermissionPreset={onChangePermissionPreset}
           onChangeExecutionMode={onChangeExecutionMode}
+          onOpenModelsSettings={onOpenModelsSettings}
           stagedAttachments={stagedAttachments}
           uploading={uploading}
           uploadErr={uploadErr}
