@@ -548,80 +548,82 @@ export function ChatWorkbench({
         </div>
       ) : (
         <div className="chat-active-shell">
-          <div
-            ref={scrollContainerRef}
-            className="chat-scroll-pane"
-            data-following={isFollowing ? 'true' : undefined}
-          >
-            <div className="chat-column">
-              {lineageOpen && (
-                <ChatStatusCards
-                  lineageOpen={lineageOpen}
-                  lineage={lineage}
-                  onCloseLineage={() => setLineageOpen(false)}
-                  onSelectSession={onSelectSession}
-                  plan={null}
-                  todos={EMPTY_TODOS}
-                  showTodos={false}
-                />
-              )}
-
-              <div className="timeline-list" data-testid="agent-timeline">
-                {timelineTurns.map((turn, idx) => (
-                  <TimelineTurnView
-                    key={`${turn.turn}-${turn.anchorSeq}`}
-                    turn={turn}
-                    isLatestTurn={idx === timelineTurns.length - 1}
-                    attachmentMetaById={attachmentMetaById}
-                    onOpenFile={onOpenFile}
-                    onOpenChanges={onOpenChanges}
-                    onFork={onFork}
+          <div className="chat-scroll-stage">
+            <div
+              ref={scrollContainerRef}
+              className="chat-scroll-pane"
+              data-following={isFollowing ? 'true' : undefined}
+            >
+              <div className="chat-column">
+                {lineageOpen && (
+                  <ChatStatusCards
+                    lineageOpen={lineageOpen}
+                    lineage={lineage}
+                    onCloseLineage={() => setLineageOpen(false)}
+                    onSelectSession={onSelectSession}
+                    plan={null}
+                    todos={EMPTY_TODOS}
+                    showTodos={false}
                   />
+                )}
+
+                <div className="timeline-list" data-testid="agent-timeline">
+                  {timelineTurns.map((turn, idx) => (
+                    <TimelineTurnView
+                      key={`${turn.turn}-${turn.anchorSeq}`}
+                      turn={turn}
+                      isLatestTurn={idx === timelineTurns.length - 1}
+                      attachmentMetaById={attachmentMetaById}
+                      onOpenFile={onOpenFile}
+                      onOpenChanges={onOpenChanges}
+                      onFork={onFork}
+                    />
+                  ))}
+                </div>
+
+                <RunningStatus
+                  active={isTurnActivelyRunning}
+                  startedAtMs={runningStartedAtMs}
+                  phase={runningPhase}
+                />
+
+                {steeringPendingInputs.map((item) => (
+                  <div
+                    key={item.id}
+                    className="user-turn-row steering pending"
+                    data-testid={`pending-steer-${item.id}`}
+                  >
+                    <UserAttachments
+                      imageIds={item.attachmentIds}
+                      attachmentMetaById={attachmentMetaById}
+                    />
+                    <article className="message-card user">
+                      <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
+                    </article>
+                    <span className="pending-input-hint">{t('timeline.sending')}</span>
+                  </div>
                 ))}
               </div>
-
-              <RunningStatus
-                active={isTurnActivelyRunning}
-                startedAtMs={runningStartedAtMs}
-                phase={runningPhase}
-              />
-
-              {steeringPendingInputs.map((item) => (
-                <div
-                  key={item.id}
-                  className="user-turn-row steering pending"
-                  data-testid={`pending-steer-${item.id}`}
-                >
-                  <UserAttachments
-                    imageIds={item.attachmentIds}
-                    attachmentMetaById={attachmentMetaById}
-                  />
-                  <article className="message-card user">
-                    <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
-                  </article>
-                  <span className="pending-input-hint">{t('timeline.sending')}</span>
-                </div>
-              ))}
             </div>
+
+            <TurnNavigator
+              turns={timelineTurns}
+              activeTurn={activeTurn}
+              onJumpToTurn={scrollToTurn}
+            />
+
+            {showScrollBottom && (
+              <button
+                type="button"
+                className="scroll-bottom-btn"
+                onClick={() => scrollToBottom('smooth')}
+                aria-label={t('timeline.scrollToBottom')}
+              >
+                <ArrowDown size={14} />
+                <span>{t('timeline.scrollToBottom')}</span>
+              </button>
+            )}
           </div>
-
-          <TurnNavigator
-            turns={timelineTurns}
-            activeTurn={activeTurn}
-            onJumpToTurn={scrollToTurn}
-          />
-
-          {showScrollBottom && (
-            <button
-              type="button"
-              className="scroll-bottom-btn"
-              onClick={() => scrollToBottom('smooth')}
-              aria-label={t('timeline.scrollToBottom')}
-            >
-              <ArrowDown size={14} />
-              <span>{t('timeline.scrollToBottom')}</span>
-            </button>
-          )}
 
           {composerElement}
         </div>

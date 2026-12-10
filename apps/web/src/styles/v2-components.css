@@ -4,6 +4,7 @@
 
 .app-shell-v2 {
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   height: 100vh;
   width: 100vw;
   overflow: hidden;
@@ -11,11 +12,53 @@
   color: var(--text-primary);
 }
 
+.main-workspace {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.workspace-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 48px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.workspace-header-left,
+.workspace-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.workspace-header-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sidebar-v2 {
   position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
+  min-height: 0;
   min-width: 0;
   overflow: hidden;
   background: var(--bg-sidebar);
@@ -1137,6 +1180,7 @@
   min-height: 0;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
   background: var(--bg-canvas);
 }
 
@@ -1254,10 +1298,20 @@
   overflow: hidden;
 }
 
+.chat-scroll-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .chat-scroll-pane {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 20px 24px 24px;
 }
 
@@ -1306,7 +1360,7 @@
 
 .scroll-bottom-btn {
   position: absolute;
-  bottom: 132px;
+  bottom: 14px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 8;

@@ -27,7 +27,7 @@ export interface UseChatScrollArgs {
 }
 
 export interface UseChatScrollResult {
-  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+  scrollContainerRef: (node: HTMLDivElement | null) => void;
   isFollowing: boolean;
   showScrollBottom: boolean;
   activeTurn: number | undefined;
@@ -37,6 +37,8 @@ export interface UseChatScrollResult {
 
 /**
  * Scroll engine aligned with deepseek-harness `use-chat-scroll.ts`:
+ * - Uses a callback ref so listeners always attach when transitioning from the
+ *   empty Welcome stage to the active scrollable chat timeline.
  * - Snaps to bottom on first open of a session; restores saved position on revisit.
  * - Auto-follows streaming output within 24px threshold (sets `data-following` so CSS applies `overflow-anchor: none`).
  * - Immediately detaches on user `wheel` up, `pointerdown`, or `touchstart`.
@@ -48,9 +50,11 @@ export function useChatScroll({
   contentSignal,
   isStreaming,
 }: UseChatScrollArgs): UseChatScrollResult {
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const containerNodeRef = useRef<HTMLDivElement | null>(null);
+  const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(null);
   const followingRef = useRef(true);
   const programmaticRef = useRef(false);
+  const programmaticTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastSessionRef = useRef<string | null>(null);
 
@@ -58,8 +62,21 @@ export function useChatScroll({
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [activeTurn, setActiveTurn] = useState<number | undefined>(undefined);
 
+  const scrollContainerRef = useCallback((node: HTMLDivElement | null) => {
+    containerNodeRef.current = node;
+    setScrollContainer(node);
+  }, []);
+
+  const clearProgrammaticLock = useCallback(() => {
+    programmaticRef.current = false;
+    if (programmaticTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(programmaticTimerRef.current);
+      programmaticTimerRef.current = null;
+    }
+  }, []);
+
   const computeActiveTurn = useCallback((): number | undefined => {
-    const container = scrollContainerRef.current;
+    const container = containerNodeRef.current;
     if (!container) return undefined;
     const anchors = container.querySelectorAll<HTMLElement>('[data-turn-anchor]');
     const n = anchors.length;
@@ -89,19 +106,21 @@ export function useChatScroll({
   }, []);
 
   const syncScrollMetrics = useCallback(() => {
-    const el = scrollContainerRef.current;
+    const el = containerNodeRef.current;
     if (!el) return;
     const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
-    if (!programmaticRef.current) {
+    if (programmaticRef.current) {
       if (distFromBottom <= BOTTOM_FOLLOW_THRESHOLD_PX) {
-        if (!followingRef.current) {
-          followingRef.current = true;
-          setIsFollowing(true);
-        }
-      } else if (followingRef.current && distFromBottom > BOTTOM_FOLLOW_THRESHOLD_PX * 2) {
-        followingRef.current = false;
-        setIsFollowing(false);
+        clearProgrammaticLock();
       }
+    } else if (distFromBottom <= BOTTOM_FOLLOW_THRESHOLD_PX) {
+      if (!followingRef.current) {
+        followingRef.current = true;
+        setIsFollowing(true);
+      }
+    } else if (followingRef.current && distFromBottom > BOTTOM_FOLLOW_THRESHOLD_PX * 2) {
+      followingRef.current = false;
+      setIsFollowing(false);
     }
     setShowScrollBottom(!followingRef.current && distFromBottom > JUMP_BUTTON_THRESHOLD_PX);
     if (sessionId) {
@@ -114,12 +133,13 @@ export function useChatScroll({
     if (nextActive !== undefined) {
       setActiveTurn((prev) => (prev === nextActive ? prev : nextActive));
     }
-  }, [computeActiveTurn, sessionId]);
+  }, [clearProgrammaticLock, computeActiveTurn, sessionId]);
 
   const scrollToBottom = useCallback(
     (behavior: ScrollBehavior = 'smooth') => {
-      const el = scrollContainerRef.current;
+      const el = containerNodeRef.current;
       if (!el) return;
+      clearProgrammaticLock();
       followingRef.current = true;
       setIsFollowing(true);
       setShowScrollBottom(false);
@@ -129,75 +149,84 @@ export function useChatScroll({
       } else {
         el.scrollTop = el.scrollHeight;
       }
-      if (typeof requestAnimationFrame === 'function') {
+      if (behavior === 'smooth' && typeof window !== 'undefined') {
+        programmaticTimerRef.current = window.setTimeout(() => {
+          clearProgrammaticLock();
+          syncScrollMetrics();
+        }, 450);
+      } else if (typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => {
-          programmaticRef.current = false;
+          clearProgrammaticLock();
           syncScrollMetrics();
         });
       } else {
-        programmaticRef.current = false;
+        clearProgrammaticLock();
       }
     },
-    [syncScrollMetrics],
+    [clearProgrammaticLock, syncScrollMetrics],
   );
 
-  const scrollToTurn = useCallback((turnNum: number) => {
-    const container = scrollContainerRef.current;
-    const target = container?.querySelector<HTMLElement>(`[data-turn-anchor="${turnNum}"]`) ??
-      document.getElementById(`timeline-turn-${turnNum}`);
-    if (!target) return;
-    followingRef.current = false;
-    setIsFollowing(false);
-    setActiveTurn(turnNum);
-    if (typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  }, []);
+  const scrollToTurn = useCallback(
+    (turnNum: number) => {
+      const container = containerNodeRef.current;
+      const target =
+        container?.querySelector<HTMLElement>(`[data-turn-anchor="${turnNum}"]`) ??
+        document.getElementById(`timeline-turn-${turnNum}`);
+      if (!target) return;
+      clearProgrammaticLock();
+      followingRef.current = false;
+      setIsFollowing(false);
+      setActiveTurn(turnNum);
+      if (typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    },
+    [clearProgrammaticLock],
+  );
 
   // Restore scroll anchor on session switch or snap to bottom on first visit
   useEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el || turnCount === 0) return;
+    if (!scrollContainer || turnCount === 0) return;
     if (lastSessionRef.current === sessionId) return;
     lastSessionRef.current = sessionId;
 
     const saved = sessionId ? sessionScrollCache.get(sessionId) : undefined;
     if (saved && !saved.pinnedToBottom) {
+      clearProgrammaticLock();
       followingRef.current = false;
       setIsFollowing(false);
-      el.scrollTop = saved.scrollTop;
+      scrollContainer.scrollTop = saved.scrollTop;
       syncScrollMetrics();
     } else {
       scrollToBottom('auto');
     }
-  }, [scrollToBottom, sessionId, syncScrollMetrics, turnCount]);
+  }, [clearProgrammaticLock, scrollContainer, scrollToBottom, sessionId, syncScrollMetrics, turnCount]);
 
   // Auto-follow when new content arrives while pinned to bottom
   useEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el || turnCount === 0) return;
+    if (!scrollContainer || turnCount === 0) return;
     if (followingRef.current) {
       programmaticRef.current = true;
-      el.scrollTop = el.scrollHeight;
+      scrollContainer.scrollTop = scrollContainer.scrollHeight;
       if (typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => {
-          programmaticRef.current = false;
+          clearProgrammaticLock();
           syncScrollMetrics();
         });
       } else {
-        programmaticRef.current = false;
+        clearProgrammaticLock();
       }
     } else {
       syncScrollMetrics();
     }
-  }, [contentSignal, isStreaming, syncScrollMetrics, turnCount]);
+  }, [clearProgrammaticLock, contentSignal, isStreaming, scrollContainer, syncScrollMetrics, turnCount]);
 
-  // Attach scroll + user-detachment listeners (`wheel`, `pointerdown`, `touchstart`)
+  // Attach scroll + user-detachment listeners (`wheel`, `pointerdown`, `touchstart`) whenever scrollContainer mounts
   useEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return undefined;
+    if (!scrollContainer) return undefined;
 
     const detach = (): void => {
+      clearProgrammaticLock();
       if (followingRef.current) {
         followingRef.current = false;
         setIsFollowing(false);
@@ -220,22 +249,23 @@ export function useChatScroll({
       });
     };
 
-    el.addEventListener('wheel', onWheel, { passive: true });
-    el.addEventListener('pointerdown', detach, { passive: true });
-    el.addEventListener('touchstart', detach, { passive: true });
-    el.addEventListener('scroll', onScroll, { passive: true });
+    scrollContainer.addEventListener('wheel', onWheel, { passive: true });
+    scrollContainer.addEventListener('pointerdown', detach, { passive: true });
+    scrollContainer.addEventListener('touchstart', detach, { passive: true });
+    scrollContainer.addEventListener('scroll', onScroll, { passive: true });
 
     return () => {
-      el.removeEventListener('wheel', onWheel);
-      el.removeEventListener('pointerdown', detach);
-      el.removeEventListener('touchstart', detach);
-      el.removeEventListener('scroll', onScroll);
+      scrollContainer.removeEventListener('wheel', onWheel);
+      scrollContainer.removeEventListener('pointerdown', detach);
+      scrollContainer.removeEventListener('touchstart', detach);
+      scrollContainer.removeEventListener('scroll', onScroll);
       if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
+      clearProgrammaticLock();
     };
-  }, [syncScrollMetrics]);
+  }, [clearProgrammaticLock, scrollContainer, syncScrollMetrics]);
 
   return {
     scrollContainerRef,
