@@ -45,7 +45,7 @@ auth:
 
 harness:
   default_preset: "builtin:all-access"
-  max_steps_per_turn: 32
+  max_steps_per_turn: 99999
   max_parallel_tool_calls: 8
   ptc_enabled: true
   compaction:
