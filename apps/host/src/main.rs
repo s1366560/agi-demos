@@ -313,27 +313,65 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .as_deref()
                 .unwrap_or(&profile_cfg.host.bind)
                 .parse()?;
+            if let (Ok(email), Ok(password)) = (
+                std::env::var("AGISTACK_BOOTSTRAP_ADMIN_EMAIL"),
+                std::env::var("AGISTACK_BOOTSTRAP_ADMIN_PASSWORD"),
+            ) {
+                if !email.trim().is_empty() && !password.is_empty() {
+                    if let Err(err) = identity.bootstrap_owner_if_empty(
+                        email.trim(),
+                        "Administrator",
+                        &password,
+                        "default",
+                    ) {
+                        tracing::warn!(error = %err, "failed to bootstrap initial owner account");
+                    }
+                }
+            }
+
             let mut state = ApiState::new(
                 cli.profile.as_str(),
                 kernel.clone(),
                 Arc::clone(&plugin_manager),
                 identity,
             )
-            .with_ws_registry(ws_registry);
+            .with_ws_registry(ws_registry)
+            .with_cors_origins(profile_cfg.host.cors_origins.clone());
 
             if let Ok(secret) = std::env::var("AGISTACK_IPC_SECRET") {
                 if !secret.is_empty() {
                     state = state.with_ipc_secret(secret);
                 }
             }
-            if cli.profile == HostProfile::Cloud
-                && std::env::var("AGISTACK_REQUIRE_AUTH")
+            if cli.profile == HostProfile::Cloud {
+                let allow_insecure = std::env::var("AGISTACK_ALLOW_INSECURE_NO_AUTH")
                     .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            {
-                state = state.with_require_auth(true);
-            }
-            if let Ok(jwt_secret) = std::env::var("SECRET_KEY") {
-                if !jwt_secret.is_empty() {
+                    || std::env::var("AGISTACK_REQUIRE_AUTH")
+                        .is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
+                let is_loopback = bind_addr.ip().is_loopback();
+                let require_auth = !allow_insecure && !is_loopback
+                    || std::env::var("AGISTACK_REQUIRE_AUTH")
+                        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                if require_auth {
+                    let jwt_secret = std::env::var("SECRET_KEY").unwrap_or_default();
+                    if jwt_secret.len() < 32
+                        || jwt_secret == "agistack-dev-signing-secret-change-me"
+                    {
+                        return Err(
+                            "SECRET_KEY must be set to a strong secret (>= 32 bytes) when authentication is enabled in cloud mode"
+                                .into(),
+                        );
+                    }
+                    state = state
+                        .with_require_auth(true)
+                        .with_jwt_secret(jwt_secret.into_bytes());
+                } else if let Ok(jwt_secret) = std::env::var("SECRET_KEY") {
+                    if jwt_secret.len() >= 32 {
+                        state = state.with_jwt_secret(jwt_secret.into_bytes());
+                    }
+                }
+            } else if let Ok(jwt_secret) = std::env::var("SECRET_KEY") {
+                if jwt_secret.len() >= 32 {
                     state = state.with_jwt_secret(jwt_secret.into_bytes());
                 }
             }

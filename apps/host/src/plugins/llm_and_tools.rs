@@ -105,6 +105,26 @@ impl LlmRouterPlugin {
             "secret:self".into(),
             "storage:kv:self".into(),
         ];
+        m.permissions.declares = vec![
+            agistack_runtime::DeclaredPermission {
+                id: format!("{LLM_PLUGIN_ID}:read"),
+                description: "Inspect active LLM configuration and models.dev catalog".into(),
+                default_roles: vec![
+                    "owner".into(),
+                    "admin".into(),
+                    "member".into(),
+                    "viewer".into(),
+                ],
+            },
+            agistack_runtime::DeclaredPermission {
+                id: format!("{LLM_PLUGIN_ID}:configure"),
+                description: "Test LLM connectivity, refresh catalog, and update provider API keys"
+                    .into(),
+                default_roles: vec!["owner".into(), "admin".into()],
+            },
+        ];
+        let perm_read = format!("{LLM_PLUGIN_ID}:read");
+        let perm_cfg = format!("{LLM_PLUGIN_ID}:configure");
         m.events.publishes = vec![EventPublishSpec {
             topic: TOPIC_LLM_REBIND.into(),
             description: "Published whenever active LLM provider/model is hot-reloaded".into(),
@@ -115,7 +135,7 @@ impl LlmRouterPlugin {
                 method: "GET".into(),
                 path: "/status".into(),
                 auth: RouteAuthMode::Required,
-                permission: None,
+                permission: Some(perm_read.clone()),
                 description: "Inspect active LLM provider, model capabilities, and configured keys"
                     .into(),
                 request_schema: None,
@@ -125,7 +145,7 @@ impl LlmRouterPlugin {
                 method: "POST".into(),
                 path: "/test".into(),
                 auth: RouteAuthMode::Required,
-                permission: None,
+                permission: Some(perm_cfg.clone()),
                 description: "Test LLM provider connectivity, auth, and latency".into(),
                 request_schema: None,
                 response_schema: None,
@@ -134,7 +154,7 @@ impl LlmRouterPlugin {
                 method: "GET".into(),
                 path: "/catalog".into(),
                 auth: RouteAuthMode::Required,
-                permission: None,
+                permission: Some(perm_read.clone()),
                 description: "List models.dev providers with logos, env vars, and key status"
                     .into(),
                 request_schema: None,
@@ -144,7 +164,7 @@ impl LlmRouterPlugin {
                 method: "GET".into(),
                 path: "/catalog/providers/{provider_id}".into(),
                 auth: RouteAuthMode::Required,
-                permission: None,
+                permission: Some(perm_read.clone()),
                 description: "List models, pricing, limits, and modalities for a provider".into(),
                 request_schema: None,
                 response_schema: None,
@@ -153,7 +173,7 @@ impl LlmRouterPlugin {
                 method: "GET".into(),
                 path: "/catalog/models".into(),
                 auth: RouteAuthMode::Required,
-                permission: None,
+                permission: Some(perm_read),
                 description: "Search provider-agnostic canonical models across all providers"
                     .into(),
                 request_schema: None,
@@ -163,7 +183,7 @@ impl LlmRouterPlugin {
                 method: "POST".into(),
                 path: "/catalog/refresh".into(),
                 auth: RouteAuthMode::Required,
-                permission: None,
+                permission: Some(perm_cfg.clone()),
                 description: "Fetch and cache latest provider/model metadata from models.dev"
                     .into(),
                 request_schema: None,
@@ -173,7 +193,7 @@ impl LlmRouterPlugin {
                 method: "POST".into(),
                 path: "/configure".into(),
                 auth: RouteAuthMode::Required,
-                permission: None,
+                permission: Some(perm_cfg.clone()),
                 description: "Configure and activate any models.dev provider with just an API key"
                     .into(),
                 request_schema: None,
@@ -183,7 +203,7 @@ impl LlmRouterPlugin {
                 method: "DELETE".into(),
                 path: "/providers/{provider_id}/key".into(),
                 auth: RouteAuthMode::Required,
-                permission: None,
+                permission: Some(perm_cfg),
                 description: "Remove a provider API key from the encrypted credential vault".into(),
                 request_schema: None,
                 response_schema: None,

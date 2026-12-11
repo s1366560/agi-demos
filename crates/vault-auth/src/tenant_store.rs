@@ -235,8 +235,28 @@ impl TenantUserStore {
         ))
     }
 
-    /// Authenticate an existing user by email & password, or bootstrap the first
-    /// owner account if no users exist yet.
+    /// Explicitly bootstrap the initial owner account when the identity store is empty.
+    /// Returns `Ok(true)` if a new owner account was created, `Ok(false)` if users already exist.
+    pub fn bootstrap_owner_if_empty(
+        &self,
+        email: &str,
+        display_name: &str,
+        password: &str,
+        tenant_id: &str,
+    ) -> Result<bool, String> {
+        let existing_count: i64 = {
+            let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+            conn.query_row("SELECT COUNT(*) FROM host_users", [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+        if existing_count > 0 {
+            return Ok(false);
+        }
+        let _ = self.create_user(email, display_name, password, tenant_id, TenantRole::Owner)?;
+        Ok(true)
+    }
+
+    /// Authenticate an existing user by email & password (strictly fail-closed).
     pub fn authenticate_user(
         &self,
         email: &str,
@@ -244,22 +264,8 @@ impl TenantUserStore {
         preferred_tenant: Option<&str>,
     ) -> Result<(UserRecord, String, TenantRole), String> {
         let clean_email = email.trim().to_ascii_lowercase();
-        let existing_count: i64 = {
-            let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
-            conn.query_row("SELECT COUNT(*) FROM host_users", [], |r| r.get(0))
-                .unwrap_or(0)
-        };
-
-        if existing_count == 0 {
-            let tenant_id = preferred_tenant.unwrap_or("default");
-            let (user, membership) = self.create_user(
-                &clean_email,
-                &clean_email,
-                password,
-                tenant_id,
-                TenantRole::Owner,
-            )?;
-            return Ok((user, membership.tenant_id, membership.role));
+        if clean_email.is_empty() || password.is_empty() {
+            return Err("invalid email or password".into());
         }
 
         let (user, hash): (UserRecord, String) = {
@@ -336,6 +342,34 @@ impl TenantUserStore {
         let mut out = Vec::new();
         for row in rows {
             out.push(row.map_err(|e| format!("read user row: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_users_for_tenant(&self, tenant_id: &str) -> Result<Vec<UserRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT u.id, u.email, u.display_name, u.created_at_ms
+                 FROM host_users u
+                 INNER JOIN host_memberships m ON m.user_id = u.id
+                 WHERE m.tenant_id = ?1
+                 ORDER BY u.created_at_ms ASC",
+            )
+            .map_err(|e| format!("prepare list_users_for_tenant: {e}"))?;
+        let rows = stmt
+            .query_map(params![tenant_id], |r| {
+                Ok(UserRecord {
+                    id: r.get(0)?,
+                    email: r.get(1)?,
+                    display_name: r.get(2)?,
+                    created_at_ms: r.get(3)?,
+                })
+            })
+            .map_err(|e| format!("query list_users_for_tenant: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("read tenant user row: {e}"))?);
         }
         Ok(out)
     }
@@ -561,5 +595,28 @@ mod tests {
         assert_eq!(verified.id, summary.id);
         assert_eq!(verified.tenant_id, "acme");
         assert_eq!(verified.role, TenantRole::Member);
+    }
+
+    #[test]
+    fn authenticate_fails_closed_on_empty_store_and_explicit_bootstrap_provisions_once() {
+        let store = TenantUserStore::open_in_memory().unwrap();
+        // Anonymous caller on an empty user table MUST fail closed (never auto-provision Owner).
+        assert!(store
+            .authenticate_user("attacker@evil.test", "pw123456", None)
+            .is_err());
+        assert!(store.list_users().unwrap().is_empty());
+
+        // Explicit operator bootstrap creates initial Owner once and is idempotent thereafter.
+        assert!(store
+            .bootstrap_owner_if_empty("admin@local.test", "Admin", "Str0ngPass!", "default")
+            .unwrap());
+        assert!(!store
+            .bootstrap_owner_if_empty("other@local.test", "Other", "Str0ngPass!", "default")
+            .unwrap());
+        let (_, tid, role) = store
+            .authenticate_user("admin@local.test", "Str0ngPass!", None)
+            .unwrap();
+        assert_eq!(tid, "default");
+        assert_eq!(role, TenantRole::Owner);
     }
 }

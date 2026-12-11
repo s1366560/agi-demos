@@ -32,6 +32,8 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
         .merge(plugin_api_routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth_guard));
 
+    let cors = build_cors_layer(&state.cors_origins);
+
     let mut router = Router::new()
         .route("/health", get(health))
         .route("/api/v1/ws", get(ws_handler))
@@ -44,12 +46,7 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
         )
         .nest("/api/v1", host_api_routes)
         .layer(middleware::from_fn(trace_layer))
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
-        )
+        .layer(cors)
         .with_state(state);
 
     if let Some(dir) = static_web_dir {
@@ -61,7 +58,31 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
     router
 }
 
-async fn trace_layer(request: axum::extract::Request, next: Next) -> Response {
+fn build_cors_layer(origins: &[String]) -> CorsLayer {
+    let base = CorsLayer::new().allow_methods(Any).allow_headers(Any);
+    if origins.iter().any(|o| o.trim() == "*") {
+        return base.allow_origin(Any);
+    }
+    let parsed: Vec<HeaderValue> = if origins.is_empty() {
+        [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+        ]
+        .iter()
+        .filter_map(|o| HeaderValue::from_str(o).ok())
+        .collect()
+    } else {
+        origins
+            .iter()
+            .filter_map(|o| HeaderValue::from_str(o.trim()).ok())
+            .collect()
+    };
+    base.allow_origin(parsed)
+}
+
+async fn trace_layer(mut request: axum::extract::Request, next: Next) -> Response {
     let started = Instant::now();
     let method = request.method().clone();
     let path = request.uri().path().to_string();
@@ -89,6 +110,12 @@ async fn trace_layer(request: axum::extract::Request, next: Next) -> Response {
             (format!("00-{tid}-{sid}-01"), tid)
         }
     };
+
+    if let Ok(val) = HeaderValue::from_str(&trace_id) {
+        request
+            .headers_mut()
+            .insert(HeaderName::from_static("x-trace-id"), val);
+    }
 
     let mut response = next.run(request).await;
     let latency_ms = started.elapsed().as_millis() as u64;
@@ -145,13 +172,7 @@ async fn health(State(state): State<ApiState>) -> Json<HealthResponse> {
         status: "ok".into(),
         profile: state.profile.clone(),
         version: env!("CARGO_PKG_VERSION").into(),
-        active_seams: state
-            .kernel
-            .context()
-            .active_seams()
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
+        active_capabilities: state.kernel.context().active_capabilities(),
         active_plugins: state
             .kernel
             .active_manifests()

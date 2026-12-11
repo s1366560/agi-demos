@@ -113,10 +113,55 @@ async fn auth_me(Extension(principal): Extension<PrincipalContext>) -> Json<Prin
     Json(principal.into())
 }
 
+fn is_platform_superadmin(principal: &PrincipalContext) -> bool {
+    matches!(principal.auth_method.as_str(), "local_desktop" | "system")
+        || principal.role == "superadmin"
+}
+
+fn ensure_tenant_access(
+    principal: &PrincipalContext,
+    target_tenant_id: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if is_platform_superadmin(principal) || principal.tenant_id == target_tenant_id {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "detail": format!(
+                    "cross-tenant access denied (caller tenant '{}', target tenant '{}')",
+                    principal.tenant_id, target_tenant_id
+                )
+            })),
+        ))
+    }
+}
+
+fn ensure_role_assignable(
+    principal: &PrincipalContext,
+    target_role: TenantRole,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if target_role == TenantRole::Owner
+        && !is_platform_superadmin(principal)
+        && principal.role != "owner"
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "detail": "only tenant owners or platform superadmins may grant owner role"
+            })),
+        ));
+    }
+    Ok(())
+}
+
 async fn list_api_keys(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
 ) -> Result<Json<Vec<ApiKeySummaryDto>>, (StatusCode, Json<Value>)> {
+    require_perm(&state, &principal, HOST_PERM_TENANTS_ADMIN)?;
     let items = state
         .identity
         .list_api_keys(&principal.tenant_id)
@@ -136,6 +181,7 @@ async fn create_api_key(
     }
     let role =
         TenantRole::parse(req.role.as_deref().unwrap_or("member")).unwrap_or(TenantRole::Member);
+    ensure_role_assignable(&principal, role)?;
     let (summary, minted) = state
         .identity
         .mint_tenant_api_key(&principal.tenant_id, &principal.user_id, &label, role)
@@ -155,7 +201,15 @@ async fn list_tenants(
 ) -> Result<Json<Vec<TenantDto>>, (StatusCode, Json<Value>)> {
     require_perm(&state, &principal, HOST_PERM_TENANTS_ADMIN)?;
     let items = state.identity.list_tenants().map_err(bad_req)?;
-    Ok(Json(items.into_iter().map(Into::into).collect()))
+    let scoped = if is_platform_superadmin(&principal) {
+        items
+    } else {
+        items
+            .into_iter()
+            .filter(|t| t.id == principal.tenant_id)
+            .collect()
+    };
+    Ok(Json(scoped.into_iter().map(Into::into).collect()))
 }
 
 async fn create_tenant(
@@ -164,6 +218,15 @@ async fn create_tenant(
     Json(req): Json<CreateTenantRequest>,
 ) -> Result<Json<TenantDto>, (StatusCode, Json<Value>)> {
     require_perm(&state, &principal, HOST_PERM_TENANTS_ADMIN)?;
+    if !is_platform_superadmin(&principal) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "detail": "creating new tenants requires platform superadmin privilege"
+            })),
+        ));
+    }
     let record = state
         .identity
         .ensure_tenant(&req.id, &req.name)
@@ -176,7 +239,14 @@ async fn list_users(
     Extension(principal): Extension<PrincipalContext>,
 ) -> Result<Json<Vec<UserDto>>, (StatusCode, Json<Value>)> {
     require_perm(&state, &principal, HOST_PERM_USERS_MANAGE)?;
-    let items = state.identity.list_users().map_err(bad_req)?;
+    let items = if is_platform_superadmin(&principal) {
+        state.identity.list_users().map_err(bad_req)?
+    } else {
+        state
+            .identity
+            .list_users_for_tenant(&principal.tenant_id)
+            .map_err(bad_req)?
+    };
     Ok(Json(items.into_iter().map(Into::into).collect()))
 }
 
@@ -186,8 +256,10 @@ async fn create_user(
     Json(req): Json<CreateUserRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     require_perm(&state, &principal, HOST_PERM_USERS_MANAGE)?;
+    ensure_tenant_access(&principal, &req.tenant_id)?;
     let role = TenantRole::parse(&req.role)
         .ok_or_else(|| bad_req(format!("invalid role '{}'", req.role)))?;
+    ensure_role_assignable(&principal, role)?;
     let (user, membership) = state
         .identity
         .create_user(
@@ -210,6 +282,7 @@ async fn list_memberships(
     Path(tenant_id): Path<String>,
 ) -> Result<Json<Vec<MembershipDto>>, (StatusCode, Json<Value>)> {
     require_perm(&state, &principal, HOST_PERM_TENANTS_ADMIN)?;
+    ensure_tenant_access(&principal, &tenant_id)?;
     let items = state
         .identity
         .list_memberships(&tenant_id)
@@ -224,8 +297,10 @@ async fn assign_membership(
     Json(req): Json<AssignMembershipRequest>,
 ) -> Result<Json<MembershipDto>, (StatusCode, Json<Value>)> {
     require_perm(&state, &principal, HOST_PERM_TENANTS_ADMIN)?;
+    ensure_tenant_access(&principal, &tenant_id)?;
     let role = TenantRole::parse(&req.role)
         .ok_or_else(|| bad_req(format!("invalid role '{}'", req.role)))?;
+    ensure_role_assignable(&principal, role)?;
     let rec = state
         .identity
         .assign_membership(&tenant_id, &req.user_id, role)
@@ -259,14 +334,15 @@ async fn list_security_audit(
 ) -> Result<Json<Vec<SecurityAuditDto>>, (StatusCode, Json<Value>)> {
     require_perm(&state, &principal, HOST_PERM_EVENTS_INSPECT)?;
     let limit = q.limit.unwrap_or(100).clamp(1, 512);
-    let items = state
-        .kernel
-        .permissions()
-        .audit_log(limit)
-        .into_iter()
-        .map(Into::into)
-        .collect();
-    Ok(Json(items))
+    let raw = state.kernel.permissions().audit_log(limit);
+    let items = if is_platform_superadmin(&principal) {
+        raw
+    } else {
+        raw.into_iter()
+            .filter(|r| r.tenant_id == principal.tenant_id)
+            .collect()
+    };
+    Ok(Json(items.into_iter().map(Into::into).collect()))
 }
 
 async fn list_event_catalog(
@@ -291,7 +367,7 @@ async fn list_event_log(
 ) -> Result<Json<Vec<EventAuditDto>>, (StatusCode, Json<Value>)> {
     require_perm(&state, &principal, HOST_PERM_EVENTS_INSPECT)?;
     let limit = q.limit.unwrap_or(100).clamp(1, 512);
-    let tenant_filter = if principal.role == "owner" {
+    let tenant_filter = if is_platform_superadmin(&principal) {
         None
     } else {
         Some(principal.tenant_id.as_str())

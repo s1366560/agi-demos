@@ -495,15 +495,59 @@ fn load_or_default_indexes(path: &Path) -> Vec<MarketIndexConfig> {
     vec![default_builtin_index()]
 }
 
+fn is_blocked_market_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || (a == 169 && b == 254)
+                || (a == 100 && (64..=127).contains(&b))
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_market_ip(std::net::IpAddr::V4(v4));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 fn validate_index_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("invalid market index URL '{url}': {e}"))?;
+    if !matches!(parsed.scheme(), "https" | "http") {
         return Err(format!(
             "market index URL must use http:// or https://: '{url}'"
         ));
     }
-    if trimmed.contains("169.254.169.254") || trimmed.contains("metadata.google.internal") {
-        return Err("market index URL targets a blocked cloud metadata host".into());
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| format!("market index URL missing host: '{url}'"))?;
+    let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    let lower = unbracketed.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".internal")
+        || lower == "metadata.google.internal"
+    {
+        return Err(format!(
+            "market index URL targets a blocked local or metadata host '{host}'"
+        ));
+    }
+    if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>() {
+        if is_blocked_market_ip(ip) {
+            return Err(format!(
+                "market index URL targets a blocked private or loopback IP '{ip}'"
+            ));
+        }
     }
     Ok(())
 }

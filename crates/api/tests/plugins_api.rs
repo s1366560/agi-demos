@@ -206,3 +206,189 @@ async fn zero_privilege_wasm_plugin_full_http_route_ui_asset_and_lifecycle_round
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn cloud_multi_tenant_isolation_pre_auth_enum_and_role_escalation_protection() {
+    use agistack_vault_auth::TenantRole;
+
+    let dir = std::env::temp_dir().join(format!("agistack-sec-api-{}", uuid::Uuid::new_v4()));
+    let kernel = HostKernel::new("cloud");
+    let pm = PluginManager::new(
+        "cloud",
+        &dir,
+        kernel.clone(),
+        Arc::new(WasmtimePtcRuntime::new()),
+    );
+    let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
+    identity.ensure_tenant("acme", "Acme Corp").unwrap();
+    identity.ensure_tenant("beta", "Beta Corp").unwrap();
+
+    let (acme_admin, _) = identity
+        .create_user(
+            "admin@acme.test",
+            "Acme Admin",
+            "Str0ngAcmePass!",
+            "acme",
+            TenantRole::Admin,
+        )
+        .unwrap();
+    let (_, _) = identity
+        .create_user(
+            "secret@beta.test",
+            "Beta User",
+            "Str0ngBetaPass!",
+            "beta",
+            TenantRole::Member,
+        )
+        .unwrap();
+    let (_, acme_key) = identity
+        .mint_tenant_api_key("acme", &acme_admin.id, "acme-admin-key", TenantRole::Admin)
+        .unwrap();
+
+    let state = ApiState::new("cloud", kernel, Arc::clone(&pm), identity)
+        .with_require_auth(true)
+        .with_jwt_secret(b"0123456789abcdef0123456789abcdef".to_vec());
+    let app = build_router(state, None);
+
+    let send_authed =
+        |method: &'static str, uri: String, key: Option<String>, body: Option<Value>| {
+            let app = app.clone();
+            async move {
+                let mut builder = Request::builder().method(method).uri(&uri);
+                if let Some(k) = key {
+                    builder = builder.header("x-api-key", k);
+                }
+                let payload = if let Some(v) = body {
+                    builder = builder.header("content-type", "application/json");
+                    Body::from(v.to_string())
+                } else {
+                    Body::empty()
+                };
+                let resp = app.oneshot(builder.body(payload).unwrap()).await.unwrap();
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap();
+                let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                (status, val)
+            }
+        };
+
+    // 1. Pre-auth plugin route MUST return 401 (no 404/503 enumeration oracle).
+    let (status, _) =
+        send_authed("GET", "/api/v1/p/missing-plugin/secret".into(), None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 2. Suffix spoof `/api/v1/p/evil/auth/login` MUST NOT bypass auth.
+    let (status, _) = send_authed(
+        "POST",
+        "/api/v1/p/evil/auth/login".into(),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 3. Cross-tenant membership listing/assignment MUST be forbidden for acme Admin targeting beta.
+    let (status, _) = send_authed(
+        "GET",
+        "/api/v1/tenants/beta/members".into(),
+        Some(acme_key.plaintext_once.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_authed(
+        "POST",
+        "/api/v1/tenants/beta/members".into(),
+        Some(acme_key.plaintext_once.clone()),
+        Some(json!({ "user_id": acme_admin.id, "role": "member" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 4. Role escalation: acme Admin MUST NOT mint an Owner API key even in acme.
+    let (status, _) = send_authed(
+        "POST",
+        "/api/v1/auth/api-keys".into(),
+        Some(acme_key.plaintext_once.clone()),
+        Some(json!({ "label": "escalate", "role": "owner" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 5. Non-platform tenant Admin MUST NOT create new global tenants or inspect global audit.
+    let (status, _) = send_authed(
+        "POST",
+        "/api/v1/tenants".into(),
+        Some(acme_key.plaintext_once.clone()),
+        Some(json!({ "id": "rogue", "name": "Rogue" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, audit) = send_authed(
+        "GET",
+        "/api/v1/permissions/audit".into(),
+        Some(acme_key.plaintext_once.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["tenant_id"] == "acme"));
+
+    let (status, tenants) = send_authed(
+        "GET",
+        "/api/v1/tenants".into(),
+        Some(acme_key.plaintext_once.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tenant_arr = tenants.as_array().unwrap();
+    assert_eq!(tenant_arr.len(), 1);
+    assert_eq!(tenant_arr[0]["id"], "acme");
+
+    // 6. Legitimate same-tenant admin ops succeed and never leak beta users or keys.
+    let (status, users) = send_authed(
+        "GET",
+        "/api/v1/users".into(),
+        Some(acme_key.plaintext_once.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let user_arr = users.as_array().unwrap();
+    assert_eq!(user_arr.len(), 1);
+    assert_eq!(user_arr[0]["email"], "admin@acme.test");
+
+    let (status, keys) = send_authed(
+        "GET",
+        "/api/v1/auth/api-keys".into(),
+        Some(acme_key.plaintext_once.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(keys
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|k| k["tenant_id"] == "acme"));
+
+    let (status, _) = send_authed(
+        "POST",
+        "/api/v1/auth/api-keys".into(),
+        Some(acme_key.plaintext_once.clone()),
+        Some(json!({ "label": "ci", "role": "member" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

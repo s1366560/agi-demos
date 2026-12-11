@@ -464,7 +464,8 @@ impl HostEventBus {
         delivered_count: usize,
         error: Option<String>,
     ) {
-        let raw = env.payload.to_string();
+        let sanitized = redact_audit_value(&env.payload);
+        let raw = sanitized.to_string();
         let preview = if raw.chars().count() > 240 {
             let truncated: String = raw.chars().take(240).collect();
             format!("{truncated}...")
@@ -488,6 +489,36 @@ impl HostEventBus {
                 guard.audit_log.pop_front();
             }
         }
+    }
+}
+
+fn is_sensitive_audit_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("token")
+        || lower.contains("authorization")
+        || lower.contains("credential")
+        || lower == "cookie"
+}
+
+fn redact_audit_value(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if is_sensitive_audit_key(k) {
+                    out.insert(k.clone(), Value::String("[REDACTED]".into()));
+                } else {
+                    out.insert(k.clone(), redact_audit_value(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(redact_audit_value).collect()),
+        other => other.clone(),
     }
 }
 
@@ -629,5 +660,36 @@ mod tests {
                 .await
                 .is_err());
         });
+    }
+
+    #[test]
+    fn audit_log_recursively_redacts_sensitive_payload_keys() {
+        let bus = HostEventBus::new();
+        let principal = PrincipalContext::system();
+        futures::executor::block_on(async {
+            bus.publish(EventEnvelope::new(
+                "llm.configure",
+                "caller",
+                &principal,
+                json!({
+                    "provider": "openai",
+                    "api_key": "sk-live-super-secret",
+                    "nested": {
+                        "authorization": "Bearer jwt-secret",
+                        "password": "my-password",
+                        "safe": "visible"
+                    }
+                }),
+            ))
+            .await;
+        });
+        let recent = bus.recent_events(None, 5);
+        assert_eq!(recent.len(), 1);
+        let preview = &recent[0].payload_preview;
+        assert!(!preview.contains("sk-live-super-secret"));
+        assert!(!preview.contains("jwt-secret"));
+        assert!(!preview.contains("my-password"));
+        assert!(preview.contains("[REDACTED]"));
+        assert!(preview.contains("visible"));
     }
 }

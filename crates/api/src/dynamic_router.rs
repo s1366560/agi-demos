@@ -58,6 +58,16 @@ pub async fn dispatch_plugin_ws(
 ) -> Response {
     let relative = format!("/{}", rest.trim_start_matches('/'));
     let Some(matched) = state.ws_registry.match_ws(&plugin_id, &relative) else {
+        // Authenticate before revealing plugin/route existence to unauthenticated callers.
+        if let Err(resp) = authenticate_for_mode(
+            &state,
+            &headers,
+            &query,
+            RouteAuthMode::Required,
+            &format!("/api/v1/p/{plugin_id}/ws{relative}"),
+        ) {
+            return resp;
+        }
         if !state
             .kernel
             .context()
@@ -119,6 +129,16 @@ async fn dispatch_plugin_route_inner(
         .routes()
         .match_route(&plugin_id, &method_str, &relative_path)
     else {
+        // Authenticate before revealing plugin/route existence to unauthenticated callers.
+        if let Err(resp) = authenticate_for_mode(
+            &state,
+            &headers,
+            &query,
+            RouteAuthMode::Required,
+            &format!("/api/v1/p/{plugin_id}{relative_path}"),
+        ) {
+            return resp;
+        }
         if !state
             .kernel
             .context()

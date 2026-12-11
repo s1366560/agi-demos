@@ -38,6 +38,7 @@ pub struct AgentRuntimePlugin {
     pub(super) harness: Arc<HarnessRuntime>,
     model_slot: SharedModelSlot,
     initial_permission_preset: String,
+    pub(super) session_tenants: Arc<std::sync::RwLock<std::collections::BTreeMap<String, String>>>,
 }
 
 impl AgentRuntimePlugin {
@@ -50,6 +51,7 @@ impl AgentRuntimePlugin {
             harness,
             model_slot,
             initial_permission_preset,
+            session_tenants: Arc::new(std::sync::RwLock::new(std::collections::BTreeMap::new())),
         }
     }
 
@@ -356,12 +358,14 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
         {
             let mut rx = self.harness.subscribe();
             let host_bg = host.clone();
+            let tenants_bg = Arc::clone(&self.session_tenants);
             let handle = tokio::spawn(async move {
                 loop {
                     match rx.recv().await {
                         Ok(ev) => {
-                            let (topic, frame) = match ev {
+                            let (sid_for_tenant, topic, frame) = match ev {
                                 HarnessEvent::SessionEvent { session_id, event } => (
+                                    session_id.clone(),
                                     TOPIC_WIRE_SESSION_EVENT,
                                     ServerWireFrame::SessionEvent {
                                         session_id,
@@ -369,6 +373,7 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                                     },
                                 ),
                                 HarnessEvent::StreamFrame { session_id, frame } => (
+                                    session_id.clone(),
                                     TOPIC_WIRE_STREAM_FRAME,
                                     ServerWireFrame::StreamFrame {
                                         session_id,
@@ -379,6 +384,7 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                                     session_id,
                                     snapshot,
                                 } => (
+                                    session_id.clone(),
                                     TOPIC_WIRE_PROJECTION,
                                     ServerWireFrame::Projection {
                                         session_id,
@@ -386,13 +392,24 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                                     },
                                 ),
                             };
+                            let tenant_id = tenants_bg
+                                .read()
+                                .ok()
+                                .and_then(|g| g.get(&sid_for_tenant).cloned())
+                                .unwrap_or_else(|| "default".to_string());
+                            let mut pub_principal = PrincipalContext::system();
+                            pub_principal.tenant_id = tenant_id;
                             if let Ok(payload) = serde_json::to_value(&frame) {
-                                let _ = host_bg
-                                    .events_publish(&PrincipalContext::system(), topic, payload)
-                                    .await;
+                                let _ =
+                                    host_bg.events_publish(&pub_principal, topic, payload).await;
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(
+                                skipped = skipped,
+                                "agent_runtime wire bridge lagged behind HarnessEvent broadcast"
+                            );
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
@@ -474,16 +491,23 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
             host.events_handle(
                 TOPIC_AGENT_CMD_SEND,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
+                    let tmap = Arc::clone(&tenants);
                     Box::pin(async move {
                         let sid = env
                             .payload
                             .get("session_id")
                             .and_then(Value::as_str)
                             .unwrap_or("default");
+                        if !env.tenant_id.is_empty() {
+                            if let Ok(mut g) = tmap.write() {
+                                g.insert(sid.to_string(), env.tenant_id.clone());
+                            }
+                        }
                         let msg = env
                             .payload
                             .get("message")
@@ -518,16 +542,23 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
             host.events_handle(
                 TOPIC_AGENT_CMD_STEER,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
+                    let tmap = Arc::clone(&tenants);
                     Box::pin(async move {
                         let sid = env
                             .payload
                             .get("session_id")
                             .and_then(Value::as_str)
                             .unwrap_or("default");
+                        if !env.tenant_id.is_empty() {
+                            if let Ok(mut g) = tmap.write() {
+                                g.insert(sid.to_string(), env.tenant_id.clone());
+                            }
+                        }
                         let msg = env
                             .payload
                             .get("message")
