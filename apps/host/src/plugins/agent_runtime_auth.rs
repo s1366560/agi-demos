@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
+use agistack_api::contracts::SessionEventDto;
+use agistack_core::agent::session::SessionEventEnvelope;
 use agistack_harness::HarnessRuntime;
 use agistack_runtime::{
     route_handler, PluginHttpResponse, PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi,
@@ -475,5 +477,120 @@ impl AgentRuntimePlugin {
             )?;
         }
         Ok(())
+    }
+}
+
+/// Slice `events` using optional `?before_seq=<u64>&limit=<usize>` cursor pagination
+/// and attach `x-has-more` (`"true"`/`"false"`) and `x-oldest-seq` headers.
+pub(super) fn paginate_session_events_response(
+    events: &[SessionEventEnvelope],
+    before_seq_raw: Option<&str>,
+    limit_raw: Option<&str>,
+) -> PluginHttpResponse {
+    let before_seq = match before_seq_raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(v) => Some(v),
+            Err(_) => {
+                return PluginHttpResponse::error(400, "invalid before_seq query parameter");
+            }
+        },
+        None => None,
+    };
+    let limit = match limit_raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => match raw.parse::<usize>() {
+            Ok(v) if v > 0 => Some(v),
+            _ => {
+                return PluginHttpResponse::error(400, "invalid limit query parameter");
+            }
+        },
+        None => None,
+    };
+
+    let filtered: Vec<&SessionEventEnvelope> = match before_seq {
+        Some(bound) => events.iter().filter(|e| e.seq < bound).collect(),
+        None => events.iter().collect(),
+    };
+    let (page, has_more) = match limit {
+        Some(lim) if filtered.len() > lim => (&filtered[filtered.len() - lim..], true),
+        _ => (filtered.as_slice(), false),
+    };
+    let dtos: Vec<SessionEventDto> = page.iter().map(|e| SessionEventDto::from(*e)).collect();
+    let mut resp = PluginHttpResponse::ok_json(&dtos)
+        .with_header("x-has-more", if has_more { "true" } else { "false" });
+    if let Some(oldest) = dtos.first() {
+        resp = resp.with_header("x-oldest-seq", oldest.seq.to_string());
+    }
+    resp
+}
+
+#[cfg(test)]
+mod pagination_tests {
+    use super::*;
+    use agistack_core::agent::session::{SessionEventPayload, SessionLog};
+
+    #[test]
+    fn paginate_session_events_sets_cursor_headers_and_validates_query_params() {
+        let mut log = SessionLog::new("s-page");
+        for i in 1..=5u32 {
+            log.append(
+                SessionEventPayload::TurnStart { turn: i },
+                u64::from(i) * 10,
+                None,
+                vec![],
+                "",
+                false,
+            )
+            .unwrap();
+        }
+        // seqs are 0, 1, 2, 3, 4
+        let page1 = paginate_session_events_response(log.events(), None, Some("2"));
+        assert_eq!(page1.status, 200);
+        assert_eq!(
+            page1.headers.get("x-has-more").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            page1.headers.get("x-oldest-seq").map(String::as_str),
+            Some("3")
+        );
+
+        let page2 = paginate_session_events_response(log.events(), Some("3"), Some("2"));
+        assert_eq!(page2.status, 200);
+        assert_eq!(
+            page2.headers.get("x-has-more").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            page2.headers.get("x-oldest-seq").map(String::as_str),
+            Some("1")
+        );
+
+        let page3 = paginate_session_events_response(log.events(), Some("1"), Some("5"));
+        assert_eq!(page3.status, 200);
+        assert_eq!(
+            page3.headers.get("x-has-more").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            page3.headers.get("x-oldest-seq").map(String::as_str),
+            Some("0")
+        );
+
+        let empty = paginate_session_events_response(&[], Some("1"), Some("5"));
+        assert_eq!(empty.status, 200);
+        assert_eq!(
+            empty.headers.get("x-has-more").map(String::as_str),
+            Some("false")
+        );
+        assert!(!empty.headers.contains_key("x-oldest-seq"));
+
+        assert_eq!(
+            paginate_session_events_response(log.events(), Some("bad"), None).status,
+            400
+        );
+        assert_eq!(
+            paginate_session_events_response(log.events(), None, Some("0")).status,
+            400
+        );
     }
 }

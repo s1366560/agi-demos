@@ -6,6 +6,7 @@
 //! `event_limit`) and attaches a fresh writable tail segment for the child —
 //! duplicating zero event rows.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agistack_core::agent::session::{
@@ -16,6 +17,8 @@ use agistack_core::ports::{CoreError, CoreResult};
 use async_trait::async_trait;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+
+use crate::pool::SqliteDb;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSearchHit {
@@ -85,23 +88,30 @@ impl From<SqliteSessionHeader> for SessionHeader {
 
 #[derive(Clone)]
 pub struct SqliteSessionStore {
-    conn: Arc<Mutex<Connection>>,
+    db: SqliteDb,
+    blobs_dir: Option<PathBuf>,
 }
 
 impl SqliteSessionStore {
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn }
+        Self {
+            db: SqliteDb::from_writer(conn),
+            blobs_dir: None,
+        }
+    }
+
+    pub(crate) fn from_db(db: SqliteDb, blobs_dir: Option<PathBuf>) -> Self {
+        Self { db, blobs_dir }
+    }
+
+    pub fn with_blobs_dir(mut self, blobs_dir: PathBuf) -> Self {
+        self.blobs_dir = Some(blobs_dir);
+        self
     }
 
     #[cfg(test)]
     pub(crate) fn conn(&self) -> &Arc<Mutex<Connection>> {
-        &self.conn
-    }
-
-    fn lock_conn(&self) -> CoreResult<std::sync::MutexGuard<'_, Connection>> {
-        self.conn
-            .lock()
-            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))
+        self.db.writer()
     }
 
     /// Zero-copy fork: creates `child_session_id` referencing the parent's
@@ -113,33 +123,26 @@ impl SqliteSessionStore {
         inherited_event_count: u64,
         now_ms: i64,
     ) -> CoreResult<()> {
-        let mut conn = self.lock_conn()?;
-        crate::session_store_tenant::fork_session_tx(
-            &mut conn,
-            parent_session_id,
-            None,
-            child_session_id,
-            inherited_event_count,
-            now_ms,
-        )
+        self.db.write_sync(|conn| {
+            crate::session_store_tenant::fork_session_tx(
+                conn,
+                parent_session_id,
+                None,
+                child_session_id,
+                inherited_event_count,
+                now_ms,
+            )
+        })
     }
 
     pub fn read_header(&self, session_id: &str) -> CoreResult<Option<SqliteSessionHeader>> {
-        let conn = self.lock_conn()?;
-        conn.query_row(
-            "SELECT session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-                    agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms
-             FROM session_headers WHERE session_id = ?1",
-            params![session_id],
-            map_sqlite_header,
-        )
-        .optional()
-        .map_err(|e| CoreError::Storage(e.to_string()))
+        self.db.read_sync(|conn| read_header_on(conn, session_id))
     }
 
     /// Full-text search across session events via SQLite FTS5 (safely escaping user syntax).
     pub fn search_sessions(&self, query: &str, limit: usize) -> CoreResult<Vec<SessionSearchHit>> {
-        self.search_sessions_scoped(query, None, limit)
+        self.db
+            .read_sync(|conn| search_sessions_on(conn, query, None, limit))
     }
 
     /// Full-text search restricted to sessions owned by `tenant_id`.
@@ -150,63 +153,75 @@ impl SqliteSessionStore {
         limit: usize,
     ) -> CoreResult<Vec<SessionSearchHit>> {
         let target = normalize_tenant_id(Some(tenant_id.to_string()));
-        self.search_sessions_scoped(query, Some(&target), limit)
+        self.db
+            .read_sync(|conn| search_sessions_on(conn, query, Some(&target), limit))
     }
+}
 
-    fn search_sessions_scoped(
-        &self,
-        query: &str,
-        tenant_id: Option<&str>,
-        limit: usize,
-    ) -> CoreResult<Vec<SessionSearchHit>> {
-        let escaped = escape_fts5_query(query);
-        if escaped.is_empty() {
-            return Ok(Vec::new());
-        }
-        let conn = self.lock_conn()?;
-        let lim = limit.max(1) as i64;
-        let map_hit = |r: &rusqlite::Row<'_>| -> rusqlite::Result<SessionSearchHit> {
-            Ok(SessionSearchHit {
-                session_id: r.get(0)?,
-                seq: r.get::<_, i64>(1)? as u64,
-                snippet: r.get(2)?,
-            })
-        };
-        let hits = if let Some(tid) = tenant_id {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT session_events_fts.session_id, session_events_fts.seq,
-                            snippet(session_events_fts, 2, '[', ']', '...', 16)
-                     FROM session_events_fts
-                     INNER JOIN session_headers ON session_headers.session_id = session_events_fts.session_id
-                     WHERE session_events_fts MATCH ?1 AND session_headers.tenant_id = ?2
-                     LIMIT ?3",
-                )
-                .map_err(|e| CoreError::Storage(e.to_string()))?;
-            let rows = stmt
-                .query_map(params![escaped, tid, lim], map_hit)
-                .map_err(|e| CoreError::Storage(e.to_string()))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| CoreError::Storage(e.to_string()))?;
-            rows
-        } else {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT session_id, seq, snippet(session_events_fts, 2, '[', ']', '...', 16)
-                     FROM session_events_fts
-                     WHERE session_events_fts MATCH ?1
-                     LIMIT ?2",
-                )
-                .map_err(|e| CoreError::Storage(e.to_string()))?;
-            let rows = stmt
-                .query_map(params![escaped, lim], map_hit)
-                .map_err(|e| CoreError::Storage(e.to_string()))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| CoreError::Storage(e.to_string()))?;
-            rows
-        };
-        Ok(hits)
+fn read_header_on(conn: &Connection, session_id: &str) -> CoreResult<Option<SqliteSessionHeader>> {
+    conn.query_row(
+        "SELECT session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
+                agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms
+         FROM session_headers WHERE session_id = ?1",
+        params![session_id],
+        map_sqlite_header,
+    )
+    .optional()
+    .map_err(|e| CoreError::Storage(e.to_string()))
+}
+
+fn search_sessions_on(
+    conn: &Connection,
+    query: &str,
+    tenant_id: Option<&str>,
+    limit: usize,
+) -> CoreResult<Vec<SessionSearchHit>> {
+    let escaped = escape_fts5_query(query);
+    if escaped.is_empty() {
+        return Ok(Vec::new());
     }
+    let lim = limit.max(1) as i64;
+    let map_hit = |r: &rusqlite::Row<'_>| -> rusqlite::Result<SessionSearchHit> {
+        Ok(SessionSearchHit {
+            session_id: r.get(0)?,
+            seq: r.get::<_, i64>(1)? as u64,
+            snippet: r.get(2)?,
+        })
+    };
+    let hits = if let Some(tid) = tenant_id {
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_events_fts.session_id, session_events_fts.seq,
+                        snippet(session_events_fts, 2, '[', ']', '...', 16)
+                 FROM session_events_fts
+                 INNER JOIN session_headers ON session_headers.session_id = session_events_fts.session_id
+                 WHERE session_events_fts MATCH ?1 AND session_headers.tenant_id = ?2
+                 LIMIT ?3",
+            )
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![escaped, tid, lim], map_hit)
+            .map_err(|e| CoreError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        rows
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_id, seq, snippet(session_events_fts, 2, '[', ']', '...', 16)
+                 FROM session_events_fts
+                 WHERE session_events_fts MATCH ?1
+                 LIMIT ?2",
+            )
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![escaped, lim], map_hit)
+            .map_err(|e| CoreError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        rows
+    };
+    Ok(hits)
 }
 
 fn escape_fts5_query(raw: &str) -> String {
@@ -275,8 +290,13 @@ impl SessionPersistencePort for SqliteSessionStore {
         session_id: &str,
         events: &[SessionEventEnvelope],
     ) -> CoreResult<()> {
-        let mut conn = self.lock_conn()?;
-        crate::session_store_tenant::append_events_tx(&mut conn, session_id, None, events)
+        let session_id = session_id.to_string();
+        let events = events.to_vec();
+        self.db
+            .write_async(move |conn| {
+                crate::session_store_tenant::append_events_tx(conn, &session_id, None, &events)
+            })
+            .await
     }
 
     async fn append_events_for_tenant(
@@ -285,117 +305,138 @@ impl SessionPersistencePort for SqliteSessionStore {
         expected_tenant: &str,
         events: &[SessionEventEnvelope],
     ) -> CoreResult<()> {
-        let mut conn = self.lock_conn()?;
-        crate::session_store_tenant::append_events_tx(
-            &mut conn,
-            session_id,
-            Some(expected_tenant),
-            events,
-        )
+        let session_id = session_id.to_string();
+        let expected_tenant = expected_tenant.to_string();
+        let events = events.to_vec();
+        self.db
+            .write_async(move |conn| {
+                crate::session_store_tenant::append_events_tx(
+                    conn,
+                    &session_id,
+                    Some(&expected_tenant),
+                    &events,
+                )
+            })
+            .await
     }
 
     async fn load_events(&self, session_id: &str) -> CoreResult<Vec<SessionEventEnvelope>> {
-        let conn = self.lock_conn()?;
-        let mut path_stmt = conn
-            .prepare(
-                "SELECT segment_id, event_limit
-                 FROM session_segment_paths
-                 WHERE session_id = ?1
-                 ORDER BY segment_order ASC",
-            )
-            .map_err(|e| CoreError::Storage(e.to_string()))?;
-        let paths: Vec<(String, Option<i64>)> = path_stmt
-            .query_map(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(|e| CoreError::Storage(e.to_string()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        let session_id = session_id.to_string();
+        self.db
+            .read_snapshot_async(move |conn| {
+                let mut path_stmt = conn
+                    .prepare(
+                        "SELECT segment_id, event_limit
+                         FROM session_segment_paths
+                         WHERE session_id = ?1
+                         ORDER BY segment_order ASC",
+                    )
+                    .map_err(|e| CoreError::Storage(e.to_string()))?;
+                let paths: Vec<(String, Option<i64>)> = path_stmt
+                    .query_map(params![&session_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|e| CoreError::Storage(e.to_string()))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| CoreError::Storage(e.to_string()))?;
 
-        let mut events = Vec::new();
-        for (seg_id, limit) in paths {
-            let mut ev_stmt = match limit {
-                Some(_) => conn
-                    .prepare(
-                        "SELECT envelope_json FROM segment_events
-                         WHERE segment_id = ?1
-                         ORDER BY offset_in_segment ASC
-                         LIMIT ?2",
-                    )
-                    .map_err(|e| CoreError::Storage(e.to_string()))?,
-                None => conn
-                    .prepare(
-                        "SELECT envelope_json FROM segment_events
-                         WHERE segment_id = ?1
-                         ORDER BY offset_in_segment ASC",
-                    )
-                    .map_err(|e| CoreError::Storage(e.to_string()))?,
-            };
-            let jsons: Vec<String> = match limit {
-                Some(lim) => ev_stmt
-                    .query_map(params![&seg_id, lim], |r| r.get(0))
-                    .map_err(|e| CoreError::Storage(e.to_string()))?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| CoreError::Storage(e.to_string()))?,
-                None => ev_stmt
-                    .query_map(params![&seg_id], |r| r.get(0))
-                    .map_err(|e| CoreError::Storage(e.to_string()))?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| CoreError::Storage(e.to_string()))?,
-            };
-            for raw in jsons {
-                let ev: SessionEventEnvelope = serde_json::from_str(&raw)
-                    .map_err(|e| CoreError::Storage(format!("corrupt event json: {e}")))?;
-                events.push(ev);
-            }
-        }
-        Ok(events)
+                let mut events = Vec::new();
+                for (seg_id, limit) in paths {
+                    let mut ev_stmt = match limit {
+                        Some(_) => conn
+                            .prepare(
+                                "SELECT envelope_json FROM segment_events
+                                 WHERE segment_id = ?1
+                                 ORDER BY offset_in_segment ASC
+                                 LIMIT ?2",
+                            )
+                            .map_err(|e| CoreError::Storage(e.to_string()))?,
+                        None => conn
+                            .prepare(
+                                "SELECT envelope_json FROM segment_events
+                                 WHERE segment_id = ?1
+                                 ORDER BY offset_in_segment ASC",
+                            )
+                            .map_err(|e| CoreError::Storage(e.to_string()))?,
+                    };
+                    let jsons: Vec<String> = match limit {
+                        Some(lim) => ev_stmt
+                            .query_map(params![&seg_id, lim], |r| r.get(0))
+                            .map_err(|e| CoreError::Storage(e.to_string()))?
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|e| CoreError::Storage(e.to_string()))?,
+                        None => ev_stmt
+                            .query_map(params![&seg_id], |r| r.get(0))
+                            .map_err(|e| CoreError::Storage(e.to_string()))?
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|e| CoreError::Storage(e.to_string()))?,
+                    };
+                    for raw in jsons {
+                        let ev: SessionEventEnvelope = serde_json::from_str(&raw)
+                            .map_err(|e| CoreError::Storage(format!("corrupt event json: {e}")))?;
+                        events.push(ev);
+                    }
+                }
+                Ok(events)
+            })
+            .await
     }
 
     async fn read_header(&self, session_id: &str) -> CoreResult<Option<SessionHeader>> {
-        Ok(SqliteSessionStore::read_header(self, session_id)?.map(SessionHeader::from))
+        let session_id = session_id.to_string();
+        self.db
+            .read_async(move |conn| Ok(read_header_on(conn, &session_id)?.map(SessionHeader::from)))
+            .await
     }
 
     async fn write_header(&self, header: &SessionHeader) -> CoreResult<()> {
-        let conn = self.lock_conn()?;
-        exec_header_insert(
-            &conn,
-            "INSERT INTO session_headers
-             (session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-              agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-             ON CONFLICT(session_id) DO UPDATE SET
-               tenant_id = CASE
-                 WHEN trim(session_headers.tenant_id) = '' THEN excluded.tenant_id
-                 ELSE session_headers.tenant_id
-               END,
-               format_version = excluded.format_version,
-               parent_session_id = COALESCE(session_headers.parent_session_id, excluded.parent_session_id),
-               inherited_event_count = CASE
-                 WHEN session_headers.inherited_event_count > 0 THEN session_headers.inherited_event_count
-                 ELSE excluded.inherited_event_count
-               END,
-               agent_preset = COALESCE(excluded.agent_preset, session_headers.agent_preset),
-               title = COALESCE(excluded.title, session_headers.title),
-               workspace_root = COALESCE(session_headers.workspace_root, excluded.workspace_root),
-               updated_at_ms = excluded.updated_at_ms",
-            header,
-        )
-        .map_err(|e| CoreError::Storage(format!("write session header: {e}")))?;
-        Ok(())
+        let header = header.clone();
+        self.db
+            .write_async(move |conn| {
+                exec_header_insert(
+                    conn,
+                    "INSERT INTO session_headers
+                     (session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
+                      agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     ON CONFLICT(session_id) DO UPDATE SET
+                       tenant_id = CASE
+                         WHEN trim(session_headers.tenant_id) = '' THEN excluded.tenant_id
+                         ELSE session_headers.tenant_id
+                       END,
+                       format_version = excluded.format_version,
+                       parent_session_id = COALESCE(session_headers.parent_session_id, excluded.parent_session_id),
+                       inherited_event_count = CASE
+                         WHEN session_headers.inherited_event_count > 0 THEN session_headers.inherited_event_count
+                         ELSE excluded.inherited_event_count
+                       END,
+                       agent_preset = COALESCE(excluded.agent_preset, session_headers.agent_preset),
+                       title = COALESCE(excluded.title, session_headers.title),
+                       workspace_root = COALESCE(session_headers.workspace_root, excluded.workspace_root),
+                       updated_at_ms = excluded.updated_at_ms",
+                    &header,
+                )
+                .map_err(|e| CoreError::Storage(format!("write session header: {e}")))?;
+                Ok(())
+            })
+            .await
     }
 
     async fn create_header_if_absent(&self, header: &SessionHeader) -> CoreResult<bool> {
-        let conn = self.lock_conn()?;
-        let rows_changed = exec_header_insert(
-            &conn,
-            "INSERT INTO session_headers
-             (session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-              agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-             ON CONFLICT(session_id) DO NOTHING",
-            header,
-        )
-        .map_err(|e| CoreError::Storage(format!("create session header: {e}")))?;
-        Ok(rows_changed > 0)
+        let header = header.clone();
+        self.db
+            .write_async(move |conn| {
+                let rows_changed = exec_header_insert(
+                    conn,
+                    "INSERT INTO session_headers
+                     (session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
+                      agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     ON CONFLICT(session_id) DO NOTHING",
+                    &header,
+                )
+                .map_err(|e| CoreError::Storage(format!("create session header: {e}")))?;
+                Ok(rows_changed > 0)
+            })
+            .await
     }
 
     async fn fork_session_zero_copy(
@@ -405,8 +446,21 @@ impl SessionPersistencePort for SqliteSessionStore {
         inherited_event_count: u64,
         now_ms: u64,
     ) -> CoreResult<bool> {
-        self.fork_session(parent_id, child_id, inherited_event_count, now_ms as i64)?;
-        Ok(true)
+        let parent_id = parent_id.to_string();
+        let child_id = child_id.to_string();
+        self.db
+            .write_async(move |conn| {
+                crate::session_store_tenant::fork_session_tx(
+                    conn,
+                    &parent_id,
+                    None,
+                    &child_id,
+                    inherited_event_count,
+                    now_ms as i64,
+                )?;
+                Ok(true)
+            })
+            .await
     }
 
     async fn fork_session_zero_copy_for_tenant(
@@ -417,29 +471,41 @@ impl SessionPersistencePort for SqliteSessionStore {
         inherited_event_count: u64,
         now_ms: u64,
     ) -> CoreResult<bool> {
-        let mut conn = self.lock_conn()?;
-        crate::session_store_tenant::fork_session_tx(
-            &mut conn,
-            parent_session_id,
-            Some(expected_tenant),
-            child_session_id,
-            inherited_event_count,
-            now_ms as i64,
-        )?;
-        Ok(true)
+        let parent_session_id = parent_session_id.to_string();
+        let expected_tenant = expected_tenant.to_string();
+        let child_session_id = child_session_id.to_string();
+        self.db
+            .write_async(move |conn| {
+                crate::session_store_tenant::fork_session_tx(
+                    conn,
+                    &parent_session_id,
+                    Some(&expected_tenant),
+                    &child_session_id,
+                    inherited_event_count,
+                    now_ms as i64,
+                )?;
+                Ok(true)
+            })
+            .await
     }
 
     async fn list_session_ids(&self) -> CoreResult<Vec<String>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare("SELECT session_id FROM session_headers ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC")
-            .map_err(|e| CoreError::Storage(e.to_string()))?;
-        let ids = stmt
-            .query_map([], |r| r.get(0))
-            .map_err(|e| CoreError::Storage(e.to_string()))?
-            .collect::<Result<Vec<String>, _>>()
-            .map_err(|e| CoreError::Storage(e.to_string()))?;
-        Ok(ids)
+        self.db
+            .read_async(move |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT session_id FROM session_headers
+                         ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC",
+                    )
+                    .map_err(|e| CoreError::Storage(e.to_string()))?;
+                let ids = stmt
+                    .query_map([], |r| r.get(0))
+                    .map_err(|e| CoreError::Storage(e.to_string()))?
+                    .collect::<Result<Vec<String>, _>>()
+                    .map_err(|e| CoreError::Storage(e.to_string()))?;
+                Ok(ids)
+            })
+            .await
     }
 
     async fn search_sessions(
@@ -447,11 +513,16 @@ impl SessionPersistencePort for SqliteSessionStore {
         query: &str,
         limit: usize,
     ) -> CoreResult<Vec<(String, u64, String)>> {
-        let hits = SqliteSessionStore::search_sessions(self, query, limit)?;
-        Ok(hits
-            .into_iter()
-            .map(|h| (h.session_id, h.seq, h.snippet))
-            .collect())
+        let query = query.to_string();
+        self.db
+            .read_async(move |conn| {
+                let hits = search_sessions_on(conn, &query, None, limit)?;
+                Ok(hits
+                    .into_iter()
+                    .map(|h| (h.session_id, h.seq, h.snippet))
+                    .collect())
+            })
+            .await
     }
 
     async fn search_sessions_for_tenant(
@@ -460,16 +531,33 @@ impl SessionPersistencePort for SqliteSessionStore {
         tenant_id: &str,
         limit: usize,
     ) -> CoreResult<Vec<(String, u64, String)>> {
-        let hits = SqliteSessionStore::search_sessions_for_tenant(self, query, tenant_id, limit)?;
-        Ok(hits
-            .into_iter()
-            .map(|h| (h.session_id, h.seq, h.snippet))
-            .collect())
+        let query = query.to_string();
+        let target = normalize_tenant_id(Some(tenant_id.to_string()));
+        self.db
+            .read_async(move |conn| {
+                let hits = search_sessions_on(conn, &query, Some(&target), limit)?;
+                Ok(hits
+                    .into_iter()
+                    .map(|h| (h.session_id, h.seq, h.snippet))
+                    .collect())
+            })
+            .await
     }
 
     async fn rename_session(&self, session_id: &str, title: &str, now_ms: u64) -> CoreResult<bool> {
-        let conn = self.lock_conn()?;
-        crate::session_store_tenant::rename_session_tx(&conn, session_id, None, title, now_ms)
+        let session_id = session_id.to_string();
+        let title = title.to_string();
+        self.db
+            .write_async(move |conn| {
+                crate::session_store_tenant::rename_session_tx(
+                    conn,
+                    &session_id,
+                    None,
+                    &title,
+                    now_ms,
+                )
+            })
+            .await
     }
 
     async fn rename_session_for_tenant(
@@ -479,14 +567,20 @@ impl SessionPersistencePort for SqliteSessionStore {
         title: &str,
         now_ms: u64,
     ) -> CoreResult<bool> {
-        let conn = self.lock_conn()?;
-        crate::session_store_tenant::rename_session_tx(
-            &conn,
-            session_id,
-            Some(expected_tenant),
-            title,
-            now_ms,
-        )
+        let session_id = session_id.to_string();
+        let expected_tenant = expected_tenant.to_string();
+        let title = title.to_string();
+        self.db
+            .write_async(move |conn| {
+                crate::session_store_tenant::rename_session_tx(
+                    conn,
+                    &session_id,
+                    Some(&expected_tenant),
+                    &title,
+                    now_ms,
+                )
+            })
+            .await
     }
 
     async fn update_session_meta(
@@ -495,8 +589,19 @@ impl SessionPersistencePort for SqliteSessionStore {
         update: &SessionMetaUpdate,
         now_ms: u64,
     ) -> CoreResult<bool> {
-        let conn = self.lock_conn()?;
-        crate::session_store_tenant::update_session_meta_tx(&conn, session_id, None, update, now_ms)
+        let session_id = session_id.to_string();
+        let update = update.clone();
+        self.db
+            .write_async(move |conn| {
+                crate::session_store_tenant::update_session_meta_tx(
+                    conn,
+                    &session_id,
+                    None,
+                    &update,
+                    now_ms,
+                )
+            })
+            .await
     }
 
     async fn update_session_meta_for_tenant(
@@ -506,19 +611,35 @@ impl SessionPersistencePort for SqliteSessionStore {
         update: &SessionMetaUpdate,
         now_ms: u64,
     ) -> CoreResult<bool> {
-        let conn = self.lock_conn()?;
-        crate::session_store_tenant::update_session_meta_tx(
-            &conn,
-            session_id,
-            Some(expected_tenant),
-            update,
-            now_ms,
-        )
+        let session_id = session_id.to_string();
+        let expected_tenant = expected_tenant.to_string();
+        let update = update.clone();
+        self.db
+            .write_async(move |conn| {
+                crate::session_store_tenant::update_session_meta_tx(
+                    conn,
+                    &session_id,
+                    Some(&expected_tenant),
+                    &update,
+                    now_ms,
+                )
+            })
+            .await
     }
 
     async fn delete_session(&self, session_id: &str) -> CoreResult<bool> {
-        let mut conn = self.lock_conn()?;
-        crate::session_store_tenant::delete_session_tx(&mut conn, session_id, None)
+        let session_id = session_id.to_string();
+        let blobs_dir = self.blobs_dir.clone();
+        self.db
+            .write_async(move |conn| {
+                crate::session_store_tenant::delete_session_tx(
+                    conn,
+                    &session_id,
+                    None,
+                    blobs_dir.as_deref(),
+                )
+            })
+            .await
     }
 
     async fn delete_session_for_tenant(
@@ -526,25 +647,39 @@ impl SessionPersistencePort for SqliteSessionStore {
         session_id: &str,
         expected_tenant: &str,
     ) -> CoreResult<bool> {
-        let mut conn = self.lock_conn()?;
-        crate::session_store_tenant::delete_session_tx(&mut conn, session_id, Some(expected_tenant))
+        let session_id = session_id.to_string();
+        let expected_tenant = expected_tenant.to_string();
+        let blobs_dir = self.blobs_dir.clone();
+        self.db
+            .write_async(move |conn| {
+                crate::session_store_tenant::delete_session_tx(
+                    conn,
+                    &session_id,
+                    Some(&expected_tenant),
+                    blobs_dir.as_deref(),
+                )
+            })
+            .await
     }
 
     async fn list_session_headers(&self) -> CoreResult<Vec<SessionHeader>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-                        agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms
-                 FROM session_headers
-                 ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC",
-            )
-            .map_err(|e| CoreError::Storage(e.to_string()))?;
-        let rows = stmt
-            .query_map([], map_sqlite_header)
-            .map_err(|e| CoreError::Storage(e.to_string()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| CoreError::Storage(e.to_string()))?;
-        Ok(rows.into_iter().map(SessionHeader::from).collect())
+        self.db
+            .read_async(move |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
+                                agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms
+                         FROM session_headers
+                         ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC",
+                    )
+                    .map_err(|e| CoreError::Storage(e.to_string()))?;
+                let rows = stmt
+                    .query_map([], map_sqlite_header)
+                    .map_err(|e| CoreError::Storage(e.to_string()))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| CoreError::Storage(e.to_string()))?;
+                Ok(rows.into_iter().map(SessionHeader::from).collect())
+            })
+            .await
     }
 }

@@ -39,9 +39,10 @@ pub use loop_driver::{
 pub use plan::{Plan, PlanStep, StepStatus};
 pub use projections::{
     claim_session_step_batch, enqueue_session_input, fold_session_inbox, AssistantStreamFrame,
-    ProjectionCheckpoint, ProjectionCheckpointRow, ProjectionUnit, PtcDispatchProjection,
-    SessionInboxSnapshot, SessionProjectionRegistry, SessionProjectionsSnapshot,
-    ToolCardProjection, ToolCardStatus,
+    BuiltinProjectionCheckpoint, ProjectionCheckpoint, ProjectionCheckpointRow, ProjectionUnit,
+    PtcDispatchProjection, SessionInboxSnapshot, SessionProjectionRegistry,
+    SessionProjectionsSnapshot, ToolCardProjection, ToolCardStatus,
+    BUILTIN_PROJECTION_STATE_VERSION, PROJECTION_CHECKPOINT_SCHEMA_VERSION,
 };
 pub use ptc::{
     cap_ptc_output, record_ptc_dispatches, PtcFailureKind, PtcOutcome, PtcQuota, PtcRequest,

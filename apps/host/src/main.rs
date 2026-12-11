@@ -80,7 +80,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&cli.data_dir)?;
 
     // 1. Open Host persistence, encrypted vault, and Tenant/User Identity Store.
-    let sqlite = SqliteStore::open(&cli.data_dir.join("agistack.db"))?;
+    let sqlite = SqliteStore::open_with_blobs_dir(
+        &cli.data_dir.join("agistack.db"),
+        cli.data_dir.join("blobs"),
+    )?;
     let state_store = sqlite.state();
     let identity = Arc::new(
         TenantUserStore::open_file(&cli.data_dir.join("identity.db"))

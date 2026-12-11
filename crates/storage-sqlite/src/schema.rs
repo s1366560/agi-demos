@@ -1,19 +1,28 @@
-//! Single-file SQLite schema initialization (WAL, foreign keys, zero-copy
-//! DSH v3 segment paths, FTS5 full-text session search, Spill, Memories, Graph,
-//! and Schedules).
+//! Single-file SQLite schema validation (`PRAGMA application_id`) and
+//! transactional incremental `PRAGMA user_version` migrations up to v5.
 
-use rusqlite::Connection;
+use std::collections::BTreeSet;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 4;
+use agistack_core::ports::{CoreError, CoreResult};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub const SCHEMA_SQL: &str = r#"
+pub(crate) use crate::schema_preflight::{preflight_file, validate_existing_db};
+
+/// ASCII `"AGIS"` SQLite application identifier written to header bytes `68..72`.
+pub const AGISTACK_APPLICATION_ID: u32 = 0x4147_4953;
+
+/// Latest SQLite schema version supported by this binary.
+pub const CURRENT_SCHEMA_VERSION: i64 = 5;
+
+const CONNECTION_PRAGMAS_SQL: &str = r#"
 PRAGMA busy_timeout = 5000;
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA trusted_schema = OFF;
-PRAGMA application_id = 0x41474953;
+"#;
 
+pub const BASE_SCHEMA_V3_SQL: &str = r#"
 -- Session headers (mirrors cloud PG session_headers)
 CREATE TABLE IF NOT EXISTS session_headers (
     session_id TEXT PRIMARY KEY NOT NULL,
@@ -95,7 +104,7 @@ CREATE TABLE IF NOT EXISTS memory_vectors (
     PRIMARY KEY (project_id, item_id)
 );
 
--- Knowledge graph entities & relationships (traversed via petgraph)
+-- Knowledge graph entities & relationships (SQL-backed)
 CREATE TABLE IF NOT EXISTS graph_entities (
     project_id TEXT NOT NULL,
     uuid TEXT NOT NULL,
@@ -219,7 +228,7 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_created
     ON workflow_runs (created_at_ms DESC);
 
--- Durable Agent-First Audit Ledger (AutoBroker routing, LlmSupervisor verdicts, distillation, workspace switches)
+-- Durable Agent-First Audit Ledger
 CREATE TABLE IF NOT EXISTS audit_events (
     id TEXT PRIMARY KEY NOT NULL,
     kind TEXT NOT NULL,
@@ -237,36 +246,163 @@ CREATE INDEX IF NOT EXISTS idx_audit_events_created
     ON audit_events (created_at_ms DESC);
 "#;
 
-pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
-    let current_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    conn.execute_batch(SCHEMA_SQL)?;
-    ensure_session_header_columns(conn)?;
-    conn.execute(
-        "UPDATE session_headers
-         SET tenant_id = 'default'
-         WHERE tenant_id IS NULL OR trim(tenant_id) = ''",
-        [],
-    )?;
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_session_headers_tenant
-         ON session_headers (tenant_id, pinned DESC, updated_at_ms DESC, session_id ASC)",
-        [],
-    )?;
-    if current_version < CURRENT_SCHEMA_VERSION {
-        conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))?;
+const MIGRATION_V5_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS projection_checkpoints (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    next_seq INTEGER NOT NULL DEFAULT 0,
+    checkpoint_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_headers_tenant
+    ON session_headers (tenant_id, pinned DESC, updated_at_ms DESC, session_id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_attachments_sha256
+    ON attachments (sha256);
+
+CREATE INDEX IF NOT EXISTS idx_graph_entities_project_type
+    ON graph_entities (project_id, entity_type, created_at_ms);
+
+CREATE INDEX IF NOT EXISTS idx_graph_rel_target
+    ON graph_relationships (project_id, target_uuid);
+
+CREATE INDEX IF NOT EXISTS idx_memory_vectors_project_dim
+    ON memory_vectors (project_id, dimensions, updated_at_ms DESC, item_id ASC);
+
+DELETE FROM runtime_settings
+    WHERE namespace >= 'kv:' AND namespace < 'kv;' AND value_json = 'null';
+
+UPDATE session_headers
+    SET tenant_id = 'default'
+    WHERE tenant_id IS NULL OR trim(tenant_id) = '';
+
+PRAGMA user_version = 5;
+"#;
+
+/// Validate database compatibility, apply connection PRAGMAs, and run atomic
+/// transactional incremental migrations up to [`CURRENT_SCHEMA_VERSION`].
+pub fn init_schema(conn: &mut Connection) -> CoreResult<()> {
+    let inspected = validate_existing_db(conn)?;
+
+    // Connection-level PRAGMAs must execute outside explicit transactions.
+    conn.execute_batch(CONNECTION_PRAGMAS_SQL)
+        .map_err(|e| CoreError::Storage(format!("apply sqlite pragmas: {e}")))?;
+
+    let mut version = inspected.user_version;
+
+    if version < 3 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("begin sqlite v3 migration: {e}")))?;
+        tx.execute_batch(&format!(
+            "PRAGMA application_id = 0x{AGISTACK_APPLICATION_ID:08X};"
+        ))
+        .map_err(|e| CoreError::Storage(format!("set sqlite application_id: {e}")))?;
+        tx.execute_batch(BASE_SCHEMA_V3_SQL)
+            .map_err(|e| CoreError::Storage(format!("apply base sqlite v3 schema: {e}")))?;
+        ensure_session_header_columns(&tx, &["workspace_root", "pinned", "archived"])?;
+        tx.execute_batch("PRAGMA user_version = 3;")
+            .map_err(|e| CoreError::Storage(format!("bump sqlite user_version to 3: {e}")))?;
+        tx.commit()
+            .map_err(|e| CoreError::Storage(format!("commit sqlite v3 migration: {e}")))?;
+        version = 3;
     }
+
+    if version < 4 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("begin sqlite v4 migration: {e}")))?;
+        tx.execute_batch(&format!(
+            "PRAGMA application_id = 0x{AGISTACK_APPLICATION_ID:08X};"
+        ))
+        .map_err(|e| CoreError::Storage(format!("set sqlite application_id: {e}")))?;
+        tx.execute_batch(BASE_SCHEMA_V3_SQL).map_err(|e| {
+            CoreError::Storage(format!("ensure base schema during v4 migration: {e}"))
+        })?;
+        ensure_session_header_columns(&tx, &["tenant_id", "workspace_root", "pinned", "archived"])?;
+        tx.execute(
+            "UPDATE session_headers
+             SET tenant_id = 'default'
+             WHERE tenant_id IS NULL OR trim(tenant_id) = ''",
+            [],
+        )
+        .map_err(|e| CoreError::Storage(format!("normalize v4 tenant_id: {e}")))?;
+        tx.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_headers_tenant
+             ON session_headers (tenant_id, pinned DESC, updated_at_ms DESC, session_id ASC)",
+            [],
+        )
+        .map_err(|e| CoreError::Storage(format!("create v4 tenant index: {e}")))?;
+        tx.execute_batch("PRAGMA user_version = 4;")
+            .map_err(|e| CoreError::Storage(format!("bump sqlite user_version to 4: {e}")))?;
+        tx.commit()
+            .map_err(|e| CoreError::Storage(format!("commit sqlite v4 migration: {e}")))?;
+        version = 4;
+    }
+
+    if version < 5 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("begin sqlite v5 migration: {e}")))?;
+        tx.execute_batch(&format!(
+            "PRAGMA application_id = 0x{AGISTACK_APPLICATION_ID:08X};"
+        ))
+        .map_err(|e| CoreError::Storage(format!("set sqlite application_id: {e}")))?;
+        tx.execute_batch(BASE_SCHEMA_V3_SQL).map_err(|e| {
+            CoreError::Storage(format!("ensure base schema during v5 migration: {e}"))
+        })?;
+        ensure_session_header_columns(&tx, &["tenant_id", "workspace_root", "pinned", "archived"])?;
+        ensure_memory_vector_v5_columns(&tx)?;
+        tx.execute_batch(MIGRATION_V5_SQL)
+            .map_err(|e| CoreError::Storage(format!("apply sqlite v5 migration: {e}")))?;
+        tx.commit()
+            .map_err(|e| CoreError::Storage(format!("commit sqlite v5 migration: {e}")))?;
+    } else {
+        if inspected.app_id == 0 {
+            conn.execute_batch(&format!(
+                "PRAGMA application_id = 0x{AGISTACK_APPLICATION_ID:08X};"
+            ))
+            .map_err(|e| CoreError::Storage(format!("set sqlite application_id: {e}")))?;
+        }
+        let has_blank_tenant: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_headers WHERE tenant_id IS NULL OR trim(tenant_id) = '')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| CoreError::Storage(format!("check blank tenant_id: {e}")))?;
+        if has_blank_tenant {
+            conn.execute(
+                "UPDATE session_headers
+                 SET tenant_id = 'default'
+                 WHERE tenant_id IS NULL OR trim(tenant_id) = ''",
+                [],
+            )
+            .map_err(|e| CoreError::Storage(format!("normalize blank tenant_id: {e}")))?;
+        }
+    }
+
     Ok(())
 }
 
-fn ensure_session_header_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
-    let mut existing = std::collections::BTreeSet::new();
-    {
-        let mut stmt = conn.prepare("PRAGMA table_info(session_headers)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        for col in rows {
-            existing.insert(col?);
-        }
+fn table_columns(tx: &Transaction<'_>, table: &str) -> CoreResult<BTreeSet<String>> {
+    let mut existing = BTreeSet::new();
+    let mut stmt = tx
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| CoreError::Storage(format!("inspect {table} columns: {e}")))?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| CoreError::Storage(format!("inspect {table} columns: {e}")))?;
+    for col in rows {
+        existing
+            .insert(col.map_err(|e| CoreError::Storage(format!("inspect {table} columns: {e}")))?);
     }
+    Ok(existing)
+}
+
+fn ensure_session_header_columns(tx: &Transaction<'_>, needed: &[&str]) -> CoreResult<()> {
+    let existing = table_columns(tx, "session_headers")?;
     for (col, ddl) in [
         (
             "tenant_id",
@@ -285,8 +421,33 @@ fn ensure_session_header_columns(conn: &Connection) -> Result<(), rusqlite::Erro
             "ALTER TABLE session_headers ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
         ),
     ] {
+        if needed.contains(&col) && !existing.contains(col) {
+            tx.execute(ddl, [])
+                .map_err(|e| CoreError::Storage(format!("add session_headers.{col}: {e}")))?;
+        }
+    }
+    Ok(())
+}
+
+fn ensure_memory_vector_v5_columns(tx: &Transaction<'_>) -> CoreResult<()> {
+    let existing = table_columns(tx, "memory_vectors")?;
+    for (col, ddl) in [
+        (
+            "dimensions",
+            "ALTER TABLE memory_vectors ADD COLUMN dimensions INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "updated_at_ms",
+            "ALTER TABLE memory_vectors ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "vector_blob",
+            "ALTER TABLE memory_vectors ADD COLUMN vector_blob BLOB",
+        ),
+    ] {
         if !existing.contains(col) {
-            conn.execute(ddl, [])?;
+            tx.execute(ddl, [])
+                .map_err(|e| CoreError::Storage(format!("add memory_vectors.{col}: {e}")))?;
         }
     }
     Ok(())

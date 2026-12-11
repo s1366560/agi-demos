@@ -140,14 +140,12 @@ impl ScopedStoragePort for SqliteScopedStorageAdapter {
         key: &str,
     ) -> RuntimeResult<Option<Value>> {
         let target = Self::key_ns(tenant_id, plugin_id, key);
-        let rows = self
+        let row = self
             .state_store
-            .load_settings()
+            .get_setting_async(target)
+            .await
             .map_err(|e| RuntimeError::Other(e.to_string()))?;
-        Ok(rows
-            .into_iter()
-            .find(|r| r.namespace == target)
-            .and_then(|r| serde_json::from_str(&r.value_json).ok()))
+        Ok(row.and_then(|r| serde_json::from_str(&r.value_json).ok()))
     }
 
     async fn set_value(
@@ -159,11 +157,12 @@ impl ScopedStoragePort for SqliteScopedStorageAdapter {
     ) -> RuntimeResult<()> {
         let target = Self::key_ns(tenant_id, plugin_id, key);
         self.state_store
-            .save_setting(
-                &target,
-                &value.to_string(),
+            .save_setting_async(
+                target,
+                value.to_string(),
                 chrono::Utc::now().timestamp_millis(),
             )
+            .await
             .map_err(|e| RuntimeError::Other(e.to_string()))
     }
 
@@ -175,9 +174,9 @@ impl ScopedStoragePort for SqliteScopedStorageAdapter {
     ) -> RuntimeResult<bool> {
         let target = Self::key_ns(tenant_id, plugin_id, key);
         self.state_store
-            .save_setting(&target, "null", chrono::Utc::now().timestamp_millis())
-            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-        Ok(true)
+            .delete_setting_async(target)
+            .await
+            .map_err(|e| RuntimeError::Other(e.to_string()))
     }
 
     async fn list_keys(
@@ -186,15 +185,15 @@ impl ScopedStoragePort for SqliteScopedStorageAdapter {
         plugin_id: &str,
         prefix: &str,
     ) -> RuntimeResult<Vec<String>> {
-        let ns_prefix = format!("kv:{tenant_id}:{plugin_id}:{prefix}");
         let base = format!("kv:{tenant_id}:{plugin_id}:");
+        let ns_prefix = format!("{base}{prefix}");
         let rows = self
             .state_store
-            .load_settings()
+            .list_settings_prefix_async(ns_prefix)
+            .await
             .map_err(|e| RuntimeError::Other(e.to_string()))?;
         Ok(rows
             .into_iter()
-            .filter(|r| r.namespace.starts_with(&ns_prefix) && r.value_json != "null")
             .filter_map(|r| r.namespace.strip_prefix(&base).map(str::to_string))
             .collect())
     }
@@ -386,3 +385,88 @@ mod session_wire_fork_race_tests;
 mod ssrf_guard_tests;
 #[cfg(test)]
 mod ssrf_regression_tests;
+
+#[cfg(test)]
+mod scoped_storage_adapter_tests {
+    use super::*;
+    use agistack_storage_sqlite::SqliteStore;
+    use serde_json::json;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sqlite_scoped_storage_adapter_uses_indexed_kv_and_physical_deletes() {
+        let dir = std::env::temp_dir().join(format!("agistack-scoped-kv-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::open(&dir.join("scoped_kv.db")).unwrap();
+        let adapter = SqliteScopedStorageAdapter::new(store.state());
+
+        adapter
+            .set_value("tenant_a", "plug_1", "k_b", json!({"n": 2}))
+            .await
+            .unwrap();
+        adapter
+            .set_value("tenant_a", "plug_1", "k_a", json!(null))
+            .await
+            .unwrap();
+        adapter
+            .set_value("tenant_a", "plug_1", "K_a", json!("upper"))
+            .await
+            .unwrap();
+        adapter
+            .set_value("tenant_a", "plugX1", "k_b", json!("cross_plugin"))
+            .await
+            .unwrap();
+        adapter
+            .set_value("tenant_b", "plug_1", "k_b", json!("cross_tenant"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            adapter
+                .get_value("tenant_a", "plug_1", "k_b")
+                .await
+                .unwrap(),
+            Some(json!({"n": 2}))
+        );
+        // Explicit Value::Null round-trips cleanly.
+        assert_eq!(
+            adapter
+                .get_value("tenant_a", "plug_1", "k_a")
+                .await
+                .unwrap(),
+            Some(Value::Null)
+        );
+        // Wildcard `_` in plugin_id and case-sensitivity in prefix must isolate strictly.
+        assert_eq!(
+            adapter.list_keys("tenant_a", "plug_1", "k_").await.unwrap(),
+            vec!["k_a".to_string(), "k_b".to_string()]
+        );
+        assert_eq!(
+            adapter.list_keys("tenant_a", "plug_1", "K_").await.unwrap(),
+            vec!["K_a".to_string()]
+        );
+
+        // Physical delete returns true once, false thereafter, and leaves get_value == None.
+        assert!(adapter
+            .delete_value("tenant_a", "plug_1", "k_b")
+            .await
+            .unwrap());
+        assert!(!adapter
+            .delete_value("tenant_a", "plug_1", "k_b")
+            .await
+            .unwrap());
+        assert_eq!(
+            adapter
+                .get_value("tenant_a", "plug_1", "k_b")
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            adapter.list_keys("tenant_a", "plug_1", "k_").await.unwrap(),
+            vec!["k_a".to_string()]
+        );
+        drop(adapter);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

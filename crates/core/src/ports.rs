@@ -16,6 +16,7 @@ pub use crate::tool_permission::{
 };
 use async_trait::async_trait;
 
+use crate::agent::projections::ProjectionCheckpoint;
 use crate::agent::types::{AgentAction, MediaAttachment, SessionState, TranscriptEntry};
 use crate::model::{
     Entity, Episode, GraphEntity, GraphExport, GraphStats, GraphStatsScope, Memory, Relationship,
@@ -771,4 +772,18 @@ pub trait SchedulePort: Send + Sync {
         spec: serde_json::Value,
     ) -> CoreResult<ScheduledTriggerInfo>;
     async fn cancel_schedule(&self, scope_id: &str, schedule_id: &str) -> CoreResult<bool>;
+}
+
+/// Durable storage port for incremental [`ProjectionCheckpoint`] snapshots.
+#[async_trait]
+pub trait ProjectionCheckpointPort: Send + Sync {
+    async fn save_projection_checkpoint(&self, checkpoint: &ProjectionCheckpoint)
+        -> CoreResult<()>;
+
+    async fn load_projection_checkpoint(
+        &self,
+        session_id: &str,
+    ) -> CoreResult<Option<ProjectionCheckpoint>>;
+
+    async fn delete_projection_checkpoint(&self, session_id: &str) -> CoreResult<()>;
 }

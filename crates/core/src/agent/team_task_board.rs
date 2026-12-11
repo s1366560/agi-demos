@@ -14,7 +14,7 @@ const MAX_ID_BYTES: usize = 128;
 const MAX_SUBJECT_BYTES: usize = 512;
 const MAX_DESCRIPTION_BYTES: usize = 16 * 1024;
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TeamTaskBoard {
     tasks: BTreeMap<String, TeamTaskSnapshot>,
 }
@@ -65,6 +65,80 @@ impl TeamTaskBoard {
         self.tasks
             .values()
             .filter(|task| task.status != TeamTaskStatus::Deleted)
+    }
+
+    pub(crate) fn task_count(&self) -> usize {
+        self.tasks.len()
+    }
+
+    /// Validate structural, capacity, revision, prerequisite, and DAG acyclicity
+    /// invariants on a deserialized `TeamTaskBoard` before accepting a checkpoint.
+    pub(crate) fn validate_invariants(&self) -> CoreResult<()> {
+        use TeamTaskStatus::{Completed, Deleted, InProgress};
+        if self.tasks.len() > MAX_TASKS {
+            return Err(invalid("board capacity exceeded"));
+        }
+        for (key, task) in &self.tasks {
+            if key != &task.id {
+                return Err(invalid("task key does not match snapshot id"));
+            }
+            if task.revision == 0 {
+                return Err(invalid("task revision must be >= 1"));
+            }
+            if !bounded_label(&task.id, MAX_ID_BYTES)
+                || !bounded_label(&task.subject, MAX_SUBJECT_BYTES)
+                || task.description.len() > MAX_DESCRIPTION_BYTES
+                || task
+                    .owner_id
+                    .as_deref()
+                    .is_some_and(|id| !bounded_label(id, MAX_ID_BYTES))
+                || task
+                    .owner_name
+                    .as_deref()
+                    .is_some_and(|name| !bounded_label(name, MAX_SUBJECT_BYTES))
+                || (task.owner_name.is_some() && task.owner_id.is_none())
+                || task.blocked_by.len() > MAX_EDGES
+                || task.write_scopes.len() > MAX_SCOPES
+                || task
+                    .write_scopes
+                    .iter()
+                    .any(|scope| !bounded_label(scope, MAX_SUBJECT_BYTES))
+            {
+                return Err(invalid("invalid or oversized snapshot"));
+            }
+            let direct: BTreeSet<&str> = task.blocked_by.iter().map(String::as_str).collect();
+            if direct.len() != task.blocked_by.len() {
+                return Err(invalid("duplicate prerequisite"));
+            }
+            for dep in &direct {
+                if !bounded_label(dep, MAX_ID_BYTES) {
+                    return Err(invalid("invalid prerequisite id"));
+                }
+                match self.tasks.get(*dep) {
+                    None => return Err(invalid("missing prerequisite")),
+                    Some(prereq) if task.status != Deleted && prereq.status == Deleted => {
+                        return Err(invalid("live task depends on deleted prerequisite"));
+                    }
+                    Some(_) => {}
+                }
+            }
+            let mut pending: Vec<&str> = direct.into_iter().collect();
+            let mut seen = BTreeSet::new();
+            while let Some(dep) = pending.pop() {
+                if dep == task.id {
+                    return Err(invalid("dependency cycle"));
+                }
+                if seen.insert(dep) {
+                    if let Some(prereq) = self.tasks.get(dep) {
+                        pending.extend(prereq.blocked_by.iter().map(String::as_str));
+                    }
+                }
+            }
+            if matches!(task.status, InProgress | Completed) && !self.prerequisites_complete(task) {
+                return Err(invalid("unfinished prerequisites"));
+            }
+        }
+        Ok(())
     }
 
     pub fn is_ready(&self, id: &str) -> bool {

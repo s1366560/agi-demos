@@ -2,13 +2,14 @@
 //! indexed in SQLite — zero S3 or MinIO dependency.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use agistack_core::ports::{CoreError, CoreResult};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+use crate::pool::SqliteDb;
 
 pub const MAX_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
 
@@ -26,13 +27,13 @@ pub struct StoredAttachment {
 
 #[derive(Clone)]
 pub struct SqliteAttachmentStore {
-    conn: Arc<Mutex<Connection>>,
+    db: SqliteDb,
     blobs_dir: PathBuf,
 }
 
 impl SqliteAttachmentStore {
-    pub(crate) fn new(conn: Arc<Mutex<Connection>>, blobs_dir: PathBuf) -> Self {
-        Self { conn, blobs_dir }
+    pub(crate) fn from_db(db: SqliteDb, blobs_dir: PathBuf) -> Self {
+        Self { db, blobs_dir }
     }
 
     pub fn blobs_dir(&self) -> &Path {
@@ -40,6 +41,10 @@ impl SqliteAttachmentStore {
     }
 
     /// Persist bytes content-addressed under `blobs_dir/<sha256>` and index in SQLite.
+    ///
+    /// Hashing and temp-file write happen outside the writer lock; the final
+    /// `exists() + rename() + INSERT INTO attachments` sequence executes inside
+    /// `write_sync` so concurrent `delete_session` blob GC cannot race with uploads.
     pub fn save_bytes(
         &self,
         session_id: &str,
@@ -73,17 +78,15 @@ impl SqliteAttachmentStore {
             .map_err(|e| CoreError::Storage(format!("create local blobs dir: {e}")))?;
 
         let blob_file = self.blobs_dir.join(&sha256);
-        if !blob_file.exists() {
-            let tmp = self.blobs_dir.join(format!(".tmp-{}", Uuid::new_v4()));
-            std::fs::write(&tmp, bytes)
-                .map_err(|e| CoreError::Storage(format!("write attachment blob: {e}")))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-            }
-            std::fs::rename(&tmp, &blob_file)
-                .map_err(|e| CoreError::Storage(format!("commit attachment blob: {e}")))?;
+        let tmp = self.blobs_dir.join(format!(".tmp-{}", Uuid::new_v4()));
+        if let Err(e) = std::fs::write(&tmp, bytes) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(CoreError::Storage(format!("write attachment blob: {e}")));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
         }
 
         let record = StoredAttachment {
@@ -97,54 +100,83 @@ impl SqliteAttachmentStore {
             created_at_ms: now_ms,
         };
 
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
-        conn.execute(
-            "INSERT INTO attachments
-                (id, session_id, filename, mime_type, byte_size, sha256, blob_path, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                record.id,
-                record.session_id,
-                record.filename,
-                record.mime_type,
-                record.byte_size as i64,
-                record.sha256,
-                record.blob_path,
-                record.created_at_ms,
-            ],
-        )
-        .map_err(|e| CoreError::Storage(format!("insert attachment metadata: {e}")))?;
+        let write_result = self.db.write_sync(|conn| {
+            let mut moved_new_blob = false;
+            if !blob_file.exists() {
+                std::fs::rename(&tmp, &blob_file)
+                    .map_err(|e| CoreError::Storage(format!("commit attachment blob: {e}")))?;
+                moved_new_blob = true;
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+
+            if let Err(e) = conn.execute(
+                "INSERT INTO attachments
+                    (id, session_id, filename, mime_type, byte_size, sha256, blob_path, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    record.id,
+                    record.session_id,
+                    record.filename,
+                    record.mime_type,
+                    record.byte_size as i64,
+                    record.sha256,
+                    record.blob_path,
+                    record.created_at_ms,
+                ],
+            ) {
+                if moved_new_blob {
+                    let ref_exists: bool = conn
+                        .query_row(
+                            "SELECT 1 FROM attachments WHERE sha256 = ?1 LIMIT 1",
+                            params![&record.sha256],
+                            |_| Ok(()),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten()
+                        .is_some();
+                    if !ref_exists {
+                        let _ = std::fs::remove_file(&blob_file);
+                    }
+                }
+                return Err(CoreError::Storage(format!(
+                    "insert attachment metadata: {e}"
+                )));
+            }
+            Ok(())
+        });
+
+        if let Err(err) = write_result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
 
         Ok(record)
     }
 
     pub fn get_meta(&self, id: &str) -> CoreResult<Option<StoredAttachment>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
-        conn.query_row(
-            "SELECT id, session_id, filename, mime_type, byte_size, sha256, blob_path, created_at_ms
-             FROM attachments WHERE id = ?1",
-            params![id],
-            |r| {
-                Ok(StoredAttachment {
-                    id: r.get(0)?,
-                    session_id: r.get(1)?,
-                    filename: r.get(2)?,
-                    mime_type: r.get(3)?,
-                    byte_size: r.get::<_, i64>(4)? as u64,
-                    sha256: r.get(5)?,
-                    blob_path: r.get(6)?,
-                    created_at_ms: r.get(7)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(|e| CoreError::Storage(format!("get attachment metadata: {e}")))
+        self.db.read_sync(|conn| {
+            conn.query_row(
+                "SELECT id, session_id, filename, mime_type, byte_size, sha256, blob_path, created_at_ms
+                 FROM attachments WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(StoredAttachment {
+                        id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        filename: r.get(2)?,
+                        mime_type: r.get(3)?,
+                        byte_size: r.get::<_, i64>(4)? as u64,
+                        sha256: r.get(5)?,
+                        blob_path: r.get(6)?,
+                        created_at_ms: r.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| CoreError::Storage(format!("get attachment metadata: {e}")))
+        })
     }
 
     pub fn read_bytes(&self, id: &str) -> CoreResult<Option<(StoredAttachment, Vec<u8>)>> {
@@ -157,35 +189,33 @@ impl SqliteAttachmentStore {
     }
 
     pub fn list_for_session(&self, session_id: &str) -> CoreResult<Vec<StoredAttachment>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, session_id, filename, mime_type, byte_size, sha256, blob_path, created_at_ms
-                 FROM attachments
-                 WHERE session_id = ?1
-                 ORDER BY created_at_ms DESC, id ASC",
-            )
-            .map_err(|e| CoreError::Storage(format!("prepare list attachments: {e}")))?;
-        let rows = stmt
-            .query_map(params![session_id], |r| {
-                Ok(StoredAttachment {
-                    id: r.get(0)?,
-                    session_id: r.get(1)?,
-                    filename: r.get(2)?,
-                    mime_type: r.get(3)?,
-                    byte_size: r.get::<_, i64>(4)? as u64,
-                    sha256: r.get(5)?,
-                    blob_path: r.get(6)?,
-                    created_at_ms: r.get(7)?,
+        self.db.read_sync(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, session_id, filename, mime_type, byte_size, sha256, blob_path, created_at_ms
+                     FROM attachments
+                     WHERE session_id = ?1
+                     ORDER BY created_at_ms DESC, id ASC",
+                )
+                .map_err(|e| CoreError::Storage(format!("prepare list attachments: {e}")))?;
+            let rows = stmt
+                .query_map(params![session_id], |r| {
+                    Ok(StoredAttachment {
+                        id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        filename: r.get(2)?,
+                        mime_type: r.get(3)?,
+                        byte_size: r.get::<_, i64>(4)? as u64,
+                        sha256: r.get(5)?,
+                        blob_path: r.get(6)?,
+                        created_at_ms: r.get(7)?,
+                    })
                 })
-            })
-            .map_err(|e| CoreError::Storage(format!("query attachments: {e}")))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| CoreError::Storage(format!("decode attachments: {e}")))?;
-        Ok(rows)
+                .map_err(|e| CoreError::Storage(format!("query attachments: {e}")))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| CoreError::Storage(format!("decode attachments: {e}")))?;
+            Ok(rows)
+        })
     }
 
     /// Authoritative local check for `ImageOffloadAuthority`: verifies the media

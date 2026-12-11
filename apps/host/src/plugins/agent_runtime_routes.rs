@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use agistack_api::contracts::{
     format_turn_end_reason, PendingApprovalDto, PresetSummaryDto, SendMessageResponse,
-    SessionEventDto, SessionSnapshotDto,
+    SessionSnapshotDto,
 };
 use agistack_core::agent::session::SessionMetaUpdate;
 use agistack_harness::PermissionPreset;
@@ -16,7 +16,8 @@ use uuid::Uuid;
 use super::agent_runtime::{parse_approval_decision, AgentRuntimePlugin};
 use super::agent_runtime_auth::{
     authorize_http_existing, ensure_or_authorize_http, map_tenant_write_http_error,
-    normalize_tenant_id, session_missing_or_reclaimed_http, validate_session_id,
+    normalize_tenant_id, paginate_session_events_response, session_missing_or_reclaimed_http,
+    validate_session_id,
 };
 
 impl AgentRuntimePlugin {
@@ -413,11 +414,11 @@ impl AgentRuntimePlugin {
                             return resp;
                         }
                         match rt.load_session(sid).await {
-                            Ok(log) => {
-                                let dtos: Vec<SessionEventDto> =
-                                    log.events().iter().map(SessionEventDto::from).collect();
-                                PluginHttpResponse::ok_json(&dtos)
-                            }
+                            Ok(log) => paginate_session_events_response(
+                                log.events(),
+                                req.query_param("before_seq"),
+                                req.query_param("limit"),
+                            ),
                             Err(e) => PluginHttpResponse::error(500, e.to_string()),
                         }
                     }

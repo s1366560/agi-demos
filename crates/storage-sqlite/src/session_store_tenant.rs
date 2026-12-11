@@ -6,12 +6,15 @@
 //! resurrect a deleted session under `'default'` or inject events/metadata into
 //! another tenant's session.
 
+use std::path::Path;
+
 use agistack_core::agent::session::{SessionEventEnvelope, SessionMetaUpdate};
 use agistack_core::ports::{CoreError, CoreResult};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
 
 use crate::session_store::{extract_search_text, normalize_tenant_id};
+use crate::sql_util::is_valid_sha256_hex;
 
 pub(crate) fn append_events_tx(
     conn: &mut Connection,
@@ -299,6 +302,7 @@ pub(crate) fn delete_session_tx(
     conn: &mut Connection,
     session_id: &str,
     expected_tenant: Option<&str>,
+    blobs_dir: Option<&Path>,
 ) -> CoreResult<bool> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -326,6 +330,21 @@ pub(crate) fn delete_session_tx(
         }
     }
 
+    // Capture distinct content-addressed blob digests before deleting rows.
+    let candidate_digests: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT DISTINCT sha256 FROM attachments WHERE session_id = ?1")
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session_id], |r| r.get::<_, String>(0))
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| CoreError::Storage(e.to_string()))?);
+        }
+        out
+    };
+
     let removed = tx
         .execute(
             "DELETE FROM session_headers WHERE session_id = ?1",
@@ -343,6 +362,7 @@ pub(crate) fn delete_session_tx(
         "DELETE FROM session_events_fts WHERE session_id = ?1",
         "DELETE FROM spill_blobs WHERE session_id = ?1",
         "DELETE FROM attachments WHERE session_id = ?1",
+        "DELETE FROM projection_checkpoints WHERE session_id = ?1",
         "DELETE FROM session_plans WHERE session_id = ?1",
         "DELETE FROM session_todos WHERE session_id = ?1",
         "DELETE FROM session_deliverables WHERE session_id = ?1",
@@ -366,8 +386,42 @@ pub(crate) fn delete_session_tx(
         [],
     )
     .map_err(|e| CoreError::Storage(e.to_string()))?;
+
+    // Determine which candidate digests now have zero remaining references across all live sessions.
+    let mut orphan_digests = Vec::new();
+    for digest in candidate_digests {
+        let still_referenced = tx
+            .query_row(
+                "SELECT 1 FROM attachments WHERE sha256 = ?1 LIMIT 1",
+                params![&digest],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(|e| CoreError::Storage(e.to_string()))?
+            .is_some();
+        if !still_referenced && is_valid_sha256_hex(&digest) {
+            orphan_digests.push(digest);
+        }
+    }
+
     tx.commit()
         .map_err(|e| CoreError::Storage(format!("delete session commit: {e}")))?;
+
+    // Unlink validated orphan blobs strictly AFTER DB commit (still serialized under writer mutex).
+    if let Some(dir) = blobs_dir {
+        for digest in &orphan_digests {
+            if !is_valid_sha256_hex(digest) {
+                continue;
+            }
+            let path = dir.join(digest);
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {}
+            }
+        }
+    }
+
     Ok(removed > 0)
 }
 
@@ -510,6 +564,57 @@ pub(crate) fn fork_session_tx(
         params![child_session_id, next_order, &tail_seg],
     )
     .map_err(|e| CoreError::Storage(e.to_string()))?;
+
+    // Share parent's attachment references with the forked child (zero disk copy)
+    // so deleting EITHER parent or child preserves blobs still needed by the survivor.
+    let parent_atts: Vec<(String, String, i64, String, String, i64)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT filename, mime_type, byte_size, sha256, blob_path, created_at_ms
+                 FROM attachments
+                 WHERE session_id = ?1
+                 ORDER BY created_at_ms ASC, id ASC",
+            )
+            .map_err(|e| CoreError::Storage(format!("query parent attachments: {e}")))?;
+        let rows = stmt
+            .query_map(params![parent_session_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })
+            .map_err(|e| CoreError::Storage(format!("read parent attachments: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(
+                row.map_err(|e| CoreError::Storage(format!("decode parent attachments: {e}")))?,
+            );
+        }
+        out
+    };
+    for (filename, mime_type, byte_size, sha256, blob_path, created_at_ms) in parent_atts {
+        let child_att_id = format!("att-{}", &Uuid::new_v4().simple().to_string()[..16]);
+        tx.execute(
+            "INSERT INTO attachments
+                (id, session_id, filename, mime_type, byte_size, sha256, blob_path, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                child_att_id,
+                child_session_id,
+                filename,
+                mime_type,
+                byte_size,
+                sha256,
+                blob_path,
+                created_at_ms
+            ],
+        )
+        .map_err(|e| CoreError::Storage(format!("copy forked attachment ref: {e}")))?;
+    }
 
     tx.commit()
         .map_err(|e| CoreError::Storage(format!("sqlite fork commit: {e}")))?;
