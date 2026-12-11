@@ -1,0 +1,430 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { ChangesReviewTab } from '@/components/rightbar/ChangesReviewTab';
+import { FilesExplorerTab } from '@/components/rightbar/FilesExplorerTab';
+import { TerminalDockTab } from '@/components/rightbar/TerminalDockTab';
+import { MillerDirectoryModal } from '@/components/workspace/MillerDirectoryModal';
+import { WorkspaceFoldersSettingsCard } from '@/components/workspace/WorkspaceFoldersSettingsCard';
+import { WorkspaceTreeSidebar } from '@/components/workspace/WorkspaceTreeSidebar';
+import type { HostViewContext } from '@/host/PluginUiSdk';
+import { useRightbarStore } from '@/host/rightbar/dockStore';
+import { localeRuntime } from '@/i18n/localeRuntime';
+import { apiClient } from '@/services/apiClient';
+import { useSessionStore } from '@/stores/sessionStore';
+
+import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
+
+function makeHost(): HostViewContext {
+  return {
+    activeSessionId: 'sess-1',
+    principal: null,
+    sidebarOpen: true,
+    rightbarOpen: false,
+    onToggleSidebar: vi.fn(),
+    onToggleRightbar: vi.fn(),
+    onOpenFile: vi.fn(),
+    onOpenChanges: vi.fn(),
+    onOpenSettings: vi.fn(),
+    onOpenCommandPalette: vi.fn(),
+    onNavigateView: vi.fn(),
+    onNotify: vi.fn(),
+    onNewSession: vi.fn().mockResolvedValue(undefined),
+    onSelectSession: vi.fn().mockResolvedValue(undefined),
+    onRenameSession: vi.fn().mockResolvedValue(undefined),
+    onUpdateSessionMeta: vi.fn().mockResolvedValue(undefined),
+    onDeleteSession: vi.fn().mockResolvedValue(undefined),
+    onSendMessage: vi.fn().mockResolvedValue(undefined),
+    onSteer: vi.fn().mockResolvedValue(undefined),
+    onCancel: vi.fn().mockResolvedValue(undefined),
+    onFork: vi.fn().mockResolvedValue(undefined),
+    onResolveApproval: vi.fn().mockResolvedValue(undefined),
+    onChangePermissionPreset: vi.fn().mockResolvedValue(undefined),
+    onChangeExecutionMode: vi.fn().mockResolvedValue(undefined),
+    onApprovePlan: vi.fn().mockResolvedValue(undefined),
+    onReloadWorkspace: vi.fn().mockResolvedValue(undefined),
+    onAssemblyChanged: vi.fn().mockResolvedValue(undefined),
+  };
+}
+
+const multiWorkspaceInfo: WorkspaceInfoDto = {
+  current_root: '/repos/agi-demos',
+  folders: [
+    {
+      path: '/repos/agi-demos',
+      name: 'agi-demos',
+      is_primary: true,
+      git_branch: 'main',
+    },
+    {
+      path: '/repos/memory-cloud',
+      name: 'memory-cloud',
+      is_primary: false,
+      git_branch: 'feat/graph',
+    },
+  ],
+  recent_workspaces: ['/repos/agi-demos', '/repos/other'],
+  workspaces: [
+    {
+      primary_root: '/repos/agi-demos',
+      name: 'agi-demos',
+      folders: [
+        {
+          path: '/repos/agi-demos',
+          name: 'agi-demos',
+          is_primary: true,
+          git_branch: 'main',
+        },
+        {
+          path: '/repos/memory-cloud',
+          name: 'memory-cloud',
+          is_primary: false,
+          git_branch: 'feat/graph',
+        },
+      ],
+    },
+    {
+      primary_root: '/repos/other',
+      name: 'other',
+      folders: [{ path: '/repos/other', name: 'other', is_primary: true }],
+    },
+  ],
+};
+
+describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localeRuntime.setLocale('en');
+    act(() => {
+      useSessionStore.getState().reset();
+      useRightbarStore.getState().reset();
+    });
+  });
+
+  it('WorkspaceTreeSidebar renders folder count, Git branch, mounted folders tray, set primary, and remove', async () => {
+    act(() => {
+      useSessionStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
+      useSessionStore.getState().setActiveSession('sess-1');
+    });
+
+    const promotedFolders = [
+      { path: '/repos/memory-cloud', name: 'memory-cloud', is_primary: true, git_branch: 'feat/graph' },
+      { path: '/repos/agi-demos', name: 'agi-demos', is_primary: false, git_branch: 'main' },
+    ];
+    const updateFoldersSpy = vi.spyOn(apiClient, 'updateWorkspaceFolders').mockResolvedValue({
+      current_root: '/repos/memory-cloud',
+      folders: promotedFolders,
+      recent_workspaces: ['/repos/memory-cloud', '/repos/other'],
+      workspaces: [
+        {
+          primary_root: '/repos/memory-cloud',
+          name: 'memory-cloud',
+          folders: promotedFolders,
+        },
+      ],
+    });
+    const removeFolderSpy = vi.spyOn(apiClient, 'removeWorkspaceFolder').mockResolvedValue({
+      ...multiWorkspaceInfo,
+      folders: [multiWorkspaceInfo.folders[0]],
+    });
+
+    const host = makeHost();
+    render(<WorkspaceTreeSidebar host={host} />);
+
+    // Displays Git branch badge and 2-folder pill
+    expect(screen.getByText('main')).toBeInTheDocument();
+    expect(screen.getByTestId('ws-folder-count-agi-demos')).toHaveTextContent('2');
+    expect(screen.getByTestId('ws-folders-tray-agi-demos')).toBeInTheDocument();
+    expect(screen.getByTestId('ws-folder-row-agi-demos')).toBeInTheDocument();
+    expect(screen.getByTestId('ws-folder-row-memory-cloud')).toBeInTheDocument();
+
+    // Clicking secondary folder opens Right Sidebar Files tab scoped to that folderRoot
+    const secRow = screen.getByTestId('ws-folder-row-memory-cloud');
+    fireEvent.click(within(secRow).getByText('memory-cloud'));
+    const dock = useRightbarStore.getState().getSessionDock('sess-1');
+    expect(dock.expanded).toBe(true);
+    expect(dock.tabs.find((tab) => tab.kind === 'files')?.params).toEqual({
+      folderRoot: '/repos/memory-cloud',
+    });
+
+    // Promote secondary folder to primary
+    fireEvent.click(screen.getByRole('button', { name: /Set as primary folder: memory-cloud/i }));
+    await waitFor(() => {
+      expect(updateFoldersSpy).toHaveBeenCalledWith({
+        workspace_root: '/repos/agi-demos',
+        folders: ['/repos/memory-cloud', '/repos/agi-demos'],
+      });
+    });
+
+    // Remove secondary folder (agi-demos is now secondary under memory-cloud)
+    await waitFor(() => {
+      expect(screen.getByTestId('ws-folder-row-agi-demos')).toBeInTheDocument();
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: /Remove folder from workspace: agi-demos/i }),
+    );
+    await waitFor(() => {
+      expect(removeFolderSpy).toHaveBeenCalledWith('/repos/agi-demos', '/repos/memory-cloud');
+    });
+  });
+
+  it('MillerDirectoryModal stages multiple folders in workspace mode and adds folders in add-folder mode', async () => {
+    vi.spyOn(apiClient, 'listDirectory').mockImplementation(async (path?: string) => {
+      if (path === '/repos') {
+        return {
+          path: '/repos',
+          parent_path: '/',
+          home_path: '/home/user',
+          entries: [
+            { name: 'agi-demos', path: '/repos/agi-demos', is_dir: true, is_hidden: false, size_bytes: 0 },
+            { name: 'memory-cloud', path: '/repos/memory-cloud', is_dir: true, is_hidden: false, size_bytes: 0 },
+          ],
+          metadata: { git_branch: null, skills_count: 0, rules_count: 0, detected_languages: [] },
+        };
+      }
+      return {
+        path: path ?? '/repos/agi-demos',
+        parent_path: '/repos',
+        home_path: '/home/user',
+        entries: [
+          { name: 'crates', path: `${path ?? '/repos/agi-demos'}/crates`, is_dir: true, is_hidden: false, size_bytes: 0 },
+        ],
+        metadata: {
+          git_branch: 'main',
+          skills_count: 2,
+          rules_count: 1,
+          detected_languages: ['Rust'],
+        },
+      };
+    });
+
+    const switchSpy = vi.spyOn(apiClient, 'switchWorkspace').mockResolvedValue({
+      current_root: '/repos/agi-demos',
+      folders: multiWorkspaceInfo.folders,
+      recent_workspaces: multiWorkspaceInfo.recent_workspaces,
+      workspaces: multiWorkspaceInfo.workspaces,
+      skills_count: 2,
+      workflows_count: 1,
+      rules_count: 1,
+      lsp_active: false,
+      lsp_language: null,
+    });
+    const onSwitched = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <MillerDirectoryModal
+        open
+        mode="workspace"
+        initialPath="/repos/agi-demos"
+        recentWorkspaces={[]}
+        onClose={onClose}
+        onSwitched={onSwitched}
+        onNotify={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Add to list agi-demos' })).toBeInTheDocument();
+    });
+
+    // Stage two folders and open as a multi-folder workspace
+    fireEvent.click(screen.getByRole('button', { name: 'Add to list agi-demos' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add to list memory-cloud' }));
+
+    expect(screen.getByTestId('miller-staged-folders')).toBeInTheDocument();
+    expect(screen.getByTestId('miller-confirm-btn')).toHaveTextContent('Open Workspace (2 folders)');
+
+    fireEvent.click(screen.getByTestId('miller-confirm-btn'));
+    await waitFor(() => {
+      expect(switchSpy).toHaveBeenCalledWith({
+        path: '/repos/agi-demos',
+        folders: ['/repos/agi-demos', '/repos/memory-cloud'],
+      });
+      expect(onSwitched).toHaveBeenCalledTimes(1);
+    });
+
+    // Add-folder mode marks mounted folders and calls addWorkspaceFolder for new ones
+    const addFolderSpy = vi.spyOn(apiClient, 'addWorkspaceFolder').mockResolvedValue(multiWorkspaceInfo);
+    const onWorkspaceUpdated = vi.fn();
+    rerender(
+      <MillerDirectoryModal
+        open
+        mode="add-folder"
+        initialPath="/repos/agi-demos"
+        targetWorkspaceRoot="/repos/agi-demos"
+        mountedFolders={['/repos/agi-demos']}
+        recentWorkspaces={[]}
+        onClose={onClose}
+        onWorkspaceUpdated={onWorkspaceUpdated}
+        onNotify={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Mounted')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add to list memory-cloud' }));
+    fireEvent.click(screen.getByTestId('miller-confirm-btn'));
+    await waitFor(() => {
+      expect(addFolderSpy).toHaveBeenCalledWith({
+        path: '/repos/memory-cloud',
+        workspace_root: '/repos/agi-demos',
+        make_primary: false,
+      });
+      expect(onWorkspaceUpdated).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('FilesExplorerTab renders multi-root tree sections and previews files with explicit folderRoot', async () => {
+    act(() => {
+      useSessionStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
+    });
+
+    vi.spyOn(apiClient, 'listDirectory').mockImplementation(async (path?: string) => {
+      if (path === '/repos/memory-cloud') {
+        return {
+          path: '/repos/memory-cloud',
+          parent_path: '/repos',
+          home_path: '/home/user',
+          entries: [
+            { name: 'graph.rs', path: '/repos/memory-cloud/graph.rs', is_dir: false, is_hidden: false, size_bytes: 14 },
+          ],
+          metadata: { git_branch: 'feat/graph', skills_count: 0, rules_count: 0, detected_languages: [] },
+        };
+      }
+      return {
+        path: '/repos/agi-demos',
+        parent_path: '/repos',
+        home_path: '/home/user',
+        entries: [
+          { name: 'Cargo.toml', path: '/repos/agi-demos/Cargo.toml', is_dir: false, is_hidden: false, size_bytes: 120 },
+        ],
+        metadata: { git_branch: 'main', skills_count: 0, rules_count: 0, detected_languages: [] },
+      };
+    });
+
+    const readSpy = vi.spyOn(apiClient, 'readWorkspaceFileContent').mockResolvedValue({
+      path: 'graph.rs',
+      language: 'rust',
+      size_bytes: 14,
+      line_count: 1,
+      truncated: false,
+      is_binary: false,
+      content: 'pub fn graph()',
+      folder_name: 'memory-cloud',
+      folder_root: '/repos/memory-cloud',
+    });
+
+    render(<FilesExplorerTab host={makeHost()} revision={1} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('files-root-agi-demos')).toBeInTheDocument();
+      expect(screen.getByTestId('files-root-memory-cloud')).toBeInTheDocument();
+    });
+
+    // Expand secondary root and click its file
+    fireEvent.click(screen.getByRole('button', { name: 'memory-cloud' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'graph.rs' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'graph.rs' }));
+    await waitFor(() => {
+      expect(readSpy).toHaveBeenCalledWith('graph.rs', undefined, '/repos/memory-cloud');
+      expect(screen.getByText('pub fn graph()')).toBeInTheDocument();
+    });
+  });
+
+  it('ChangesReviewTab passes folder_root when reverting and TerminalDockTab spawns PTY in selected folder', async () => {
+    act(() => {
+      useSessionStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
+      useSessionStore.getState().setActiveSession('sess-1');
+    });
+
+    vi.spyOn(apiClient, 'listWorkspaceChanges').mockResolvedValue([
+      {
+        path: 'README.md',
+        status: 'modified',
+        added_lines: 2,
+        removed_lines: 1,
+        diff: '@@ -1 +1 @@\n-old\n+new',
+        folder_name: 'memory-cloud',
+        folder_root: '/repos/memory-cloud',
+      },
+    ]);
+    vi.spyOn(apiClient, 'listSessionDeliverables').mockResolvedValue([]);
+    const revertSpy = vi.spyOn(apiClient, 'revertWorkspaceFile').mockResolvedValue({
+      reverted: true,
+      path: 'README.md',
+    });
+
+    render(<ChangesReviewTab host={makeHost()} revision={1} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('memory-cloud')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Revert/i }));
+    await waitFor(() => {
+      expect(revertSpy).toHaveBeenCalledWith({
+        path: 'README.md',
+        folder_root: '/repos/memory-cloud',
+      });
+    });
+
+    // Terminal folder selector spawns PTY inside chosen secondary folder
+    vi.spyOn(apiClient, 'listTerminals').mockResolvedValue([]);
+    const createTermSpy = vi.spyOn(apiClient, 'createTerminal').mockResolvedValue({
+      terminal_id: 'term-sec-1',
+      cwd: '/repos/memory-cloud',
+      shell: '/bin/bash',
+      cols: 100,
+      rows: 24,
+      created_at_ms: 1700000000000,
+      alive: true,
+    });
+
+    render(<TerminalDockTab />);
+    const selector = await screen.findByTestId('terminal-folder-select');
+    fireEvent.change(selector, { target: { value: '/repos/memory-cloud' } });
+    fireEvent.click(screen.getAllByRole('button', { name: /Terminal/i })[0]);
+
+    await waitFor(() => {
+      expect(createTermSpy).toHaveBeenCalledWith({
+        cwd: '/repos/memory-cloud',
+        cols: 100,
+        rows: 24,
+      });
+    });
+  });
+
+  it('WorkspaceFoldersSettingsCard lists mounted folders, disables removing last folder, and switches saved workspaces', async () => {
+    act(() => {
+      useSessionStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
+    });
+
+    const switchSpy = vi.spyOn(apiClient, 'switchWorkspace').mockResolvedValue({
+      current_root: '/repos/other',
+      folders: [{ path: '/repos/other', name: 'other', is_primary: true }],
+      recent_workspaces: ['/repos/other', '/repos/agi-demos'],
+      workspaces: multiWorkspaceInfo.workspaces,
+      skills_count: 0,
+      workflows_count: 0,
+      rules_count: 0,
+      lsp_active: false,
+      lsp_language: null,
+    });
+
+    render(<WorkspaceFoldersSettingsCard onNotify={vi.fn()} />);
+
+    expect(screen.getByTestId('workspace-folders-settings')).toBeInTheDocument();
+    expect(screen.getByText('/repos/agi-demos')).toBeInTheDocument();
+    expect(screen.getByText('/repos/memory-cloud')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'other' }));
+    await waitFor(() => {
+      expect(switchSpy).toHaveBeenCalledWith({ path: '/repos/other' });
+    });
+  });
+});

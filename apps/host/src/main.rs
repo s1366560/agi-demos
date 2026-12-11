@@ -95,9 +95,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(
         state_store.clone(),
     )));
-    kernel.attach_sandbox_port(Arc::new(LocalScopedSandboxAdapter::new(
-        cli.workspace.clone(),
-    )));
     if let Some(v) = vault.clone() {
         kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(v)));
     }
@@ -189,8 +186,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(Value::as_str)
         .and_then(PermissionPreset::parse)
         .unwrap_or(PermissionPreset::FullAccess);
-    let initial_recent_workspaces: Vec<String> = legacy
-        .get("workspaces")
+
+    let persisted_ws_val = legacy
+        .get("kv:default:agistack.dev-workspace:workspaces")
+        .or_else(|| legacy.get("workspaces"));
+    let initial_recent_workspaces: Vec<String> = persisted_ws_val
         .and_then(|v| v.get("recent"))
         .and_then(Value::as_array)
         .map(|arr| {
@@ -199,15 +199,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect()
         })
         .unwrap_or_default();
+    let initial_workspaces: std::collections::BTreeMap<String, Vec<String>> = persisted_ws_val
+        .and_then(|v| v.get("workspaces"))
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| {
+                    let arr = v.as_array()?;
+                    let folders: Vec<String> = arr
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect();
+                    (!folders.is_empty()).then(|| (k.clone(), folders))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let cli_ws_canon = cli
+        .workspace
+        .canonicalize()
+        .unwrap_or_else(|_| cli.workspace.clone());
+    let cli_ws_key = cli_ws_canon.to_string_lossy().into_owned();
+    let initial_active_roots: Vec<std::path::PathBuf> = initial_workspaces
+        .get(&cli_ws_key)
+        .map(|list| {
+            list.iter()
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_dir())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![cli_ws_canon.clone()]);
 
     // 4. Prepare plugin-owned runtime engines (Harness in pure Event-Bus-Only mode!).
     let ptc_runtime = Arc::new(WasmtimePtcRuntime::new());
-    let builtin_tools = Arc::new(BuiltinToolsHost::new(&cli.workspace, "default"));
+    let builtin_tools = Arc::new(BuiltinToolsHost::new(&cli_ws_canon, "default"));
+    builtin_tools.set_workspace_roots(initial_active_roots.clone());
     builtin_tools.set_allow_network(initial_allow_network);
     builtin_tools.set_sandbox_backend(
         SandboxBackendMode::parse(&initial_sandbox_backend).unwrap_or(SandboxBackendMode::Local),
     );
     builtin_tools.set_docker_image(&initial_docker_image);
+    kernel.attach_sandbox_port(Arc::new(LocalScopedSandboxAdapter::from_builtin_tools(
+        Arc::clone(&builtin_tools),
+    )));
 
     let presets = Arc::new(
         PresetCatalog::from_yaml_str(BUILTIN_PRESETS_YAML)
@@ -276,7 +311,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     register_all_packaged_plugins(
         &plugin_manager,
         PackagedPluginsInput {
-            workspace_root: cli.workspace.clone(),
+            workspace_root: cli_ws_canon,
+            initial_active_roots,
             data_dir: cli.data_dir.clone(),
             harness: Arc::clone(&harness),
             model_slot,
@@ -299,6 +335,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             default_allow_network: initial_allow_network,
             default_timeout_ms: initial_timeout_ms,
             initial_recent_workspaces,
+            initial_workspaces,
         },
     );
     plugin_manager.bootstrap_all(&profile_cfg.plugins).await;

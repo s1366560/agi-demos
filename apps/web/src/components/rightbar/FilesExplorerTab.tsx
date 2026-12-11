@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   Copy,
@@ -7,24 +7,44 @@ import {
   FileCode2,
   Folder,
   FolderOpen,
+  FolderPlus,
   PanelLeft,
   RefreshCw,
   WrapText,
+  X,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 
 import { MarkdownBody } from '@/components/MarkdownBody';
+import { MillerDirectoryModal } from '@/components/workspace/MillerDirectoryModal';
+import {
+  folderBasename,
+  getActiveWorkspaceFolders,
+  normalizeWorkspaceInfo,
+} from '@/components/workspace/workspaceUtils';
 import type { HostViewContext } from '@/host/PluginUiSdk';
 import { useI18n } from '@/i18n/localeRuntime';
 import { apiClient } from '@/services/apiClient';
+import { useSessionStore } from '@/stores/sessionStore';
 
 import type { DirectoryEntryDto } from '@/generated/DirectoryEntryDto';
 import type { FileContentResponse } from '@/generated/FileContentResponse';
 import type { WorkspaceFileEntryDto } from '@/generated/WorkspaceFileEntryDto';
+import type { WorkspaceFolderDto } from '@/generated/WorkspaceFolderDto';
 
 export interface FilesExplorerTabProps {
   host: HostViewContext;
   params?: Record<string, unknown>;
   revision: number;
+}
+
+function relativeToRoot(absPath: string, root: string): string {
+  const normRoot = root.replace(/[\\/]+$/, '');
+  if (normRoot && absPath.startsWith(normRoot)) {
+    const trimmed = absPath.slice(normRoot.length).replace(/^[\\/]+/, '');
+    return trimmed || absPath;
+  }
+  return absPath;
 }
 
 export function FilesExplorerTab({
@@ -35,12 +55,16 @@ export function FilesExplorerTab({
   const { t } = useI18n();
   const [treeOpen, setTreeOpen] = useState(true);
   const [filter, setFilter] = useState('');
-  const [rootPath, setRootPath] = useState<string>('');
-  const [entries, setEntries] = useState<DirectoryEntryDto[]>([]);
+  const [rootEntriesByPath, setRootEntriesByPath] = useState<Record<string, DirectoryEntryDto[]>>(
+    {},
+  );
+  const [expandedRoots, setExpandedRoots] = useState<Record<string, boolean>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, DirectoryEntryDto[]>>({});
   const [searchResults, setSearchResults] = useState<WorkspaceFileEntryDto[] | null>(null);
+  const [addFolderOpen, setAddFolderOpen] = useState(false);
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [selectedFolderRoot, setSelectedFolderRoot] = useState<string | null>(null);
   const [highlightLine, setHighlightLine] = useState<number | null>(null);
   const [fileData, setFileData] = useState<FileContentResponse | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
@@ -50,46 +74,113 @@ export function FilesExplorerTab({
   const [copied, setCopied] = useState(false);
 
   const lineRef = useRef<HTMLDivElement | null>(null);
+  const expandedRootsRef = useRef<Record<string, boolean>>({});
+  expandedRootsRef.current = expandedRoots;
 
-  const loadRoot = useCallback(async () => {
+  const { workspaceInfo, setWorkspaceInfo } = useSessionStore(
+    useShallow((s) => ({
+      workspaceInfo: s.workspaceInfo,
+      setWorkspaceInfo: s.setWorkspaceInfo,
+    })),
+  );
+
+  const normalizedWs = useMemo(
+    () => (workspaceInfo ? normalizeWorkspaceInfo(workspaceInfo) : null),
+    [workspaceInfo],
+  );
+  const folders = useMemo<WorkspaceFolderDto[]>(
+    () => getActiveWorkspaceFolders(normalizedWs),
+    [normalizedWs],
+  );
+  const isMultiFolder = folders.length > 1;
+  const primaryRoot = normalizedWs?.current_root ?? folders[0]?.path ?? '';
+  const folderSignature = folders.map((f) => f.path).join('\0');
+
+  const loadFolderEntries = useCallback(async (folderPath: string) => {
     try {
-      const ws = await apiClient.getWorkspaceInfo();
-      setRootPath(ws.current_root);
-      const listed = await apiClient.listDirectory(ws.current_root, false);
-      setEntries(listed.entries);
+      const listed = await apiClient.listDirectory(folderPath, false);
+      setRootEntriesByPath((prev) => ({ ...prev, [folderPath]: listed.entries }));
+    } catch {
+      // Optional when folder unreadable
+    }
+  }, []);
+
+  const loadWorkspaceRoots = useCallback(async () => {
+    try {
+      let info = workspaceInfo;
+      if (!info) {
+        info = await apiClient.getWorkspaceInfo();
+        setWorkspaceInfo(info);
+      }
+      const norm = normalizeWorkspaceInfo(info);
+      const activeFolders = norm.folders;
+      if (activeFolders.length === 0) return;
+
+      const primary = activeFolders[0].path;
+      const curExpanded = expandedRootsRef.current;
+      const nextExpanded: Record<string, boolean> = {};
+      for (const f of activeFolders) {
+        nextExpanded[f.path] = curExpanded[f.path] ?? f.path === primary;
+      }
+      setExpandedRoots(nextExpanded);
+
+      await Promise.all(
+        activeFolders.map(async (f) => {
+          if (nextExpanded[f.path]) {
+            await loadFolderEntries(f.path);
+          }
+        }),
+      );
     } catch {
       // Optional when workspace plugin unavailable
     }
-  }, []);
+  }, [workspaceInfo, setWorkspaceInfo, loadFolderEntries]);
 
   useEffect(() => {
-    void loadRoot();
-  }, [loadRoot]);
+    void loadWorkspaceRoots();
+  }, [folderSignature, loadWorkspaceRoots]);
 
-  const openFile = useCallback(async (relOrAbsPath: string, line?: number | null) => {
-    setSelectedPath(relOrAbsPath);
-    setHighlightLine(line ?? null);
-    setLoadingFile(true);
-    setFileError(null);
-    try {
-      const res = await apiClient.readWorkspaceFileContent(relOrAbsPath);
-      setFileData(res);
-    } catch (err) {
-      setFileData(null);
-      setFileError(String(err));
-    } finally {
-      setLoadingFile(false);
-    }
-  }, []);
+  const openFile = useCallback(
+    async (relOrAbsPath: string, line?: number | null, folderRoot?: string | null) => {
+      setSelectedPath(relOrAbsPath);
+      setSelectedFolderRoot(folderRoot ?? null);
+      setHighlightLine(line ?? null);
+      setLoadingFile(true);
+      setFileError(null);
+      try {
+        const res = await apiClient.readWorkspaceFileContent(
+          relOrAbsPath,
+          undefined,
+          folderRoot ?? undefined,
+        );
+        setFileData(res);
+        if (res.folder_root) {
+          setSelectedFolderRoot(res.folder_root);
+        }
+      } catch (err) {
+        setFileData(null);
+        setFileError(String(err));
+      } finally {
+        setLoadingFile(false);
+      }
+    },
+    [],
+  );
 
-  // Respond to timeline / diff deep-links
+  // Respond to timeline / diff / sidebar folder deep-links
   useEffect(() => {
     const paramPath = typeof params?.path === 'string' ? params.path : null;
     const paramLine = typeof params?.line === 'number' ? params.line : null;
-    if (paramPath) {
-      void openFile(paramPath, paramLine);
+    const paramFolderRoot = typeof params?.folderRoot === 'string' ? params.folderRoot : null;
+    if (paramFolderRoot) {
+      setTreeOpen(true);
+      setExpandedRoots((prev) => ({ ...prev, [paramFolderRoot]: true }));
+      void loadFolderEntries(paramFolderRoot);
     }
-  }, [params?.path, params?.line, revision, openFile]);
+    if (paramPath) {
+      void openFile(paramPath, paramLine, paramFolderRoot);
+    }
+  }, [params?.path, params?.line, params?.folderRoot, revision, openFile, loadFolderEntries]);
 
   useEffect(() => {
     if (highlightLine && typeof lineRef.current?.scrollIntoView === 'function') {
@@ -110,14 +201,14 @@ export function FilesExplorerTab({
         .catch(() => setSearchResults([]));
     }, 150);
     return () => clearTimeout(timer);
-  }, [filter]);
+  }, [filter, folderSignature]);
 
-  const toRelativePath = (absPath: string): string => {
-    if (rootPath && absPath.startsWith(rootPath)) {
-      const trimmed = absPath.slice(rootPath.length).replace(/^[\\/]+/, '');
-      return trimmed || absPath;
+  const toggleRoot = async (folderPath: string): Promise<void> => {
+    const currentlyOpen = Boolean(expandedRoots[folderPath]);
+    setExpandedRoots((prev) => ({ ...prev, [folderPath]: !currentlyOpen }));
+    if (!currentlyOpen && !rootEntriesByPath[folderPath]) {
+      await loadFolderEntries(folderPath);
     }
-    return absPath;
   };
 
   const toggleDir = async (dirPath: string): Promise<void> => {
@@ -137,11 +228,28 @@ export function FilesExplorerTab({
     }
   };
 
-  const renderDirEntries = (list: DirectoryEntryDto[], depth: number): React.ReactNode =>
+  const handleRemoveFolder = async (folderPath: string): Promise<void> => {
+    if (folders.length <= 1) return;
+    try {
+      const updated = await apiClient.removeWorkspaceFolder(folderPath, primaryRoot);
+      setWorkspaceInfo(updated);
+      host.onNotify(`Removed ${folderBasename(folderPath)} from workspace`);
+    } catch (err) {
+      host.onNotify(String(err));
+    }
+  };
+
+  const renderDirEntries = (
+    list: DirectoryEntryDto[],
+    depth: number,
+    folderRoot: string,
+  ): React.ReactNode =>
     list.map((entry) => {
-      const rel = toRelativePath(entry.path);
+      const rel = relativeToRoot(entry.path, folderRoot);
       const isExpanded = Boolean(expandedDirs[entry.path]);
-      const isSelected = selectedPath === rel || selectedPath === entry.path;
+      const isSelected =
+        (selectedPath === rel && (!selectedFolderRoot || selectedFolderRoot === folderRoot)) ||
+        selectedPath === entry.path;
       return (
         <React.Fragment key={entry.path}>
           <button
@@ -152,7 +260,7 @@ export function FilesExplorerTab({
               if (entry.is_dir) {
                 void toggleDir(entry.path);
               } else {
-                void openFile(rel);
+                void openFile(rel, null, folderRoot);
               }
             }}
           >
@@ -172,10 +280,23 @@ export function FilesExplorerTab({
             )}
             <span className="file-tree-name">{entry.name}</span>
           </button>
-          {entry.is_dir && isExpanded && renderDirEntries(expandedDirs[entry.path] ?? [], depth + 1)}
+          {entry.is_dir &&
+            isExpanded &&
+            renderDirEntries(expandedDirs[entry.path] ?? [], depth + 1, folderRoot)}
         </React.Fragment>
       );
     });
+
+  const resolvedFolderRoot = fileData?.folder_root ?? selectedFolderRoot ?? primaryRoot;
+  const resolvedFolderName =
+    fileData?.folder_name ?? (resolvedFolderRoot ? folderBasename(resolvedFolderRoot) : '');
+  const toolbarPathLabel = selectedPath
+    ? isMultiFolder && resolvedFolderName && !selectedPath.startsWith(`${resolvedFolderName}/`)
+      ? `${resolvedFolderName} / ${selectedPath}`
+      : selectedPath
+    : primaryRoot
+      ? folderBasename(primaryRoot)
+      : t('rightbar.tab.files');
 
   const handleCopyPath = async (): Promise<void> => {
     if (!selectedPath) return;
@@ -203,10 +324,20 @@ export function FilesExplorerTab({
         >
           <PanelLeft size={13} />
         </button>
-        <span className="mono rightbar-path-label" title={selectedPath ?? rootPath}>
-          {selectedPath ?? rootPath.split(/[\\/]/).pop() ?? t('rightbar.tab.files')}
+        <span className="mono rightbar-path-label" title={selectedPath ?? primaryRoot}>
+          {toolbarPathLabel}
         </span>
         <div className="rightbar-toolbar-actions">
+          <button
+            type="button"
+            className="btn ghost icon-only"
+            aria-label={t('workspace.addFolder')}
+            title={t('workspace.addFolder')}
+            data-testid="files-add-folder-btn"
+            onClick={() => setAddFolderOpen(true)}
+          >
+            <FolderPlus size={13} />
+          </button>
           {isMarkdown && (
             <button
               type="button"
@@ -245,7 +376,7 @@ export function FilesExplorerTab({
               title={t('workspace.openInApp')}
               onClick={() =>
                 void window.agistackDesktop?.openPathInApp?.(
-                  rootPath ? `${rootPath}/${selectedPath}` : selectedPath,
+                  resolvedFolderRoot ? `${resolvedFolderRoot}/${selectedPath}` : selectedPath,
                 )
               }
             >
@@ -257,8 +388,8 @@ export function FilesExplorerTab({
             className="btn ghost icon-only"
             aria-label={t('common.refresh')}
             onClick={() => {
-              void loadRoot();
-              if (selectedPath) void openFile(selectedPath, highlightLine);
+              void loadWorkspaceRoots();
+              if (selectedPath) void openFile(selectedPath, highlightLine, selectedFolderRoot);
             }}
           >
             <RefreshCw size={13} />
@@ -283,17 +414,66 @@ export function FilesExplorerTab({
               {searchResults ? (
                 searchResults.map((hit) => (
                   <button
-                    key={hit.path}
+                    key={`${hit.folder_root ?? ''}::${hit.path}`}
                     type="button"
-                    className={`file-tree-row ${selectedPath === hit.path ? 'active' : ''}`}
-                    onClick={() => void openFile(hit.path)}
+                    className={`file-tree-row ${
+                      selectedPath === hit.path &&
+                      (!hit.folder_root || selectedFolderRoot === hit.folder_root)
+                        ? 'active'
+                        : ''
+                    }`}
+                    onClick={() => void openFile(hit.path, null, hit.folder_root ?? null)}
                   >
                     <FileCode2 size={13} />
                     <span className="file-tree-name mono">{hit.path}</span>
+                    {isMultiFolder && hit.folder_name && (
+                      <span className="ws-mini-tag">{hit.folder_name}</span>
+                    )}
                   </button>
                 ))
+              ) : isMultiFolder ? (
+                folders.map((folder) => {
+                  const isOpen = Boolean(expandedRoots[folder.path]);
+                  const rootEntries = rootEntriesByPath[folder.path] ?? [];
+                  return (
+                    <div
+                      key={folder.path}
+                      className="file-tree-root-section"
+                      data-testid={`files-root-${folder.name}`}
+                    >
+                      <div className="file-tree-root-head">
+                        <button
+                          type="button"
+                          className="file-tree-root-toggle"
+                          title={folder.path}
+                          onClick={() => void toggleRoot(folder.path)}
+                        >
+                          <ChevronRight
+                            size={11}
+                            className={`tree-chevron ${isOpen ? 'open' : ''}`}
+                          />
+                          {isOpen ? <FolderOpen size={12} /> : <Folder size={12} />}
+                          <span className="file-tree-root-name">{folder.name}</span>
+                          {folder.is_primary && (
+                            <span className="ws-primary-pill">{t('workspace.primaryBadge')}</span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="file-tree-root-unlink"
+                          aria-label={`${t('workspace.removeFolder')}: ${folder.name}`}
+                          title={t('workspace.removeFolder')}
+                          onClick={() => void handleRemoveFolder(folder.path)}
+                        >
+                          <X size={10} />
+                        </button>
+                      </div>
+                      {isOpen && renderDirEntries(rootEntries, 1, folder.path)}
+                    </div>
+                  );
+                })
               ) : (
-                renderDirEntries(entries, 0)
+                renderDirEntries(rootEntriesByPath[primaryRoot] ?? [], 0, primaryRoot)
               )}
             </div>
           </div>
@@ -343,6 +523,21 @@ export function FilesExplorerTab({
           )}
         </div>
       </div>
+
+      <MillerDirectoryModal
+        open={addFolderOpen}
+        mode="add-folder"
+        initialPath={primaryRoot}
+        targetWorkspaceRoot={primaryRoot}
+        mountedFolders={folders.map((f) => f.path)}
+        recentWorkspaces={normalizedWs?.recent_workspaces ?? []}
+        onClose={() => setAddFolderOpen(false)}
+        onWorkspaceUpdated={(info) => {
+          setWorkspaceInfo(info);
+          host.onNotify(t('workspace.foldersCount', { count: info.folders.length }));
+        }}
+        onNotify={host.onNotify}
+      />
     </div>
   );
 }

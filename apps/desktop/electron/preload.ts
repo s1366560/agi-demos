@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('agistackDesktop', {
   openExternal: (url: string): Promise<boolean> =>
     ipcRenderer.invoke('desktop:open-external', url),
   pickWorkspace: (): Promise<string | null> => ipcRenderer.invoke('desktop:pick-workspace'),
+  pickWorkspaceFolders: (): Promise<string[]> =>
+    ipcRenderer.invoke('desktop:pick-workspace-folders'),
   revealPath: (targetPath: string): Promise<boolean> =>
     ipcRenderer.invoke('desktop:reveal-path', targetPath),
   openPathInApp: (targetPath: string, appName?: string): Promise<boolean> =>
@@ -28,6 +30,18 @@ contextBridge.exposeInMainWorld('agistackDesktop', {
     };
     ipcRenderer.on('desktop:workspace-picked', listener);
     return () => ipcRenderer.removeListener('desktop:workspace-picked', listener);
+  },
+  onFoldersAdded: (cb: (folderPaths: string[]) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, folderPaths: unknown): void => {
+      if (Array.isArray(folderPaths)) {
+        const clean = folderPaths.filter(
+          (item): item is string => typeof item === 'string' && item.length > 0,
+        );
+        if (clean.length > 0) cb(clean);
+      }
+    };
+    ipcRenderer.on('desktop:folders-added', listener);
+    return () => ipcRenderer.removeListener('desktop:folders-added', listener);
   },
   onMenuCommand: (cb: (command: string) => void): (() => void) => {
     const listener = (_event: IpcRendererEvent, command: unknown): void => {

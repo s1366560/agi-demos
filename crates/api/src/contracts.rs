@@ -779,6 +779,125 @@ pub struct CreateDirectoryRequest {
     pub name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct WorkspaceFolderDto {
+    pub path: String,
+    pub name: String,
+    pub is_primary: bool,
+    #[serde(default)]
+    #[ts(optional)]
+    pub git_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct WorkspaceProfileDto {
+    pub primary_root: String,
+    pub name: String,
+    #[serde(default)]
+    pub folders: Vec<WorkspaceFolderDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct WorkspaceInfoDto {
+    pub current_root: String,
+    #[serde(default)]
+    pub folders: Vec<WorkspaceFolderDto>,
+    #[serde(default)]
+    pub recent_workspaces: Vec<String>,
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceProfileDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct SwitchWorkspaceRequest {
+    pub path: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub folders: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct SwitchWorkspaceResponse {
+    pub current_root: String,
+    #[serde(default)]
+    pub folders: Vec<WorkspaceFolderDto>,
+    #[serde(default)]
+    pub recent_workspaces: Vec<String>,
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceProfileDto>,
+    pub skills_count: usize,
+    pub workflows_count: usize,
+    pub rules_count: usize,
+    pub lsp_active: bool,
+    pub lsp_language: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct AddWorkspaceFolderRequest {
+    pub path: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub workspace_root: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub make_primary: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct UpdateWorkspaceFoldersRequest {
+    pub folders: Vec<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub workspace_root: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct WorkspaceFileEntryDto {
+    pub path: String,
+    pub is_dir: bool,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    #[serde(default)]
+    #[ts(optional)]
+    pub folder_name: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub folder_root: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct WorkspaceChangeDto {
+    pub path: String,
+    pub status: String,
+    pub added_lines: usize,
+    pub removed_lines: usize,
+    pub diff: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub folder_name: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub folder_root: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct RevertFileRequest {
+    pub path: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub folder_root: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct FileContentResponse {
@@ -790,4 +909,10 @@ pub struct FileContentResponse {
     pub size_bytes: u64,
     pub truncated: bool,
     pub is_binary: bool,
+    #[serde(default)]
+    #[ts(optional)]
+    pub folder_name: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub folder_root: Option<String>,
 }

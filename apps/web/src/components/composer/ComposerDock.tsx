@@ -217,15 +217,19 @@ export function ComposerDock({
 
   const popoverItems = useMemo<TriggerItem[]>(() => {
     if (activeMode === 'at') {
-      return atFiles.map((f) => ({
-        id: `file:${f.path}`,
-        section: 'files',
-        label: f.path,
-        description: f.is_dir ? t('composer.drillHint') : `${f.size_bytes} B`,
-        icon: f.is_dir ? 'folder' : 'code',
-        drillPath: f.is_dir ? `${f.path.replace(/\/$/, '')}/` : undefined,
-        value: f.path,
-      }));
+      return atFiles.map((f) => {
+        const meta = f.is_dir ? t('composer.drillHint') : `${f.size_bytes} B`;
+        const desc = f.folder_name ? `${f.folder_name} · ${meta}` : meta;
+        return {
+          id: `file:${f.folder_root ?? ''}:${f.path}`,
+          section: 'files',
+          label: f.path,
+          description: desc,
+          icon: f.is_dir ? 'folder' : 'code',
+          drillPath: f.is_dir ? `${f.path.replace(/\/$/, '')}/` : undefined,
+          value: f.path,
+        };
+      });
     }
     if (activeMode === 'plus' || activeMode === 'slash') {
       const base = buildCommandItems({ executionMode, t: (k) => t(k) });

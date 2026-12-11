@@ -119,29 +119,50 @@ impl Drop for TerminalInstance {
 /// Thread-safe registry of interactive local PTY terminals.
 #[derive(Clone)]
 pub struct TerminalManager {
-    workspace_root: Arc<RwLock<PathBuf>>,
+    workspace_roots: Arc<RwLock<Vec<PathBuf>>>,
     sessions: Arc<RwLock<BTreeMap<String, Arc<TerminalInstance>>>>,
 }
 
 impl TerminalManager {
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
-            workspace_root: Arc::new(RwLock::new(workspace_root.into())),
+            workspace_roots: Arc::new(RwLock::new(vec![workspace_root.into()])),
             sessions: Arc::new(RwLock::new(BTreeMap::new())),
         }
     }
 
     pub fn set_workspace_root(&self, workspace_root: impl AsRef<Path>) {
-        if let Ok(mut guard) = self.workspace_root.write() {
-            *guard = workspace_root.as_ref().to_path_buf();
+        self.set_workspace_roots(vec![workspace_root.as_ref().to_path_buf()]);
+    }
+
+    pub fn set_workspace_roots(&self, workspace_roots: Vec<PathBuf>) {
+        let mut deduped = Vec::new();
+        for r in workspace_roots {
+            if !deduped.contains(&r) {
+                deduped.push(r);
+            }
+        }
+        if deduped.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.workspace_roots.write() {
+            *guard = deduped;
         }
     }
 
     pub fn workspace_root(&self) -> PathBuf {
-        self.workspace_root
+        self.workspace_roots
+            .read()
+            .ok()
+            .and_then(|g| g.first().cloned())
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub fn workspace_roots(&self) -> Vec<PathBuf> {
+        self.workspace_roots
             .read()
             .map(|g| g.clone())
-            .unwrap_or_else(|_| PathBuf::from("."))
+            .unwrap_or_else(|_| vec![PathBuf::from(".")])
     }
 
     pub fn list(&self) -> Vec<TerminalSessionInfo> {
@@ -157,8 +178,8 @@ impl TerminalManager {
         cols: u16,
         rows: u16,
     ) -> CoreResult<TerminalSessionInfo> {
-        let ws = self.workspace_root();
-        let cwd = resolve_terminal_cwd(&ws, cwd_override)?;
+        let roots = self.workspace_roots();
+        let cwd = resolve_terminal_cwd(&roots, cwd_override)?;
         let shell = std::env::var("SHELL")
             .ok()
             .filter(|s| Path::new(s).is_file())
@@ -225,20 +246,27 @@ impl TerminalManager {
     }
 }
 
-fn resolve_terminal_cwd(root: &Path, override_dir: Option<&str>) -> CoreResult<PathBuf> {
-    let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+fn resolve_terminal_cwd(roots: &[PathBuf], override_dir: Option<&str>) -> CoreResult<PathBuf> {
+    let canonical_roots: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| r.canonicalize().unwrap_or_else(|_| r.clone()))
+        .collect();
+    let primary_canon = canonical_roots
+        .first()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from("."));
     let Some(raw) = override_dir.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(root_canon);
+        return Ok(primary_canon);
     };
     let candidate = if Path::new(raw).is_absolute() {
         PathBuf::from(raw)
     } else {
-        root_canon.join(raw)
+        primary_canon.join(raw)
     };
     let canon = candidate
         .canonicalize()
         .map_err(|e| CoreError::Tool(format!("invalid terminal cwd '{raw}': {e}")))?;
-    if !canon.starts_with(&root_canon) {
+    if !canonical_roots.iter().any(|root| canon.starts_with(root)) {
         return Err(CoreError::Tool(format!(
             "terminal cwd '{raw}' escapes workspace root"
         )));
@@ -399,5 +427,26 @@ mod tests {
         );
         mgr.resize(&info.terminal_id, 120, 40).expect("resize");
         assert!(mgr.close(&info.terminal_id));
+    }
+
+    #[test]
+    fn resolve_terminal_cwd_allows_secondary_folder_and_blocks_outside() {
+        let base =
+            std::env::temp_dir().join(format!("agistack-term-multi-{}", uuid::Uuid::new_v4()));
+        let primary = base.join("primary");
+        let extra = base.join("extra");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::create_dir_all(&extra).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let roots = vec![primary.clone(), extra.clone()];
+        let resolved = resolve_terminal_cwd(&roots, extra.to_str()).unwrap();
+        assert_eq!(resolved, extra.canonicalize().unwrap());
+
+        let err = resolve_terminal_cwd(&roots, outside.to_str()).unwrap_err();
+        assert!(err.to_string().contains("escapes"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

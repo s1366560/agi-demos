@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 
+import { WorkspaceFoldersSettingsCard } from '@/components/workspace/WorkspaceFoldersSettingsCard';
 import { HostEventRouteInspector } from '@/host/HostEventRouteInspector';
 import { HostSecurityAdminPanel } from '@/host/HostSecurityAdminPanel';
 import { GeneralSettingsPane } from '@/host/settings/GeneralSettingsPane';
@@ -267,6 +268,10 @@ export function SettingsModal({
                   </div>
                 )}
               </>
+            )}
+
+            {category === 'workspace' && (
+              <WorkspaceFoldersSettingsCard onNotify={onNotify} />
             )}
 
             {(category === 'models' ||

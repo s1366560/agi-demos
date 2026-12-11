@@ -11,6 +11,7 @@ mod agent_runtime_routes;
 pub mod deliverables_team;
 pub mod dev_workspace;
 mod dev_workspace_fs;
+mod dev_workspace_registry;
 pub mod llm_and_tools;
 pub mod llm_catalog_dto;
 pub mod llm_catalog_routes;
@@ -193,14 +194,50 @@ impl ScopedStoragePort for SqliteScopedStorageAdapter {
     }
 }
 
+/// Extract ordered canonical workspace folder roots from a `workspace.switched`
+/// or `workspace.reload` event payload (falling back to single `root` field).
+pub(crate) fn extract_workspace_roots(payload: &Value) -> Vec<PathBuf> {
+    if let Some(arr) = payload.get("roots").and_then(Value::as_array) {
+        let roots: Vec<PathBuf> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+            .map(PathBuf::from)
+            .collect();
+        if !roots.is_empty() {
+            return roots;
+        }
+    }
+    if let Some(root) = payload
+        .get("root")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return vec![PathBuf::from(root)];
+    }
+    Vec::new()
+}
+
 /// Bridges `agistack_sandbox_local::LocalSandboxRunner` into `ScopedSandboxPort`.
 pub struct LocalScopedSandboxAdapter {
     workspace_root: PathBuf,
+    builtin_tools: Option<Arc<BuiltinToolsHost>>,
 }
 
 impl LocalScopedSandboxAdapter {
+    #[allow(dead_code)]
     pub fn new(workspace_root: PathBuf) -> Self {
-        Self { workspace_root }
+        Self {
+            workspace_root,
+            builtin_tools: None,
+        }
+    }
+
+    pub fn from_builtin_tools(tools: Arc<BuiltinToolsHost>) -> Self {
+        Self {
+            workspace_root: tools.workspace_root(),
+            builtin_tools: Some(tools),
+        }
     }
 }
 
@@ -212,7 +249,14 @@ impl ScopedSandboxPort for LocalScopedSandboxAdapter {
         _plugin_id: &str,
         request: SandboxExecRequest,
     ) -> RuntimeResult<SandboxExecResult> {
-        let mut policy = SandboxPolicy::for_workspace(&self.workspace_root);
+        let roots = self
+            .builtin_tools
+            .as_ref()
+            .map(|t| t.workspace_roots())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| vec![self.workspace_root.clone()]);
+        let mut policy = SandboxPolicy::for_workspace(&roots[0]);
+        policy.writable_paths = roots.into_iter().skip(1).collect();
         policy.allow_network = request.allow_network;
         if let Some(ms) = request.timeout_ms {
             policy.timeout_ms = ms.clamp(500, 300_000);
@@ -239,6 +283,7 @@ impl ScopedSandboxPort for LocalScopedSandboxAdapter {
 
 pub struct PackagedPluginsInput {
     pub workspace_root: PathBuf,
+    pub initial_active_roots: Vec<PathBuf>,
     pub data_dir: PathBuf,
     pub harness: Arc<HarnessRuntime>,
     pub model_slot: SharedModelSlot,
@@ -261,12 +306,18 @@ pub struct PackagedPluginsInput {
     pub default_allow_network: bool,
     pub default_timeout_ms: u64,
     pub initial_recent_workspaces: Vec<String>,
+    pub initial_workspaces: BTreeMap<String, Vec<String>>,
 }
 
 /// Register all 18 packaged zero-privilege `native_module` plugin factories
 /// into `PluginManager`. None are privileged or protected; `bootstrap_all`
 /// activates ONLY the profile-selected (and user-enabled) subset.
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
+    let active_roots = if input.initial_active_roots.is_empty() {
+        vec![input.workspace_root.clone()]
+    } else {
+        input.initial_active_roots
+    };
     let factories: Vec<Arc<dyn PluginFactory>> = vec![
         Arc::new(LlmRouterFactory::new(
             input.model_slot.clone(),
@@ -296,13 +347,13 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
             Some(Arc::clone(&input.state_persistence)),
             Some(input.schedule_persistence),
         )),
-        Arc::new(SkillsRulesFactory::new(input.workspace_root.clone())),
-        Arc::new(WorkflowsFactory::new(
-            input.workspace_root.clone(),
+        Arc::new(SkillsRulesFactory::new_multi(active_roots.clone())),
+        Arc::new(WorkflowsFactory::new_multi(
+            active_roots.clone(),
             Some(Arc::clone(&input.state_persistence)),
         )),
-        Arc::new(DeliverablesFactory::new(
-            input.workspace_root.clone(),
+        Arc::new(DeliverablesFactory::new_multi(
+            active_roots,
             Some(input.state_persistence),
         )),
         Arc::new(SubagentTeamFactory),
@@ -315,6 +366,7 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         Arc::new(DevWorkspaceFactory::new(
             input.workspace_root.clone(),
             input.initial_recent_workspaces,
+            input.initial_workspaces,
             input.ws_registry,
         )),
         Arc::new(McpClientFactory::new(

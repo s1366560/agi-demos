@@ -94,11 +94,32 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
   it('WorkspaceSwitcher uses inline browser switcher and native Electron dialog when available', async () => {
     vi.spyOn(apiClient, 'getWorkspaceInfo').mockResolvedValue({
       current_root: '/repos/alpha',
+      folders: [{ path: '/repos/alpha', name: 'alpha', is_primary: true }],
       recent_workspaces: ['/repos/alpha', '/repos/beta'],
+      workspaces: [
+        {
+          primary_root: '/repos/alpha',
+          name: 'alpha',
+          folders: [{ path: '/repos/alpha', name: 'alpha', is_primary: true }],
+        },
+        {
+          primary_root: '/repos/beta',
+          name: 'beta',
+          folders: [{ path: '/repos/beta', name: 'beta', is_primary: true }],
+        },
+      ],
     });
     const switchSpy = vi.spyOn(apiClient, 'switchWorkspace').mockResolvedValue({
       current_root: '/repos/beta',
+      folders: [{ path: '/repos/beta', name: 'beta', is_primary: true }],
       recent_workspaces: ['/repos/beta', '/repos/alpha'],
+      workspaces: [
+        {
+          primary_root: '/repos/beta',
+          name: 'beta',
+          folders: [{ path: '/repos/beta', name: 'beta', is_primary: true }],
+        },
+      ],
       skills_count: 2,
       workflows_count: 1,
       rules_count: 1,

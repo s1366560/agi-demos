@@ -2,6 +2,7 @@ import { hostApiClient } from '@/services/hostApiClient';
 import { PLUGIN_IDS, pluginFetch, pluginRouteUrl } from '@/services/httpBase';
 
 import type { AddMcpServerRequest } from '@/generated/AddMcpServerRequest';
+import type { AddWorkspaceFolderRequest } from '@/generated/AddWorkspaceFolderRequest';
 import type { ApprovePlanRequest } from '@/generated/ApprovePlanRequest';
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { AuditEntryDto } from '@/generated/AuditEntryDto';
@@ -59,6 +60,7 @@ import type { TestLlmResponse } from '@/generated/TestLlmResponse';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { ToggleSkillRequest } from '@/generated/ToggleSkillRequest';
 import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
+import type { UpdateWorkspaceFoldersRequest } from '@/generated/UpdateWorkspaceFoldersRequest';
 import type { UploadAttachmentRequest } from '@/generated/UploadAttachmentRequest';
 import type { WorkflowRunDto } from '@/generated/WorkflowRunDto';
 import type { WorkflowSummaryDto } from '@/generated/WorkflowSummaryDto';
@@ -365,14 +367,16 @@ export const pluginApiClients = {
     pluginFetch<WorkspaceInfoDto>(PLUGIN_IDS.DEV_WORKSPACE, '/workspace'),
 
   switchWorkspace: async (req: SwitchWorkspaceRequest): Promise<SwitchWorkspaceResponse> => {
-    const res = await pluginFetch<{ current_root: string; recent_workspaces: string[] }>(
+    const res = await pluginFetch<WorkspaceInfoDto>(
       PLUGIN_IDS.DEV_WORKSPACE,
       '/workspace/switch',
       { method: 'POST', body: JSON.stringify(req) },
     );
     return {
       current_root: res.current_root,
-      recent_workspaces: res.recent_workspaces,
+      folders: res.folders ?? [],
+      recent_workspaces: res.recent_workspaces ?? [],
+      workspaces: res.workspaces ?? [],
       skills_count: 0,
       workflows_count: 0,
       rules_count: 0,
@@ -381,9 +385,31 @@ export const pluginApiClients = {
     };
   },
 
-  removeRecentWorkspace: (path: string): Promise<{ recent_workspaces: string[] }> => {
+  addWorkspaceFolder: (req: AddWorkspaceFolderRequest): Promise<WorkspaceInfoDto> =>
+    pluginFetch<WorkspaceInfoDto>(PLUGIN_IDS.DEV_WORKSPACE, '/workspace/folders', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  removeWorkspaceFolder: (path: string, workspaceRoot?: string): Promise<WorkspaceInfoDto> => {
     const params = new URLSearchParams({ path });
-    return pluginFetch<{ recent_workspaces: string[] }>(
+    if (workspaceRoot) params.set('workspace_root', workspaceRoot);
+    return pluginFetch<WorkspaceInfoDto>(
+      PLUGIN_IDS.DEV_WORKSPACE,
+      `/workspace/folders?${params.toString()}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  updateWorkspaceFolders: (req: UpdateWorkspaceFoldersRequest): Promise<WorkspaceInfoDto> =>
+    pluginFetch<WorkspaceInfoDto>(PLUGIN_IDS.DEV_WORKSPACE, '/workspace/folders', {
+      method: 'PUT',
+      body: JSON.stringify(req),
+    }),
+
+  removeRecentWorkspace: (path: string): Promise<WorkspaceInfoDto> => {
+    const params = new URLSearchParams({ path });
+    return pluginFetch<WorkspaceInfoDto>(
       PLUGIN_IDS.DEV_WORKSPACE,
       `/workspace/recent?${params.toString()}`,
       { method: 'DELETE' },
@@ -398,9 +424,14 @@ export const pluginApiClients = {
     );
   },
 
-  readWorkspaceFileContent: (path: string, maxBytes?: number): Promise<FileContentResponse> => {
+  readWorkspaceFileContent: (
+    path: string,
+    maxBytes?: number,
+    folderRoot?: string,
+  ): Promise<FileContentResponse> => {
     const params = new URLSearchParams({ path });
     if (maxBytes !== undefined) params.set('max_bytes', String(maxBytes));
+    if (folderRoot) params.set('folder_root', folderRoot);
     return pluginFetch<FileContentResponse>(
       PLUGIN_IDS.DEV_WORKSPACE,
       `/files/content?${params.toString()}`,

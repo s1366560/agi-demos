@@ -87,7 +87,8 @@ pub trait WorkflowExecutorPort: Send + Sync {
 
 #[derive(Default)]
 struct WorkflowState {
-    workspace_root: Option<std::path::PathBuf>,
+    workspace_roots: Vec<std::path::PathBuf>,
+    workspace_workflow_ids: Vec<String>,
     plugin_dirs: BTreeMap<String, std::path::PathBuf>,
     plugin_workflow_ids: BTreeMap<String, Vec<String>>,
     defs: BTreeMap<String, WorkflowDefinition>,
@@ -108,7 +109,7 @@ impl WorkflowService {
     pub fn discover(workspace_root: &Path) -> Self {
         let svc = Self::new();
         if let Ok(mut guard) = svc.inner.write() {
-            guard.workspace_root = Some(workspace_root.to_path_buf());
+            guard.workspace_roots = vec![workspace_root.to_path_buf()];
         }
         svc.reload();
         svc
@@ -116,8 +117,19 @@ impl WorkflowService {
 
     /// Switch the workspace workflows root and rescan `.agents/workflows/*.yaml` live.
     pub fn set_workspace_root(&self, workspace_root: &Path) -> usize {
+        self.set_workspace_roots(&[workspace_root.to_path_buf()])
+    }
+
+    /// Switch all mounted workspace folder roots and rescan `.agents/workflows/*.yaml` live.
+    pub fn set_workspace_roots(&self, workspace_roots: &[std::path::PathBuf]) -> usize {
+        let mut deduped = Vec::new();
+        for r in workspace_roots {
+            if !deduped.contains(r) {
+                deduped.push(r.clone());
+            }
+        }
         if let Ok(mut guard) = self.inner.write() {
-            guard.workspace_root = Some(workspace_root.to_path_buf());
+            guard.workspace_roots = deduped;
         }
         self.reload()
     }
@@ -162,12 +174,12 @@ impl WorkflowService {
     /// Re-scan plugin workflow dirs and `.agents/workflows/*.{yaml,yml,json}` live
     /// while retaining dynamically registered/persisted definitions.
     pub fn reload(&self) -> usize {
-        let (root, plugin_dirs) = self
+        let (roots, plugin_dirs) = self
             .inner
             .read()
             .ok()
-            .map(|g| (g.workspace_root.clone(), g.plugin_dirs.clone()))
-            .unwrap_or((None, BTreeMap::new()));
+            .map(|g| (g.workspace_roots.clone(), g.plugin_dirs.clone()))
+            .unwrap_or((Vec::new(), BTreeMap::new()));
 
         for (plugin_id, dir) in plugin_dirs {
             let loaded = load_workflows_from_dir(&dir);
@@ -186,12 +198,20 @@ impl WorkflowService {
             }
         }
 
-        if let Some(ws) = root {
+        let mut loaded_ws = Vec::new();
+        // Scan additional folders first, then primary folder last for highest precedence.
+        for ws in roots.iter().rev() {
             let dir = ws.join(".agents").join("workflows");
-            for def in load_workflows_from_dir(&dir) {
-                if let Ok(mut guard) = self.inner.write() {
-                    guard.defs.insert(def.id.clone(), def);
-                }
+            loaded_ws.extend(load_workflows_from_dir(&dir));
+        }
+        if let Ok(mut guard) = self.inner.write() {
+            let old_ids = std::mem::take(&mut guard.workspace_workflow_ids);
+            for old_id in old_ids {
+                guard.defs.remove(&old_id);
+            }
+            for def in loaded_ws {
+                guard.workspace_workflow_ids.push(def.id.clone());
+                guard.defs.insert(def.id.clone(), def);
             }
         }
         self.list().len()
@@ -461,5 +481,37 @@ mod tests {
         assert!(res.steps.iter().any(|s| s.step_id == "summary"));
         assert!(res.steps.iter().any(|s| s.step_id == "confirm-tag"));
         assert!(!res.steps.iter().any(|s| s.step_id == "after-gate"));
+    }
+
+    #[test]
+    fn multi_folder_workflows_reload_and_prune_old_roots() {
+        let base = std::env::temp_dir().join(format!("agistack-wf-multi-{}", uuid::Uuid::new_v4()));
+        let folder_a = base.join("folder-a");
+        let folder_b = base.join("folder-b");
+        std::fs::create_dir_all(folder_a.join(".agents/workflows")).unwrap();
+        std::fs::create_dir_all(folder_b.join(".agents/workflows")).unwrap();
+
+        std::fs::write(
+            folder_a.join(".agents/workflows/build-a.yaml"),
+            "id: build-a\nname: Build A\ndescription: A\nsteps: []\n",
+        )
+        .unwrap();
+        std::fs::write(
+            folder_b.join(".agents/workflows/deploy-b.yaml"),
+            "id: deploy-b\nname: Deploy B\ndescription: B\nsteps: []\n",
+        )
+        .unwrap();
+
+        let svc = WorkflowService::new();
+        svc.set_workspace_roots(&[folder_a.clone(), folder_b.clone()]);
+        assert!(svc.get("build-a").is_some());
+        assert!(svc.get("deploy-b").is_some());
+
+        // Removing folder_b prunes deploy-b cleanly.
+        svc.set_workspace_roots(std::slice::from_ref(&folder_a));
+        assert!(svc.get("build-a").is_some());
+        assert!(svc.get("deploy-b").is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

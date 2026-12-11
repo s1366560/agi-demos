@@ -12,6 +12,8 @@ import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
 import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 import type { StreamFrameDto } from '@/generated/StreamFrameDto';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
+import { normalizeWorkspaceInfo } from '@/components/workspace/workspaceUtils';
+
 import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
 import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 
@@ -382,7 +384,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   setWsConnected: (wsConnected) => set({ wsConnected }),
 
-  setWorkspaceInfo: (workspaceInfo) => set({ workspaceInfo }),
+  setWorkspaceInfo: (workspaceInfo) =>
+    set({ workspaceInfo: workspaceInfo ? normalizeWorkspaceInfo(workspaceInfo) : null }),
 
   setSessions: (sessions) => set({ sessions }),
 
