@@ -750,3 +750,25 @@ pub trait GraphStore: Send + Sync {
         cutoff_ms: i64,
     ) -> CoreResult<usize>;
 }
+
+/// Summary descriptor of a scheduled trigger managed by a scheduler service.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScheduledTriggerInfo {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    pub next_fire_at_ms: Option<i64>,
+    pub active: bool,
+}
+
+/// Civil-time DST-safe scheduler port.
+#[async_trait]
+pub trait SchedulePort: Send + Sync {
+    async fn list_schedules(&self, scope_id: &str) -> CoreResult<Vec<ScheduledTriggerInfo>>;
+    async fn create_schedule(
+        &self,
+        scope_id: &str,
+        spec: serde_json::Value,
+    ) -> CoreResult<ScheduledTriggerInfo>;
+    async fn cancel_schedule(&self, scope_id: &str, schedule_id: &str) -> CoreResult<bool>;
+}

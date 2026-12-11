@@ -210,7 +210,17 @@ impl PreExecutePolicy for EventBusToolPolicy {
             .await
         {
             Ok(v) => v,
-            Err(_) => return PreToolDecision::Allow,
+            Err(err) => {
+                tracing::error!(
+                    tool = %exec.name,
+                    error = %err,
+                    "tools.pipeline policy intercept failed; denying fail-closed"
+                );
+                return PreToolDecision::Deny {
+                    code: "POLICY_BUS_ERROR".into(),
+                    reason: format!("tool policy evaluation failed: {err}"),
+                };
+            }
         };
 
         if let Some(reason) = res
@@ -346,4 +356,46 @@ pub fn register_tool_host_on_event_bus(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_core::agent::tool_pipeline::{
+        PreExecutePolicy, PreToolDecision, ToolExecutionView,
+    };
+    use agistack_runtime::{EffectStack, RuntimeError};
+
+    #[tokio::test]
+    async fn event_bus_tool_policy_fails_closed_on_interceptor_error() {
+        let bus = HostEventBus::new();
+        let effects = EffectStack::new();
+        bus.intercept(
+            TOPIC_TOOLS_PIPELINE,
+            10,
+            Arc::new(|_env, _next| {
+                Box::pin(async move { Err(RuntimeError::Other("interceptor crash".into())) })
+            }),
+            &effects,
+        );
+
+        let policy = EventBusToolPolicy::new(bus);
+        let view = ToolExecutionView {
+            session_id: "s1".into(),
+            call_id: "c1".into(),
+            root_call_id: "c1".into(),
+            name: "bash".into(),
+            arguments: Arc::new(json!({ "command": "rm -rf /" })),
+            parent_token: None,
+            token: agistack_core::ToolExecutionToken(1),
+        };
+        let decision = policy.evaluate(&view).await;
+        match decision {
+            PreToolDecision::Deny { code, reason } => {
+                assert_eq!(code, "POLICY_BUS_ERROR");
+                assert!(reason.contains("interceptor crash"));
+            }
+            other => panic!("expected fail-closed Deny, got {other:?}"),
+        }
+    }
 }

@@ -202,6 +202,7 @@ impl PluginManager {
         ));
 
         let had_previous = target_dir.exists();
+        let mut cascaded_unloaded = Vec::new();
         if had_previous {
             ctx.report(
                 55,
@@ -215,7 +216,9 @@ impl PluginManager {
                 .plugin_registry()
                 .is_active(&manifest.id)
             {
-                let _ = self.kernel.unload_plugin(&manifest.id, true).await;
+                if let Ok(unloaded) = self.kernel.unload_plugin(&manifest.id, true).await {
+                    cascaded_unloaded = unloaded;
+                }
             }
             std::fs::remove_dir_all(&target_dir)
                 .map_err(|e| format!("clear previous package dir: {e}"))?;
@@ -226,7 +229,9 @@ impl PluginManager {
             .is_active(&manifest.id)
         {
             // Installing a disk package replacing a packaged native_module of the same ID!
-            let _ = self.kernel.unload_plugin(&manifest.id, true).await;
+            if let Ok(unloaded) = self.kernel.unload_plugin(&manifest.id, true).await {
+                cascaded_unloaded = unloaded;
+            }
         }
 
         ctx.report(
@@ -279,6 +284,19 @@ impl PluginManager {
 
         if let Ok(mut guard) = self.packages.write() {
             guard.insert(manifest.id.clone(), pkg_state);
+        }
+        for dep_id in cascaded_unloaded.into_iter().rev() {
+            if dep_id == manifest.id {
+                continue;
+            }
+            if let Err(err) = self.activate_known_plugin(&dep_id).await {
+                tracing::warn!(
+                    plugin = %dep_id,
+                    parent = %manifest.id,
+                    error = %err,
+                    "failed to re-activate cascaded dependent after package install"
+                );
+            }
         }
         if let Ok(mut ledger) = self.ledger.write() {
             let now = Utc::now().timestamp_millis();

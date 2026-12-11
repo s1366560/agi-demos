@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agistack_core::ports::ToolHost;
+use agistack_core::ports::{SchedulePort, ToolHost};
 use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_AGENT_CMD_SEND, TOPIC_PROMPT_ASSEMBLE, TOPIC_SCHEDULE_FIRED,
     TOPIC_TOOLS_CATALOG,
@@ -21,7 +21,7 @@ use agistack_runtime::{
     route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, EventPublishSpec,
     PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec,
     PluginUiRenderer, PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeError,
-    RuntimeResult, SchedulePort, ScopedHostApi, ZeroPrivilegePlugin,
+    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};

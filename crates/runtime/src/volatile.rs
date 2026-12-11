@@ -193,6 +193,13 @@ impl SettingsRegistry {
         Some(redact_value(current.as_ref(), &secrets))
     }
 
+    /// Read the unredacted in-memory value for host-internal secret preservation.
+    pub fn get_raw(&self, namespace: &str) -> Option<Value> {
+        let guard = self.entries.read().ok()?;
+        let entry = guard.get(namespace)?;
+        Some((*entry.cell.get()).clone())
+    }
+
     /// Update a namespace live after JSON Schema and pre-commit validator checks.
     pub fn update(&self, namespace: &str, value: Value) -> Result<(), String> {
         self.update_checked(namespace, value, None).map(|_| ())

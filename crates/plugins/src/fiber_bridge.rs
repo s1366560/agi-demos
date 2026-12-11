@@ -216,7 +216,8 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
                     Arc::clone(&self.ptc),
                     host.settings_cell(),
                 )
-                .map_err(RuntimeError::Other)?,
+                .map_err(RuntimeError::Other)?
+                .with_host(host.clone()),
             );
 
             // 1a. Advertise tools on `tools.catalog` waterfall and handle `tools.invoke.<name>`.
@@ -314,13 +315,16 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
         if let Some(rel) = &self.manifest.assets.skills_dir {
             let dir = self.package_dir.join(rel);
             if dir.is_dir() {
-                let _ = host
+                if let Err(err) = host
                     .events_request(
                         &system,
                         "skills.mount_dir",
                         json!({ "plugin_id": plugin_id, "dir": dir.to_string_lossy() }),
                     )
-                    .await;
+                    .await
+                {
+                    tracing::warn!(plugin = %plugin_id, error = %err, "failed to mount plugin skills directory");
+                }
                 let host_c = host.clone();
                 let pid = plugin_id.clone();
                 host.on_dispose_async(move || async move {
@@ -338,13 +342,16 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
         if let Some(rel) = &self.manifest.assets.workflows_dir {
             let dir = self.package_dir.join(rel);
             if dir.is_dir() {
-                let _ = host
+                if let Err(err) = host
                     .events_request(
                         &system,
                         "workflows.mount_dir",
                         json!({ "plugin_id": plugin_id, "dir": dir.to_string_lossy() }),
                     )
-                    .await;
+                    .await
+                {
+                    tracing::warn!(plugin = %plugin_id, error = %err, "failed to mount plugin workflows directory");
+                }
                 let host_c = host.clone();
                 let pid = plugin_id.clone();
                 host.on_dispose_async(move || async move {
@@ -362,13 +369,16 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
         if let Some(rel) = &self.manifest.assets.rules_dir {
             let dir = self.package_dir.join(rel);
             if dir.is_dir() {
-                let _ = host
+                if let Err(err) = host
                     .events_request(
                         &system,
                         "rules.mount_dir",
                         json!({ "plugin_id": plugin_id, "dir": dir.to_string_lossy() }),
                     )
-                    .await;
+                    .await
+                {
+                    tracing::warn!(plugin = %plugin_id, error = %err, "failed to mount plugin rules directory");
+                }
                 let host_c = host.clone();
                 let pid = plugin_id.clone();
                 host.on_dispose_async(move || async move {
@@ -394,13 +404,16 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
                 .and_then(Value::as_str)
                 .unwrap_or(&plugin_id)
                 .to_string();
-            let _ = host
+            if let Err(err) = host
                 .events_request(
                     &system,
                     "mcp.server.connect",
                     json!({ "plugin_id": plugin_id, "config": cfg }),
                 )
-                .await;
+                .await
+            {
+                tracing::warn!(plugin = %plugin_id, server = %server_name, error = %err, "failed to connect plugin MCP server");
+            }
             let host_c = host.clone();
             host.on_dispose_async(move || async move {
                 let _ = host_c

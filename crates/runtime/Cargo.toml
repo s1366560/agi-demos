@@ -1,13 +1,12 @@
 [package]
 name = "agistack-runtime"
-description = "Wasm32-clean Cordis-inspired microkernel for AGI Stack: Context, Fiber, Scope, reversible EffectStack, async next() Waterfall, Volatile<T>, and 12 typed Capability Seams."
+description = "Wasm32-clean event-driven zero-privilege microkernel for AGI Stack: HostKernel, ScopedHostApi, HostEventBus, HostRouteRegistry, PermissionGrantTable, reversible EffectStack, async next() Waterfall, and Volatile<T>."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agistack-core = { path = "../core" }
 arc-swap.workspace = true
 async-trait.workspace = true
 futures.workspace = true

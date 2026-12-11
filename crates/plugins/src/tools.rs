@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use agistack_core::ports::{CoreError, CoreResult, ToolHost};
 use agistack_core::tool_definition::ToolDefinition;
-use agistack_runtime::CANONICAL_SEAMS;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
@@ -321,23 +320,13 @@ impl PluginToolsHost {
         let rt = self.manager.runtime();
         match scope {
             "services" => {
-                let active = rt.active_seams();
-                let seams: Vec<Value> = CANONICAL_SEAMS
-                    .iter()
-                    .map(|s| {
-                        json!({
-                            "id": s.id,
-                            "purpose": s.purpose,
-                            "active": active.contains(&s.id),
-                        })
-                    })
-                    .collect();
+                let active = rt.active_capabilities();
                 Ok(json!({
                     "scope": "services",
-                    "active_seams": active,
-                    "canonical_seams": seams,
+                    "active_capabilities": active,
                     "handled_event_topics": kernel.events().handled_topics(),
                     "registered_routes": kernel.routes().list(),
+                    "dependency_edges": rt.dependency_edges(),
                 }))
             }
             "plugins" => Ok(json!({

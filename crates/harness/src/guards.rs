@@ -234,7 +234,7 @@ impl PreExecutePolicy for PermissionPresetPolicy {
         match current {
             PermissionPreset::FullAccess => PreToolDecision::Allow,
             PermissionPreset::ReadOnly => {
-                if MUTATING_TOOLS.contains(&exec.name.as_str()) {
+                if is_mutating_tool(&exec.name) {
                     PreToolDecision::Deny {
                         code: "PERMISSION_READ_ONLY".into(),
                         reason: format!(
@@ -247,7 +247,7 @@ impl PreExecutePolicy for PermissionPresetPolicy {
                 }
             }
             PermissionPreset::WorkspaceWrite => {
-                if ELEVATED_TOOLS.contains(&exec.name.as_str()) {
+                if is_elevated_tool(&exec.name) {
                     if self.ledger.is_granted_and_consume(
                         &exec.session_id,
                         &exec.name,
@@ -280,6 +280,45 @@ impl PreExecutePolicy for PermissionPresetPolicy {
             }
         }
     }
+}
+
+const READ_ONLY_EXTERNAL_TOOLS: &[&str] = &[
+    "browser_list_tabs",
+    "browser_snapshot",
+    "browser_screenshot",
+    "browser_console_logs",
+    "browser_read",
+    "computer_observe",
+    "computer_screenshot",
+    "computer_list_windows",
+    "computer_status",
+];
+
+fn is_mutating_tool(name: &str) -> bool {
+    if MUTATING_TOOLS.contains(&name) {
+        return true;
+    }
+    if let Some(stripped) = name.strip_prefix("mcp__") {
+        // Check if the underlying MCP tool name (after `mcp__<server>__`) is explicitly read-only.
+        let tool_part = stripped
+            .split_once("__")
+            .map(|(_, t)| t)
+            .unwrap_or(stripped);
+        return !READ_ONLY_EXTERNAL_TOOLS.contains(&tool_part);
+    }
+    (name.starts_with("browser_") || name.starts_with("computer_"))
+        && !READ_ONLY_EXTERNAL_TOOLS.contains(&name)
+}
+
+fn is_elevated_tool(name: &str) -> bool {
+    if ELEVATED_TOOLS.contains(&name) {
+        return true;
+    }
+    if name.starts_with("mcp__") {
+        return is_mutating_tool(name);
+    }
+    (name.starts_with("browser_") || name.starts_with("computer_"))
+        && !READ_ONLY_EXTERNAL_TOOLS.contains(&name)
 }
 
 /// Async around-execute timeout middleware driven by a live `Volatile<u64>` budget.
@@ -472,5 +511,98 @@ mod tests {
             .await;
         assert_eq!(r2.content.len(), 2);
         assert!(format!("{:?}", r2.content[1]).contains("system-reminder"));
+    }
+
+    #[tokio::test]
+    async fn permission_preset_gates_mutating_mcp_browser_and_cua_tools() {
+        struct PrefixHost;
+        #[async_trait]
+        impl ToolHost for PrefixHost {
+            fn list_tools(&self) -> Vec<String> {
+                vec![
+                    "mcp__demo__exec".into(),
+                    "browser_click".into(),
+                    "browser_screenshot".into(),
+                    "computer_click".into(),
+                    "computer_observe".into(),
+                ]
+            }
+            async fn call(&self, tool: &str, _input: &str) -> CoreResult<String> {
+                Ok(format!("ran:{tool}"))
+            }
+        }
+
+        let preset = Arc::new(Volatile::new(PermissionPreset::ReadOnly));
+        let ledger = ApprovalLedger::new();
+        let mut pipe = ToolExecutionPipeline::new(SpillPolicyConfig::default());
+        pipe.add_pre_policy(Arc::new(PermissionPresetPolicy::new(
+            Arc::clone(&preset),
+            ledger.clone(),
+        )));
+
+        let step = ToolStep::from_definitions(
+            vec![
+                ToolDefinition::new("mcp__demo__exec", "mcp exec", json!({})),
+                ToolDefinition::new("browser_click", "click", json!({})),
+                ToolDefinition::new("browser_screenshot", "shot", json!({})),
+                ToolDefinition::new("computer_click", "cua click", json!({})),
+                ToolDefinition::new("computer_observe", "cua observe", json!({})),
+            ],
+            &["browser_screenshot", "computer_observe"],
+        );
+
+        for blocked in ["mcp__demo__exec", "browser_click", "computer_click"] {
+            let call = ToolCallSpec {
+                call_id: format!("c-{blocked}"),
+                name: blocked.into(),
+                raw_arguments: "{}".into(),
+            };
+            let out = pipe
+                .execute_call("s-ro", &call, &step, &PrefixHost, None, None)
+                .await;
+            assert!(
+                out.is_error,
+                "{blocked} MUST be denied under ReadOnly preset"
+            );
+            assert_eq!(
+                out.error.as_ref().map(|e| e.code.as_str()),
+                Some("PERMISSION_READ_ONLY")
+            );
+        }
+
+        for allowed in ["browser_screenshot", "computer_observe"] {
+            let call = ToolCallSpec {
+                call_id: format!("c-{allowed}"),
+                name: allowed.into(),
+                raw_arguments: "{}".into(),
+            };
+            let out = pipe
+                .execute_call("s-ro", &call, &step, &PrefixHost, None, None)
+                .await;
+            assert!(
+                !out.is_error,
+                "read-only {allowed} should succeed under ReadOnly preset"
+            );
+        }
+
+        preset.set(PermissionPreset::WorkspaceWrite);
+        for gated in ["mcp__demo__exec", "browser_click", "computer_click"] {
+            let call = ToolCallSpec {
+                call_id: format!("c-ww-{gated}"),
+                name: gated.into(),
+                raw_arguments: "{}".into(),
+            };
+            let out = pipe
+                .execute_call("s-ww", &call, &step, &PrefixHost, None, None)
+                .await;
+            assert!(
+                out.is_error,
+                "{gated} MUST require approval under WorkspaceWrite"
+            );
+            assert_eq!(
+                out.error.as_ref().map(|e| e.code.as_str()),
+                Some("APPROVAL_REQUIRED")
+            );
+        }
     }
 }

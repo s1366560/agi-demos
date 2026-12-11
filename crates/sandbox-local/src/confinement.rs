@@ -135,14 +135,18 @@ pub fn build_macos_seatbelt_profile(policy: &SandboxPolicy) -> String {
 }
 
 /// Probe whether Linux Bubblewrap (`bwrap`) is installed and permitted by the kernel.
+/// Cached process-wide via `OnceLock` so tool invocations never block async threads.
 #[cfg(target_os = "linux")]
 pub fn probe_bwrap_available() -> bool {
-    std::process::Command::new("bwrap")
-        .args(["--ro-bind", "/", "/", "--", "/bin/true"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        std::process::Command::new("bwrap")
+            .args(["--ro-bind", "/", "/", "--", "/bin/true"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
 }
 
 #[cfg(not(target_os = "linux"))]

@@ -26,7 +26,7 @@ use agistack_plugins::{
     PluginTaskStatus, PluginToolsFactory,
 };
 use agistack_ptc_wasm::WasmtimePtcRuntime;
-use agistack_runtime::{HostKernel, PrincipalContext, PtcSeam, SessionSeam};
+use agistack_runtime::{HostKernel, PrincipalContext};
 use agistack_storage_sqlite::SqliteStore;
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -108,14 +108,6 @@ async fn build_harness_and_pm(
     let ptc = Arc::new(WasmtimePtcRuntime::new());
 
     let kernel = HostKernel::new("snapshot-test");
-    kernel
-        .context()
-        .provide::<SessionSeam>(Arc::clone(&sessions))
-        .unwrap();
-    kernel
-        .context()
-        .provide::<PtcSeam>(Arc::clone(&ptc) as Arc<dyn PtcRuntimePort>)
-        .unwrap();
 
     let cfg = HarnessConfig {
         default_permission_preset: permission_preset,

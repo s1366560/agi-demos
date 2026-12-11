@@ -129,6 +129,28 @@ pub struct ApiState {
     /// When true in cloud mode, enforces signed HMAC session tokens or `as_sk_` API keys.
     pub require_auth: bool,
     pub jwt_secret: Vec<u8>,
+    /// Allowed CORS origins (from profile config). Empty restricts to local loopback origins.
+    pub cors_origins: Vec<String>,
+}
+
+fn ephemeral_csprng_secret() -> Vec<u8> {
+    let mut key = Vec::with_capacity(32);
+    key.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    key.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    key
+}
+
+fn constant_time_str_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 impl ApiState {
@@ -146,7 +168,8 @@ impl ApiState {
             ws_registry: HostWsRegistry::new(),
             ipc_secret: None,
             require_auth: false,
-            jwt_secret: b"agistack-dev-signing-secret-change-me".to_vec(),
+            jwt_secret: ephemeral_csprng_secret(),
+            cors_origins: Vec::new(),
         }
     }
 
@@ -170,6 +193,11 @@ impl ApiState {
         self
     }
 
+    pub fn with_cors_origins(mut self, origins: Vec<String>) -> Self {
+        self.cors_origins = origins;
+        self
+    }
+
     /// Resolve authenticated [`PrincipalContext`] from Desktop IPC secret, Cloud JWT,
     /// or `as_sk_` API key (failing closed when credentials are required and invalid).
     pub fn resolve_principal(
@@ -184,11 +212,15 @@ impl ApiState {
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(str::trim);
 
-        // 1. Desktop one-shot CSPRNG IPC secret enforcement.
+        // 1. Desktop one-shot CSPRNG IPC secret enforcement (constant-time comparison).
         if let Some(expected) = &self.ipc_secret {
-            let valid = bearer == Some(expected.as_str())
-                || ipc_header.map(str::trim) == Some(expected.as_str())
-                || query_token.map(str::trim) == Some(expected.as_str());
+            let valid = bearer.is_some_and(|v| constant_time_str_eq(v, expected))
+                || ipc_header
+                    .map(str::trim)
+                    .is_some_and(|v| constant_time_str_eq(v, expected))
+                || query_token
+                    .map(str::trim)
+                    .is_some_and(|v| constant_time_str_eq(v, expected));
             return if valid {
                 Some(PrincipalContext::local_desktop())
             } else {
@@ -248,8 +280,13 @@ impl ApiState {
             }
         }
 
-        // 3. Public bootstrap endpoints exempt from Cloud bearer enforcement.
-        if path == "/auth/login" || path == "/profile" || path.ends_with("/auth/login") {
+        // 3. Strictly scoped Host bootstrap endpoints exempt from Cloud bearer enforcement
+        // (never matches arbitrary plugin routes ending with `/auth/login`).
+        if path == "/auth/login"
+            || path == "/api/v1/auth/login"
+            || path == "/profile"
+            || path == "/api/v1/profile"
+        {
             return Some(PrincipalContext::anonymous("default"));
         }
 

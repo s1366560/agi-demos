@@ -27,7 +27,7 @@ pub struct PluginDiagnosticsReport {
     pub profile_dir_writable: bool,
     pub wasm_ptc_ready: bool,
     pub active_fibers_count: usize,
-    pub active_seams_count: usize,
+    pub active_capabilities_count: usize,
     pub installed_packages_count: usize,
     pub enabled_indexes_count: usize,
     pub pending_restarts: Vec<PendingRestartItem>,

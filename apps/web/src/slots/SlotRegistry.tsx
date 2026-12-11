@@ -186,6 +186,20 @@ export class SlotEntryBoundary extends React.Component<SlotBoundaryProps, SlotBo
   }
 }
 
+function SlotRenderInvoker<P>({
+  entry,
+  props,
+  next,
+  children,
+}: {
+  entry: SlotContribution<unknown>;
+  props: P;
+  next?: (overrideProps?: unknown) => React.ReactNode;
+  children?: React.ReactNode;
+}): React.ReactNode {
+  return entry.render(props, next, children);
+}
+
 function IsolatedSlotEntry<P>({
   entry,
   props,
@@ -199,10 +213,11 @@ function IsolatedSlotEntry<P>({
   children?: React.ReactNode;
   onAbdicate: (entryId: string) => void;
 }): React.JSX.Element {
-  const Inner = (): React.ReactNode => entry.render(props, next, children);
   return (
     <SlotEntryBoundary entryId={entry.id} onAbdicate={onAbdicate}>
-      <Inner />
+      <SlotRenderInvoker entry={entry} props={props} next={next}>
+        {children}
+      </SlotRenderInvoker>
     </SlotEntryBoundary>
   );
 }

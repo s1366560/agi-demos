@@ -300,14 +300,21 @@ fn default_fetch_bytes() -> usize {
 fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
-                || (v4.octets()[0] == 169 && v4.octets()[1] == 254)
+                || (a == 169 && b == 254)
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 192 && b == 0)
+                || (a == 198 && (b == 18 || b == 19))
         }
         IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_ip(IpAddr::V4(v4));
+            }
             v6.is_loopback()
                 || v6.is_unspecified()
                 || (v6.segments()[0] & 0xfe00) == 0xfc00
@@ -316,7 +323,8 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Fetch a public HTTP/HTTPS URL while denying SSRF targets (loopback, RFC1918, metadata IPs).
+/// Fetch a public HTTP/HTTPS URL while denying SSRF targets (loopback, RFC1918,
+/// IPv4-mapped IPv6, CGNAT, metadata IPs, DNS rebinding) and streaming with a hard byte cap.
 pub async fn tool_web_fetch(input_json: &str) -> CoreResult<String> {
     let args: WebFetchArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid web_fetch args: {e}")))?;
@@ -330,7 +338,8 @@ pub async fn tool_web_fetch(input_json: &str) -> CoreResult<String> {
     let host = parsed
         .host_str()
         .ok_or_else(|| CoreError::Tool("URL missing host".into()))?;
-    let lower_host = host.to_ascii_lowercase();
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    let lower_host = host_unbracketed.to_ascii_lowercase();
     if lower_host == "localhost"
         || lower_host.ends_with(".localhost")
         || lower_host.ends_with(".internal")
@@ -340,7 +349,7 @@ pub async fn tool_web_fetch(input_json: &str) -> CoreResult<String> {
             "SSRF_DENIED: private or loopback host '{host}' blocked"
         )));
     }
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
         if is_blocked_ip(ip) {
             return Err(CoreError::Tool(format!(
                 "SSRF_DENIED: private or loopback IP '{ip}' blocked"
@@ -348,41 +357,62 @@ pub async fn tool_web_fetch(input_json: &str) -> CoreResult<String> {
         }
     }
     let port = parsed.port_or_known_default().unwrap_or(80);
-    if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
-        for addr in addrs {
-            if is_blocked_ip(addr.ip()) {
-                return Err(CoreError::Tool(format!(
-                    "SSRF_DENIED: host '{host}' resolved to blocked IP {}",
-                    addr.ip()
-                )));
-            }
+    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host_unbracketed, port))
+        .await
+        .map_err(|e| CoreError::Tool(format!("SSRF_DENIED: DNS lookup failed for '{host}': {e}")))?
+        .collect();
+    if resolved.is_empty() {
+        return Err(CoreError::Tool(format!(
+            "SSRF_DENIED: host '{host}' resolved to no addresses"
+        )));
+    }
+    for addr in &resolved {
+        if is_blocked_ip(addr.ip()) {
+            return Err(CoreError::Tool(format!(
+                "SSRF_DENIED: host '{host}' resolved to blocked IP {}",
+                addr.ip()
+            )));
         }
     }
 
-    let client = reqwest::Client::builder()
+    // Pin verified resolved addresses to defeat DNS rebinding TOCTOU.
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::none());
+    if host_unbracketed.parse::<IpAddr>().is_err() {
+        builder = builder.resolve_to_addrs(host_unbracketed, &resolved);
+    }
+    let client = builder
         .build()
         .map_err(|e| CoreError::Tool(e.to_string()))?;
 
-    let resp = client
+    let mut resp = client
         .get(parsed)
         .send()
         .await
         .map_err(|e| CoreError::Tool(format!("web_fetch failed: {e}")))?;
     let status = resp.status().as_u16();
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| CoreError::Tool(e.to_string()))?;
     let cap = args.max_bytes.clamp(1024, 256 * 1024);
-    let truncated = bytes.len() > cap;
-    let slice = if truncated { &bytes[..cap] } else { &bytes[..] };
+    let mut buf = Vec::with_capacity(cap.min(64 * 1024));
+    let mut truncated = false;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| CoreError::Tool(e.to_string()))?
+    {
+        let remaining = cap.saturating_sub(buf.len());
+        if chunk.len() > remaining {
+            buf.extend_from_slice(&chunk[..remaining]);
+            truncated = true;
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
     Ok(json!({
         "url": args.url,
         "status": status,
         "truncated": truncated,
-        "body": String::from_utf8_lossy(slice),
+        "body": String::from_utf8_lossy(&buf),
     })
     .to_string())
 }
@@ -396,7 +426,12 @@ mod tests {
         for bad in [
             "http://127.0.0.1:8000/health",
             "http://localhost:8000/secret",
+            "http://[::1]:8000/secret",
+            "http://[::ffff:127.0.0.1]:8000/secret",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://100.64.0.1/internal",
             "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
             "file:///etc/passwd",
         ] {
             let err = tool_web_fetch(&json!({ "url": bad }).to_string())

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { useSessionStore } from '@/stores/sessionStore';
+import { mergeHydratedEvents, useSessionStore } from '@/stores/sessionStore';
 
 import type { ServerWireFrame } from '@/generated/ServerWireFrame';
 
@@ -395,5 +395,35 @@ describe('sessionStore', () => {
     });
     expect(useSessionStore.getState().resolvingApprovalsBySession['s-order']).toBeUndefined();
     expect(useSessionStore.getState().pendingInputsBySession['s-order']).toHaveLength(1);
+  });
+
+  it('mergeHydratedEvents preserves live events newer than hydrated snapshot regardless of array length', () => {
+    const incoming = [0, 1, 2, 3, 4].map((seq) => ({
+      seq,
+      timestamp_ms: 1000 + seq,
+      event_type: 'user_message',
+      text: `msg-${seq}`,
+      payload: { type: 'user_message' },
+    }));
+    const existingLive = [
+      {
+        seq: 5,
+        timestamp_ms: 1005,
+        event_type: 'assistant_message',
+        text: 'live-5',
+        payload: { type: 'assistant_message' },
+      },
+      {
+        seq: 6,
+        timestamp_ms: 1006,
+        event_type: 'turn_end',
+        text: null,
+        payload: { type: 'turn_end' },
+      },
+    ];
+
+    const merged = mergeHydratedEvents(existingLive, incoming);
+    expect(merged.map((e) => e.seq)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(merged[5].text).toBe('live-5');
   });
 });

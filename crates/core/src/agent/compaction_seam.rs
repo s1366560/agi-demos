@@ -28,6 +28,16 @@ use crate::ports::{Clock, CoreError, CoreResult};
 /// Deterministic token estimator used to drive compaction pressure & recovery.
 pub trait TokenMeterPort: Send + Sync {
     fn estimate_messages(&self, messages: &[DerivedModelMessage]) -> u64;
+
+    /// Calibrate this meter against provider-reported usage for the exact
+    /// surface ending at `as_of_seq`. Deterministic meters may ignore this.
+    fn record_surface_usage(
+        &self,
+        _as_of_seq: SessionSeq,
+        _total_context_tokens: u64,
+        _surface_messages: &[DerivedModelMessage],
+    ) {
+    }
 }
 
 /// Portable, deterministic 4-bytes-per-token estimator matching `compaction.rs`.
@@ -73,11 +83,12 @@ impl TokenMeterPort for CharEstimateTokenMeter {
 }
 
 /// Provider-usage-anchored token meter: anchors on the latest provider-reported
-/// `(prompt_tokens + completion_tokens)` at `anchor_seq` and adds deterministic
-/// character estimates only for surface messages appended after `anchor_seq`.
+/// `(prompt_tokens + completion_tokens)` at `anchor_seq` and applies signed
+/// heuristic deltas relative to the anchored surface so both subsequent appends
+/// and Stage-1 spills/image offloads adjust the token estimate accurately.
 #[derive(Debug, Default)]
 pub struct AnchoredTokenMeter {
-    anchor: std::sync::RwLock<Option<(SessionSeq, u64)>>,
+    anchor: std::sync::RwLock<Option<(SessionSeq, u64, Option<u64>)>>,
 }
 
 impl AnchoredTokenMeter {
@@ -87,7 +98,19 @@ impl AnchoredTokenMeter {
 
     pub fn record_provider_usage(&self, as_of_seq: SessionSeq, total_context_tokens: u64) {
         if let Ok(mut guard) = self.anchor.write() {
-            *guard = Some((as_of_seq, total_context_tokens));
+            *guard = Some((as_of_seq, total_context_tokens, None));
+        }
+    }
+
+    pub fn record_provider_usage_for_surface(
+        &self,
+        as_of_seq: SessionSeq,
+        total_context_tokens: u64,
+        surface_messages: &[DerivedModelMessage],
+    ) {
+        let heuristic_total = CharEstimateTokenMeter.estimate_messages(surface_messages);
+        if let Ok(mut guard) = self.anchor.write() {
+            *guard = Some((as_of_seq, total_context_tokens, Some(heuristic_total)));
         }
     }
 }
@@ -95,21 +118,38 @@ impl AnchoredTokenMeter {
 impl TokenMeterPort for AnchoredTokenMeter {
     fn estimate_messages(&self, messages: &[DerivedModelMessage]) -> u64 {
         let fallback = CharEstimateTokenMeter;
+        if messages.is_empty() {
+            return 0;
+        }
         let anchor = self.anchor.read().ok().and_then(|g| *g);
-        let Some((anchor_seq, anchor_tokens)) = anchor else {
+        let Some((anchor_seq, anchor_tokens, anchor_heuristic_total)) = anchor else {
             return fallback.estimate_messages(messages);
         };
-        if messages.iter().any(|m| m.seq == anchor_seq) {
+        if !messages.iter().any(|m| m.seq == anchor_seq) {
+            // Surface was compacted past the anchor; fall back to full char estimate.
+            return fallback.estimate_messages(messages);
+        }
+        if let Some(anchor_est) = anchor_heuristic_total {
+            let curr_est = fallback.estimate_messages(messages);
+            let adjusted = (anchor_tokens as i128) + (curr_est as i128 - anchor_est as i128);
+            adjusted.max(1) as u64
+        } else {
             let tail: Vec<DerivedModelMessage> = messages
                 .iter()
                 .filter(|m| m.seq > anchor_seq)
                 .cloned()
                 .collect();
             anchor_tokens.saturating_add(fallback.estimate_messages(&tail))
-        } else {
-            // Surface was compacted past the anchor; fall back to full char estimate.
-            fallback.estimate_messages(messages)
         }
+    }
+
+    fn record_surface_usage(
+        &self,
+        as_of_seq: SessionSeq,
+        total_context_tokens: u64,
+        surface_messages: &[DerivedModelMessage],
+    ) {
+        self.record_provider_usage_for_surface(as_of_seq, total_context_tokens, surface_messages);
     }
 }
 
@@ -204,6 +244,9 @@ impl CompactionSummarizerPort for ExtractiveCompactionSummarizer {
     async fn summarize(&self, messages: &[DerivedModelMessage]) -> CoreResult<String> {
         let mut lines = Vec::new();
         for msg in messages {
+            if msg.role == crate::agent::session::DerivedRole::System {
+                continue;
+            }
             let role = format!("{:?}", msg.role).to_lowercase();
             let snippet: String = msg
                 .content
@@ -232,13 +275,15 @@ impl CompactionSummarizerPort for ExtractiveCompactionSummarizer {
 
 /// Prefix-reusing LLM compaction summarizer (DSH `summarizer.ts` pattern).
 ///
-/// Reuses the exact preceding conversation prefix and appends a single trailing
+/// Reuses the exact preceding conversation prefix (including leading
+/// `SystemMessage` and declared `ToolDefinition`s) and appends a single trailing
 /// summarization instruction with prompt cache hints so providers hit KV cache
 /// rather than re-prefilling the entire compacted span. Falls back cleanly to
 /// [`ExtractiveCompactionSummarizer`] if the model returns empty text.
 pub struct PrefixReusingLlmSummarizer {
     pub model: Arc<dyn crate::agent::loop_driver::SurfaceModelPort>,
     pub header: crate::agent::session::EpochHeader,
+    pub tools: Vec<crate::tool_definition::ToolDefinition>,
 }
 
 #[async_trait]
@@ -260,14 +305,17 @@ impl CompactionSummarizerPort for PrefixReusingLlmSummarizer {
             is_error: false,
         });
 
+        let mut cache_hints = vec![CacheControlHint::SystemPrefix];
+        if !self.tools.is_empty() {
+            cache_hints.push(CacheControlHint::ToolDefinitions);
+        }
+        cache_hints.push(CacheControlHint::LastUserTurn);
+
         let req = ModelStepRequest {
             header: &self.header,
             messages: &prompt_messages,
-            tools: &[],
-            cache_hints: vec![
-                CacheControlHint::SystemPrefix,
-                CacheControlHint::LastUserTurn,
-            ],
+            tools: &self.tools,
+            cache_hints,
             turn: 0,
             step: 0,
         };
@@ -425,16 +473,22 @@ impl CompactionSeam {
             });
         }
 
-        let stage1 = self.run_stage1(session, journal, timestamp_ms).await?;
+        let stage1 = self
+            .run_stage1(session, journal, timestamp_ms, force_overflow)
+            .await?;
         let stage1_advanced = stage1.spilled_tool_results > 0 || stage1.offloaded_images > 0;
 
         let need_stage2 =
             stage1.tokens_after > self.policy.target_tokens || (force_overflow && !stage1_advanced);
         let mut stage2_outcome = None;
         if need_stage2 {
-            if let Some((start_seq, end_seq)) =
-                select_balanced_compaction_span(session, self.policy.protect_recent_nodes)
-            {
+            let span = select_balanced_compaction_span(session, self.policy.protect_recent_nodes)
+                .or_else(|| {
+                    force_overflow
+                        .then(|| select_balanced_compaction_span(session, 1))
+                        .flatten()
+                });
+            if let Some((start_seq, end_seq)) = span {
                 journal.flush_pending(session).await?;
                 let compaction_id = format!("cmp-t{}-s{}", turn.unwrap_or(0), session.next_seq());
                 let outcome = compact_balanced_region(
@@ -472,15 +526,56 @@ impl CompactionSeam {
         session: &mut SessionLog,
         journal: &SyncedSessionJournal,
         timestamp_ms: u64,
+        force_overflow: bool,
     ) -> CoreResult<Stage1Report> {
         let tokens_before = self.measure_active_tokens(session);
         let nodes = session.surface().nodes().to_vec();
         let prune_limit = nodes.len().saturating_sub(self.policy.protect_recent_nodes);
-        let candidates = &nodes[..prune_limit];
 
+        let mut visited: BTreeSet<SessionSeq> = BTreeSet::new();
+        let (mut spilled_tool_results, mut offloaded_images) = self
+            .prune_stage1_slice(
+                &nodes[..prune_limit],
+                &mut visited,
+                session,
+                journal,
+                timestamp_ms,
+            )
+            .await?;
+
+        if force_overflow && spilled_tool_results == 0 && offloaded_images == 0 {
+            let (tail_spills, tail_images) = self
+                .prune_stage1_slice(
+                    &nodes[prune_limit..],
+                    &mut visited,
+                    session,
+                    journal,
+                    timestamp_ms,
+                )
+                .await?;
+            spilled_tool_results += tail_spills;
+            offloaded_images += tail_images;
+        }
+
+        let tokens_after = self.measure_active_tokens(session);
+        Ok(Stage1Report {
+            spilled_tool_results,
+            offloaded_images,
+            tokens_before,
+            tokens_after,
+        })
+    }
+
+    async fn prune_stage1_slice(
+        &self,
+        candidates: &[SessionSeq],
+        visited: &mut BTreeSet<SessionSeq>,
+        session: &mut SessionLog,
+        journal: &SyncedSessionJournal,
+        timestamp_ms: u64,
+    ) -> CoreResult<(usize, usize)> {
         let mut spilled_tool_results = 0usize;
         let mut offloaded_images = 0usize;
-        let mut visited: BTreeSet<SessionSeq> = BTreeSet::new();
 
         for &seq in candidates {
             if !visited.insert(seq) {
@@ -489,6 +584,7 @@ impl CompactionSeam {
             let Some(event) = session.event(seq).cloned() else {
                 continue;
             };
+            let mut active_seq = seq;
 
             if let Some(spills) = &self.spills {
                 if let SessionEventPayload::ToolResult { content, .. } = &event.payload {
@@ -496,12 +592,12 @@ impl CompactionSeam {
                         if let ContentBlock::Text { text } = block {
                             if text.len() > self.policy.stage1_inline_bytes {
                                 journal.flush_pending(session).await?;
-                                if spill_tool_result(
+                                if let Some(receipt) = spill_tool_result(
                                     session,
                                     journal.store(),
                                     spills.as_ref(),
                                     ToolResultSpillRequest {
-                                        target_seq: seq,
+                                        target_seq: active_seq,
                                         text_block: block_idx,
                                         inline_bytes: self.policy.stage1_inline_bytes,
                                         timestamp_ms,
@@ -509,8 +605,8 @@ impl CompactionSeam {
                                     },
                                 )
                                 .await?
-                                .is_some()
                                 {
+                                    active_seq = receipt.replacement_seq;
                                     journal.advance_to(session.events().len());
                                     spilled_tool_results += 1;
                                 }
@@ -521,11 +617,12 @@ impl CompactionSeam {
             }
 
             if let Some(authority) = &self.image_authority {
+                let active_event = session.event(active_seq).cloned().unwrap_or(event);
                 let mut image_indexes = Vec::new();
                 let mut img_idx = 0usize;
-                for block in event.payload.content_blocks() {
+                for block in active_event.payload.content_blocks() {
                     if let ContentBlock::ImageRef { offloaded, .. } = block {
-                        if !*offloaded && !session.image_is_offloaded(seq, img_idx) {
+                        if !*offloaded && !session.image_is_offloaded(active_seq, img_idx) {
                             image_indexes.push(img_idx);
                         }
                         img_idx += 1;
@@ -538,7 +635,7 @@ impl CompactionSeam {
                         journal.store(),
                         authority.as_ref(),
                         ImageOffloadRequest {
-                            target_seq: seq,
+                            target_seq: active_seq,
                             image_indexes: &image_indexes,
                             timestamp_ms,
                             generation_digest: &self.generation_digest,
@@ -554,13 +651,7 @@ impl CompactionSeam {
             }
         }
 
-        let tokens_after = self.measure_active_tokens(session);
-        Ok(Stage1Report {
-            spilled_tool_results,
-            offloaded_images,
-            tokens_before,
-            tokens_after,
-        })
+        Ok((spilled_tool_results, offloaded_images))
     }
 }
 
@@ -615,6 +706,32 @@ impl<H: LoopHookPort> LoopHookPort for CompactionLoopHook<H> {
 
     fn on_stream_frame(&self, frame: &AssistantStreamFrame) {
         self.inner.on_stream_frame(frame);
+    }
+
+    async fn on_after_model(
+        &self,
+        session: &mut SessionLog,
+        turn: u32,
+        step: u32,
+    ) -> CoreResult<()> {
+        if let Some((seq, total_tokens)) = session.surface().nodes().iter().rev().find_map(|&seq| {
+            let ev = session.event(seq)?;
+            if let SessionEventPayload::AssistantMessage { usage: Some(u), .. } = &ev.payload {
+                let total = u.prompt_tokens.saturating_add(u.completion_tokens);
+                if total > 0 {
+                    return Some((seq, total));
+                }
+            }
+            None
+        }) {
+            let derived = session.derive_messages();
+            let surface_prefix: Vec<DerivedModelMessage> =
+                derived.into_iter().filter(|m| m.seq <= seq).collect();
+            self.seam
+                .meter
+                .record_surface_usage(seq, total_tokens, &surface_prefix);
+        }
+        self.inner.on_after_model(session, turn, step).await
     }
 
     async fn on_after_tool_batch(
@@ -876,5 +993,292 @@ mod tests {
         let persisted = futures::executor::block_on(store.load_events("s-cmp-seam")).unwrap();
         assert_eq!(persisted.len(), session.events().len());
         assert!(open_compaction(&session).is_none());
+    }
+
+    #[test]
+    fn anchored_token_meter_signed_delta_shrinks_after_stage1_spill_and_handles_multi_block_results(
+    ) {
+        let mut session = SessionLog::new("s-multi-spill");
+        session
+            .append(
+                SessionEventPayload::UserMessage {
+                    message_id: "u1".into(),
+                    content: vec![ContentBlock::Text {
+                        text: "run multi block".into(),
+                    }],
+                    source: MessageSource::User,
+                },
+                1,
+                Some(SurfaceOp::Append),
+                vec![],
+                "gen-1",
+                false,
+            )
+            .unwrap();
+        session
+            .append(
+                SessionEventPayload::AssistantMessage {
+                    turn: 1,
+                    step: 1,
+                    content: vec![],
+                    tool_calls: vec![ToolCallSpec {
+                        call_id: "c1".into(),
+                        name: "bash".into(),
+                        raw_arguments: "{}".into(),
+                    }],
+                    stream: vec![],
+                    usage: Some(TokenUsage {
+                        prompt_tokens: 4_000,
+                        completion_tokens: 200,
+                        cached_tokens: 0,
+                        cache_write_tokens: 0,
+                    }),
+                    interrupted: false,
+                },
+                2,
+                Some(SurfaceOp::Append),
+                vec![],
+                "gen-1",
+                false,
+            )
+            .unwrap();
+        session
+            .append(
+                SessionEventPayload::ToolResult {
+                    turn: 1,
+                    step: 1,
+                    call_id: "c1".into(),
+                    is_error: false,
+                    content: vec![
+                        ContentBlock::Text {
+                            text: "stdout line\n".repeat(120),
+                        },
+                        ContentBlock::Text {
+                            text: "stderr line\n".repeat(120),
+                        },
+                    ],
+                    error: None,
+                    meta: None,
+                },
+                3,
+                Some(SurfaceOp::Append),
+                vec![],
+                "gen-1",
+                false,
+            )
+            .unwrap();
+        session
+            .append(
+                SessionEventPayload::AssistantMessage {
+                    turn: 1,
+                    step: 2,
+                    content: vec![ContentBlock::Text {
+                        text: "done".into(),
+                    }],
+                    tool_calls: vec![],
+                    stream: vec![],
+                    usage: Some(TokenUsage {
+                        prompt_tokens: 8_000,
+                        completion_tokens: 100,
+                        cached_tokens: 0,
+                        cache_write_tokens: 0,
+                    }),
+                    interrupted: false,
+                },
+                4,
+                Some(SurfaceOp::Append),
+                vec![],
+                "gen-1",
+                false,
+            )
+            .unwrap();
+
+        let meter = Arc::new(AnchoredTokenMeter::new());
+        let before_surface = session.derive_messages();
+        meter.record_provider_usage_for_surface(3, 8_100, &before_surface);
+        let tokens_before = meter.estimate_messages(&before_surface);
+        assert_eq!(tokens_before, 8_100);
+
+        let store = Arc::new(MemPersistence::default());
+        let spills = Arc::new(MemSpill::default());
+        let journal = SyncedSessionJournal::new(store.clone(), 0);
+        let seam = CompactionSeam {
+            policy: CompactionPolicy {
+                max_context_tokens: 10_000,
+                pressure_threshold_tokens: 5_000,
+                target_tokens: 7_500,
+                protect_recent_nodes: 1,
+                stage1_inline_bytes: 128,
+            },
+            meter: meter.clone(),
+            summarizer: Arc::new(ExtractiveCompactionSummarizer),
+            spills: Some(spills),
+            image_authority: None,
+            provider: "local".into(),
+            model: "test".into(),
+            generation_digest: "gen-1".into(),
+        };
+
+        let report = futures::executor::block_on(seam.compact_if_needed(
+            &mut session,
+            &journal,
+            Some(1),
+            10,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(
+            report.stage1.spilled_tool_results, 2,
+            "both oversized text blocks must spill sequentially without stale seq error"
+        );
+        assert!(
+            report.stage1.tokens_after < report.stage1.tokens_before,
+            "signed-delta AnchoredTokenMeter must decrease after Stage-1 spill: before={} after={}",
+            report.stage1.tokens_before,
+            report.stage1.tokens_after
+        );
+    }
+
+    #[test]
+    fn prefix_reusing_llm_summarizer_receives_system_prompt_and_tool_definitions() {
+        use crate::agent::loop_driver::{ModelStepOutput, ModelStepRequest, SurfaceModelPort};
+        use crate::agent::session::{DerivedRole, EpochHeader, StopReason};
+        use crate::tool_definition::ToolDefinition;
+
+        struct CapturingModel {
+            saw_system: std::sync::atomic::AtomicBool,
+            saw_tools: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl SurfaceModelPort for CapturingModel {
+            async fn generate_step(
+                &self,
+                _header: &EpochHeader,
+                _messages: &[DerivedModelMessage],
+            ) -> CoreResult<ModelStepOutput> {
+                unreachable!("stream_step should be called")
+            }
+
+            async fn stream_step(
+                &self,
+                request: &ModelStepRequest<'_>,
+                _on_frame: &(dyn Fn(crate::agent::session::CompactStreamFrame) + Send + Sync),
+                _cancel: Option<&crate::agent::loop_driver::LoopCancellation>,
+            ) -> CoreResult<ModelStepOutput> {
+                if request
+                    .messages
+                    .first()
+                    .is_some_and(|m| m.role == DerivedRole::System)
+                {
+                    self.saw_system.store(true, Ordering::SeqCst);
+                }
+                self.saw_tools.store(request.tools.len(), Ordering::SeqCst);
+                Ok(ModelStepOutput {
+                    content: vec![ContentBlock::Text {
+                        text: "concise checkpoint".into(),
+                    }],
+                    tool_calls: vec![],
+                    stream: vec![],
+                    usage: None,
+                    stop_reason: Some(StopReason::EndTurn),
+                })
+            }
+        }
+
+        let mut session = SessionLog::new("s-prefix-reuse");
+        session
+            .append(
+                SessionEventPayload::SystemMessage {
+                    turn: 0,
+                    step: 0,
+                    content: vec![ContentBlock::Text {
+                        text: "static system prompt".into(),
+                    }],
+                    source_id: "preset".into(),
+                    reset: false,
+                },
+                1,
+                Some(SurfaceOp::Append),
+                vec![],
+                "gen-1",
+                false,
+            )
+            .unwrap();
+        for i in 0..4 {
+            session
+                .append(
+                    SessionEventPayload::UserMessage {
+                        message_id: format!("u-{i}"),
+                        content: vec![ContentBlock::Text {
+                            text: "payload ".repeat(40),
+                        }],
+                        source: MessageSource::User,
+                    },
+                    2 + i,
+                    Some(SurfaceOp::Append),
+                    vec![],
+                    "gen-1",
+                    false,
+                )
+                .unwrap();
+        }
+
+        let model = Arc::new(CapturingModel {
+            saw_system: std::sync::atomic::AtomicBool::new(false),
+            saw_tools: AtomicUsize::new(0),
+        });
+        let header = EpochHeader {
+            provider: "test".into(),
+            model: "test-model".into(),
+            reasoning_effort: None,
+            max_tokens: Some(256),
+            tool_names: vec!["read".into()],
+        };
+        let summarizer = Arc::new(PrefixReusingLlmSummarizer {
+            model: model.clone(),
+            header,
+            tools: vec![ToolDefinition::new(
+                "read",
+                "read file",
+                serde_json::json!({}),
+            )],
+        });
+
+        let store = Arc::new(MemPersistence::default());
+        let journal = SyncedSessionJournal::new(store, 0);
+        let seam = CompactionSeam {
+            policy: CompactionPolicy {
+                max_context_tokens: 100,
+                pressure_threshold_tokens: 50,
+                target_tokens: 30,
+                protect_recent_nodes: 1,
+                stage1_inline_bytes: 1024,
+            },
+            meter: Arc::new(CharEstimateTokenMeter),
+            summarizer,
+            spills: None,
+            image_authority: None,
+            provider: "test".into(),
+            model: "test-model".into(),
+            generation_digest: "gen-1".into(),
+        };
+
+        let report = futures::executor::block_on(seam.compact_if_needed(
+            &mut session,
+            &journal,
+            Some(1),
+            20,
+            false,
+        ))
+        .unwrap();
+        assert!(report.stage2_outcome.is_some());
+        assert!(
+            model.saw_system.load(Ordering::SeqCst),
+            "PrefixReusingLlmSummarizer must receive leading SystemMessage for KV cache reuse"
+        );
+        assert_eq!(model.saw_tools.load(Ordering::SeqCst), 1);
+        // Leading SystemMessage at seq 0 must remain preserved on active surface.
+        assert_eq!(session.surface().nodes()[0], 0);
     }
 }

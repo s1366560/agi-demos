@@ -35,10 +35,37 @@ const PLAN_BLOCKED_TOOLS: &[&str] = &[
     "run_code",
     "worktree",
     "memory_store",
-    "browser",
-    "cua",
+    "memory_save",
+    "graph_upsert",
     "plugin_manager",
 ];
+
+const PLAN_ALLOWED_EXTERNAL_READ_TOOLS: &[&str] = &[
+    "browser_list_tabs",
+    "browser_snapshot",
+    "browser_screenshot",
+    "browser_console_logs",
+    "browser_read",
+    "computer_observe",
+    "computer_screenshot",
+    "computer_list_windows",
+    "computer_status",
+];
+
+fn is_plan_blocked_tool(tool: &str) -> bool {
+    if PLAN_BLOCKED_TOOLS.contains(&tool) {
+        return true;
+    }
+    if let Some(stripped) = tool.strip_prefix("mcp__") {
+        let bare = stripped
+            .split_once("__")
+            .map(|(_, t)| t)
+            .unwrap_or(stripped);
+        return !PLAN_ALLOWED_EXTERNAL_READ_TOOLS.contains(&bare);
+    }
+    (tool.starts_with("browser_") || tool.starts_with("computer_"))
+        && !PLAN_ALLOWED_EXTERNAL_READ_TOOLS.contains(&tool)
+}
 
 pub struct PlanTodoPlugin {
     plans: PlanService,
@@ -318,9 +345,7 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
                             .get("tool")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        if plans_c.mode(sid) == ExecutionMode::Plan
-                            && PLAN_BLOCKED_TOOLS.contains(&tool)
-                        {
+                        if plans_c.mode(sid) == ExecutionMode::Plan && is_plan_blocked_tool(tool) {
                             env.payload["denied_reason"] = Value::String(format!(
                                 "PLAN_MODE_ACTIVE: tool '{tool}' is blocked in Plan Mode. Call `submit_plan` for approval first."
                             ));

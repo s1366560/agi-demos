@@ -19,7 +19,7 @@ init:
 	pnpm install
 
 build:
-	cargo build -p agistack-host -p agistack-execd
+	cargo build -p agistack-host -p agistack-execd -p agistack-browser-mcp -p agistack-cua-mcp
 	pnpm --filter @agistack/web build
 	pnpm --filter @agistack/desktop build
 

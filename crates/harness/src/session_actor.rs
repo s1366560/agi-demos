@@ -7,18 +7,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
-use agistack_core::agent::compaction::CompactionSummarizerPort;
+use agistack_core::agent::compaction::{
+    close_interrupted_compaction, open_compaction, CompactionRequest, CompactionSummarizerPort,
+};
 use agistack_core::agent::compaction_seam::{
-    AnchoredTokenMeter, CompactionLoopHook, CompactionSeam, ExtractiveCompactionSummarizer,
-    PrefixReusingLlmSummarizer, SyncedSessionJournal,
+    CompactionLoopHook, CompactionSeam, ExtractiveCompactionSummarizer, PrefixReusingLlmSummarizer,
+    SyncedSessionJournal,
 };
 use agistack_core::agent::doom_loop::{CostBudget, SupervisorPort};
 use agistack_core::agent::loop_driver::{
     AgentLoopDriver, LoopCancellation, LoopTurnResult, SurfaceModelPort,
 };
-use agistack_core::agent::projections::{
-    enqueue_session_input, SessionProjectionRegistry, SessionProjectionsSnapshot,
-};
+use agistack_core::agent::projections::{enqueue_session_input, SessionProjectionsSnapshot};
 use agistack_core::agent::ptc::PtcRuntimePort;
 use agistack_core::agent::session::{
     ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionEventPayload,
@@ -114,7 +114,7 @@ pub struct HarnessRuntime {
     pub(crate) event_bus: Option<agistack_runtime::HostEventBus>,
     event_bus_only_tools: bool,
     events_tx: broadcast::Sender<HarnessEvent>,
-    slots: Mutex<BTreeMap<String, Arc<SessionSlot>>>,
+    pub(crate) slots: Mutex<BTreeMap<String, Arc<SessionSlot>>>,
     self_weak: RwLock<Weak<Self>>,
 }
 
@@ -582,7 +582,9 @@ impl HarnessRuntime {
 
     pub async fn snapshot(&self, session_id: &str) -> CoreResult<SessionProjectionsSnapshot> {
         let log = self.load_session(session_id).await?;
-        SessionProjectionRegistry::project(&log)
+        let slot = self.slot_for(session_id).await;
+        let mut reg = slot.projections.lock().await;
+        reg.snapshot(&log)
     }
 
     /// Fork an existing session at its last closed turn boundary using O(1)
@@ -700,27 +702,34 @@ impl HarnessRuntime {
             .await
     }
 
-    /// Enqueue a mid-turn `NextStep` steer message into a session.
+    /// Enqueue a mid-turn `NextStep` steer message into a session without
+    /// deadlocking against an active turn holding `slot.lock`.
     pub async fn steer_message(&self, session_id: &str, text: &str) -> CoreResult<()> {
         let slot = self.slot_for(session_id).await;
-        let _guard = slot.lock.lock().await;
-        let mut session = self.load_session(session_id).await?;
-        let prev_len = session.events().len();
-        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        enqueue_session_input(
-            &mut session,
-            InboxTarget::NextStep,
-            QueuedInput {
-                message_id: format!("steer-{}", Uuid::new_v4()),
-                content: vec![ContentBlock::Text {
-                    text: text.to_string(),
-                }],
-                source: MessageSource::User,
-            },
-            now_ms,
-        )?;
-        self.flush_and_broadcast(session_id, &session, prev_len, prev_len)
-            .await
+        let queued = QueuedInput {
+            message_id: format!("steer-{}", Uuid::new_v4()),
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
+            }],
+            source: MessageSource::User,
+        };
+        let res = match slot.lock.try_lock() {
+            Ok(_guard) => {
+                let mut session = self.load_session(session_id).await?;
+                let prev_len = session.events().len();
+                let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                enqueue_session_input(&mut session, InboxTarget::NextStep, queued, now_ms)?;
+                self.flush_and_broadcast(session_id, &slot, &session, prev_len, prev_len)
+                    .await
+            }
+            Err(_) => {
+                // Active turn owns `slot.lock`; enqueue into the live steer inbox
+                // drained at the next `on_after_model` / `on_after_tool_batch` boundary.
+                slot.pending_steers.lock().await.push(queued);
+                Ok(())
+            }
+        };
+        res
     }
 
     /// Send a user prompt to `session_id` and execute one complete agent turn.
@@ -765,7 +774,13 @@ impl HarnessRuntime {
     ) -> CoreResult<LoopTurnResult> {
         let slot = self.slot_for(session_id).await;
         let _turn_guard = slot.lock.lock().await;
-        self.approvals.clear_pending(session_id);
+        let is_hitl_resolution = matches!(
+            &source,
+            MessageSource::Injected { producer } if producer.starts_with("hitl_resolution|")
+        );
+        if !is_hitl_resolution {
+            self.approvals.clear_pending(session_id);
+        }
 
         let cancel = LoopCancellation::new();
         {
@@ -885,6 +900,47 @@ impl HarnessRuntime {
             .unwrap_or_else(AgentPreset::fallback_default);
 
         let mut session = self.load_session(session_id).await?;
+
+        // Close any stale interrupted compaction left behind by a prior crash
+        // now that this actor owns `slot.lock` exclusively.
+        if let Some(open_id) = open_compaction(&session).map(str::to_owned) {
+            let open_meta = session.iter_events().rev().find_map(|ev| {
+                if let SessionEventPayload::CompactionStart {
+                    compaction_id,
+                    turn,
+                } = &ev.payload
+                {
+                    if compaction_id == &open_id {
+                        return Some((*turn, ev.generation_digest.clone()));
+                    }
+                }
+                None
+            });
+            if let Some((start_turn, gen_digest)) = open_meta {
+                let (provider, model) = self.current_provider_model();
+                let req = CompactionRequest {
+                    id: &open_id,
+                    start_seq: 0,
+                    end_seq: 0,
+                    turn: start_turn,
+                    timestamp_ms: now_ms,
+                    provider: &provider,
+                    model: &model,
+                    generation_digest: &gen_digest,
+                };
+                if let Err(err) =
+                    close_interrupted_compaction(&mut session, self.persistence.as_ref(), req).await
+                {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        compaction_id = %open_id,
+                        error = %err,
+                        "failed to close interrupted compaction marker"
+                    );
+                }
+            }
+        }
+
         let mut persisted_len = session.events().len();
 
         // Write static SystemMessage ONCE at seq 0 for KV-cache prefix stability.
@@ -1137,6 +1193,7 @@ impl HarnessRuntime {
             Arc::new(PrefixReusingLlmSummarizer {
                 model: Arc::clone(&current_model),
                 header: header.clone(),
+                tools: tool_step.definitions(),
             })
         } else {
             Arc::new(ExtractiveCompactionSummarizer)
@@ -1149,7 +1206,8 @@ impl HarnessRuntime {
 
         let compaction_seam = Arc::new(CompactionSeam {
             policy: self.config.compaction.clone(),
-            meter: Arc::new(AnchoredTokenMeter::new()),
+            meter: Arc::clone(&slot.token_meter)
+                as Arc<dyn agistack_core::agent::compaction_seam::TokenMeterPort>,
             summarizer,
             spills: self.spill.clone(),
             image_authority,
@@ -1170,6 +1228,8 @@ impl HarnessRuntime {
             event_bus: self.event_bus.clone(),
             event_bus_only: self.event_bus_only_tools,
             last_reminder_hash: Arc::clone(&slot.last_reminder_hash),
+            pending_steers: Arc::clone(&slot.pending_steers),
+            projections: Arc::clone(&slot.projections),
             composite: Arc::clone(&composite),
             coordination: Arc::clone(&coordination),
         };
@@ -1205,11 +1265,30 @@ impl HarnessRuntime {
             )
             .await;
 
+        // Drain any steer that arrived right as the turn finished so nothing is lost
+        // when `slot.lock` is released.
+        let stragglers: Vec<QueuedInput> = {
+            let mut guard = slot.pending_steers.lock().await;
+            std::mem::take(&mut *guard)
+        };
+        if !stragglers.is_empty() {
+            let end_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            for input in stragglers {
+                let _ = enqueue_session_input(&mut session, InboxTarget::NextStep, input, end_ms);
+            }
+        }
+
         // Sync already-flushed lengths (mid-turn progress/compaction hooks may have flushed) then persist & broadcast tail.
         persisted_len = journal.persisted_len();
         let already_broadcasted = broadcasted_len.swap(session.events().len(), Ordering::SeqCst);
-        self.flush_and_broadcast(session_id, &session, persisted_len, already_broadcasted)
-            .await?;
+        self.flush_and_broadcast(
+            session_id,
+            slot,
+            &session,
+            persisted_len,
+            already_broadcasted,
+        )
+        .await?;
 
         turn_res
     }
@@ -1217,6 +1296,7 @@ impl HarnessRuntime {
     async fn flush_and_broadcast(
         &self,
         session_id: &str,
+        slot: &SessionSlot,
         session: &SessionLog,
         already_persisted: usize,
         already_broadcasted: usize,
@@ -1234,7 +1314,11 @@ impl HarnessRuntime {
                 });
             }
         }
-        if let Ok(snap) = SessionProjectionRegistry::project(session) {
+        let snap_res = {
+            let mut reg = slot.projections.lock().await;
+            reg.snapshot(session)
+        };
+        if let Ok(snap) = snap_res {
             let _ = self.events_tx.send(HarnessEvent::Projection {
                 session_id: session_id.to_string(),
                 snapshot: snap,
@@ -1420,5 +1504,106 @@ mod tests {
             saw_step1_result_before_step2_stream,
             "step 1 ToolResult must be broadcast before step 2 streaming begins"
         );
+    }
+
+    #[tokio::test]
+    async fn live_steer_message_injects_mid_turn_without_deadlocking_slot_lock() {
+        struct SteerableModel {
+            step: AtomicUsize,
+            step1_entered: Arc<tokio::sync::Notify>,
+            release_step1: Arc<tokio::sync::Notify>,
+            saw_steer_in_step2: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        #[async_trait]
+        impl SurfaceModelPort for SteerableModel {
+            async fn generate_step(
+                &self,
+                _header: &EpochHeader,
+                messages: &[DerivedModelMessage],
+            ) -> CoreResult<ModelStepOutput> {
+                let n = self.step.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    self.step1_entered.notify_one();
+                    self.release_step1.notified().await;
+                    Ok(ModelStepOutput {
+                        content: vec![ContentBlock::Text {
+                            text: "step 1 reply".into(),
+                        }],
+                        tool_calls: vec![],
+                        stream: vec![],
+                        usage: Some(TokenUsage {
+                            prompt_tokens: 100,
+                            completion_tokens: 20,
+                            cached_tokens: 0,
+                            cache_write_tokens: 0,
+                        }),
+                        stop_reason: Some(StopReason::EndTurn),
+                    })
+                } else {
+                    let has_steer = messages.iter().any(|m| {
+                        m.content.iter().any(|b| match b {
+                            ContentBlock::Text { text } => text.contains("pivot to rust"),
+                            _ => false,
+                        })
+                    });
+                    self.saw_steer_in_step2.store(has_steer, Ordering::SeqCst);
+                    Ok(ModelStepOutput {
+                        content: vec![ContentBlock::Text {
+                            text: "steered step 2 reply".into(),
+                        }],
+                        tool_calls: vec![],
+                        stream: vec![],
+                        usage: Some(TokenUsage {
+                            prompt_tokens: 140,
+                            completion_tokens: 25,
+                            cached_tokens: 0,
+                            cache_write_tokens: 0,
+                        }),
+                        stop_reason: Some(StopReason::EndTurn),
+                    })
+                }
+            }
+        }
+
+        let step1_entered = Arc::new(tokio::sync::Notify::new());
+        let release_step1 = Arc::new(tokio::sync::Notify::new());
+        let saw_steer = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let model = Arc::new(SteerableModel {
+            step: AtomicUsize::new(0),
+            step1_entered: Arc::clone(&step1_entered),
+            release_step1: Arc::clone(&release_step1),
+            saw_steer_in_step2: Arc::clone(&saw_steer),
+        });
+        let store = Arc::new(InMemorySessionPersistence::new());
+        let cfg = HarnessConfig {
+            use_llm_compaction_summarizer: false,
+            ..HarnessConfig::default()
+        };
+        let harness = Arc::new(HarnessRuntime::new(cfg, store, model));
+
+        let rt_turn = Arc::clone(&harness);
+        let turn_handle =
+            tokio::spawn(async move { rt_turn.send_message("sess-steer-1", "start", None).await });
+
+        step1_entered.notified().await;
+        // Must complete immediately even while turn holds `slot.lock`!
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            harness.steer_message("sess-steer-1", "pivot to rust"),
+        )
+        .await
+        .expect("steer_message must not deadlock against active turn")
+        .unwrap();
+
+        release_step1.notify_one();
+        let res = turn_handle.await.unwrap().unwrap();
+        assert_eq!(res.reason, TurnEndReason::Completed);
+        assert_eq!(res.steps_executed, 2);
+        assert!(
+            saw_steer.load(Ordering::SeqCst),
+            "step 2 must receive the mid-turn steer message"
+        );
+        assert_eq!(res.final_text.as_deref(), Some("steered step 2 reply"));
     }
 }

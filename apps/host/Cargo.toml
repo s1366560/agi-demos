@@ -11,8 +11,6 @@ name = "agistack-host"
 path = "src/main.rs"
 
 [dependencies]
-agistack-adapters-browser = { path = "../../crates/adapters-browser" }
-agistack-adapters-cua = { path = "../../crates/adapters-cua" }
 agistack-api = { path = "../../crates/api" }
 agistack-core = { path = "../../crates/core" }
 agistack-harness = { path = "../../crates/harness" }

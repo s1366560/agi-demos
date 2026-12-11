@@ -497,6 +497,7 @@ impl From<MarketSearchResponse> for MarketSearchResponseDto {
 pub struct CompatibilityExemptionDto {
     pub plugin_id: String,
     pub allowed_version: String,
+    pub host_api_version: String,
     pub reason: String,
     #[ts(type = "number")]
     pub granted_at_ms: i64,
@@ -507,6 +508,7 @@ impl From<CompatibilityExemption> for CompatibilityExemptionDto {
         Self {
             plugin_id: e.plugin_id,
             allowed_version: e.allowed_version,
+            host_api_version: e.host_api_version,
             reason: e.reason,
             granted_at_ms: e.granted_at_ms,
         }
@@ -608,7 +610,7 @@ pub struct PluginDiagnosticsDto {
     pub profile_dir_writable: bool,
     pub wasm_ptc_ready: bool,
     pub active_fibers_count: usize,
-    pub active_seams_count: usize,
+    pub active_capabilities_count: usize,
     pub installed_packages_count: usize,
     pub enabled_indexes_count: usize,
     pub pending_restarts: Vec<PendingRestartItemDto>,
@@ -625,7 +627,7 @@ impl From<PluginDiagnosticsReport> for PluginDiagnosticsDto {
             profile_dir_writable: r.profile_dir_writable,
             wasm_ptc_ready: r.wasm_ptc_ready,
             active_fibers_count: r.active_fibers_count,
-            active_seams_count: r.active_seams_count,
+            active_capabilities_count: r.active_capabilities_count,
             installed_packages_count: r.installed_packages_count,
             enabled_indexes_count: r.enabled_indexes_count,
             pending_restarts: r.pending_restarts.into_iter().map(Into::into).collect(),

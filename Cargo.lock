@@ -133,6 +133,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-browser-mcp"
+version = "0.2.0"
+dependencies = [
+ "agistack-adapters-browser",
+ "agistack-core",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "agistack-core"
 version = "0.2.0"
 dependencies = [
@@ -143,6 +153,17 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "agistack-cua-mcp"
+version = "0.2.0"
+dependencies = [
+ "agistack-adapters-cua",
+ "agistack-core",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -185,8 +206,6 @@ dependencies = [
 name = "agistack-host"
 version = "0.2.0"
 dependencies = [
- "agistack-adapters-browser",
- "agistack-adapters-cua",
  "agistack-api",
  "agistack-core",
  "agistack-harness",
@@ -301,7 +320,6 @@ dependencies = [
 name = "agistack-runtime"
 version = "0.2.0"
 dependencies = [
- "agistack-core",
  "arc-swap",
  "async-trait",
  "futures",

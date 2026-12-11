@@ -49,6 +49,28 @@ pub async fn ws_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, state, principal, query.session_id))
 }
 
+const WS_OUTBOX_CAPACITY: usize = 512;
+const WS_PING_INTERVAL_SECS: u64 = 25;
+const AGENT_WRITE_PERM: &str = "agistack.agent-runtime:write";
+
+fn require_ws_write_perm(
+    state: &ApiState,
+    principal: &PrincipalContext,
+    out_tx: &tokio::sync::mpsc::Sender<ServerWireFrame>,
+) -> bool {
+    if let Err(reason) = state
+        .kernel
+        .permissions()
+        .check_principal_permission(principal, AGENT_WRITE_PERM)
+    {
+        let _ = out_tx.try_send(ServerWireFrame::Error {
+            message: format!("forbidden ({AGENT_WRITE_PERM}): {reason}"),
+        });
+        return false;
+    }
+    true
+}
+
 async fn handle_socket(
     socket: WebSocket,
     state: ApiState,
@@ -61,12 +83,25 @@ async fn handle_socket(
         subscribed.lock().await.insert(sid);
     }
 
-    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<ServerWireFrame>();
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<ServerWireFrame>(WS_OUTBOX_CAPACITY);
     let writer_task = tokio::spawn(async move {
-        while let Some(frame) = out_rx.recv().await {
-            if let Ok(json_text) = serde_json::to_string(&frame) {
-                if sender.send(Message::Text(json_text.into())).await.is_err() {
-                    break;
+        let mut ping_interval =
+            tokio::time::interval(std::time::Duration::from_secs(WS_PING_INTERVAL_SECS));
+        ping_interval.tick().await;
+        loop {
+            tokio::select! {
+                maybe_frame = out_rx.recv() => {
+                    let Some(frame) = maybe_frame else { break; };
+                    if let Ok(json_text) = serde_json::to_string(&frame) {
+                        if sender.send(Message::Text(json_text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                _ = ping_interval.tick() => {
+                    if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
                 }
             }
         }
@@ -77,6 +112,7 @@ async fn handle_socket(
     {
         let sub_for_events = Arc::clone(&subscribed);
         let tx_for_events = out_tx.clone();
+        let require_explicit_sub = state.require_auth;
         state.kernel.events().subscribe(
             "host.ws",
             "wire.*",
@@ -95,12 +131,22 @@ async fn handle_socket(
                         let allowed = match sid {
                             Some(id) => {
                                 let g = sub.lock().await;
-                                g.is_empty() || g.contains(id)
+                                if require_explicit_sub {
+                                    g.contains(id)
+                                } else {
+                                    g.is_empty() || g.contains(id)
+                                }
                             }
                             None => true,
                         };
                         if allowed {
-                            let _ = tx.send(frame);
+                            if let Err(tokio::sync::mpsc::error::TrySendError::Full(_)) =
+                                tx.try_send(frame)
+                            {
+                                tracing::warn!(
+                                    "dropping WS wire frame for slow consumer (outbox full)"
+                                );
+                            }
                         }
                     }
                 })
@@ -116,7 +162,7 @@ async fn handle_socket(
         let cmd: ClientWireCommand = match serde_json::from_str(&text) {
             Ok(c) => c,
             Err(err) => {
-                let _ = out_tx.send(ServerWireFrame::Error {
+                let _ = out_tx.try_send(ServerWireFrame::Error {
                     message: format!("invalid wire command: {err}"),
                 });
                 continue;
@@ -138,7 +184,7 @@ async fn handle_socket(
                     .await;
                 if let Ok(val) = res {
                     if let Ok(frame) = serde_json::from_value::<ServerWireFrame>(val) {
-                        let _ = out_tx.send(frame);
+                        let _ = out_tx.try_send(frame);
                     }
                 }
             }
@@ -148,6 +194,9 @@ async fn handle_socket(
                 preset_id,
                 attachment_ids,
             } => {
+                if !require_ws_write_perm(&state, &principal, &out_tx) {
+                    continue;
+                }
                 subscribed.lock().await.insert(session_id.clone());
                 let events = state.kernel.events().clone();
                 let p = principal.clone();
@@ -167,7 +216,7 @@ async fn handle_socket(
                         ))
                         .await
                     {
-                        let _ = err_tx.send(ServerWireFrame::Error {
+                        let _ = err_tx.try_send(ServerWireFrame::Error {
                             message: err.to_string(),
                         });
                     }
@@ -177,6 +226,9 @@ async fn handle_socket(
                 session_id,
                 message,
             } => {
+                if !require_ws_write_perm(&state, &principal, &out_tx) {
+                    continue;
+                }
                 if let Err(err) = state
                     .kernel
                     .events()
@@ -188,12 +240,15 @@ async fn handle_socket(
                     ))
                     .await
                 {
-                    let _ = out_tx.send(ServerWireFrame::Error {
+                    let _ = out_tx.try_send(ServerWireFrame::Error {
                         message: err.to_string(),
                     });
                 }
             }
             ClientWireCommand::Cancel { session_id } => {
+                if !require_ws_write_perm(&state, &principal, &out_tx) {
+                    continue;
+                }
                 let _ = state
                     .kernel
                     .events()
@@ -211,6 +266,9 @@ async fn handle_socket(
                 decision,
                 text,
             } => {
+                if !require_ws_write_perm(&state, &principal, &out_tx) {
+                    continue;
+                }
                 subscribed.lock().await.insert(session_id.clone());
                 let events = state.kernel.events().clone();
                 let p = principal.clone();
@@ -230,7 +288,7 @@ async fn handle_socket(
                         ))
                         .await
                     {
-                        let _ = err_tx.send(ServerWireFrame::Error {
+                        let _ = err_tx.try_send(ServerWireFrame::Error {
                             message: err.to_string(),
                         });
                     }

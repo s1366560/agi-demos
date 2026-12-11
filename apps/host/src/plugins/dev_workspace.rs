@@ -74,8 +74,32 @@ impl DevWorkspacePlugin {
             "route:register:/fs/*".into(),
             "route:register:/worktrees*".into(),
             "route:register:/terminals*".into(),
-            "storage:self".into(),
+            "storage:kv:self".into(),
             "ui:view".into(),
+        ];
+        m.permissions.declares = vec![
+            agistack_runtime::DeclaredPermission {
+                id: format!("{DEV_WORKSPACE_PLUGIN_ID}:read"),
+                description: "Inspect workspace files, directories, worktrees, and terminals"
+                    .into(),
+                default_roles: vec![
+                    "owner".into(),
+                    "admin".into(),
+                    "member".into(),
+                    "viewer".into(),
+                ],
+            },
+            agistack_runtime::DeclaredPermission {
+                id: format!("{DEV_WORKSPACE_PLUGIN_ID}:write"),
+                description: "Switch workspace root, create folders, and manage Git worktrees"
+                    .into(),
+                default_roles: vec!["owner".into(), "admin".into(), "member".into()],
+            },
+            agistack_runtime::DeclaredPermission {
+                id: format!("{DEV_WORKSPACE_PLUGIN_ID}:exec"),
+                description: "Spawn and interact with embedded PTY shell terminals".into(),
+                default_roles: vec!["owner".into(), "admin".into(), "member".into()],
+            },
         ];
         m.events.publishes = vec![
             EventPublishSpec {
@@ -89,11 +113,14 @@ impl DevWorkspacePlugin {
                 payload_schema: None,
             },
         ];
-        let route = |method: &str, path: &str, desc: &str| PluginRouteSpec {
+        let perm_read = format!("{DEV_WORKSPACE_PLUGIN_ID}:read");
+        let perm_write = format!("{DEV_WORKSPACE_PLUGIN_ID}:write");
+        let perm_exec = format!("{DEV_WORKSPACE_PLUGIN_ID}:exec");
+        let route = |method: &str, path: &str, perm: &str, desc: &str| PluginRouteSpec {
             method: method.into(),
             path: path.into(),
             auth: RouteAuthMode::Required,
-            permission: None,
+            permission: Some(perm.into()),
             description: desc.into(),
             request_schema: None,
             response_schema: None,
@@ -102,41 +129,62 @@ impl DevWorkspacePlugin {
             route(
                 "GET",
                 "/workspace",
+                &perm_read,
                 "Inspect active workspace root and recent paths",
             ),
-            route("POST", "/workspace/switch", "Switch active workspace root"),
+            route(
+                "POST",
+                "/workspace/switch",
+                &perm_write,
+                "Switch active workspace root",
+            ),
             route(
                 "DELETE",
                 "/workspace/recent",
+                &perm_write,
                 "Remove a workspace path from recent workspaces list (non-destructive)",
             ),
             route(
                 "POST",
                 "/workspace/reload",
+                &perm_write,
                 "Broadcast workspace reload event",
             ),
-            route("GET", "/files", "List files inside the active workspace"),
+            route(
+                "GET",
+                "/files",
+                &perm_read,
+                "List files inside the active workspace",
+            ),
             route(
                 "GET",
                 "/files/content",
+                &perm_read,
                 "Read bounded UTF-8 file content strictly inside active workspace",
             ),
             route(
                 "GET",
                 "/fs/list",
+                &perm_read,
                 "List directory entries and project metadata for Miller directory browser",
             ),
             route(
                 "POST",
                 "/fs/mkdir",
+                &perm_write,
                 "Create a new subfolder inside an existing directory",
             ),
-            route("GET", "/worktrees", "List Git worktrees"),
-            route("POST", "/worktrees", "Create a Git worktree"),
-            route("DELETE", "/worktrees", "Remove a Git worktree"),
-            route("GET", "/terminals", "List active PTY terminals"),
-            route("POST", "/terminals", "Spawn a new PTY terminal"),
-            route("DELETE", "/terminals/{id}", "Close a PTY terminal"),
+            route("GET", "/worktrees", &perm_read, "List Git worktrees"),
+            route("POST", "/worktrees", &perm_write, "Create a Git worktree"),
+            route("DELETE", "/worktrees", &perm_write, "Remove a Git worktree"),
+            route("GET", "/terminals", &perm_read, "List active PTY terminals"),
+            route("POST", "/terminals", &perm_exec, "Spawn a new PTY terminal"),
+            route(
+                "DELETE",
+                "/terminals/{id}",
+                &perm_exec,
+                "Close a PTY terminal",
+            ),
         ];
         m.ui.views.push(PluginUiViewSpec {
             id: "terminal".into(),
@@ -228,6 +276,11 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                             );
                         }
                         let canon = candidate.canonicalize().unwrap_or(candidate);
+                        if let Err(err) =
+                            super::dev_workspace_fs::validate_workspace_root_allowed(&canon)
+                        {
+                            return PluginHttpResponse::error(403, err);
+                        }
                         let root_str = canon.to_string_lossy().into_owned();
                         if let Ok(mut g) = r.write() {
                             *g = canon.clone();
@@ -242,13 +295,16 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                         } else {
                             vec![root_str.clone()]
                         };
-                        let _ = host_c
+                        if let Err(err) = host_c
                             .storage_set(
                                 &req.principal.tenant_id,
                                 "workspaces",
                                 json!({ "current_root": root_str, "recent": recent_list }),
                             )
-                            .await;
+                            .await
+                        {
+                            tracing::warn!(error = %err, "failed to persist recent workspaces");
+                        }
                         let _ = host_c
                             .events_publish(
                                 &req.principal,
@@ -476,7 +532,7 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                             return PluginHttpResponse::error(400, "missing path query param");
                         }
                         let out = std::process::Command::new("git")
-                            .args(["worktree", "remove", "--force", path])
+                            .args(["worktree", "remove", "--force", "--", path])
                             .current_dir(svc.workspace_root())
                             .output();
                         match out {
@@ -547,7 +603,7 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                 DEV_WORKSPACE_PLUGIN_ID,
                 "/terminals/{id}",
                 RouteAuthMode::Required,
-                None,
+                Some(format!("{DEV_WORKSPACE_PLUGIN_ID}:exec")),
                 Arc::new(move |socket, params, _principal| {
                     let terminals = tm.clone();
                     Box::pin(async move {

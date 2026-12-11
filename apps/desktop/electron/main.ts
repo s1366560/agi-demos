@@ -32,6 +32,55 @@ interface DesktopInfo {
 let hostProcess: ChildProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
 let activeHandshake: HostHandshake | null = null;
+let hostStopping = false;
+let appQuitting = false;
+
+const BLOCKED_OPEN_EXTENSIONS = new Set([
+  '.app',
+  '.bat',
+  '.cmd',
+  '.com',
+  '.command',
+  '.exe',
+  '.jar',
+  '.msi',
+  '.ps1',
+  '.scr',
+  '.sh',
+  '.vbs',
+]);
+
+function isProcessAlive(child: ChildProcess): boolean {
+  return child.exitCode === null && child.signalCode === null;
+}
+
+function buildTrustedOrigins(hostUrl: string): Set<string> {
+  const origins = new Set<string>();
+  try {
+    origins.add(new URL(hostUrl).origin);
+  } catch {
+    // Ignore malformed URL
+  }
+  const devUrl = process.env.AGISTACK_WEB_DEV_URL;
+  if (devUrl) {
+    try {
+      origins.add(new URL(devUrl).origin);
+    } catch {
+      // Ignore malformed dev URL
+    }
+  }
+  return origins;
+}
+
+function assertTrustedSender(event: Electron.IpcMainInvokeEvent): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || event.sender.id !== win.webContents.id) {
+    throw new Error('Untrusted IPC sender');
+  }
+  if (event.senderFrame && event.senderFrame !== win.webContents.mainFrame) {
+    throw new Error('IPC forbidden from subframe');
+  }
+}
 
 function resolveRepoRoot(): string {
   // dist/main.js -> apps/desktop -> repo root
@@ -103,6 +152,7 @@ function spawnHost(ipcSecret: string): Promise<HostHandshake> {
     args.push('--web-dist', webDist);
   }
 
+  hostStopping = false;
   const child = spawn(hostBin, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
@@ -117,7 +167,7 @@ function spawnHost(ipcSecret: string): Promise<HostHandshake> {
     const timeout = setTimeout(() => {
       if (!settled) {
         settled = true;
-        stopHost();
+        void stopHost();
         reject(new Error('Timed out waiting for agistack-host readiness handshake'));
       }
     }, 15_000);
@@ -133,6 +183,15 @@ function spawnHost(ipcSecret: string): Promise<HostHandshake> {
         settled = true;
         clearTimeout(timeout);
         reject(new Error(`agistack-host exited before ready (code=${code}, signal=${signal})`));
+        return;
+      }
+      if (!hostStopping && !appQuitting) {
+        hostProcess = null;
+        dialog.showErrorBox(
+          'AGI Stack Host Stopped',
+          `The local AGI Stack runtime exited unexpectedly (code=${code}, signal=${signal}). Please restart the application.`,
+        );
+        app.quit();
       }
     });
 
@@ -166,32 +225,76 @@ function spawnHost(ipcSecret: string): Promise<HostHandshake> {
   });
 }
 
-function stopHost(): void {
+function stopHost(): Promise<void> {
   const child = hostProcess;
   hostProcess = null;
-  if (!child || child.killed) {
-    return;
+  hostStopping = true;
+  if (!child || !isProcessAlive(child)) {
+    return Promise.resolve();
   }
-  child.kill('SIGTERM');
-  setTimeout(() => {
-    if (!child.killed) {
-      child.kill('SIGKILL');
-    }
-  }, 3_000).unref();
-}
-
-function attachIpcSecretInjector(port: number, ipcSecret: string): void {
-  const urls = [`http://127.0.0.1:${port}/*`, `ws://127.0.0.1:${port}/*`];
-  session.defaultSession.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
-    const requestHeaders = {
-      ...details.requestHeaders,
-      'X-AgiStack-IPC-Secret': ipcSecret,
+  return new Promise<void>((resolve) => {
+    let finished = false;
+    const done = (): void => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(forceKillTimer);
+      resolve();
     };
-    callback({ requestHeaders });
+    child.once('exit', done);
+    const forceKillTimer = setTimeout(() => {
+      if (isProcessAlive(child)) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Process already terminated
+        }
+      }
+      done();
+    }, 3_000);
+    forceKillTimer.unref();
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      done();
+    }
   });
 }
 
-function createWindow(handshake: HostHandshake): void {
+function attachIpcSecretInjector(
+  port: number,
+  ipcSecret: string,
+  trustedOrigins: Set<string>,
+): void {
+  const urls = [`http://127.0.0.1:${port}/*`, `ws://127.0.0.1:${port}/*`];
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
+    const win = mainWindow;
+    const isMainWebContents =
+      Boolean(win && !win.isDestroyed()) && details.webContentsId === win!.webContents.id;
+    const isTopLevelFrame =
+      details.resourceType !== 'subFrame' &&
+      (details.frame
+        ? details.frame.top === details.frame
+        : details.resourceType === 'mainFrame');
+    const frameOrigin = details.frame?.origin ?? '';
+    const originOk =
+      details.resourceType === 'mainFrame' ||
+      (frameOrigin !== '' && frameOrigin !== 'null' && trustedOrigins.has(frameOrigin));
+
+    if (isMainWebContents && isTopLevelFrame && originOk) {
+      callback({
+        requestHeaders: {
+          ...details.requestHeaders,
+          'X-AgiStack-IPC-Secret': ipcSecret,
+        },
+      });
+      return;
+    }
+
+    callback({ requestHeaders: details.requestHeaders });
+  });
+}
+
+function createWindow(handshake: HostHandshake, trustedOrigins: Set<string>): void {
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -207,8 +310,20 @@ function createWindow(handshake: HostHandshake): void {
     },
   });
 
+  mainWindow = win;
   const targetUrl = process.env.AGISTACK_WEB_DEV_URL || handshake.url;
   void win.loadURL(targetUrl);
+
+  win.webContents.on('will-navigate', (event, navigationUrl) => {
+    try {
+      const origin = new URL(navigationUrl).origin;
+      if (!trustedOrigins.has(origin)) {
+        event.preventDefault();
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
@@ -220,8 +335,6 @@ function createWindow(handshake: HostHandshake): void {
   win.on('closed', () => {
     mainWindow = null;
   });
-
-  mainWindow = win;
 }
 
 async function pickWorkspaceFolder(): Promise<string | null> {
@@ -295,16 +408,23 @@ function installAppMenu(locale = 'en'): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-ipcMain.handle('desktop:get-info', (): DesktopInfo => ({
-  platform: process.platform,
-  appVersion: app.getVersion(),
-  hostUrl: activeHandshake?.url ?? '',
-  profile: activeHandshake?.profile ?? 'desktop',
-}));
+ipcMain.handle('desktop:get-info', (event): DesktopInfo => {
+  assertTrustedSender(event);
+  return {
+    platform: process.platform,
+    appVersion: app.getVersion(),
+    hostUrl: activeHandshake?.url ?? '',
+    profile: activeHandshake?.profile ?? 'desktop',
+  };
+});
 
-ipcMain.handle('desktop:pick-workspace', async (): Promise<string | null> => pickWorkspaceFolder());
+ipcMain.handle('desktop:pick-workspace', async (event): Promise<string | null> => {
+  assertTrustedSender(event);
+  return pickWorkspaceFolder();
+});
 
-ipcMain.handle('desktop:set-theme-source', (_event, rawSource: unknown): boolean => {
+ipcMain.handle('desktop:set-theme-source', (event, rawSource: unknown): boolean => {
+  assertTrustedSender(event);
   if (rawSource !== 'light' && rawSource !== 'dark' && rawSource !== 'system') {
     return false;
   }
@@ -317,7 +437,8 @@ ipcMain.handle('desktop:set-theme-source', (_event, rawSource: unknown): boolean
   return true;
 });
 
-ipcMain.handle('desktop:set-locale', (_event, rawLocale: unknown): boolean => {
+ipcMain.handle('desktop:set-locale', (event, rawLocale: unknown): boolean => {
+  assertTrustedSender(event);
   if (typeof rawLocale !== 'string' || rawLocale.trim().length === 0) {
     return false;
   }
@@ -325,7 +446,8 @@ ipcMain.handle('desktop:set-locale', (_event, rawLocale: unknown): boolean => {
   return true;
 });
 
-ipcMain.handle('desktop:reveal-path', (_event, rawPath: unknown): boolean => {
+ipcMain.handle('desktop:reveal-path', (event, rawPath: unknown): boolean => {
+  assertTrustedSender(event);
   if (typeof rawPath !== 'string' || rawPath.trim().length === 0 || !fs.existsSync(rawPath)) {
     return false;
   }
@@ -335,16 +457,23 @@ ipcMain.handle('desktop:reveal-path', (_event, rawPath: unknown): boolean => {
 
 ipcMain.handle(
   'desktop:open-in-app',
-  async (_event, rawPath: unknown, _appName: unknown): Promise<boolean> => {
+  async (event, rawPath: unknown, _appName: unknown): Promise<boolean> => {
+    assertTrustedSender(event);
     if (typeof rawPath !== 'string' || rawPath.trim().length === 0 || !fs.existsSync(rawPath)) {
       return false;
     }
-    const err = await shell.openPath(rawPath);
+    const trimmed = rawPath.trim();
+    const ext = path.extname(trimmed).toLowerCase();
+    if (BLOCKED_OPEN_EXTENSIONS.has(ext)) {
+      return false;
+    }
+    const err = await shell.openPath(trimmed);
     return err === '';
   },
 );
 
-ipcMain.handle('desktop:open-external', async (_event, rawUrl: unknown) => {
+ipcMain.handle('desktop:open-external', async (event, rawUrl: unknown) => {
+  assertTrustedSender(event);
   if (typeof rawUrl !== 'string') {
     return false;
   }
@@ -355,31 +484,54 @@ ipcMain.handle('desktop:open-external', async (_event, rawUrl: unknown) => {
   return true;
 });
 
-app.whenReady().then(async () => {
-  try {
-    const ipcSecret = crypto.randomBytes(32).toString('hex');
-    const handshake = await spawnHost(ipcSecret);
-    activeHandshake = handshake;
-    attachIpcSecretInjector(handshake.port, ipcSecret);
-    installAppMenu();
-    createWindow(handshake);
-
-    app.on('activate', () => {
-      if (mainWindow) {
-        mainWindow.focus();
-      } else if (BrowserWindow.getAllWindows().length === 0 && activeHandshake) {
-        createWindow(activeHandshake);
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
       }
-    });
-  } catch (err) {
-    process.stderr.write(`[agistack-desktop] startup failed: ${String(err)}\n`);
-    stopHost();
-    app.exit(1);
-  }
-});
+      mainWindow.focus();
+    }
+  });
 
-app.on('before-quit', () => {
-  stopHost();
+  app.whenReady().then(async () => {
+    try {
+      const ipcSecret = crypto.randomBytes(32).toString('hex');
+      const handshake = await spawnHost(ipcSecret);
+      activeHandshake = handshake;
+      const trustedOrigins = buildTrustedOrigins(handshake.url);
+      attachIpcSecretInjector(handshake.port, ipcSecret, trustedOrigins);
+      installAppMenu();
+      createWindow(handshake, trustedOrigins);
+
+      app.on('activate', () => {
+        if (mainWindow) {
+          mainWindow.focus();
+        } else if (BrowserWindow.getAllWindows().length === 0 && activeHandshake) {
+          createWindow(activeHandshake, buildTrustedOrigins(activeHandshake.url));
+        }
+      });
+    } catch (err) {
+      process.stderr.write(`[agistack-desktop] startup failed: ${String(err)}\n`);
+      dialog.showErrorBox('AGI Stack Startup Failed', String(err));
+      await stopHost();
+      app.exit(1);
+    }
+  });
+}
+
+app.on('before-quit', (event) => {
+  if (appQuitting) return;
+  if (hostProcess && isProcessAlive(hostProcess)) {
+    event.preventDefault();
+    appQuitting = true;
+    void stopHost().finally(() => {
+      app.exit(0);
+    });
+  }
 });
 
 app.on('window-all-closed', () => {

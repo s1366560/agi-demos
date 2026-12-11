@@ -12,7 +12,8 @@ use agistack_core::agent::session::{
 };
 use agistack_core::agent::tool_pipeline::ToolCardView;
 use agistack_core::model::{GraphEntity, Memory, Relationship};
-use agistack_runtime::{ScheduledTriggerInfo, SettingsNamespaceSpec};
+use agistack_core::ports::ScheduledTriggerInfo;
+use agistack_runtime::SettingsNamespaceSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -23,7 +24,7 @@ pub struct HealthResponse {
     pub status: String,
     pub profile: String,
     pub version: String,
-    pub active_seams: Vec<String>,
+    pub active_capabilities: Vec<String>,
     pub active_plugins: Vec<String>,
 }
 

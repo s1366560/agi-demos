@@ -186,10 +186,10 @@ impl SqliteSessionStore {
         .map_err(|e| CoreError::Storage(e.to_string()))
     }
 
-    /// Full-text search across session events via SQLite FTS5.
+    /// Full-text search across session events via SQLite FTS5 (safely escaping user syntax).
     pub fn search_sessions(&self, query: &str, limit: usize) -> CoreResult<Vec<SessionSearchHit>> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
+        let escaped = escape_fts5_query(query);
+        if escaped.is_empty() {
             return Ok(Vec::new());
         }
         let conn = self
@@ -205,7 +205,7 @@ impl SqliteSessionStore {
             )
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         let rows = stmt
-            .query_map(params![trimmed, limit.max(1) as i64], |r| {
+            .query_map(params![escaped, limit.max(1) as i64], |r| {
                 Ok(SessionSearchHit {
                     session_id: r.get(0)?,
                     seq: r.get::<_, i64>(1)? as u64,
@@ -219,6 +219,14 @@ impl SqliteSessionStore {
         }
         Ok(hits)
     }
+}
+
+fn escape_fts5_query(raw: &str) -> String {
+    raw.split_whitespace()
+        .filter(|tok| !tok.is_empty())
+        .map(|tok| format!("\"{}\"", tok.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn extract_search_text(payload: &SessionEventPayload) -> String {
@@ -644,6 +652,19 @@ impl SessionPersistencePort for SqliteSessionStore {
             tx.execute(sql, params![session_id])
                 .map_err(|e| CoreError::Storage(e.to_string()))?;
         }
+        // Reclaim segments no longer referenced by any active or forked session.
+        tx.execute(
+            "DELETE FROM segment_events
+             WHERE segment_id NOT IN (SELECT DISTINCT segment_id FROM session_segment_paths)",
+            [],
+        )
+        .map_err(|e| CoreError::Storage(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM session_segments
+             WHERE segment_id NOT IN (SELECT DISTINCT segment_id FROM session_segment_paths)",
+            [],
+        )
+        .map_err(|e| CoreError::Storage(e.to_string()))?;
         tx.commit()
             .map_err(|e| CoreError::Storage(format!("delete session commit: {e}")))?;
         Ok(removed > 0)
@@ -682,5 +703,60 @@ impl SessionPersistencePort for SqliteSessionStore {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod security_and_local_tests {
+    use super::*;
+    use agistack_core::agent::session::{
+        ContentBlock, MessageSource, SessionEventPayload, SessionLog, SurfaceOp,
+    };
+
+    #[test]
+    fn fts5_search_escapes_special_syntax_and_delete_session_gcs_orphan_segments() {
+        futures::executor::block_on(async {
+            let db = crate::SqliteStore::open_in_memory().unwrap();
+            let store = db.sessions();
+            let mut log = SessionLog::new("sess-fts-1");
+            log.append(
+                SessionEventPayload::UserMessage {
+                    message_id: "m1".into(),
+                    content: vec![ContentBlock::Text {
+                        text: "hello foo:bar (test) world".into(),
+                    }],
+                    source: MessageSource::User,
+                },
+                1000,
+                Some(SurfaceOp::Append),
+                vec![],
+                "g1",
+                false,
+            )
+            .unwrap();
+            store
+                .append_events("sess-fts-1", log.events())
+                .await
+                .unwrap();
+
+            // Malformed FTS5 syntax must not raise a SQL syntax error.
+            let _ = store
+                .search_sessions(r#"foo:bar "unclosed OR NOT (test) *"#, 10)
+                .unwrap();
+            let hits = store.search_sessions("foo:bar (test)", 10).unwrap();
+            assert!(!hits.is_empty());
+
+            // Deleting the session must GC its unreferenced segments and events.
+            assert!(store.delete_session("sess-fts-1").await.unwrap());
+            let conn = store.conn.lock().unwrap();
+            let remaining_segs: i64 = conn
+                .query_row("SELECT COUNT(*) FROM session_segments", [], |r| r.get(0))
+                .unwrap();
+            let remaining_events: i64 = conn
+                .query_row("SELECT COUNT(*) FROM segment_events", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(remaining_segs, 0);
+            assert_eq!(remaining_events, 0);
+        });
     }
 }

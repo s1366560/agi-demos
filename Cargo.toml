@@ -23,6 +23,8 @@ members = [
     "crates/plugins",
     "crates/api",
     "apps/execd",
+    "apps/browser-mcp",
+    "apps/cua-mcp",
     "apps/host",
     "tests/snapshots",
     "tests/bench",

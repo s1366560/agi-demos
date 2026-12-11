@@ -1,0 +1,17 @@
+[package]
+name = "agistack-browser-mcp"
+description = "Standalone MCP stdio sidecar exposing agistack-adapters-browser tools out-of-process so agistack-host stays lean."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "agistack-browser-mcp"
+path = "src/main.rs"
+
+[dependencies]
+agistack-adapters-browser = { path = "../../crates/adapters-browser" }
+agistack-core = { path = "../../crates/core" }
+serde_json.workspace = true
+tokio.workspace = true

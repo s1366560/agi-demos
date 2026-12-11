@@ -331,7 +331,7 @@ export function PluginDiagnosticsTab({
               QuickJS-NG WASM: {diagnostics.wasm_ptc_ready ? 'ready' : 'unavailable'}
             </span>
             <span className="pill">fibers: {diagnostics.active_fibers_count}</span>
-            <span className="pill">seams: {diagnostics.active_seams_count}</span>
+            <span className="pill">capabilities: {diagnostics.active_capabilities_count}</span>
             <span className="pill">installed: {diagnostics.installed_packages_count}</span>
           </div>
           <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>

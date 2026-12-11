@@ -101,6 +101,8 @@ impl HarnessRuntime {
         self.todos.remove_session(session_id);
         self.deliverables.remove_session(session_id);
         self.goals.clear_goal(session_id);
+        self.approvals.clear_pending(session_id);
+        self.slots.lock().await.remove(session_id);
         Ok(removed)
     }
 

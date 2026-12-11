@@ -181,10 +181,14 @@ pub struct CompatibilityReport {
 }
 
 /// Per-profile compatibility exemption persisted in `compatibility.json`.
+/// Bound to exact `(plugin_id, allowed_version, host_api_version)` so neither
+/// plugin nor host upgrades silently inherit an old risk acceptance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompatibilityExemption {
     pub plugin_id: String,
     pub allowed_version: String,
+    #[serde(default)]
+    pub host_api_version: String,
     pub reason: String,
     pub granted_at_ms: i64,
 }
@@ -260,7 +264,10 @@ impl CompatibilityStore {
 
         let combined = issues.join("; ");
         if let Some(ex) = self.exemptions.get(plugin_id) {
-            if ex.allowed_version == version || ex.allowed_version == "*" {
+            if ex.allowed_version != "*"
+                && ex.allowed_version == version
+                && ex.host_api_version == AGISTACK_PLUGIN_API_VERSION
+            {
                 return CompatibilityReport {
                     state: CompatibilityState::Exempted,
                     host_api_version: AGISTACK_PLUGIN_API_VERSION.to_string(),
@@ -447,12 +454,43 @@ mod tests {
             CompatibilityExemption {
                 plugin_id: "demo".into(),
                 allowed_version: "2.0.0".into(),
+                host_api_version: AGISTACK_PLUGIN_API_VERSION.to_string(),
                 reason: "operator accepted risk".into(),
                 granted_at_ms: 100,
             },
         );
         let r2 = store.evaluate("demo", "2.0.0", Some(">=9.0.0"), &[]);
         assert_eq!(r2.state, CompatibilityState::Exempted);
+
+        // Mismatched host API version or wildcard version must NOT be exempted.
+        store.exemptions.insert(
+            "demo".into(),
+            CompatibilityExemption {
+                plugin_id: "demo".into(),
+                allowed_version: "*".into(),
+                host_api_version: AGISTACK_PLUGIN_API_VERSION.to_string(),
+                reason: "wildcard attempt".into(),
+                granted_at_ms: 101,
+            },
+        );
+        assert_eq!(
+            store.evaluate("demo", "2.0.0", Some(">=9.0.0"), &[]).state,
+            CompatibilityState::Incompatible
+        );
+        store.exemptions.insert(
+            "demo".into(),
+            CompatibilityExemption {
+                plugin_id: "demo".into(),
+                allowed_version: "2.0.0".into(),
+                host_api_version: "0.1.0".into(),
+                reason: "stale host version".into(),
+                granted_at_ms: 102,
+            },
+        );
+        assert_eq!(
+            store.evaluate("demo", "2.0.0", Some(">=9.0.0"), &[]).state,
+            CompatibilityState::Incompatible
+        );
     }
 
     #[test]

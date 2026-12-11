@@ -2,6 +2,7 @@
 //! and bounded text/code file preview helpers for `agistack.dev-workspace`.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use agistack_api::contracts::{
@@ -11,11 +12,52 @@ use agistack_api::contracts::{
 const MAX_PREVIEW_BYTES_HARD: usize = 1024 * 1024;
 const DEFAULT_PREVIEW_BYTES: usize = 256 * 1024;
 
+const BLOCKED_SYSTEM_ROOTS: &[&str] = &[
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/boot",
+    "/root",
+    "/sbin",
+    "/usr/sbin",
+    "/var/run",
+];
+
 pub fn resolve_home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
+}
+
+/// Validate that a browsed, created, or switched workspace root is not a sensitive
+/// OS system directory (or filesystem root `/`), and satisfies `AGISTACK_ALLOWED_WORKSPACE_ROOTS`
+/// when explicitly configured.
+pub fn validate_workspace_root_allowed(canon: &Path) -> Result<(), String> {
+    if canon.parent().is_none() {
+        return Err("accessing or switching to filesystem root is not allowed".into());
+    }
+    let s = canon.to_string_lossy();
+    for blocked in BLOCKED_SYSTEM_ROOTS {
+        if s == *blocked || s.starts_with(&format!("{blocked}/")) {
+            return Err(format!(
+                "access to protected system directory '{blocked}' is denied"
+            ));
+        }
+    }
+    if let Ok(allowed_env) = std::env::var("AGISTACK_ALLOWED_WORKSPACE_ROOTS") {
+        let roots: Vec<PathBuf> = allowed_env
+            .split(':')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .filter_map(|v| PathBuf::from(v).canonicalize().ok())
+            .collect();
+        if !roots.is_empty() && !roots.iter().any(|r| canon.starts_with(r)) {
+            return Err("path is outside AGISTACK_ALLOWED_WORKSPACE_ROOTS".into());
+        }
+    }
+    Ok(())
 }
 
 pub fn list_directory(
@@ -36,7 +78,11 @@ pub fn list_directory(
         return Err(format!("directory does not exist: {}", target.display()));
     }
     let canon = target.canonicalize().unwrap_or(target);
-    let parent_path = canon.parent().map(|p| p.to_string_lossy().into_owned());
+    validate_workspace_root_allowed(&canon)?;
+    let parent_path = canon
+        .parent()
+        .filter(|p| validate_workspace_root_allowed(p).is_ok())
+        .map(|p| p.to_string_lossy().into_owned());
     let home_path = resolve_home_dir().map(|p| p.to_string_lossy().into_owned());
 
     let read_dir = fs::read_dir(&canon).map_err(|e| format!("failed to read directory: {e}"))?;
@@ -97,13 +143,15 @@ pub fn create_directory(parent: &str, name: &str) -> Result<String, String> {
         return Err(format!("parent directory does not exist: {trimmed_parent}"));
     }
     let canon_parent = parent_path.canonicalize().unwrap_or(parent_path);
+    validate_workspace_root_allowed(&canon_parent)?;
     let target = canon_parent.join(trimmed_name);
     fs::create_dir(&target).map_err(|e| format!("failed to create directory: {e}"))?;
     Ok(target.to_string_lossy().into_owned())
 }
 
 /// Read a text/code file strictly inside `workspace_root`, rejecting any
-/// directory traversal or symlink escape outside the active workspace.
+/// directory traversal or symlink escape outside the active workspace, and
+/// capping memory allocation to `limit + 1` bytes.
 pub fn read_workspace_file_content(
     workspace_root: &Path,
     relative_or_abs: &str,
@@ -137,11 +185,17 @@ pub fn read_workspace_file_content(
         return Err("target path is not a regular file".into());
     }
 
-    let bytes = fs::read(&file_canon).map_err(|e| format!("failed to read file: {e}"))?;
-    let total_size = bytes.len() as u64;
     let limit = max_bytes
         .unwrap_or(DEFAULT_PREVIEW_BYTES)
         .clamp(1024, MAX_PREVIEW_BYTES_HARD);
+    let meta = fs::metadata(&file_canon).map_err(|e| format!("failed to stat file: {e}"))?;
+    let total_size = meta.len();
+    let file = fs::File::open(&file_canon).map_err(|e| format!("failed to open file: {e}"))?;
+    let mut bytes = Vec::with_capacity((total_size as usize).min(limit + 1));
+    file.take((limit + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("failed to read file: {e}"))?;
+
     let sample_len = bytes.len().min(8192);
     let is_binary = bytes[..sample_len].contains(&0);
 
@@ -163,8 +217,8 @@ pub fn read_workspace_file_content(
         });
     }
 
-    let truncated = bytes.len() > limit;
-    let slice = if truncated {
+    let truncated = bytes.len() > limit || total_size > limit as u64;
+    let slice = if bytes.len() > limit {
         &bytes[..limit]
     } else {
         &bytes[..]

@@ -4,9 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
-use agistack_core::ports::{CoreError, CoreResult, ToolHost};
+use agistack_core::ports::{CoreError, CoreResult, SchedulePort, ScheduledTriggerInfo, ToolHost};
 use agistack_core::tool_definition::ToolDefinition;
-use agistack_runtime::{SchedulePort, ScheduledTriggerInfo};
 use agistack_schedule::ScheduleSpec;
 use async_trait::async_trait;
 use chrono::Utc;

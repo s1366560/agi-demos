@@ -176,11 +176,21 @@ pub async fn compact_balanced_region(
     }
     let shadowed_seqs = balanced_span(session, request.start_seq, request.end_seq)?;
     let selected_ids: BTreeSet<_> = shadowed_seqs.iter().copied().collect();
-    let selected: Vec<_> = session
-        .derive_messages()
-        .into_iter()
+    let derived = session.derive_messages();
+    let selected: Vec<_> = derived
+        .iter()
         .filter(|message| selected_ids.contains(&message.seq))
+        .cloned()
         .collect();
+    let mut summarizer_input: Vec<_> = derived
+        .iter()
+        .take_while(|message| {
+            !selected_ids.contains(&message.seq)
+                && message.role == super::session::DerivedRole::System
+        })
+        .cloned()
+        .collect();
+    summarizer_input.extend(selected.iter().cloned());
 
     persist_batch(session, store, |staged| {
         staged.append(
@@ -198,7 +208,7 @@ pub async fn compact_balanced_region(
     })
     .await?;
 
-    let summary = match summarizer.summarize(&selected).await {
+    let summary = match summarizer.summarize(&summarizer_input).await {
         Ok(text) if !text.trim().is_empty() => text,
         Ok(_) => {
             persist_batch(session, store, |staged| {
@@ -221,7 +231,13 @@ pub async fn compact_balanced_region(
         .map(|block| match block {
             ContentBlock::Text { text } => (text.len() as u64 / 4).max(1),
             ContentBlock::SpillPreview { preview, .. } => (preview.len() as u64 / 4).max(1),
-            ContentBlock::ImageRef { .. } => 64,
+            ContentBlock::ImageRef { offloaded, .. } => {
+                if *offloaded {
+                    super::compaction_seam::ESTIMATED_OFFLOADED_IMAGE_TOKENS
+                } else {
+                    super::compaction_seam::ESTIMATED_IMAGE_TOKENS
+                }
+            }
         })
         .sum();
     let summary_seq = session.next_seq() + 1;
