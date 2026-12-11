@@ -55,6 +55,7 @@ pub struct CuaToolHost {
     client: Arc<CuaClient>,
     context: Option<CuaCallContext>,
     definitions: BTreeMap<&'static str, Value>,
+    effects: BTreeMap<&'static str, CuaToolEffect>,
 }
 impl CuaToolHost {
     pub fn new(client: Arc<CuaClient>) -> Self {
@@ -62,6 +63,7 @@ impl CuaToolHost {
             client,
             context: None,
             definitions: tool_definitions(),
+            effects: tool_effects(),
         }
     }
     #[must_use]
@@ -322,6 +324,17 @@ impl ToolHost for CuaToolHost {
             input_schema: Some(raw["inputSchema"].clone()),
         })
     }
+    fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
+        match self.effects.get(name) {
+            Some(CuaToolEffect::Read) => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
+            }
+            Some(CuaToolEffect::Mutate) => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::elevated()
+            }
+            None => agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed(),
+        }
+    }
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         Ok(self.execute(tool, input_json).await?.output_json)
     }
@@ -377,4 +390,59 @@ fn validate_bounds(tool: &str, input: &Value) -> CoreResult<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
+
+    #[test]
+    fn cua_tool_host_risk_matches_catalog_effects_and_fails_closed_for_unknown() {
+        let client = Arc::new(crate::client::CuaClientBuilder::default().build());
+        let host = CuaToolHost::new(client);
+        let listed = host.list_tools();
+        let effects = tool_effects();
+        assert_eq!(listed.len(), 29);
+        assert_eq!(effects.len(), 29);
+
+        let mut read_count = 0usize;
+        let mut mutate_count = 0usize;
+        for name in &listed {
+            match effects.get(name.as_str()) {
+                Some(CuaToolEffect::Read) => {
+                    read_count += 1;
+                    assert_eq!(
+                        host.tool_risk(name),
+                        ToolRiskMetadata::read_only(),
+                        "expected read_only for {name}"
+                    );
+                }
+                Some(CuaToolEffect::Mutate) => {
+                    mutate_count += 1;
+                    assert_eq!(
+                        host.tool_risk(name),
+                        ToolRiskMetadata::elevated(),
+                        "expected elevated for {name}"
+                    );
+                }
+                None => panic!("listed tool '{name}' missing from tool_effects()"),
+            }
+        }
+        assert_eq!(read_count, 8);
+        assert_eq!(mutate_count, 21);
+
+        for unknown in [
+            "computer_nonexistent",
+            "computer_observe",
+            "computer_screenshot",
+            "computer_status",
+        ] {
+            assert_eq!(
+                host.tool_risk(unknown),
+                ToolRiskMetadata::fail_closed(),
+                "unknown tool '{unknown}' must fail closed"
+            );
+        }
+    }
 }

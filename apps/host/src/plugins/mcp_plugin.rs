@@ -355,14 +355,15 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                             .cloned()
                             .unwrap_or_default();
                         for d in defs {
+                            let risk = m.tool_risk(&d.name);
                             arr.push(json!({
                                 "plugin_id": MCP_PLUGIN_ID,
                                 "name": d.name,
                                 "description": d.description,
                                 "input_schema": d.input_schema,
-                                "read_only": false,
-                                "mutating": true,
-                                "elevated": true,
+                                "read_only": risk.read_only,
+                                "mutating": risk.mutating,
+                                "elevated": risk.elevated,
                             }));
                         }
                         env.payload["tools"] = Value::Array(arr);
@@ -400,11 +401,16 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                             .unwrap_or_else(|| json!({}));
                         let raw = serde_json::to_string(&args)
                             .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        let out = m
-                            .call(tool_name, &raw)
+                        let result = m
+                            .call_with_content(tool_name, &raw)
                             .await
                             .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        Ok(json!({ "output": out }))
+                        let mut resp = json!({ "output": result.output_json });
+                        if !result.media.is_empty() {
+                            resp["media"] = serde_json::to_value(&result.media)
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        }
+                        Ok(resp)
                     })
                 }),
             )?;

@@ -78,6 +78,7 @@ pub struct HarnessConfig {
     pub compaction: CompactionPolicy,
     pub use_llm_compaction_summarizer: bool,
     pub concurrency_safe_tools: Vec<String>,
+    pub default_workspace_root: Option<std::path::PathBuf>,
 }
 
 impl Default for HarnessConfig {
@@ -111,6 +112,7 @@ impl Default for HarnessConfig {
                 "plugin_market".into(),
                 "runtime_inspect".into(),
             ],
+            default_workspace_root: None,
         }
     }
 }

@@ -17,11 +17,12 @@ use super::agent_runtime::{parse_approval_decision, AgentRuntimePlugin};
 use super::agent_runtime_auth::{
     authorize_http_existing, ensure_or_authorize_http, map_tenant_write_http_error,
     normalize_tenant_id, paginate_session_events_response, session_missing_or_reclaimed_http,
-    validate_session_id,
+    validate_http_workspace_root_field, validate_session_id,
 };
 
 impl AgentRuntimePlugin {
     pub(super) fn register_http_routes(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
         {
             let h = Arc::clone(&self.harness);
             host.routes_register(
@@ -148,12 +149,17 @@ impl AgentRuntimePlugin {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_string);
-                        let workspace_root = body
-                            .get("workspace_root")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string);
+                        let workspace_root = match validate_http_workspace_root_field(
+                            &body,
+                            &rt,
+                            is_cloud,
+                            &req.principal,
+                        )
+                        .await
+                        {
+                            Ok(valid) => valid,
+                            Err(resp) => return resp,
+                        };
                         let session_id = match body.get("session_id") {
                             Some(Value::String(raw)) => match validate_session_id(raw) {
                                 Ok(valid) => valid.to_string(),
@@ -367,6 +373,17 @@ impl AgentRuntimePlugin {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
+                        let workspace_root = match validate_http_workspace_root_field(
+                            &body,
+                            &rt,
+                            is_cloud,
+                            &req.principal,
+                        )
+                        .await
+                        {
+                            Ok(valid) => valid,
+                            Err(resp) => return resp,
+                        };
                         let update = SessionMetaUpdate {
                             title: body
                                 .get("title")
@@ -374,12 +391,7 @@ impl AgentRuntimePlugin {
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string),
-                            workspace_root: body
-                                .get("workspace_root")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string),
+                            workspace_root,
                             pinned: body.get("pinned").and_then(Value::as_bool),
                             archived: body.get("archived").and_then(Value::as_bool),
                         };
@@ -391,7 +403,7 @@ impl AgentRuntimePlugin {
                             Ok(false) => {
                                 session_missing_or_reclaimed_http(&rt, sid, &owner_tenant).await
                             }
-                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
+                            Err(e) => map_tenant_write_http_error(&e, 400),
                         }
                     }
                 }),

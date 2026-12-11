@@ -17,15 +17,6 @@ pub const SUBMIT_PLAN_TOOL: &str = "submit_plan";
 pub const TODO_WRITE_TOOL: &str = "todo_write";
 pub const TODO_READ_TOOL: &str = "todo_read";
 
-const PLAN_BLOCKED_TOOLS: &[&str] = &[
-    "write",
-    "edit",
-    "patch",
-    "bash",
-    "worktree",
-    "plugin_manager",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionMode {
@@ -385,7 +376,11 @@ impl PlanModePolicy {
 impl PreExecutePolicy for PlanModePolicy {
     async fn evaluate(&self, exec: &ToolExecutionView) -> PreToolDecision {
         if self.plans.mode(&exec.session_id) == ExecutionMode::Plan
-            && PLAN_BLOCKED_TOOLS.contains(&exec.name.as_str())
+            && !matches!(
+                exec.name.as_str(),
+                SUBMIT_PLAN_TOOL | TODO_READ_TOOL | TODO_WRITE_TOOL
+            )
+            && (exec.risk.mutating || exec.risk.elevated)
         {
             return PreToolDecision::Deny {
                 code: "PLAN_MODE_READ_ONLY".into(),
@@ -575,6 +570,16 @@ impl ToolHost for PlanTodoTools {
         }
     }
 
+    fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
+        match name {
+            TODO_READ_TOOL => agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only(),
+            SUBMIT_PLAN_TOOL | TODO_WRITE_TOOL => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::safe_control()
+            }
+            _ => agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed(),
+        }
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         match tool {
             SUBMIT_PLAN_TOOL => {
@@ -622,172 +627,5 @@ impl ToolHost for PlanTodoTools {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agistack_core::agent::session::ToolCallSpec;
-    use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline, ToolStep};
-
-    struct DummyWriteHost;
-    #[async_trait]
-    impl ToolHost for DummyWriteHost {
-        fn list_tools(&self) -> Vec<String> {
-            vec!["write".into(), "read".into()]
-        }
-        async fn call(&self, tool: &str, _input: &str) -> CoreResult<String> {
-            Ok(format!("ran:{tool}"))
-        }
-    }
-
-    #[tokio::test]
-    async fn plan_mode_blocks_mutating_tools_until_plan_approved() {
-        let plans = PlanService::new();
-        plans.set_mode("s1", ExecutionMode::Plan);
-
-        let mut pipe = ToolExecutionPipeline::new(SpillPolicyConfig::default());
-        pipe.add_pre_policy(Arc::new(PlanModePolicy::new(plans.clone())));
-
-        let step = ToolStep::from_definitions(
-            vec![
-                ToolDefinition::new("write", "write file", json!({})),
-                ToolDefinition::new("read", "read file", json!({})),
-            ],
-            &["read"],
-        );
-
-        let write_call = ToolCallSpec {
-            call_id: "c1".into(),
-            name: "write".into(),
-            raw_arguments: "{}".into(),
-        };
-        let denied = pipe
-            .execute_call("s1", &write_call, &step, &DummyWriteHost, None, None)
-            .await;
-        assert!(denied.is_error);
-        assert_eq!(
-            denied.error.as_ref().map(|e| e.code.as_str()),
-            Some("PLAN_MODE_READ_ONLY")
-        );
-
-        let doc = plans.submit_plan("s1", "Refactor API".into(), "1. Step A".into());
-        assert_eq!(doc.version, 1);
-        assert_eq!(doc.status, PlanStatus::PendingApproval);
-
-        let approved = plans.settle_plan("s1", true).unwrap();
-        assert_eq!(approved.status, PlanStatus::Approved);
-        assert_eq!(plans.mode("s1"), ExecutionMode::Execute);
-
-        let allowed = pipe
-            .execute_call("s1", &write_call, &step, &DummyWriteHost, None, None)
-            .await;
-        assert!(!allowed.is_error);
-    }
-
-    #[test]
-    fn plan_service_tenant_fenced_mutations_and_remove_session_persistence() {
-        use crate::deliverables::DeliverableItem;
-        use crate::orchestration::SessionGoal;
-        use crate::state_ports::{PersistedPlanState, StatePersistencePort};
-        use crate::workflows::{WorkflowDefinition, WorkflowRunResult};
-        use std::sync::Mutex;
-
-        struct MockStatePort {
-            owner: Mutex<Option<String>>,
-            deleted_plans: Mutex<Vec<String>>,
-        }
-        impl StatePersistencePort for MockStatePort {
-            fn save_plan_state(&self, _state: &PersistedPlanState) -> CoreResult<()> {
-                Ok(())
-            }
-            fn save_plan_state_for_tenant(
-                &self,
-                _state: &PersistedPlanState,
-                expected_tenant: &str,
-            ) -> CoreResult<bool> {
-                Ok(self.owner.lock().unwrap().as_deref() == Some(expected_tenant))
-            }
-            fn delete_plan_state(&self, session_id: &str) -> CoreResult<()> {
-                self.deleted_plans.lock().unwrap().push(session_id.into());
-                Ok(())
-            }
-            fn load_plan_states(&self) -> CoreResult<Vec<PersistedPlanState>> {
-                Ok(vec![])
-            }
-            fn save_todos(&self, _: &str, _: &[TodoItem]) -> CoreResult<()> {
-                Ok(())
-            }
-            fn load_todos(&self) -> CoreResult<Vec<(String, Vec<TodoItem>)>> {
-                Ok(vec![])
-            }
-            fn save_deliverable(&self, _: &DeliverableItem) -> CoreResult<()> {
-                Ok(())
-            }
-            fn load_deliverables(&self) -> CoreResult<Vec<DeliverableItem>> {
-                Ok(vec![])
-            }
-            fn save_goal(&self, _: &str, _: &SessionGoal) -> CoreResult<()> {
-                Ok(())
-            }
-            fn delete_goal(&self, _: &str) -> CoreResult<()> {
-                Ok(())
-            }
-            fn load_goals(&self) -> CoreResult<Vec<(String, SessionGoal)>> {
-                Ok(vec![])
-            }
-            fn save_workflow(&self, _: &WorkflowDefinition) -> CoreResult<()> {
-                Ok(())
-            }
-            fn load_workflows(&self) -> CoreResult<Vec<WorkflowDefinition>> {
-                Ok(vec![])
-            }
-            fn save_workflow_run(&self, _: &WorkflowRunResult, _: i64) -> CoreResult<()> {
-                Ok(())
-            }
-            fn load_workflow_runs(&self, _: usize) -> CoreResult<Vec<WorkflowRunResult>> {
-                Ok(vec![])
-            }
-        }
-
-        let port = Arc::new(MockStatePort {
-            owner: Mutex::new(Some("tenant-a".into())),
-            deleted_plans: Mutex::new(vec![]),
-        });
-        let plans = PlanService::new();
-        plans.attach_persistence(Arc::clone(&port) as _).unwrap();
-
-        assert!(plans
-            .set_mode_for_tenant("s1", "tenant-a", ExecutionMode::Plan)
-            .unwrap());
-        assert_eq!(plans.mode("s1"), ExecutionMode::Plan);
-        assert_eq!(
-            plans
-                .settle_plan_for_tenant("s1", "tenant-a", true)
-                .unwrap(),
-            SettlePlanOutcome::NoSubmittedPlan
-        );
-
-        let doc = plans
-            .submit_plan_for_tenant("s1", "tenant-a", "T".into(), "B".into())
-            .unwrap()
-            .unwrap();
-        assert_eq!(doc.status, PlanStatus::PendingApproval);
-
-        // Simulate concurrent delete / cross-tenant reclaim before settle or mode change.
-        *port.owner.lock().unwrap() = Some("tenant-b".into());
-        assert!(!plans
-            .set_mode_for_tenant("s1", "tenant-a", ExecutionMode::Execute)
-            .unwrap());
-        assert_eq!(plans.mode("s1"), ExecutionMode::Plan);
-        assert_eq!(
-            plans
-                .settle_plan_for_tenant("s1", "tenant-a", true)
-                .unwrap(),
-            SettlePlanOutcome::SessionOwnershipMismatch
-        );
-
-        // remove_session wipes memory AND invokes delete_plan_state.
-        plans.remove_session("s1");
-        assert_eq!(plans.mode("s1"), ExecutionMode::Execute);
-        assert!(plans.get_plan("s1").is_none());
-        assert_eq!(*port.deleted_plans.lock().unwrap(), vec!["s1".to_string()]);
-    }
-}
+#[path = "plan_todo_tests.rs"]
+mod tests;

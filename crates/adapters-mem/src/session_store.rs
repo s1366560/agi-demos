@@ -3,13 +3,16 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use agistack_core::agent::session::{SessionEventEnvelope, SessionPersistencePort};
+use agistack_core::agent::session::{
+    SessionEventEnvelope, SessionHeader, SessionMetaUpdate, SessionPersistencePort,
+};
 use agistack_core::{CoreError, CoreResult};
 use async_trait::async_trait;
 
 #[derive(Debug, Default)]
 pub struct InMemorySessionPersistence {
     sessions: Mutex<BTreeMap<String, Vec<SessionEventEnvelope>>>,
+    headers: Mutex<BTreeMap<String, SessionHeader>>,
 }
 
 impl InMemorySessionPersistence {
@@ -57,12 +60,77 @@ impl SessionPersistencePort for InMemorySessionPersistence {
         Ok(guard.get(session_id).cloned().unwrap_or_default())
     }
 
+    async fn read_header(&self, session_id: &str) -> CoreResult<Option<SessionHeader>> {
+        let guard = self
+            .headers
+            .lock()
+            .map_err(|_| CoreError::Storage("header lock poisoned".into()))?;
+        Ok(guard.get(session_id).cloned())
+    }
+
+    async fn write_header(&self, header: &SessionHeader) -> CoreResult<()> {
+        let mut guard = self
+            .headers
+            .lock()
+            .map_err(|_| CoreError::Storage("header lock poisoned".into()))?;
+        guard.insert(header.session_id.clone(), header.clone());
+        Ok(())
+    }
+
+    async fn rename_session(&self, session_id: &str, title: &str, now_ms: u64) -> CoreResult<bool> {
+        let mut guard = self
+            .headers
+            .lock()
+            .map_err(|_| CoreError::Storage("header lock poisoned".into()))?;
+        let Some(hdr) = guard.get_mut(session_id) else {
+            return Ok(false);
+        };
+        hdr.title = Some(title.to_string());
+        hdr.updated_at_ms = now_ms;
+        Ok(true)
+    }
+
+    async fn update_session_meta(
+        &self,
+        session_id: &str,
+        update: &SessionMetaUpdate,
+        now_ms: u64,
+    ) -> CoreResult<bool> {
+        let mut guard = self
+            .headers
+            .lock()
+            .map_err(|_| CoreError::Storage("header lock poisoned".into()))?;
+        let Some(hdr) = guard.get_mut(session_id) else {
+            return Ok(false);
+        };
+        if let Some(t) = &update.title {
+            hdr.title = Some(t.clone());
+        }
+        if let Some(ws) = &update.workspace_root {
+            hdr.workspace_root = Some(ws.clone());
+        }
+        if let Some(pinned) = update.pinned {
+            hdr.pinned = pinned;
+        }
+        if let Some(archived) = update.archived {
+            hdr.archived = archived;
+        }
+        hdr.updated_at_ms = now_ms;
+        Ok(true)
+    }
+
     async fn list_session_ids(&self) -> CoreResult<Vec<String>> {
         let guard = self
             .sessions
             .lock()
             .map_err(|_| CoreError::Storage("session persistence lock poisoned".into()))?;
-        Ok(guard.keys().cloned().collect())
+        let hguard = self
+            .headers
+            .lock()
+            .map_err(|_| CoreError::Storage("header lock poisoned".into()))?;
+        let mut ids: std::collections::BTreeSet<String> = guard.keys().cloned().collect();
+        ids.extend(hguard.keys().cloned());
+        Ok(ids.into_iter().collect())
     }
 }
 

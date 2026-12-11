@@ -556,7 +556,7 @@ impl ZeroPrivilegePlugin for SubagentTeamPlugin {
                             }
                         },
                         "read_only": false,
-                        "mutating": false,
+                        "mutating": true,
                         "elevated": false,
                     }));
                     env.payload["tools"] = Value::Array(arr);

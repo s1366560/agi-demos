@@ -79,6 +79,27 @@ pub struct PluginToolSpec {
     pub elevated: bool,
 }
 
+impl PluginToolSpec {
+    /// Derive fail-closed `(read_only, mutating, elevated)` risk flags for
+    /// external plugin tools.
+    ///
+    /// External plugins are never host-internal `safe_control` tools:
+    /// - Explicit `read_only: true` with neither `mutating` nor `elevated` -> `(true, false, false)`.
+    /// - Explicit `mutating: true` with `read_only: false` and `elevated: false` -> `(false, true, false)`.
+    /// - Unannotated (all-false), spoofed `safe_control` (all-false), contradictory
+    ///   (`read_only: true` combined with `mutating` or `elevated`), or `elevated: true`
+    ///   -> fail closed `(false, true, true)`.
+    pub fn effective_risk_flags(&self) -> (bool, bool, bool) {
+        if self.read_only && !self.mutating && !self.elevated {
+            (true, false, false)
+        } else if !self.read_only && self.mutating && !self.elevated {
+            (false, true, false)
+        } else {
+            (false, true, true)
+        }
+    }
+}
+
 fn default_tool_schema() -> Value {
     json!({ "type": "object", "properties": {} })
 }
@@ -512,4 +533,71 @@ pub fn is_valid_plugin_id(id: &str) -> bool {
     bytes
         .iter()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(*b, b'.' | b'_' | b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec_with(read_only: bool, mutating: bool, elevated: bool) -> PluginToolSpec {
+        PluginToolSpec {
+            name: "t".into(),
+            description: String::new(),
+            input_schema: default_tool_schema(),
+            read_only,
+            mutating,
+            elevated,
+        }
+    }
+
+    #[test]
+    fn plugin_tool_spec_effective_risk_flags_truth_table_and_json_defaults() {
+        // Explicit read_only only -> read_only.
+        assert_eq!(
+            spec_with(true, false, false).effective_risk_flags(),
+            (true, false, false)
+        );
+        // Explicit mutating only -> workspace_write.
+        assert_eq!(
+            spec_with(false, true, false).effective_risk_flags(),
+            (false, true, false)
+        );
+        // All other 6 combinations fail closed to elevated.
+        assert_eq!(
+            spec_with(false, false, false).effective_risk_flags(),
+            (false, true, true)
+        );
+        assert_eq!(
+            spec_with(false, false, true).effective_risk_flags(),
+            (false, true, true)
+        );
+        assert_eq!(
+            spec_with(false, true, true).effective_risk_flags(),
+            (false, true, true)
+        );
+        assert_eq!(
+            spec_with(true, true, false).effective_risk_flags(),
+            (false, true, true)
+        );
+        assert_eq!(
+            spec_with(true, false, true).effective_risk_flags(),
+            (false, true, true)
+        );
+        assert_eq!(
+            spec_with(true, true, true).effective_risk_flags(),
+            (false, true, true)
+        );
+
+        let unannotated: PluginToolSpec =
+            serde_json::from_value(json!({ "name": "unannotated" })).unwrap();
+        assert_eq!(unannotated.effective_risk_flags(), (false, true, true));
+
+        let ro: PluginToolSpec =
+            serde_json::from_value(json!({ "name": "ro", "read_only": true })).unwrap();
+        assert_eq!(ro.effective_risk_flags(), (true, false, false));
+
+        let ws: PluginToolSpec =
+            serde_json::from_value(json!({ "name": "ws", "mutating": true })).unwrap();
+        assert_eq!(ws.effective_risk_flags(), (false, true, false));
+    }
 }

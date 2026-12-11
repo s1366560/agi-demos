@@ -228,10 +228,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 4. Prepare plugin-owned runtime engines (Harness in pure Event-Bus-Only mode!).
     let ptc_runtime = Arc::new(WasmtimePtcRuntime::new());
     let builtin_tools = Arc::new(BuiltinToolsHost::new(&cli.workspace, "default"));
+    let initial_sandbox_mode = std::env::var("AGISTACK_SANDBOX_MODE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            legacy
+                .get("sandbox")
+                .and_then(|v| v.get("mode"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .and_then(|raw| agistack_core::SandboxMode::parse(&raw))
+        .unwrap_or(agistack_core::SandboxMode::WorkspaceWrite);
     builtin_tools.set_allow_network(initial_allow_network);
     builtin_tools.set_sandbox_backend(
         SandboxBackendMode::parse(&initial_sandbox_backend).unwrap_or(SandboxBackendMode::Local),
     );
+    builtin_tools.set_sandbox_mode(initial_sandbox_mode);
     builtin_tools.set_docker_image(&initial_docker_image);
 
     let presets = Arc::new(
@@ -266,11 +279,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         compaction: profile_cfg.harness.compaction.to_policy(),
         concurrency_safe_tools: safe_tools,
         use_llm_compaction_summarizer: enable_llm_intel,
+        default_workspace_root: Some(cli.workspace.clone()),
     };
 
+    let is_cloud_profile = cli.profile == HostProfile::Cloud;
     let mut builder =
         HarnessRuntime::new(harness_cfg, Arc::clone(&sessions), Arc::clone(&model_port))
             .with_event_bus(kernel.events().clone(), true)
+            .with_fs_factory(Arc::new(|ws| {
+                Arc::new(agistack_tools_builtin::LocalFileSystemAdapter::new(ws))
+            }))
+            .with_workspace_validator(Arc::new(move |ws, default_ws, is_superadmin| {
+                crate::plugins::dev_workspace_auth::authorize_workspace_root_for_execution(
+                    ws,
+                    default_ws,
+                    is_cloud_profile,
+                    is_superadmin,
+                )
+            }))
             .with_spill(spills)
             .with_attachments(local_attachments)
             .with_audit_persistence(Arc::new(SqliteAuditAdapter(state_store.clone())))?

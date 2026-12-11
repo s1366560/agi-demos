@@ -6,10 +6,14 @@
 //! - Partial/corrupted writes via temp-file + rename in the target directory.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use agistack_core::fs_port::{FsError, FsResult};
 use agistack_core::ports::{CoreError, CoreResult};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Normalize a path lexically without hitting the filesystem (resolves `.` and `..`).
 pub fn lexical_normalize(path: &Path) -> PathBuf {
@@ -72,9 +76,10 @@ pub fn resolve_write_in_workspace(workspace_root: &Path, raw: &str) -> CoreResul
         )));
     }
 
-    // Walk up until the nearest existing ancestor and verify its realpath stays in workspace.
+    // Walk up until the nearest existing ancestor (stopping at dangling symlinks via
+    // symlink_metadata) and verify its realpath stays in workspace.
     let mut probe = candidate.as_path();
-    while !probe.exists() {
+    while !probe.exists() && fs::symlink_metadata(probe).is_err() {
         let Some(parent) = probe.parent() else {
             return Err(CoreError::Tool("invalid target path".into()));
         };
@@ -129,14 +134,16 @@ pub fn atomic_write_in_workspace(
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| CoreError::Tool("invalid target filename".into()))?;
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp_path = parent_canon.join(format!(
-        ".agistack-tmp-{}-{}-{}",
+        ".agistack-tmp-{}-{}-{}-{}",
         file_name,
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
-            .unwrap_or(0)
+            .unwrap_or(0),
+        seq
     ));
 
     let mut opts = OpenOptions::new();
@@ -175,6 +182,376 @@ pub fn atomic_write_in_workspace(
     Ok(final_dest)
 }
 
+/// Walk up from `candidate` to the nearest existing filesystem entry (stopping at
+/// dangling symlinks via `symlink_metadata` so dangling ancestors are never skipped),
+/// canonicalize it, and verify its realpath stays strictly inside `ws_canon`.
+/// Returns `(canonical_ancestor, normalized_candidate_rebased_on_canonical_ancestor)`.
+pub(crate) fn verify_nearest_existing_ancestor(
+    ws_canon: &Path,
+    candidate: &Path,
+    raw_display: &str,
+) -> FsResult<(PathBuf, PathBuf)> {
+    let mut probe = candidate;
+    while !probe.exists() && fs::symlink_metadata(probe).is_err() {
+        let Some(parent) = probe.parent() else {
+            return Err(FsError::PathEscape {
+                path: raw_display.to_string(),
+                message: format!("PATH_ESCAPE_DENIED: invalid target path '{raw_display}'"),
+            });
+        };
+        probe = parent;
+    }
+    let existing_canon = fs::canonicalize(probe).map_err(|e| FsError::PathEscape {
+        path: raw_display.to_string(),
+        message: format!(
+            "SYMLINK_ESCAPE_DENIED: ancestor of '{raw_display}' cannot be canonicalized: {e}"
+        ),
+    })?;
+    if !existing_canon.starts_with(ws_canon) {
+        return Err(FsError::PathEscape {
+            path: raw_display.to_string(),
+            message: format!(
+                "SYMLINK_ESCAPE_DENIED: ancestor of '{raw_display}' escapes workspace root"
+            ),
+        });
+    }
+    let rel_suffix = candidate
+        .strip_prefix(probe)
+        .map_err(|_| FsError::PathEscape {
+            path: raw_display.to_string(),
+            message: format!("PATH_ESCAPE_DENIED: '{raw_display}' escapes workspace root"),
+        })?;
+    let resolved = existing_canon.join(rel_suffix);
+    if !resolved.starts_with(ws_canon) {
+        return Err(FsError::PathEscape {
+            path: raw_display.to_string(),
+            message: format!("PATH_ESCAPE_DENIED: '{raw_display}' escapes workspace root"),
+        });
+    }
+    Ok((existing_canon, resolved))
+}
+
+/// Resolve `raw` (optionally relative to `cwd`) to `(canonical_ws, canonical_target, display_path)`.
+/// Canonicalizes existing targets and nearest existing ancestors for absent targets so all
+/// aliases (`./a.txt`, `a.txt`, `sub/../a.txt`, `<ws>/a.txt`) produce one identical `target_key`.
+pub fn resolve_canonical_target_in_workspace(
+    workspace_root: &Path,
+    cwd: Option<&str>,
+    raw: &str,
+) -> FsResult<(PathBuf, PathBuf, String)> {
+    let ws = fs::canonicalize(workspace_root).map_err(|e| FsError::Io {
+        path: workspace_root.display().to_string(),
+        message: format!("invalid workspace root: {e}"),
+    })?;
+
+    let base_canon = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) => {
+            let c_path = Path::new(c);
+            let base_cand = if c_path.is_absolute() {
+                lexical_normalize(c_path)
+            } else {
+                lexical_normalize(&ws.join(c_path))
+            };
+            if !base_cand.starts_with(&ws) {
+                return Err(FsError::PathEscape {
+                    path: c.to_string(),
+                    message: format!("PATH_ESCAPE_DENIED: cwd '{c}' escapes workspace root"),
+                });
+            }
+            let canon = fs::canonicalize(&base_cand).map_err(|e| FsError::NotFound {
+                path: c.to_string(),
+                message: format!("cwd not accessible '{c}': {e}"),
+            })?;
+            if !canon.starts_with(&ws) {
+                return Err(FsError::PathEscape {
+                    path: c.to_string(),
+                    message: format!(
+                        "SYMLINK_ESCAPE_DENIED: cwd '{c}' resolves outside workspace root"
+                    ),
+                });
+            }
+            canon
+        }
+        None => ws.clone(),
+    };
+
+    let input = Path::new(raw);
+    let candidate = if input.is_absolute() {
+        lexical_normalize(input)
+    } else {
+        lexical_normalize(&base_canon.join(input))
+    };
+    if !candidate.starts_with(&ws) {
+        return Err(FsError::PathEscape {
+            path: raw.to_string(),
+            message: format!("PATH_ESCAPE_DENIED: '{raw}' escapes workspace root"),
+        });
+    }
+
+    let display_path = match candidate.strip_prefix(&ws) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
+        Ok(_) => ".".to_string(),
+        Err(_) => raw.to_string(),
+    };
+    match fs::symlink_metadata(&candidate) {
+        Ok(meta) => {
+            let is_symlink = meta.file_type().is_symlink();
+            let canon = fs::canonicalize(&candidate).map_err(|e| {
+                if is_symlink {
+                    FsError::PathEscape {
+                        path: raw.to_string(),
+                        message: format!("SYMLINK_ESCAPE_DENIED: dangling symlink '{raw}': {e}"),
+                    }
+                } else {
+                    FsError::Io {
+                        path: raw.to_string(),
+                        message: format!("path not accessible '{raw}': {e}"),
+                    }
+                }
+            })?;
+            if !canon.starts_with(&ws) {
+                return Err(FsError::PathEscape {
+                    path: raw.to_string(),
+                    message: format!(
+                        "SYMLINK_ESCAPE_DENIED: '{raw}' resolves outside workspace root"
+                    ),
+                });
+            }
+            Ok((ws, canon, display_path))
+        }
+        Err(_) => {
+            let (_existing_canon, resolved) =
+                verify_nearest_existing_ancestor(&ws, &candidate, raw)?;
+            Ok((ws, resolved, display_path))
+        }
+    }
+}
+
+/// Atomically write `content` to a pre-resolved canonical destination inside `ws_canon`
+/// using `O_NOFOLLOW`, `AtomicU64`-uniquified temp filenames, `sync_all`, and pre-rename
+/// symlink verification.
+pub fn atomic_write_verified_path(
+    ws_canon: &Path,
+    final_dest: &Path,
+    raw_display: &str,
+    content: &[u8],
+) -> FsResult<PathBuf> {
+    let norm_dest = lexical_normalize(final_dest);
+    if !norm_dest.starts_with(ws_canon) {
+        return Err(FsError::PathEscape {
+            path: raw_display.to_string(),
+            message: format!("PATH_ESCAPE_DENIED: '{raw_display}' escapes workspace root"),
+        });
+    }
+    let parent = norm_dest.parent().ok_or_else(|| FsError::Io {
+        path: raw_display.to_string(),
+        message: "target path has no parent directory".into(),
+    })?;
+    // Verify nearest existing ancestor of `parent` stays inside `ws_canon` BEFORE
+    // calling `create_dir_all`, and rebase directory creation onto that canonical ancestor.
+    let (_ancestor_canon, safe_parent) =
+        verify_nearest_existing_ancestor(ws_canon, parent, raw_display)?;
+    fs::create_dir_all(&safe_parent).map_err(|e| FsError::Io {
+        path: raw_display.to_string(),
+        message: format!("create parent directories: {e}"),
+    })?;
+
+    // Post-check after `create_dir_all` to close symlink races.
+    let parent_canon = fs::canonicalize(&safe_parent).map_err(|e| FsError::Io {
+        path: raw_display.to_string(),
+        message: format!("canonicalize parent: {e}"),
+    })?;
+    if !parent_canon.starts_with(ws_canon) {
+        return Err(FsError::PathEscape {
+            path: raw_display.to_string(),
+            message: "SYMLINK_ESCAPE_DENIED: parent directory escapes workspace".into(),
+        });
+    }
+
+    let file_name = norm_dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| FsError::Io {
+            path: raw_display.to_string(),
+            message: "invalid target filename".into(),
+        })?;
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent_canon.join(format!(
+        ".agistack-tmp-{}-{}-{}-{}",
+        file_name,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+        seq
+    ));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+
+    let mut file = opts.open(&tmp_path).map_err(|e| FsError::Io {
+        path: raw_display.to_string(),
+        message: format!("create temp file: {e}"),
+    })?;
+    if let Err(err) = file.write_all(content).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(FsError::Io {
+            path: raw_display.to_string(),
+            message: format!("write temp file: {err}"),
+        });
+    }
+    drop(file);
+
+    let verified_dest = parent_canon.join(file_name);
+    if let Ok(meta) = fs::symlink_metadata(&verified_dest) {
+        if meta.file_type().is_symlink() {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(FsError::PermissionDenied {
+                path: raw_display.to_string(),
+                message: format!(
+                    "SYMLINK_WRITE_DENIED: refusing to replace symlink '{raw_display}'"
+                ),
+            });
+        }
+    }
+
+    fs::rename(&tmp_path, &verified_dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        FsError::Io {
+            path: raw_display.to_string(),
+            message: format!("atomic rename failed: {e}"),
+        }
+    })?;
+
+    Ok(verified_dest)
+}
+
+/// Re-verify a resolved `FsTarget` inside `spawn_blocking` by canonicalizing the
+/// existing target (or nearest existing ancestor when absent) against `ws_canon`.
+/// Defeats intermediate symlink swaps that bypass `O_NOFOLLOW` (which only guards
+/// the final path component on Unix).
+pub(crate) fn verify_target_in_workspace(
+    ws: &Path,
+    target_key: &str,
+    display_path: &str,
+    reject_final_symlink: bool,
+) -> FsResult<(PathBuf, PathBuf)> {
+    let ws_canon = fs::canonicalize(ws).map_err(|e| FsError::Io {
+        path: ws.display().to_string(),
+        message: format!("invalid workspace root: {e}"),
+    })?;
+    let candidate = lexical_normalize(Path::new(target_key));
+    if !candidate.starts_with(&ws_canon) {
+        return Err(FsError::PathEscape {
+            path: display_path.to_string(),
+            message: format!("PATH_ESCAPE_DENIED: '{display_path}' escapes workspace root"),
+        });
+    }
+    let resolved = match fs::symlink_metadata(&candidate) {
+        Ok(meta) => {
+            let is_symlink = meta.file_type().is_symlink();
+            let canon = fs::canonicalize(&candidate).map_err(|e| {
+                if is_symlink {
+                    FsError::PathEscape {
+                        path: display_path.to_string(),
+                        message: format!(
+                            "SYMLINK_ESCAPE_DENIED: dangling symlink '{display_path}': {e}"
+                        ),
+                    }
+                } else {
+                    FsError::Io {
+                        path: display_path.to_string(),
+                        message: format!("path not accessible '{display_path}': {e}"),
+                    }
+                }
+            })?;
+            if !canon.starts_with(&ws_canon) {
+                return Err(FsError::PathEscape {
+                    path: display_path.to_string(),
+                    message: format!(
+                        "SYMLINK_ESCAPE_DENIED: '{display_path}' resolves outside workspace root"
+                    ),
+                });
+            }
+            if reject_final_symlink && is_symlink {
+                return Err(FsError::PermissionDenied {
+                    path: display_path.to_string(),
+                    message: format!(
+                        "SYMLINK_WRITE_DENIED: refusing to overwrite symlink '{display_path}'"
+                    ),
+                });
+            }
+            canon
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let (_ancestor_canon, joined) =
+                verify_nearest_existing_ancestor(&ws_canon, &candidate, display_path)?;
+            joined
+        }
+        Err(err) => {
+            return Err(FsError::Io {
+                path: display_path.to_string(),
+                message: format!("filesystem I/O error on '{display_path}': {err}"),
+            });
+        }
+    };
+    Ok((ws_canon, resolved))
+}
+
+/// Refuse writes/edits/patches onto any symlink target (including `cwd`-scoped
+/// intra-workspace symlinks tracked via normalized workspace-relative `display_path`),
+/// while rejecting any forged or symlink-escaped parent in `display_path`.
+pub(crate) fn reject_symlink_write(
+    ws_canon: &Path,
+    display_path: &str,
+    target_path: &Path,
+) -> FsResult<()> {
+    if !display_path.is_empty() {
+        let raw = Path::new(display_path);
+        let raw_cand = if raw.is_absolute() {
+            lexical_normalize(raw)
+        } else {
+            lexical_normalize(&ws_canon.join(raw))
+        };
+        if !raw_cand.starts_with(ws_canon) {
+            return Err(FsError::PathEscape {
+                path: display_path.to_string(),
+                message: format!("PATH_ESCAPE_DENIED: '{display_path}' escapes workspace root"),
+            });
+        }
+        if let Some(parent) = raw_cand.parent() {
+            let _ = verify_nearest_existing_ancestor(ws_canon, parent, display_path)?;
+        }
+        if let Ok(meta) = fs::symlink_metadata(&raw_cand) {
+            if meta.file_type().is_symlink() {
+                return Err(FsError::PermissionDenied {
+                    path: display_path.to_string(),
+                    message: format!(
+                        "SYMLINK_WRITE_DENIED: refusing to overwrite symlink '{display_path}'"
+                    ),
+                });
+            }
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(target_path) {
+        if meta.file_type().is_symlink() {
+            return Err(FsError::PermissionDenied {
+                path: display_path.to_string(),
+                message: format!(
+                    "SYMLINK_WRITE_DENIED: refusing to overwrite symlink '{display_path}'"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +580,43 @@ mod tests {
         // 3. Normal atomic write inside workspace succeeds cleanly.
         let written = atomic_write_in_workspace(ws.path(), "nested/ok.txt", b"hello").unwrap();
         assert_eq!(fs::read_to_string(written).unwrap(), "hello");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_verified_path_rejects_external_symlink_ancestor_before_create_dir_all() {
+        let ws = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let ws_canon = fs::canonicalize(ws.path()).unwrap();
+
+        std::os::unix::fs::symlink(outside.path(), ws_canon.join("sub")).unwrap();
+        let err = atomic_write_verified_path(
+            &ws_canon,
+            &ws_canon.join("sub/new_nested/pwn.txt"),
+            "sub/new_nested/pwn.txt",
+            b"bad",
+        )
+        .unwrap_err();
+        assert!(matches!(err, FsError::PathEscape { .. }));
+        assert!(err.to_string().contains("SYMLINK_ESCAPE_DENIED"));
+        assert!(
+            !outside.path().join("new_nested").exists(),
+            "create_dir_all must NEVER run through an external symlink ancestor"
+        );
+
+        std::os::unix::fs::symlink(
+            outside.path().join("missing"),
+            ws_canon.join("dangling_dir"),
+        )
+        .unwrap();
+        let err_dangling = atomic_write_verified_path(
+            &ws_canon,
+            &ws_canon.join("dangling_dir/nested/pwn.txt"),
+            "dangling_dir/nested/pwn.txt",
+            b"bad",
+        )
+        .unwrap_err();
+        assert!(matches!(err_dangling, FsError::PathEscape { .. }));
+        assert!(!outside.path().join("missing").exists());
     }
 }

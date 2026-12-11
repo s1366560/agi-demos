@@ -627,6 +627,21 @@ impl ToolHost for OrchestrationTools {
         }
     }
 
+    fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
+        match name {
+            "goal_get" | "jobs_list" | "schedule_list" => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
+            }
+            "goal_set" | "schedule_cancel" => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::safe_control()
+            }
+            "schedule_create" => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::workspace_write()
+            }
+            _ => agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed(),
+        }
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         let v: Value = serde_json::from_str(input_json)
             .map_err(|e| CoreError::Tool(format!("invalid JSON: {e}")))?;
@@ -683,5 +698,41 @@ impl ToolHost for OrchestrationTools {
                 "unknown orchestration tool: {tool}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
+
+    #[test]
+    fn orchestration_tools_classify_schedule_create_as_workspace_write() {
+        let tools = OrchestrationTools::new(
+            "s1",
+            GoalService::new(),
+            JobsService::new(),
+            ScheduleService::new(),
+        );
+        assert_eq!(
+            tools.tool_risk("schedule_create"),
+            ToolRiskMetadata::workspace_write()
+        );
+        assert_eq!(
+            tools.tool_risk("schedule_list"),
+            ToolRiskMetadata::read_only()
+        );
+        assert_eq!(
+            tools.tool_risk("schedule_cancel"),
+            ToolRiskMetadata::safe_control()
+        );
+        assert_eq!(
+            tools.tool_risk("goal_set"),
+            ToolRiskMetadata::safe_control()
+        );
+        assert_eq!(
+            tools.tool_risk("unknown_orch"),
+            ToolRiskMetadata::fail_closed()
+        );
     }
 }

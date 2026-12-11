@@ -20,16 +20,6 @@ use serde_json::Value;
 
 pub const ASK_USER_TOOL: &str = "ask_user";
 
-const MUTATING_TOOLS: &[&str] = &[
-    "write",
-    "edit",
-    "patch",
-    "bash",
-    "worktree",
-    "plugin_manager",
-];
-const ELEVATED_TOOLS: &[&str] = &["bash", "worktree", "plugin_manager"];
-
 /// Live permission tier controlling pre-execution tool gating.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -247,7 +237,7 @@ impl PreExecutePolicy for PermissionPresetPolicy {
         match current {
             PermissionPreset::FullAccess => PreToolDecision::Allow,
             PermissionPreset::ReadOnly => {
-                if is_mutating_tool(&exec.name) {
+                if exec.risk.mutating || exec.risk.elevated {
                     PreToolDecision::Deny {
                         code: "PERMISSION_READ_ONLY".into(),
                         reason: format!(
@@ -260,7 +250,7 @@ impl PreExecutePolicy for PermissionPresetPolicy {
                 }
             }
             PermissionPreset::WorkspaceWrite => {
-                if is_elevated_tool(&exec.name) {
+                if exec.risk.elevated {
                     if self.ledger.is_granted_and_consume(
                         &exec.session_id,
                         &exec.name,
@@ -293,45 +283,6 @@ impl PreExecutePolicy for PermissionPresetPolicy {
             }
         }
     }
-}
-
-const READ_ONLY_EXTERNAL_TOOLS: &[&str] = &[
-    "browser_list_tabs",
-    "browser_snapshot",
-    "browser_screenshot",
-    "browser_console_logs",
-    "browser_read",
-    "computer_observe",
-    "computer_screenshot",
-    "computer_list_windows",
-    "computer_status",
-];
-
-fn is_mutating_tool(name: &str) -> bool {
-    if MUTATING_TOOLS.contains(&name) {
-        return true;
-    }
-    if let Some(stripped) = name.strip_prefix("mcp__") {
-        // Check if the underlying MCP tool name (after `mcp__<server>__`) is explicitly read-only.
-        let tool_part = stripped
-            .split_once("__")
-            .map(|(_, t)| t)
-            .unwrap_or(stripped);
-        return !READ_ONLY_EXTERNAL_TOOLS.contains(&tool_part);
-    }
-    (name.starts_with("browser_") || name.starts_with("computer_"))
-        && !READ_ONLY_EXTERNAL_TOOLS.contains(&name)
-}
-
-fn is_elevated_tool(name: &str) -> bool {
-    if ELEVATED_TOOLS.contains(&name) {
-        return true;
-    }
-    if name.starts_with("mcp__") {
-        return is_mutating_tool(name);
-    }
-    (name.starts_with("browser_") || name.starts_with("computer_"))
-        && !READ_ONLY_EXTERNAL_TOOLS.contains(&name)
 }
 
 /// Async around-execute timeout middleware driven by a live `Volatile<u64>` budget.
@@ -471,6 +422,10 @@ mod tests {
                 ToolDefinition::new("slow", "slow op", json!({})),
             ],
             &["read"],
+        )
+        .with_risk(
+            "slow",
+            agistack_core::agent::tool_pipeline::ToolRiskMetadata::workspace_write(),
         );
 
         // 1. Under workspace_write, bash asks for approval and populates ledger.
@@ -642,5 +597,114 @@ mod tests {
         assert!(!ledger.is_granted_and_consume("sess-a", "bash", &json!({"command": "ls"})));
         assert!(!ledger.is_granted_and_consume("sess-a", "write", &json!({"path": "a.txt"})));
         assert!(ledger.is_granted_and_consume("sess-other", "bash", &json!({})));
+    }
+
+    #[tokio::test]
+    async fn permission_preset_enforces_dynamic_risk_for_third_party_and_annotated_mcp_tools() {
+        use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
+
+        struct DynamicHost;
+        #[async_trait]
+        impl ToolHost for DynamicHost {
+            fn list_tools(&self) -> Vec<String> {
+                vec![
+                    "custom_deploy".into(),
+                    "custom_write".into(),
+                    "mcp__srv__probe_read".into(),
+                ]
+            }
+            async fn call(&self, tool: &str, _input: &str) -> CoreResult<String> {
+                Ok(format!("ok:{tool}"))
+            }
+        }
+
+        let preset = Arc::new(Volatile::new(PermissionPreset::ReadOnly));
+        let ledger = ApprovalLedger::new();
+        let mut pipe = ToolExecutionPipeline::new(SpillPolicyConfig::default());
+        pipe.add_pre_policy(Arc::new(PermissionPresetPolicy::new(
+            Arc::clone(&preset),
+            ledger.clone(),
+        )));
+
+        let step = ToolStep::from_definitions(
+            vec![
+                ToolDefinition::new("custom_deploy", "deploy", json!({})),
+                ToolDefinition::new("custom_write", "write", json!({})),
+                ToolDefinition::new("mcp__srv__probe_read", "probe read", json!({})),
+            ],
+            &[],
+        )
+        .with_risk("custom_deploy", ToolRiskMetadata::elevated())
+        .with_risk("custom_write", ToolRiskMetadata::workspace_write())
+        .with_risk("mcp__srv__probe_read", ToolRiskMetadata::read_only());
+
+        // ReadOnly blocks custom_deploy and custom_write, allows annotated mcp__srv__probe_read.
+        for blocked in ["custom_deploy", "custom_write"] {
+            let res = pipe
+                .execute_call(
+                    "s-dyn",
+                    &ToolCallSpec {
+                        call_id: format!("c-{blocked}"),
+                        name: blocked.into(),
+                        raw_arguments: "{}".into(),
+                    },
+                    &step,
+                    &DynamicHost,
+                    None,
+                    None,
+                )
+                .await;
+            assert!(res.is_error);
+            assert_eq!(res.error.unwrap().code, "PERMISSION_READ_ONLY");
+        }
+        let ro_ok = pipe
+            .execute_call(
+                "s-dyn",
+                &ToolCallSpec {
+                    call_id: "c-ro".into(),
+                    name: "mcp__srv__probe_read".into(),
+                    raw_arguments: "{}".into(),
+                },
+                &step,
+                &DynamicHost,
+                None,
+                None,
+            )
+            .await;
+        assert!(!ro_ok.is_error);
+
+        // WorkspaceWrite allows custom_write and mcp__srv__probe_read, asks HITL on custom_deploy.
+        preset.set(PermissionPreset::WorkspaceWrite);
+        let ww_write = pipe
+            .execute_call(
+                "s-dyn",
+                &ToolCallSpec {
+                    call_id: "c-ww-w".into(),
+                    name: "custom_write".into(),
+                    raw_arguments: "{}".into(),
+                },
+                &step,
+                &DynamicHost,
+                None,
+                None,
+            )
+            .await;
+        assert!(!ww_write.is_error);
+        let ww_deploy = pipe
+            .execute_call(
+                "s-dyn",
+                &ToolCallSpec {
+                    call_id: "c-ww-d".into(),
+                    name: "custom_deploy".into(),
+                    raw_arguments: "{}".into(),
+                },
+                &step,
+                &DynamicHost,
+                None,
+                None,
+            )
+            .await;
+        assert!(ww_deploy.is_error);
+        assert_eq!(ww_deploy.error.unwrap().code, "APPROVAL_REQUIRED");
     }
 }

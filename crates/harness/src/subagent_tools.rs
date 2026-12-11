@@ -195,6 +195,21 @@ impl ToolHost for CoordinationTools {
         }
     }
 
+    fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
+        match name {
+            TEAM_TASK_LIST_TOOL => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
+            }
+            ASK_USER_TOOL | TEAM_TASK_CREATE_TOOL | TEAM_TASK_UPDATE_TOOL => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::safe_control()
+            }
+            SPAWN_SUBAGENT_TOOL => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::workspace_write()
+            }
+            _ => agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed(),
+        }
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         match tool {
             ASK_USER_TOOL => Err(CoreError::Tool(
@@ -378,5 +393,33 @@ impl ToolHost for CoordinationTools {
                 "unknown coordination tool: {other}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
+
+    #[test]
+    fn coordination_tools_classify_spawn_subagent_as_workspace_write() {
+        let log = SessionLog::new("s1");
+        let tools = CoordinationTools::new("s1", &log, true, 0, 2, None);
+        assert_eq!(
+            tools.tool_risk(SPAWN_SUBAGENT_TOOL),
+            ToolRiskMetadata::workspace_write()
+        );
+        assert_eq!(
+            tools.tool_risk(TEAM_TASK_LIST_TOOL),
+            ToolRiskMetadata::read_only()
+        );
+        assert_eq!(
+            tools.tool_risk(ASK_USER_TOOL),
+            ToolRiskMetadata::safe_control()
+        );
+        assert_eq!(
+            tools.tool_risk("unknown_tool"),
+            ToolRiskMetadata::fail_closed()
+        );
     }
 }

@@ -1,0 +1,648 @@
+//! Per-session read-before-write & stale-version (`FsVersion`) CAS observation policy.
+//!
+//! Registered on [`agistack_core::ToolExecutionPipeline`] as **both**:
+//! - [`PreExecutePolicy`] (fail-closed pre-dispatch check running AFTER Plan Mode /
+//!   EventBus policy / PermissionPresetPolicy), and
+//! - [`AroundExecuteMiddleware`] (capturing `resolved` + `fs_version` BEFORE
+//!   `finalize_success` can spill large outputs to `SpillStorePort`).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use agistack_core::agent::tool_pipeline::{
+    AroundExecuteMiddleware, PreExecutePolicy, PreToolDecision, ToolExecuteNext, ToolExecutionView,
+};
+use agistack_core::fs_port::{
+    FileSystemPort, FsError, FsInfo, FsObservation, FsResult, FsTarget, FsVersion, FsWriteIntent,
+};
+use agistack_core::ports::{CoreResult, ToolResult};
+use async_trait::async_trait;
+use serde_json::Value;
+
+#[path = "fs_observation_local.rs"]
+mod local;
+use local::{
+    check_intra_workspace_symlink, local_resolve_target, local_stat_target, normalize_alias_key,
+};
+
+/// Factory creating a workspace-scoped [`FileSystemPort`] adapter (injected by
+/// `apps/host` so `crates/harness` stays decoupled from `crates/tools-builtin`).
+pub type FsPortFactory = Arc<dyn Fn(&Path) -> Arc<dyn FileSystemPort> + Send + Sync>;
+
+/// Defense-in-depth workspace-root authorization validator injected by `apps/host`
+/// so `FsObservationPolicy` NEVER calls `stat()`, `open()`, or SHA-256 hashes any
+/// file inside an unauthorized workspace root.
+///
+/// Arguments: `(workspace_root, current_default_workspace, caller_superadmin)`.
+/// Returns `Ok(canonical_workspace_root)` when authorized, or `Err(reason)` when denied.
+pub type WorkspaceAuthValidator =
+    Arc<dyn Fn(&Path, Option<&Path>, bool) -> Result<PathBuf, String> + Send + Sync>;
+
+#[derive(Default)]
+struct SessionFsState {
+    workspace_root: Option<PathBuf>,
+    /// Fail-closed default (`false`) matching `session_tool_principal`.
+    caller_superadmin: bool,
+    /// Canonical `target_key` -> latest authoritative observation.
+    observed: BTreeMap<String, FsObservation>,
+    /// Fallback alias map (normalized raw path -> resolved `target_key`) when
+    /// `workspace_root` is unset or does not exist on disk.
+    aliases: BTreeMap<String, String>,
+}
+
+enum AuthorizedWorkspace {
+    Authorized(PathBuf),
+    Denied(String),
+    NotOnDisk,
+}
+
+/// Thread-safe, per-session filesystem observation ledger & guardrails handle.
+#[derive(Clone, Default)]
+pub struct FsObservationPolicy {
+    inner: Arc<RwLock<BTreeMap<String, SessionFsState>>>,
+    default_workspace: Arc<RwLock<Option<PathBuf>>>,
+    fs_factory: Arc<RwLock<Option<FsPortFactory>>>,
+    workspace_validator: Arc<RwLock<Option<WorkspaceAuthValidator>>>,
+}
+
+impl FsObservationPolicy {
+    pub fn new(default_workspace: Option<PathBuf>) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(BTreeMap::new())),
+            default_workspace: Arc::new(RwLock::new(default_workspace)),
+            fs_factory: Arc::new(RwLock::new(None)),
+            workspace_validator: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    pub fn set_default_workspace(&self, ws: Option<PathBuf>) {
+        if let Ok(mut guard) = self.default_workspace.write() {
+            *guard = ws;
+        }
+    }
+
+    pub fn set_fs_factory(&self, factory: FsPortFactory) {
+        if let Ok(mut guard) = self.fs_factory.write() {
+            *guard = Some(factory);
+        }
+    }
+
+    pub fn set_workspace_validator(&self, validator: WorkspaceAuthValidator) {
+        if let Ok(mut guard) = self.workspace_validator.write() {
+            *guard = Some(validator);
+        }
+    }
+
+    pub fn set_session_superadmin(&self, session_id: &str, is_superadmin: bool) {
+        if let Ok(mut guard) = self.inner.write() {
+            let entry = guard.entry(session_id.to_string()).or_default();
+            entry.caller_superadmin = is_superadmin;
+        }
+    }
+
+    pub fn set_session_workspace(&self, session_id: &str, workspace_root: PathBuf) {
+        if let Ok(mut guard) = self.inner.write() {
+            let entry = guard.entry(session_id.to_string()).or_default();
+            if entry.workspace_root.as_ref() != Some(&workspace_root) {
+                entry.aliases.clear();
+                entry.workspace_root = Some(workspace_root);
+            }
+        }
+    }
+
+    pub fn clear_session(&self, session_id: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.remove(session_id);
+        }
+    }
+
+    pub fn record_present(&self, session_id: &str, target_key: String, version: FsVersion) {
+        if let Ok(mut guard) = self.inner.write() {
+            let entry = guard.entry(session_id.to_string()).or_default();
+            entry
+                .observed
+                .insert(target_key, FsObservation::Present { version });
+        }
+    }
+
+    pub fn record_absent(&self, session_id: &str, target_key: String) {
+        if let Ok(mut guard) = self.inner.write() {
+            let entry = guard.entry(session_id.to_string()).or_default();
+            entry.observed.insert(target_key, FsObservation::Absent);
+        }
+    }
+
+    fn record_alias(&self, session_id: &str, raw_path: &str, target_key: String) {
+        let norm = normalize_alias_key(raw_path);
+        if let Ok(mut guard) = self.inner.write() {
+            let entry = guard.entry(session_id.to_string()).or_default();
+            entry.aliases.insert(norm, target_key);
+        }
+    }
+
+    pub fn observation(&self, session_id: &str, target_key: &str) -> Option<FsObservation> {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|g| g.get(session_id)?.observed.get(target_key).cloned())
+    }
+
+    fn session_is_superadmin(&self, session_id: &str) -> bool {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|g| g.get(session_id).map(|st| st.caller_superadmin))
+            .unwrap_or(false)
+    }
+
+    fn current_validator(&self) -> Option<WorkspaceAuthValidator> {
+        self.workspace_validator.read().ok().and_then(|g| g.clone())
+    }
+
+    fn current_default_workspace(&self) -> Option<PathBuf> {
+        self.default_workspace.read().ok().and_then(|g| g.clone())
+    }
+
+    fn effective_workspace(&self, session_id: &str, override_ws: Option<&str>) -> Option<PathBuf> {
+        if let Some(ws) = override_ws.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(PathBuf::from(ws));
+        }
+        if let Ok(guard) = self.inner.read() {
+            if let Some(ws) = guard
+                .get(session_id)
+                .and_then(|st| st.workspace_root.as_ref())
+            {
+                return Some(ws.clone());
+            }
+        }
+        self.default_workspace.read().ok().and_then(|g| g.clone())
+    }
+
+    fn resolve_alias_key(&self, session_id: &str, raw_path: &str) -> String {
+        let norm = normalize_alias_key(raw_path);
+        if let Ok(guard) = self.inner.read() {
+            if let Some(st) = guard.get(session_id) {
+                if let Some(mapped) = st.aliases.get(&norm) {
+                    return mapped.clone();
+                }
+            }
+        }
+        norm
+    }
+
+    fn current_factory(&self) -> Option<FsPortFactory> {
+        self.fs_factory.read().ok().and_then(|g| g.clone())
+    }
+
+    async fn resolve_authorized_workspace(
+        &self,
+        session_id: &str,
+        ws: &Path,
+    ) -> AuthorizedWorkspace {
+        let ws_owned = ws.to_path_buf();
+        let validator = self.current_validator();
+        let default_ws = self.current_default_workspace();
+        let is_superadmin = self.session_is_superadmin(session_id);
+        match tokio::task::spawn_blocking(move || {
+            if let Some(validate) = validator {
+                return match validate(&ws_owned, default_ws.as_deref(), is_superadmin) {
+                    Ok(canon) => AuthorizedWorkspace::Authorized(canon),
+                    Err(reason) => AuthorizedWorkspace::Denied(reason),
+                };
+            }
+            if !ws_owned.is_dir() {
+                return AuthorizedWorkspace::NotOnDisk;
+            }
+            let canon = match std::fs::canonicalize(&ws_owned) {
+                Ok(c) => c,
+                Err(e) => {
+                    return AuthorizedWorkspace::Denied(format!(
+                        "invalid workspace root '{}': {e}",
+                        ws_owned.display()
+                    ));
+                }
+            };
+            if let Err(reason) = crate::session_workspace::validate_session_workspace_root_syntax(
+                &canon.to_string_lossy(),
+            ) {
+                return AuthorizedWorkspace::Denied(reason);
+            }
+            AuthorizedWorkspace::Authorized(canon)
+        })
+        .await
+        {
+            Ok(res) => res,
+            Err(e) => {
+                AuthorizedWorkspace::Denied(format!("workspace authorization task failed: {e}"))
+            }
+        }
+    }
+
+    async fn resolve_target(&self, ws: &Path, raw_path: &str) -> FsResult<FsTarget> {
+        if let Some(factory) = self.current_factory() {
+            let fs = factory(ws);
+            return fs.resolve(raw_path, None).await;
+        }
+        let ws_owned = ws.to_path_buf();
+        let raw_owned = raw_path.to_string();
+        tokio::task::spawn_blocking(move || local_resolve_target(&ws_owned, &raw_owned))
+            .await
+            .map_err(|e| FsError::Io {
+                path: raw_path.to_string(),
+                message: format!("resolve task failed: {e}"),
+            })?
+    }
+
+    async fn resolve_and_stat(
+        &self,
+        ws: &Path,
+        raw_path: &str,
+    ) -> FsResult<(FsTarget, Option<FsInfo>)> {
+        if let Some(factory) = self.current_factory() {
+            let fs = factory(ws);
+            let target = fs.resolve(raw_path, None).await?;
+            let info = fs.stat(&target).await?;
+            return Ok((target, info));
+        }
+        let ws_owned = ws.to_path_buf();
+        let raw_owned = raw_path.to_string();
+        tokio::task::spawn_blocking(move || {
+            let target = local_resolve_target(&ws_owned, &raw_owned)?;
+            let info = local_stat_target(&target)?;
+            Ok((target, info))
+        })
+        .await
+        .map_err(|e| FsError::Io {
+            path: raw_path.to_string(),
+            message: format!("stat task failed: {e}"),
+        })?
+    }
+
+    /// Derive the backend CAS [`FsWriteIntent`] to attach onto `tools.invoke.<tool>`
+    /// payloads (`"fs_guard"`) so `LocalFileSystemAdapter` atomically re-verifies the
+    /// exact observed version inside its 64-stripe critical section.
+    pub async fn derive_write_intent(
+        &self,
+        session_id: &str,
+        workspace_override: Option<&str>,
+        tool: &str,
+        arguments: &Value,
+    ) -> Option<FsWriteIntent> {
+        if !matches!(tool, "write" | "edit" | "patch") {
+            return None;
+        }
+        let raw_path = arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+
+        let target_key = match self.effective_workspace(session_id, workspace_override) {
+            Some(ws) => match self.resolve_authorized_workspace(session_id, &ws).await {
+                AuthorizedWorkspace::Authorized(canon_ws) => {
+                    match self.resolve_target(&canon_ws, raw_path).await {
+                        Ok(t) => t.target_key,
+                        Err(_) => self.resolve_alias_key(session_id, raw_path),
+                    }
+                }
+                AuthorizedWorkspace::Denied(_) | AuthorizedWorkspace::NotOnDisk => {
+                    self.resolve_alias_key(session_id, raw_path)
+                }
+            },
+            None => self.resolve_alias_key(session_id, raw_path),
+        };
+
+        let obs = self.observation(session_id, &target_key);
+        match tool {
+            "write" | "edit" | "patch" => match obs {
+                Some(FsObservation::Present { version }) => {
+                    Some(FsWriteIntent::ReplaceIfVersion { version })
+                }
+                _ => Some(FsWriteIntent::CreateIfAbsent),
+            },
+            _ => None,
+        }
+    }
+}
+
+#[async_trait]
+impl PreExecutePolicy for FsObservationPolicy {
+    async fn evaluate(&self, exec: &ToolExecutionView) -> PreToolDecision {
+        let is_mutating_fs = matches!(exec.name.as_str(), "write" | "edit" | "patch");
+        let is_read_fs = matches!(exec.name.as_str(), "read" | "list" | "glob" | "grep");
+        if !is_mutating_fs && !is_read_fs {
+            return PreToolDecision::Allow;
+        }
+
+        let ws_opt = self.effective_workspace(&exec.session_id, None);
+        if is_read_fs {
+            if let Some(ws) = ws_opt {
+                if let AuthorizedWorkspace::Denied(reason) = self
+                    .resolve_authorized_workspace(&exec.session_id, &ws)
+                    .await
+                {
+                    return PreToolDecision::Deny {
+                        code: "FS_PERMISSION_DENIED".into(),
+                        reason: format!("WORKSPACE_ROOT_DENIED: {reason}"),
+                    };
+                }
+            }
+            return PreToolDecision::Allow;
+        }
+
+        // Mutating FS tools ("write" | "edit" | "patch"):
+        // Authorize workspace_root BEFORE inspecting raw_path or touching any file on disk!
+        let authorized_ws = match ws_opt {
+            Some(ws) => match self
+                .resolve_authorized_workspace(&exec.session_id, &ws)
+                .await
+            {
+                AuthorizedWorkspace::Authorized(canon) => Some(canon),
+                AuthorizedWorkspace::Denied(reason) => {
+                    return PreToolDecision::Deny {
+                        code: "FS_PERMISSION_DENIED".into(),
+                        reason: format!("WORKSPACE_ROOT_DENIED: {reason}"),
+                    };
+                }
+                AuthorizedWorkspace::NotOnDisk => None,
+            },
+            None => None,
+        };
+
+        let Some(raw_path) = exec
+            .arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return PreToolDecision::Allow;
+        };
+
+        if let Some(canon_ws) = authorized_ws {
+            if let Some(deny) =
+                check_intra_workspace_symlink(canon_ws.clone(), raw_path.to_string()).await
+            {
+                return deny;
+            }
+            let (target, disk_info) = match self.resolve_and_stat(&canon_ws, raw_path).await {
+                Ok(pair) => pair,
+                // Only pass through PathEscape so tool returns canonical PATH_ESCAPE_DENIED / SYMLINK_ESCAPE_DENIED.
+                Err(FsError::PathEscape { .. }) => return PreToolDecision::Allow,
+                // Fail closed on Io, PermissionDenied, or any unexpected filesystem error.
+                Err(err) => {
+                    return PreToolDecision::Deny {
+                        code: err.code().into(),
+                        reason: err.to_string(),
+                    };
+                }
+            };
+            let obs = self.observation(&exec.session_id, &target.target_key);
+            return evaluate_observation(&exec.name, raw_path, obs, disk_info);
+        }
+
+        // Fallback when no on-disk workspace root is configured (e.g. mock plugin tests).
+        let key = self.resolve_alias_key(&exec.session_id, raw_path);
+        let obs = self.observation(&exec.session_id, &key);
+        match (exec.name.as_str(), obs) {
+            ("edit" | "patch", None) => PreToolDecision::Deny {
+                code: "FS_NOT_OBSERVED".into(),
+                reason: format!(
+                    "FS_NOT_OBSERVED: must read '{}' before calling {}",
+                    raw_path, exec.name
+                ),
+            },
+            ("edit" | "patch", Some(FsObservation::Absent)) => PreToolDecision::Deny {
+                code: "FS_NOT_FOUND".into(),
+                reason: format!("FS_NOT_FOUND: '{}' was observed absent", raw_path),
+            },
+            ("write" | "edit" | "patch", Some(FsObservation::Present { version })) => {
+                let target_path = PathBuf::from(&key);
+                if target_path.is_absolute() {
+                    let target = FsTarget {
+                        target_key: key.clone(),
+                        display_path: raw_path.to_string(),
+                    };
+                    match tokio::task::spawn_blocking(move || {
+                        if !target_path.is_file() {
+                            return Ok(None);
+                        }
+                        local_stat_target(&target)
+                    })
+                    .await
+                    {
+                        Ok(Ok(Some(info))) => {
+                            if info.version != version {
+                                return PreToolDecision::Deny {
+                                    code: "FS_STALE_VERSION".into(),
+                                    reason: format!(
+                                        "FS_STALE_VERSION: '{}' changed on disk since last read; re-read before {}",
+                                        raw_path, exec.name
+                                    ),
+                                };
+                            }
+                        }
+                        Ok(Ok(None)) => {}
+                        Ok(Err(err)) => {
+                            return PreToolDecision::Deny {
+                                code: err.code().into(),
+                                reason: err.to_string(),
+                            };
+                        }
+                        Err(err) => {
+                            return PreToolDecision::Deny {
+                                code: "FS_IO_ERROR".into(),
+                                reason: format!("FS_IO_ERROR: stat task failed: {err}"),
+                            };
+                        }
+                    }
+                }
+                PreToolDecision::Allow
+            }
+            ("write", None | Some(FsObservation::Absent)) => PreToolDecision::Allow,
+            _ => PreToolDecision::Allow,
+        }
+    }
+}
+
+fn evaluate_observation(
+    tool: &str,
+    raw_path: &str,
+    obs: Option<FsObservation>,
+    disk_info: Option<FsInfo>,
+) -> PreToolDecision {
+    match (tool, obs, disk_info) {
+        ("edit" | "patch", None, Some(_)) => PreToolDecision::Deny {
+            code: "FS_NOT_OBSERVED".into(),
+            reason: format!(
+                "FS_NOT_OBSERVED: must read '{}' before calling {tool}",
+                raw_path
+            ),
+        },
+        ("edit" | "patch", None, None) => PreToolDecision::Deny {
+            code: "FS_NOT_OBSERVED".into(),
+            reason: format!(
+                "FS_NOT_OBSERVED: '{}' has not been read in this session before calling {tool}",
+                raw_path
+            ),
+        },
+        ("edit" | "patch", Some(FsObservation::Absent), _) => PreToolDecision::Deny {
+            code: "FS_NOT_FOUND".into(),
+            reason: format!(
+                "FS_NOT_FOUND: '{}' was observed absent; re-read if created externally",
+                raw_path
+            ),
+        },
+        ("edit" | "patch", Some(FsObservation::Present { .. }), None) => PreToolDecision::Deny {
+            code: "FS_STALE_VERSION".into(),
+            reason: format!(
+                "FS_STALE_VERSION: '{}' was removed externally since last read",
+                raw_path
+            ),
+        },
+        ("edit" | "patch", Some(FsObservation::Present { version }), Some(info)) => {
+            if info.version != version {
+                PreToolDecision::Deny {
+                    code: "FS_STALE_VERSION".into(),
+                    reason: format!(
+                        "FS_STALE_VERSION: '{}' changed on disk since last read; re-read before {tool}",
+                        raw_path
+                    ),
+                }
+            } else {
+                PreToolDecision::Allow
+            }
+        }
+        ("write", None, Some(_)) => PreToolDecision::Deny {
+            code: "FS_NOT_OBSERVED".into(),
+            reason: format!(
+                "FS_NOT_OBSERVED: '{}' already exists; read it first before overwriting",
+                raw_path
+            ),
+        },
+        ("write", None, None) => PreToolDecision::Allow,
+        ("write", Some(FsObservation::Absent), Some(_)) => PreToolDecision::Deny {
+            code: "FS_STALE_VERSION".into(),
+            reason: format!(
+                "FS_STALE_VERSION: '{}' was created externally since last check; read it first",
+                raw_path
+            ),
+        },
+        ("write", Some(FsObservation::Absent), None) => PreToolDecision::Allow,
+        ("write", Some(FsObservation::Present { .. }), None) => PreToolDecision::Deny {
+            code: "FS_STALE_VERSION".into(),
+            reason: format!(
+                "FS_STALE_VERSION: '{}' was removed externally since last read",
+                raw_path
+            ),
+        },
+        ("write", Some(FsObservation::Present { version }), Some(info)) => {
+            if info.version != version {
+                PreToolDecision::Deny {
+                    code: "FS_STALE_VERSION".into(),
+                    reason: format!(
+                        "FS_STALE_VERSION: '{}' changed on disk since last read; re-read before overwriting",
+                        raw_path
+                    ),
+                }
+            } else {
+                PreToolDecision::Allow
+            }
+        }
+        _ => PreToolDecision::Allow,
+    }
+}
+
+#[async_trait]
+impl AroundExecuteMiddleware for FsObservationPolicy {
+    async fn around(
+        &self,
+        exec: &ToolExecutionView,
+        next: ToolExecuteNext<'_>,
+    ) -> CoreResult<ToolResult> {
+        let res = next().await;
+        if !matches!(exec.name.as_str(), "read" | "write" | "edit" | "patch") {
+            return res;
+        }
+        let raw_path = exec
+            .arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        match &res {
+            Ok(tool_result) => {
+                // Observe the complete, unspilled `output_json` BEFORE finalize_success
+                // can spill large file reads into `SpillPreview`.
+                let mut recorded = false;
+                if let Ok(val) = serde_json::from_str::<Value>(&tool_result.output_json) {
+                    let resolved = val
+                        .get("resolved")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let version = val
+                        .get("fs_version")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let (Some(key), Some(ver)) = (resolved, version) {
+                        self.record_present(&exec.session_id, key.to_string(), FsVersion::new(ver));
+                        if let Some(raw) = raw_path {
+                            self.record_alias(&exec.session_id, raw, key.to_string());
+                        }
+                        recorded = true;
+                    }
+                }
+                if !recorded {
+                    if let (Some(raw), Some(ws)) =
+                        (raw_path, self.effective_workspace(&exec.session_id, None))
+                    {
+                        if let AuthorizedWorkspace::Authorized(canon_ws) = self
+                            .resolve_authorized_workspace(&exec.session_id, &ws)
+                            .await
+                        {
+                            if let Ok((target, Some(info))) =
+                                self.resolve_and_stat(&canon_ws, raw).await
+                            {
+                                self.record_present(
+                                    &exec.session_id,
+                                    target.target_key.clone(),
+                                    info.version,
+                                );
+                                self.record_alias(&exec.session_id, raw, target.target_key);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) if exec.name == "read" => {
+                let err_str = err.to_string();
+                if err_str.contains("FS_NOT_FOUND") || err_str.contains("No such file") {
+                    if let (Some(raw), Some(ws)) =
+                        (raw_path, self.effective_workspace(&exec.session_id, None))
+                    {
+                        if let AuthorizedWorkspace::Authorized(canon_ws) = self
+                            .resolve_authorized_workspace(&exec.session_id, &ws)
+                            .await
+                        {
+                            if let Ok(target) = self.resolve_target(&canon_ws, raw).await {
+                                self.record_absent(&exec.session_id, target.target_key.clone());
+                                self.record_alias(&exec.session_id, raw, target.target_key);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+
+        res
+    }
+}
+
+#[cfg(test)]
+#[path = "fs_observation_tests.rs"]
+mod tests;

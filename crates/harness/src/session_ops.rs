@@ -206,7 +206,17 @@ impl HarnessRuntime {
         ws: Option<String>,
     ) -> CoreResult<()> {
         let hdr = build_session_header_for_tenant(sid, tenant, title, preset, ws);
-        self.persistence.write_header(&hdr).await
+        self.persistence.write_header(&hdr).await?;
+        if let Some(ws_root) = hdr
+            .workspace_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.fs_observations
+                .set_session_workspace(sid, std::path::PathBuf::from(ws_root));
+        }
+        Ok(())
     }
 
     pub async fn create_session_header_if_absent_for_tenant(
@@ -223,41 +233,29 @@ impl HarnessRuntime {
         let (slot, _turn_guard) = self.acquire_live_slot(sid).await;
         let hdr = build_session_header_for_tenant(sid, tenant, title, preset, ws);
         let res = self.persistence.create_header_if_absent(&hdr).await;
-        if !matches!(res, Ok(true))
-            && self
-                .persistence
-                .read_header(sid)
-                .await
-                .ok()
-                .flatten()
-                .is_none()
+        if matches!(res, Ok(true)) {
+            if let Some(ws_root) = hdr
+                .workspace_root
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                self.fs_observations
+                    .set_session_workspace(sid, std::path::PathBuf::from(ws_root));
+            }
+            return Ok(true);
+        }
+        if self
+            .persistence
+            .read_header(sid)
+            .await
+            .ok()
+            .flatten()
+            .is_none()
         {
             self.evict_slot_if_current(sid, &slot).await;
         }
         res
-    }
-
-    pub async fn update_session_meta(
-        &self,
-        session_id: &str,
-        update: &SessionMetaUpdate,
-    ) -> CoreResult<bool> {
-        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        self.persistence
-            .update_session_meta(session_id, update, now_ms)
-            .await
-    }
-
-    pub async fn update_session_meta_for_tenant(
-        &self,
-        session_id: &str,
-        expected_tenant: &str,
-        update: &SessionMetaUpdate,
-    ) -> CoreResult<bool> {
-        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        self.persistence
-            .update_session_meta_for_tenant(session_id, expected_tenant, update, now_ms)
-            .await
     }
 
     pub async fn rename_session(&self, session_id: &str, title: &str) -> CoreResult<bool> {
@@ -318,6 +316,7 @@ impl HarnessRuntime {
         self.goals.clear_goal(session_id);
         self.audit.remove_session(session_id);
         self.approvals.clear_session(session_id);
+        self.fs_observations.clear_session(session_id);
         slot.pending_steers.lock().await.clear();
     }
 
@@ -634,36 +633,6 @@ impl HarnessRuntime {
         session_id: &str,
     ) -> CoreResult<WorkflowRunResult> {
         self.workflows.run(workflow_id, session_id, self).await
-    }
-
-    /// Rebind workspace-scoped extensions (`SkillCatalog`, `WorkflowService`,
-    /// `ProjectRulesCatalog`) to `new_root` live and log an audit record.
-    pub fn switch_workspace(&self, new_root: &std::path::Path) -> WorkspaceReloadSummary {
-        let skills_count = self.skills.set_workspace_root(new_root);
-        let workflows_count = self.workflows.set_workspace_root(new_root);
-        let rules_count = self.project_rules.set_workspace_root(new_root);
-        self.audit.record(crate::audit_log::AuditRecordInput {
-            kind: "workspace_switch".into(),
-            session_id: None,
-            agent_id: "runtime".into(),
-            tool_name: "workspace_switch".into(),
-            verdict: new_root.to_string_lossy().into_owned(),
-            rationale: format!(
-                "Switched workspace root ({skills_count} skills, {workflows_count} workflows, {rules_count} project rules)."
-            ),
-            latency_ms: 0,
-            payload: serde_json::json!({
-                "path": new_root.to_string_lossy(),
-                "skills_count": skills_count,
-                "workflows_count": workflows_count,
-                "rules_count": rules_count,
-            }),
-        });
-        WorkspaceReloadSummary {
-            skills_count,
-            workflows_count,
-            rules_count,
-        }
     }
 }
 

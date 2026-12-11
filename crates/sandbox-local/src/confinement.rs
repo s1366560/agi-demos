@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use agistack_core::{SandboxDenialClass, SandboxMode};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,9 +22,22 @@ pub enum ConfinementBackend {
     ProcessGroupOnly,
 }
 
+impl ConfinementBackend {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LinuxBubblewrap => "linux_bubblewrap",
+            Self::LinuxLandlock => "linux_landlock",
+            Self::MacOsSeatbelt => "macos_seatbelt",
+            Self::ProcessGroupOnly => "process_group_only",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxPolicy {
     pub workspace_root: PathBuf,
+    #[serde(default)]
+    pub mode: SandboxMode,
     #[serde(default)]
     pub writable_paths: Vec<PathBuf>,
     #[serde(default)]
@@ -36,9 +50,14 @@ pub struct SandboxPolicy {
     pub env_allowlist: Vec<String>,
     #[serde(default)]
     pub extra_env: BTreeMap<String, String>,
-    /// When true, refuse execution if no OS filesystem confinement backend is available.
-    #[serde(default)]
+    /// When true (the fail-closed default), refuse execution if no OS filesystem
+    /// confinement backend is available and `mode != SandboxMode::DangerFullAccess`.
+    #[serde(default = "default_true")]
     pub require_os_confinement: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_timeout_ms() -> u64 {
@@ -53,20 +72,36 @@ impl SandboxPolicy {
     pub fn for_workspace(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
             workspace_root: workspace_root.into(),
+            mode: SandboxMode::WorkspaceWrite,
             writable_paths: Vec::new(),
             allow_network: false,
             timeout_ms: default_timeout_ms(),
             max_output_bytes: default_max_output_bytes(),
             env_allowlist: Vec::new(),
             extra_env: BTreeMap::new(),
-            require_os_confinement: false,
+            require_os_confinement: true,
         }
     }
 
+    pub fn with_mode(mut self, mode: SandboxMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    pub fn with_require_os_confinement(mut self, require: bool) -> Self {
+        self.require_os_confinement = require;
+        self
+    }
+
     pub fn all_writable_paths(&self) -> Vec<PathBuf> {
-        let mut paths = vec![self.workspace_root.clone()];
-        paths.extend(self.writable_paths.iter().cloned());
-        paths
+        match self.mode {
+            SandboxMode::ReadOnly => Vec::new(),
+            SandboxMode::WorkspaceWrite | SandboxMode::DangerFullAccess => {
+                let mut paths = vec![self.workspace_root.clone()];
+                paths.extend(self.writable_paths.iter().cloned());
+                paths
+            }
+        }
     }
 }
 
@@ -85,20 +120,26 @@ pub fn build_bwrap_args(
         "/dev".to_string(),
         "--proc".to_string(),
         "/proc".to_string(),
-        "--tmpfs".to_string(),
-        "/tmp".to_string(),
+    ];
+    if policy.mode != SandboxMode::ReadOnly {
+        cmd.push("--tmpfs".to_string());
+        cmd.push("/tmp".to_string());
+    }
+    cmd.extend([
         "--unshare-pid".to_string(),
         "--die-with-parent".to_string(),
         "--new-session".to_string(),
-    ];
+    ]);
     if !policy.allow_network {
         cmd.push("--unshare-net".to_string());
     }
-    for writable in policy.all_writable_paths() {
-        let s = writable.to_string_lossy().to_string();
-        cmd.push("--bind".to_string());
-        cmd.push(s.clone());
-        cmd.push(s);
+    if policy.mode != SandboxMode::ReadOnly {
+        for writable in policy.all_writable_paths() {
+            let s = writable.to_string_lossy().to_string();
+            cmd.push("--bind".to_string());
+            cmd.push(s.clone());
+            cmd.push(s);
+        }
     }
     cmd.push("--chdir".to_string());
     cmd.push(cwd.to_string_lossy().to_string());
@@ -322,9 +363,99 @@ pub fn detect_best_backend() -> ConfinementBackend {
     }
 }
 
+/// Return true when an OS filesystem confinement backend (`bwrap`, Landlock, or Seatbelt)
+/// is available on this host.
+pub fn os_confinement_available() -> bool {
+    detect_best_backend() != ConfinementBackend::ProcessGroupOnly
+}
+
+/// Classify a non-zero sandbox exit into a runner failure vs backend-specific OS policy denial.
+/// Runner failure rules are checked strictly before policy denial signatures.
+pub fn classify_denial(
+    backend: ConfinementBackend,
+    exit_code: i32,
+    stderr: &str,
+) -> Option<SandboxDenialClass> {
+    if exit_code == 0 {
+        return None;
+    }
+
+    // Step 1: Runner failure rules FIRST (never misclassify sandbox bootstrap errors as policy denials).
+    match backend {
+        ConfinementBackend::LinuxBubblewrap => {
+            for line in stderr.lines() {
+                if line.to_ascii_lowercase().contains("bwrap: ") {
+                    return Some(SandboxDenialClass::RunnerFailed {
+                        backend: backend.as_str().into(),
+                        detail: line.trim().into(),
+                    });
+                }
+            }
+        }
+        ConfinementBackend::MacOsSeatbelt => {
+            for line in stderr.lines() {
+                if line.to_ascii_lowercase().contains("sandbox-exec: ") {
+                    return Some(SandboxDenialClass::RunnerFailed {
+                        backend: backend.as_str().into(),
+                        detail: line.trim().into(),
+                    });
+                }
+            }
+        }
+        ConfinementBackend::LinuxLandlock => {
+            for line in stderr.lines() {
+                let lower = line.trim().to_ascii_lowercase();
+                if lower == "landlock-run: partial enforcement (older landlock abi)" {
+                    continue;
+                }
+                if (exit_code == 125 && lower.contains("landlock-run: "))
+                    || lower.contains("landlock_restrict_self")
+                    || lower.contains("landlock_create_ruleset")
+                {
+                    return Some(SandboxDenialClass::RunnerFailed {
+                        backend: backend.as_str().into(),
+                        detail: line.trim().into(),
+                    });
+                }
+            }
+        }
+        ConfinementBackend::ProcessGroupOnly => {}
+    }
+
+    // Step 2: Strict per-backend OS denial dialect (never cross-backend union).
+    let signatures: &[&str] = match backend {
+        ConfinementBackend::LinuxBubblewrap => &["read-only file system", "erofs"],
+        ConfinementBackend::LinuxLandlock => &["permission denied", "eacces"],
+        ConfinementBackend::MacOsSeatbelt => &["operation not permitted", "eperm"],
+        ConfinementBackend::ProcessGroupOnly => &[],
+    };
+    let lower_stderr = stderr.to_ascii_lowercase();
+    for sig in signatures {
+        if lower_stderr.contains(sig) {
+            return Some(SandboxDenialClass::PolicyDenied {
+                backend: backend.as_str().into(),
+                matched_signature: (*sig).to_string(),
+            });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_policy_and_serde_are_fail_closed_workspace_write() {
+        let policy = SandboxPolicy::for_workspace("/tmp/ws");
+        assert!(policy.require_os_confinement);
+        assert_eq!(policy.mode, SandboxMode::WorkspaceWrite);
+
+        let from_json: SandboxPolicy =
+            serde_json::from_str(r#"{"workspace_root":"/tmp/ws"}"#).unwrap();
+        assert!(from_json.require_os_confinement);
+        assert_eq!(from_json.mode, SandboxMode::WorkspaceWrite);
+    }
 
     #[test]
     fn bwrap_args_bind_workspace_and_unshare_network_when_disallowed() {
@@ -336,9 +467,34 @@ mod tests {
             &["-c".into(), "id".into()],
         );
         assert!(args.contains(&"--ro-bind".to_string()));
+        assert!(args.contains(&"--tmpfs".to_string()));
+        assert!(args.contains(&"--bind".to_string()));
         assert!(args.contains(&"--unshare-net".to_string()));
         assert!(args.contains(&"--unshare-pid".to_string()));
         assert!(args.contains(&"/tmp/ws".to_string()));
+    }
+
+    #[test]
+    fn read_only_mode_omits_writable_mounts_and_tmpfs_across_backends() {
+        let mut policy = SandboxPolicy::for_workspace("/tmp/ws").with_mode(SandboxMode::ReadOnly);
+        policy.writable_paths.push(PathBuf::from("/tmp/extra"));
+        assert!(policy.all_writable_paths().is_empty());
+
+        let args = build_bwrap_args(
+            &policy,
+            Path::new("/tmp/ws"),
+            "/bin/sh",
+            &["-c".into(), "ls".into()],
+        );
+        assert!(args.contains(&"--ro-bind".to_string()));
+        assert!(!args.contains(&"--bind".to_string()));
+        assert!(!args.contains(&"--tmpfs".to_string()));
+        assert!(args.contains(&"--chdir".to_string()));
+
+        let sbpl = build_macos_seatbelt_profile(&policy);
+        assert!(sbpl.contains("(deny default)"));
+        assert!(sbpl.contains("/dev/null"));
+        assert!(!sbpl.contains("(allow file-write* (subpath "));
     }
 
     #[test]
@@ -348,5 +504,109 @@ mod tests {
         assert!(sbpl.contains("(deny default)"));
         assert!(sbpl.contains("(deny network*)"));
         assert!(sbpl.contains("(allow file-write* (subpath \"/Users/dev/project\"))"));
+    }
+
+    #[test]
+    fn classify_denial_prioritizes_runner_failure_and_enforces_backend_dialects() {
+        assert_eq!(
+            classify_denial(
+                ConfinementBackend::LinuxBubblewrap,
+                0,
+                "Read-only file system"
+            ),
+            None
+        );
+        assert_eq!(
+            classify_denial(
+                ConfinementBackend::LinuxBubblewrap,
+                1,
+                "touch: cannot touch '/x': Read-only file system"
+            ),
+            Some(SandboxDenialClass::PolicyDenied {
+                backend: "linux_bubblewrap".into(),
+                matched_signature: "read-only file system".into(),
+            })
+        );
+        // Runner failure wins even if stderr also contains a policy denial signature.
+        assert_eq!(
+            classify_denial(
+                ConfinementBackend::LinuxBubblewrap,
+                1,
+                "bwrap: execvp failed: Read-only file system"
+            ),
+            Some(SandboxDenialClass::RunnerFailed {
+                backend: "linux_bubblewrap".into(),
+                detail: "bwrap: execvp failed: Read-only file system".into(),
+            })
+        );
+
+        // Landlock matches EACCES / Permission denied, NOT EROFS.
+        assert_eq!(
+            classify_denial(
+                ConfinementBackend::LinuxLandlock,
+                1,
+                "sh: cannot create /etc/x: Permission denied"
+            ),
+            Some(SandboxDenialClass::PolicyDenied {
+                backend: "linux_landlock".into(),
+                matched_signature: "permission denied".into(),
+            })
+        );
+        assert_eq!(
+            classify_denial(
+                ConfinementBackend::LinuxLandlock,
+                1,
+                "Read-only file system"
+            ),
+            None
+        );
+        assert_eq!(
+            classify_denial(
+                ConfinementBackend::LinuxLandlock,
+                125,
+                "landlock-run: partial enforcement (older landlock abi)\nlandlock-run: failed to apply"
+            ),
+            Some(SandboxDenialClass::RunnerFailed {
+                backend: "linux_landlock".into(),
+                detail: "landlock-run: failed to apply".into(),
+            })
+        );
+        assert_eq!(
+            classify_denial(
+                ConfinementBackend::LinuxLandlock,
+                1,
+                "landlock-run: partial enforcement (older landlock abi)"
+            ),
+            None
+        );
+
+        // Seatbelt matches EPERM / Operation not permitted and runner errors.
+        assert_eq!(
+            classify_denial(
+                ConfinementBackend::MacOsSeatbelt,
+                1,
+                "touch: /etc/x: Operation not permitted"
+            ),
+            Some(SandboxDenialClass::PolicyDenied {
+                backend: "macos_seatbelt".into(),
+                matched_signature: "operation not permitted".into(),
+            })
+        );
+        assert_eq!(
+            classify_denial(
+                ConfinementBackend::MacOsSeatbelt,
+                71,
+                "sandbox-exec: line 3: syntax error"
+            ),
+            Some(SandboxDenialClass::RunnerFailed {
+                backend: "macos_seatbelt".into(),
+                detail: "sandbox-exec: line 3: syntax error".into(),
+            })
+        );
+
+        assert_eq!(
+            classify_denial(ConfinementBackend::ProcessGroupOnly, 1, "Permission denied"),
+            None
+        );
     }
 }

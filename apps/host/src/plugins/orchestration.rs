@@ -224,15 +224,15 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
             .unwrap_or_default()
             .into_iter()
             .map(|d| {
-                let ro = matches!(d.name.as_str(), "goal_get" | "jobs_list" | "schedule_list");
+                let risk = sample.tool_risk(&d.name);
                 json!({
                     "plugin_id": PLUGIN_ID,
                     "name": d.name,
                     "description": d.description,
                     "input_schema": d.input_schema,
-                    "read_only": ro,
-                    "mutating": false,
-                    "elevated": false,
+                    "read_only": risk.read_only,
+                    "mutating": risk.mutating,
+                    "elevated": risk.elevated,
                 })
             })
             .collect();

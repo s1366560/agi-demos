@@ -8,12 +8,15 @@
 
 pub mod agent;
 pub mod community;
+pub mod fs_port;
 pub mod graph;
 pub mod knowledge;
 pub mod model;
 pub mod ports;
+pub mod ports_container;
 pub mod project_schema;
 pub mod service;
+pub mod subprocess_port;
 pub mod sync;
 pub mod tool_control;
 pub mod tool_definition;
@@ -49,11 +52,17 @@ pub use agent::{
     TokenUsage, ToolCallSpec, ToolCardProjection, ToolCardStatus, ToolCardView, ToolErrorInfo,
     ToolExecuteNext, ToolExecutionMode, ToolExecutionPipeline, ToolExecutionToken,
     ToolExecutionView, ToolGuard, ToolGuardDenial, ToolPipelineOutcome, ToolPresenter,
-    ToolPtcDispatch, ToolStep, ToolText, TranscriptEntry, TriggerReason, TurnEndReason,
-    WriteScopeWarning, BUILTIN_PROJECTION_STATE_VERSION, PROJECTION_CHECKPOINT_SCHEMA_VERSION,
+    ToolPtcDispatch, ToolRiskMetadata, ToolStep, ToolText, TranscriptEntry, TriggerReason,
+    TurnEndReason, WriteScopeWarning, BUILTIN_PROJECTION_STATE_VERSION,
+    PROJECTION_CHECKPOINT_SCHEMA_VERSION,
 };
 pub use community::{
     detect_communities, modularity, Community, CommunityEdge, DEFAULT_MIN_COMMUNITY_SIZE,
+};
+pub use fs_port::{
+    compute_fs_version_from_bytes, format_dir_fs_version, FileSystemPort, FsDirEntry,
+    FsEditOutcome, FsEditRequest, FsEntryKind, FsError, FsGrepHit, FsInfo, FsObservation,
+    FsPatchOutcome, FsResult, FsTarget, FsVersion, FsVersionHasher, FsWriteIntent, FsWriteOutcome,
 };
 pub use graph::{
     hybrid_rank, jaccard, mmr_rerank, rrf_fuse, time_decay, tokenize, Candidate, RankedId,
@@ -70,4 +79,8 @@ pub use ports::{
     ScoredId, StreamEntry, ToolHost, VectorIndexPort,
 };
 pub use service::MemoryService;
+pub use subprocess_port::{
+    hardened_git_args, SandboxDenialClass, SandboxMode, SubprocessOutput, SubprocessPort,
+    SubprocessRequest, HARDENED_GIT_ARGS,
+};
 pub use sync::{reconcile, Replica, SyncRecord, VersionVector};

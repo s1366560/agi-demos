@@ -138,6 +138,8 @@ version = "0.2.0"
 dependencies = [
  "agistack-adapters-browser",
  "agistack-core",
+ "agistack-mcp",
+ "async-trait",
  "serde_json",
  "tokio",
 ]
@@ -196,6 +198,7 @@ dependencies = [
  "serde_jcs",
  "serde_json",
  "serde_yaml",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -230,6 +233,7 @@ dependencies = [
  "futures",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -351,6 +355,7 @@ dependencies = [
  "async-trait",
  "bollard",
  "futures",
+ "tempfile",
  "tokio",
 ]
 
@@ -358,8 +363,11 @@ dependencies = [
 name = "agistack-sandbox-local"
 version = "0.2.0"
 dependencies = [
+ "agistack-core",
+ "async-trait",
  "libc",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
@@ -467,6 +475,7 @@ dependencies = [
  "agistack-adapters-mem",
  "agistack-core",
  "agistack-net-guard",
+ "agistack-sandbox-docker",
  "agistack-sandbox-local",
  "async-trait",
  "glob",

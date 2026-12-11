@@ -190,6 +190,7 @@ impl WorktreeService {
     pub fn list(&self) -> CoreResult<Vec<WorktreeInfo>> {
         let ws = self.workspace_root();
         let out = Command::new("git")
+            .args(agistack_core::HARDENED_GIT_ARGS)
             .args(["worktree", "list", "--porcelain"])
             .current_dir(&ws)
             .output()
@@ -258,6 +259,7 @@ impl WorktreeService {
         let target_str = target_path.to_string_lossy().to_string();
 
         let out = Command::new("git")
+            .args(agistack_core::HARDENED_GIT_ARGS)
             .args(["worktree", "add", "-b", branch, &target_str])
             .current_dir(&ws)
             .output()
@@ -274,6 +276,22 @@ impl WorktreeService {
             branch: Some(branch.to_string()),
             bare: false,
         })
+    }
+
+    pub fn remove(&self, path: &str) -> CoreResult<()> {
+        let ws = self.workspace_root();
+        let out = Command::new("git")
+            .args(agistack_core::HARDENED_GIT_ARGS)
+            .args(["worktree", "remove", "--force", "--", path])
+            .current_dir(&ws)
+            .output()
+            .map_err(|e| CoreError::Tool(format!("git worktree remove failed: {e}")))?;
+        if !out.status.success() {
+            return Err(CoreError::Tool(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -339,5 +357,73 @@ mod tests {
             call_timeout_ms: 10_000,
         })
         .is_err());
+    }
+
+    #[test]
+    fn worktree_service_create_and_remove_neutralize_git_hooks() {
+        let base = tempfile::tempdir().unwrap();
+        let repo = base.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["config", "user.email", "test@example.com"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["config", "user.name", "Test"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        assert!(Command::new("git")
+            .args(["add", "README.md"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+
+        let canary = base.path().join("hook_canary.txt");
+        let hook = repo.join(".git/hooks/post-checkout");
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\necho PWN > '{}'\n", canary.display()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let svc = WorktreeService::new(&repo);
+        let wt = svc.create("feat-safe", "wt-safe").unwrap();
+        assert!(
+            !canary.exists(),
+            "WorktreeService::create must NOT execute post-checkout hooks"
+        );
+        let listed = svc.list().unwrap();
+        assert!(listed
+            .iter()
+            .any(|w| w.branch.as_deref() == Some("feat-safe")));
+
+        svc.remove(&wt.path).unwrap();
+        assert!(
+            !canary.exists(),
+            "WorktreeService::remove must NOT execute post-checkout hooks"
+        );
     }
 }

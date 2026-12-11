@@ -150,6 +150,7 @@ impl SessionProjectionRegistry {
             active_surface_count: session.surface().nodes().len(),
             current_turn: state.current_turn,
             active_header: state.active_header.clone(),
+            workspace_root: state.workspace_root.clone(),
             total_usage: state.total_usage.clone(),
             team_tasks: state.task_board.visible().cloned().collect(),
             write_scope_warnings: state.task_board.write_scope_warnings(),

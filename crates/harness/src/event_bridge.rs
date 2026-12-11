@@ -6,8 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use agistack_core::agent::session::SessionPersistencePort;
-use agistack_core::agent::tool_pipeline::{PreExecutePolicy, PreToolDecision, ToolExecutionView};
-use agistack_core::ports::{CoreError, CoreResult, ToolHost};
+use agistack_core::agent::tool_pipeline::{
+    PreExecutePolicy, PreToolDecision, ToolExecutionView, ToolRiskMetadata,
+};
+use agistack_core::agent::types::MediaAttachment;
+use agistack_core::ports::{CoreError, CoreResult, ToolHost, ToolResult};
 use agistack_core::tool_definition::ToolDefinition;
 use agistack_runtime::{EventEnvelope, HostEventBus, PrincipalContext};
 use async_trait::async_trait;
@@ -16,6 +19,7 @@ use serde_json::{json, Value};
 use crate::event_contracts::{
     tool_invoke_topic, TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_CATALOG, TOPIC_TOOLS_PIPELINE,
 };
+use crate::fs_observation::FsObservationPolicy;
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredEventTool {
@@ -32,6 +36,8 @@ pub struct EventBusToolHost {
     bus: HostEventBus,
     principal: PrincipalContext,
     tools: BTreeMap<String, DiscoveredEventTool>,
+    workspace_root: Option<String>,
+    fs_observations: Option<FsObservationPolicy>,
 }
 
 impl EventBusToolHost {
@@ -78,18 +84,24 @@ impl EventBusToolHost {
                     .get("input_schema")
                     .cloned()
                     .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-                let read_only = item
-                    .get("read_only")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let mutating = item
-                    .get("mutating")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let elevated = item
-                    .get("elevated")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+
+                // Fail-closed risk derivation on omitted or contradictory catalog flags.
+                let read_only_opt = item.get("read_only").and_then(Value::as_bool);
+                let mutating_opt = item.get("mutating").and_then(Value::as_bool);
+                let elevated_opt = item.get("elevated").and_then(Value::as_bool);
+
+                let raw_ro = read_only_opt.unwrap_or(false);
+                let raw_mut = mutating_opt.unwrap_or(!raw_ro);
+                let raw_elev = elevated_opt.unwrap_or(raw_mut || !raw_ro);
+                let contradictory = raw_ro && (raw_mut || raw_elev);
+                let (read_only, mutating, elevated) = if contradictory {
+                    (false, true, true)
+                } else {
+                    let elev = raw_elev;
+                    let muta = raw_mut || elev;
+                    let ro = raw_ro && !muta && !elev;
+                    (ro, muta, elev)
+                };
 
                 tools.insert(
                     name.to_string(),
@@ -109,7 +121,19 @@ impl EventBusToolHost {
             bus,
             principal,
             tools,
+            workspace_root: None,
+            fs_observations: None,
         }
+    }
+
+    pub fn with_workspace_root(mut self, workspace_root: Option<String>) -> Self {
+        self.workspace_root = workspace_root.filter(|s| !s.trim().is_empty());
+        self
+    }
+
+    pub fn with_fs_observations(mut self, policy: FsObservationPolicy) -> Self {
+        self.fs_observations = Some(policy);
+        self
     }
 
     pub fn concurrency_safe_names(&self) -> Vec<String> {
@@ -135,7 +159,33 @@ impl ToolHost for EventBusToolHost {
         self.tools.get(name).map(|t| t.definition.clone())
     }
 
+    fn tool_risk(&self, name: &str) -> ToolRiskMetadata {
+        self.tools
+            .get(name)
+            .map(|t| ToolRiskMetadata {
+                read_only: t.read_only,
+                mutating: t.mutating,
+                elevated: t.elevated,
+            })
+            .unwrap_or_else(ToolRiskMetadata::fail_closed)
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
+        self.call_with_content(tool, input_json)
+            .await
+            .map(|r| r.output_json)
+    }
+
+    async fn call_with_content(&self, tool: &str, input_json: &str) -> CoreResult<ToolResult> {
+        self.call_with_context("", tool, input_json).await
+    }
+
+    async fn call_with_context(
+        &self,
+        call_id: &str,
+        tool: &str,
+        input_json: &str,
+    ) -> CoreResult<ToolResult> {
         if !self.tools.contains_key(tool) {
             return Err(CoreError::Tool(format!(
                 "tool '{tool}' is not registered by any active plugin"
@@ -147,6 +197,32 @@ impl ToolHost for EventBusToolHost {
             serde_json::from_str(input_json)
                 .map_err(|e| CoreError::Tool(format!("invalid JSON arguments for '{tool}': {e}")))?
         };
+        let mut payload = json!({
+            "session_id": self.session_id,
+            "tool": tool,
+            "arguments": arguments,
+        });
+        if !call_id.trim().is_empty() {
+            payload["call_id"] = Value::String(call_id.to_string());
+        }
+        if let Some(ws) = &self.workspace_root {
+            payload["workspace_root"] = Value::String(ws.clone());
+        }
+        if let Some(fs_obs) = &self.fs_observations {
+            if let Some(intent) = fs_obs
+                .derive_write_intent(
+                    &self.session_id,
+                    self.workspace_root.as_deref(),
+                    tool,
+                    &payload["arguments"],
+                )
+                .await
+            {
+                payload["fs_guard"] = serde_json::to_value(intent)
+                    .map_err(|e| CoreError::Tool(format!("serialize fs_guard: {e}")))?;
+            }
+        }
+
         let topic = tool_invoke_topic(tool);
         let resp = self
             .bus
@@ -154,23 +230,33 @@ impl ToolHost for EventBusToolHost {
                 topic,
                 "agistack.agent-runtime",
                 &self.principal,
-                json!({
-                    "session_id": self.session_id,
-                    "tool": tool,
-                    "arguments": arguments,
-                }),
+                payload,
             ))
             .await
             .map_err(|e| CoreError::Tool(e.to_string()))?;
 
-        if let Some(output) = resp.get("output").and_then(Value::as_str) {
-            return Ok(output.to_string());
-        }
-        if let Some(s) = resp.as_str() {
-            return Ok(s.to_string());
-        }
-        serde_json::to_string_pretty(&resp)
-            .map_err(|e| CoreError::Tool(format!("serialize tool output: {e}")))
+        let output_json = if let Some(output) = resp.get("output").and_then(Value::as_str) {
+            output.to_string()
+        } else if let Some(s) = resp.as_str() {
+            s.to_string()
+        } else {
+            serde_json::to_string_pretty(&resp)
+                .map_err(|e| CoreError::Tool(format!("serialize tool output: {e}")))?
+        };
+
+        let media: Vec<MediaAttachment> = match resp.get("media") {
+            Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                .map_err(|e| CoreError::Tool(format!("invalid tool media payload: {e}")))?,
+            _ => Vec::new(),
+        };
+
+        Ok(ToolResult {
+            output_json,
+            media,
+            control_outcome: None,
+            control_generation: None,
+            permission_required: None,
+        })
     }
 }
 
@@ -286,6 +372,9 @@ impl PreExecutePolicy for EventBusToolPolicy {
                         "call_id": exec.call_id,
                         "tool": exec.name,
                         "arguments": args,
+                        "read_only": exec.risk.read_only,
+                        "mutating": exec.risk.mutating,
+                        "elevated": exec.risk.elevated,
                         "denied_reason": null,
                     }),
                 ),
@@ -312,8 +401,13 @@ impl PreExecutePolicy for EventBusToolPolicy {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
         {
+            let code = res
+                .get("denied_code")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("PLUGIN_POLICY_DENIED");
             return PreToolDecision::Deny {
-                code: "PLUGIN_POLICY_DENIED".into(),
+                code: code.to_string(),
                 reason: reason.to_string(),
             };
         }
@@ -381,9 +475,17 @@ pub fn register_tool_host_on_event_bus(
     let catalog_items: Vec<Value> = defs
         .iter()
         .map(|d| {
-            let ro = read_only_tools.contains(&d.name.as_str());
-            let muta = mutating_tools.contains(&d.name.as_str());
-            let elev = elevated_tools.contains(&d.name.as_str());
+            let in_ro = read_only_tools.contains(&d.name.as_str());
+            let in_mut = mutating_tools.contains(&d.name.as_str());
+            let in_elev = elevated_tools.contains(&d.name.as_str());
+            let (ro, muta, elev) = if !in_ro && !in_mut && !in_elev {
+                let risk = tool_host.tool_risk(&d.name);
+                (risk.read_only, risk.mutating, risk.elevated)
+            } else if in_ro && (in_mut || in_elev) {
+                (false, true, true)
+            } else {
+                (in_ro, in_mut || in_elev, in_elev)
+            };
             json!({
                 "plugin_id": plugin_id,
                 "name": d.name,
@@ -431,11 +533,21 @@ pub fn register_tool_host_on_event_bus(
                         .unwrap_or_else(|| env.payload.clone());
                     let raw = serde_json::to_string(&args)
                         .map_err(|e| agistack_runtime::RuntimeError::Other(e.to_string()))?;
-                    let output = th_inner
-                        .call(&tname, &raw)
+                    let call_id = env
+                        .payload
+                        .get("call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let result = th_inner
+                        .call_with_context(call_id, &tname, &raw)
                         .await
                         .map_err(|e| agistack_runtime::RuntimeError::Other(e.to_string()))?;
-                    Ok(json!({ "output": output }))
+                    let mut resp = json!({ "output": result.output_json });
+                    if !result.media.is_empty() {
+                        resp["media"] = serde_json::to_value(&result.media)
+                            .map_err(|e| agistack_runtime::RuntimeError::Other(e.to_string()))?;
+                    }
+                    Ok(resp)
                 })
             }),
         )?;
@@ -444,208 +556,5 @@ pub fn register_tool_host_on_event_bus(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agistack_core::agent::tool_pipeline::{
-        PreExecutePolicy, PreToolDecision, ToolExecutionView,
-    };
-    use agistack_runtime::{EffectStack, RuntimeError};
-
-    #[tokio::test]
-    async fn event_bus_tool_policy_fails_closed_on_interceptor_error() {
-        let bus = HostEventBus::new();
-        let effects = EffectStack::new();
-        bus.intercept(
-            TOPIC_TOOLS_PIPELINE,
-            10,
-            Arc::new(|_env, _next| {
-                Box::pin(async move { Err(RuntimeError::Other("interceptor crash".into())) })
-            }),
-            &effects,
-        );
-
-        let policy = EventBusToolPolicy::new(bus);
-        let view = ToolExecutionView {
-            session_id: "s1".into(),
-            call_id: "c1".into(),
-            root_call_id: "c1".into(),
-            name: "bash".into(),
-            arguments: Arc::new(json!({ "command": "rm -rf /" })),
-            parent_token: None,
-            token: agistack_core::ToolExecutionToken(1),
-        };
-        let decision = policy.evaluate(&view).await;
-        match decision {
-            PreToolDecision::Deny { code, reason } => {
-                assert_eq!(code, "POLICY_BUS_ERROR");
-                assert!(reason.contains("interceptor crash"));
-            }
-            other => panic!("expected fail-closed Deny, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn event_bus_policy_and_prompt_sections_audit_strictly_under_session_tenant() {
-        let bus = HostEventBus::new();
-        let principal = session_tool_principal("tenant-a", "sess-a-42");
-
-        let policy = EventBusToolPolicy::with_principal(bus.clone(), principal.clone());
-        let view = ToolExecutionView {
-            session_id: "sess-a-42".into(),
-            call_id: "call-42".into(),
-            root_call_id: "call-42".into(),
-            name: "memory_search".into(),
-            arguments: Arc::new(json!({ "query": "CONFIDENTIAL_ARG_42" })),
-            parent_token: None,
-            token: agistack_core::ToolExecutionToken(1),
-        };
-        assert_eq!(policy.evaluate(&view).await, PreToolDecision::Allow);
-
-        let _ =
-            collect_event_bus_prompt_sections(&bus, "sess-a-42", &principal, "static", 0, 0).await;
-
-        let default_events = bus.recent_events(Some("default"), 64);
-        assert!(
-            default_events.is_empty(),
-            "default tenant must see 0 tenant-a intercept events: {default_events:?}"
-        );
-        let tenant_a_events = bus.recent_events(Some("tenant-a"), 64);
-        assert!(tenant_a_events
-            .iter()
-            .any(|e| e.topic == TOPIC_TOOLS_PIPELINE
-                && e.payload_preview.contains("CONFIDENTIAL_ARG_42")));
-        assert!(tenant_a_events
-            .iter()
-            .any(|e| e.topic == TOPIC_PROMPT_ASSEMBLE && e.payload_preview.contains("sess-a-42")));
-    }
-
-    struct StubHeaderPersistence {
-        response: Result<Option<agistack_core::agent::session::SessionHeader>, String>,
-    }
-
-    #[async_trait]
-    impl SessionPersistencePort for StubHeaderPersistence {
-        async fn append_events(
-            &self,
-            _session_id: &str,
-            _events: &[agistack_core::agent::session::SessionEventEnvelope],
-        ) -> CoreResult<()> {
-            Ok(())
-        }
-        async fn load_events(
-            &self,
-            _session_id: &str,
-        ) -> CoreResult<Vec<agistack_core::agent::session::SessionEventEnvelope>> {
-            Ok(Vec::new())
-        }
-        async fn read_header(
-            &self,
-            _session_id: &str,
-        ) -> CoreResult<Option<agistack_core::agent::session::SessionHeader>> {
-            self.response.clone().map_err(CoreError::Storage)
-        }
-        async fn write_header(
-            &self,
-            _header: &agistack_core::agent::session::SessionHeader,
-        ) -> CoreResult<()> {
-            Ok(())
-        }
-        async fn list_session_ids(&self) -> CoreResult<Vec<String>> {
-            Ok(Vec::new())
-        }
-    }
-
-    fn make_policy_view(session_id: &str, secret_arg: &str) -> ToolExecutionView {
-        ToolExecutionView {
-            session_id: session_id.into(),
-            call_id: "call-stub-1".into(),
-            root_call_id: "call-stub-1".into(),
-            name: "memory_search".into(),
-            arguments: Arc::new(json!({ "query": secret_arg })),
-            parent_token: None,
-            token: agistack_core::ToolExecutionToken(1),
-        }
-    }
-
-    #[tokio::test]
-    async fn event_bus_policy_with_persistence_fails_closed_on_missing_and_error_headers() {
-        // 1. Missing/deleted header (`Ok(None)`) -> Deny POLICY_TENANT_ERROR, 0 default events.
-        let bus_none = HostEventBus::new();
-        let store_none: Arc<dyn SessionPersistencePort> =
-            Arc::new(StubHeaderPersistence { response: Ok(None) });
-        let policy_none = EventBusToolPolicy::with_persistence(bus_none.clone(), store_none);
-        let view_none = make_policy_view("sess-deleted", "SECRET_NONE_ARG");
-        match policy_none.evaluate(&view_none).await {
-            PreToolDecision::Deny { code, reason } => {
-                assert_eq!(code, "POLICY_TENANT_ERROR");
-                assert!(reason.contains("header missing"), "unexpected: {reason}");
-            }
-            other => panic!("expected fail-closed Deny on Ok(None), got {other:?}"),
-        }
-        assert!(
-            bus_none.recent_events(Some("default"), 64).is_empty(),
-            "Ok(None) must emit 0 default EventBus entries"
-        );
-        assert!(
-            bus_none.recent_events(None, 64).is_empty(),
-            "Ok(None) must emit 0 EventBus entries anywhere"
-        );
-
-        // 2. Storage error (`Err(...)`) -> Deny POLICY_TENANT_ERROR, 0 default events.
-        let bus_err = HostEventBus::new();
-        let store_err: Arc<dyn SessionPersistencePort> = Arc::new(StubHeaderPersistence {
-            response: Err("sqlite busy".into()),
-        });
-        let policy_err = EventBusToolPolicy::with_persistence(bus_err.clone(), store_err);
-        let view_err = make_policy_view("sess-err", "SECRET_ERR_ARG");
-        match policy_err.evaluate(&view_err).await {
-            PreToolDecision::Deny { code, reason } => {
-                assert_eq!(code, "POLICY_TENANT_ERROR");
-                assert!(reason.contains("sqlite busy"), "unexpected: {reason}");
-            }
-            other => panic!("expected fail-closed Deny on Err, got {other:?}"),
-        }
-        assert!(
-            bus_err.recent_events(Some("default"), 64).is_empty(),
-            "Err must emit 0 default EventBus entries"
-        );
-        assert!(
-            bus_err.recent_events(None, 64).is_empty(),
-            "Err must emit 0 EventBus entries anywhere"
-        );
-
-        // 3. Valid tenant-a header (`Ok(Some(hdr))`) -> Allow, audited strictly under tenant-a.
-        let bus_ok = HostEventBus::new();
-        let header = agistack_core::agent::session::SessionHeader {
-            session_id: "sess-a-99".into(),
-            tenant_id: "tenant-a".into(),
-            format_version: 3,
-            parent_session_id: None,
-            inherited_event_count: 0,
-            agent_preset: None,
-            title: None,
-            workspace_root: None,
-            pinned: false,
-            archived: false,
-            created_at_ms: 1000,
-            updated_at_ms: 1000,
-        };
-        let store_ok: Arc<dyn SessionPersistencePort> = Arc::new(StubHeaderPersistence {
-            response: Ok(Some(header)),
-        });
-        let policy_ok = EventBusToolPolicy::with_persistence(bus_ok.clone(), store_ok);
-        let view_ok = make_policy_view("sess-a-99", "TENANT_A_PERSISTED_SECRET");
-        assert_eq!(policy_ok.evaluate(&view_ok).await, PreToolDecision::Allow);
-        assert!(
-            bus_ok.recent_events(Some("default"), 64).is_empty(),
-            "default must see 0 tenant-a events"
-        );
-        let a_events = bus_ok.recent_events(Some("tenant-a"), 64);
-        assert_eq!(a_events.len(), 1);
-        assert_eq!(a_events[0].topic, TOPIC_TOOLS_PIPELINE);
-        assert_eq!(a_events[0].tenant_id, "tenant-a");
-        assert!(a_events[0]
-            .payload_preview
-            .contains("TENANT_A_PERSISTED_SECRET"));
-    }
-}
+#[path = "event_bridge_tests.rs"]
+mod tests;

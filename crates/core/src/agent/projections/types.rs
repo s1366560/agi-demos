@@ -81,6 +81,8 @@ pub struct SessionProjectionsSnapshot {
     pub current_turn: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_header: Option<EpochHeader>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
     pub total_usage: TokenUsage,
     pub team_tasks: Vec<TeamTaskSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -133,6 +135,8 @@ pub struct BuiltinProjectionCheckpoint {
     pub current_turn: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_header: Option<EpochHeader>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
     pub total_usage: TokenUsage,
     pub task_board: TeamTaskBoard,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

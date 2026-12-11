@@ -500,9 +500,12 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                 route_handler(move |_| {
                     let svc = wt.clone();
                     async move {
-                        match svc.list() {
-                            Ok(list) => PluginHttpResponse::ok_json(&list),
-                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
+                        match tokio::task::spawn_blocking(move || svc.list()).await {
+                            Ok(Ok(list)) => PluginHttpResponse::ok_json(&list),
+                            Ok(Err(e)) => PluginHttpResponse::error(500, e.to_string()),
+                            Err(e) => {
+                                PluginHttpResponse::error(500, format!("worktree task failed: {e}"))
+                            }
                         }
                     }
                 }),
@@ -520,15 +523,25 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let branch = body.get("branch").and_then(Value::as_str).unwrap_or("");
+                        let branch = body
+                            .get("branch")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
                         let dir_name = body
                             .get("dir_name")
                             .or_else(|| body.get("path"))
                             .and_then(Value::as_str)
-                            .unwrap_or(branch);
-                        match svc.create(branch, dir_name) {
-                            Ok(info) => PluginHttpResponse::ok_json(&info),
-                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
+                            .map(str::to_string)
+                            .unwrap_or_else(|| branch.clone());
+                        match tokio::task::spawn_blocking(move || svc.create(&branch, &dir_name))
+                            .await
+                        {
+                            Ok(Ok(info)) => PluginHttpResponse::ok_json(&info),
+                            Ok(Err(e)) => PluginHttpResponse::error(400, e.to_string()),
+                            Err(e) => {
+                                PluginHttpResponse::error(500, format!("worktree task failed: {e}"))
+                            }
                         }
                     }
                 }),
@@ -542,23 +555,18 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                 route_handler(move |req| {
                     let svc = wt.clone();
                     async move {
-                        let path = req.query_param("path").unwrap_or("").trim();
+                        let path = req.query_param("path").unwrap_or("").trim().to_string();
                         if path.is_empty() {
                             return PluginHttpResponse::error(400, "missing path query param");
                         }
-                        let out = std::process::Command::new("git")
-                            .args(["worktree", "remove", "--force", "--", path])
-                            .current_dir(svc.workspace_root())
-                            .output();
-                        match out {
-                            Ok(o) if o.status.success() => {
-                                PluginHttpResponse::ok_json(&json!({ "removed": path }))
+                        let path_for_task = path.clone();
+                        match tokio::task::spawn_blocking(move || svc.remove(&path_for_task)).await
+                        {
+                            Ok(Ok(())) => PluginHttpResponse::ok_json(&json!({ "removed": path })),
+                            Ok(Err(e)) => PluginHttpResponse::error(400, e.to_string()),
+                            Err(e) => {
+                                PluginHttpResponse::error(500, format!("worktree task failed: {e}"))
                             }
-                            Ok(o) => PluginHttpResponse::error(
-                                400,
-                                String::from_utf8_lossy(&o.stderr).trim(),
-                            ),
-                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
                         }
                     }
                 }),

@@ -337,3 +337,191 @@ async fn live_http_and_ws_vault_lifecycle_reload_orphan_cleanup_shutdown_and_dis
     ws_srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mcp_annotations_derive_risk_fail_closed_and_parse_media_blocks() {
+    use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
+    use agistack_core::agent::types::MediaAttachment;
+    use serde_json::json;
+
+    use crate::protocol::{derive_mcp_risk, parse_mcp_call_result, McpToolAnnotations};
+
+    // 1. Risk truth table.
+    assert_eq!(derive_mcp_risk(None), ToolRiskMetadata::fail_closed());
+    assert_eq!(
+        derive_mcp_risk(Some(&McpToolAnnotations {
+            read_only_hint: Some(true),
+            destructive_hint: Some(false),
+            ..Default::default()
+        })),
+        ToolRiskMetadata::read_only()
+    );
+    assert_eq!(
+        derive_mcp_risk(Some(&McpToolAnnotations {
+            read_only_hint: Some(true),
+            destructive_hint: None,
+            ..Default::default()
+        })),
+        ToolRiskMetadata::read_only()
+    );
+    // Contradictory readOnlyHint + destructiveHint fails closed.
+    assert_eq!(
+        derive_mcp_risk(Some(&McpToolAnnotations {
+            read_only_hint: Some(true),
+            destructive_hint: Some(true),
+            ..Default::default()
+        })),
+        ToolRiskMetadata::fail_closed()
+    );
+    assert_eq!(
+        derive_mcp_risk(Some(&McpToolAnnotations {
+            read_only_hint: Some(false),
+            destructive_hint: Some(false),
+            ..Default::default()
+        })),
+        ToolRiskMetadata::workspace_write()
+    );
+    assert_eq!(
+        derive_mcp_risk(Some(&McpToolAnnotations {
+            read_only_hint: Some(false),
+            destructive_hint: Some(true),
+            ..Default::default()
+        })),
+        ToolRiskMetadata::elevated()
+    );
+
+    // 2. Deserialization of McpToolInfo with annotations + unknown future fields.
+    let info: McpToolInfo = serde_json::from_value(json!({
+        "name": "probe_read",
+        "description": "read probe",
+        "inputSchema": { "type": "object" },
+        "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "futureExtraField": 42
+        }
+    }))
+    .unwrap();
+    assert_eq!(info.risk_metadata(), ToolRiskMetadata::read_only());
+
+    // 3. Image block produces MediaAttachment without bloating output_json.
+    let img_res = parse_mcp_call_result(&json!({
+        "content": [
+            { "type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png" }
+        ],
+        "isError": false
+    }))
+    .unwrap();
+    assert_eq!(img_res.media.len(), 1);
+    assert_eq!(
+        img_res.media[0],
+        MediaAttachment {
+            artifact_path: "data:image/png;base64,iVBORw0KGgo=".into(),
+            mime_type: "image/png".into(),
+        }
+    );
+    assert!(!img_res.output_json.contains("iVBORw0KGgo="));
+    assert!(img_res.output_json.contains("\"media_count\":1"));
+
+    // 4. Resource file:// URI strips file:// prefix (CUA round-trip), blob base64 -> data: URI, text resource stays text.
+    let res_mixed = parse_mcp_call_result(&json!({
+        "content": [
+            { "type": "resource", "resource": { "uri": "file:///tmp/shot.png", "mimeType": "image/png" } },
+            { "type": "resource", "resource": { "uri": "mcp://img/1", "mimeType": "image/webp", "blob": "UklGRg==" } },
+            { "type": "resource", "resource": { "uri": "mcp://doc/1", "mimeType": "text/plain", "text": "notes" } }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(res_mixed.output_json, "notes");
+    assert_eq!(
+        res_mixed.media,
+        vec![
+            MediaAttachment {
+                artifact_path: "/tmp/shot.png".into(),
+                mime_type: "image/png".into(),
+            },
+            MediaAttachment {
+                artifact_path: "data:image/webp;base64,UklGRg==".into(),
+                mime_type: "image/webp".into(),
+            },
+        ]
+    );
+
+    // 5. isError: true surfaces as CoreError::Tool.
+    let err = parse_mcp_call_result(&json!({
+        "content": [{ "type": "text", "text": "cua_target_forbidden" }],
+        "isError": true
+    }))
+    .unwrap_err();
+    assert!(err.to_string().contains("cua_target_forbidden"));
+}
+
+#[test]
+fn mcp_inline_media_enforces_size_cap_and_rejects_non_image_resource_blobs() {
+    use crate::protocol::{parse_mcp_call_result, MAX_MCP_INLINE_MEDIA_BASE64_BYTES};
+    use agistack_core::agent::types::MediaAttachment;
+
+    // 1. Oversized image block is dropped without leaking raw base64 into output_json.
+    let huge_img = "A".repeat(MAX_MCP_INLINE_MEDIA_BASE64_BYTES + 1);
+    let res_huge_img = parse_mcp_call_result(&json!({
+        "content": [
+            { "type": "image", "data": huge_img, "mimeType": "image/png" }
+        ]
+    }))
+    .unwrap();
+    assert!(res_huge_img.media.is_empty());
+    assert!(res_huge_img
+        .output_json
+        .contains("\"dropped_oversized_media\":1"));
+    assert!(!res_huge_img.output_json.contains("AAAA"));
+
+    // 2. Oversized image resource.blob is dropped without leaking raw base64.
+    let huge_blob = "B".repeat(MAX_MCP_INLINE_MEDIA_BASE64_BYTES + 1);
+    let res_huge_blob = parse_mcp_call_result(&json!({
+        "content": [
+            { "type": "resource", "resource": { "uri": "mcp://img/big", "mimeType": "image/png", "blob": huge_blob } }
+        ]
+    }))
+    .unwrap();
+    assert!(res_huge_blob.media.is_empty());
+    assert!(res_huge_blob
+        .output_json
+        .contains("\"dropped_oversized_media\":1"));
+    assert!(!res_huge_blob.output_json.contains("BBBB"));
+
+    // 3. resource.blob with omitted mimeType is NOT attached and does not leak raw blob.
+    let res_omitted = parse_mcp_call_result(&json!({
+        "content": [
+            { "type": "resource", "resource": { "uri": "mcp://bin/1", "blob": "U0VDUkVUX0JM T0I=" } }
+        ]
+    }))
+    .unwrap();
+    assert!(res_omitted.media.is_empty());
+    assert!(!res_omitted.output_json.contains("U0VDUkVUX0JM"));
+
+    // 4. resource.blob with non-image mimeType (application/pdf) is NOT attached and does not leak.
+    let res_pdf = parse_mcp_call_result(&json!({
+        "content": [
+            { "type": "resource", "resource": { "uri": "mcp://doc/1", "mimeType": "application/pdf", "blob": "JVBERi0xLjQ=" } }
+        ]
+    }))
+    .unwrap();
+    assert!(res_pdf.media.is_empty());
+    assert!(!res_pdf.output_json.contains("JVBERi0xLjQ="));
+
+    // 5. Valid image/jpeg resource.blob within cap attaches cleanly.
+    let res_ok = parse_mcp_call_result(&json!({
+        "content": [
+            { "type": "resource", "resource": { "uri": "mcp://img/ok", "mimeType": "image/jpeg", "blob": "/9j/4AAQ" } }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(
+        res_ok.media,
+        vec![MediaAttachment {
+            artifact_path: "data:image/jpeg;base64,/9j/4AAQ".into(),
+            mime_type: "image/jpeg".into(),
+        }]
+    );
+    assert!(!res_ok.output_json.contains("/9j/4AAQ"));
+}

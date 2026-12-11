@@ -2,7 +2,7 @@
 //! spill (`spill_read` / `spill_grep`), and QuickJS-NG WASM PTC (`run_code`)
 //! tools with exact schema parity and fail-closed allowlisting.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use agistack_core::agent::ptc::{
@@ -11,7 +11,7 @@ use agistack_core::agent::ptc::{
 use agistack_core::agent::session::SessionLog;
 use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::spill_tools::{SessionSpillTools, SpillReadAuthority};
-use agistack_core::agent::tool_pipeline::{ToolExecutionPipeline, ToolStep};
+use agistack_core::agent::tool_pipeline::{ToolExecutionPipeline, ToolRiskMetadata, ToolStep};
 use agistack_core::ports::{CoreError, CoreResult, ToolHost, ToolResult};
 use agistack_core::tool_definition::ToolDefinition;
 use async_trait::async_trait;
@@ -110,14 +110,33 @@ impl CompositeToolHost {
         self.allowed_patterns.iter().any(|p| p == "*" || p == name)
     }
 
+    pub fn risk_for(&self, name: &str) -> ToolRiskMetadata {
+        if name == RUN_CODE_TOOL && self.ptc_runtime.is_some() {
+            return ToolRiskMetadata::elevated();
+        }
+        if matches!(name, SPILL_READ_TOOL | SPILL_GREP_TOOL) && self.spill_store.is_some() {
+            return ToolRiskMetadata::read_only();
+        }
+        for provider in &self.providers {
+            if provider.can_dispatch(name) {
+                return provider.tool_risk(name);
+            }
+        }
+        ToolRiskMetadata::fail_closed()
+    }
+
     /// Build the exact `ToolStep` advertised to the model for one step, with
-    /// read-only concurrency flags for safe parallel batching.
+    /// read-only concurrency flags and per-tool dynamic [`ToolRiskMetadata`].
     pub fn build_tool_step(&self, concurrency_safe_tools: &[&str]) -> CoreResult<ToolStep> {
         let defs = self.tool_definitions()?;
         let mut safe_list: Vec<&str> = concurrency_safe_tools.to_vec();
         safe_list.push(SPILL_READ_TOOL);
         safe_list.push(SPILL_GREP_TOOL);
-        Ok(ToolStep::from_definitions(defs, &safe_list))
+        let mut risk_map = BTreeMap::new();
+        for def in &defs {
+            risk_map.insert(def.name.clone(), self.risk_for(&def.name));
+        }
+        Ok(ToolStep::from_definitions(defs, &safe_list).with_risk_map(risk_map))
     }
 
     fn run_code_definition() -> ToolDefinition {
@@ -169,7 +188,7 @@ impl CompositeToolHost {
         tools.call(tool, input_json).await
     }
 
-    async fn call_run_code(&self, input_json: &str) -> CoreResult<String> {
+    async fn call_run_code(&self, parent_call_id: &str, input_json: &str) -> CoreResult<String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct RunCodeArgs {
@@ -212,8 +231,18 @@ impl CompositeToolHost {
             .iter()
             .filter_map(|name| self.tool_definition(name))
             .collect();
+        let mut inner_risk = BTreeMap::new();
+        let mut inner_safe: Vec<String> = vec![SPILL_READ_TOOL.into(), SPILL_GREP_TOOL.into()];
+        for def in &inner_defs {
+            let risk = self.risk_for(&def.name);
+            if risk.read_only && !inner_safe.contains(&def.name) {
+                inner_safe.push(def.name.clone());
+            }
+            inner_risk.insert(def.name.clone(), risk);
+        }
+        let inner_safe_refs: Vec<&str> = inner_safe.iter().map(String::as_str).collect();
         let inner_step =
-            ToolStep::from_definitions(inner_defs, &[SPILL_READ_TOOL, SPILL_GREP_TOOL]);
+            ToolStep::from_definitions(inner_defs, &inner_safe_refs).with_risk_map(inner_risk);
 
         let mut quota = PtcQuota::default();
         if let Some(max) = args.max_tool_calls {
@@ -223,8 +252,13 @@ impl CompositeToolHost {
         let program_id = args
             .program_id
             .unwrap_or_else(|| format!("ptc-{}", uuid::Uuid::new_v4()));
+        let effective_parent_call_id = if parent_call_id.trim().is_empty() {
+            program_id.clone()
+        } else {
+            parent_call_id.to_string()
+        };
         let req = PtcRequest {
-            program_id: program_id.clone(),
+            program_id,
             source: args.source,
             input: args.input,
             allowed_tools: effective_allowed.clone(),
@@ -244,7 +278,7 @@ impl CompositeToolHost {
         let outcome = ptc.execute(&req, &dispatch).await?;
         if !outcome.tool_records.is_empty() {
             if let Ok(mut guard) = self.ptc_audit_records.lock() {
-                guard.push((program_id, outcome.tool_records.clone()));
+                guard.push((effective_parent_call_id, outcome.tool_records.clone()));
             }
         }
         serde_json::to_string(&outcome).map_err(|e| CoreError::Tool(e.to_string()))
@@ -302,6 +336,10 @@ impl ToolHost for CompositeToolHost {
         None
     }
 
+    fn tool_risk(&self, name: &str) -> ToolRiskMetadata {
+        self.risk_for(name)
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         self.call_with_content(tool, input_json)
             .await
@@ -309,13 +347,25 @@ impl ToolHost for CompositeToolHost {
     }
 
     async fn call_with_content(&self, tool: &str, input_json: &str) -> CoreResult<ToolResult> {
+        self.call_with_context("", tool, input_json).await
+    }
+
+    async fn call_with_context(
+        &self,
+        call_id: &str,
+        tool: &str,
+        input_json: &str,
+    ) -> CoreResult<ToolResult> {
         if !self.permits(tool) {
             return Err(CoreError::Tool(format!(
                 "tool not permitted by preset: {tool}"
             )));
         }
         if tool == RUN_CODE_TOOL {
-            return self.call_run_code(input_json).await.map(ToolResult::text);
+            return self
+                .call_run_code(call_id, input_json)
+                .await
+                .map(ToolResult::text);
         }
         if matches!(tool, SPILL_READ_TOOL | SPILL_GREP_TOOL) {
             return self
@@ -325,9 +375,89 @@ impl ToolHost for CompositeToolHost {
         }
         for provider in &self.providers {
             if provider.can_dispatch(tool) {
-                return provider.call_with_content(tool, input_json).await;
+                return provider.call_with_context(call_id, tool, input_json).await;
             }
         }
         Err(CoreError::Tool(format!("unknown tool: {tool}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_core::agent::ptc::{PtcOutcome, PtcToolInvoker};
+
+    struct PingHost;
+    #[async_trait]
+    impl ToolHost for PingHost {
+        fn list_tools(&self) -> Vec<String> {
+            vec!["ping".into()]
+        }
+        fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
+            (name == "ping").then(|| ToolDefinition::new("ping", "ping", json!({})))
+        }
+        fn tool_risk(&self, name: &str) -> ToolRiskMetadata {
+            if name == "ping" {
+                ToolRiskMetadata::read_only()
+            } else {
+                ToolRiskMetadata::fail_closed()
+            }
+        }
+        async fn call(&self, _tool: &str, _input_json: &str) -> CoreResult<String> {
+            Ok(r#"{"pong":true}"#.into())
+        }
+    }
+
+    struct StubPtc;
+    #[async_trait]
+    impl PtcRuntimePort for StubPtc {
+        fn runtime_name(&self) -> &'static str {
+            "stub-ptc"
+        }
+
+        async fn execute(
+            &self,
+            _req: &PtcRequest,
+            invoker: &dyn PtcToolInvoker,
+        ) -> CoreResult<PtcOutcome> {
+            let rec = invoker.invoke_tool("sub-1", "ping", json!({})).await?;
+            Ok(PtcOutcome {
+                output: rec.output.clone(),
+                output_truncated: false,
+                tool_calls_used: 1,
+                fuel_used: 10,
+                tool_records: vec![rec],
+                spill_id: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn call_with_context_records_llm_call_id_as_ptc_parent_call_id() {
+        let host = CompositeToolHost::new(
+            "s-ptc",
+            SessionLog::new("s-ptc"),
+            Arc::new(ToolExecutionPipeline::default()),
+        )
+        .with_provider(Arc::new(PingHost))
+        .with_ptc(Arc::new(StubPtc));
+
+        let step = host.build_tool_step(&[]).unwrap();
+        assert_eq!(step.risk_for("ping"), ToolRiskMetadata::read_only());
+        assert_eq!(step.risk_for(RUN_CODE_TOOL), ToolRiskMetadata::elevated());
+
+        host.call_with_context(
+            "call-llm-99",
+            RUN_CODE_TOOL,
+            &json!({ "program_id": "prog-alias", "source": "await callTool('ping', {})" })
+                .to_string(),
+        )
+        .await
+        .unwrap();
+
+        let records = host.drain_ptc_records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0, "call-llm-99");
+        assert_eq!(records[0].1.len(), 1);
     }
 }

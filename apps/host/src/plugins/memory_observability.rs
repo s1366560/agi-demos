@@ -144,6 +144,18 @@ impl ToolHost for MemoryGraphToolHost {
         }
     }
 
+    fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
+        match name {
+            "memory_search" | "graph_query" => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
+            }
+            "memory_save" | "graph_upsert" => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::workspace_write()
+            }
+            _ => agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed(),
+        }
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         match tool {
             "memory_save" => {
@@ -358,16 +370,15 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
             .unwrap_or_default()
             .into_iter()
             .map(|d| {
-                let ro = matches!(d.name.as_str(), "memory_search" | "graph_query");
-                let muta = matches!(d.name.as_str(), "memory_save" | "graph_upsert");
+                let risk = sample.tool_risk(&d.name);
                 json!({
                     "plugin_id": MEMORY_PLUGIN_ID,
                     "name": d.name,
                     "description": d.description,
                     "input_schema": d.input_schema,
-                    "read_only": ro,
-                    "mutating": muta,
-                    "elevated": false,
+                    "read_only": risk.read_only,
+                    "mutating": risk.mutating,
+                    "elevated": risk.elevated,
                 })
             })
             .collect();
@@ -715,5 +726,40 @@ impl PluginFactory for MemoryGraphFactory {
             self.vectors.clone(),
             self.embedder.clone(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
+
+    #[test]
+    fn memory_graph_tool_host_risk_is_explicit_and_fails_closed() {
+        let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
+        let host = MemoryGraphToolHost {
+            project_id: "default".into(),
+            memories: Arc::new(store.memories()),
+            graph: Arc::new(store.graph()),
+            vectors: None,
+            embedder: None,
+        };
+        assert_eq!(
+            host.tool_risk("memory_search"),
+            ToolRiskMetadata::read_only()
+        );
+        assert_eq!(host.tool_risk("graph_query"), ToolRiskMetadata::read_only());
+        assert_eq!(
+            host.tool_risk("memory_save"),
+            ToolRiskMetadata::workspace_write()
+        );
+        assert_eq!(
+            host.tool_risk("graph_upsert"),
+            ToolRiskMetadata::workspace_write()
+        );
+        assert_eq!(
+            host.tool_risk("unknown_memory_tool"),
+            ToolRiskMetadata::fail_closed()
+        );
     }
 }

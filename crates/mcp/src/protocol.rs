@@ -2,12 +2,19 @@
 
 use std::collections::BTreeMap;
 
+use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
+use agistack_core::agent::types::MediaAttachment;
+use agistack_core::ports::{CoreError, CoreResult, ToolResult};
 use agistack_core::tool_definition::ToolDefinition;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+
+/// Maximum inline base64 payload size (16 MiB) accepted for MCP `image` and
+/// `resource.blob` attachments before dropping to prevent session/memory bloat.
+pub const MAX_MCP_INLINE_MEDIA_BASE64_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum McpError {
@@ -149,6 +156,23 @@ fn default_enabled() -> bool {
     true
 }
 
+/// MCP 2025-03-26 tool annotations emitted in `tools/list` (`tools[].annotations`).
+/// Unknown future fields are intentionally ignored for forward compatibility.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolAnnotations {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_hint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destructive_hint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotent_hint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_world_hint: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct McpToolInfo {
     pub name: String,
@@ -156,11 +180,39 @@ pub struct McpToolInfo {
     pub description: Option<String>,
     #[serde(default, rename = "inputSchema")]
     pub input_schema: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<McpToolAnnotations>,
+}
+
+/// Fail-closed risk derivation from optional MCP `annotations`.
+///
+/// Truth table:
+/// - `None` -> `{ read_only: false, mutating: true, elevated: true }` (fail-closed)
+/// - `readOnlyHint: true, destructiveHint: false | None` -> `{ read_only: true, mutating: false, elevated: false }`
+/// - `readOnlyHint: true, destructiveHint: true` (contradictory) -> `{ read_only: false, mutating: true, elevated: true }`
+/// - `readOnlyHint: false | None, destructiveHint: true | None` -> `{ read_only: false, mutating: true, elevated: true }`
+/// - `readOnlyHint: false | None, destructiveHint: false` -> `{ read_only: false, mutating: true, elevated: false }`
+pub fn derive_mcp_risk(annotations: Option<&McpToolAnnotations>) -> ToolRiskMetadata {
+    let Some(ann) = annotations else {
+        return ToolRiskMetadata::fail_closed();
+    };
+    let read_only = ann.read_only_hint == Some(true) && ann.destructive_hint != Some(true);
+    let mutating = !read_only;
+    let elevated = ann.destructive_hint.unwrap_or(!read_only);
+    ToolRiskMetadata {
+        read_only,
+        mutating,
+        elevated,
+    }
 }
 
 impl McpToolInfo {
     pub fn namespaced_name(&self, server: &str) -> String {
         format!("mcp__{server}__{}", self.name)
+    }
+
+    pub fn risk_metadata(&self) -> ToolRiskMetadata {
+        derive_mcp_risk(self.annotations.as_ref())
     }
 
     pub fn to_tool_definition(&self, server: &str) -> ToolDefinition {
@@ -177,6 +229,163 @@ impl McpToolInfo {
             schema,
         )
     }
+}
+
+/// Parse an MCP `tools/call` JSON result into a structured [`ToolResult`],
+/// surfacing `isError: true` as `CoreError::Tool` and converting `image` and
+/// image `resource` blocks into [`MediaAttachment`] items without bloating text output.
+pub fn parse_mcp_call_result(result: &Value) -> CoreResult<ToolResult> {
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut text_parts: Vec<String> = Vec::new();
+    let mut media: Vec<MediaAttachment> = Vec::new();
+    let mut dropped_oversized_media: usize = 0;
+    let mut skipped_non_image_blob = false;
+
+    if let Some(items) = result.get("content").and_then(Value::as_array) {
+        for item in items {
+            let Some(kind) = item.get("type").and_then(Value::as_str) else {
+                continue;
+            };
+            match kind {
+                "text" => {
+                    if let Some(txt) = item.get("text").and_then(Value::as_str) {
+                        text_parts.push(txt.to_string());
+                    }
+                }
+                "image" => {
+                    let data = item
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(data) = data {
+                        let mime_type = item
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("image/png");
+                        if !mime_type.starts_with("image/")
+                            || (data.starts_with("data:") && !data.starts_with("data:image/"))
+                        {
+                            skipped_non_image_blob = true;
+                            continue;
+                        }
+                        if data.len() > MAX_MCP_INLINE_MEDIA_BASE64_BYTES {
+                            dropped_oversized_media += 1;
+                            tracing::warn!(
+                                bytes = data.len(),
+                                limit = MAX_MCP_INLINE_MEDIA_BASE64_BYTES,
+                                mime_type,
+                                "dropping oversized MCP inline image attachment"
+                            );
+                            continue;
+                        }
+                        let artifact_path = if data.starts_with("data:") {
+                            data.to_string()
+                        } else {
+                            format!("data:{mime_type};base64,{data}")
+                        };
+                        media.push(MediaAttachment {
+                            artifact_path,
+                            mime_type: mime_type.to_string(),
+                        });
+                    }
+                }
+                "resource" => {
+                    if let Some(res) = item.get("resource") {
+                        let mime_opt = res
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let blob_opt = res
+                            .get("blob")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let uri_opt = res
+                            .get("uri")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+
+                        if let Some(blob) = blob_opt {
+                            if let Some(mime) = mime_opt.filter(|m| m.starts_with("image/")) {
+                                if blob.len() > MAX_MCP_INLINE_MEDIA_BASE64_BYTES {
+                                    dropped_oversized_media += 1;
+                                    tracing::warn!(
+                                        bytes = blob.len(),
+                                        limit = MAX_MCP_INLINE_MEDIA_BASE64_BYTES,
+                                        mime_type = mime,
+                                        "dropping oversized MCP inline resource blob"
+                                    );
+                                } else {
+                                    media.push(MediaAttachment {
+                                        artifact_path: format!("data:{mime};base64,{blob}"),
+                                        mime_type: mime.to_string(),
+                                    });
+                                }
+                            } else {
+                                skipped_non_image_blob = true;
+                            }
+                        } else if let (Some(uri), Some(mime)) = (uri_opt, mime_opt) {
+                            if mime.starts_with("image/") {
+                                let artifact_path =
+                                    uri.strip_prefix("file://").unwrap_or(uri).to_string();
+                                media.push(MediaAttachment {
+                                    artifact_path,
+                                    mime_type: mime.to_string(),
+                                });
+                            }
+                        }
+
+                        if let Some(txt) = res.get("text").and_then(Value::as_str) {
+                            text_parts.push(txt.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if is_error {
+        let msg = if !text_parts.is_empty() {
+            text_parts.join("\n")
+        } else {
+            result.to_string()
+        };
+        return Err(CoreError::Tool(msg));
+    }
+
+    let output_json = if !text_parts.is_empty() {
+        text_parts.join("\n")
+    } else if dropped_oversized_media > 0 {
+        json!({
+            "media_count": media.len(),
+            "dropped_oversized_media": dropped_oversized_media,
+        })
+        .to_string()
+    } else if !media.is_empty() {
+        json!({ "media_count": media.len() }).to_string()
+    } else if skipped_non_image_blob {
+        json!({ "media_count": 0 }).to_string()
+    } else {
+        serde_json::to_string(result).map_err(|e| CoreError::Tool(e.to_string()))?
+    };
+
+    Ok(ToolResult {
+        output_json,
+        media,
+        control_outcome: None,
+        control_generation: None,
+        permission_required: None,
+    })
 }
 
 pub fn parse_namespaced_tool(full_name: &str) -> Option<(&str, &str)> {

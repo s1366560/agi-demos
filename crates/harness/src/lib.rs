@@ -10,6 +10,7 @@ pub mod distill;
 pub mod event_bridge;
 pub mod event_contracts;
 pub mod execd_transport;
+pub mod fs_observation;
 pub mod guards;
 pub mod lsp_detect;
 pub mod orchestration;
@@ -20,6 +21,7 @@ pub mod project_rules;
 pub(crate) mod runtime_types;
 pub mod session_actor;
 pub mod session_ops;
+pub mod session_workspace;
 pub mod skills;
 pub mod state_ports;
 pub mod subagent_tools;
@@ -42,6 +44,7 @@ pub use execd_transport::{
     build_execd_mcp_config, resolve_local_execd_binary, ExecdMountSpec, ExecdTransportMode,
     WorktreeInfo, WorktreeService,
 };
+pub use fs_observation::{FsObservationPolicy, FsPortFactory, WorkspaceAuthValidator};
 pub use guards::{
     ApprovalDecision, ApprovalLedger, PendingApproval, PermissionPreset, PermissionPresetPolicy,
     RepeatToolReminderPolicy, TimeoutAroundMiddleware, ASK_USER_TOOL,
@@ -62,6 +65,7 @@ pub use project_rules::{
 };
 pub use session_actor::{HarnessConfig, HarnessEvent, HarnessRuntime};
 pub use session_ops::{SessionLineage, SessionSearchHit, WorkspaceReloadSummary};
+pub use session_workspace::validate_session_workspace_root_syntax;
 pub use skills::{
     SkillCatalog, SkillSummary, SkillTools, LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL,
 };

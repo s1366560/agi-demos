@@ -32,46 +32,6 @@ use super::agent_runtime_auth::{authorize_session_via_bus, normalize_tenant_id};
 
 pub const PLUGIN_ID: &str = "agistack.plan-todo";
 
-const PLAN_BLOCKED_TOOLS: &[&str] = &[
-    "write",
-    "edit",
-    "patch",
-    "bash",
-    "run_code",
-    "worktree",
-    "memory_store",
-    "memory_save",
-    "graph_upsert",
-    "plugin_manager",
-];
-
-const PLAN_ALLOWED_EXTERNAL_READ_TOOLS: &[&str] = &[
-    "browser_list_tabs",
-    "browser_snapshot",
-    "browser_screenshot",
-    "browser_console_logs",
-    "browser_read",
-    "computer_observe",
-    "computer_screenshot",
-    "computer_list_windows",
-    "computer_status",
-];
-
-fn is_plan_blocked_tool(tool: &str) -> bool {
-    if PLAN_BLOCKED_TOOLS.contains(&tool) {
-        return true;
-    }
-    if let Some(stripped) = tool.strip_prefix("mcp__") {
-        let bare = stripped
-            .split_once("__")
-            .map(|(_, t)| t)
-            .unwrap_or(stripped);
-        return !PLAN_ALLOWED_EXTERNAL_READ_TOOLS.contains(&bare);
-    }
-    (tool.starts_with("browser_") || tool.starts_with("computer_"))
-        && !PLAN_ALLOWED_EXTERNAL_READ_TOOLS.contains(&tool)
-}
-
 pub struct PlanTodoPlugin {
     plans: PlanService,
     todos: TodoService,
@@ -423,12 +383,26 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
                             .payload
                             .get("tool")
                             .and_then(Value::as_str)
-                            .unwrap_or("");
-                        if plans_c.mode(sid) == ExecutionMode::Plan && is_plan_blocked_tool(tool) {
-                            env.payload["denied_reason"] = Value::String(format!(
-                                "PLAN_MODE_ACTIVE: tool '{tool}' is blocked in Plan Mode. Call `submit_plan` for approval first."
-                            ));
-                            return Ok(env.payload);
+                            .unwrap_or("")
+                            .to_string();
+                        if plans_c.mode(sid) == ExecutionMode::Plan
+                            && !matches!(
+                                tool.as_str(),
+                                SUBMIT_PLAN_TOOL | TODO_READ_TOOL | TODO_WRITE_TOOL
+                            )
+                        {
+                            let mutating = env.payload.get("mutating").and_then(Value::as_bool);
+                            let elevated = env.payload.get("elevated").and_then(Value::as_bool);
+                            // Fail-closed: if risk metadata is omitted, treat as mutating/elevated.
+                            let blocked = mutating.unwrap_or(true) || elevated.unwrap_or(true);
+                            if blocked {
+                                env.payload["denied_code"] =
+                                    Value::String("PLAN_MODE_ACTIVE".into());
+                                env.payload["denied_reason"] = Value::String(format!(
+                                    "PLAN_MODE_ACTIVE: tool '{tool}' is blocked in Plan Mode. Call `submit_plan` for approval first."
+                                ));
+                                return Ok(env.payload);
+                            }
                         }
                         next(env).await
                     })

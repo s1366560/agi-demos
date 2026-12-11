@@ -22,6 +22,7 @@ pub(super) struct BuiltinFoldState {
     pub(super) inherited_event_count: u64,
     pub(super) current_turn: u32,
     pub(super) active_header: Option<EpochHeader>,
+    pub(super) workspace_root: Option<String>,
     pub(super) total_usage: TokenUsage,
     pub(super) task_board: TeamTaskBoard,
     pub(super) subagent_catalog: Vec<SubagentCatalogEntry>,
@@ -56,6 +57,7 @@ impl BuiltinFoldState {
             next_seq: self.next_seq,
             current_turn: self.current_turn,
             active_header: self.active_header.clone(),
+            workspace_root: self.workspace_root.clone(),
             total_usage: self.total_usage.clone(),
             task_board: self.task_board.clone(),
             subagent_catalog: self.subagent_catalog.clone(),
@@ -119,6 +121,11 @@ impl BuiltinFoldState {
                 "builtin checkpoint has open_compaction at next_seq 0".into(),
             ));
         }
+        if cp.workspace_root.is_some() && cp.next_seq == 0 {
+            return Err(CoreError::Checkpoint(
+                "builtin checkpoint has workspace_root at next_seq 0".into(),
+            ));
+        }
         if cp.next_seq == 0 && (!cp.inbox.next_turn.is_empty() || !cp.inbox.next_step.is_empty()) {
             return Err(CoreError::Checkpoint(
                 "builtin checkpoint has queued inbox items at next_seq 0".into(),
@@ -140,6 +147,7 @@ impl BuiltinFoldState {
             inherited_event_count,
             current_turn: cp.current_turn,
             active_header: cp.active_header.clone(),
+            workspace_root: cp.workspace_root.clone(),
             total_usage: cp.total_usage.clone(),
             task_board: cp.task_board.clone(),
             subagent_catalog: cp.subagent_catalog.clone(),
@@ -277,6 +285,12 @@ impl BuiltinFoldState {
             }
             SessionEventPayload::SessionEndSeed { .. } => {
                 self.open_compaction = None;
+            }
+            SessionEventPayload::WorkspaceRootChanged { workspace_root } => {
+                let trimmed = workspace_root.trim();
+                if !trimmed.is_empty() {
+                    self.workspace_root = Some(trimmed.to_string());
+                }
             }
             _ => {}
         }

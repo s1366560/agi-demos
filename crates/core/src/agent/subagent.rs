@@ -310,7 +310,10 @@ impl SubagentTree {
                 .map(|d| d.name.clone())
                 .collect();
             let safe_refs: Vec<&str> = safe_names.iter().map(String::as_str).collect();
-            let child_step = ToolStep::from_definitions(filtered_defs, &safe_refs);
+            let mut child_step = ToolStep::from_definitions(filtered_defs.clone(), &safe_refs);
+            for d in &filtered_defs {
+                child_step = child_step.with_risk(d.name.clone(), base_tool_step.risk_for(&d.name));
+            }
             let max_steps = if capabilities.max_steps == 0 {
                 6
             } else {

@@ -3,6 +3,7 @@
 
 pub mod exec_tools;
 pub mod fs_tools;
+pub mod local_fs;
 pub mod memory_tools;
 pub mod path_guard;
 pub mod presenters;
@@ -11,14 +12,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
+use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
+use agistack_core::fs_port::{FsError, FsWriteIntent};
 use agistack_core::ports::{
     CoreError, CoreResult, EmbeddingPort, GraphStore, MemoryRepository, ToolHost, VectorIndexPort,
 };
 use agistack_core::tool_definition::ToolDefinition;
+use agistack_core::{SandboxMode, SubprocessPort};
 use async_trait::async_trait;
 use serde_json::json;
 
-pub use exec_tools::{SandboxBackendMode, DEFAULT_DOCKER_SANDBOX_IMAGE};
+pub use agistack_core::SandboxMode as BuiltinSandboxMode;
+pub use agistack_sandbox_local::os_confinement_available;
+pub use exec_tools::{BashExecOptions, SandboxBackendMode, DEFAULT_DOCKER_SANDBOX_IMAGE};
+pub use local_fs::{FsLockStripes, LocalFileSystemAdapter};
 pub use presenters::BuiltinToolPresenter;
 
 /// Strictly read-only tools safe for concurrent parallel execution.
@@ -33,6 +40,14 @@ pub const CONCURRENCY_SAFE_BUILTIN_TOOLS: &[&str] = &[
     "graph_query",
 ];
 
+/// Per-call execution overrides allowing concurrent sessions to operate on
+/// distinct workspaces and CAS write intents without mutating global host state.
+#[derive(Debug, Default)]
+pub struct BuiltinToolCallOptions<'a> {
+    pub workspace_root: Option<&'a Path>,
+    pub fs_intent: Option<FsWriteIntent>,
+}
+
 /// First-party `ToolHost` rooted at `workspace_root` with optional Memory/Vector/Graph stores.
 #[derive(Clone)]
 pub struct BuiltinToolsHost {
@@ -44,7 +59,10 @@ pub struct BuiltinToolsHost {
     graph: Option<Arc<dyn GraphStore>>,
     allow_network: Arc<AtomicBool>,
     sandbox_backend: Arc<RwLock<SandboxBackendMode>>,
+    sandbox_mode: Arc<RwLock<SandboxMode>>,
     docker_image: Arc<RwLock<String>>,
+    subprocess: Option<Arc<dyn SubprocessPort>>,
+    fs_locks: FsLockStripes,
 }
 
 impl BuiltinToolsHost {
@@ -58,7 +76,10 @@ impl BuiltinToolsHost {
             graph: None,
             allow_network: Arc::new(AtomicBool::new(false)),
             sandbox_backend: Arc::new(RwLock::new(SandboxBackendMode::Local)),
+            sandbox_mode: Arc::new(RwLock::new(SandboxMode::WorkspaceWrite)),
             docker_image: Arc::new(RwLock::new(DEFAULT_DOCKER_SANDBOX_IMAGE.to_string())),
+            subprocess: None,
+            fs_locks: FsLockStripes::new(),
         }
     }
 
@@ -84,6 +105,29 @@ impl BuiltinToolsHost {
 
     pub fn with_allow_network(mut self, flag: Arc<AtomicBool>) -> Self {
         self.allow_network = flag;
+        self
+    }
+
+    pub fn with_sandbox_mode(self, mode: SandboxMode) -> Self {
+        self.set_sandbox_mode(mode);
+        self
+    }
+
+    pub fn set_sandbox_mode(&self, mode: SandboxMode) {
+        if let Ok(mut guard) = self.sandbox_mode.write() {
+            *guard = mode;
+        }
+    }
+
+    pub fn sandbox_mode(&self) -> SandboxMode {
+        self.sandbox_mode
+            .read()
+            .map(|g| *g)
+            .unwrap_or(SandboxMode::WorkspaceWrite)
+    }
+
+    pub fn with_subprocess(mut self, port: Arc<dyn SubprocessPort>) -> Self {
+        self.subprocess = Some(port);
         self
     }
 
@@ -137,8 +181,135 @@ impl BuiltinToolsHost {
             .unwrap_or_else(|_| PathBuf::from("."))
     }
 
+    pub fn fs_adapter_for(&self, workspace_root: &Path) -> LocalFileSystemAdapter {
+        LocalFileSystemAdapter::with_locks(workspace_root.to_path_buf(), self.fs_locks.clone())
+    }
+
     pub fn presenter() -> Arc<BuiltinToolPresenter> {
         Arc::new(BuiltinToolPresenter)
+    }
+
+    /// Execute a builtin tool with per-call workspace root and CAS write intent
+    /// WITHOUT mutating `self.workspace_root`.
+    pub async fn call_with_options(
+        &self,
+        tool: &str,
+        input_json: &str,
+        opts: BuiltinToolCallOptions<'_>,
+    ) -> CoreResult<String> {
+        let ws = opts
+            .workspace_root
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.workspace_root());
+        let fs = self.fs_adapter_for(&ws);
+        match tool {
+            "read" => fs_tools::tool_read_with_fs(&fs, input_json).await,
+            "write" => {
+                let intent = opts.fs_intent.unwrap_or(FsWriteIntent::Unconditional);
+                fs_tools::tool_write_with_fs(&fs, input_json, intent).await
+            }
+            "edit" => {
+                let expected = match opts.fs_intent {
+                    Some(FsWriteIntent::ReplaceIfVersion { ref version }) => Some(version),
+                    Some(FsWriteIntent::CreateIfAbsent) => {
+                        return Err(FsError::NotObserved {
+                            path: String::new(),
+                            message: "edit requires reading the existing file first".into(),
+                        }
+                        .into());
+                    }
+                    None | Some(FsWriteIntent::Unconditional) => None,
+                };
+                fs_tools::tool_edit_with_fs(&fs, input_json, expected).await
+            }
+            "list" => fs_tools::tool_list_with_fs(&fs, input_json).await,
+            "glob" => fs_tools::tool_glob_with_fs(&fs, input_json).await,
+            "grep" => fs_tools::tool_grep_with_fs(&fs, input_json).await,
+            "patch" => {
+                let expected = match opts.fs_intent {
+                    Some(FsWriteIntent::ReplaceIfVersion { ref version }) => Some(version),
+                    Some(FsWriteIntent::CreateIfAbsent) => {
+                        return Err(FsError::NotObserved {
+                            path: String::new(),
+                            message: "patch requires reading the existing file first".into(),
+                        }
+                        .into());
+                    }
+                    None | Some(FsWriteIntent::Unconditional) => None,
+                };
+                fs_tools::tool_patch_with_fs(&fs, input_json, expected).await
+            }
+            "bash" => {
+                let backend = self.sandbox_backend();
+                let image = self.docker_image();
+                exec_tools::tool_bash_with_options(
+                    &ws,
+                    input_json,
+                    BashExecOptions {
+                        allow_network: self.allow_network(),
+                        backend,
+                        sandbox_mode: self.sandbox_mode(),
+                        docker_image: &image,
+                        subprocess: self.subprocess.as_deref(),
+                        cancel: None,
+                    },
+                )
+                .await
+            }
+            "worktree" => {
+                exec_tools::tool_worktree_with_options(
+                    &ws,
+                    input_json,
+                    self.sandbox_mode(),
+                    self.subprocess.as_deref(),
+                )
+                .await
+            }
+            "web_fetch" => exec_tools::tool_web_fetch(input_json).await,
+            "memory_save" => {
+                let repo = self
+                    .memories
+                    .as_ref()
+                    .ok_or_else(|| CoreError::Tool("memory store not mounted".into()))?;
+                memory_tools::tool_memory_save(
+                    &self.project_id,
+                    repo,
+                    self.vectors.as_ref(),
+                    self.embedder.as_ref(),
+                    input_json,
+                )
+                .await
+            }
+            "memory_search" => {
+                let repo = self
+                    .memories
+                    .as_ref()
+                    .ok_or_else(|| CoreError::Tool("memory store not mounted".into()))?;
+                memory_tools::tool_memory_search(
+                    &self.project_id,
+                    repo,
+                    self.vectors.as_ref(),
+                    self.embedder.as_ref(),
+                    input_json,
+                )
+                .await
+            }
+            "graph_query" => {
+                let graph = self
+                    .graph
+                    .as_ref()
+                    .ok_or_else(|| CoreError::Tool("graph store not mounted".into()))?;
+                memory_tools::tool_graph_query(&self.project_id, graph, input_json).await
+            }
+            "graph_upsert" => {
+                let graph = self
+                    .graph
+                    .as_ref()
+                    .ok_or_else(|| CoreError::Tool("graph store not mounted".into()))?;
+                memory_tools::tool_graph_upsert(&self.project_id, graph, input_json).await
+            }
+            _ => Err(CoreError::Tool(format!("unknown builtin tool: {tool}"))),
+        }
     }
 }
 
@@ -366,73 +537,63 @@ impl ToolHost for BuiltinToolsHost {
         }
     }
 
-    async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
-        let ws = self.workspace_root();
-        match tool {
-            "read" => fs_tools::tool_read(&ws, input_json),
-            "write" => fs_tools::tool_write(&ws, input_json),
-            "edit" => fs_tools::tool_edit(&ws, input_json),
-            "list" => fs_tools::tool_list(&ws, input_json),
-            "glob" => fs_tools::tool_glob(&ws, input_json),
-            "grep" => fs_tools::tool_grep(&ws, input_json),
-            "patch" => fs_tools::tool_patch(&ws, input_json),
-            "bash" => {
-                let backend = self.sandbox_backend();
-                let image = self.docker_image();
-                exec_tools::tool_bash_with_backend(
-                    &ws,
-                    input_json,
-                    self.allow_network(),
-                    backend,
-                    &image,
-                )
-                .await
+    fn tool_risk(&self, name: &str) -> ToolRiskMetadata {
+        match name {
+            "read" | "list" | "glob" | "grep" | "web_fetch" | "memory_search" | "graph_query" => {
+                ToolRiskMetadata::read_only()
             }
-            "worktree" => exec_tools::tool_worktree(&ws, input_json).await,
-            "web_fetch" => exec_tools::tool_web_fetch(input_json).await,
-            "memory_save" => {
-                let repo = self
-                    .memories
-                    .as_ref()
-                    .ok_or_else(|| CoreError::Tool("memory store not mounted".into()))?;
-                memory_tools::tool_memory_save(
-                    &self.project_id,
-                    repo,
-                    self.vectors.as_ref(),
-                    self.embedder.as_ref(),
-                    input_json,
-                )
-                .await
+            "write" | "edit" | "patch" | "memory_save" | "graph_upsert" => {
+                ToolRiskMetadata::workspace_write()
             }
-            "memory_search" => {
-                let repo = self
-                    .memories
-                    .as_ref()
-                    .ok_or_else(|| CoreError::Tool("memory store not mounted".into()))?;
-                memory_tools::tool_memory_search(
-                    &self.project_id,
-                    repo,
-                    self.vectors.as_ref(),
-                    self.embedder.as_ref(),
-                    input_json,
-                )
-                .await
-            }
-            "graph_query" => {
-                let graph = self
-                    .graph
-                    .as_ref()
-                    .ok_or_else(|| CoreError::Tool("graph store not mounted".into()))?;
-                memory_tools::tool_graph_query(&self.project_id, graph, input_json).await
-            }
-            "graph_upsert" => {
-                let graph = self
-                    .graph
-                    .as_ref()
-                    .ok_or_else(|| CoreError::Tool("graph store not mounted".into()))?;
-                memory_tools::tool_graph_upsert(&self.project_id, graph, input_json).await
-            }
-            _ => Err(CoreError::Tool(format!("unknown builtin tool: {tool}"))),
+            "bash" | "worktree" => ToolRiskMetadata::elevated(),
+            _ => ToolRiskMetadata::fail_closed(),
         }
+    }
+
+    async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
+        self.call_with_options(tool, input_json, BuiltinToolCallOptions::default())
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn call_with_options_isolates_concurrent_workspaces_without_mutating_host_default() {
+        let ws_default = tempfile::tempdir().unwrap();
+        let ws_a = tempfile::tempdir().unwrap();
+        let ws_b = tempfile::tempdir().unwrap();
+        std::fs::write(ws_default.path().join("marker.txt"), "DEFAULT").unwrap();
+        std::fs::write(ws_a.path().join("marker.txt"), "ALPHA").unwrap();
+        std::fs::write(ws_b.path().join("marker.txt"), "BETA").unwrap();
+
+        let host = BuiltinToolsHost::new(ws_default.path(), "proj-test");
+        let read_args = json!({ "path": "marker.txt" }).to_string();
+        let (res_a, res_b) = tokio::join!(
+            host.call_with_options(
+                "read",
+                &read_args,
+                BuiltinToolCallOptions {
+                    workspace_root: Some(ws_a.path()),
+                    fs_intent: None,
+                },
+            ),
+            host.call_with_options(
+                "read",
+                &read_args,
+                BuiltinToolCallOptions {
+                    workspace_root: Some(ws_b.path()),
+                    fs_intent: None,
+                },
+            ),
+        );
+        let out_a = res_a.unwrap();
+        let out_b = res_b.unwrap();
+        assert!(out_a.contains("ALPHA"));
+        assert!(out_a.contains("\"fs_version\""));
+        assert!(out_b.contains("BETA"));
+        assert_eq!(host.workspace_root(), ws_default.path());
     }
 }

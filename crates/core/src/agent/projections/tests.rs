@@ -355,3 +355,77 @@ fn projection_clears_pending_hitl_calls_on_resumed_turn_and_completion() {
     );
     assert!(completed.pending_hitl_calls.is_empty());
 }
+
+#[test]
+fn ptc_dispatch_attaches_to_tool_card_and_workspace_root_roundtrips_checkpoint() {
+    let mut s = SessionLog::new("s-ptc-ws");
+    s.append(
+        SessionEventPayload::WorkspaceRootChanged {
+            workspace_root: "/ws/alpha".into(),
+        },
+        1,
+        None,
+        vec![],
+        "",
+        false,
+    )
+    .unwrap();
+    s.append(
+        SessionEventPayload::ToolCall {
+            turn: 1,
+            step: 1,
+            call_id: "call-ptc-42".into(),
+            name: "run_code".into(),
+            raw_arguments: r#"{"code":"1+1"}"#.into(),
+        },
+        2,
+        None,
+        vec![],
+        "",
+        false,
+    )
+    .unwrap();
+    s.append(
+        SessionEventPayload::ToolPtcDispatch {
+            parent_call_id: "call-ptc-42".into(),
+            sub_call_id: "sub-1".into(),
+            name: "grep".into(),
+            is_error: false,
+            content: vec![ContentBlock::Text {
+                text: "match line 1".into(),
+            }],
+        },
+        3,
+        None,
+        vec![],
+        "",
+        false,
+    )
+    .unwrap();
+
+    let mut reg = SessionProjectionRegistry::new();
+    let snap = reg.snapshot(&s).unwrap();
+    assert_eq!(snap.workspace_root.as_deref(), Some("/ws/alpha"));
+    assert_eq!(snap.tool_cards.len(), 1);
+    assert_eq!(snap.tool_cards[0].call_id, "call-ptc-42");
+    assert_eq!(snap.tool_cards[0].ptc_dispatches.len(), 1);
+    assert_eq!(snap.tool_cards[0].ptc_dispatches[0].sub_call_id, "sub-1");
+    assert_eq!(snap.tool_cards[0].ptc_dispatches[0].name, "grep");
+    assert_eq!(snap.tool_cards[0].ptc_dispatches[0].preview, "match line 1");
+
+    let cp = reg.checkpoint(&s).unwrap();
+    let mut restored_reg = SessionProjectionRegistry::new();
+    restored_reg.restore_from_checkpoint(&cp).unwrap();
+    let restored_snap = restored_reg.snapshot(&s).unwrap();
+    assert_eq!(restored_snap, snap);
+
+    // Tampered checkpoint with workspace_root at next_seq == 0 must be rejected.
+    let mut bad_cp = cp;
+    if let Some(b) = bad_cp.builtin.as_mut() {
+        b.next_seq = 0;
+        b.cards.clear();
+        b.workspace_root = Some("/ws/tampered".into());
+    }
+    let mut reject_reg = SessionProjectionRegistry::new();
+    assert!(reject_reg.restore_from_checkpoint(&bad_cp).is_err());
+}

@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 agistack-core = { path = "../core" }
 agistack-net-guard = { path = "../net-guard" }
+agistack-sandbox-docker = { path = "../sandbox-docker" }
 agistack-sandbox-local = { path = "../sandbox-local" }
 async-trait.workspace = true
 glob = "0.3"

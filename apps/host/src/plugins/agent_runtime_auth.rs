@@ -523,6 +523,42 @@ pub(super) fn paginate_session_events_response(
     resp
 }
 
+pub(super) async fn validate_http_workspace_root_field(
+    body: &Value,
+    rt: &HarnessRuntime,
+    is_cloud: bool,
+    principal: &PrincipalContext,
+) -> Result<Option<String>, PluginHttpResponse> {
+    let Some(raw) = body
+        .get("workspace_root")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return Ok(None);
+    };
+    let default_ws = rt.default_workspace_root();
+    let is_superadmin = principal.is_platform_superadmin();
+    match tokio::task::spawn_blocking(move || {
+        super::dev_workspace_auth::validate_session_workspace_root_http(
+            &raw,
+            default_ws.as_deref(),
+            is_cloud,
+            is_superadmin,
+        )
+    })
+    .await
+    {
+        Ok(Ok(valid)) => Ok(Some(valid)),
+        Ok(Err((status, msg))) => Err(PluginHttpResponse::error(status, msg)),
+        Err(e) => Err(PluginHttpResponse::error(
+            500,
+            format!("workspace validation task failed: {e}"),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod pagination_tests {
     use super::*;

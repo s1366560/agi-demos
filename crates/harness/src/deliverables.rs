@@ -54,9 +54,8 @@ impl WorkspaceChangesService {
     /// Returns an empty list cleanly if the workspace is not a Git repository.
     pub fn list_changes(&self) -> CoreResult<Vec<WorkspaceChangeEntry>> {
         let ws = self.workspace_root();
-        let status_out = Command::new("git")
+        let status_out = hardened_git(&ws)
             .args(["status", "--porcelain=v1", "-uall"])
-            .current_dir(&ws)
             .output()
             .map_err(|e| CoreError::Tool(format!("git status failed: {e}")))?;
         if !status_out.status.success() {
@@ -83,17 +82,15 @@ impl WorkspaceChangesService {
                 let preview = read_untracked_diff(&ws.join(&rel_path), &rel_path);
                 ("untracked".to_string(), preview)
             } else {
-                let diff_out = Command::new("git")
+                let diff_out = hardened_git(&ws)
                     .args(["diff", "HEAD", "--", &rel_path])
-                    .current_dir(&ws)
                     .output()
                     .ok()
                     .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                     .unwrap_or_default();
                 let final_diff = if diff_out.is_empty() {
-                    Command::new("git")
+                    hardened_git(&ws)
                         .args(["diff", "--", &rel_path])
-                        .current_dir(&ws)
                         .output()
                         .ok()
                         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -149,16 +146,14 @@ impl WorkspaceChangesService {
         }
 
         // Check if path is tracked in git.
-        let tracked = Command::new("git")
+        let tracked = hardened_git(&ws)
             .args(["ls-files", "--error-unmatch", "--", trimmed])
-            .current_dir(&ws)
             .output()
             .is_ok_and(|o| o.status.success());
 
         if tracked {
-            let out = Command::new("git")
+            let out = hardened_git(&ws)
                 .args(["checkout", "HEAD", "--", trimmed])
-                .current_dir(&ws)
                 .output()
                 .map_err(|e| CoreError::Tool(format!("git checkout failed: {e}")))?;
             if !out.status.success() {
@@ -175,6 +170,12 @@ impl WorkspaceChangesService {
             Ok(false)
         }
     }
+}
+
+fn hardened_git(ws: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args(agistack_core::HARDENED_GIT_ARGS).current_dir(ws);
+    cmd
 }
 
 fn read_untracked_diff(path: &Path, rel: &str) -> String {
@@ -384,6 +385,14 @@ impl ToolHost for DeliverablesTools {
         })
     }
 
+    fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
+        if name == PRESENT_DELIVERABLE_TOOL {
+            agistack_core::agent::tool_pipeline::ToolRiskMetadata::safe_control()
+        } else {
+            agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed()
+        }
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         if tool != PRESENT_DELIVERABLE_TOOL {
             return Err(CoreError::Tool(format!(
@@ -409,5 +418,72 @@ impl ToolHost for DeliverablesTools {
             args.path,
         );
         Ok(serde_json::to_string(&item).unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revert_file_neutralizes_git_post_checkout_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(repo)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["config", "user.email", "test@example.com"])
+            .current_dir(repo)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["config", "user.name", "Test"])
+            .current_dir(repo)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(repo.join("tracked.txt"), "original\n").unwrap();
+        assert!(Command::new("git")
+            .args(["add", "tracked.txt"])
+            .current_dir(repo)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(repo)
+            .status()
+            .unwrap()
+            .success());
+
+        let canary = repo.join("hook_ran.txt");
+        let hook = repo.join(".git/hooks/post-checkout");
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\necho PWN > '{}'\n", canary.display()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        std::fs::write(repo.join("tracked.txt"), "modified\n").unwrap();
+        let svc = WorkspaceChangesService::new(repo);
+        assert!(svc.revert_file("tracked.txt").unwrap());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("tracked.txt")).unwrap(),
+            "original\n"
+        );
+        assert!(
+            !canary.exists(),
+            "HARDENED_GIT_ARGS must neutralize post-checkout hooks during revert_file"
+        );
     }
 }

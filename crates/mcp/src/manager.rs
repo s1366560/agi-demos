@@ -6,14 +6,16 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
-use agistack_core::ports::{CoreError, CoreResult, ToolHost};
+use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
+use agistack_core::ports::{CoreError, CoreResult, ToolHost, ToolResult};
 use agistack_core::tool_definition::ToolDefinition;
 use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::http_ws::{StreamableHttpMcpClient, WebSocketMcpClient};
 use crate::protocol::{
-    parse_namespaced_tool, McpError, McpServerConfig, McpToolInfo, McpTransportConfig,
+    parse_mcp_call_result, parse_namespaced_tool, McpError, McpServerConfig, McpToolInfo,
+    McpTransportConfig,
 };
 use crate::secret_store::{
     hydrate_persisted_config, migrate_disk_entry, plan_scrubbed_config, write_private_atomic,
@@ -68,6 +70,7 @@ pub struct McpManager {
     servers: tokio::sync::RwLock<BTreeMap<String, ServerEntry>>,
     inactive_persisted: tokio::sync::RwLock<BTreeMap<String, PersistedMcpServerConfig>>,
     cached_defs: RwLock<Vec<ToolDefinition>>,
+    cached_tool_infos: RwLock<BTreeMap<String, McpToolInfo>>,
     config_path: RwLock<Option<PathBuf>>,
     secret_store: RwLock<Option<Arc<dyn McpSecretStore>>>,
     persist_lock: tokio::sync::Mutex<()>,
@@ -488,6 +491,9 @@ impl McpManager {
         if let Ok(mut cache) = self.cached_defs.write() {
             cache.clear();
         }
+        if let Ok(mut infos) = self.cached_tool_infos.write() {
+            infos.clear();
+        }
     }
 
     /// Reconnect an already-registered MCP server by re-hydrating its latest vaulted secrets
@@ -560,19 +566,29 @@ impl McpManager {
             .collect()
     }
 
+    /// Return all cached live MCP tool descriptors keyed by namespaced name (`mcp__{server}__{tool}`).
+    pub fn tool_infos(&self) -> BTreeMap<String, McpToolInfo> {
+        self.cached_tool_infos
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
     async fn rebuild_cached_defs(&self) {
         let guard = self.servers.read().await;
-        let defs: Vec<ToolDefinition> = guard
-            .iter()
-            .flat_map(|(server, entry)| {
-                entry
-                    .tools
-                    .iter()
-                    .map(move |t| t.to_tool_definition(server))
-            })
-            .collect();
+        let mut defs = Vec::new();
+        let mut infos = BTreeMap::new();
+        for (server, entry) in guard.iter() {
+            for t in &entry.tools {
+                defs.push(t.to_tool_definition(server));
+                infos.insert(t.namespaced_name(server), t.clone());
+            }
+        }
         if let Ok(mut cache) = self.cached_defs.write() {
             *cache = defs;
+        }
+        if let Ok(mut info_cache) = self.cached_tool_infos.write() {
+            *info_cache = infos;
         }
     }
 }
@@ -593,7 +609,21 @@ impl ToolHost for McpManager {
             .and_then(|g| g.iter().find(|d| d.name == name).cloned())
     }
 
+    fn tool_risk(&self, name: &str) -> ToolRiskMetadata {
+        self.cached_tool_infos
+            .read()
+            .ok()
+            .and_then(|g| g.get(name).map(McpToolInfo::risk_metadata))
+            .unwrap_or_else(ToolRiskMetadata::fail_closed)
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
+        self.call_with_content(tool, input_json)
+            .await
+            .map(|r| r.output_json)
+    }
+
+    async fn call_with_content(&self, tool: &str, input_json: &str) -> CoreResult<ToolResult> {
         let (server, raw_tool) = parse_namespaced_tool(tool)
             .ok_or_else(|| CoreError::Tool(format!("not an MCP tool: {tool}")))?;
         let arguments: Value = serde_json::from_str(input_json)
@@ -611,7 +641,7 @@ impl ToolHost for McpManager {
             .call_tool(raw_tool, arguments)
             .await
             .map_err(|e| CoreError::Tool(e.to_string()))?;
-        serde_json::to_string(&result).map_err(|e| CoreError::Tool(e.to_string()))
+        parse_mcp_call_result(&result)
     }
 }
 

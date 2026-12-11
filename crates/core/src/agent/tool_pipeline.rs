@@ -25,11 +25,72 @@ fn next_token() -> ToolExecutionToken {
 
 pub type ConcurrencyPredicate = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
 
+/// Structural risk classification for a tool (ADR-0016).
+///
+/// Defaults fail-closed (`read_only: false, mutating: true, elevated: true`) so
+/// unannotated or unknown tools never bypass `ReadOnly`, `WorkspaceWrite`, or Plan Mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolRiskMetadata {
+    pub read_only: bool,
+    pub mutating: bool,
+    pub elevated: bool,
+}
+
+impl Default for ToolRiskMetadata {
+    fn default() -> Self {
+        Self::fail_closed()
+    }
+}
+
+impl ToolRiskMetadata {
+    pub const fn fail_closed() -> Self {
+        Self {
+            read_only: false,
+            mutating: true,
+            elevated: true,
+        }
+    }
+
+    pub const fn read_only() -> Self {
+        Self {
+            read_only: true,
+            mutating: false,
+            elevated: false,
+        }
+    }
+
+    pub const fn workspace_write() -> Self {
+        Self {
+            read_only: false,
+            mutating: true,
+            elevated: false,
+        }
+    }
+
+    pub const fn elevated() -> Self {
+        Self {
+            read_only: false,
+            mutating: true,
+            elevated: true,
+        }
+    }
+
+    /// Non-mutating, non-elevated session/UI control tool (e.g. `submit_plan`, `todo_write`, `ask_user`).
+    pub const fn safe_control() -> Self {
+        Self {
+            read_only: false,
+            mutating: false,
+            elevated: false,
+        }
+    }
+}
+
 /// Immutable snapshot of tools declared for one model step (ADR-0016).
 #[derive(Clone, Default)]
 pub struct ToolStep {
     definitions: BTreeMap<String, ToolDefinition>,
     concurrency_safe: BTreeMap<String, bool>,
+    risk: BTreeMap<String, ToolRiskMetadata>,
     concurrency_predicates: BTreeMap<String, ConcurrencyPredicate>,
     tool_presenters: BTreeMap<String, Arc<dyn ToolPresenter>>,
 }
@@ -39,6 +100,7 @@ impl std::fmt::Debug for ToolStep {
         f.debug_struct("ToolStep")
             .field("definitions", &self.definitions)
             .field("concurrency_safe", &self.concurrency_safe)
+            .field("risk", &self.risk)
             .field(
                 "predicate_tools",
                 &self.concurrency_predicates.keys().collect::<Vec<_>>(),
@@ -55,19 +117,44 @@ impl ToolStep {
     pub fn from_definitions(defs: Vec<ToolDefinition>, concurrency_safe_names: &[&str]) -> Self {
         let mut map = BTreeMap::new();
         let mut safe = BTreeMap::new();
+        let mut risk = BTreeMap::new();
         for def in defs {
-            safe.insert(
+            let is_safe = concurrency_safe_names.contains(&def.name.as_str());
+            safe.insert(def.name.clone(), is_safe);
+            risk.insert(
                 def.name.clone(),
-                concurrency_safe_names.contains(&def.name.as_str()),
+                if is_safe {
+                    ToolRiskMetadata::read_only()
+                } else {
+                    ToolRiskMetadata::fail_closed()
+                },
             );
             map.insert(def.name.clone(), def);
         }
         Self {
             definitions: map,
             concurrency_safe: safe,
+            risk,
             concurrency_predicates: BTreeMap::new(),
             tool_presenters: BTreeMap::new(),
         }
+    }
+
+    pub fn with_risk(mut self, name: impl Into<String>, risk: ToolRiskMetadata) -> Self {
+        self.risk.insert(name.into(), risk);
+        self
+    }
+
+    pub fn with_risk_map(mut self, risk: BTreeMap<String, ToolRiskMetadata>) -> Self {
+        self.risk.extend(risk);
+        self
+    }
+
+    pub fn risk_for(&self, name: &str) -> ToolRiskMetadata {
+        self.risk
+            .get(name)
+            .copied()
+            .unwrap_or_else(ToolRiskMetadata::fail_closed)
     }
 
     /// Attach an argument-aware `is_concurrency_safe(args)` classifier for a tool.
@@ -158,6 +245,7 @@ pub struct ToolExecutionView {
     pub parent_token: Option<ToolExecutionToken>,
     pub token: ToolExecutionToken,
     pub name: String,
+    pub risk: ToolRiskMetadata,
     /// Deep-frozen parsed arguments: policy and guards inspect this read-only.
     pub arguments: Arc<Value>,
 }
@@ -186,7 +274,7 @@ pub trait PreExecutePolicy: Send + Sync {
     async fn evaluate(&self, exec: &ToolExecutionView) -> PreToolDecision;
 }
 
-/// Async around-dispatch middleware (`tools/execute`) wrapping `host.call_with_content`.
+/// Async around-dispatch middleware (`tools/execute`) wrapping `host.call_with_context`.
 /// Enables cooperative timeouts, tracing spans, metrics, and circuit breakers.
 pub type ToolExecuteNext<'a> = Box<
     dyn FnOnce() -> futures::future::BoxFuture<'a, crate::ports::CoreResult<ToolResult>>
@@ -398,7 +486,9 @@ impl ToolExecutionPipeline {
     ) -> futures::future::BoxFuture<'a, crate::ports::CoreResult<ToolResult>> {
         Box::pin(async move {
             if index >= self.around_middlewares.len() {
-                return host.call_with_content(&view.name, raw_args_str).await;
+                return host
+                    .call_with_context(&view.call_id, &view.name, raw_args_str)
+                    .await;
             }
             let mw = Arc::clone(&self.around_middlewares[index]);
             let next: ToolExecuteNext<'_> = Box::new(move || {
@@ -441,6 +531,7 @@ impl ToolExecutionPipeline {
         spill: Option<&dyn SpillStorePort>,
         parent_token: Option<ToolExecutionToken>,
     ) -> ToolPipelineOutcome {
+        let risk = step.risk_for(&call.name);
         let parsed: Value = match serde_json::from_str(&call.raw_arguments) {
             Ok(v) => v,
             Err(e) => {
@@ -452,6 +543,7 @@ impl ToolExecutionPipeline {
                     parent_token,
                     token: next_token(),
                     name: call.name.clone(),
+                    risk,
                     arguments: Arc::new(Value::Null),
                 };
                 let outcome = self.err_outcome(call, "ToolArgsError", "INVALID_ARGS", msg.clone());
@@ -466,6 +558,7 @@ impl ToolExecutionPipeline {
             parent_token,
             token: next_token(),
             name: call.name.clone(),
+            risk,
             arguments: Arc::new(parsed),
         };
 
@@ -535,7 +628,9 @@ impl ToolExecutionPipeline {
             }
             Err(err) => {
                 let err_text = err.to_string();
-                let out = self.err_outcome(call, "ToolError", "EXECUTION_FAILED", err_text.clone());
+                let code =
+                    extract_structured_tool_error_code(&err_text).unwrap_or("EXECUTION_FAILED");
+                let out = self.err_outcome(call, "ToolError", code, err_text.clone());
                 (out, err_text)
             }
         };
@@ -657,81 +752,39 @@ pub fn serialize_core_error(err: &CoreError) -> String {
     err.to_string()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ports::CoreResult;
-
-    struct DenyDeleteGuard;
-    impl ToolGuard for DenyDeleteGuard {
-        fn check(&self, exec: &ToolExecutionView) -> Option<ToolGuardDenial> {
-            (exec.name == "delete_file").then(|| ToolGuardDenial {
-                reason: "destructive delete blocked by guard".into(),
-                code: "GUARD_DENIED".into(),
-            })
+pub(crate) fn extract_structured_tool_error_code(err_text: &str) -> Option<&'static str> {
+    let mut trimmed = err_text.trim();
+    loop {
+        if let Some(rest) = trimmed.strip_prefix("tool error:") {
+            trimmed = rest.trim();
+            continue;
         }
+        if let Some(rest) = trimmed.strip_prefix("runtime error:") {
+            trimmed = rest.trim();
+            continue;
+        }
+        break;
     }
-
-    struct AllowAllPolicy;
-    #[async_trait]
-    impl PreExecutePolicy for AllowAllPolicy {
-        async fn evaluate(&self, _exec: &ToolExecutionView) -> PreToolDecision {
-            PreToolDecision::Allow
-        }
-    }
-
-    struct EchoHost;
-    #[async_trait]
-    impl ToolHost for EchoHost {
-        fn list_tools(&self) -> Vec<String> {
-            vec!["read".into(), "write".into()]
-        }
-        async fn call(&self, _tool: &str, input_json: &str) -> CoreResult<String> {
-            Ok(input_json.to_string())
-        }
-    }
-
-    #[test]
-    fn monotonic_guard_denies_even_when_policy_allows_and_partitions_batches() {
-        let step = ToolStep::from_definitions(
-            vec![
-                ToolDefinition::new("read", "read", serde_json::json!({})),
-                ToolDefinition::new("grep", "grep", serde_json::json!({})),
-                ToolDefinition::new("delete_file", "del", serde_json::json!({})),
-            ],
-            &["read", "grep"],
-        );
-        let calls = vec![
-            ToolCallSpec {
-                call_id: "c1".into(),
-                name: "read".into(),
-                raw_arguments: "{}".into(),
-            },
-            ToolCallSpec {
-                call_id: "c2".into(),
-                name: "grep".into(),
-                raw_arguments: "{}".into(),
-            },
-            ToolCallSpec {
-                call_id: "c3".into(),
-                name: "delete_file".into(),
-                raw_arguments: "{}".into(),
-            },
-        ];
-        let batches = partition_tool_batch(&calls, &step);
-        assert_eq!(batches.len(), 2);
-        assert_eq!(batches[0].0, ToolExecutionMode::Parallel);
-        assert_eq!(batches[0].1.len(), 2);
-        assert_eq!(batches[1].0, ToolExecutionMode::Exclusive);
-
-        let mut pipe = ToolExecutionPipeline::default();
-        pipe.add_pre_policy(Arc::new(AllowAllPolicy));
-        pipe.add_guard(Arc::new(DenyDeleteGuard));
-
-        let res = futures::executor::block_on(
-            pipe.execute_call("s1", &calls[2], &step, &EchoHost, None, None),
-        );
-        assert!(res.is_error);
-        assert_eq!(res.error.unwrap().code, "GUARD_DENIED");
+    let prefix = trimmed.split(':').next()?.trim();
+    match prefix {
+        "FS_NOT_OBSERVED" => Some("FS_NOT_OBSERVED"),
+        "FS_STALE_VERSION" => Some("FS_STALE_VERSION"),
+        "FS_NOT_FOUND" => Some("FS_NOT_FOUND"),
+        "FS_ALREADY_EXISTS" => Some("FS_ALREADY_EXISTS"),
+        "FS_PERMISSION_DENIED" => Some("FS_PERMISSION_DENIED"),
+        "FS_PATH_ESCAPE" => Some("FS_PATH_ESCAPE"),
+        "FS_EDIT_NOT_FOUND" => Some("FS_EDIT_NOT_FOUND"),
+        "FS_AMBIGUOUS_EDIT" => Some("FS_AMBIGUOUS_EDIT"),
+        "FS_PATCH_MISMATCH" => Some("FS_PATCH_MISMATCH"),
+        "FS_IO_ERROR" => Some("FS_IO_ERROR"),
+        "TOOL_TIMEOUT" => Some("TOOL_TIMEOUT"),
+        "PATH_ESCAPE_DENIED" => Some("PATH_ESCAPE_DENIED"),
+        "SYMLINK_ESCAPE_DENIED" => Some("SYMLINK_ESCAPE_DENIED"),
+        "SYMLINK_WRITE_DENIED" => Some("SYMLINK_WRITE_DENIED"),
+        _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "tool_pipeline_tests.rs"]
+mod tests;

@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::Path;
 
+use agistack_core::fs_port::{FileSystemPort, FsEditRequest, FsVersion, FsWriteIntent};
 use agistack_core::ports::{CoreError, CoreResult};
 use regex::Regex;
 use serde::Deserialize;
@@ -12,9 +13,9 @@ use walkdir::WalkDir;
 
 use crate::path_guard::{atomic_write_in_workspace, resolve_existing_in_workspace};
 
-const MAX_READ_BYTES: usize = 512 * 1024;
-const MAX_SEARCH_HITS: usize = 200;
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".venv", "__pycache__"];
+pub(crate) const MAX_READ_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_SEARCH_HITS: usize = 200;
+pub(crate) const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".venv", "__pycache__"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -329,7 +330,153 @@ pub fn tool_patch(workspace: &Path, input_json: &str) -> CoreResult<String> {
     .to_string())
 }
 
-fn apply_unified_hunks(orig: &[&str], diff: &str) -> CoreResult<(Vec<String>, usize, usize)> {
+pub async fn tool_read_with_fs(fs: &dyn FileSystemPort, input_json: &str) -> CoreResult<String> {
+    let args: ReadArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid read args: {e}")))?;
+    let target = fs.resolve(&args.path, None).await?;
+    let (bytes, version) = fs.read(&target).await?;
+    let bounded = if bytes.len() > MAX_READ_BYTES {
+        &bytes[..MAX_READ_BYTES]
+    } else {
+        &bytes[..]
+    };
+    let text = String::from_utf8_lossy(bounded);
+    let all_lines: Vec<&str> = text.lines().collect();
+    let total_lines = all_lines.len();
+    let start = args.offset_line.saturating_sub(1).min(total_lines);
+    let end = start
+        .saturating_add(args.limit_lines.max(1))
+        .min(total_lines);
+    let numbered: Vec<String> = all_lines[start..end]
+        .iter()
+        .enumerate()
+        .map(|(i, line)| format!("{}: {}", start + i + 1, line))
+        .collect();
+    Ok(json!({
+        "path": args.path,
+        "resolved": target.target_key,
+        "fs_version": version.as_str(),
+        "total_lines": total_lines,
+        "offset_line": start + 1,
+        "returned_lines": numbered.len(),
+        "truncated_bytes": bytes.len() > MAX_READ_BYTES,
+        "content": numbered.join("\n"),
+    })
+    .to_string())
+}
+
+pub async fn tool_write_with_fs(
+    fs: &dyn FileSystemPort,
+    input_json: &str,
+    intent: FsWriteIntent,
+) -> CoreResult<String> {
+    let args: WriteArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid write args: {e}")))?;
+    let target = fs.resolve(&args.path, None).await?;
+    let outcome = fs
+        .write_atomic(&target, args.content.as_bytes(), intent)
+        .await?;
+    Ok(json!({
+        "path": args.path,
+        "resolved": outcome.target.target_key,
+        "fs_version": outcome.version.as_str(),
+        "created": outcome.created,
+        "bytes_written": outcome.bytes_written,
+        "lines_written": outcome.lines_written,
+    })
+    .to_string())
+}
+
+pub async fn tool_edit_with_fs(
+    fs: &dyn FileSystemPort,
+    input_json: &str,
+    expected_version: Option<&FsVersion>,
+) -> CoreResult<String> {
+    let args: EditArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid edit args: {e}")))?;
+    if args.old_text.is_empty() {
+        return Err(CoreError::Tool("old_text must not be empty".into()));
+    }
+    let target = fs.resolve(&args.path, None).await?;
+    let outcome = fs
+        .edit(
+            &target,
+            &FsEditRequest {
+                old_text: args.old_text,
+                new_text: args.new_text,
+                replace_all: args.replace_all,
+            },
+            expected_version,
+        )
+        .await?;
+    Ok(json!({
+        "path": args.path,
+        "resolved": outcome.target.target_key,
+        "fs_version": outcome.version.as_str(),
+        "replacements": outcome.replacements,
+        "added_lines": outcome.added_lines,
+        "removed_lines": outcome.removed_lines,
+    })
+    .to_string())
+}
+
+pub async fn tool_patch_with_fs(
+    fs: &dyn FileSystemPort,
+    input_json: &str,
+    expected_version: Option<&FsVersion>,
+) -> CoreResult<String> {
+    let args: PatchArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid patch args: {e}")))?;
+    let target = fs.resolve(&args.path, None).await?;
+    let outcome = fs
+        .patch(&target, &args.unified_diff, expected_version)
+        .await?;
+    Ok(json!({
+        "path": args.path,
+        "resolved": outcome.target.target_key,
+        "fs_version": outcome.version.as_str(),
+        "added_lines": outcome.added_lines,
+        "removed_lines": outcome.removed_lines,
+        "total_lines": outcome.total_lines,
+    })
+    .to_string())
+}
+
+pub async fn tool_list_with_fs(fs: &dyn FileSystemPort, input_json: &str) -> CoreResult<String> {
+    let args: ListArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid list args: {e}")))?;
+    let target = fs.resolve(&args.path, None).await?;
+    let entries = fs.list(&target, args.max_depth).await?;
+    let items: Vec<Value> = entries
+        .into_iter()
+        .map(|e| json!({ "path": e.path, "is_dir": e.is_dir }))
+        .collect();
+    Ok(json!({ "entries": items, "count": items.len() }).to_string())
+}
+
+pub async fn tool_glob_with_fs(fs: &dyn FileSystemPort, input_json: &str) -> CoreResult<String> {
+    let args: GlobArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid glob args: {e}")))?;
+    let matches = fs.glob(&args.pattern, None).await?;
+    Ok(json!({ "pattern": args.pattern, "matches": matches, "count": matches.len() }).to_string())
+}
+
+pub async fn tool_grep_with_fs(fs: &dyn FileSystemPort, input_json: &str) -> CoreResult<String> {
+    let args: GrepArgs = serde_json::from_str(input_json)
+        .map_err(|e| CoreError::Tool(format!("invalid grep args: {e}")))?;
+    let target = fs.resolve(&args.path, None).await?;
+    let hits = fs.grep(&args.pattern, &target, args.max_matches).await?;
+    let items: Vec<Value> = hits
+        .into_iter()
+        .map(|h| json!({ "path": h.path, "line": h.line, "text": h.text }))
+        .collect();
+    Ok(json!({ "pattern": args.pattern, "hits": items, "count": items.len() }).to_string())
+}
+
+pub(crate) fn apply_unified_hunks(
+    orig: &[&str],
+    diff: &str,
+) -> CoreResult<(Vec<String>, usize, usize)> {
     let mut out: Vec<String> = Vec::new();
     let mut cursor = 0usize;
     let mut added = 0usize;

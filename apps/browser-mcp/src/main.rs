@@ -6,7 +6,7 @@
 //! annotations (`readOnlyHint` / `destructiveHint`) over standard MCP stdio.
 
 use agistack_adapters_browser::{BridgeWsClient, BrowserToolHost};
-use agistack_core::ports::ToolHost;
+use agistack_core::ports::{ToolHost, ToolResult};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -18,7 +18,7 @@ const READ_ONLY_BROWSER_TOOLS: &[&str] = &[
     "browser_snapshot",
     "browser_screenshot",
     "browser_console_logs",
-    "browser_read",
+    "browser_read_operation",
 ];
 
 #[tokio::main]
@@ -69,12 +69,7 @@ fn parse_arg(flag: &str) -> Option<String> {
     None
 }
 
-async fn handle_rpc(
-    host: &BrowserToolHost<BridgeWsClient>,
-    id: Value,
-    method: &str,
-    params: Value,
-) -> Value {
+async fn handle_rpc<H: ToolHost>(host: &H, id: Value, method: &str, params: Value) -> Value {
     match method {
         "initialize" => json!({
             "jsonrpc": "2.0",
@@ -116,12 +111,12 @@ async fn handle_rpc(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let raw_args = arguments.to_string();
-            match host.call(name, &raw_args).await {
-                Ok(text) => json!({
+            match host.call_with_content(name, &raw_args).await {
+                Ok(res) => json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": {
-                        "content": [{ "type": "text", "text": text }],
+                        "content": build_tool_call_content(res),
                         "isError": false
                     }
                 }),
@@ -140,5 +135,268 @@ async fn handle_rpc(
             "id": id,
             "error": { "code": -32601, "message": format!("method not found: {other}") }
         }),
+    }
+}
+
+const MAX_SCREENSHOT_WALK_DEPTH: usize = 16;
+
+fn strip_data_uri_prefix(raw: &str) -> &str {
+    if let Some(rest) = raw.strip_prefix("data:") {
+        if let Some((_meta, b64)) = rest.split_once(";base64,") {
+            return b64.trim();
+        }
+    }
+    raw.trim()
+}
+
+fn extract_inline_screenshots(value: &mut Value, depth: usize, out: &mut Vec<(String, String)>) {
+    if depth > MAX_SCREENSHOT_WALK_DEPTH {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            let extracted = match (
+                map.get("mimeType").and_then(Value::as_str).map(str::trim),
+                map.get("dataBase64").and_then(Value::as_str).map(str::trim),
+            ) {
+                (Some(mime), Some(raw_b64))
+                    if mime.starts_with("image/") && !raw_b64.is_empty() =>
+                {
+                    let b64 = strip_data_uri_prefix(raw_b64);
+                    if !b64.is_empty() {
+                        Some((mime.to_string(), b64.to_string()))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(pair) = extracted {
+                map.remove("dataBase64");
+                out.push(pair);
+            }
+            for child in map.values_mut() {
+                extract_inline_screenshots(child, depth + 1, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                extract_inline_screenshots(item, depth + 1, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn build_tool_call_content(res: ToolResult) -> Vec<Value> {
+    let mut extracted_images: Vec<(String, String)> = Vec::new();
+    let text_output = match serde_json::from_str::<Value>(&res.output_json) {
+        Ok(mut parsed) => {
+            extract_inline_screenshots(&mut parsed, 0, &mut extracted_images);
+            if extracted_images.is_empty() {
+                res.output_json
+            } else {
+                parsed.to_string()
+            }
+        }
+        Err(_) => res.output_json,
+    };
+
+    let mut content = vec![json!({ "type": "text", "text": text_output })];
+    let mut emitted_images: Vec<(String, String)> = Vec::new();
+
+    for media in res.media {
+        if let Some(rest) = media.artifact_path.strip_prefix("data:") {
+            if let Some((_meta, b64)) = rest.split_once(";base64,") {
+                let b64_trimmed = b64.trim();
+                if !b64_trimmed.is_empty() {
+                    let key = (media.mime_type.clone(), b64_trimmed.to_string());
+                    if !emitted_images.contains(&key) {
+                        emitted_images.push(key);
+                        content.push(json!({
+                            "type": "image",
+                            "data": b64_trimmed,
+                            "mimeType": media.mime_type,
+                        }));
+                    }
+                    continue;
+                }
+            }
+        }
+        content.push(json!({
+            "type": "resource",
+            "resource": {
+                "uri": format!("file://{}", media.artifact_path),
+                "mimeType": media.mime_type,
+            }
+        }));
+    }
+
+    for (mime_type, b64) in extracted_images {
+        let key = (mime_type.clone(), b64.clone());
+        if !emitted_images.contains(&key) {
+            emitted_images.push(key);
+            content.push(json!({
+                "type": "image",
+                "data": b64,
+                "mimeType": mime_type,
+            }));
+        }
+    }
+
+    content
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_adapters_browser::{BridgeEndpoint, BrowserToolHost};
+    use agistack_core::agent::types::MediaAttachment;
+    use agistack_core::ports::{CoreError, CoreResult};
+    use agistack_mcp::parse_mcp_call_result;
+    use async_trait::async_trait;
+
+    struct MockBridgeEndpoint;
+
+    #[async_trait]
+    impl BridgeEndpoint for MockBridgeEndpoint {
+        async fn request(&self, method: &str, params: Value) -> CoreResult<Value> {
+            match method {
+                "attach" => Ok(json!({})),
+                "executeCdp" => match params.get("method").and_then(Value::as_str) {
+                    Some("Page.getLayoutMetrics") => Ok(json!({
+                        "result": {
+                            "cssLayoutViewport": { "clientWidth": 800.0, "clientHeight": 600.0 }
+                        }
+                    })),
+                    Some("Page.captureScreenshot") => Ok(json!({
+                        "result": { "data": "iVBORw0KGgo=" }
+                    })),
+                    other => Err(CoreError::Tool(format!("unexpected CDP method: {other:?}"))),
+                },
+                other => Err(CoreError::Tool(format!(
+                    "unexpected bridge method: {other}"
+                ))),
+            }
+        }
+
+        fn subscribe_notifications(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<agistack_adapters_browser::protocol::BridgeNotification>
+        {
+            tokio::sync::broadcast::channel(1).1
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_screenshot_rpc_emits_mcp_image_and_roundtrips_through_mcp_parser() {
+        let host = BrowserToolHost::new(MockBridgeEndpoint);
+        let resp = handle_rpc(
+            &host,
+            json!(1),
+            "tools/call",
+            json!({ "name": "browser_screenshot", "arguments": { "tabId": 1 } }),
+        )
+        .await;
+
+        assert_eq!(resp["result"]["isError"], false);
+        let content = resp["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "text");
+        let text = content[0]["text"].as_str().unwrap();
+        assert!(!text.contains("dataBase64"));
+        assert!(!text.contains("iVBORw0KGgo="));
+        let meta: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(meta["mimeType"], "image/jpeg");
+        assert_eq!(meta["width"], 800);
+        assert_eq!(meta["height"], 600);
+
+        assert_eq!(
+            content[1],
+            json!({
+                "type": "image",
+                "data": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg",
+            })
+        );
+
+        let parsed = parse_mcp_call_result(&resp["result"]).unwrap();
+        assert_eq!(parsed.media.len(), 1);
+        assert_eq!(
+            parsed.media[0],
+            MediaAttachment {
+                artifact_path: "data:image/jpeg;base64,iVBORw0KGgo=".into(),
+                mime_type: "image/jpeg".into(),
+            }
+        );
+        assert!(!parsed.output_json.contains("iVBORw0KGgo="));
+    }
+
+    #[tokio::test]
+    async fn browser_read_tab_screenshot_emits_mcp_image_without_text_bloat() {
+        let host = BrowserToolHost::new(MockBridgeEndpoint);
+        let resp = handle_rpc(
+            &host,
+            json!(2),
+            "tools/call",
+            json!({
+                "name": "browser_read_operation",
+                "arguments": { "tabId": 1, "operation": "tab.screenshot" }
+            }),
+        )
+        .await;
+
+        assert_eq!(resp["result"]["isError"], false);
+        let content = resp["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        let text = content[0]["text"].as_str().unwrap();
+        assert!(!text.contains("dataBase64"));
+        assert!(!text.contains("iVBORw0KGgo="));
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["data"], "iVBORw0KGgo=");
+        assert_eq!(content[1]["mimeType"], "image/jpeg");
+
+        let parsed = parse_mcp_call_result(&resp["result"]).unwrap();
+        assert_eq!(parsed.media.len(), 1);
+        assert_eq!(parsed.media[0].mime_type, "image/jpeg");
+        assert!(!parsed.output_json.contains("iVBORw0KGgo="));
+    }
+
+    #[test]
+    fn build_tool_call_content_handles_nested_payloads_and_deduplicates_res_media() {
+        let nested = ToolResult {
+            output_json: json!({
+                "screenshot": { "mimeType": "image/png", "dataBase64": "QUJD" },
+                "meta": "ok"
+            })
+            .to_string(),
+            media: vec![MediaAttachment {
+                artifact_path: "data:image/png;base64,QUJD".into(),
+                mime_type: "image/png".into(),
+            }],
+            control_outcome: None,
+            control_generation: None,
+            permission_required: None,
+        };
+        let blocks = build_tool_call_content(nested);
+        assert_eq!(blocks.len(), 2);
+        let txt = blocks[0]["text"].as_str().unwrap();
+        assert!(!txt.contains("dataBase64"));
+        assert!(!txt.contains("QUJD"));
+        assert!(txt.contains("\"meta\":\"ok\""));
+        assert_eq!(
+            blocks[1],
+            json!({ "type": "image", "data": "QUJD", "mimeType": "image/png" })
+        );
+
+        let plain = ToolResult::text(json!({ "tabs": [{ "id": 1 }] }).to_string());
+        let plain_blocks = build_tool_call_content(plain);
+        assert_eq!(plain_blocks.len(), 1);
+        assert_eq!(plain_blocks[0]["type"], "text");
+
+        let raw_text = ToolResult::text("not-json-plain-text");
+        let raw_blocks = build_tool_call_content(raw_text);
+        assert_eq!(raw_blocks.len(), 1);
+        assert_eq!(raw_blocks[0]["text"], "not-json-plain-text");
     }
 }

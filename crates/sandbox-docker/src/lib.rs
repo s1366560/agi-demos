@@ -37,15 +37,22 @@ use agistack_core::ports::{
     NamedVolumeMount, PortBinding,
 };
 
+pub mod ephemeral;
+pub use ephemeral::{
+    DockerSubprocessAdapter, EphemeralCommandOutput, EphemeralCommandSpec,
+    DEFAULT_EPHEMERAL_MEMORY_BYTES, DEFAULT_EPHEMERAL_NANO_CPUS, DEFAULT_EPHEMERAL_PIDS_LIMIT,
+};
+
 /// Label stamped on every managed container so `list` scopes to this layer's
 /// fleet rather than the whole host.
-const MANAGED_LABEL: &str = "agistack.managed";
-const MANAGED_VALUE: &str = "true";
+pub(crate) const MANAGED_LABEL: &str = "agistack.managed";
+pub(crate) const MANAGED_VALUE: &str = "true";
 
 /// [`ContainerRuntime`] backed by a live Docker daemon via `bollard`.
+#[derive(Clone)]
 pub struct DockerContainerRuntime {
-    docker: Docker,
-    image_pull_policy: ImagePullPolicy,
+    pub(crate) docker: Docker,
+    pub(crate) image_pull_policy: ImagePullPolicy,
 }
 
 /// Server-only image acquisition policy for the Docker sandbox adapter.
@@ -89,11 +96,11 @@ impl std::fmt::Display for ImagePullPolicy {
     }
 }
 
-fn gerr<E: std::fmt::Display>(e: E) -> CoreError {
+pub(crate) fn gerr<E: std::fmt::Display>(e: E) -> CoreError {
     CoreError::Container(e.to_string())
 }
 
-fn is_status(e: &bollard::errors::Error, code: u16) -> bool {
+pub(crate) fn is_status(e: &bollard::errors::Error, code: u16) -> bool {
     matches!(
         e,
         bollard::errors::Error::DockerResponseServerError { status_code, .. } if *status_code == code
@@ -138,7 +145,7 @@ impl DockerContainerRuntime {
         }
     }
 
-    async fn ensure_image(&self, image: &str) -> CoreResult<()> {
+    pub(crate) async fn ensure_image(&self, image: &str) -> CoreResult<()> {
         match self.image_pull_policy {
             ImagePullPolicy::Never => Ok(()),
             ImagePullPolicy::IfMissing if self.has_image(image).await? => Ok(()),

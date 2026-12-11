@@ -44,10 +44,7 @@ pub fn validate_workspace_root_allowed(canon: &Path) -> Result<(), String> {
     validate_workspace_root_with_env(canon, allowed_env.as_deref())
 }
 
-pub(crate) fn validate_workspace_root_with_env(
-    canon: &Path,
-    allowed_roots_env: Option<&str>,
-) -> Result<(), String> {
+pub(crate) fn validate_not_blocked_root(canon: &Path) -> Result<(), String> {
     if canon.parent().is_none() {
         return Err("accessing or switching to filesystem root is not allowed".into());
     }
@@ -67,6 +64,13 @@ pub(crate) fn validate_workspace_root_with_env(
             }
         }
     }
+    Ok(())
+}
+
+pub(crate) fn validate_in_allowed_roots_env(
+    canon: &Path,
+    allowed_roots_env: Option<&str>,
+) -> Result<(), String> {
     if let Some(allowed_env) = allowed_roots_env.filter(|s| !s.is_empty()) {
         let configured: Vec<&str> = allowed_env
             .split(':')
@@ -82,6 +86,15 @@ pub(crate) fn validate_workspace_root_with_env(
             return Err("path is outside AGISTACK_ALLOWED_WORKSPACE_ROOTS".into());
         }
     }
+    Ok(())
+}
+
+pub(crate) fn validate_workspace_root_with_env(
+    canon: &Path,
+    allowed_roots_env: Option<&str>,
+) -> Result<(), String> {
+    validate_not_blocked_root(canon)?;
+    validate_in_allowed_roots_env(canon, allowed_roots_env)?;
     Ok(())
 }
 

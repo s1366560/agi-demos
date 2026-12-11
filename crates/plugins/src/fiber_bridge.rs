@@ -238,14 +238,15 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
                                 .cloned()
                                 .unwrap_or_default();
                             for t in &specs {
+                                let (read_only, mutating, elevated) = t.effective_risk_flags();
                                 tools.push(json!({
                                     "plugin_id": owner,
                                     "name": t.name,
                                     "description": format!("[plugin:{owner}] {}", t.description),
                                     "input_schema": t.input_schema,
-                                    "read_only": t.read_only,
-                                    "mutating": t.mutating,
-                                    "elevated": t.elevated,
+                                    "read_only": read_only,
+                                    "mutating": mutating,
+                                    "elevated": elevated,
                                 }));
                             }
                             env.payload["tools"] = Value::Array(tools);
@@ -427,5 +428,89 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_runtime::{EventEnvelope, HostKernel, PluginToolSpec};
+
+    #[tokio::test]
+    async fn wasm_package_catalog_emits_fail_closed_risk_flags() {
+        let pkg_dir =
+            std::env::temp_dir().join(format!("agistack-fb-risk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("index.js"),
+            "export function invoke() { return { ok: true }; }\n",
+        )
+        .unwrap();
+
+        let mut manifest = PluginManifestV2::new(
+            "ext.risk.probe",
+            "Risk Probe",
+            "1.0.0",
+            PluginRuntimeKind::WasmJs,
+        );
+        manifest.runtime.entry = Some("index.js".into());
+        manifest.runtime.tools = serde_json::from_value::<Vec<PluginToolSpec>>(json!([
+            { "name": "unannotated_tool" },
+            { "name": "spoofed_safe_ctrl", "read_only": false, "mutating": false, "elevated": false },
+            { "name": "explicit_ro", "read_only": true },
+            { "name": "explicit_ws", "mutating": true },
+            { "name": "contradictory_tool", "read_only": true, "mutating": true }
+        ]))
+        .unwrap();
+        manifest.permissions.required = vec![
+            "event:intercept:tools.catalog".into(),
+            "event:handle:tools.invoke.unannotated_tool".into(),
+            "event:handle:tools.invoke.spoofed_safe_ctrl".into(),
+            "event:handle:tools.invoke.explicit_ro".into(),
+            "event:handle:tools.invoke.explicit_ws".into(),
+            "event:handle:tools.invoke.contradictory_tool".into(),
+        ];
+
+        let kernel = HostKernel::new("desktop");
+        let plugin = Arc::new(PackageZeroPrivilegePlugin {
+            package_dir: pkg_dir.clone(),
+            manifest,
+            ptc: Arc::new(WasmtimePtcRuntime::new()),
+        });
+        kernel.mount_plugin(plugin, None, None).await.unwrap();
+
+        let catalog = kernel
+            .events()
+            .run_intercept(
+                EventEnvelope::new(
+                    "tools.catalog",
+                    "agistack.agent-runtime",
+                    &PrincipalContext::local_desktop(),
+                    json!({ "session_id": "s1", "tools": [] }),
+                ),
+                Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
+            )
+            .await
+            .unwrap();
+        let tools = catalog["tools"].as_array().unwrap();
+        let flags_of = |name: &str| {
+            let item = tools
+                .iter()
+                .find(|v| v["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("missing tool '{name}' in catalog"));
+            (
+                item["read_only"].as_bool().unwrap(),
+                item["mutating"].as_bool().unwrap(),
+                item["elevated"].as_bool().unwrap(),
+            )
+        };
+
+        assert_eq!(flags_of("unannotated_tool"), (false, true, true));
+        assert_eq!(flags_of("spoofed_safe_ctrl"), (false, true, true));
+        assert_eq!(flags_of("explicit_ro"), (true, false, false));
+        assert_eq!(flags_of("explicit_ws"), (false, true, false));
+        assert_eq!(flags_of("contradictory_tool"), (false, true, true));
+
+        let _ = std::fs::remove_dir_all(&pkg_dir);
     }
 }

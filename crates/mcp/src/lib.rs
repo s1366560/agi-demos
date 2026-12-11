@@ -10,7 +10,8 @@ pub mod stdio;
 pub use http_ws::{StreamableHttpMcpClient, WebSocketMcpClient};
 pub use manager::McpManager;
 pub use protocol::{
-    parse_namespaced_tool, McpError, McpServerConfig, McpToolInfo, McpTransportConfig,
+    derive_mcp_risk, parse_mcp_call_result, parse_namespaced_tool, McpError, McpServerConfig,
+    McpToolAnnotations, McpToolInfo, McpTransportConfig, MAX_MCP_INLINE_MEDIA_BASE64_BYTES,
     MCP_PROTOCOL_VERSION,
 };
 pub use secret_store::{InMemoryMcpSecretStore, McpSecretStore};

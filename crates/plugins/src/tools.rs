@@ -117,6 +117,18 @@ impl ToolHost for PluginToolsHost {
         }
     }
 
+    fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
+        match name {
+            PLUGIN_MARKET_TOOL | RUNTIME_INSPECT_TOOL => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
+            }
+            PLUGIN_MANAGER_TOOL => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::elevated()
+            }
+            _ => agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed(),
+        }
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         let args: Value = if input_json.trim().is_empty() {
             json!({})

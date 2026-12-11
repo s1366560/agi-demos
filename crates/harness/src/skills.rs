@@ -361,6 +361,15 @@ impl ToolHost for SkillTools {
         }
     }
 
+    fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
+        match name {
+            LOAD_SKILL_TOOL | READ_SKILL_RESOURCE_TOOL => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
+            }
+            _ => agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed(),
+        }
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         match tool {
             LOAD_SKILL_TOOL => {

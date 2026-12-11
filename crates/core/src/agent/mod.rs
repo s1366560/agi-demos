@@ -69,7 +69,8 @@ pub use tool_pipeline::{
     partition_tool_batch, serialize_core_error, ApprovalPort, AroundExecuteMiddleware,
     PostExecutePolicy, PreExecutePolicy, PreToolDecision, SpillPolicyConfig, ToolCardView,
     ToolExecuteNext, ToolExecutionMode, ToolExecutionPipeline, ToolExecutionToken,
-    ToolExecutionView, ToolGuard, ToolGuardDenial, ToolPipelineOutcome, ToolPresenter, ToolStep,
+    ToolExecutionView, ToolGuard, ToolGuardDenial, ToolPipelineOutcome, ToolPresenter,
+    ToolRiskMetadata, ToolStep,
 };
 pub use types::{
     A2uiActionAuthority, A2uiAllowedAction, AgentAction, CompletedCall, DecisionAction,

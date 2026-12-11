@@ -12,6 +12,7 @@ mod agent_runtime_events;
 mod agent_runtime_routes;
 pub mod deliverables_team;
 pub mod dev_workspace;
+pub mod dev_workspace_auth;
 mod dev_workspace_fs;
 pub mod llm_and_tools;
 pub mod llm_catalog_dto;
@@ -360,6 +361,8 @@ pub fn load_legacy_settings_map(state_store: &SqliteStateStore) -> BTreeMap<Stri
 #[cfg(test)]
 mod agent_runtime_tests;
 #[cfg(test)]
+mod agent_runtime_workspace_tests;
+#[cfg(test)]
 mod agent_runtime_ws_tests;
 #[cfg(test)]
 mod cloud_admin_gate_tests;
@@ -369,6 +372,8 @@ mod cloud_hardening_tests;
 mod cross_plugin_tenant_tests;
 #[cfg(test)]
 mod mcp_vault_secrets_tests;
+#[cfg(test)]
+mod plan_todo_dynamic_tests;
 #[cfg(test)]
 mod session_concurrency_tests;
 #[cfg(test)]

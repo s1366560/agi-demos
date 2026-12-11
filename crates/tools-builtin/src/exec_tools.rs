@@ -1,11 +1,16 @@
 //! OS-sandboxed `bash`, git-filter-hardened `worktree`, and SSRF-guarded `web_fetch`.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use agistack_core::ports::{CoreError, CoreResult};
+use agistack_core::{
+    hardened_git_args, LoopCancellation, SandboxMode, SubprocessPort, SubprocessRequest,
+};
 use agistack_net_guard::{read_response_bytes_truncated, NetGuardPolicy, ValidatedHttpClient};
-use agistack_sandbox_local::{LocalSandboxRunner, SandboxPolicy};
+use agistack_sandbox_docker::{DockerContainerRuntime, DockerSubprocessAdapter};
+use agistack_sandbox_local::LocalSubprocessAdapter;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -48,7 +53,30 @@ struct BashArgs {
     timeout_ms: Option<u64>,
 }
 
-/// Execute a shell command inside `LocalSandboxRunner` (OS confinement + env allowlist + process-group kill).
+/// Execution options for [`tool_bash_with_options`].
+pub struct BashExecOptions<'a> {
+    pub allow_network: bool,
+    pub backend: SandboxBackendMode,
+    pub sandbox_mode: SandboxMode,
+    pub docker_image: &'a str,
+    pub subprocess: Option<&'a dyn SubprocessPort>,
+    pub cancel: Option<LoopCancellation>,
+}
+
+impl Default for BashExecOptions<'_> {
+    fn default() -> Self {
+        Self {
+            allow_network: false,
+            backend: SandboxBackendMode::Local,
+            sandbox_mode: SandboxMode::WorkspaceWrite,
+            docker_image: DEFAULT_DOCKER_SANDBOX_IMAGE,
+            subprocess: None,
+            cancel: None,
+        }
+    }
+}
+
+/// Execute a shell command inside `LocalSubprocessAdapter` (fail-closed OS confinement).
 pub async fn tool_bash(
     workspace: &Path,
     input_json: &str,
@@ -65,7 +93,7 @@ pub async fn tool_bash(
 }
 
 /// Execute a shell command using either the local OS sandbox (`bwrap`/Landlock/Seatbelt)
-/// or an ephemeral hardened Docker container (`--cap-drop ALL`, `no-new-privileges`, `pids-limit`).
+/// or an ephemeral hardened `bollard` Docker container (`cap_drop: ["ALL"]`, `no-new-privileges`, `pids_limit`).
 pub async fn tool_bash_with_backend(
     workspace: &Path,
     input_json: &str,
@@ -73,137 +101,86 @@ pub async fn tool_bash_with_backend(
     backend: SandboxBackendMode,
     docker_image: &str,
 ) -> CoreResult<String> {
+    tool_bash_with_options(
+        workspace,
+        input_json,
+        BashExecOptions {
+            allow_network,
+            backend,
+            sandbox_mode: SandboxMode::WorkspaceWrite,
+            docker_image,
+            subprocess: None,
+            cancel: None,
+        },
+    )
+    .await
+}
+
+/// Execute a shell command routed through [`SubprocessPort`] (injected override,
+/// `DockerSubprocessAdapter`, or fail-closed `LocalSubprocessAdapter`).
+pub async fn tool_bash_with_options(
+    workspace: &Path,
+    input_json: &str,
+    opts: BashExecOptions<'_>,
+) -> CoreResult<String> {
     let args: BashArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid bash args: {e}")))?;
     if args.command.trim().is_empty() {
         return Err(CoreError::Tool("bash command must not be empty".into()));
     }
-    let timeout_ms = args.timeout_ms.map(|ms| ms.clamp(500, 120_000));
+    let timeout_ms = args
+        .timeout_ms
+        .map(|ms| ms.clamp(500, 120_000))
+        .unwrap_or(30_000);
 
-    if backend == SandboxBackendMode::Docker {
-        return run_docker_sandbox(
-            workspace,
-            &args.command,
-            args.cwd.as_deref(),
-            allow_network,
-            timeout_ms.unwrap_or(30_000),
-            docker_image,
-        )
-        .await;
+    let mut req = SubprocessRequest::new(
+        "/bin/sh",
+        vec!["-c".to_string(), args.command],
+        workspace.to_string_lossy().into_owned(),
+    )
+    .with_mode(opts.sandbox_mode)
+    .with_allow_network(opts.allow_network)
+    .with_timeout_ms(timeout_ms)
+    .with_cancel(opts.cancel);
+    if let Some(cwd) = args.cwd {
+        req = req.with_cwd(cwd);
     }
 
-    let mut policy = SandboxPolicy::for_workspace(workspace);
-    policy.allow_network = allow_network;
-    if let Some(ms) = timeout_ms {
-        policy.timeout_ms = ms;
-    }
-    let runner = LocalSandboxRunner::new(policy)
-        .map_err(|e| CoreError::Tool(format!("sandbox init failed: {e}")))?;
+    let out = if let Some(port) = opts.subprocess {
+        port.run(req).await?
+    } else if opts.backend == SandboxBackendMode::Docker {
+        let image = if opts.docker_image.trim().is_empty() {
+            DEFAULT_DOCKER_SANDBOX_IMAGE
+        } else {
+            opts.docker_image.trim()
+        };
+        let runtime = DockerContainerRuntime::connect().await.map_err(|e| {
+            CoreError::Tool(format!(
+                "docker sandbox launch failed (is Docker daemon running?): {e}"
+            ))
+        })?;
+        DockerSubprocessAdapter::new(Arc::new(runtime), image)
+            .run(req)
+            .await?
+    } else {
+        LocalSubprocessAdapter::new().run(req).await?
+    };
 
-    let cwd_path = args.cwd.as_deref().map(Path::new);
-    let out = runner
-        .run("/bin/sh", &["-c".to_string(), args.command], cwd_path)
-        .await
-        .map_err(|e| CoreError::Tool(format!("sandbox exec failed: {e}")))?;
-
-    Ok(json!({
+    let mut payload = json!({
         "exit_code": out.exit_code,
         "stdout": out.stdout,
         "stderr": out.stderr,
         "stdout_truncated": out.stdout_truncated,
         "stderr_truncated": out.stderr_truncated,
         "timed_out": out.timed_out,
+        "cancelled": out.cancelled,
         "duration_ms": out.duration_ms,
         "sandbox_backend": out.backend,
-    })
-    .to_string())
-}
-
-async fn run_docker_sandbox(
-    workspace: &Path,
-    command: &str,
-    cwd: Option<&str>,
-    allow_network: bool,
-    timeout_ms: u64,
-    docker_image: &str,
-) -> CoreResult<String> {
-    let ws_canon = workspace
-        .canonicalize()
-        .unwrap_or_else(|_| workspace.to_path_buf());
-    let container_workdir = match cwd {
-        Some(rel) if !rel.trim().is_empty() => {
-            let clean = rel.trim().trim_start_matches('/');
-            if clean.contains("..") {
-                return Err(CoreError::Tool(
-                    "docker sandbox cwd must stay within workspace".into(),
-                ));
-            }
-            format!("/workspace/{clean}")
-        }
-        _ => "/workspace".to_string(),
-    };
-    let image = if docker_image.trim().is_empty() {
-        DEFAULT_DOCKER_SANDBOX_IMAGE
-    } else {
-        docker_image.trim()
-    };
-
-    let started = Instant::now();
-    let mut cmd = tokio::process::Command::new("docker");
-    cmd.args([
-        "run",
-        "--rm",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "--pids-limit",
-        "256",
-        "--network",
-        if allow_network { "bridge" } else { "none" },
-        "-v",
-        &format!("{}:/workspace", ws_canon.display()),
-        "-w",
-        &container_workdir,
-        image,
-        "sh",
-        "-c",
-        command,
-    ]);
-
-    let run = tokio::time::timeout(Duration::from_millis(timeout_ms), cmd.output()).await;
-    let duration_ms = started.elapsed().as_millis() as u64;
-    match run {
-        Ok(Ok(output)) => {
-            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-            Ok(json!({
-                "exit_code": output.status.code().unwrap_or(-1),
-                "stdout": stdout,
-                "stderr": stderr,
-                "stdout_truncated": false,
-                "stderr_truncated": false,
-                "timed_out": false,
-                "duration_ms": duration_ms,
-                "sandbox_backend": format!("docker:{image}"),
-            })
-            .to_string())
-        }
-        Ok(Err(err)) => Err(CoreError::Tool(format!(
-            "docker sandbox launch failed (is Docker daemon running?): {err}"
-        ))),
-        Err(_) => Ok(json!({
-            "exit_code": -1,
-            "stdout": "",
-            "stderr": format!("docker sandbox command timed out after {timeout_ms}ms"),
-            "stdout_truncated": false,
-            "stderr_truncated": false,
-            "timed_out": true,
-            "duration_ms": duration_ms,
-            "sandbox_backend": format!("docker:{image}"),
-        })
-        .to_string()),
+    });
+    if let Some(denial) = out.denial {
+        payload["denial"] = serde_json::to_value(denial).unwrap_or(serde_json::Value::Null);
     }
+    Ok(payload.to_string())
 }
 
 #[derive(Deserialize)]
@@ -218,63 +195,85 @@ struct WorktreeArgs {
 
 /// Hardened git worktree management neutralizing `.gitattributes` filter/hook RCE.
 pub async fn tool_worktree(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    tool_worktree_with_options(workspace, input_json, SandboxMode::WorkspaceWrite, None).await
+}
+
+async fn resolve_write_in_workspace_async(
+    workspace: &Path,
+    rel: &str,
+) -> CoreResult<std::path::PathBuf> {
+    let ws = workspace.to_path_buf();
+    let rel_owned = rel.to_string();
+    tokio::task::spawn_blocking(move || resolve_write_in_workspace(&ws, &rel_owned))
+        .await
+        .map_err(|e| CoreError::Tool(format!("worktree path resolve task failed: {e}")))?
+}
+
+/// Hardened git worktree management routed through [`SubprocessPort`] using shared
+/// [`agistack_core::HARDENED_GIT_ARGS`].
+pub async fn tool_worktree_with_options(
+    workspace: &Path,
+    input_json: &str,
+    sandbox_mode: SandboxMode,
+    subprocess: Option<&dyn SubprocessPort>,
+) -> CoreResult<String> {
     let args: WorktreeArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid worktree args: {e}")))?;
 
-    // Neutralize arbitrary clean/smudge/process filters and hooks during worktree checkout.
-    let mut git_args: Vec<String> = vec![
-        "-c".into(),
-        "core.hooksPath=/dev/null".into(),
-        "-c".into(),
-        "filter.lfs.clean=".into(),
-        "-c".into(),
-        "filter.lfs.smudge=".into(),
-        "-c".into(),
-        "filter.lfs.process=".into(),
-        "worktree".into(),
-    ];
-
-    match args.action.as_str() {
+    let mut git_args = hardened_git_args(["worktree"]);
+    let effective_mode = match args.action.as_str() {
         "list" => {
             git_args.push("list".into());
             git_args.push("--porcelain".into());
+            if sandbox_mode == SandboxMode::DangerFullAccess {
+                SandboxMode::DangerFullAccess
+            } else {
+                SandboxMode::ReadOnly
+            }
         }
         "add" => {
             let rel = args
                 .path
                 .as_deref()
                 .ok_or_else(|| CoreError::Tool("worktree add requires path".into()))?;
-            let target = resolve_write_in_workspace(workspace, rel)?;
+            let target = resolve_write_in_workspace_async(workspace, rel).await?;
             git_args.push("add".into());
             if let Some(branch) = &args.branch {
                 git_args.push("-b".into());
                 git_args.push(branch.clone());
             }
             git_args.push(target.display().to_string());
+            sandbox_mode
         }
         "remove" => {
             let rel = args
                 .path
                 .as_deref()
                 .ok_or_else(|| CoreError::Tool("worktree remove requires path".into()))?;
-            let target = resolve_write_in_workspace(workspace, rel)?;
+            let target = resolve_write_in_workspace_async(workspace, rel).await?;
             git_args.push("remove".into());
             git_args.push(target.display().to_string());
+            sandbox_mode
         }
         other => {
             return Err(CoreError::Tool(format!(
                 "unsupported worktree action '{other}' (expected list|add|remove)"
             )));
         }
-    }
+    };
 
-    let policy = SandboxPolicy::for_workspace(workspace);
-    let runner = LocalSandboxRunner::new(policy)
-        .map_err(|e| CoreError::Tool(format!("sandbox init failed: {e}")))?;
-    let out = runner
-        .run("git", &git_args, None)
-        .await
-        .map_err(|e| CoreError::Tool(format!("git worktree failed: {e}")))?;
+    let req = SubprocessRequest::new("git", git_args, workspace.to_string_lossy().into_owned())
+        .with_mode(effective_mode);
+    let out = if let Some(port) = subprocess {
+        port.run(req)
+            .await
+            .map_err(|e| CoreError::Tool(format!("git worktree failed: {e}")))?
+    } else {
+        LocalSubprocessAdapter::new()
+            .run(req)
+            .await
+            .map_err(|e| CoreError::Tool(format!("git worktree failed: {e}")))?
+    };
 
     if out.exit_code != 0 {
         return Err(CoreError::Tool(format!(
@@ -334,7 +333,126 @@ pub async fn tool_web_fetch(input_json: &str) -> CoreResult<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use agistack_core::{SandboxDenialClass, SubprocessOutput, HARDENED_GIT_ARGS};
+    use async_trait::async_trait;
+
     use super::*;
+
+    struct RecordingSubprocess {
+        seen: Mutex<Vec<SubprocessRequest>>,
+        response: SubprocessOutput,
+    }
+
+    #[async_trait]
+    impl SubprocessPort for RecordingSubprocess {
+        async fn run(&self, req: SubprocessRequest) -> CoreResult<SubprocessOutput> {
+            self.seen.lock().unwrap().push(req);
+            Ok(self.response.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_bash_and_worktree_forward_options_and_hardened_git_args() {
+        let ws = tempfile::tempdir().unwrap();
+        let mock_bash = RecordingSubprocess {
+            seen: Mutex::new(Vec::new()),
+            response: SubprocessOutput {
+                exit_code: 1,
+                stdout: String::new(),
+                stderr: "Read-only file system".into(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                timed_out: false,
+                cancelled: false,
+                duration_ms: 7,
+                backend: "linux_bubblewrap".into(),
+                denial: Some(SandboxDenialClass::PolicyDenied {
+                    backend: "linux_bubblewrap".into(),
+                    matched_signature: "read-only file system".into(),
+                }),
+            },
+        };
+
+        let bash_out = tool_bash_with_options(
+            ws.path(),
+            &json!({ "command": "touch x", "cwd": "sub", "timeout_ms": 5000 }).to_string(),
+            BashExecOptions {
+                allow_network: true,
+                backend: SandboxBackendMode::Local,
+                sandbox_mode: SandboxMode::ReadOnly,
+                docker_image: DEFAULT_DOCKER_SANDBOX_IMAGE,
+                subprocess: Some(&mock_bash),
+                cancel: None,
+            },
+        )
+        .await
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&bash_out).unwrap();
+        assert_eq!(parsed["exit_code"], 1);
+        assert_eq!(parsed["cancelled"], false);
+        assert_eq!(parsed["denial"]["kind"], "policy_denied");
+        {
+            let recorded = mock_bash.seen.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].mode, SandboxMode::ReadOnly);
+            assert!(recorded[0].allow_network);
+            assert_eq!(recorded[0].cwd.as_deref(), Some("sub"));
+            assert_eq!(recorded[0].timeout_ms, 5000);
+        }
+
+        let mock_git = RecordingSubprocess {
+            seen: Mutex::new(Vec::new()),
+            response: SubprocessOutput {
+                exit_code: 0,
+                stdout: "worktree /tmp/ws\n".into(),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                timed_out: false,
+                cancelled: false,
+                duration_ms: 3,
+                backend: "linux_bubblewrap".into(),
+                denial: None,
+            },
+        };
+        let wt_out = tool_worktree_with_options(
+            ws.path(),
+            &json!({ "action": "list" }).to_string(),
+            SandboxMode::WorkspaceWrite,
+            Some(&mock_git),
+        )
+        .await
+        .unwrap();
+        assert!(wt_out.contains("worktree /tmp/ws"));
+        let git_reqs = mock_git.seen.lock().unwrap();
+        assert_eq!(git_reqs.len(), 1);
+        assert_eq!(git_reqs[0].program, "git");
+        assert_eq!(git_reqs[0].mode, SandboxMode::ReadOnly);
+        for (i, expected) in HARDENED_GIT_ARGS.iter().enumerate() {
+            assert_eq!(git_reqs[0].args[i], *expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn default_tool_bash_fails_closed_when_os_confinement_unavailable() {
+        if !agistack_sandbox_local::os_confinement_available() {
+            let ws = tempfile::tempdir().unwrap();
+            let err = tool_bash(
+                ws.path(),
+                &json!({ "command": "echo hi" }).to_string(),
+                false,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.contains("OS confinement is unavailable"),
+                "expected fail-closed confinement error, got: {err}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn red_team_web_fetch_blocks_loopback_and_cloud_metadata_ssrf() {

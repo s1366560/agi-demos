@@ -130,7 +130,15 @@ async fn snapshot_04_hitl_approval_suspend_and_resume() {
     let dir = tempdir().unwrap();
     let store = SqliteStore::open(&dir.path().join("snap4.db")).unwrap();
     let sessions: Arc<dyn SessionPersistencePort> = Arc::new(store.sessions());
-    let builtin = Arc::new(BuiltinToolsHost::new(dir.path(), "default"));
+    let builtin = Arc::new(
+        BuiltinToolsHost::new(dir.path(), "default").with_sandbox_mode(
+            if agistack_tools_builtin::os_confinement_available() {
+                agistack_core::SandboxMode::WorkspaceWrite
+            } else {
+                agistack_core::SandboxMode::DangerFullAccess
+            },
+        ),
+    );
 
     let bash_args = json!({ "command": "echo hitl_verified" }).to_string();
     let model = Arc::new(ScriptedModel::new(vec![
@@ -737,13 +745,13 @@ async fn snapshot_09_ptc_audit_recorded_before_turn_end() {
         .iter()
         .find_map(|ev| match &ev.payload {
             SessionEventPayload::ToolPtcDispatch { parent_call_id, .. }
-                if parent_call_id == "order-check" =>
+                if parent_call_id == "c-ptc-order" =>
             {
                 Some(ev.seq)
             }
             _ => None,
         })
-        .expect("ToolPtcDispatch must be recorded");
+        .expect("ToolPtcDispatch must correlate with LLM ToolCall.call_id");
     let first_step_end = log
         .events()
         .iter()
@@ -765,4 +773,17 @@ async fn snapshot_09_ptc_audit_recorded_before_turn_end() {
         ptc_seq < first_step_end && ptc_seq < turn_end,
         "ToolPtcDispatch (seq={ptc_seq}) must appear strictly before StepEnd (seq={first_step_end}) and TurnEnd (seq={turn_end})"
     );
+
+    let snap = harness.snapshot("snap-ptc-order").await.unwrap();
+    let ptc_card = snap
+        .tool_cards
+        .iter()
+        .find(|c| c.call_id == "c-ptc-order")
+        .expect("run_code tool card must exist in projection");
+    assert_eq!(
+        ptc_card.ptc_dispatches.len(),
+        1,
+        "projected tool_card.ptc_dispatches must attach ToolPtcDispatch under c-ptc-order"
+    );
+    assert_eq!(ptc_card.ptc_dispatches[0].name, "ping");
 }

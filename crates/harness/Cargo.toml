@@ -27,3 +27,4 @@ uuid.workspace = true
 [dev-dependencies]
 agistack-adapters-mem = { path = "../adapters-mem" }
 agistack-ptc-wasm = { path = "../ptc-wasm" }
+tempfile = "3"

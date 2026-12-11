@@ -596,7 +596,12 @@ async fn snapshot_26_sandbox_allow_network_volatile_propagation_to_builtin_bash(
     let runtime = Context::root("local-test");
     let builtin = Arc::new(
         BuiltinToolsHost::new(dir.path(), "default")
-            .with_allow_network(Arc::new(AtomicBool::new(false))),
+            .with_allow_network(Arc::new(AtomicBool::new(false)))
+            .with_sandbox_mode(if agistack_tools_builtin::os_confinement_available() {
+                agistack_core::SandboxMode::WorkspaceWrite
+            } else {
+                agistack_core::SandboxMode::DangerFullAccess
+            }),
     );
     assert!(!builtin.allow_network());
 

@@ -17,6 +17,7 @@ use agistack_harness::event_contracts::{
     TOPIC_AGENT_SESSION_DISTILL, TOPIC_AGENT_SESSION_EVENTS, TOPIC_AGENT_SUBAGENT_SPAWN,
     TOPIC_AGENT_TELEMETRY_SUMMARY, TOPIC_LLM_REBIND, TOPIC_SANDBOX_CONFIG_UPDATED,
     TOPIC_WIRE_PROJECTION, TOPIC_WIRE_SESSION_EVENT, TOPIC_WIRE_STREAM_FRAME,
+    TOPIC_WORKSPACE_SWITCHED,
 };
 use agistack_harness::{ApprovalDecision, HarnessEvent, HarnessRuntime, PermissionPreset};
 use agistack_plugins::PluginFactory;
@@ -74,6 +75,7 @@ impl AgentRuntimePlugin {
             "event:handle:agent.*".into(),
             format!("event:subscribe:{TOPIC_LLM_REBIND}"),
             format!("event:subscribe:{TOPIC_SANDBOX_CONFIG_UPDATED}"),
+            format!("event:subscribe:{TOPIC_WORKSPACE_SWITCHED}"),
             "route:register:/presets".into(),
             "route:register:/permissions".into(),
             "route:register:/sessions*".into(),
@@ -128,6 +130,10 @@ impl AgentRuntimePlugin {
             EventSubscribeSpec {
                 topic: TOPIC_SANDBOX_CONFIG_UPDATED.into(),
                 description: "Update live tool timeout budget".into(),
+            },
+            EventSubscribeSpec {
+                topic: TOPIC_WORKSPACE_SWITCHED.into(),
+                description: "Update active host-default workspace root on HarnessRuntime".into(),
             },
         ];
         for topic in [
@@ -487,6 +493,34 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                         }
                         if let Some(ms) = env.payload.get("timeout_ms").and_then(Value::as_u64) {
                             h.set_tool_timeout_ms(ms);
+                        }
+                    })
+                }),
+            )?;
+        }
+        {
+            let harness = Arc::clone(&self.harness);
+            host.events_subscribe(
+                TOPIC_WORKSPACE_SWITCHED,
+                "*",
+                Arc::new(move |env| {
+                    let h = Arc::clone(&harness);
+                    Box::pin(async move {
+                        if !env.caller_superadmin {
+                            return;
+                        }
+                        if let Some(root) = env
+                            .payload
+                            .get("root")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let path = std::path::PathBuf::from(root);
+                            let _ = tokio::task::spawn_blocking(move || {
+                                h.switch_workspace(&path);
+                            })
+                            .await;
                         }
                     })
                 }),

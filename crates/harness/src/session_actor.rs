@@ -136,6 +136,7 @@ impl Drop for ActiveTenantGuard {
 /// Unified AGI Stack Agent Harness powering `--profile cloud|desktop|headless|acp`.
 pub struct HarnessRuntime {
     pub(crate) config: HarnessConfig,
+    pub(crate) default_workspace_root: RwLock<Option<std::path::PathBuf>>,
     pub(crate) persistence: Arc<dyn SessionPersistencePort>,
     model: Arc<Volatile<Arc<dyn SurfaceModelPort>>>,
     provider_model: Arc<Volatile<(String, String)>>,
@@ -143,6 +144,7 @@ pub struct HarnessRuntime {
     permission_preset: Arc<Volatile<PermissionPreset>>,
     tool_timeout_ms: Arc<Volatile<u64>>,
     pub(crate) approvals: ApprovalLedger,
+    pub(crate) fs_observations: crate::fs_observation::FsObservationPolicy,
     pub(crate) spill: Option<Arc<dyn SpillStorePort>>,
     pub(crate) ptc: Option<Arc<dyn PtcRuntimePort>>,
     supervisor: Arc<Volatile<Option<Arc<dyn SupervisorPort>>>>,
@@ -183,21 +185,28 @@ impl HarnessRuntime {
         let permission_preset = Arc::new(Volatile::new(config.default_permission_preset));
         let tool_timeout_ms = Arc::new(Volatile::new(config.default_tool_timeout_ms));
         let approvals = ApprovalLedger::new();
+        let default_workspace_root = RwLock::new(config.default_workspace_root.clone());
+        let fs_observations =
+            crate::fs_observation::FsObservationPolicy::new(config.default_workspace_root.clone());
         let plans = PlanService::new();
 
         let mut base_pipeline = ToolExecutionPipeline::new(SpillPolicyConfig::default());
         attach_guardrails(
             &mut base_pipeline,
-            Arc::clone(&permission_preset),
-            approvals.clone(),
-            Arc::clone(&tool_timeout_ms),
-            Some(plans.clone()),
-            None,
-            Arc::clone(&persistence),
+            GuardrailDeps {
+                preset: Arc::clone(&permission_preset),
+                approvals: approvals.clone(),
+                fs_observations: fs_observations.clone(),
+                timeout_ms: Arc::clone(&tool_timeout_ms),
+                plans: Some(plans.clone()),
+                event_bus: None,
+                persistence: Arc::clone(&persistence),
+            },
         );
 
         Self {
             config,
+            default_workspace_root,
             persistence,
             model: Arc::new(Volatile::new(model)),
             provider_model,
@@ -205,6 +214,7 @@ impl HarnessRuntime {
             permission_preset,
             tool_timeout_ms,
             approvals,
+            fs_observations,
             spill: None,
             ptc: None,
             supervisor: Arc::new(Volatile::new(None)),
@@ -231,6 +241,27 @@ impl HarnessRuntime {
         }
     }
 
+    pub fn with_fs_factory(self, factory: crate::fs_observation::FsPortFactory) -> Self {
+        self.fs_observations.set_fs_factory(factory);
+        self
+    }
+
+    pub fn with_workspace_validator(
+        self,
+        validator: crate::fs_observation::WorkspaceAuthValidator,
+    ) -> Self {
+        self.fs_observations.set_workspace_validator(validator);
+        self
+    }
+
+    pub fn fs_observations(&self) -> &crate::fs_observation::FsObservationPolicy {
+        &self.fs_observations
+    }
+
+    pub(crate) fn broadcast_event(&self, event: HarnessEvent) {
+        let _ = self.events_tx.send(event);
+    }
+
     /// Attach the Host's [`agistack_runtime::HostEventBus`]. When `event_bus_only_tools`
     /// is true, ALL feature tools, policies, and prompt sections are discovered and
     /// invoked strictly via the Event Bus (zero hardcoded feature coupling).
@@ -239,26 +270,19 @@ impl HarnessRuntime {
         bus: agistack_runtime::HostEventBus,
         event_bus_only_tools: bool,
     ) -> Self {
-        let mut next = (*self.pipeline).clone();
-        if event_bus_only_tools {
-            next = ToolExecutionPipeline::new(SpillPolicyConfig::default());
-            attach_guardrails(
-                &mut next,
-                Arc::clone(&self.permission_preset),
-                self.approvals.clone(),
-                Arc::clone(&self.tool_timeout_ms),
-                None,
-                Some(bus.clone()),
-                Arc::clone(&self.persistence),
-            );
-        } else {
-            next.add_pre_policy(Arc::new(
-                crate::event_bridge::EventBusToolPolicy::with_persistence(
-                    bus.clone(),
-                    Arc::clone(&self.persistence),
-                ),
-            ));
-        }
+        let mut next = ToolExecutionPipeline::new(SpillPolicyConfig::default());
+        attach_guardrails(
+            &mut next,
+            GuardrailDeps {
+                preset: Arc::clone(&self.permission_preset),
+                approvals: self.approvals.clone(),
+                fs_observations: self.fs_observations.clone(),
+                timeout_ms: Arc::clone(&self.tool_timeout_ms),
+                plans: (!event_bus_only_tools).then(|| self.plans.clone()),
+                event_bus: Some(bus.clone()),
+                persistence: Arc::clone(&self.persistence),
+            },
+        );
         self.pipeline = Arc::new(next);
         self.event_bus = Some(bus);
         self.event_bus_only_tools = event_bus_only_tools;
@@ -304,12 +328,15 @@ impl HarnessRuntime {
         let mut next = (*pipeline).clone();
         attach_guardrails(
             &mut next,
-            Arc::clone(&self.permission_preset),
-            self.approvals.clone(),
-            Arc::clone(&self.tool_timeout_ms),
-            (!self.event_bus_only_tools).then(|| self.plans.clone()),
-            self.event_bus.clone(),
-            Arc::clone(&self.persistence),
+            GuardrailDeps {
+                preset: Arc::clone(&self.permission_preset),
+                approvals: self.approvals.clone(),
+                fs_observations: self.fs_observations.clone(),
+                timeout_ms: Arc::clone(&self.tool_timeout_ms),
+                plans: (!self.event_bus_only_tools).then(|| self.plans.clone()),
+                event_bus: self.event_bus.clone(),
+                persistence: Arc::clone(&self.persistence),
+            },
         );
         self.pipeline = Arc::new(next);
         self
@@ -1337,22 +1364,22 @@ impl HarnessRuntime {
             depth,
             source,
         } = req;
-        let verified_tenant: Option<String> = if let Some(expected) = expected_tenant {
-            let _ = self.verify_session_tenant(session_id, expected).await?;
-            Some(normalize_tenant_id(expected))
-        } else {
-            None
-        };
-        let broadcast_tenant: Option<String> = if let Some(tenant) = verified_tenant.clone() {
-            Some(tenant)
-        } else {
-            self.persistence
-                .read_header(session_id)
-                .await
-                .ok()
-                .flatten()
-                .map(|h| normalize_tenant_id(&h.tenant_id))
-        };
+        let (verified_tenant, broadcast_tenant, header_workspace_root) =
+            if let Some(expected) = expected_tenant {
+                let hdr = self.verify_session_tenant(session_id, expected).await?;
+                let norm = normalize_tenant_id(expected);
+                (Some(norm.clone()), Some(norm), hdr.workspace_root)
+            } else {
+                let hdr = self
+                    .persistence
+                    .read_header(session_id)
+                    .await
+                    .ok()
+                    .flatten();
+                let tenant = hdr.as_ref().map(|h| normalize_tenant_id(&h.tenant_id));
+                let ws = hdr.and_then(|h| h.workspace_root);
+                (None, tenant, ws)
+            };
         let session_tenant_id = broadcast_tenant
             .clone()
             .unwrap_or_else(|| "default".to_string());
@@ -1373,6 +1400,19 @@ impl HarnessRuntime {
             .unwrap_or_else(AgentPreset::fallback_default);
 
         let mut session = self.load_session(session_id).await?;
+        let effective_workspace_root: Option<String> = session
+            .fold_workspace_root(header_workspace_root.as_deref())
+            .map(str::to_string)
+            .or_else(|| {
+                self.default_workspace_root()
+                    .map(|p| p.to_string_lossy().into_owned())
+            });
+        self.fs_observations
+            .set_session_superadmin(session_id, tool_principal.is_platform_superadmin());
+        if let Some(ref ws) = effective_workspace_root {
+            self.fs_observations
+                .set_session_workspace(session_id, std::path::PathBuf::from(ws));
+        }
 
         // Close any stale interrupted compaction left behind by a prior crash
         // now that this actor owns `slot.lock` exclusively.
@@ -1416,8 +1456,8 @@ impl HarnessRuntime {
 
         let mut persisted_len = session.events().len();
 
-        // Write static SystemMessage ONCE at seq 0 for KV-cache prefix stability.
-        if session.next_seq() == 0 {
+        // Write static SystemMessage ONCE before first surface node for KV-cache prefix stability.
+        if session.surface().nodes().is_empty() {
             let mut static_prompt = preset.system_prompt.clone();
             if self.event_bus_only_tools {
                 if let Some(bus) = &self.event_bus {
@@ -1533,6 +1573,24 @@ impl HarnessRuntime {
                     false,
                 )?;
             }
+            if let Some(ws) = header_workspace_root
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if session.fold_workspace_root(None).is_none() {
+                    session.append(
+                        SessionEventPayload::WorkspaceRootChanged {
+                            workspace_root: ws.to_string(),
+                        },
+                        now_ms,
+                        None,
+                        vec![],
+                        "harness-v2",
+                        false,
+                    )?;
+                }
+            }
         }
 
         let mut user_blocks = Vec::new();
@@ -1628,7 +1686,9 @@ impl HarnessRuntime {
                     bus.clone(),
                     tool_principal.clone(),
                 )
-                .await;
+                .await
+                .with_workspace_root(effective_workspace_root.clone())
+                .with_fs_observations(self.fs_observations.clone());
                 for name in event_tools.concurrency_safe_names() {
                     if !dynamic_safe_names.contains(&name) {
                         dynamic_safe_names.push(name);
@@ -1672,7 +1732,9 @@ impl HarnessRuntime {
                     bus.clone(),
                     tool_principal.clone(),
                 )
-                .await;
+                .await
+                .with_workspace_root(effective_workspace_root.clone())
+                .with_fs_observations(self.fs_observations.clone());
                 for name in event_tools.concurrency_safe_names() {
                     if !dynamic_safe_names.contains(&name) {
                         dynamic_safe_names.push(name);
@@ -1870,25 +1932,32 @@ impl HarnessRuntime {
     }
 }
 
-fn attach_guardrails(
-    pipeline: &mut ToolExecutionPipeline,
+struct GuardrailDeps {
     preset: Arc<Volatile<PermissionPreset>>,
     approvals: ApprovalLedger,
+    fs_observations: crate::fs_observation::FsObservationPolicy,
     timeout_ms: Arc<Volatile<u64>>,
     plans: Option<PlanService>,
     event_bus: Option<agistack_runtime::HostEventBus>,
     persistence: Arc<dyn SessionPersistencePort>,
-) {
-    if let Some(plan_svc) = plans {
+}
+
+fn attach_guardrails(pipeline: &mut ToolExecutionPipeline, deps: GuardrailDeps) {
+    if let Some(plan_svc) = deps.plans {
         pipeline.add_pre_policy(Arc::new(PlanModePolicy::new(plan_svc)));
     }
-    if let Some(bus) = event_bus {
+    if let Some(bus) = deps.event_bus {
         pipeline.add_pre_policy(Arc::new(
-            crate::event_bridge::EventBusToolPolicy::with_persistence(bus, persistence),
+            crate::event_bridge::EventBusToolPolicy::with_persistence(bus, deps.persistence),
         ));
     }
-    pipeline.add_pre_policy(Arc::new(PermissionPresetPolicy::new(preset, approvals)));
-    pipeline.add_around_middleware(Arc::new(TimeoutAroundMiddleware::new(timeout_ms)));
+    pipeline.add_pre_policy(Arc::new(PermissionPresetPolicy::new(
+        deps.preset,
+        deps.approvals,
+    )));
+    pipeline.add_pre_policy(Arc::new(deps.fs_observations.clone()));
+    pipeline.add_around_middleware(Arc::new(TimeoutAroundMiddleware::new(deps.timeout_ms)));
+    pipeline.add_around_middleware(Arc::new(deps.fs_observations));
     pipeline.add_post_policy(Arc::new(RepeatToolReminderPolicy::new(2)));
 }
 
@@ -2150,5 +2219,96 @@ mod tests {
             "step 2 must receive the mid-turn steer message"
         );
         assert_eq!(res.final_text.as_deref(), Some("steered step 2 reply"));
+    }
+
+    #[tokio::test]
+    async fn with_event_bus_false_orders_event_bus_policy_before_permission_and_fs_observation() {
+        use agistack_core::agent::tool_pipeline::{ToolRiskMetadata, ToolStep};
+        use agistack_core::tool_definition::ToolDefinition;
+        use agistack_runtime::{EffectStack, HostEventBus};
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("exist.txt"), "hello").unwrap();
+
+        let bus = HostEventBus::new();
+        let effects = EffectStack::new();
+        bus.intercept(
+            crate::event_contracts::TOPIC_TOOLS_PIPELINE,
+            10,
+            Arc::new(|mut env, _next| {
+                Box::pin(async move {
+                    env.payload["denied_code"] = serde_json::json!("PLAN_MODE_ACTIVE");
+                    env.payload["denied_reason"] = serde_json::json!("blocked by event bus guard");
+                    Ok(env.payload)
+                })
+            }),
+            &effects,
+        );
+
+        struct NoopModel;
+        #[async_trait]
+        impl SurfaceModelPort for NoopModel {
+            async fn generate_step(
+                &self,
+                _header: &EpochHeader,
+                _messages: &[DerivedModelMessage],
+            ) -> CoreResult<ModelStepOutput> {
+                Ok(ModelStepOutput {
+                    content: vec![ContentBlock::Text { text: "ok".into() }],
+                    tool_calls: vec![],
+                    stream: vec![],
+                    usage: None,
+                    stop_reason: Some(StopReason::EndTurn),
+                })
+            }
+        }
+
+        let store = Arc::new(InMemorySessionPersistence::new());
+        let cfg = HarnessConfig {
+            default_permission_preset: PermissionPreset::ReadOnly,
+            default_workspace_root: Some(dir.path().to_path_buf()),
+            ..HarnessConfig::default()
+        };
+        let rt = HarnessRuntime::new(cfg, Arc::clone(&store) as _, Arc::new(NoopModel))
+            .with_event_bus(bus, false);
+        rt.create_session_header_if_absent_for_tenant("s-eb-order", "default", None, None, None)
+            .await
+            .unwrap();
+
+        let step = ToolStep::from_definitions(
+            vec![ToolDefinition::new("write", "write", serde_json::json!({}))],
+            &[],
+        )
+        .with_risk("write", ToolRiskMetadata::workspace_write());
+
+        struct NoopHost;
+        #[async_trait]
+        impl ToolHost for NoopHost {
+            fn list_tools(&self) -> Vec<String> {
+                vec!["write".into()]
+            }
+            async fn call(&self, _tool: &str, _input_json: &str) -> CoreResult<String> {
+                Ok("{}".into())
+            }
+        }
+
+        let res = rt
+            .pipeline
+            .execute_call(
+                "s-eb-order",
+                &ToolCallSpec {
+                    call_id: "c1".into(),
+                    name: "write".into(),
+                    raw_arguments: serde_json::json!({"path":"exist.txt","content":"new"})
+                        .to_string(),
+                },
+                &step,
+                &NoopHost,
+                None,
+                None,
+            )
+            .await;
+        assert!(res.is_error);
+        assert_eq!(res.error.unwrap().code, "PLAN_MODE_ACTIVE");
     }
 }

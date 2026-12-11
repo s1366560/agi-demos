@@ -393,6 +393,9 @@ session_payloads! {
 "session_end_seed" => SessionEndSeed {
     inherited: bool,
 },
+"workspace_root_changed" => WorkspaceRootChanged {
+    workspace_root: String,
+},
 "unknown" => Unknown {
     event_type: String,
     raw: Value,
