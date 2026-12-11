@@ -137,6 +137,19 @@ impl ApprovalLedger {
         }
     }
 
+    /// Clear all pending approvals, session-level grants, and one-shot
+    /// approved fingerprints for `session_id` (used when deleting a session
+    /// so a reclaimed `session_id` never inherits prior grants).
+    pub fn clear_session(&self, session_id: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.pending.retain(|(sid, _), _| sid != session_id);
+            guard.session_grants.remove(session_id);
+            guard
+                .once_fingerprints
+                .retain(|(sid, _), _| sid != session_id);
+        }
+    }
+
     pub fn grant_session_tool(&self, session_id: &str, tool_name: &str) {
         if let Ok(mut guard) = self.inner.write() {
             guard
@@ -604,5 +617,30 @@ mod tests {
                 Some("APPROVAL_REQUIRED")
             );
         }
+    }
+
+    #[test]
+    fn clear_session_wipes_pending_session_grants_and_once_fingerprints() {
+        let ledger = ApprovalLedger::new();
+        ledger.record_pending(PendingApproval {
+            call_id: "c1".into(),
+            session_id: "sess-a".into(),
+            tool_name: "bash".into(),
+            kind: "tool_approval".into(),
+            reason: "needs approval".into(),
+            raw_arguments: r#"{"command":"ls"}"#.into(),
+            options: vec![],
+            created_at_ms: 1,
+        });
+        ledger.grant_session_tool("sess-a", "bash");
+        ledger.grant_once_fingerprint("sess-a", "write", r#"{"path":"a.txt"}"#);
+        ledger.grant_session_tool("sess-other", "bash");
+
+        ledger.clear_session("sess-a");
+
+        assert!(ledger.list_pending("sess-a").is_empty());
+        assert!(!ledger.is_granted_and_consume("sess-a", "bash", &json!({"command": "ls"})));
+        assert!(!ledger.is_granted_and_consume("sess-a", "write", &json!({"path": "a.txt"})));
+        assert!(ledger.is_granted_and_consume("sess-other", "bash", &json!({})));
     }
 }

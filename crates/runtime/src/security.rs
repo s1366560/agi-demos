@@ -10,6 +10,7 @@ use crate::effect::EffectStack;
 use crate::manifest::DeclaredPermission;
 
 pub const HOST_PERM_PLUGINS_MANAGE: &str = "host:plugins:manage";
+pub const HOST_PERM_PLUGINS_INSPECT: &str = "host:plugins:inspect";
 pub const HOST_PERM_TENANTS_ADMIN: &str = "host:tenants:admin";
 pub const HOST_PERM_USERS_MANAGE: &str = "host:users:manage";
 pub const HOST_PERM_EVENTS_INSPECT: &str = "host:events:inspect";
@@ -68,8 +69,14 @@ impl PrincipalContext {
         }
     }
 
+    /// Returns `true` strictly for host-local IPC/system principals or explicit
+    /// Cloud `superadmin` accounts (never for tenant-scoped `owner`/`admin`).
+    pub fn is_platform_superadmin(&self) -> bool {
+        matches!(self.auth_method.as_str(), "local_ipc" | "system") || self.role == "superadmin"
+    }
+
     pub fn has_permission(&self, required: &str) -> bool {
-        if self.role == "owner" {
+        if self.is_platform_superadmin() {
             return true;
         }
         self.permissions
@@ -155,37 +162,42 @@ impl PermissionGrantTable {
             (
                 HOST_PERM_PLUGINS_MANAGE,
                 "Install, enable, disable, configure, and uninstall plugins",
-                vec!["owner", "admin"],
+                vec!["superadmin"],
+            ),
+            (
+                HOST_PERM_PLUGINS_INSPECT,
+                "Inspect host-global plugins, tasks, market indexes, logs, and diagnostics",
+                vec!["superadmin"],
             ),
             (
                 HOST_PERM_TENANTS_ADMIN,
                 "Create and administer tenants and memberships",
-                vec!["owner", "admin"],
+                vec!["superadmin", "owner", "admin"],
             ),
             (
                 HOST_PERM_USERS_MANAGE,
                 "Create users and assign roles",
-                vec!["owner", "admin"],
+                vec!["superadmin", "owner", "admin"],
             ),
             (
                 HOST_PERM_EVENTS_INSPECT,
                 "Inspect event bus catalog and audit log",
-                vec!["owner", "admin", "member"],
+                vec!["superadmin", "owner", "admin", "member"],
             ),
             (
                 HOST_PERM_EVENTS_PUBLISH,
                 "Publish manual test events onto the host event bus",
-                vec!["owner", "admin"],
+                vec!["superadmin"],
             ),
             (
                 HOST_PERM_ROUTES_INSPECT,
                 "Inspect registered dynamic plugin routes",
-                vec!["owner", "admin", "member"],
+                vec!["superadmin", "owner", "admin", "member"],
             ),
             (
                 HOST_PERM_PERMISSIONS_MANAGE,
                 "Review and update plugin capability grants",
-                vec!["owner", "admin"],
+                vec!["superadmin"],
             ),
         ];
         if let Ok(mut guard) = self.inner.write() {
@@ -312,7 +324,7 @@ impl PermissionGrantTable {
     /// permissions with all active plugin-declared permissions matching `role`.
     pub fn effective_permissions_for_role(&self, role: &str) -> BTreeSet<String> {
         let mut perms = BTreeSet::new();
-        if role == "owner" {
+        if role == "superadmin" {
             perms.insert("*".to_string());
             return perms;
         }
@@ -453,5 +465,113 @@ mod tests {
         assert!(table
             .check_principal_permission(&member, "agistack.plan-todo:write")
             .is_err());
+    }
+
+    #[test]
+    fn platform_superadmin_and_global_plugin_permission_defaults() {
+        let table = PermissionGrantTable::new();
+        let desktop = PrincipalContext::local_desktop();
+        assert_eq!(desktop.auth_method, "local_ipc");
+        assert!(desktop.is_platform_superadmin());
+        assert!(PrincipalContext::system().is_platform_superadmin());
+        assert!(!PrincipalContext::anonymous("default").is_platform_superadmin());
+
+        let cloud_superadmin = PrincipalContext {
+            tenant_id: "default".into(),
+            user_id: "usr-root".into(),
+            email: "root@cloud.test".into(),
+            role: "superadmin".into(),
+            permissions: table.effective_permissions_for_role("superadmin"),
+            auth_method: "jwt".into(),
+        };
+        assert!(cloud_superadmin.is_platform_superadmin());
+        assert!(cloud_superadmin.permissions.contains("*"));
+        assert!(table
+            .check_principal_permission(&cloud_superadmin, HOST_PERM_PLUGINS_MANAGE)
+            .is_ok());
+        assert!(table
+            .check_principal_permission(&cloud_superadmin, HOST_PERM_PLUGINS_INSPECT)
+            .is_ok());
+        assert!(table
+            .check_principal_permission(&cloud_superadmin, HOST_PERM_PERMISSIONS_MANAGE)
+            .is_ok());
+        assert!(table
+            .check_principal_permission(&cloud_superadmin, "custom.plugin:action")
+            .is_ok());
+
+        for role in ["owner", "admin", "member", "viewer"] {
+            let p = PrincipalContext {
+                tenant_id: "acme".into(),
+                user_id: format!("usr-{role}"),
+                email: format!("{role}@acme.test"),
+                role: role.into(),
+                permissions: table.effective_permissions_for_role(role),
+                auth_method: "jwt".into(),
+            };
+            assert!(
+                !p.is_platform_superadmin(),
+                "cloud tenant role '{role}' must never be platform superadmin"
+            );
+        }
+
+        let effects = EffectStack::new();
+        table.register_declared_permissions(
+            "agistack.demo",
+            &[DeclaredPermission {
+                id: "agistack.demo:write".into(),
+                description: "Demo write".into(),
+                default_roles: vec!["owner".into(), "admin".into(), "member".into()],
+            }],
+            &effects,
+        );
+
+        let cloud_owner = PrincipalContext {
+            tenant_id: "acme".into(),
+            user_id: "usr-owner".into(),
+            email: "owner@acme.test".into(),
+            role: "owner".into(),
+            permissions: table.effective_permissions_for_role("owner"),
+            auth_method: "jwt".into(),
+        };
+        assert!(
+            !cloud_owner.permissions.contains("*"),
+            "cloud tenant owner must NOT receive wildcard '*'"
+        );
+        for superadmin_only in [
+            HOST_PERM_PLUGINS_MANAGE,
+            HOST_PERM_PLUGINS_INSPECT,
+            HOST_PERM_PERMISSIONS_MANAGE,
+            HOST_PERM_EVENTS_PUBLISH,
+        ] {
+            assert!(
+                table
+                    .check_principal_permission(&cloud_owner, superadmin_only)
+                    .is_err(),
+                "cloud tenant owner must be denied {superadmin_only}"
+            );
+        }
+        for allowed in [
+            HOST_PERM_TENANTS_ADMIN,
+            HOST_PERM_USERS_MANAGE,
+            HOST_PERM_EVENTS_INSPECT,
+            HOST_PERM_ROUTES_INSPECT,
+            "agistack.demo:write",
+        ] {
+            assert!(
+                table
+                    .check_principal_permission(&cloud_owner, allowed)
+                    .is_ok(),
+                "cloud tenant owner must be allowed {allowed}"
+            );
+        }
+
+        let admin_perms = table.effective_permissions_for_role("admin");
+        assert!(!admin_perms.contains("*"));
+        assert!(!admin_perms.contains(HOST_PERM_PLUGINS_MANAGE));
+        assert!(!admin_perms.contains(HOST_PERM_PLUGINS_INSPECT));
+        assert!(!admin_perms.contains(HOST_PERM_PERMISSIONS_MANAGE));
+        assert!(!admin_perms.contains(HOST_PERM_EVENTS_PUBLISH));
+        assert!(admin_perms.contains(HOST_PERM_USERS_MANAGE));
+        assert!(admin_perms.contains(HOST_PERM_TENANTS_ADMIN));
     }
 }

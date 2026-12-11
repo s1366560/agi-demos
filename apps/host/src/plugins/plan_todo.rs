@@ -8,22 +8,27 @@ use std::sync::Arc;
 
 use agistack_core::ports::ToolHost;
 use agistack_harness::event_contracts::{
-    tool_invoke_topic, TOPIC_AGENT_CMD_SEND, TOPIC_PLAN_APPROVED, TOPIC_PLAN_UPDATED,
-    TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_CATALOG, TOPIC_TOOLS_PIPELINE,
+    tool_invoke_topic, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_SEND,
+    TOPIC_AGENT_SESSION_DELETED, TOPIC_PLAN_APPROVED, TOPIC_PLAN_UPDATED, TOPIC_PROMPT_ASSEMBLE,
+    TOPIC_TOOLS_CATALOG, TOPIC_TOOLS_PIPELINE,
 };
+use agistack_harness::plan_todo::SettlePlanOutcome;
 use agistack_harness::{
-    ExecutionMode, PlanService, PlanTodoTools, StatePersistencePort, TodoService, SUBMIT_PLAN_TOOL,
-    TODO_READ_TOOL, TODO_WRITE_TOOL,
+    ExecutionMode, PlanService, PlanTodoTools, StatePersistencePort, TodoItem, TodoService,
+    TodoStatus, SUBMIT_PLAN_TOOL, TODO_READ_TOOL, TODO_WRITE_TOOL,
 };
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, EventPublishSpec,
-    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiRenderer,
-    PluginUiSlotSpec, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
+    EventSubscribeSpec, PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind,
+    PluginUiRenderer, PluginUiSlotSpec, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
     ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
+
+use super::agent_runtime::AGENT_RUNTIME_PLUGIN_ID;
+use super::agent_runtime_auth::{authorize_session_via_bus, normalize_tenant_id};
 
 pub const PLUGIN_ID: &str = "agistack.plan-todo";
 
@@ -109,6 +114,8 @@ impl PlanTodoPlugin {
             format!("event:handle:{}", tool_invoke_topic(TODO_WRITE_TOOL)),
             format!("event:publish:{TOPIC_PLAN_UPDATED}"),
             format!("event:publish:{TOPIC_PLAN_APPROVED}"),
+            format!("event:subscribe:{TOPIC_AGENT_SESSION_DELETED}"),
+            format!("event:request:{TOPIC_AGENT_CMD_AUTHORIZE}"),
             format!("event:request:{TOPIC_AGENT_CMD_SEND}"),
             "route:register:/sessions/*".into(),
             "ui:slot:composer.toolbar".into(),
@@ -142,6 +149,10 @@ impl PlanTodoPlugin {
                 payload_schema: None,
             },
         ];
+        m.events.subscribes = vec![EventSubscribeSpec {
+            topic: TOPIC_AGENT_SESSION_DELETED.into(),
+            description: "Evict cached mode, plan, and todo state when a session is deleted".into(),
+        }];
         m.events.intercepts = vec![
             EventInterceptSpec {
                 topic: TOPIC_PROMPT_ASSEMBLE.into(),
@@ -313,13 +324,81 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
                             .get("arguments")
                             .cloned()
                             .unwrap_or_else(|| json!({}));
-                        let raw = serde_json::to_string(&args)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        let th = PlanTodoTools::new(sid, plans_c, todos_c);
-                        let out = th
-                            .call(&name, &raw)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        let caller_tenant = normalize_tenant_id(&env.tenant_id);
+                        let out = if !env.caller_superadmin && name == SUBMIT_PLAN_TOOL {
+                            let title = args
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .ok_or_else(|| {
+                                    RuntimeError::Other(
+                                        "invalid submit_plan args: missing title".into(),
+                                    )
+                                })?
+                                .to_string();
+                            let content_markdown = args
+                                .get("content_markdown")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .ok_or_else(|| {
+                                    RuntimeError::Other(
+                                        "invalid submit_plan args: missing content_markdown".into(),
+                                    )
+                                })?
+                                .to_string();
+                            let doc = plans_c
+                                .submit_plan_for_tenant(
+                                    sid,
+                                    &caller_tenant,
+                                    title,
+                                    content_markdown,
+                                )
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?
+                                .ok_or_else(|| RuntimeError::PermissionDenied {
+                                    plugin: PLUGIN_ID.to_string(),
+                                    capability: format!("{PLUGIN_ID}:write"),
+                                    reason: format!(
+                                        "session '{sid}' deleted or not owned by caller tenant"
+                                    ),
+                                })?;
+                            serde_json::to_string(&doc).unwrap_or_default()
+                        } else if !env.caller_superadmin && name == TODO_WRITE_TOOL {
+                            let items: Vec<TodoItem> = serde_json::from_value(
+                                args.get("items").cloned().unwrap_or(Value::Null),
+                            )
+                            .map_err(|e| {
+                                RuntimeError::Other(format!("invalid todo_write args: {e}"))
+                            })?;
+                            let written = todos_c
+                                .replace_for_tenant(sid, &caller_tenant, items.clone())
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                            if !written {
+                                return Err(RuntimeError::PermissionDenied {
+                                    plugin: PLUGIN_ID.to_string(),
+                                    capability: format!("{PLUGIN_ID}:write"),
+                                    reason: format!(
+                                        "session '{sid}' deleted or not owned by caller tenant"
+                                    ),
+                                });
+                            }
+                            let completed = items
+                                .iter()
+                                .filter(|i| i.status == TodoStatus::Completed)
+                                .count();
+                            json!({
+                                "total": items.len(),
+                                "completed": completed,
+                                "items": items,
+                            })
+                            .to_string()
+                        } else {
+                            let raw = serde_json::to_string(&args)
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                            let th = PlanTodoTools::new(sid, plans_c, todos_c);
+                            th.call(&name, &raw)
+                                .await
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?
+                        };
                         Ok(json!({ "output": out }))
                     })
                 }),
@@ -393,16 +472,50 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
             )?;
         }
 
+        // 4b. Evict per-session plan, mode, and todo caches synchronously on session delete.
+        {
+            let plans = self.plans.clone();
+            let todos = self.todos.clone();
+            host.events_subscribe(
+                TOPIC_AGENT_SESSION_DELETED,
+                "*",
+                Arc::new(move |env| {
+                    let plans_c = plans.clone();
+                    let todos_c = todos.clone();
+                    Box::pin(async move {
+                        if env.source_plugin != AGENT_RUNTIME_PLUGIN_ID {
+                            return;
+                        }
+                        if let Some(sid) = env
+                            .payload
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            plans_c.remove_session(sid);
+                            todos_c.remove_session(sid);
+                        }
+                    })
+                }),
+            )?;
+        }
+
         // 5. Register isolated HTTP routes under `/api/v1/p/agistack.plan-todo/*`.
         {
             let plans = self.plans.clone();
+            let host_c = host.clone();
             host.routes_register(
                 "GET",
                 "/sessions/{id}/mode",
                 route_handler(move |req| {
                     let plans_c = plans.clone();
+                    let h = host_c.clone();
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
+                        let sid = req.param("id").unwrap_or("");
+                        if let Err(resp) = authorize_session_via_bus(&h, &req.principal, sid).await
+                        {
+                            return resp;
+                        }
                         PluginHttpResponse::ok_json(&json!({ "mode": plans_c.mode(sid).as_str() }))
                     }
                 }),
@@ -418,7 +531,12 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
                     let plans_c = plans.clone();
                     let h = host_c.clone();
                     async move {
-                        let sid = req.param("id").unwrap_or("default").to_string();
+                        let sid = req.param("id").unwrap_or("").to_string();
+                        let owner_tenant =
+                            match authorize_session_via_bus(&h, &req.principal, &sid).await {
+                                Ok(owner) => owner,
+                                Err(resp) => return resp,
+                            };
                         let body = match req.json_value() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -430,7 +548,21 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
                                 format!("invalid mode '{mode_raw}', expected 'execute' or 'plan'"),
                             );
                         };
-                        plans_c.set_mode(&sid, parsed);
+                        match plans_c.set_mode_for_tenant(&sid, &owner_tenant, parsed) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                return match authorize_session_via_bus(&h, &req.principal, &sid)
+                                    .await
+                                {
+                                    Err(resp) => resp,
+                                    Ok(_) => PluginHttpResponse::error(
+                                        409,
+                                        format!("session '{sid}' was concurrently modified"),
+                                    ),
+                                };
+                            }
+                            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
+                        }
                         let _ = h
                             .events_publish(
                                 &req.principal,
@@ -445,13 +577,19 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
         }
         {
             let plans = self.plans.clone();
+            let host_c = host.clone();
             host.routes_register(
                 "GET",
                 "/sessions/{id}/plan",
                 route_handler(move |req| {
                     let plans_c = plans.clone();
+                    let h = host_c.clone();
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
+                        let sid = req.param("id").unwrap_or("");
+                        if let Err(resp) = authorize_session_via_bus(&h, &req.principal, sid).await
+                        {
+                            return resp;
+                        }
                         PluginHttpResponse::ok_json(&plans_c.get_plan(sid))
                     }
                 }),
@@ -467,7 +605,13 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
                     let plans_c = plans.clone();
                     let h = host_c.clone();
                     async move {
-                        let sid = req.param("id").unwrap_or("default").to_string();
+                        let sid = req.param("id").unwrap_or("").to_string();
+                        let owner_tenant = match authorize_session_via_bus(&h, &req.principal, &sid)
+                            .await
+                        {
+                            Ok(owner) => owner,
+                            Err(resp) => return resp,
+                        };
                         let body = match req.json_value() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -477,22 +621,33 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
                             .and_then(Value::as_bool)
                             .unwrap_or(true);
                         let feedback = body.get("feedback").and_then(Value::as_str);
-                        let doc = match plans_c.settle_plan(&sid, approve) {
-                            Some(d) => d,
-                            None => {
+                        let doc = match plans_c.settle_plan_for_tenant(&sid, &owner_tenant, approve)
+                        {
+                            Ok(SettlePlanOutcome::Settled(d)) => d,
+                            Ok(SettlePlanOutcome::NoSubmittedPlan) => {
+                                if let Err(resp) =
+                                    authorize_session_via_bus(&h, &req.principal, &sid).await
+                                {
+                                    return resp;
+                                }
                                 return PluginHttpResponse::error(
                                     400,
                                     format!("no submitted plan for session '{sid}'"),
-                                )
+                                );
                             }
+                            Ok(SettlePlanOutcome::SessionOwnershipMismatch) => {
+                                return match authorize_session_via_bus(&h, &req.principal, &sid)
+                                    .await
+                                {
+                                    Err(resp) => resp,
+                                    Ok(_) => PluginHttpResponse::error(
+                                        409,
+                                        format!("session '{sid}' was concurrently modified"),
+                                    ),
+                                };
+                            }
+                            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
                         };
-                        let _ = h
-                            .events_publish(
-                                &req.principal,
-                                TOPIC_PLAN_APPROVED,
-                                json!({ "session_id": sid, "approved": approve, "plan": doc }),
-                            )
-                            .await;
                         let resume_prompt = if approve {
                             format!(
                                 "Plan approved. Proceed with executing the plan '{}'.",
@@ -504,14 +659,38 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
                                 feedback.unwrap_or("please revise")
                             )
                         };
-                        let turn = h
+                        let turn = match h
                             .events_request(
                                 &req.principal,
                                 TOPIC_AGENT_CMD_SEND,
-                                json!({ "session_id": sid, "message": resume_prompt }),
+                                json!({
+                                    "session_id": sid,
+                                    "message": resume_prompt,
+                                    "require_existing": true,
+                                }),
                             )
                             .await
-                            .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+                        {
+                            Ok(val) => val,
+                            Err(RuntimeError::PermissionDenied { reason, .. }) => {
+                                return PluginHttpResponse::error(403, reason);
+                            }
+                            Err(RuntimeError::Other(msg))
+                                if msg.contains("not found")
+                                    || msg.contains("was deleted")
+                                    || msg.contains("no longer exists") =>
+                            {
+                                return PluginHttpResponse::error(404, msg);
+                            }
+                            Err(e) => json!({ "error": e.to_string() }),
+                        };
+                        let _ = h
+                            .events_publish(
+                                &req.principal,
+                                TOPIC_PLAN_APPROVED,
+                                json!({ "session_id": sid, "approved": approve, "plan": doc }),
+                            )
+                            .await;
                         PluginHttpResponse::ok_json(&json!({ "plan": doc, "turn": turn }))
                     }
                 }),
@@ -519,13 +698,19 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
         }
         {
             let todos = self.todos.clone();
+            let host_c = host.clone();
             host.routes_register(
                 "GET",
                 "/sessions/{id}/todos",
                 route_handler(move |req| {
                     let todos_c = todos.clone();
+                    let h = host_c.clone();
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
+                        let sid = req.param("id").unwrap_or("");
+                        if let Err(resp) = authorize_session_via_bus(&h, &req.principal, sid).await
+                        {
+                            return resp;
+                        }
                         PluginHttpResponse::ok_json(&todos_c.list(sid))
                     }
                 }),

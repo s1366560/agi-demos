@@ -81,6 +81,13 @@ pub struct PlanDocument {
     pub updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettlePlanOutcome {
+    Settled(PlanDocument),
+    NoSubmittedPlan,
+    SessionOwnershipMismatch,
+}
+
 #[derive(Default)]
 struct PlanState {
     modes: BTreeMap<String, ExecutionMode>,
@@ -124,21 +131,47 @@ impl PlanService {
     }
 
     pub fn set_mode(&self, session_id: &str, mode: ExecutionMode) {
-        let snapshot = if let Ok(mut guard) = self.inner.write() {
+        if let Ok(mut guard) = self.inner.write() {
             guard.modes.insert(session_id.to_string(), mode);
             let plan = guard.plans.get(session_id).cloned();
-            guard.persistence.clone().map(|p| (p, plan))
-        } else {
-            None
-        };
-        if let Some((store, plan)) = snapshot {
-            let _ = store.save_plan_state(&crate::state_ports::PersistedPlanState {
-                session_id: session_id.to_string(),
-                mode,
-                plan,
-                updated_at_ms: Utc::now().timestamp_millis(),
-            });
+            if let Some(store) = &guard.persistence {
+                let _ = store.save_plan_state(&crate::state_ports::PersistedPlanState {
+                    session_id: session_id.to_string(),
+                    mode,
+                    plan,
+                    updated_at_ms: Utc::now().timestamp_millis(),
+                });
+            }
         }
+    }
+
+    pub fn set_mode_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        mode: ExecutionMode,
+    ) -> CoreResult<bool> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| CoreError::Storage("plan service lock poisoned".into()))?;
+        let plan = guard.plans.get(session_id).cloned();
+        if let Some(store) = &guard.persistence {
+            let written = store.save_plan_state_for_tenant(
+                &crate::state_ports::PersistedPlanState {
+                    session_id: session_id.to_string(),
+                    mode,
+                    plan,
+                    updated_at_ms: Utc::now().timestamp_millis(),
+                },
+                expected_tenant,
+            )?;
+            if !written {
+                return Ok(false);
+            }
+        }
+        guard.modes.insert(session_id.to_string(), mode);
+        Ok(true)
     }
 
     pub fn submit_plan(
@@ -148,7 +181,7 @@ impl PlanService {
         content_markdown: String,
     ) -> PlanDocument {
         let now_ms = Utc::now().timestamp_millis();
-        let (doc, mode, persist) = if let Ok(mut guard) = self.inner.write() {
+        if let Ok(mut guard) = self.inner.write() {
             let next_ver = guard
                 .plans
                 .get(session_id)
@@ -161,36 +194,78 @@ impl PlanService {
                 status: PlanStatus::PendingApproval,
                 updated_at_ms: now_ms,
             };
-            guard.plans.insert(session_id.to_string(), doc.clone());
             let mode = guard
                 .modes
                 .get(session_id)
                 .copied()
                 .unwrap_or(ExecutionMode::Execute);
-            (doc, mode, guard.persistence.clone())
-        } else {
-            (
-                PlanDocument {
+            guard.plans.insert(session_id.to_string(), doc.clone());
+            if let Some(store) = &guard.persistence {
+                let _ = store.save_plan_state(&crate::state_ports::PersistedPlanState {
                     session_id: session_id.to_string(),
-                    version: 1,
-                    title,
-                    content_markdown,
-                    status: PlanStatus::PendingApproval,
+                    mode,
+                    plan: Some(doc.clone()),
+                    updated_at_ms: now_ms,
+                });
+            }
+            doc
+        } else {
+            PlanDocument {
+                session_id: session_id.to_string(),
+                version: 1,
+                title,
+                content_markdown,
+                status: PlanStatus::PendingApproval,
+                updated_at_ms: now_ms,
+            }
+        }
+    }
+
+    pub fn submit_plan_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        title: String,
+        content_markdown: String,
+    ) -> CoreResult<Option<PlanDocument>> {
+        let now_ms = Utc::now().timestamp_millis();
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| CoreError::Storage("plan service lock poisoned".into()))?;
+        let next_ver = guard
+            .plans
+            .get(session_id)
+            .map_or(1, |prev| prev.version + 1);
+        let doc = PlanDocument {
+            session_id: session_id.to_string(),
+            version: next_ver,
+            title,
+            content_markdown,
+            status: PlanStatus::PendingApproval,
+            updated_at_ms: now_ms,
+        };
+        let mode = guard
+            .modes
+            .get(session_id)
+            .copied()
+            .unwrap_or(ExecutionMode::Execute);
+        if let Some(store) = &guard.persistence {
+            let written = store.save_plan_state_for_tenant(
+                &crate::state_ports::PersistedPlanState {
+                    session_id: session_id.to_string(),
+                    mode,
+                    plan: Some(doc.clone()),
                     updated_at_ms: now_ms,
                 },
-                ExecutionMode::Execute,
-                None,
-            )
-        };
-        if let Some(store) = persist {
-            let _ = store.save_plan_state(&crate::state_ports::PersistedPlanState {
-                session_id: session_id.to_string(),
-                mode,
-                plan: Some(doc.clone()),
-                updated_at_ms: now_ms,
-            });
+                expected_tenant,
+            )?;
+            if !written {
+                return Ok(None);
+            }
         }
-        doc
+        guard.plans.insert(session_id.to_string(), doc.clone());
+        Ok(Some(doc))
     }
 
     pub fn get_plan(&self, session_id: &str) -> Option<PlanDocument> {
@@ -201,29 +276,26 @@ impl PlanService {
     }
 
     pub fn settle_plan(&self, session_id: &str, approve: bool) -> Option<PlanDocument> {
-        let (out, mode, persist) = {
-            let mut guard = self.inner.write().ok()?;
-            let doc = guard.plans.get_mut(session_id)?;
-            doc.status = if approve {
-                PlanStatus::Approved
-            } else {
-                PlanStatus::Rejected
-            };
-            doc.updated_at_ms = Utc::now().timestamp_millis();
-            let out = doc.clone();
-            if approve {
-                guard
-                    .modes
-                    .insert(session_id.to_string(), ExecutionMode::Execute);
-            }
-            let mode = guard
-                .modes
-                .get(session_id)
-                .copied()
-                .unwrap_or(ExecutionMode::Execute);
-            (out, mode, guard.persistence.clone())
+        let mut guard = self.inner.write().ok()?;
+        let doc = guard.plans.get_mut(session_id)?;
+        doc.status = if approve {
+            PlanStatus::Approved
+        } else {
+            PlanStatus::Rejected
         };
-        if let Some(store) = persist {
+        doc.updated_at_ms = Utc::now().timestamp_millis();
+        let out = doc.clone();
+        if approve {
+            guard
+                .modes
+                .insert(session_id.to_string(), ExecutionMode::Execute);
+        }
+        let mode = guard
+            .modes
+            .get(session_id)
+            .copied()
+            .unwrap_or(ExecutionMode::Execute);
+        if let Some(store) = &guard.persistence {
             let _ = store.save_plan_state(&crate::state_ports::PersistedPlanState {
                 session_id: session_id.to_string(),
                 mode,
@@ -234,10 +306,65 @@ impl PlanService {
         Some(out)
     }
 
+    pub fn settle_plan_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        approve: bool,
+    ) -> CoreResult<SettlePlanOutcome> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| CoreError::Storage("plan service lock poisoned".into()))?;
+        let Some(existing) = guard.plans.get(session_id).cloned() else {
+            return Ok(SettlePlanOutcome::NoSubmittedPlan);
+        };
+        let mut updated = existing;
+        updated.status = if approve {
+            PlanStatus::Approved
+        } else {
+            PlanStatus::Rejected
+        };
+        updated.updated_at_ms = Utc::now().timestamp_millis();
+        let next_mode = if approve {
+            ExecutionMode::Execute
+        } else {
+            guard
+                .modes
+                .get(session_id)
+                .copied()
+                .unwrap_or(ExecutionMode::Execute)
+        };
+        if let Some(store) = &guard.persistence {
+            let written = store.save_plan_state_for_tenant(
+                &crate::state_ports::PersistedPlanState {
+                    session_id: session_id.to_string(),
+                    mode: next_mode,
+                    plan: Some(updated.clone()),
+                    updated_at_ms: updated.updated_at_ms,
+                },
+                expected_tenant,
+            )?;
+            if !written {
+                return Ok(SettlePlanOutcome::SessionOwnershipMismatch);
+            }
+        }
+        guard.plans.insert(session_id.to_string(), updated.clone());
+        if approve {
+            guard
+                .modes
+                .insert(session_id.to_string(), ExecutionMode::Execute);
+        }
+        Ok(SettlePlanOutcome::Settled(updated))
+    }
+
     pub fn remove_session(&self, session_id: &str) {
         if let Ok(mut guard) = self.inner.write() {
             guard.modes.remove(session_id);
             guard.plans.remove(session_id);
+            if let Some(store) = &guard.persistence {
+                let _ = store.delete_plan_state(session_id);
+            }
         }
     }
 }
@@ -328,15 +455,32 @@ impl TodoService {
     }
 
     pub fn replace(&self, session_id: &str, todos: Vec<TodoItem>) {
-        let persist = if let Ok(mut guard) = self.inner.write() {
-            guard.items.insert(session_id.to_string(), todos.clone());
-            guard.persistence.clone()
-        } else {
-            None
-        };
-        if let Some(store) = persist {
-            let _ = store.save_todos(session_id, &todos);
+        if let Ok(mut guard) = self.inner.write() {
+            if let Some(store) = &guard.persistence {
+                let _ = store.save_todos(session_id, &todos);
+            }
+            guard.items.insert(session_id.to_string(), todos);
         }
+    }
+
+    pub fn replace_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        todos: Vec<TodoItem>,
+    ) -> CoreResult<bool> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| CoreError::Storage("todo service lock poisoned".into()))?;
+        if let Some(store) = &guard.persistence {
+            let written = store.save_todos_for_tenant(session_id, expected_tenant, &todos)?;
+            if !written {
+                return Ok(false);
+            }
+        }
+        guard.items.insert(session_id.to_string(), todos);
+        Ok(true)
     }
 
     pub fn list(&self, session_id: &str) -> Vec<TodoItem> {
@@ -350,6 +494,9 @@ impl TodoService {
     pub fn remove_session(&self, session_id: &str) {
         if let Ok(mut guard) = self.inner.write() {
             guard.items.remove(session_id);
+            if let Some(store) = &guard.persistence {
+                let _ = store.delete_todos(session_id);
+            }
         }
     }
 }
@@ -533,5 +680,114 @@ mod tests {
             .execute_call("s1", &write_call, &step, &DummyWriteHost, None, None)
             .await;
         assert!(!allowed.is_error);
+    }
+
+    #[test]
+    fn plan_service_tenant_fenced_mutations_and_remove_session_persistence() {
+        use crate::deliverables::DeliverableItem;
+        use crate::orchestration::SessionGoal;
+        use crate::state_ports::{PersistedPlanState, StatePersistencePort};
+        use crate::workflows::{WorkflowDefinition, WorkflowRunResult};
+        use std::sync::Mutex;
+
+        struct MockStatePort {
+            owner: Mutex<Option<String>>,
+            deleted_plans: Mutex<Vec<String>>,
+        }
+        impl StatePersistencePort for MockStatePort {
+            fn save_plan_state(&self, _state: &PersistedPlanState) -> CoreResult<()> {
+                Ok(())
+            }
+            fn save_plan_state_for_tenant(
+                &self,
+                _state: &PersistedPlanState,
+                expected_tenant: &str,
+            ) -> CoreResult<bool> {
+                Ok(self.owner.lock().unwrap().as_deref() == Some(expected_tenant))
+            }
+            fn delete_plan_state(&self, session_id: &str) -> CoreResult<()> {
+                self.deleted_plans.lock().unwrap().push(session_id.into());
+                Ok(())
+            }
+            fn load_plan_states(&self) -> CoreResult<Vec<PersistedPlanState>> {
+                Ok(vec![])
+            }
+            fn save_todos(&self, _: &str, _: &[TodoItem]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_todos(&self) -> CoreResult<Vec<(String, Vec<TodoItem>)>> {
+                Ok(vec![])
+            }
+            fn save_deliverable(&self, _: &DeliverableItem) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_deliverables(&self) -> CoreResult<Vec<DeliverableItem>> {
+                Ok(vec![])
+            }
+            fn save_goal(&self, _: &str, _: &SessionGoal) -> CoreResult<()> {
+                Ok(())
+            }
+            fn delete_goal(&self, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_goals(&self) -> CoreResult<Vec<(String, SessionGoal)>> {
+                Ok(vec![])
+            }
+            fn save_workflow(&self, _: &WorkflowDefinition) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_workflows(&self) -> CoreResult<Vec<WorkflowDefinition>> {
+                Ok(vec![])
+            }
+            fn save_workflow_run(&self, _: &WorkflowRunResult, _: i64) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_workflow_runs(&self, _: usize) -> CoreResult<Vec<WorkflowRunResult>> {
+                Ok(vec![])
+            }
+        }
+
+        let port = Arc::new(MockStatePort {
+            owner: Mutex::new(Some("tenant-a".into())),
+            deleted_plans: Mutex::new(vec![]),
+        });
+        let plans = PlanService::new();
+        plans.attach_persistence(Arc::clone(&port) as _).unwrap();
+
+        assert!(plans
+            .set_mode_for_tenant("s1", "tenant-a", ExecutionMode::Plan)
+            .unwrap());
+        assert_eq!(plans.mode("s1"), ExecutionMode::Plan);
+        assert_eq!(
+            plans
+                .settle_plan_for_tenant("s1", "tenant-a", true)
+                .unwrap(),
+            SettlePlanOutcome::NoSubmittedPlan
+        );
+
+        let doc = plans
+            .submit_plan_for_tenant("s1", "tenant-a", "T".into(), "B".into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.status, PlanStatus::PendingApproval);
+
+        // Simulate concurrent delete / cross-tenant reclaim before settle or mode change.
+        *port.owner.lock().unwrap() = Some("tenant-b".into());
+        assert!(!plans
+            .set_mode_for_tenant("s1", "tenant-a", ExecutionMode::Execute)
+            .unwrap());
+        assert_eq!(plans.mode("s1"), ExecutionMode::Plan);
+        assert_eq!(
+            plans
+                .settle_plan_for_tenant("s1", "tenant-a", true)
+                .unwrap(),
+            SettlePlanOutcome::SessionOwnershipMismatch
+        );
+
+        // remove_session wipes memory AND invokes delete_plan_state.
+        plans.remove_session("s1");
+        assert_eq!(plans.mode("s1"), ExecutionMode::Execute);
+        assert!(plans.get_plan("s1").is_none());
+        assert_eq!(*port.deleted_plans.lock().unwrap(), vec!["s1".to_string()]);
     }
 }

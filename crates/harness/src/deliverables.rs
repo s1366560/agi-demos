@@ -277,20 +277,53 @@ impl DeliverablesService {
             path,
             created_at_ms: Utc::now().timestamp_millis(),
         };
-        let persist = if let Ok(mut guard) = self.inner.write() {
+        if let Ok(mut guard) = self.inner.write() {
+            if let Some(store) = &guard.persistence {
+                let _ = store.save_deliverable(&item);
+            }
             guard
                 .items
                 .entry(session_id.to_string())
                 .or_default()
                 .push(item.clone());
-            guard.persistence.clone()
-        } else {
-            None
-        };
-        if let Some(store) = persist {
-            let _ = store.save_deliverable(&item);
         }
         item
+    }
+
+    pub fn add_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        title: String,
+        kind: String,
+        content: String,
+        path: Option<String>,
+    ) -> CoreResult<Option<DeliverableItem>> {
+        let item = DeliverableItem {
+            id: format!("deliv-{}", &Uuid::new_v4().simple().to_string()[..12]),
+            session_id: session_id.to_string(),
+            title,
+            kind,
+            content,
+            path,
+            created_at_ms: Utc::now().timestamp_millis(),
+        };
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| CoreError::Storage("deliverables service lock poisoned".into()))?;
+        if let Some(store) = &guard.persistence {
+            let written = store.save_deliverable_for_tenant(&item, expected_tenant)?;
+            if !written {
+                return Ok(None);
+            }
+        }
+        guard
+            .items
+            .entry(session_id.to_string())
+            .or_default()
+            .push(item.clone());
+        Ok(Some(item))
     }
 
     pub fn list(&self, session_id: &str) -> Vec<DeliverableItem> {
@@ -304,6 +337,9 @@ impl DeliverablesService {
     pub fn remove_session(&self, session_id: &str) {
         if let Ok(mut guard) = self.inner.write() {
             guard.items.remove(session_id);
+            if let Some(store) = &guard.persistence {
+                let _ = store.delete_deliverables(session_id);
+            }
         }
     }
 }

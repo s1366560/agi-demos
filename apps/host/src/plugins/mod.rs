@@ -7,6 +7,8 @@
 //! can be disabled, unloaded, or replaced by a third-party plugin.
 
 pub mod agent_runtime;
+mod agent_runtime_auth;
+mod agent_runtime_events;
 mod agent_runtime_routes;
 pub mod deliverables_team;
 pub mod dev_workspace;
@@ -16,10 +18,13 @@ pub mod llm_catalog_dto;
 pub mod llm_catalog_routes;
 pub mod mcp_plugin;
 pub mod memory_observability;
+pub mod observability;
 pub mod optional_adapters;
 pub mod orchestration;
+mod orchestration_schedules;
 pub mod plan_todo;
 pub mod skills_workflows;
+pub mod workflows;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -48,11 +53,13 @@ use self::llm_and_tools::{
     LlmRouterFactory, PtcWasmFactory, SharedModelSlot, WorkspaceToolsFactory,
 };
 use self::mcp_plugin::McpClientFactory;
-use self::memory_observability::{MemoryGraphFactory, ObservabilityFactory};
+use self::memory_observability::MemoryGraphFactory;
+use self::observability::ObservabilityFactory;
 use self::optional_adapters::{BrowserAdapterFactory, CuaAdapterFactory, LspFactory};
 use self::orchestration::OrchestrationFactory;
 use self::plan_todo::PlanTodoFactory;
-use self::skills_workflows::{SkillsRulesFactory, WorkflowsFactory};
+use self::skills_workflows::SkillsRulesFactory;
+use self::workflows::WorkflowsFactory;
 
 // ---------------------------------------------------------------------------
 // Host Concrete Scoped Port Adapters
@@ -238,6 +245,7 @@ impl ScopedSandboxPort for LocalScopedSandboxAdapter {
 // ---------------------------------------------------------------------------
 
 pub struct PackagedPluginsInput {
+    pub runtime_profile: String,
     pub workspace_root: PathBuf,
     pub data_dir: PathBuf,
     pub harness: Arc<HarnessRuntime>,
@@ -267,7 +275,7 @@ pub struct PackagedPluginsInput {
 /// into `PluginManager`. None are privileged or protected; `bootstrap_all`
 /// activates ONLY the profile-selected (and user-enabled) subset.
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
-    let factories: Vec<Arc<dyn PluginFactory>> = vec![
+    let mut factories: Vec<Arc<dyn PluginFactory>> = vec![
         Arc::new(LlmRouterFactory::new(
             input.model_slot.clone(),
             input.models_registry,
@@ -324,8 +332,11 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         Arc::new(BrowserAdapterFactory),
         Arc::new(CuaAdapterFactory),
         Arc::new(ObservabilityFactory),
-        Arc::new(PluginToolsFactory::new(Arc::clone(manager))),
     ];
+    // Defense-in-depth: never register host-global plugin management tools in Cloud profile.
+    if !input.runtime_profile.eq_ignore_ascii_case("cloud") {
+        factories.push(Arc::new(PluginToolsFactory::new(Arc::clone(manager))));
+    }
 
     for factory in factories {
         manager.register_native_plugin(factory);
@@ -346,3 +357,26 @@ pub fn load_legacy_settings_map(state_store: &SqliteStateStore) -> BTreeMap<Stri
         })
         .collect()
 }
+
+#[cfg(test)]
+mod agent_runtime_tests;
+#[cfg(test)]
+mod agent_runtime_ws_tests;
+#[cfg(test)]
+mod cloud_admin_gate_tests;
+#[cfg(test)]
+mod cloud_hardening_tests;
+#[cfg(test)]
+mod cross_plugin_tenant_tests;
+#[cfg(test)]
+mod session_concurrency_tests;
+#[cfg(test)]
+mod session_delete_race_tests;
+#[cfg(test)]
+mod session_distill_plugin_cleanup_tests;
+#[cfg(test)]
+mod session_plugin_toctou_tests;
+#[cfg(test)]
+mod session_subagent_approval_race_tests;
+#[cfg(test)]
+mod session_wire_fork_race_tests;

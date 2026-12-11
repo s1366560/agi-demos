@@ -71,11 +71,31 @@ impl ImageOffloadAuthority for LocalImageOffloadAuthority {
 /// Exposes `session_search` so agents can query past sessions via SQLite FTS5.
 pub struct SessionQueryTools {
     persistence: Arc<dyn SessionPersistencePort>,
+    tenant_id: Option<String>,
 }
 
 impl SessionQueryTools {
     pub fn new(persistence: Arc<dyn SessionPersistencePort>) -> Self {
-        Self { persistence }
+        Self {
+            persistence,
+            tenant_id: None,
+        }
+    }
+
+    pub fn for_tenant(
+        persistence: Arc<dyn SessionPersistencePort>,
+        tenant_id: impl Into<String>,
+    ) -> Self {
+        let raw = tenant_id.into();
+        let normalized = if raw.trim().is_empty() {
+            "default".to_string()
+        } else {
+            raw.trim().to_string()
+        };
+        Self {
+            persistence,
+            tenant_id: Some(normalized),
+        }
     }
 }
 
@@ -119,7 +139,13 @@ impl ToolHost for SessionQueryTools {
         let args: Args = serde_json::from_str(input_json)
             .map_err(|e| CoreError::Tool(format!("invalid session_search args: {e}")))?;
         let limit = args.limit.unwrap_or(10).clamp(1, 50);
-        let hits = self.persistence.search_sessions(&args.query, limit).await?;
+        let hits = if let Some(tid) = &self.tenant_id {
+            self.persistence
+                .search_sessions_for_tenant(&args.query, tid, limit)
+                .await?
+        } else {
+            self.persistence.search_sessions(&args.query, limit).await?
+        };
         let rows: Vec<_> = hits
             .into_iter()
             .map(|(session_id, seq, snippet)| {

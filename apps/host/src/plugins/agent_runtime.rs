@@ -8,28 +8,27 @@
 use std::sync::Arc;
 
 use agistack_api::contracts::{
-    format_turn_end_reason, ServerWireFrame, SessionEventDto, SessionSnapshotDto, StreamFrameDto,
+    ServerWireFrame, SessionEventDto, SessionSnapshotDto, StreamFrameDto,
 };
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_AUDIT_RECORD, TOPIC_AGENT_CMD_APPROVAL,
-    TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND, TOPIC_AGENT_CMD_SNAPSHOT, TOPIC_AGENT_CMD_STEER,
+    TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND,
+    TOPIC_AGENT_CMD_SNAPSHOT, TOPIC_AGENT_CMD_STEER, TOPIC_AGENT_SESSION_DELETED,
     TOPIC_AGENT_SESSION_DISTILL, TOPIC_AGENT_SESSION_EVENTS, TOPIC_AGENT_SUBAGENT_SPAWN,
     TOPIC_AGENT_TELEMETRY_SUMMARY, TOPIC_LLM_REBIND, TOPIC_SANDBOX_CONFIG_UPDATED,
     TOPIC_WIRE_PROJECTION, TOPIC_WIRE_SESSION_EVENT, TOPIC_WIRE_STREAM_FRAME,
 };
-use agistack_harness::{
-    ApprovalDecision, AuditRecordInput, HarnessEvent, HarnessRuntime, PermissionPreset,
-};
+use agistack_harness::{ApprovalDecision, HarnessEvent, HarnessRuntime, PermissionPreset};
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     DeclaredPermission, EventHandleSpec, EventPublishSpec, EventSubscribeSpec, PluginManifestV2,
     PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec,
-    PrincipalContext, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
-    ZeroPrivilegePlugin,
+    PrincipalContext, RouteAuthMode, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use super::agent_runtime_auth::normalize_tenant_id;
 use crate::plugins::llm_and_tools::SharedModelSlot;
 
 pub const AGENT_RUNTIME_PLUGIN_ID: &str = "agistack.agent-runtime";
@@ -71,6 +70,7 @@ impl AgentRuntimePlugin {
             format!("event:publish:{TOPIC_WIRE_SESSION_EVENT}"),
             format!("event:publish:{TOPIC_WIRE_STREAM_FRAME}"),
             format!("event:publish:{TOPIC_WIRE_PROJECTION}"),
+            format!("event:publish:{TOPIC_AGENT_SESSION_DELETED}"),
             "event:handle:agent.*".into(),
             format!("event:subscribe:{TOPIC_LLM_REBIND}"),
             format!("event:subscribe:{TOPIC_SANDBOX_CONFIG_UPDATED}"),
@@ -114,6 +114,11 @@ impl AgentRuntimePlugin {
                 description: "Canonical projection wire frame".into(),
                 payload_schema: None,
             },
+            EventPublishSpec {
+                topic: TOPIC_AGENT_SESSION_DELETED.into(),
+                description: "Emitted when a session is permanently deleted".into(),
+                payload_schema: None,
+            },
         ];
         m.events.subscribes = vec![
             EventSubscribeSpec {
@@ -126,6 +131,7 @@ impl AgentRuntimePlugin {
             },
         ];
         for topic in [
+            TOPIC_AGENT_CMD_AUTHORIZE,
             TOPIC_AGENT_CMD_SNAPSHOT,
             TOPIC_AGENT_CMD_SEND,
             TOPIC_AGENT_CMD_STEER,
@@ -358,22 +364,32 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
         {
             let mut rx = self.harness.subscribe();
             let host_bg = host.clone();
-            let tenants_bg = Arc::clone(&self.session_tenants);
+            let rt_bg = Arc::clone(&self.harness);
             let handle = tokio::spawn(async move {
                 loop {
                     match rx.recv().await {
                         Ok(ev) => {
-                            let (sid_for_tenant, topic, frame) = match ev {
-                                HarnessEvent::SessionEvent { session_id, event } => (
+                            let (sid_for_tenant, embedded_tenant, topic, frame) = match ev {
+                                HarnessEvent::SessionEvent {
+                                    session_id,
+                                    tenant_id,
+                                    event,
+                                } => (
                                     session_id.clone(),
+                                    tenant_id,
                                     TOPIC_WIRE_SESSION_EVENT,
                                     ServerWireFrame::SessionEvent {
                                         session_id,
                                         event: SessionEventDto::from(&event),
                                     },
                                 ),
-                                HarnessEvent::StreamFrame { session_id, frame } => (
+                                HarnessEvent::StreamFrame {
+                                    session_id,
+                                    tenant_id,
+                                    frame,
+                                } => (
                                     session_id.clone(),
+                                    tenant_id,
                                     TOPIC_WIRE_STREAM_FRAME,
                                     ServerWireFrame::StreamFrame {
                                         session_id,
@@ -382,9 +398,11 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                                 ),
                                 HarnessEvent::Projection {
                                     session_id,
+                                    tenant_id,
                                     snapshot,
                                 } => (
                                     session_id.clone(),
+                                    tenant_id,
                                     TOPIC_WIRE_PROJECTION,
                                     ServerWireFrame::Projection {
                                         session_id,
@@ -392,11 +410,28 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                                     },
                                 ),
                             };
-                            let tenant_id = tenants_bg
-                                .read()
-                                .ok()
-                                .and_then(|g| g.get(&sid_for_tenant).cloned())
-                                .unwrap_or_else(|| "default".to_string());
+                            let tenant_id = match embedded_tenant
+                                .map(|t| t.trim().to_string())
+                                .filter(|t| !t.is_empty())
+                            {
+                                Some(t) => t,
+                                None => match rt_bg
+                                    .read_session_header(&sid_for_tenant)
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                {
+                                    Some(h) => normalize_tenant_id(&h.tenant_id),
+                                    None => {
+                                        tracing::debug!(
+                                            session_id = %sid_for_tenant,
+                                            topic = topic,
+                                            "dropping wire frame without resolvable tenant"
+                                        );
+                                        continue;
+                                    }
+                                },
+                            };
                             let mut pub_principal = PrincipalContext::system();
                             pub_principal.tenant_id = tenant_id;
                             if let Ok(payload) = serde_json::to_value(&frame) {
@@ -417,17 +452,20 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
             host.on_dispose_sync(move || handle.abort());
         }
 
-        // 3. Subscribe to `llm.model.rebound` and `sandbox.config.updated`.
+        // 3. Subscribe to `llm.model.rebound` and `sandbox.config.updated` (superadmin-only).
         {
             let harness = Arc::clone(&self.harness);
             let slot = self.model_slot.clone();
             host.events_subscribe(
                 TOPIC_LLM_REBIND,
                 "*",
-                Arc::new(move |_| {
+                Arc::new(move |env| {
                     let h = Arc::clone(&harness);
                     let s = slot.clone();
                     Box::pin(async move {
+                        if !env.caller_superadmin {
+                            return;
+                        }
                         let current = s.inner.read().ok().map(|g| g.clone());
                         if let Some((provider, model, port, intel)) = current {
                             h.rebind_model(provider, model, port, intel);
@@ -444,6 +482,9 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                 Arc::new(move |env| {
                     let h = Arc::clone(&harness);
                     Box::pin(async move {
+                        if !env.caller_superadmin {
+                            return;
+                        }
                         if let Some(ms) = env.payload.get("timeout_ms").and_then(Value::as_u64) {
                             h.set_tool_timeout_ms(ms);
                         }
@@ -458,345 +499,6 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
         // 5. Register isolated HTTP routes under `/api/v1/p/agistack.agent-runtime/*`.
         self.register_http_routes(host)?;
 
-        Ok(())
-    }
-}
-
-impl AgentRuntimePlugin {
-    fn register_event_handlers(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        {
-            let h = Arc::clone(&self.harness);
-            host.events_handle(
-                TOPIC_AGENT_CMD_SNAPSHOT,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("default");
-                        let snap = rt
-                            .snapshot(sid)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        let frame = ServerWireFrame::Projection {
-                            session_id: sid.to_string(),
-                            snapshot: SessionSnapshotDto::from(&snap),
-                        };
-                        serde_json::to_value(&frame).map_err(|e| RuntimeError::Other(e.to_string()))
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
-            host.events_handle(
-                TOPIC_AGENT_CMD_SEND,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    let tmap = Arc::clone(&tenants);
-                    Box::pin(async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("default");
-                        if !env.tenant_id.is_empty() {
-                            if let Ok(mut g) = tmap.write() {
-                                g.insert(sid.to_string(), env.tenant_id.clone());
-                            }
-                        }
-                        let msg = env
-                            .payload
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let preset = env.payload.get("preset_id").and_then(Value::as_str);
-                        let attachments: Vec<String> = env
-                            .payload
-                            .get("attachment_ids")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_string)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let res = rt
-                            .send_message_with_attachments(sid, msg, preset, &attachments)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        Ok(json!({
-                            "session_id": sid,
-                            "turn": res.turn,
-                            "steps_executed": res.steps_executed,
-                            "reason": format_turn_end_reason(res.reason),
-                            "final_text": res.final_text,
-                        }))
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
-            host.events_handle(
-                TOPIC_AGENT_CMD_STEER,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    let tmap = Arc::clone(&tenants);
-                    Box::pin(async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("default");
-                        if !env.tenant_id.is_empty() {
-                            if let Ok(mut g) = tmap.write() {
-                                g.insert(sid.to_string(), env.tenant_id.clone());
-                            }
-                        }
-                        let msg = env
-                            .payload
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        rt.steer_message(sid, msg)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        Ok(json!({ "ok": true }))
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.events_handle(
-                TOPIC_AGENT_CMD_CANCEL,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("default");
-                        let cancelled = rt.cancel_session(sid).await;
-                        Ok(json!({ "cancelled": cancelled }))
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.events_handle(
-                TOPIC_AGENT_CMD_APPROVAL,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("default");
-                        let call_id = env
-                            .payload
-                            .get("call_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let decision_raw = env
-                            .payload
-                            .get("decision")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let text = env.payload.get("text").and_then(Value::as_str);
-                        let decision =
-                            parse_approval_decision(decision_raw, text).ok_or_else(|| {
-                                RuntimeError::Other("invalid approval decision".into())
-                            })?;
-                        let res = rt
-                            .resolve_approval(sid, call_id, decision)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        Ok(json!({
-                            "session_id": sid,
-                            "turn": res.turn,
-                            "reason": format_turn_end_reason(res.reason),
-                            "final_text": res.final_text,
-                        }))
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.events_handle(
-                TOPIC_AGENT_SUBAGENT_SPAWN,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let parent = env
-                            .payload
-                            .get("parent_session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("default");
-                        let prompt = env
-                            .payload
-                            .get("prompt")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let preset = env.payload.get("preset_id").and_then(Value::as_str);
-                        let outcome = rt
-                            .spawn_subagent_turn(parent, prompt, preset, 1)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        serde_json::to_value(&outcome)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.events_handle(
-                TOPIC_AGENT_AUDIT_RECORD,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let entry = rt.audit().record(AuditRecordInput {
-                            kind: env
-                                .payload
-                                .get("kind")
-                                .and_then(Value::as_str)
-                                .unwrap_or("plugin")
-                                .to_string(),
-                            session_id: env
-                                .payload
-                                .get("session_id")
-                                .and_then(Value::as_str)
-                                .map(str::to_string),
-                            agent_id: env
-                                .payload
-                                .get("agent_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or(&env.source_plugin)
-                                .to_string(),
-                            tool_name: env
-                                .payload
-                                .get("tool_name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string(),
-                            verdict: env
-                                .payload
-                                .get("verdict")
-                                .and_then(Value::as_str)
-                                .unwrap_or("ok")
-                                .to_string(),
-                            rationale: env
-                                .payload
-                                .get("rationale")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string(),
-                            latency_ms: env
-                                .payload
-                                .get("latency_ms")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0),
-                            payload: env
-                                .payload
-                                .get("payload")
-                                .cloned()
-                                .unwrap_or_else(|| json!({})),
-                        });
-                        serde_json::to_value(&entry).map_err(|e| RuntimeError::Other(e.to_string()))
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.events_handle(
-                TOPIC_AGENT_AUDIT_LIST,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let limit = env
-                            .payload
-                            .get("limit")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(100) as usize;
-                        let kind = env.payload.get("kind").and_then(Value::as_str);
-                        let list = rt.audit().list(kind, None, limit);
-                        serde_json::to_value(&list).map_err(|e| RuntimeError::Other(e.to_string()))
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.events_handle(
-                TOPIC_AGENT_TELEMETRY_SUMMARY,
-                Arc::new(move |_| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let summary = rt
-                            .telemetry_summary()
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        serde_json::to_value(&summary)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.events_handle(
-                TOPIC_AGENT_SESSION_EVENTS,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("default");
-                        let log = rt
-                            .load_session(sid)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        Ok(json!({ "session_id": sid, "events": log.events() }))
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.events_handle(
-                TOPIC_AGENT_SESSION_DISTILL,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("default");
-                        let outcome = rt
-                            .distill_session_memory(sid)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        serde_json::to_value(&outcome)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))
-                    })
-                }),
-            )?;
-        }
         Ok(())
     }
 }

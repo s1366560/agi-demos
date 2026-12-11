@@ -407,6 +407,7 @@ fn harness_event_to_acp_update(target_session: &str, event: HarnessEvent) -> Opt
         HarnessEvent::StreamFrame {
             session_id,
             frame: AssistantStreamFrame::Chunk { delta, .. },
+            ..
         } if session_id == target_session => match delta {
             CompactStreamFrame::TextDelta { text } => Some(json!({
                 "sessionUpdate": "agent_message_chunk",
@@ -427,9 +428,9 @@ fn harness_event_to_acp_update(target_session: &str, event: HarnessEvent) -> Opt
                 "delta": delta,
             })),
         },
-        HarnessEvent::SessionEvent { session_id, event } if session_id == target_session => {
-            session_event_to_acp_update(&event.payload)
-        }
+        HarnessEvent::SessionEvent {
+            session_id, event, ..
+        } if session_id == target_session => session_event_to_acp_update(&event.payload),
         _ => None,
     }
 }

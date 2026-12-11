@@ -21,7 +21,25 @@ use crate::wiring::{
     resolve_provider_config_for_probe, vault_key_for_provider, ModelBuildContext,
 };
 
-pub fn register_llm_routes(host: &ScopedHostApi, deps: LlmRouteDeps) -> RuntimeResult<()> {
+fn require_cloud_superadmin(
+    is_cloud: bool,
+    principal: &PrincipalContext,
+) -> Option<PluginHttpResponse> {
+    if is_cloud && !principal.is_platform_superadmin() {
+        Some(PluginHttpResponse::error(
+            403,
+            "forbidden: platform superadmin required for cloud llm-router administration",
+        ))
+    } else {
+        None
+    }
+}
+
+pub fn register_llm_routes(
+    host: &ScopedHostApi,
+    deps: LlmRouteDeps,
+    is_cloud: bool,
+) -> RuntimeResult<()> {
     // 1. GET /status
     {
         let d = deps.clone();
@@ -44,6 +62,9 @@ pub fn register_llm_routes(host: &ScopedHostApi, deps: LlmRouteDeps) -> RuntimeR
             route_handler(move |req| {
                 let d_c = d.clone();
                 async move {
+                    if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
+                        return resp;
+                    }
                     let started = std::time::Instant::now();
                     let body: TestLlmRequest = match req.json_body() {
                         Ok(val) => val,
@@ -459,6 +480,9 @@ pub fn register_llm_routes(host: &ScopedHostApi, deps: LlmRouteDeps) -> RuntimeR
             route_handler(move |req| {
                 let d_c = d.clone();
                 async move {
+                    if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
+                        return resp;
+                    }
                     if let Ok(body) = req.json_value() {
                         if let Some(url) = body
                             .get("base_url")
@@ -496,6 +520,9 @@ pub fn register_llm_routes(host: &ScopedHostApi, deps: LlmRouteDeps) -> RuntimeR
                 let d_c = d.clone();
                 let h = host_c.clone();
                 async move {
+                    if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
+                        return resp;
+                    }
                     let body: ConfigureLlmProviderRequest = match req.json_body() {
                         Ok(v) => v,
                         Err(e) => return PluginHttpResponse::error(400, e),
@@ -586,10 +613,12 @@ pub fn register_llm_routes(host: &ScopedHostApi, deps: LlmRouteDeps) -> RuntimeR
                             *g = base_override.unwrap_or("").to_string();
                         }
 
-                        // Persist active non-secret binding in isolated plugin KV storage so restarts restore it.
+                        // Persist host-global active non-secret binding under "default" so
+                        // LlmRouterPlugin::activate restores it across restarts regardless of
+                        // which tenant the superadmin authenticated from.
                         let _ = h
                             .storage_set(
-                                &req.principal.tenant_id,
+                                "default",
                                 ACTIVE_BINDING_STORAGE_KEY,
                                 json!({
                                     "provider": resolved_provider,
@@ -611,7 +640,7 @@ pub fn register_llm_routes(host: &ScopedHostApi, deps: LlmRouteDeps) -> RuntimeR
 
                         let _ = h
                             .events_publish(
-                                &PrincipalContext::system(),
+                                &req.principal,
                                 TOPIC_LLM_REBIND,
                                 json!({
                                     "provider": resolved_provider,
@@ -661,6 +690,9 @@ pub fn register_llm_routes(host: &ScopedHostApi, deps: LlmRouteDeps) -> RuntimeR
             route_handler(move |req| {
                 let d_c = d.clone();
                 async move {
+                    if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
+                        return resp;
+                    }
                     let Some(raw_id) = req.param("provider_id") else {
                         return PluginHttpResponse::error(400, "missing provider_id path param");
                     };

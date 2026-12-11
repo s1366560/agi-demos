@@ -8,21 +8,53 @@ use agistack_core::ports::{
 };
 use agistack_core::tool_definition::ToolDefinition;
 use agistack_harness::event_contracts::{
-    tool_invoke_topic, TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_SESSION_DISTILL,
-    TOPIC_AGENT_TELEMETRY_SUMMARY, TOPIC_TOOLS_CATALOG,
+    tool_invoke_topic, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_SESSION_DISTILL, TOPIC_TOOLS_CATALOG,
 };
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, PluginHttpResponse,
     PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer,
-    PluginUiViewSpec, RouteAuthMode, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
+    ZeroPrivilegePlugin,
 };
 use agistack_tools_builtin::memory_tools;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use super::agent_runtime_auth::{normalize_tenant_id, validate_session_id};
+
 pub const MEMORY_PLUGIN_ID: &str = "agistack.memory-graph";
-pub const OBSERVABILITY_PLUGIN_ID: &str = "agistack.observability";
+
+fn is_project_authorized(principal: &PrincipalContext, project_id: &str) -> bool {
+    if principal.is_platform_superadmin() {
+        return true;
+    }
+    let caller_tenant = normalize_tenant_id(&principal.tenant_id);
+    let target = project_id.trim();
+    target == caller_tenant || target.starts_with(&format!("{caller_tenant}:"))
+}
+
+fn resolve_authorized_project_id(
+    principal: &PrincipalContext,
+    requested: Option<&str>,
+) -> Result<String, PluginHttpResponse> {
+    let caller_tenant = normalize_tenant_id(&principal.tenant_id);
+    let requested_clean = requested.map(str::trim).filter(|s| !s.is_empty());
+    if principal.is_platform_superadmin() {
+        return Ok(requested_clean.unwrap_or("default").to_string());
+    }
+    let Some(target) = requested_clean else {
+        return Ok(caller_tenant);
+    };
+    if is_project_authorized(principal, target) {
+        Ok(target.to_string())
+    } else {
+        Err(PluginHttpResponse::error(
+            403,
+            format!("cross-tenant access denied for project_id '{target}'"),
+        ))
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Local ToolHost exposing memory_save, memory_search, graph_query, graph_upsert
@@ -194,6 +226,7 @@ impl MemoryGraphPlugin {
         m.permissions.required = vec![
             format!("event:intercept:{TOPIC_TOOLS_CATALOG}"),
             "event:handle:tools.invoke.*".into(),
+            format!("event:request:{TOPIC_AGENT_CMD_AUTHORIZE}"),
             format!("event:request:{TOPIC_AGENT_SESSION_DISTILL}"),
             "route:register:/memories*".into(),
             "route:register:/graph*".into(),
@@ -312,20 +345,120 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        let tool_host: Arc<dyn ToolHost> = Arc::new(MemoryGraphToolHost {
+        // Advertise memory & graph tools on `tools.catalog`.
+        let sample = MemoryGraphToolHost {
             project_id: "default".into(),
             memories: Arc::clone(&self.memories),
             graph: Arc::clone(&self.graph),
             vectors: self.vectors.clone(),
             embedder: self.embedder.clone(),
-        });
-        agistack_harness::event_bridge::register_tool_host_on_event_bus(
-            host,
-            tool_host,
-            &["memory_search", "graph_query"],
-            &["memory_save", "graph_upsert"],
-            &[],
+        };
+        let defs: Vec<Value> = sample
+            .tool_definitions()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| {
+                let ro = matches!(d.name.as_str(), "memory_search" | "graph_query");
+                let muta = matches!(d.name.as_str(), "memory_save" | "graph_upsert");
+                json!({
+                    "plugin_id": MEMORY_PLUGIN_ID,
+                    "name": d.name,
+                    "description": d.description,
+                    "input_schema": d.input_schema,
+                    "read_only": ro,
+                    "mutating": muta,
+                    "elevated": false,
+                })
+            })
+            .collect();
+        host.events_intercept(
+            TOPIC_TOOLS_CATALOG,
+            20,
+            Arc::new(move |mut env, next| {
+                let extra = defs.clone();
+                Box::pin(async move {
+                    let mut tools = env
+                        .payload
+                        .get("tools")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    tools.extend(extra);
+                    env.payload["tools"] = Value::Array(tools);
+                    next(env).await
+                })
+            }),
         )?;
+
+        // Handle each memory/graph tool with dynamic per-tenant project_id resolution.
+        for tool_name in [
+            "memory_save",
+            "memory_search",
+            "graph_query",
+            "graph_upsert",
+        ] {
+            let memories = Arc::clone(&self.memories);
+            let graph = Arc::clone(&self.graph);
+            let vectors = self.vectors.clone();
+            let embedder = self.embedder.clone();
+            let host_c = host.clone();
+            let tname = tool_name.to_string();
+            host.events_handle(
+                tool_invoke_topic(tool_name),
+                Arc::new(move |env| {
+                    let mems = Arc::clone(&memories);
+                    let gr = Arc::clone(&graph);
+                    let vecs = vectors.clone();
+                    let emb = embedder.clone();
+                    let h = host_c.clone();
+                    let name = tname.clone();
+                    Box::pin(async move {
+                        let mut project_id = normalize_tenant_id(&env.tenant_id);
+                        if project_id == "default" && env.caller_superadmin {
+                            if let Some(sid) = env
+                                .payload
+                                .get("session_id")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.trim().is_empty() && *s != "__schema__")
+                            {
+                                if let Ok(auth) = h
+                                    .events_request(
+                                        &PrincipalContext::system(),
+                                        TOPIC_AGENT_CMD_AUTHORIZE,
+                                        json!({ "session_id": sid, "create_if_missing": false }),
+                                    )
+                                    .await
+                                {
+                                    if let Some(tid) = auth.get("tenant_id").and_then(Value::as_str)
+                                    {
+                                        project_id = normalize_tenant_id(tid);
+                                    }
+                                }
+                            }
+                        }
+                        let args = env
+                            .payload
+                            .get("arguments")
+                            .cloned()
+                            .unwrap_or_else(|| env.payload.clone());
+                        let raw = serde_json::to_string(&args)
+                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        let th = MemoryGraphToolHost {
+                            project_id,
+                            memories: mems,
+                            graph: gr,
+                            vectors: vecs,
+                            embedder: emb,
+                        };
+                        let output = th
+                            .call(&name, &raw)
+                            .await
+                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        Ok(json!({ "output": output }))
+                    })
+                }),
+            )?;
+        }
 
         {
             let mems = Arc::clone(&self.memories);
@@ -335,9 +468,13 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                 route_handler(move |req| {
                     let repo = Arc::clone(&mems);
                     async move {
-                        let project_id = req
-                            .query_param("project_id")
-                            .unwrap_or(&req.principal.tenant_id);
+                        let project_id = match resolve_authorized_project_id(
+                            &req.principal,
+                            req.query_param("project_id"),
+                        ) {
+                            Ok(p) => p,
+                            Err(resp) => return resp,
+                        };
                         let limit = req
                             .query_param("limit")
                             .and_then(|s| s.parse::<usize>().ok())
@@ -346,9 +483,9 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                         let res = if let Some(q) =
                             req.query_param("q").filter(|s| !s.trim().is_empty())
                         {
-                            repo.search_by_project(project_id, q, limit).await
+                            repo.search_by_project(&project_id, q, limit).await
                         } else {
-                            repo.list_by_project(project_id, limit, 0).await
+                            repo.list_by_project(&project_id, limit, 0).await
                         };
                         match res {
                             Ok(items) => PluginHttpResponse::ok_json(&items),
@@ -390,11 +527,13 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                                 "title and content are required",
                             );
                         }
-                        let project_id = body
-                            .get("project_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&req.principal.tenant_id)
-                            .to_string();
+                        let project_id = match resolve_authorized_project_id(
+                            &req.principal,
+                            body.get("project_id").and_then(Value::as_str),
+                        ) {
+                            Ok(p) => p,
+                            Err(resp) => return resp,
+                        };
                         let tags = body
                             .get("tags")
                             .and_then(Value::as_array)
@@ -443,7 +582,26 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                 route_handler(move |req| {
                     let repo = Arc::clone(&mems);
                     async move {
-                        let id = req.param("id").unwrap_or("");
+                        let id = req.param("id").unwrap_or("").trim();
+                        if id.is_empty() {
+                            return PluginHttpResponse::error(400, "memory id is required");
+                        }
+                        let existing = match repo.find_by_id(id).await {
+                            Ok(Some(m)) => m,
+                            Ok(None) => {
+                                return PluginHttpResponse::error(
+                                    404,
+                                    format!("memory '{id}' not found"),
+                                )
+                            }
+                            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
+                        };
+                        if !is_project_authorized(&req.principal, &existing.project_id) {
+                            return PluginHttpResponse::error(
+                                403,
+                                format!("cross-tenant delete denied for memory '{id}'"),
+                            );
+                        }
                         match repo.delete(id).await {
                             Ok(deleted) => PluginHttpResponse::ok_json(
                                 &json!({ "id": id, "deleted": deleted }),
@@ -462,10 +620,13 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                 route_handler(move |req| {
                     let g = Arc::clone(&graph);
                     async move {
-                        let project_id = req
-                            .query_param("project_id")
-                            .unwrap_or(&req.principal.tenant_id)
-                            .to_string();
+                        let project_id = match resolve_authorized_project_id(
+                            &req.principal,
+                            req.query_param("project_id"),
+                        ) {
+                            Ok(p) => p,
+                            Err(resp) => return resp,
+                        };
                         let (nodes, edges) = g
                             .project_slice(&project_id)
                             .await
@@ -487,7 +648,10 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                 route_handler(move |req| {
                     let h = host_c.clone();
                     async move {
-                        let sid = req.param("session_id").unwrap_or("default").to_string();
+                        let sid = match validate_session_id(req.param("session_id").unwrap_or("")) {
+                            Ok(v) => v.to_string(),
+                            Err(e) => return e.into_http_response(),
+                        };
                         match h
                             .events_request(
                                 &req.principal,
@@ -497,6 +661,16 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                             .await
                         {
                             Ok(outcome) => PluginHttpResponse::ok_json(&outcome),
+                            Err(RuntimeError::PermissionDenied { reason, .. }) => {
+                                PluginHttpResponse::error(403, reason)
+                            }
+                            Err(RuntimeError::Other(msg))
+                                if msg.contains("not found")
+                                    || msg.contains("was deleted")
+                                    || msg.contains("no longer exists") =>
+                            {
+                                PluginHttpResponse::error(404, msg)
+                            }
                             Err(e) => PluginHttpResponse::error(502, e.to_string()),
                         }
                     }
@@ -541,152 +715,5 @@ impl PluginFactory for MemoryGraphFactory {
             self.vectors.clone(),
             self.embedder.clone(),
         ))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 2. agistack.observability
-// ---------------------------------------------------------------------------
-
-pub struct ObservabilityPlugin;
-
-impl ObservabilityPlugin {
-    pub fn build_manifest() -> PluginManifestV2 {
-        let mut m = PluginManifestV2::new(
-            OBSERVABILITY_PLUGIN_ID,
-            "Observability & Audit",
-            env!("CARGO_PKG_VERSION"),
-            PluginRuntimeKind::NativeModule,
-        );
-        m.description =
-            "Aggregated token/cache telemetry and Agent-First supervisor/routing audit trail."
-                .into();
-        m.category = "observability".into();
-        m.provides = vec!["capability:observability".into()];
-        m.permissions.required = vec![
-            format!("event:request:{TOPIC_AGENT_TELEMETRY_SUMMARY}"),
-            format!("event:request:{TOPIC_AGENT_AUDIT_LIST}"),
-            "route:register:/summary".into(),
-            "route:register:/audit".into(),
-            "ui:view".into(),
-        ];
-        m.routes = vec![
-            PluginRouteSpec {
-                method: "GET".into(),
-                path: "/summary".into(),
-                auth: RouteAuthMode::Required,
-                permission: None,
-                description: "Fetch aggregated token and cache telemetry".into(),
-                request_schema: None,
-                response_schema: None,
-            },
-            PluginRouteSpec {
-                method: "GET".into(),
-                path: "/audit".into(),
-                auth: RouteAuthMode::Required,
-                permission: None,
-                description: "Fetch recent Agent-First decision audit entries".into(),
-                request_schema: None,
-                response_schema: None,
-            },
-        ];
-        m.ui.views.push(PluginUiViewSpec {
-            id: "observability".into(),
-            title: "Observability".into(),
-            description: "Token usage, prompt-cache hit rates, and supervisor decision audit"
-                .into(),
-            icon: "activity".into(),
-            nav_group: "workspace".into(),
-            order: 70,
-            renderer: PluginUiRenderer::ClientModule,
-            entry: None,
-            declarative_spec: None,
-        });
-        m.ui.commands.push(PluginUiCommandSpec {
-            id: "open-observability".into(),
-            title: "Open Observability & Audit".into(),
-            keywords: vec![
-                "telemetry".into(),
-                "tokens".into(),
-                "audit".into(),
-                "cost".into(),
-            ],
-            view_id: Some(format!("{OBSERVABILITY_PLUGIN_ID}:observability")),
-            event_topic: None,
-        });
-        m
-    }
-}
-
-#[async_trait]
-impl ZeroPrivilegePlugin for ObservabilityPlugin {
-    fn manifest(&self) -> PluginManifestV2 {
-        Self::build_manifest()
-    }
-
-    async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        {
-            let h = host.clone();
-            host.routes_register(
-                "GET",
-                "/summary",
-                route_handler(move |req| {
-                    let host_c = h.clone();
-                    async move {
-                        match host_c
-                            .events_request(
-                                &req.principal,
-                                TOPIC_AGENT_TELEMETRY_SUMMARY,
-                                json!({}),
-                            )
-                            .await
-                        {
-                            Ok(val) => PluginHttpResponse::ok_json(&val),
-                            Err(e) => PluginHttpResponse::error(503, e.to_string()),
-                        }
-                    }
-                }),
-            )?;
-        }
-        {
-            let h = host.clone();
-            host.routes_register(
-                "GET",
-                "/audit",
-                route_handler(move |req| {
-                    let host_c = h.clone();
-                    async move {
-                        let limit = req
-                            .query_param("limit")
-                            .and_then(|s| s.parse::<usize>().ok())
-                            .unwrap_or(100);
-                        let kind = req.query_param("kind");
-                        match host_c
-                            .events_request(
-                                &req.principal,
-                                TOPIC_AGENT_AUDIT_LIST,
-                                json!({ "limit": limit, "kind": kind }),
-                            )
-                            .await
-                        {
-                            Ok(val) => PluginHttpResponse::ok_json(&val),
-                            Err(e) => PluginHttpResponse::error(503, e.to_string()),
-                        }
-                    }
-                }),
-            )?;
-        }
-        Ok(())
-    }
-}
-
-pub struct ObservabilityFactory;
-
-impl PluginFactory for ObservabilityFactory {
-    fn manifest(&self) -> PluginManifestV2 {
-        ObservabilityPlugin::build_manifest()
-    }
-    fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(ObservabilityPlugin)
     }
 }

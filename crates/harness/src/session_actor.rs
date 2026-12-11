@@ -22,7 +22,7 @@ use agistack_core::agent::projections::{enqueue_session_input, SessionProjection
 use agistack_core::agent::ptc::PtcRuntimePort;
 use agistack_core::agent::session::{
     ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionEventPayload,
-    SessionHeader, SessionLog, SessionPersistencePort, SurfaceOp,
+    SessionHeader, SessionLog, SessionMetaUpdate, SessionPersistencePort, SurfaceOp,
 };
 use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
@@ -44,6 +44,7 @@ use crate::plan_todo::{PlanModePolicy, PlanService, PlanTodoTools, TodoService};
 use crate::preset::{AgentPreset, PresetCatalog};
 use crate::project_rules::ProjectRulesCatalog;
 use crate::runtime_types::{BroadcastLoopHook, SessionSlot, SystemClock};
+use crate::session_ops::{normalize_tenant_id, TenantScopedPersistence};
 use crate::skills::{SkillCatalog, SkillTools};
 use crate::state_ports::StatePersistencePort;
 use crate::subagent_tools::{CoordinationTools, SubagentRunnerPort, SubagentSpawnOutcome};
@@ -54,6 +55,7 @@ pub use crate::runtime_types::{HarnessConfig, HarnessEvent};
 
 struct TurnInput<'a> {
     session_id: &'a str,
+    expected_tenant: Option<&'a str>,
     prompt: &'a str,
     preset_id: Option<&'a str>,
     attachment_ids: &'a [String],
@@ -61,8 +63,17 @@ struct TurnInput<'a> {
     source: MessageSource,
 }
 
+struct FlushBroadcast<'a> {
+    session_id: &'a str,
+    already_persisted: usize,
+    already_broadcasted: usize,
+    expected_tenant: Option<&'a str>,
+    broadcast_tenant: Option<&'a str>,
+}
+
 struct WeakHarnessSubagentRunner {
     runtime: Weak<HarnessRuntime>,
+    expected_tenant: Option<String>,
 }
 
 #[async_trait]
@@ -78,8 +89,47 @@ impl SubagentRunnerPort for WeakHarnessSubagentRunner {
             .runtime
             .upgrade()
             .ok_or_else(|| CoreError::Tool("harness runtime dropped".into()))?;
-        rt.spawn_subagent_turn(parent_session_id, prompt, preset_id, next_depth)
+        if let Some(tenant) = self.expected_tenant.as_deref() {
+            rt.spawn_subagent_turn_for_tenant(
+                parent_session_id,
+                tenant,
+                prompt,
+                preset_id,
+                next_depth,
+            )
             .await
+        } else {
+            rt.spawn_subagent_turn(parent_session_id, prompt, preset_id, next_depth)
+                .await
+        }
+    }
+}
+
+/// RAII guard clearing `SessionSlot::active_tenant` even if a turn future is
+/// dropped/aborted mid-execution. Lock order is strictly `slot.lock` ->
+/// `slot.cancel` -> `slot.active_tenant` (sync leaf, never held across `.await`).
+struct ActiveTenantGuard {
+    active_tenant: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl ActiveTenantGuard {
+    async fn set(slot: &SessionSlot, cancel: LoopCancellation, tenant: Option<String>) -> Self {
+        let mut cancel_guard = slot.cancel.lock().await;
+        *cancel_guard = Some(cancel);
+        if let Ok(mut active) = slot.active_tenant.lock() {
+            *active = tenant;
+        }
+        Self {
+            active_tenant: Arc::clone(&slot.active_tenant),
+        }
+    }
+}
+
+impl Drop for ActiveTenantGuard {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.active_tenant.lock() {
+            *active = None;
+        }
     }
 }
 
@@ -143,6 +193,7 @@ impl HarnessRuntime {
             Arc::clone(&tool_timeout_ms),
             Some(plans.clone()),
             None,
+            Arc::clone(&persistence),
         );
 
         Self {
@@ -198,11 +249,15 @@ impl HarnessRuntime {
                 Arc::clone(&self.tool_timeout_ms),
                 None,
                 Some(bus.clone()),
+                Arc::clone(&self.persistence),
             );
         } else {
-            next.add_pre_policy(Arc::new(crate::event_bridge::EventBusToolPolicy::new(
-                bus.clone(),
-            )));
+            next.add_pre_policy(Arc::new(
+                crate::event_bridge::EventBusToolPolicy::with_persistence(
+                    bus.clone(),
+                    Arc::clone(&self.persistence),
+                ),
+            ));
         }
         self.pipeline = Arc::new(next);
         self.event_bus = Some(bus);
@@ -254,6 +309,7 @@ impl HarnessRuntime {
             Arc::clone(&self.tool_timeout_ms),
             (!self.event_bus_only_tools).then(|| self.plans.clone()),
             self.event_bus.clone(),
+            Arc::clone(&self.persistence),
         );
         self.pipeline = Arc::new(next);
         self
@@ -545,7 +601,7 @@ impl HarnessRuntime {
         })
     }
 
-    async fn slot_for(&self, session_id: &str) -> Arc<SessionSlot> {
+    pub(crate) async fn slot_for(&self, session_id: &str) -> Arc<SessionSlot> {
         let mut guard = self.slots.lock().await;
         Arc::clone(
             guard
@@ -554,11 +610,85 @@ impl HarnessRuntime {
         )
     }
 
+    /// Acquire the lock for the currently live [`SessionSlot`] of `session_id`,
+    /// retrying if a concurrent delete evicted the slot while waiting.
+    pub(crate) async fn acquire_live_slot(
+        &self,
+        session_id: &str,
+    ) -> (Arc<SessionSlot>, tokio::sync::OwnedMutexGuard<()>) {
+        loop {
+            let slot = self.slot_for(session_id).await;
+            let guard = Arc::clone(&slot.lock).lock_owned().await;
+            let still_current = self
+                .slots
+                .lock()
+                .await
+                .get(session_id)
+                .is_some_and(|cur| Arc::ptr_eq(cur, &slot));
+            if still_current {
+                return (slot, guard);
+            }
+        }
+    }
+
+    pub(crate) async fn verify_session_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+    ) -> CoreResult<SessionHeader> {
+        let target = normalize_tenant_id(expected_tenant);
+        let Some(header) = self.persistence.read_header(session_id).await? else {
+            return Err(CoreError::Storage(format!(
+                "session '{session_id}' was deleted"
+            )));
+        };
+        if normalize_tenant_id(&header.tenant_id) != target {
+            return Err(CoreError::Storage(format!(
+                "session '{session_id}' tenant ownership changed"
+            )));
+        }
+        Ok(header)
+    }
+
     /// Cooperatively cancel an active turn on `session_id`.
     pub async fn cancel_session(&self, session_id: &str) -> bool {
-        let slot = self.slot_for(session_id).await;
+        let slot = {
+            let guard = self.slots.lock().await;
+            guard.get(session_id).cloned()
+        };
+        let Some(slot) = slot else {
+            return false;
+        };
         let guard = slot.cancel.lock().await;
         if let Some(flag) = guard.as_ref() {
+            flag.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Tenant-fenced cooperative cancellation: only cancels an active turn on
+    /// `session_id` if the slot's currently executing turn belongs to `expected_tenant`.
+    pub async fn cancel_session_for_tenant(&self, session_id: &str, expected_tenant: &str) -> bool {
+        let target = normalize_tenant_id(expected_tenant);
+        let slot = {
+            let guard = self.slots.lock().await;
+            guard.get(session_id).cloned()
+        };
+        let Some(slot) = slot else {
+            return false;
+        };
+        let cancel_guard = slot.cancel.lock().await;
+        let matches_tenant = slot
+            .active_tenant
+            .lock()
+            .ok()
+            .is_some_and(|active| active.as_deref() == Some(target.as_str()));
+        if !matches_tenant {
+            return false;
+        }
+        if let Some(flag) = cancel_guard.as_ref() {
             flag.cancel();
             true
         } else {
@@ -590,49 +720,155 @@ impl HarnessRuntime {
     /// Fork an existing session at its last closed turn boundary using O(1)
     /// zero-copy segment sharing whenever the persistence backend supports it.
     pub async fn fork_session(&self, parent_id: &str, child_id: &str) -> CoreResult<SessionLog> {
-        self.fork_session_at(parent_id, child_id, None).await
+        self.fork_session_at_inner(parent_id, child_id, None, None)
+            .await
     }
 
-    async fn fork_session_at(
+    /// Tenant-fenced fork serializing against concurrent parent deletes on both
+    /// zero-copy and non-zero-copy persistence backends.
+    ///
+    /// Must NOT be called reentrantly from inside an active turn on `parent_id`
+    /// (in-turn subagent spawns invoke `fork_session_at_inner` directly instead).
+    pub async fn fork_session_for_tenant(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        expected_tenant: &str,
+    ) -> CoreResult<SessionLog> {
+        if parent_id == child_id || self.persistence.read_header(child_id).await?.is_some() {
+            return Err(CoreError::Storage(format!(
+                "session_id '{child_id}' already exists"
+            )));
+        }
+        let ((parent_slot, _parent_guard), (child_slot, _child_guard)) = if parent_id < child_id {
+            let p = self.acquire_live_slot(parent_id).await;
+            let c = self.acquire_live_slot(child_id).await;
+            (p, c)
+        } else {
+            let c = self.acquire_live_slot(child_id).await;
+            let p = self.acquire_live_slot(parent_id).await;
+            (p, c)
+        };
+        let res = self
+            .fork_session_at_inner(parent_id, child_id, None, Some(expected_tenant))
+            .await;
+        if res.is_err() {
+            if self
+                .persistence
+                .read_header(child_id)
+                .await
+                .ok()
+                .flatten()
+                .is_none()
+            {
+                self.evict_slot_if_current(child_id, &child_slot).await;
+            }
+            if self
+                .persistence
+                .read_header(parent_id)
+                .await
+                .ok()
+                .flatten()
+                .is_none()
+            {
+                self.evict_slot_if_current(parent_id, &parent_slot).await;
+            }
+        }
+        res
+    }
+
+    async fn fork_session_at_inner(
         &self,
         parent_id: &str,
         child_id: &str,
         boundary_seq: Option<u64>,
+        expected_tenant: Option<&str>,
     ) -> CoreResult<SessionLog> {
+        let verified_parent = if let Some(exp) = expected_tenant {
+            Some(self.verify_session_tenant(parent_id, exp).await?)
+        } else {
+            self.persistence.read_header(parent_id).await.ok().flatten()
+        };
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let mut parent = self.load_session(parent_id).await?;
+        if parent.events().is_empty() {
+            if let Some(exp) = expected_tenant {
+                let _ = self.verify_session_tenant(parent_id, exp).await?;
+            }
+        }
         let child = parent.fork(child_id, boundary_seq, now_ms)?;
         let inherited = child.inherited_event_count();
+        let child_tenant = expected_tenant.map(normalize_tenant_id).or_else(|| {
+            verified_parent
+                .as_ref()
+                .map(|h| normalize_tenant_id(&h.tenant_id))
+        });
 
-        if self
-            .persistence
-            .fork_session_zero_copy(parent_id, child_id, inherited, now_ms)
-            .await?
-        {
+        let zero_copy_created = if let Some(exp) = expected_tenant {
+            self.persistence
+                .fork_session_zero_copy_for_tenant(parent_id, exp, child_id, inherited, now_ms)
+                .await?
+        } else {
+            self.persistence
+                .fork_session_zero_copy(parent_id, child_id, inherited, now_ms)
+                .await?
+        };
+
+        if zero_copy_created {
             // Append only the newly seeded tail event(s) past the shared prefix.
             let tail = &child.events()[inherited as usize..];
             if !tail.is_empty() {
-                self.persistence.append_events(child_id, tail).await?;
+                if let Some(tenant) = child_tenant.as_deref() {
+                    self.persistence
+                        .append_events_for_tenant(child_id, tenant, tail)
+                        .await?;
+                } else {
+                    self.persistence.append_events(child_id, tail).await?;
+                }
             }
         } else {
-            self.persistence
-                .write_header(&SessionHeader {
-                    session_id: child_id.to_string(),
-                    format_version: 3,
-                    parent_session_id: Some(parent_id.to_string()),
-                    inherited_event_count: inherited,
-                    agent_preset: None,
-                    title: None,
-                    workspace_root: None,
-                    pinned: false,
-                    archived: false,
-                    created_at_ms: now_ms,
-                    updated_at_ms: now_ms,
-                })
-                .await?;
-            self.persistence
-                .append_events(child_id, child.events())
-                .await?;
+            let parent_header = if let Some(exp) = expected_tenant {
+                Some(self.verify_session_tenant(parent_id, exp).await?)
+            } else {
+                verified_parent
+            };
+            let parent_tenant = child_tenant
+                .clone()
+                .unwrap_or_else(|| "default".to_string());
+            let parent_workspace = parent_header.and_then(|h| h.workspace_root);
+            let child_header = SessionHeader {
+                session_id: child_id.to_string(),
+                tenant_id: parent_tenant.clone(),
+                format_version: 3,
+                parent_session_id: Some(parent_id.to_string()),
+                inherited_event_count: inherited,
+                agent_preset: None,
+                title: None,
+                workspace_root: parent_workspace,
+                pinned: false,
+                archived: false,
+                created_at_ms: now_ms,
+                updated_at_ms: now_ms,
+            };
+            if expected_tenant.is_some() {
+                if !self
+                    .persistence
+                    .create_header_if_absent(&child_header)
+                    .await?
+                {
+                    return Err(CoreError::Storage(format!(
+                        "session_id '{child_id}' already exists"
+                    )));
+                }
+                self.persistence
+                    .append_events_for_tenant(child_id, &parent_tenant, child.events())
+                    .await?;
+            } else {
+                self.persistence.write_header(&child_header).await?;
+                self.persistence
+                    .append_events(child_id, child.events())
+                    .await?;
+            }
         }
         Ok(child)
     }
@@ -644,6 +880,33 @@ impl HarnessRuntime {
         call_id: &str,
         decision: ApprovalDecision,
     ) -> CoreResult<LoopTurnResult> {
+        self.resolve_approval_inner(session_id, None, call_id, decision)
+            .await
+    }
+
+    /// Tenant-fenced variant of [`Self::resolve_approval`].
+    pub async fn resolve_approval_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        call_id: &str,
+        decision: ApprovalDecision,
+    ) -> CoreResult<LoopTurnResult> {
+        self.resolve_approval_inner(session_id, Some(expected_tenant), call_id, decision)
+            .await
+    }
+
+    async fn resolve_approval_inner(
+        &self,
+        session_id: &str,
+        expected_tenant: Option<&str>,
+        call_id: &str,
+        decision: ApprovalDecision,
+    ) -> CoreResult<LoopTurnResult> {
+        let (slot, _turn_guard) = self.acquire_live_slot(session_id).await;
+        if let Some(exp) = expected_tenant {
+            let _ = self.verify_session_tenant(session_id, exp).await?;
+        }
         let pending = self
             .approvals
             .take_pending(session_id, call_id)
@@ -698,13 +961,48 @@ impl HarnessRuntime {
                 decision_tag, pending.call_id, pending.tool_name
             ),
         };
-        self.send_message_at_depth(session_id, &continuation, None, &[], 0, source)
-            .await
+        self.run_turn_on_locked_slot(
+            TurnInput {
+                session_id,
+                expected_tenant,
+                prompt: &continuation,
+                preset_id: None,
+                attachment_ids: &[],
+                depth: 0,
+                source,
+            },
+            &slot,
+        )
+        .await
     }
 
     /// Enqueue a mid-turn `NextStep` steer message into a session without
     /// deadlocking against an active turn holding `slot.lock`.
     pub async fn steer_message(&self, session_id: &str, text: &str) -> CoreResult<()> {
+        self.steer_message_inner(session_id, None, text).await
+    }
+
+    /// Tenant-fenced variant of [`Self::steer_message`] that refuses to resurrect
+    /// a deleted session or inject steers into another tenant's reclaimed session.
+    pub async fn steer_message_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        text: &str,
+    ) -> CoreResult<()> {
+        self.steer_message_inner(session_id, Some(expected_tenant), text)
+            .await
+    }
+
+    async fn steer_message_inner(
+        &self,
+        session_id: &str,
+        expected_tenant: Option<&str>,
+        text: &str,
+    ) -> CoreResult<()> {
+        if let Some(exp) = expected_tenant {
+            let _ = self.verify_session_tenant(session_id, exp).await?;
+        }
         let slot = self.slot_for(session_id).await;
         let queued = QueuedInput {
             message_id: format!("steer-{}", Uuid::new_v4()),
@@ -715,16 +1013,41 @@ impl HarnessRuntime {
         };
         let res = match slot.lock.try_lock() {
             Ok(_guard) => {
+                let event_tenant = if let Some(exp) = expected_tenant {
+                    let _ = self.verify_session_tenant(session_id, exp).await?;
+                    Some(normalize_tenant_id(exp))
+                } else {
+                    self.persistence
+                        .read_header(session_id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|h| normalize_tenant_id(&h.tenant_id))
+                };
                 let mut session = self.load_session(session_id).await?;
                 let prev_len = session.events().len();
                 let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
                 enqueue_session_input(&mut session, InboxTarget::NextStep, queued, now_ms)?;
-                self.flush_and_broadcast(session_id, &slot, &session, prev_len, prev_len)
-                    .await
+                self.flush_and_broadcast(
+                    &slot,
+                    &session,
+                    FlushBroadcast {
+                        session_id,
+                        already_persisted: prev_len,
+                        already_broadcasted: prev_len,
+                        expected_tenant,
+                        broadcast_tenant: event_tenant.as_deref(),
+                    },
+                )
+                .await
             }
             Err(_) => {
-                // Active turn owns `slot.lock`; enqueue into the live steer inbox
-                // drained at the next `on_after_model` / `on_after_tool_batch` boundary.
+                // Active turn owns `slot.lock`; re-verify tenant ownership AFTER
+                // acquiring the slot reference so a stale steer can never land in
+                // another tenant's reclaimed session slot.
+                if let Some(exp) = expected_tenant {
+                    let _ = self.verify_session_tenant(session_id, exp).await?;
+                }
                 slot.pending_steers.lock().await.push(queued);
                 Ok(())
             }
@@ -739,8 +1062,16 @@ impl HarnessRuntime {
         prompt: &str,
         preset_id: Option<&str>,
     ) -> CoreResult<LoopTurnResult> {
-        self.send_message_at_depth(session_id, prompt, preset_id, &[], 0, MessageSource::User)
-            .await
+        self.send_message_at_depth(TurnInput {
+            session_id,
+            expected_tenant: None,
+            prompt,
+            preset_id,
+            attachment_ids: &[],
+            depth: 0,
+            source: MessageSource::User,
+        })
+        .await
     }
 
     /// Send a user prompt with optional local attachment IDs (images become
@@ -752,53 +1083,81 @@ impl HarnessRuntime {
         preset_id: Option<&str>,
         attachment_ids: &[String],
     ) -> CoreResult<LoopTurnResult> {
-        self.send_message_at_depth(
+        self.send_message_at_depth(TurnInput {
             session_id,
+            expected_tenant: None,
             prompt,
             preset_id,
             attachment_ids,
-            0,
-            MessageSource::User,
-        )
+            depth: 0,
+            source: MessageSource::User,
+        })
         .await
     }
 
-    async fn send_message_at_depth(
+    /// Tenant-fenced variant of [`Self::send_message_with_attachments`] that verifies
+    /// `session_id` still belongs to `expected_tenant` after acquiring the per-session
+    /// turn lock and fences every header/event persistence write during the turn.
+    pub async fn send_message_with_attachments_for_tenant(
         &self,
         session_id: &str,
+        expected_tenant: &str,
         prompt: &str,
         preset_id: Option<&str>,
         attachment_ids: &[String],
-        depth: u32,
-        source: MessageSource,
     ) -> CoreResult<LoopTurnResult> {
-        let slot = self.slot_for(session_id).await;
-        let _turn_guard = slot.lock.lock().await;
-        let is_hitl_resolution = matches!(
-            &source,
-            MessageSource::Injected { producer } if producer.starts_with("hitl_resolution|")
-        );
-        if !is_hitl_resolution {
-            self.approvals.clear_pending(session_id);
-        }
-
-        let cancel = LoopCancellation::new();
-        {
-            *slot.cancel.lock().await = Some(cancel.clone());
-        }
-
-        let req = TurnInput {
+        self.send_message_at_depth(TurnInput {
             session_id,
+            expected_tenant: Some(expected_tenant),
             prompt,
             preset_id,
             attachment_ids,
-            depth,
-            source,
+            depth: 0,
+            source: MessageSource::User,
+        })
+        .await
+    }
+
+    async fn send_message_at_depth(&self, req: TurnInput<'_>) -> CoreResult<LoopTurnResult> {
+        let (slot, _turn_guard) = self.acquire_live_slot(req.session_id).await;
+        self.run_turn_on_locked_slot(req, &slot).await
+    }
+
+    async fn run_turn_on_locked_slot(
+        &self,
+        req: TurnInput<'_>,
+        slot: &SessionSlot,
+    ) -> CoreResult<LoopTurnResult> {
+        let resolved_tenant = if let Some(expected) = req.expected_tenant {
+            let _ = self.verify_session_tenant(req.session_id, expected).await?;
+            Some(normalize_tenant_id(expected))
+        } else {
+            self.persistence
+                .read_header(req.session_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|h| normalize_tenant_id(&h.tenant_id))
         };
-        let result = self.run_locked_turn(req, &slot, &cancel).await;
+        let is_hitl_resolution = matches!(
+            &req.source,
+            MessageSource::Injected { producer } if producer.starts_with("hitl_resolution|")
+        );
+        if !is_hitl_resolution {
+            self.approvals.clear_pending(req.session_id);
+        }
+
+        let cancel = LoopCancellation::new();
+        let _active_guard = ActiveTenantGuard::set(slot, cancel.clone(), resolved_tenant).await;
+
+        let result = self.run_locked_turn(req, slot, &cancel).await;
 
         {
-            *slot.cancel.lock().await = None;
+            let mut cancel_guard = slot.cancel.lock().await;
+            *cancel_guard = None;
+            if let Ok(mut active) = slot.active_tenant.lock() {
+                *active = None;
+            }
         }
         result
     }
@@ -810,12 +1169,60 @@ impl HarnessRuntime {
         preset_id: Option<&str>,
         next_depth: u32,
     ) -> CoreResult<SubagentSpawnOutcome> {
+        self.spawn_subagent_turn_inner(parent_session_id, None, prompt, preset_id, next_depth)
+            .await
+    }
+
+    /// Tenant-fenced subagent spawn verifying `parent_session_id` belongs to
+    /// `expected_tenant` before loading, forking, or creating the child session.
+    /// Does not acquire `parent_session_id`'s slot lock so reentrant in-turn
+    /// `spawn_subagent` tool calls cannot self-deadlock.
+    pub async fn spawn_subagent_turn_for_tenant(
+        &self,
+        parent_session_id: &str,
+        expected_tenant: &str,
+        prompt: &str,
+        preset_id: Option<&str>,
+        next_depth: u32,
+    ) -> CoreResult<SubagentSpawnOutcome> {
+        self.spawn_subagent_turn_inner(
+            parent_session_id,
+            Some(expected_tenant),
+            prompt,
+            preset_id,
+            next_depth,
+        )
+        .await
+    }
+
+    async fn spawn_subagent_turn_inner(
+        &self,
+        parent_session_id: &str,
+        expected_tenant: Option<&str>,
+        prompt: &str,
+        preset_id: Option<&str>,
+        next_depth: u32,
+    ) -> CoreResult<SubagentSpawnOutcome> {
         let child_session_id = format!("sub-{}", &Uuid::new_v4().to_string()[..12]);
         let resolved_preset = preset_id
             .and_then(|id| self.presets.get(id))
             .or_else(|| self.presets.get(&self.config.default_preset_id))
             .map(|p| p.id.clone())
             .unwrap_or_else(|| self.config.default_preset_id.clone());
+
+        let (parent_header, child_expected_tenant) = if let Some(exp) = expected_tenant {
+            let hdr = self.verify_session_tenant(parent_session_id, exp).await?;
+            (Some(hdr), Some(normalize_tenant_id(exp)))
+        } else {
+            let hdr = self
+                .persistence
+                .read_header(parent_session_id)
+                .await
+                .ok()
+                .flatten();
+            let tenant = hdr.as_ref().map(|h| normalize_tenant_id(&h.tenant_id));
+            (hdr, tenant)
+        };
 
         let parent = self.load_session(parent_session_id).await?;
         let last_closed = parent
@@ -825,20 +1232,56 @@ impl HarnessRuntime {
             .map(|idx| idx as u64);
 
         if let Some(boundary) = last_closed {
-            self.fork_session_at(parent_session_id, &child_session_id, Some(boundary))
-                .await?;
+            self.fork_session_at_inner(
+                parent_session_id,
+                &child_session_id,
+                Some(boundary),
+                child_expected_tenant.as_deref(),
+            )
+            .await?;
+        } else if let Some(exp) = expected_tenant {
+            let fresh_parent = self.verify_session_tenant(parent_session_id, exp).await?;
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let child_header = SessionHeader {
+                session_id: child_session_id.clone(),
+                tenant_id: normalize_tenant_id(exp),
+                format_version: 3,
+                parent_session_id: Some(parent_session_id.to_string()),
+                inherited_event_count: 0,
+                agent_preset: Some(resolved_preset.clone()),
+                title: Some(prompt.chars().take(80).collect()),
+                workspace_root: fresh_parent.workspace_root,
+                pinned: false,
+                archived: false,
+                created_at_ms: now_ms,
+                updated_at_ms: now_ms,
+            };
+            if !self
+                .persistence
+                .create_header_if_absent(&child_header)
+                .await?
+            {
+                return Err(CoreError::Storage(format!(
+                    "session_id '{child_session_id}' already exists"
+                )));
+            }
         } else {
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let parent_tenant = child_expected_tenant
+                .clone()
+                .unwrap_or_else(|| "default".to_string());
+            let parent_workspace = parent_header.and_then(|h| h.workspace_root);
             let _ = self
                 .persistence
                 .write_header(&SessionHeader {
                     session_id: child_session_id.clone(),
+                    tenant_id: parent_tenant,
                     format_version: 3,
                     parent_session_id: Some(parent_session_id.to_string()),
                     inherited_event_count: 0,
                     agent_preset: Some(resolved_preset.clone()),
                     title: Some(prompt.chars().take(80).collect()),
-                    workspace_root: None,
+                    workspace_root: parent_workspace,
                     pinned: false,
                     archived: false,
                     created_at_ms: now_ms,
@@ -848,14 +1291,15 @@ impl HarnessRuntime {
         }
 
         let res = self
-            .send_message_at_depth(
-                &child_session_id,
+            .send_message_at_depth(TurnInput {
+                session_id: &child_session_id,
+                expected_tenant: child_expected_tenant.as_deref(),
                 prompt,
-                Some(&resolved_preset),
-                &[],
-                next_depth,
-                MessageSource::User,
-            )
+                preset_id: Some(&resolved_preset),
+                attachment_ids: &[],
+                depth: next_depth,
+                source: MessageSource::User,
+            })
             .await?;
 
         let reason = match res.reason {
@@ -886,12 +1330,41 @@ impl HarnessRuntime {
     ) -> CoreResult<LoopTurnResult> {
         let TurnInput {
             session_id,
+            expected_tenant,
             prompt,
             preset_id,
             attachment_ids,
             depth,
             source,
         } = req;
+        let verified_tenant: Option<String> = if let Some(expected) = expected_tenant {
+            let _ = self.verify_session_tenant(session_id, expected).await?;
+            Some(normalize_tenant_id(expected))
+        } else {
+            None
+        };
+        let broadcast_tenant: Option<String> = if let Some(tenant) = verified_tenant.clone() {
+            Some(tenant)
+        } else {
+            self.persistence
+                .read_header(session_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|h| normalize_tenant_id(&h.tenant_id))
+        };
+        let session_tenant_id = broadcast_tenant
+            .clone()
+            .unwrap_or_else(|| "default".to_string());
+        let tool_principal =
+            crate::event_bridge::session_tool_principal(&session_tenant_id, session_id);
+        let turn_persistence: Arc<dyn SessionPersistencePort> = match verified_tenant.as_deref() {
+            Some(tenant) => Arc::new(TenantScopedPersistence::new(
+                Arc::clone(&self.persistence),
+                tenant,
+            )),
+            None => Arc::clone(&self.persistence),
+        };
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let preset = preset_id
             .and_then(|id| self.presets.get(id))
@@ -929,7 +1402,7 @@ impl HarnessRuntime {
                     generation_digest: &gen_digest,
                 };
                 if let Err(err) =
-                    close_interrupted_compaction(&mut session, self.persistence.as_ref(), req).await
+                    close_interrupted_compaction(&mut session, turn_persistence.as_ref(), req).await
                 {
                     tracing::warn!(
                         session_id = %session_id,
@@ -949,7 +1422,12 @@ impl HarnessRuntime {
             if self.event_bus_only_tools {
                 if let Some(bus) = &self.event_bus {
                     for sec in crate::event_bridge::collect_event_bus_prompt_sections(
-                        bus, session_id, "static", 0, 0,
+                        bus,
+                        session_id,
+                        &tool_principal,
+                        "static",
+                        0,
+                        0,
                     )
                     .await
                     {
@@ -960,28 +1438,66 @@ impl HarnessRuntime {
             } else if let Some(rules_block) = self.project_rules.render_static_section() {
                 static_prompt.push_str(&rules_block);
             }
-            if !static_prompt.trim().is_empty() {
+            let auto_title = if matches!(source, MessageSource::User) && !prompt.trim().is_empty() {
+                Some(prompt.trim().chars().take(80).collect())
+            } else {
+                None
+            };
+            if let Some(expected) = verified_tenant.as_deref() {
+                let hdr = self.verify_session_tenant(session_id, expected).await?;
+                let title_to_set = if hdr
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|t| !t.is_empty())
+                {
+                    None
+                } else {
+                    auto_title
+                };
+                let updated = self
+                    .persistence
+                    .update_session_meta_for_tenant(
+                        session_id,
+                        expected,
+                        &SessionMetaUpdate {
+                            title: title_to_set,
+                            workspace_root: None,
+                            pinned: None,
+                            archived: None,
+                        },
+                        now_ms,
+                    )
+                    .await?;
+                if !updated {
+                    let _ = self.verify_session_tenant(session_id, expected).await?;
+                    return Err(CoreError::Storage(format!(
+                        "session '{session_id}' was deleted"
+                    )));
+                }
+            } else {
                 let existing = self
                     .persistence
                     .read_header(session_id)
                     .await
                     .ok()
                     .flatten();
-                let auto_title =
-                    if matches!(source, MessageSource::User) && !prompt.trim().is_empty() {
-                        Some(prompt.trim().chars().take(80).collect())
-                    } else {
-                        None
-                    };
                 let title = existing
                     .as_ref()
                     .and_then(|h| h.title.clone())
                     .filter(|t| !t.trim().is_empty())
                     .or(auto_title);
+                let existing_tenant = existing
+                    .as_ref()
+                    .map(|h| h.tenant_id.trim())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or("default")
+                    .to_string();
                 let _ = self
                     .persistence
                     .write_header(&SessionHeader {
                         session_id: session_id.to_string(),
+                        tenant_id: existing_tenant,
                         format_version: 3,
                         parent_session_id: existing
                             .as_ref()
@@ -998,6 +1514,8 @@ impl HarnessRuntime {
                         updated_at_ms: now_ms,
                     })
                     .await;
+            }
+            if !static_prompt.trim().is_empty() {
                 session.append(
                     SessionEventPayload::SystemMessage {
                         turn: 0,
@@ -1082,8 +1600,10 @@ impl HarnessRuntime {
             .ok()
             .filter(|w| w.strong_count() > 0)
             .map(|w| {
-                Arc::new(WeakHarnessSubagentRunner { runtime: w.clone() })
-                    as Arc<dyn SubagentRunnerPort>
+                Arc::new(WeakHarnessSubagentRunner {
+                    runtime: w.clone(),
+                    expected_tenant: verified_tenant.clone(),
+                }) as Arc<dyn SubagentRunnerPort>
             });
 
         let coordination = Arc::new(CoordinationTools::new(
@@ -1106,7 +1626,7 @@ impl HarnessRuntime {
                 let event_tools = crate::event_bridge::EventBusToolHost::discover(
                     session_id,
                     bus.clone(),
-                    agistack_runtime::PrincipalContext::system(),
+                    tool_principal.clone(),
                 )
                 .await;
                 for name in event_tools.concurrency_safe_names() {
@@ -1116,9 +1636,10 @@ impl HarnessRuntime {
                 }
                 composite = composite.with_provider(Arc::new(event_tools));
             }
-            composite = composite.with_provider(Arc::new(SessionQueryTools::new(Arc::clone(
-                &self.persistence,
-            ))));
+            composite = composite.with_provider(Arc::new(SessionQueryTools::for_tenant(
+                Arc::clone(&self.persistence),
+                session_tenant_id,
+            )));
         } else {
             for provider in self.all_tool_providers() {
                 composite = composite.with_provider(provider);
@@ -1140,15 +1661,16 @@ impl HarnessRuntime {
                     session_id,
                     self.deliverables.clone(),
                 )))
-                .with_provider(Arc::new(SessionQueryTools::new(Arc::clone(
-                    &self.persistence,
-                ))))
+                .with_provider(Arc::new(SessionQueryTools::for_tenant(
+                    Arc::clone(&self.persistence),
+                    session_tenant_id,
+                )))
                 .with_provider(Arc::clone(&coordination) as Arc<dyn ToolHost>);
             if let Some(bus) = &self.event_bus {
                 let event_tools = crate::event_bridge::EventBusToolHost::discover(
                     session_id,
                     bus.clone(),
-                    agistack_runtime::PrincipalContext::system(),
+                    tool_principal.clone(),
                 )
                 .await;
                 for name in event_tools.concurrency_safe_names() {
@@ -1216,10 +1738,12 @@ impl HarnessRuntime {
             generation_digest: "harness-v2".into(),
         });
 
-        let journal = SyncedSessionJournal::new(Arc::clone(&self.persistence), persisted_len);
+        let journal = SyncedSessionJournal::new(Arc::clone(&turn_persistence), persisted_len);
         let broadcasted_len = Arc::new(AtomicUsize::new(persisted_len));
         let broadcast_hook = BroadcastLoopHook {
             session_id: session_id.to_string(),
+            tenant_id: broadcast_tenant.clone(),
+            tool_principal,
             tx: self.events_tx.clone(),
             journal: journal.clone(),
             broadcasted_len: Arc::clone(&broadcasted_len),
@@ -1282,11 +1806,15 @@ impl HarnessRuntime {
         persisted_len = journal.persisted_len();
         let already_broadcasted = broadcasted_len.swap(session.events().len(), Ordering::SeqCst);
         self.flush_and_broadcast(
-            session_id,
             slot,
             &session,
-            persisted_len,
-            already_broadcasted,
+            FlushBroadcast {
+                session_id,
+                already_persisted: persisted_len,
+                already_broadcasted,
+                expected_tenant: verified_tenant.as_deref(),
+                broadcast_tenant: broadcast_tenant.as_deref(),
+            },
         )
         .await?;
 
@@ -1295,21 +1823,34 @@ impl HarnessRuntime {
 
     async fn flush_and_broadcast(
         &self,
-        session_id: &str,
         slot: &SessionSlot,
         session: &SessionLog,
-        already_persisted: usize,
-        already_broadcasted: usize,
+        ctx: FlushBroadcast<'_>,
     ) -> CoreResult<()> {
         let events = session.events();
-        if already_persisted < events.len() {
-            let delta = &events[already_persisted..];
-            self.persistence.append_events(session_id, delta).await?;
+        if ctx.already_persisted < events.len() {
+            let delta = &events[ctx.already_persisted..];
+            if let Some(expected) = ctx.expected_tenant {
+                self.persistence
+                    .append_events_for_tenant(ctx.session_id, expected, delta)
+                    .await?;
+            } else {
+                self.persistence
+                    .append_events(ctx.session_id, delta)
+                    .await?;
+            }
+        } else if let Some(expected) = ctx.expected_tenant {
+            let _ = self.verify_session_tenant(ctx.session_id, expected).await?;
         }
-        if already_broadcasted < events.len() {
-            for ev in &events[already_broadcasted..] {
+        let stamped_tenant = ctx
+            .expected_tenant
+            .map(normalize_tenant_id)
+            .or_else(|| ctx.broadcast_tenant.map(normalize_tenant_id));
+        if ctx.already_broadcasted < events.len() {
+            for ev in &events[ctx.already_broadcasted..] {
                 let _ = self.events_tx.send(HarnessEvent::SessionEvent {
-                    session_id: session_id.to_string(),
+                    session_id: ctx.session_id.to_string(),
+                    tenant_id: stamped_tenant.clone(),
                     event: ev.clone(),
                 });
             }
@@ -1320,7 +1861,8 @@ impl HarnessRuntime {
         };
         if let Ok(snap) = snap_res {
             let _ = self.events_tx.send(HarnessEvent::Projection {
-                session_id: session_id.to_string(),
+                session_id: ctx.session_id.to_string(),
+                tenant_id: stamped_tenant,
                 snapshot: snap,
             });
         }
@@ -1335,12 +1877,15 @@ fn attach_guardrails(
     timeout_ms: Arc<Volatile<u64>>,
     plans: Option<PlanService>,
     event_bus: Option<agistack_runtime::HostEventBus>,
+    persistence: Arc<dyn SessionPersistencePort>,
 ) {
     if let Some(plan_svc) = plans {
         pipeline.add_pre_policy(Arc::new(PlanModePolicy::new(plan_svc)));
     }
     if let Some(bus) = event_bus {
-        pipeline.add_pre_policy(Arc::new(crate::event_bridge::EventBusToolPolicy::new(bus)));
+        pipeline.add_pre_policy(Arc::new(
+            crate::event_bridge::EventBusToolPolicy::with_persistence(bus, persistence),
+        ));
     }
     pipeline.add_pre_policy(Arc::new(PermissionPresetPolicy::new(preset, approvals)));
     pipeline.add_around_middleware(Arc::new(TimeoutAroundMiddleware::new(timeout_ms)));

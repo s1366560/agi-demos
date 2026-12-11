@@ -51,24 +51,77 @@ pub async fn ws_handler(
 
 const WS_OUTBOX_CAPACITY: usize = 512;
 const WS_PING_INTERVAL_SECS: u64 = 25;
+const AGENT_READ_PERM: &str = "agistack.agent-runtime:read";
 const AGENT_WRITE_PERM: &str = "agistack.agent-runtime:write";
 
-fn require_ws_write_perm(
+fn require_ws_perm(
     state: &ApiState,
     principal: &PrincipalContext,
+    permission: &str,
     out_tx: &tokio::sync::mpsc::Sender<ServerWireFrame>,
 ) -> bool {
+    if principal.is_platform_superadmin() {
+        return true;
+    }
     if let Err(reason) = state
         .kernel
         .permissions()
-        .check_principal_permission(principal, AGENT_WRITE_PERM)
+        .check_principal_permission(principal, permission)
     {
         let _ = out_tx.try_send(ServerWireFrame::Error {
-            message: format!("forbidden ({AGENT_WRITE_PERM}): {reason}"),
+            message: format!("forbidden ({permission}): {reason}"),
         });
         return false;
     }
     true
+}
+
+fn validate_ws_session_id(raw: &str, out_tx: &tokio::sync::mpsc::Sender<ServerWireFrame>) -> bool {
+    if raw.is_empty() || raw != raw.trim() || raw.chars().any(char::is_control) {
+        let _ = out_tx.try_send(ServerWireFrame::Error {
+            message: "session_id must not be empty, contain control characters, or have leading/trailing whitespace".to_string(),
+        });
+        return false;
+    }
+    true
+}
+
+async fn subscribe_session(
+    state: &ApiState,
+    principal: &PrincipalContext,
+    subscribed: &Arc<Mutex<BTreeSet<String>>>,
+    out_tx: &tokio::sync::mpsc::Sender<ServerWireFrame>,
+    session_id: String,
+) {
+    if !validate_ws_session_id(&session_id, out_tx) {
+        return;
+    }
+    if !require_ws_perm(state, principal, AGENT_READ_PERM, out_tx) {
+        return;
+    }
+    match state
+        .kernel
+        .events()
+        .request(EventEnvelope::new(
+            "agent.command.snapshot",
+            "host.ws",
+            principal,
+            json!({ "session_id": session_id }),
+        ))
+        .await
+    {
+        Ok(val) => {
+            subscribed.lock().await.insert(session_id);
+            if let Ok(frame) = serde_json::from_value::<ServerWireFrame>(val) {
+                let _ = out_tx.try_send(frame);
+            }
+        }
+        Err(err) => {
+            let _ = out_tx.try_send(ServerWireFrame::Error {
+                message: err.to_string(),
+            });
+        }
+    }
 }
 
 async fn handle_socket(
@@ -79,9 +132,6 @@ async fn handle_socket(
 ) {
     let (mut sender, mut receiver) = socket.split();
     let subscribed = Arc::new(Mutex::new(BTreeSet::<String>::new()));
-    if let Some(sid) = initial_session {
-        subscribed.lock().await.insert(sid);
-    }
 
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<ServerWireFrame>(WS_OUTBOX_CAPACITY);
     let writer_task = tokio::spawn(async move {
@@ -107,16 +157,22 @@ async fn handle_socket(
         }
     });
 
-    // Subscribe on HostEventBus strictly scoped to this principal's tenant_id.
+    // Subscribe on HostEventBus strictly scoped to this principal's tenant_id
+    // (platform superadmins observe "*" gated by explicit authorized `subscribed` IDs).
     let conn_effects = EffectStack::new();
     {
         let sub_for_events = Arc::clone(&subscribed);
         let tx_for_events = out_tx.clone();
         let require_explicit_sub = state.require_auth;
+        let tenant_scope = if principal.is_platform_superadmin() {
+            "*".to_string()
+        } else {
+            principal.tenant_id.clone()
+        };
         state.kernel.events().subscribe(
             "host.ws",
             "wire.*",
-            principal.tenant_id.clone(),
+            tenant_scope,
             Arc::new(move |env: EventEnvelope| {
                 let sub = Arc::clone(&sub_for_events);
                 let tx = tx_for_events.clone();
@@ -155,6 +211,10 @@ async fn handle_socket(
         );
     }
 
+    if let Some(sid) = initial_session {
+        subscribe_session(&state, &principal, &subscribed, &out_tx, sid).await;
+    }
+
     while let Some(Ok(msg)) = receiver.next().await {
         let Message::Text(text) = msg else {
             continue;
@@ -171,22 +231,7 @@ async fn handle_socket(
 
         match cmd {
             ClientWireCommand::Subscribe { session_id } => {
-                subscribed.lock().await.insert(session_id.clone());
-                let res = state
-                    .kernel
-                    .events()
-                    .request(EventEnvelope::new(
-                        "agent.command.snapshot",
-                        "host.ws",
-                        &principal,
-                        json!({ "session_id": session_id }),
-                    ))
-                    .await;
-                if let Ok(val) = res {
-                    if let Ok(frame) = serde_json::from_value::<ServerWireFrame>(val) {
-                        let _ = out_tx.try_send(frame);
-                    }
-                }
+                subscribe_session(&state, &principal, &subscribed, &out_tx, session_id).await;
             }
             ClientWireCommand::SendMessage {
                 session_id,
@@ -194,7 +239,26 @@ async fn handle_socket(
                 preset_id,
                 attachment_ids,
             } => {
-                if !require_ws_write_perm(&state, &principal, &out_tx) {
+                if !validate_ws_session_id(&session_id, &out_tx) {
+                    continue;
+                }
+                if !require_ws_perm(&state, &principal, AGENT_WRITE_PERM, &out_tx) {
+                    continue;
+                }
+                if let Err(err) = state
+                    .kernel
+                    .events()
+                    .request(EventEnvelope::new(
+                        "agent.command.authorize",
+                        "host.ws",
+                        &principal,
+                        json!({ "session_id": session_id, "create_if_missing": true }),
+                    ))
+                    .await
+                {
+                    let _ = out_tx.try_send(ServerWireFrame::Error {
+                        message: err.to_string(),
+                    });
                     continue;
                 }
                 subscribed.lock().await.insert(session_id.clone());
@@ -226,7 +290,10 @@ async fn handle_socket(
                 session_id,
                 message,
             } => {
-                if !require_ws_write_perm(&state, &principal, &out_tx) {
+                if !validate_ws_session_id(&session_id, &out_tx) {
+                    continue;
+                }
+                if !require_ws_perm(&state, &principal, AGENT_WRITE_PERM, &out_tx) {
                     continue;
                 }
                 if let Err(err) = state
@@ -246,10 +313,13 @@ async fn handle_socket(
                 }
             }
             ClientWireCommand::Cancel { session_id } => {
-                if !require_ws_write_perm(&state, &principal, &out_tx) {
+                if !validate_ws_session_id(&session_id, &out_tx) {
                     continue;
                 }
-                let _ = state
+                if !require_ws_perm(&state, &principal, AGENT_WRITE_PERM, &out_tx) {
+                    continue;
+                }
+                if let Err(err) = state
                     .kernel
                     .events()
                     .request(EventEnvelope::new(
@@ -258,7 +328,12 @@ async fn handle_socket(
                         &principal,
                         json!({ "session_id": session_id }),
                     ))
-                    .await;
+                    .await
+                {
+                    let _ = out_tx.try_send(ServerWireFrame::Error {
+                        message: err.to_string(),
+                    });
+                }
             }
             ClientWireCommand::ResolveApproval {
                 session_id,
@@ -266,7 +341,26 @@ async fn handle_socket(
                 decision,
                 text,
             } => {
-                if !require_ws_write_perm(&state, &principal, &out_tx) {
+                if !validate_ws_session_id(&session_id, &out_tx) {
+                    continue;
+                }
+                if !require_ws_perm(&state, &principal, AGENT_WRITE_PERM, &out_tx) {
+                    continue;
+                }
+                if let Err(err) = state
+                    .kernel
+                    .events()
+                    .request(EventEnvelope::new(
+                        "agent.command.authorize",
+                        "host.ws",
+                        &principal,
+                        json!({ "session_id": session_id, "create_if_missing": false }),
+                    ))
+                    .await
+                {
+                    let _ = out_tx.try_send(ServerWireFrame::Error {
+                        message: err.to_string(),
+                    });
                     continue;
                 }
                 subscribed.lock().await.insert(session_id.clone());

@@ -39,14 +39,20 @@ use crate::subagent_tools::CoordinationTools;
 pub enum HarnessEvent {
     SessionEvent {
         session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tenant_id: Option<String>,
         event: SessionEventEnvelope,
     },
     StreamFrame {
         session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tenant_id: Option<String>,
         frame: AssistantStreamFrame,
     },
     Projection {
         session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tenant_id: Option<String>,
         snapshot: SessionProjectionsSnapshot,
     },
 }
@@ -112,6 +118,7 @@ impl Default for HarnessConfig {
 pub(crate) struct SessionSlot {
     pub lock: Arc<Mutex<()>>,
     pub cancel: Arc<Mutex<Option<LoopCancellation>>>,
+    pub active_tenant: Arc<std::sync::Mutex<Option<String>>>,
     pub last_reminder_hash: Arc<Mutex<Option<String>>>,
     pub pending_steers: Arc<Mutex<Vec<QueuedInput>>>,
     pub token_meter: Arc<AnchoredTokenMeter>,
@@ -123,6 +130,7 @@ impl SessionSlot {
         Self {
             lock: Arc::new(Mutex::new(())),
             cancel: Arc::new(Mutex::new(None)),
+            active_tenant: Arc::new(std::sync::Mutex::new(None)),
             last_reminder_hash: Arc::new(Mutex::new(None)),
             pending_steers: Arc::new(Mutex::new(Vec::new())),
             token_meter: Arc::new(AnchoredTokenMeter::new()),
@@ -133,6 +141,8 @@ impl SessionSlot {
 
 pub(crate) struct BroadcastLoopHook {
     pub session_id: String,
+    pub tenant_id: Option<String>,
+    pub tool_principal: agistack_runtime::PrincipalContext,
     pub tx: broadcast::Sender<HarnessEvent>,
     pub journal: SyncedSessionJournal,
     pub broadcasted_len: Arc<AtomicUsize>,
@@ -188,6 +198,7 @@ impl LoopHookPort for BroadcastLoopHook {
                     crate::event_bridge::collect_event_bus_prompt_sections(
                         bus,
                         &self.session_id,
+                        &self.tool_principal,
                         "runtime_reminder",
                         turn,
                         step,
@@ -219,6 +230,7 @@ impl LoopHookPort for BroadcastLoopHook {
                     crate::event_bridge::collect_event_bus_prompt_sections(
                         bus,
                         &self.session_id,
+                        &self.tool_principal,
                         "runtime_reminder",
                         turn,
                         step,
@@ -302,6 +314,7 @@ impl LoopHookPort for BroadcastLoopHook {
     fn on_stream_frame(&self, frame: &AssistantStreamFrame) {
         let _ = self.tx.send(HarnessEvent::StreamFrame {
             session_id: self.session_id.clone(),
+            tenant_id: self.tenant_id.clone(),
             frame: frame.clone(),
         });
     }
@@ -329,6 +342,7 @@ impl LoopHookPort for BroadcastLoopHook {
             for ev in &events[prev..] {
                 let _ = self.tx.send(HarnessEvent::SessionEvent {
                     session_id: self.session_id.clone(),
+                    tenant_id: self.tenant_id.clone(),
                     event: ev.clone(),
                 });
             }
@@ -339,6 +353,7 @@ impl LoopHookPort for BroadcastLoopHook {
             if let Ok(snap) = snap_res {
                 let _ = self.tx.send(HarnessEvent::Projection {
                     session_id: self.session_id.clone(),
+                    tenant_id: self.tenant_id.clone(),
                     snapshot: snap,
                 });
             }

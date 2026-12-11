@@ -4,27 +4,37 @@
 //! reminder, tools, isolated routes `/api/v1/p/agistack.orchestration/*`, and
 //! self-contained `schedules` UI view declaration.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
-use agistack_core::ports::{SchedulePort, ToolHost};
+use agistack_core::ports::ToolHost;
 use agistack_harness::event_contracts::{
-    tool_invoke_topic, TOPIC_AGENT_CMD_SEND, TOPIC_PROMPT_ASSEMBLE, TOPIC_SCHEDULE_FIRED,
-    TOPIC_TOOLS_CATALOG,
+    tool_invoke_topic, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_SEND,
+    TOPIC_AGENT_SESSION_DELETED, TOPIC_PROMPT_ASSEMBLE, TOPIC_SCHEDULE_FIRED, TOPIC_TOOLS_CATALOG,
 };
 use agistack_harness::{
     GoalService, JobsService, OrchestrationTools, SchedulePersistencePort, ScheduleService,
-    StatePersistencePort,
+    SessionGoal, StatePersistencePort,
 };
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, EventPublishSpec,
-    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec,
-    PluginUiRenderer, PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeError,
-    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    EventSubscribeSpec, PluginHttpRequest, PluginHttpResponse, PluginManifestV2, PluginRouteSpec,
+    PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec, RouteAuthMode,
+    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use tokio::sync::Mutex;
+
+use super::agent_runtime::AGENT_RUNTIME_PLUGIN_ID;
+use super::agent_runtime_auth::{
+    authorize_session_via_bus, normalize_tenant_id, validate_session_id,
+};
+use super::orchestration_schedules::{
+    handle_create_schedule, handle_delete_schedule, handle_list_schedules, handle_schedule_tool,
+    hydrate_schedule_owners, purge_session_schedules, spawn_scheduler_loop, ScheduleOwnersMap,
+};
 
 pub const PLUGIN_ID: &str = "agistack.orchestration";
 
@@ -37,10 +47,12 @@ const ORCHESTRATION_TOOLS: &[&str] = &[
     "schedule_cancel",
 ];
 
+#[derive(Clone)]
 pub struct OrchestrationPlugin {
     goals: GoalService,
     jobs: JobsService,
     schedules: ScheduleService,
+    schedule_owners: ScheduleOwnersMap,
 }
 
 impl OrchestrationPlugin {
@@ -52,14 +64,14 @@ impl OrchestrationPlugin {
         if let Some(st) = state_store {
             let _ = goals.attach_persistence(st);
         }
-        let schedules = match schedule_store {
-            Some(store) => ScheduleService::with_persistence(store).unwrap_or_default(),
-            None => ScheduleService::new(),
-        };
+        let schedules = schedule_store
+            .and_then(|store| ScheduleService::with_persistence(store).ok())
+            .unwrap_or_default();
         Self {
             goals,
             jobs: JobsService::new(),
             schedules,
+            schedule_owners: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -82,7 +94,10 @@ impl OrchestrationPlugin {
             format!("event:intercept:{TOPIC_TOOLS_CATALOG}"),
             "event:handle:tools.invoke.*".into(),
             format!("event:publish:{TOPIC_SCHEDULE_FIRED}"),
+            format!("event:subscribe:{TOPIC_AGENT_SESSION_DELETED}"),
+            format!("event:request:{TOPIC_AGENT_CMD_AUTHORIZE}"),
             format!("event:request:{TOPIC_AGENT_CMD_SEND}"),
+            "storage:kv:self".into(),
             "route:register:/schedules*".into(),
             "route:register:/goals*".into(),
             "route:register:/jobs*".into(),
@@ -92,23 +107,24 @@ impl OrchestrationPlugin {
             DeclaredPermission {
                 id: format!("{PLUGIN_ID}:read"),
                 description: "View schedules, jobs, and session goals".into(),
-                default_roles: vec![
-                    "owner".into(),
-                    "admin".into(),
-                    "member".into(),
-                    "viewer".into(),
-                ],
+                default_roles: ["owner", "admin", "member", "viewer"]
+                    .map(str::to_string)
+                    .to_vec(),
             },
             DeclaredPermission {
                 id: format!("{PLUGIN_ID}:write"),
                 description: "Create or cancel schedules and session goals".into(),
-                default_roles: vec!["owner".into(), "admin".into(), "member".into()],
+                default_roles: ["owner", "admin", "member"].map(str::to_string).to_vec(),
             },
         ];
         m.events.publishes = vec![EventPublishSpec {
             topic: TOPIC_SCHEDULE_FIRED.into(),
             description: "Emitted whenever a civil-time schedule triggers".into(),
             payload_schema: None,
+        }];
+        m.events.subscribes = vec![EventSubscribeSpec {
+            topic: TOPIC_AGENT_SESSION_DELETED.into(),
+            description: "Evict session goals, jobs, and scoped schedules on session delete".into(),
         }];
         m.events.intercepts = vec![
             EventInterceptSpec {
@@ -130,52 +146,31 @@ impl OrchestrationPlugin {
                 output_schema: None,
             });
         }
+        let route = |method: &str, path: &str, perm: &str, desc: &str| PluginRouteSpec {
+            method: method.into(),
+            path: path.into(),
+            auth: RouteAuthMode::Required,
+            permission: Some(format!("{PLUGIN_ID}:{perm}")),
+            description: desc.into(),
+            request_schema: None,
+            response_schema: None,
+        };
         m.routes = vec![
-            PluginRouteSpec {
-                method: "GET".into(),
-                path: "/schedules".into(),
-                auth: RouteAuthMode::Required,
-                permission: Some(format!("{PLUGIN_ID}:read")),
-                description: "List scheduled triggers".into(),
-                request_schema: None,
-                response_schema: None,
-            },
-            PluginRouteSpec {
-                method: "POST".into(),
-                path: "/schedules".into(),
-                auth: RouteAuthMode::Required,
-                permission: Some(format!("{PLUGIN_ID}:write")),
-                description: "Create a civil-time schedule".into(),
-                request_schema: None,
-                response_schema: None,
-            },
-            PluginRouteSpec {
-                method: "DELETE".into(),
-                path: "/schedules/{id}".into(),
-                auth: RouteAuthMode::Required,
-                permission: Some(format!("{PLUGIN_ID}:write")),
-                description: "Cancel a schedule".into(),
-                request_schema: None,
-                response_schema: None,
-            },
-            PluginRouteSpec {
-                method: "GET".into(),
-                path: "/jobs".into(),
-                auth: RouteAuthMode::Required,
-                permission: Some(format!("{PLUGIN_ID}:read")),
-                description: "List background jobs".into(),
-                request_schema: None,
-                response_schema: None,
-            },
-            PluginRouteSpec {
-                method: "GET".into(),
-                path: "/goals/{session_id}".into(),
-                auth: RouteAuthMode::Required,
-                permission: Some(format!("{PLUGIN_ID}:read")),
-                description: "Read active goal for session".into(),
-                request_schema: None,
-                response_schema: None,
-            },
+            route("GET", "/schedules", "read", "List scheduled triggers"),
+            route(
+                "POST",
+                "/schedules",
+                "write",
+                "Create a civil-time schedule",
+            ),
+            route("DELETE", "/schedules/{id}", "write", "Cancel a schedule"),
+            route("GET", "/jobs", "read", "List background jobs"),
+            route(
+                "GET",
+                "/goals/{session_id}",
+                "read",
+                "Read active goal for session",
+            ),
         ];
         m.settings.schema = Some(json!({
             "type": "object",
@@ -198,12 +193,9 @@ impl OrchestrationPlugin {
         m.ui.commands.push(PluginUiCommandSpec {
             id: "open-schedules".into(),
             title: "Open Schedules & Jobs".into(),
-            keywords: vec![
-                "cron".into(),
-                "schedule".into(),
-                "timer".into(),
-                "jobs".into(),
-            ],
+            keywords: ["cron", "schedule", "timer", "jobs"]
+                .map(str::to_string)
+                .to_vec(),
             view_id: Some(format!("{PLUGIN_ID}:schedules")),
             event_topic: None,
         });
@@ -218,6 +210,8 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        hydrate_schedule_owners(&self.schedules, &self.schedule_owners, host).await;
+
         // 1. Advertise tools on `tools.catalog`.
         let sample = OrchestrationTools::new(
             "__schema__",
@@ -263,17 +257,11 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
 
         // 2. Handle tool invocations via Host Event Bus.
         for tool_name in ORCHESTRATION_TOOLS {
-            let goals = self.goals.clone();
-            let jobs = self.jobs.clone();
-            let schedules = self.schedules.clone();
-            let tname = tool_name.to_string();
+            let (plugin, host_c, tname) = (self.clone(), host.clone(), tool_name.to_string());
             host.events_handle(
                 tool_invoke_topic(tool_name),
                 Arc::new(move |env| {
-                    let g = goals.clone();
-                    let j = jobs.clone();
-                    let s = schedules.clone();
-                    let name = tname.clone();
+                    let (p, h, name) = (plugin.clone(), host_c.clone(), tname.clone());
                     Box::pin(async move {
                         let sid = env
                             .payload
@@ -285,13 +273,64 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
                             .get("arguments")
                             .cloned()
                             .unwrap_or_else(|| json!({}));
-                        let raw = serde_json::to_string(&args)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        let th = OrchestrationTools::new(sid, g, j, s);
-                        let out = th
-                            .call(&name, &raw)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        let out = if matches!(
+                            name.as_str(),
+                            "schedule_create" | "schedule_list" | "schedule_cancel"
+                        ) {
+                            handle_schedule_tool(
+                                &p.schedules,
+                                &p.schedule_owners,
+                                &h,
+                                &env,
+                                &name,
+                                sid,
+                                args,
+                            )
+                            .await?
+                        } else if !env.caller_superadmin && name == "goal_set" {
+                            let title = args
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| RuntimeError::Other("missing title".into()))?
+                                .to_string();
+                            let acceptance_criteria = args
+                                .get("acceptance_criteria")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let goal = SessionGoal {
+                                title,
+                                acceptance_criteria,
+                                updated_at_ms: chrono::Utc::now().timestamp_millis(),
+                            };
+                            let caller_tenant = normalize_tenant_id(&env.tenant_id);
+                            let written = p
+                                .goals
+                                .set_goal_for_tenant(sid, &caller_tenant, goal.clone())
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                            if !written {
+                                return Err(RuntimeError::PermissionDenied {
+                                    plugin: PLUGIN_ID.to_string(),
+                                    capability: format!("{PLUGIN_ID}:write"),
+                                    reason: format!(
+                                        "session '{sid}' deleted or not owned by caller tenant"
+                                    ),
+                                });
+                            }
+                            serde_json::to_string(&goal).unwrap_or_default()
+                        } else {
+                            let raw = serde_json::to_string(&args)
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                            OrchestrationTools::new(sid, p.goals, p.jobs, p.schedules)
+                                .call(&name, &raw)
+                                .await
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?
+                        };
                         Ok(json!({ "output": out }))
                     })
                 }),
@@ -299,190 +338,189 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
         }
 
         // 3. Intercept `prompt.assemble` to inject active session Goal.
-        {
-            let goals = self.goals.clone();
-            host.events_intercept(
-                TOPIC_PROMPT_ASSEMBLE,
-                30,
-                Arc::new(move |mut env, next| {
-                    let g = goals.clone();
-                    Box::pin(async move {
-                        if env.payload.get("phase").and_then(Value::as_str)
-                            == Some("runtime_reminder")
-                        {
-                            let sid = env
+        let goals_prompt = self.goals.clone();
+        host.events_intercept(
+            TOPIC_PROMPT_ASSEMBLE,
+            30,
+            Arc::new(move |mut env, next| {
+                let g = goals_prompt.clone();
+                Box::pin(async move {
+                    if env.payload.get("phase").and_then(Value::as_str) == Some("runtime_reminder")
+                    {
+                        let sid = env
+                            .payload
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if let Some(goal) = g.get_goal(sid) {
+                            let mut sections = env
                                 .payload
-                                .get("session_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            if let Some(goal) = g.get_goal(sid) {
-                                let mut sections = env
-                                    .payload
-                                    .get("sections")
-                                    .and_then(Value::as_array)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                sections.push(Value::String(format!(
-                                    "Active Goal: {}\nAcceptance Criteria: {}",
-                                    goal.title,
-                                    goal.acceptance_criteria.join("; ")
-                                )));
-                                env.payload["sections"] = Value::Array(sections);
-                            }
-                        }
-                        next(env).await
-                    })
-                }),
-            )?;
-        }
-
-        // 4. Spawn background scheduler loop owned strictly by this plugin's EffectStack!
-        {
-            let schedules = self.schedules.clone();
-            let host_bg = host.clone();
-            let interval_secs = host
-                .settings_get()
-                .get("poll_interval_secs")
-                .and_then(Value::as_u64)
-                .unwrap_or(1)
-                .clamp(1, 300);
-            let handle = tokio::spawn(async move {
-                let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
-                loop {
-                    ticker.tick().await;
-                    let now_ms = chrono::Utc::now().timestamp_millis();
-                    let due = schedules.due_schedules(now_ms);
-                    for item in due {
-                        if schedules.mark_fired(&item.id, now_ms).is_none() {
-                            continue;
-                        }
-                        let principal = PrincipalContext::system();
-                        let _ = host_bg
-                            .events_publish(
-                                &principal,
-                                TOPIC_SCHEDULE_FIRED,
-                                json!({
-                                    "schedule_id": item.id,
-                                    "session_id": item.scope_id,
-                                    "title": item.title,
-                                }),
-                            )
-                            .await;
-                        if !item.prompt.trim().is_empty() {
-                            let sid = if item.scope_id.is_empty() {
-                                format!("sched-{}", item.id)
-                            } else {
-                                item.scope_id.clone()
-                            };
-                            let prompt =
-                                format!("[Scheduled Trigger: {}]\n{}", item.title, item.prompt);
-                            let _ = host_bg
-                                .events_request(
-                                    &principal,
-                                    TOPIC_AGENT_CMD_SEND,
-                                    json!({ "session_id": sid, "message": prompt }),
-                                )
-                                .await;
+                                .get("sections")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            sections.push(Value::String(format!(
+                                "Active Goal: {}\nAcceptance Criteria: {}",
+                                goal.title,
+                                goal.acceptance_criteria.join("; ")
+                            )));
+                            env.payload["sections"] = Value::Array(sections);
                         }
                     }
-                }
-            });
-            host.on_dispose_sync(move || {
-                handle.abort();
-            });
-        }
+                    next(env).await
+                })
+            }),
+        )?;
+
+        // 3b. Evict per-session goals, jobs, and session-scoped schedules on session delete.
+        let (plugin_del, host_del) = (self.clone(), host.clone());
+        host.events_subscribe(
+            TOPIC_AGENT_SESSION_DELETED,
+            "*",
+            Arc::new(move |env| {
+                let (p, h) = (plugin_del.clone(), host_del.clone());
+                Box::pin(async move {
+                    if env.source_plugin != AGENT_RUNTIME_PLUGIN_ID {
+                        return;
+                    }
+                    let Some(sid) = env
+                        .payload
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .filter(|v| !v.is_empty())
+                    else {
+                        return;
+                    };
+                    let deleted_tenant = normalize_tenant_id(
+                        env.payload
+                            .get("tenant_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&env.tenant_id),
+                    );
+                    p.goals.clear_goal(sid);
+                    p.jobs.clear_session(sid);
+                    purge_session_schedules(
+                        &p.schedules,
+                        &p.schedule_owners,
+                        &h,
+                        sid,
+                        &deleted_tenant,
+                    )
+                    .await;
+                })
+            }),
+        )?;
+
+        // 4. Spawn background scheduler loop owned strictly by this plugin's EffectStack!
+        spawn_scheduler_loop(
+            self.schedules.clone(),
+            Arc::clone(&self.schedule_owners),
+            host,
+        );
 
         // 5. Register isolated HTTP routes `/api/v1/p/agistack.orchestration/*`.
+        self.register_routes(host)?;
+        Ok(())
+    }
+}
+
+impl OrchestrationPlugin {
+    async fn handle_list_jobs(
+        self,
+        host: ScopedHostApi,
+        req: PluginHttpRequest,
+    ) -> PluginHttpResponse {
+        let sid = if req.principal.is_platform_superadmin() {
+            match req.query_param("session_id") {
+                Some(raw) => match validate_session_id(raw) {
+                    Ok(v) => v,
+                    Err(e) => return e.into_http_response(),
+                },
+                None => "default",
+            }
+        } else {
+            let Some(raw) = req.query_param("session_id") else {
+                return PluginHttpResponse::error(400, "session_id query parameter is required");
+            };
+            if let Err(resp) = authorize_session_via_bus(&host, &req.principal, raw).await {
+                return resp;
+            }
+            raw
+        };
+        PluginHttpResponse::ok_json(&self.jobs.list_for_session(sid))
+    }
+
+    async fn handle_get_goal(
+        self,
+        host: ScopedHostApi,
+        req: PluginHttpRequest,
+    ) -> PluginHttpResponse {
+        let sid = req.param("session_id").unwrap_or("");
+        if let Err(resp) = authorize_session_via_bus(&host, &req.principal, sid).await {
+            return resp;
+        }
+        PluginHttpResponse::ok_json(&self.goals.get_goal(sid))
+    }
+
+    fn register_routes(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         {
-            let schedules = self.schedules.clone();
+            let (sc, ow, h) = (
+                self.schedules.clone(),
+                Arc::clone(&self.schedule_owners),
+                host.clone(),
+            );
             host.routes_register(
                 "GET",
                 "/schedules",
-                route_handler(move |req| {
-                    let s = schedules.clone();
-                    async move {
-                        let scope = req.query_param("scope").unwrap_or("default");
-                        match s.list_schedules(scope).await {
-                            Ok(list) => PluginHttpResponse::ok_json(&list),
-                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
-                        }
-                    }
+                route_handler(move |r| {
+                    handle_list_schedules(sc.clone(), Arc::clone(&ow), h.clone(), r)
                 }),
             )?;
         }
         {
-            let schedules = self.schedules.clone();
+            let (sc, ow, h) = (
+                self.schedules.clone(),
+                Arc::clone(&self.schedule_owners),
+                host.clone(),
+            );
             host.routes_register(
                 "POST",
                 "/schedules",
-                route_handler(move |req| {
-                    let s = schedules.clone();
-                    async move {
-                        let body = match req.json_value() {
-                            Ok(v) => v,
-                            Err(e) => return PluginHttpResponse::error(400, e),
-                        };
-                        let scope = body
-                            .get("scope_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&req.principal.tenant_id)
-                            .to_string();
-                        match s.create_schedule(&scope, body).await {
-                            Ok(created) => PluginHttpResponse::ok_json(&created),
-                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
-                        }
-                    }
+                route_handler(move |r| {
+                    handle_create_schedule(sc.clone(), Arc::clone(&ow), h.clone(), r)
                 }),
             )?;
         }
         {
-            let schedules = self.schedules.clone();
+            let (sc, ow, h) = (
+                self.schedules.clone(),
+                Arc::clone(&self.schedule_owners),
+                host.clone(),
+            );
             host.routes_register(
                 "DELETE",
                 "/schedules/{id}",
-                route_handler(move |req| {
-                    let s = schedules.clone();
-                    async move {
-                        let id = req.param("id").unwrap_or("");
-                        match s.cancel_schedule(&req.principal.tenant_id, id).await {
-                            Ok(cancelled) => PluginHttpResponse::ok_json(
-                                &json!({ "id": id, "cancelled": cancelled }),
-                            ),
-                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
-                        }
-                    }
+                route_handler(move |r| {
+                    handle_delete_schedule(sc.clone(), Arc::clone(&ow), h.clone(), r)
                 }),
             )?;
         }
         {
-            let jobs = self.jobs.clone();
+            let (pl, h) = (self.clone(), host.clone());
             host.routes_register(
                 "GET",
                 "/jobs",
-                route_handler(move |req| {
-                    let j = jobs.clone();
-                    async move {
-                        let sid = req.query_param("session_id").unwrap_or("default");
-                        PluginHttpResponse::ok_json(&j.list_for_session(sid))
-                    }
-                }),
+                route_handler(move |r| pl.clone().handle_list_jobs(h.clone(), r)),
             )?;
         }
         {
-            let goals = self.goals.clone();
+            let (pl, h) = (self.clone(), host.clone());
             host.routes_register(
                 "GET",
                 "/goals/{session_id}",
-                route_handler(move |req| {
-                    let g = goals.clone();
-                    async move {
-                        let sid = req.param("session_id").unwrap_or("default");
-                        PluginHttpResponse::ok_json(&g.get_goal(sid))
-                    }
-                }),
+                route_handler(move |r| pl.clone().handle_get_goal(h.clone(), r)),
             )?;
         }
-
         Ok(())
     }
 }
@@ -490,6 +528,7 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
 pub struct OrchestrationFactory {
     state_store: Option<Arc<dyn StatePersistencePort>>,
     schedule_store: Option<Arc<dyn SchedulePersistencePort>>,
+    jobs: JobsService,
 }
 
 impl OrchestrationFactory {
@@ -500,7 +539,13 @@ impl OrchestrationFactory {
         Self {
             state_store,
             schedule_store,
+            jobs: JobsService::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn jobs(&self) -> JobsService {
+        self.jobs.clone()
     }
 }
 
@@ -509,9 +554,9 @@ impl PluginFactory for OrchestrationFactory {
         OrchestrationPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(OrchestrationPlugin::new(
-            self.state_store.clone(),
-            self.schedule_store.clone(),
-        ))
+        let mut plugin =
+            OrchestrationPlugin::new(self.state_store.clone(), self.schedule_store.clone());
+        plugin.jobs = self.jobs.clone();
+        Arc::new(plugin)
     }
 }

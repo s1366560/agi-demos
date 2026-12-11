@@ -190,8 +190,8 @@ impl TenantUserStore {
         if clean_email.is_empty() || !clean_email.contains('@') {
             return Err("valid email is required".into());
         }
-        if password.len() < 4 {
-            return Err("password must be at least 4 characters".into());
+        if password.trim().len() < 4 {
+            return Err("password must contain at least 4 non-whitespace characters".into());
         }
         let tenant = self.ensure_tenant(tenant_id, tenant_id)?;
         let password_hash = hash_password(password).map_err(|e| format!("hash password: {e}"))?;
@@ -235,14 +235,15 @@ impl TenantUserStore {
         ))
     }
 
-    /// Explicitly bootstrap the initial owner account when the identity store is empty.
-    /// Returns `Ok(true)` if a new owner account was created, `Ok(false)` if users already exist.
-    pub fn bootstrap_owner_if_empty(
+    /// Explicitly bootstrap the initial administrative account when the identity store is empty.
+    /// Returns `Ok(true)` if a new account was created, `Ok(false)` if users already exist.
+    pub fn bootstrap_admin_if_empty(
         &self,
         email: &str,
         display_name: &str,
         password: &str,
         tenant_id: &str,
+        role: TenantRole,
     ) -> Result<bool, String> {
         let existing_count: i64 = {
             let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
@@ -252,8 +253,38 @@ impl TenantUserStore {
         if existing_count > 0 {
             return Ok(false);
         }
-        let _ = self.create_user(email, display_name, password, tenant_id, TenantRole::Owner)?;
+        let _ = self.create_user(email, display_name, password, tenant_id, role)?;
         Ok(true)
+    }
+
+    /// Explicitly bootstrap the initial platform superadmin account when the identity store is empty.
+    /// Returns `Ok(true)` if a new superadmin account was created, `Ok(false)` if users already exist.
+    pub fn bootstrap_superadmin_if_empty(
+        &self,
+        email: &str,
+        display_name: &str,
+        password: &str,
+        tenant_id: &str,
+    ) -> Result<bool, String> {
+        self.bootstrap_admin_if_empty(
+            email,
+            display_name,
+            password,
+            tenant_id,
+            TenantRole::Superadmin,
+        )
+    }
+
+    /// Explicitly bootstrap the initial owner account when the identity store is empty.
+    /// Returns `Ok(true)` if a new owner account was created, `Ok(false)` if users already exist.
+    pub fn bootstrap_owner_if_empty(
+        &self,
+        email: &str,
+        display_name: &str,
+        password: &str,
+        tenant_id: &str,
+    ) -> Result<bool, String> {
+        self.bootstrap_admin_if_empty(email, display_name, password, tenant_id, TenantRole::Owner)
     }
 
     /// Authenticate an existing user by email & password (strictly fail-closed).
@@ -405,6 +436,36 @@ impl TenantUserStore {
             role,
             created_at_ms: now,
         })
+    }
+
+    pub fn get_membership_role(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+    ) -> Result<Option<TenantRole>, String> {
+        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let role_str: Option<String> = conn
+            .query_row(
+                "SELECT role FROM host_memberships WHERE tenant_id = ?1 AND user_id = ?2",
+                params![tenant_id, user_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("lookup membership role: {e}"))?;
+        Ok(role_str.map(|s| TenantRole::parse(&s).unwrap_or(TenantRole::Viewer)))
+    }
+
+    pub fn user_has_superadmin_role(&self, user_id: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM host_memberships
+                 WHERE user_id = ?1 AND lower(trim(role)) = 'superadmin'",
+                params![user_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("lookup superadmin role: {e}"))?;
+        Ok(count > 0)
     }
 
     pub fn list_memberships(&self, tenant_id: &str) -> Result<Vec<TenantMembershipRecord>, String> {
@@ -618,5 +679,56 @@ mod tests {
             .unwrap();
         assert_eq!(tid, "default");
         assert_eq!(role, TenantRole::Owner);
+    }
+
+    #[test]
+    fn bootstrap_superadmin_and_api_key_roundtrip() {
+        let store = TenantUserStore::open_in_memory().unwrap();
+        assert!(store
+            .bootstrap_superadmin_if_empty("root@cloud.test", "Root", "Str0ngPass!", "default")
+            .unwrap());
+        assert!(!store
+            .bootstrap_superadmin_if_empty("root2@cloud.test", "Root2", "Str0ngPass!", "default")
+            .unwrap());
+
+        let (user, tid, role) = store
+            .authenticate_user("root@cloud.test", "Str0ngPass!", None)
+            .unwrap();
+        assert_eq!(tid, "default");
+        assert_eq!(role, TenantRole::Superadmin);
+
+        let (_summary, minted) = store
+            .mint_tenant_api_key("default", &user.id, "root-key", TenantRole::Superadmin)
+            .unwrap();
+        let verified = store.verify_api_key(&minted.plaintext_once).unwrap();
+        assert_eq!(verified.role, TenantRole::Superadmin);
+        assert_eq!(verified.tenant_id, "default");
+
+        assert!(store.user_has_superadmin_role(&user.id).unwrap());
+        assert_eq!(
+            store.get_membership_role("default", &user.id).unwrap(),
+            Some(TenantRole::Superadmin)
+        );
+        assert_eq!(store.get_membership_role("acme", &user.id).unwrap(), None);
+
+        // Pure-whitespace passwords must fail closed.
+        assert!(store
+            .create_user(
+                "spaces@cloud.test",
+                "Spaces",
+                "    ",
+                "default",
+                TenantRole::Member
+            )
+            .is_err());
+        assert!(store
+            .create_user(
+                "short@cloud.test",
+                "Short",
+                "  ab  ",
+                "default",
+                TenantRole::Member
+            )
+            .is_err());
     }
 }

@@ -466,6 +466,15 @@ fn turn_is_open<'a>(events: impl Iterator<Item = &'a SessionEventEnvelope>) -> b
     open
 }
 
+fn normalize_tenant(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_TENANT_ID
+    } else {
+        trimmed
+    }
+}
+
 #[async_trait]
 pub trait SessionPersistencePort: Send + Sync {
     /// Append a contiguous batch at the current tail, or persist none of it.
@@ -494,6 +503,29 @@ pub trait SessionPersistencePort: Send + Sync {
         self.append_events(session_id, events).await
     }
 
+    /// Atomically verify that `session_id` exists and is owned by `expected_tenant`
+    /// before appending `events`. Fails closed on deleted or reassigned sessions
+    /// without ever fabricating a `'default'` header.
+    async fn append_events_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        events: &[SessionEventEnvelope],
+    ) -> CoreResult<()> {
+        let target = normalize_tenant(expected_tenant);
+        let Some(header) = self.read_header(session_id).await? else {
+            return Err(CoreError::Storage(format!(
+                "session '{session_id}' no longer exists"
+            )));
+        };
+        if normalize_tenant(&header.tenant_id) != target {
+            return Err(CoreError::Storage(format!(
+                "session '{session_id}' tenant ownership changed"
+            )));
+        }
+        self.append_events(session_id, events).await
+    }
+
     async fn load_events(&self, session_id: &str) -> CoreResult<Vec<SessionEventEnvelope>>;
 
     /// Load a half-open slice `[start_seq, end_seq_exclusive)` for checkpointed resume.
@@ -518,6 +550,17 @@ pub trait SessionPersistencePort: Send + Sync {
         Ok(())
     }
 
+    /// Atomically insert a session header only when `header.session_id` does not
+    /// already exist. Returns `Ok(true)` if inserted, or `Ok(false)` without
+    /// modifying the existing row.
+    async fn create_header_if_absent(&self, header: &SessionHeader) -> CoreResult<bool> {
+        if self.read_header(&header.session_id).await?.is_some() {
+            return Ok(false);
+        }
+        self.write_header(header).await?;
+        Ok(true)
+    }
+
     /// Perform an O(1) zero-copy segment fork when supported by the backend.
     /// Returns `Ok(true)` if the backend created the child session directly,
     /// or `Ok(false)` so callers fall back to generic event append.
@@ -531,6 +574,38 @@ pub trait SessionPersistencePort: Send + Sync {
         Ok(false)
     }
 
+    /// Atomically verify `parent_session_id` exists and is owned by
+    /// `expected_tenant` before creating `child_session_id` via zero-copy
+    /// segment sharing. Fails closed on deleted or cross-tenant reclaimed
+    /// parents with zero rows written.
+    async fn fork_session_zero_copy_for_tenant(
+        &self,
+        parent_session_id: &str,
+        expected_tenant: &str,
+        child_session_id: &str,
+        inherited_event_count: u64,
+        now_ms: u64,
+    ) -> CoreResult<bool> {
+        let target = normalize_tenant(expected_tenant);
+        let Some(header) = self.read_header(parent_session_id).await? else {
+            return Err(CoreError::Storage(format!(
+                "session '{parent_session_id}' no longer exists"
+            )));
+        };
+        if normalize_tenant(&header.tenant_id) != target {
+            return Err(CoreError::Storage(format!(
+                "session '{parent_session_id}' tenant ownership changed"
+            )));
+        }
+        self.fork_session_zero_copy(
+            parent_session_id,
+            child_session_id,
+            inherited_event_count,
+            now_ms,
+        )
+        .await
+    }
+
     async fn list_session_ids(&self) -> CoreResult<Vec<String>>;
 
     /// Optional full-text search across sessions returning `(session_id, seq, snippet)`.
@@ -540,6 +615,31 @@ pub trait SessionPersistencePort: Send + Sync {
         _limit: usize,
     ) -> CoreResult<Vec<(String, u64, String)>> {
         Ok(Vec::new())
+    }
+
+    /// Full-text search restricted to sessions owned by `tenant_id`.
+    async fn search_sessions_for_tenant(
+        &self,
+        query: &str,
+        tenant_id: &str,
+        limit: usize,
+    ) -> CoreResult<Vec<(String, u64, String)>> {
+        let target_tenant = normalize_tenant(tenant_id);
+        let hits = self
+            .search_sessions(query, limit.saturating_mul(4).max(limit))
+            .await?;
+        let mut out = Vec::with_capacity(limit);
+        for (sid, seq, snippet) in hits {
+            if let Some(h) = self.read_header(&sid).await? {
+                if normalize_tenant(&h.tenant_id) == target_tenant {
+                    out.push((sid, seq, snippet));
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Rename a session's display title in its persisted header.
@@ -552,6 +652,24 @@ pub trait SessionPersistencePort: Send + Sync {
         Ok(false)
     }
 
+    /// Atomically rename `session_id` only when currently owned by `expected_tenant`.
+    async fn rename_session_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        title: &str,
+        now_ms: u64,
+    ) -> CoreResult<bool> {
+        let target = normalize_tenant(expected_tenant);
+        let Some(header) = self.read_header(session_id).await? else {
+            return Ok(false);
+        };
+        if normalize_tenant(&header.tenant_id) != target {
+            return Ok(false);
+        }
+        self.rename_session(session_id, title, now_ms).await
+    }
+
     /// Update mutable session metadata (`title`, `workspace_root`, `pinned`, `archived`).
     async fn update_session_meta(
         &self,
@@ -562,9 +680,44 @@ pub trait SessionPersistencePort: Send + Sync {
         Ok(false)
     }
 
+    /// Atomically update mutable metadata on `session_id` only when currently
+    /// owned by `expected_tenant`. Never resurrects a deleted session header.
+    async fn update_session_meta_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        update: &SessionMetaUpdate,
+        now_ms: u64,
+    ) -> CoreResult<bool> {
+        let target = normalize_tenant(expected_tenant);
+        let Some(header) = self.read_header(session_id).await? else {
+            return Ok(false);
+        };
+        if normalize_tenant(&header.tenant_id) != target {
+            return Ok(false);
+        }
+        self.update_session_meta(session_id, update, now_ms).await
+    }
+
     /// Delete a session and its associated metadata/index rows.
     async fn delete_session(&self, _session_id: &str) -> CoreResult<bool> {
         Ok(false)
+    }
+
+    /// Atomically delete `session_id` only when currently owned by `expected_tenant`.
+    async fn delete_session_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+    ) -> CoreResult<bool> {
+        let target = normalize_tenant(expected_tenant);
+        let Some(header) = self.read_header(session_id).await? else {
+            return Ok(false);
+        };
+        if normalize_tenant(&header.tenant_id) != target {
+            return Ok(false);
+        }
+        self.delete_session(session_id).await
     }
 
     /// Return ordered session headers (falls back to `list_session_ids` + `read_header`).
@@ -577,6 +730,7 @@ pub trait SessionPersistencePort: Send + Sync {
             } else {
                 out.push(SessionHeader {
                     session_id: id,
+                    tenant_id: DEFAULT_TENANT_ID.to_string(),
                     format_version: 3,
                     parent_session_id: None,
                     inherited_event_count: 0,

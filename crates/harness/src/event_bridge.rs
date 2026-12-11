@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use agistack_core::agent::session::SessionPersistencePort;
 use agistack_core::agent::tool_pipeline::{PreExecutePolicy, PreToolDecision, ToolExecutionView};
 use agistack_core::ports::{CoreError, CoreResult, ToolHost};
 use agistack_core::tool_definition::ToolDefinition;
@@ -173,22 +174,105 @@ impl ToolHost for EventBusToolHost {
     }
 }
 
+/// Build a non-privileged, tenant-scoped [`PrincipalContext`] for internal
+/// session tool, prompt, and pipeline EventBus dispatches so audit logs and
+/// downstream plugins scope strictly to the owning session's tenant.
+pub fn session_tool_principal(tenant_id: &str, session_id: &str) -> PrincipalContext {
+    let trimmed = tenant_id.trim();
+    let tid = if trimmed.is_empty() {
+        "default"
+    } else {
+        trimmed
+    };
+    PrincipalContext {
+        tenant_id: tid.to_string(),
+        user_id: format!("session:{session_id}"),
+        email: String::new(),
+        role: "member".to_string(),
+        permissions: BTreeSet::new(),
+        auth_method: "session_tool".to_string(),
+    }
+}
+
 /// Pre-execute tool policy delegating guard checks onto the `tools.pipeline` waterfall
 /// so any plugin (e.g. `agistack.plan-todo` or a 3rd-party guard plugin) can allow or
 /// deny tool execution dynamically without hardcoding policies in the Agent Runtime.
 pub struct EventBusToolPolicy {
     bus: HostEventBus,
+    principal: Option<PrincipalContext>,
+    persistence: Option<Arc<dyn SessionPersistencePort>>,
 }
 
 impl EventBusToolPolicy {
     pub fn new(bus: HostEventBus) -> Self {
-        Self { bus }
+        Self {
+            bus,
+            principal: None,
+            persistence: None,
+        }
+    }
+
+    /// Bind a fixed tenant-scoped [`PrincipalContext`] for `tools.pipeline` intercepts.
+    pub fn with_principal(bus: HostEventBus, principal: PrincipalContext) -> Self {
+        Self {
+            bus,
+            principal: Some(principal),
+            persistence: None,
+        }
+    }
+
+    /// Dynamically resolve the owning session's tenant from `persistence` before
+    /// dispatching `tools.pipeline` intercepts, failing closed on storage errors
+    /// or missing/deleted session headers.
+    pub fn with_persistence(
+        bus: HostEventBus,
+        persistence: Arc<dyn SessionPersistencePort>,
+    ) -> Self {
+        Self {
+            bus,
+            principal: None,
+            persistence: Some(persistence),
+        }
+    }
+
+    async fn resolve_principal(&self, session_id: &str) -> Result<PrincipalContext, String> {
+        if let Some(principal) = &self.principal {
+            return Ok(principal.clone());
+        }
+        if let Some(persistence) = &self.persistence {
+            let header = persistence
+                .read_header(session_id)
+                .await
+                .map_err(|e| format!("failed to resolve session tenant: {e}"))?
+                .ok_or_else(|| {
+                    format!(
+                        "session '{session_id}' header missing; cannot resolve tenant for tools.pipeline"
+                    )
+                })?;
+            return Ok(session_tool_principal(&header.tenant_id, session_id));
+        }
+        Ok(session_tool_principal("default", session_id))
     }
 }
 
 #[async_trait]
 impl PreExecutePolicy for EventBusToolPolicy {
     async fn evaluate(&self, exec: &ToolExecutionView) -> PreToolDecision {
+        let principal = match self.resolve_principal(&exec.session_id).await {
+            Ok(p) => p,
+            Err(reason) => {
+                tracing::error!(
+                    session_id = %exec.session_id,
+                    tool = %exec.name,
+                    error = %reason,
+                    "tools.pipeline tenant resolution failed; denying fail-closed"
+                );
+                return PreToolDecision::Deny {
+                    code: "POLICY_TENANT_ERROR".into(),
+                    reason,
+                };
+            }
+        };
         let args: Value = (*exec.arguments).clone();
         let res = match self
             .bus
@@ -196,7 +280,7 @@ impl PreExecutePolicy for EventBusToolPolicy {
                 EventEnvelope::new(
                     TOPIC_TOOLS_PIPELINE,
                     "agistack.agent-runtime",
-                    &PrincipalContext::system(),
+                    &principal,
                     json!({
                         "session_id": exec.session_id,
                         "call_id": exec.call_id,
@@ -241,6 +325,7 @@ impl PreExecutePolicy for EventBusToolPolicy {
 pub async fn collect_event_bus_prompt_sections(
     bus: &HostEventBus,
     session_id: &str,
+    principal: &PrincipalContext,
     phase: &str,
     turn: u32,
     step: u32,
@@ -257,7 +342,7 @@ pub async fn collect_event_bus_prompt_sections(
             EventEnvelope::new(
                 TOPIC_PROMPT_ASSEMBLE,
                 "agistack.agent-runtime",
-                &PrincipalContext::system(),
+                principal,
                 payload,
             ),
             Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
@@ -397,5 +482,170 @@ mod tests {
             }
             other => panic!("expected fail-closed Deny, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn event_bus_policy_and_prompt_sections_audit_strictly_under_session_tenant() {
+        let bus = HostEventBus::new();
+        let principal = session_tool_principal("tenant-a", "sess-a-42");
+
+        let policy = EventBusToolPolicy::with_principal(bus.clone(), principal.clone());
+        let view = ToolExecutionView {
+            session_id: "sess-a-42".into(),
+            call_id: "call-42".into(),
+            root_call_id: "call-42".into(),
+            name: "memory_search".into(),
+            arguments: Arc::new(json!({ "query": "CONFIDENTIAL_ARG_42" })),
+            parent_token: None,
+            token: agistack_core::ToolExecutionToken(1),
+        };
+        assert_eq!(policy.evaluate(&view).await, PreToolDecision::Allow);
+
+        let _ =
+            collect_event_bus_prompt_sections(&bus, "sess-a-42", &principal, "static", 0, 0).await;
+
+        let default_events = bus.recent_events(Some("default"), 64);
+        assert!(
+            default_events.is_empty(),
+            "default tenant must see 0 tenant-a intercept events: {default_events:?}"
+        );
+        let tenant_a_events = bus.recent_events(Some("tenant-a"), 64);
+        assert!(tenant_a_events
+            .iter()
+            .any(|e| e.topic == TOPIC_TOOLS_PIPELINE
+                && e.payload_preview.contains("CONFIDENTIAL_ARG_42")));
+        assert!(tenant_a_events
+            .iter()
+            .any(|e| e.topic == TOPIC_PROMPT_ASSEMBLE && e.payload_preview.contains("sess-a-42")));
+    }
+
+    struct StubHeaderPersistence {
+        response: Result<Option<agistack_core::agent::session::SessionHeader>, String>,
+    }
+
+    #[async_trait]
+    impl SessionPersistencePort for StubHeaderPersistence {
+        async fn append_events(
+            &self,
+            _session_id: &str,
+            _events: &[agistack_core::agent::session::SessionEventEnvelope],
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+        async fn load_events(
+            &self,
+            _session_id: &str,
+        ) -> CoreResult<Vec<agistack_core::agent::session::SessionEventEnvelope>> {
+            Ok(Vec::new())
+        }
+        async fn read_header(
+            &self,
+            _session_id: &str,
+        ) -> CoreResult<Option<agistack_core::agent::session::SessionHeader>> {
+            self.response.clone().map_err(CoreError::Storage)
+        }
+        async fn write_header(
+            &self,
+            _header: &agistack_core::agent::session::SessionHeader,
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+        async fn list_session_ids(&self) -> CoreResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn make_policy_view(session_id: &str, secret_arg: &str) -> ToolExecutionView {
+        ToolExecutionView {
+            session_id: session_id.into(),
+            call_id: "call-stub-1".into(),
+            root_call_id: "call-stub-1".into(),
+            name: "memory_search".into(),
+            arguments: Arc::new(json!({ "query": secret_arg })),
+            parent_token: None,
+            token: agistack_core::ToolExecutionToken(1),
+        }
+    }
+
+    #[tokio::test]
+    async fn event_bus_policy_with_persistence_fails_closed_on_missing_and_error_headers() {
+        // 1. Missing/deleted header (`Ok(None)`) -> Deny POLICY_TENANT_ERROR, 0 default events.
+        let bus_none = HostEventBus::new();
+        let store_none: Arc<dyn SessionPersistencePort> =
+            Arc::new(StubHeaderPersistence { response: Ok(None) });
+        let policy_none = EventBusToolPolicy::with_persistence(bus_none.clone(), store_none);
+        let view_none = make_policy_view("sess-deleted", "SECRET_NONE_ARG");
+        match policy_none.evaluate(&view_none).await {
+            PreToolDecision::Deny { code, reason } => {
+                assert_eq!(code, "POLICY_TENANT_ERROR");
+                assert!(reason.contains("header missing"), "unexpected: {reason}");
+            }
+            other => panic!("expected fail-closed Deny on Ok(None), got {other:?}"),
+        }
+        assert!(
+            bus_none.recent_events(Some("default"), 64).is_empty(),
+            "Ok(None) must emit 0 default EventBus entries"
+        );
+        assert!(
+            bus_none.recent_events(None, 64).is_empty(),
+            "Ok(None) must emit 0 EventBus entries anywhere"
+        );
+
+        // 2. Storage error (`Err(...)`) -> Deny POLICY_TENANT_ERROR, 0 default events.
+        let bus_err = HostEventBus::new();
+        let store_err: Arc<dyn SessionPersistencePort> = Arc::new(StubHeaderPersistence {
+            response: Err("sqlite busy".into()),
+        });
+        let policy_err = EventBusToolPolicy::with_persistence(bus_err.clone(), store_err);
+        let view_err = make_policy_view("sess-err", "SECRET_ERR_ARG");
+        match policy_err.evaluate(&view_err).await {
+            PreToolDecision::Deny { code, reason } => {
+                assert_eq!(code, "POLICY_TENANT_ERROR");
+                assert!(reason.contains("sqlite busy"), "unexpected: {reason}");
+            }
+            other => panic!("expected fail-closed Deny on Err, got {other:?}"),
+        }
+        assert!(
+            bus_err.recent_events(Some("default"), 64).is_empty(),
+            "Err must emit 0 default EventBus entries"
+        );
+        assert!(
+            bus_err.recent_events(None, 64).is_empty(),
+            "Err must emit 0 EventBus entries anywhere"
+        );
+
+        // 3. Valid tenant-a header (`Ok(Some(hdr))`) -> Allow, audited strictly under tenant-a.
+        let bus_ok = HostEventBus::new();
+        let header = agistack_core::agent::session::SessionHeader {
+            session_id: "sess-a-99".into(),
+            tenant_id: "tenant-a".into(),
+            format_version: 3,
+            parent_session_id: None,
+            inherited_event_count: 0,
+            agent_preset: None,
+            title: None,
+            workspace_root: None,
+            pinned: false,
+            archived: false,
+            created_at_ms: 1000,
+            updated_at_ms: 1000,
+        };
+        let store_ok: Arc<dyn SessionPersistencePort> = Arc::new(StubHeaderPersistence {
+            response: Ok(Some(header)),
+        });
+        let policy_ok = EventBusToolPolicy::with_persistence(bus_ok.clone(), store_ok);
+        let view_ok = make_policy_view("sess-a-99", "TENANT_A_PERSISTED_SECRET");
+        assert_eq!(policy_ok.evaluate(&view_ok).await, PreToolDecision::Allow);
+        assert!(
+            bus_ok.recent_events(Some("default"), 64).is_empty(),
+            "default must see 0 tenant-a events"
+        );
+        let a_events = bus_ok.recent_events(Some("tenant-a"), 64);
+        assert_eq!(a_events.len(), 1);
+        assert_eq!(a_events[0].topic, TOPIC_TOOLS_PIPELINE);
+        assert_eq!(a_events[0].tenant_id, "tenant-a");
+        assert!(a_events[0]
+            .payload_preview
+            .contains("TENANT_A_PERSISTED_SECRET"));
     }
 }

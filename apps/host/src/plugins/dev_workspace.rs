@@ -12,7 +12,7 @@ use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, EventPublishSpec, PluginHttpResponse, PluginManifestV2, PluginRouteSpec,
     PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec, RouteAuthMode,
-    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use axum::extract::ws::Message as WsMessage;
@@ -220,6 +220,13 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        if host.runtime_profile().eq_ignore_ascii_case("cloud") {
+            return Err(RuntimeError::PermissionDenied {
+                plugin: DEV_WORKSPACE_PLUGIN_ID.into(),
+                capability: "profile:cloud:dev-workspace".into(),
+                reason: "agistack.dev-workspace is disabled in cloud profile to protect host filesystem and PTY shells".into(),
+            });
+        }
         {
             let root = Arc::clone(&self.current_root);
             let recent = Arc::clone(&self.recent);
@@ -275,7 +282,15 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                                 format!("workspace directory does not exist: {raw}"),
                             );
                         }
-                        let canon = candidate.canonicalize().unwrap_or(candidate);
+                        let canon = match candidate.canonicalize() {
+                            Ok(c) => c,
+                            Err(e) => {
+                                return PluginHttpResponse::error(
+                                    400,
+                                    format!("failed to resolve workspace path: {e}"),
+                                );
+                            }
+                        };
                         if let Err(err) =
                             super::dev_workspace_fs::validate_workspace_root_allowed(&canon)
                         {
@@ -568,11 +583,31 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                 route_handler(move |req| {
                     let t = tm.clone();
                     async move {
-                        let body = req.json_value().unwrap_or_else(|_| json!({}));
-                        let cwd = body.get("cwd").and_then(Value::as_str);
+                        let body = match req.json_value() {
+                            Ok(v) => v,
+                            Err(e) => return PluginHttpResponse::error(400, e),
+                        };
+                        let cwd = match body.get("cwd") {
+                            None | Some(Value::Null) => None,
+                            Some(Value::String(s)) => Some(s.as_str()),
+                            Some(_) => {
+                                return PluginHttpResponse::error(400, "cwd must be a string");
+                            }
+                        };
+                        let ws = t.workspace_root();
+                        let validated_cwd =
+                            match super::dev_workspace_fs::resolve_and_validate_terminal_cwd(
+                                &ws, cwd,
+                            ) {
+                                Ok(p) => p,
+                                Err((status, msg)) => {
+                                    return PluginHttpResponse::error(status, msg)
+                                }
+                            };
+                        let cwd_str = validated_cwd.to_string_lossy().into_owned();
                         let cols = body.get("cols").and_then(Value::as_u64).unwrap_or(100) as u16;
                         let rows = body.get("rows").and_then(Value::as_u64).unwrap_or(28) as u16;
-                        match t.spawn(cwd, cols, rows) {
+                        match t.spawn(Some(&cwd_str), cols, rows) {
                             Ok(info) => PluginHttpResponse::ok_json(&info),
                             Err(e) => PluginHttpResponse::error(400, e.to_string()),
                         }

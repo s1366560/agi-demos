@@ -201,6 +201,9 @@ impl ZeroPrivilegePlugin for LspPlugin {
                     let s = Arc::clone(&st);
                     let settings = h.settings_get();
                     Box::pin(async move {
+                        if !env.caller_superadmin {
+                            return;
+                        }
                         if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
                             Self::reconcile(&s, Path::new(root), &settings);
                         }

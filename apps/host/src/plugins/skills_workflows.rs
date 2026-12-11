@@ -11,26 +11,23 @@ use std::sync::Arc;
 
 use agistack_core::ports::ToolHost;
 use agistack_harness::event_contracts::{
-    tool_invoke_topic, TOPIC_AGENT_CMD_SEND, TOPIC_PROMPT_ASSEMBLE, TOPIC_RULES_MOUNT_DIR,
-    TOPIC_RULES_UNMOUNT_DIR, TOPIC_SKILLS_MOUNT_DIR, TOPIC_SKILLS_UNMOUNT_DIR, TOPIC_TOOLS_CATALOG,
-    TOPIC_WORKFLOWS_MOUNT_DIR, TOPIC_WORKFLOWS_UNMOUNT_DIR, TOPIC_WORKSPACE_RELOAD,
+    tool_invoke_topic, TOPIC_PROMPT_ASSEMBLE, TOPIC_RULES_MOUNT_DIR, TOPIC_RULES_UNMOUNT_DIR,
+    TOPIC_SKILLS_MOUNT_DIR, TOPIC_SKILLS_UNMOUNT_DIR, TOPIC_TOOLS_CATALOG, TOPIC_WORKSPACE_RELOAD,
     TOPIC_WORKSPACE_SWITCHED,
 };
 use agistack_harness::{
-    ProjectRulesCatalog, SkillCatalog, SkillTools, StatePersistencePort, WorkflowDefinition,
-    WorkflowExecutorPort, WorkflowService, LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL,
+    ProjectRulesCatalog, SkillCatalog, SkillTools, LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL,
 };
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, EventSubscribeSpec,
-    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext,
-    RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, RouteAuthMode,
+    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
 pub const SKILLS_PLUGIN_ID: &str = "agistack.skills-rules";
-pub const WORKFLOWS_PLUGIN_ID: &str = "agistack.workflows";
 
 // ---------------------------------------------------------------------------
 // 1. agistack.skills-rules
@@ -328,6 +325,9 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                     let s = skills.clone();
                     let r = rules.clone();
                     Box::pin(async move {
+                        if !env.caller_superadmin {
+                            return;
+                        }
                         if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
                             let path = PathBuf::from(root);
                             s.set_workspace_root(&path);
@@ -352,12 +352,19 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
         }
         {
             let skills = self.skills.clone();
+            let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
             host.routes_register(
                 "PUT",
                 "/skills/{name}",
                 route_handler(move |req| {
                     let s = skills.clone();
                     async move {
+                        if is_cloud && !req.principal.is_platform_superadmin() {
+                            return PluginHttpResponse::error(
+                                403,
+                                "forbidden: toggling host workspace skills requires platform superadmin in cloud profile",
+                            );
+                        }
                         let name = req.param("name").unwrap_or("");
                         let body = match req.json_value() {
                             Ok(v) => v,
@@ -389,6 +396,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
         {
             let skills = self.skills.clone();
             let rules = self.rules.clone();
+            let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
             host.routes_register(
                 "POST",
                 "/reload",
@@ -396,6 +404,12 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                     let s = skills.clone();
                     let r = rules.clone();
                     async move {
+                        if is_cloud && !req.principal.is_platform_superadmin() {
+                            return PluginHttpResponse::error(
+                                403,
+                                "forbidden: host workspace skills/rules reload requires platform superadmin in cloud profile",
+                            );
+                        }
                         if let Some(root) = req
                             .json_value()
                             .ok()
@@ -435,330 +449,5 @@ impl PluginFactory for SkillsRulesFactory {
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         Arc::new(SkillsRulesPlugin::new(self.workspace_root.clone()))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 2. agistack.workflows
-// ---------------------------------------------------------------------------
-
-struct EventBusWorkflowExecutor {
-    host: ScopedHostApi,
-    principal: PrincipalContext,
-}
-
-#[async_trait]
-impl WorkflowExecutorPort for EventBusWorkflowExecutor {
-    async fn run_agent_prompt(
-        &self,
-        session_id: &str,
-        prompt: &str,
-        preset_id: Option<&str>,
-    ) -> agistack_core::ports::CoreResult<String> {
-        let res = self
-            .host
-            .events_request(
-                &self.principal,
-                TOPIC_AGENT_CMD_SEND,
-                json!({
-                    "session_id": session_id,
-                    "message": prompt,
-                    "preset_id": preset_id,
-                }),
-            )
-            .await
-            .map_err(|e| agistack_core::ports::CoreError::Tool(e.to_string()))?;
-        Ok(res
-            .get("final_text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string())
-    }
-
-    async fn run_ptc_script(
-        &self,
-        session_id: &str,
-        program_id: &str,
-        source: &str,
-        allowed_tools: &[String],
-    ) -> agistack_core::ports::CoreResult<String> {
-        let res = self
-            .host
-            .events_request(
-                &self.principal,
-                tool_invoke_topic("run_code"),
-                json!({
-                    "session_id": session_id,
-                    "arguments": {
-                        "program_id": program_id,
-                        "source": source,
-                        "allowed_tools": allowed_tools,
-                    }
-                }),
-            )
-            .await
-            .map_err(|e| agistack_core::ports::CoreError::Tool(e.to_string()))?;
-        Ok(res
-            .get("output")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string())
-    }
-
-    fn request_gate_approval(&self, _session_id: &str, gate_id: &str, _prompt: &str) -> String {
-        format!(
-            "wf-gate-{gate_id}-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..8]
-        )
-    }
-}
-
-pub struct WorkflowsPlugin {
-    service: WorkflowService,
-}
-
-impl WorkflowsPlugin {
-    pub fn new(
-        workspace_root: PathBuf,
-        persistence: Option<Arc<dyn StatePersistencePort>>,
-    ) -> Self {
-        let service = WorkflowService::discover(&workspace_root);
-        if let Some(store) = persistence {
-            let _ = service.attach_persistence(store);
-        }
-        Self { service }
-    }
-
-    pub fn build_manifest() -> PluginManifestV2 {
-        let mut m = PluginManifestV2::new(
-            WORKFLOWS_PLUGIN_ID,
-            "Declarative Workflows",
-            env!("CARGO_PKG_VERSION"),
-            PluginRuntimeKind::NativeModule,
-        );
-        m.description =
-            "Discover, register, and run multi-step YAML workflows over the Host Event Bus.".into();
-        m.category = "automation".into();
-        m.provides = vec!["capability:workflows".into()];
-        m.permissions.required = vec![
-            format!("event:handle:{TOPIC_WORKFLOWS_MOUNT_DIR}"),
-            format!("event:handle:{TOPIC_WORKFLOWS_UNMOUNT_DIR}"),
-            format!("event:subscribe:{TOPIC_WORKSPACE_SWITCHED}"),
-            format!("event:subscribe:{TOPIC_WORKSPACE_RELOAD}"),
-            format!("event:request:{TOPIC_AGENT_CMD_SEND}"),
-            format!("event:request:{}", tool_invoke_topic("run_code")),
-            "route:register:/workflows*".into(),
-        ];
-        m.events.subscribes = vec![
-            EventSubscribeSpec {
-                topic: TOPIC_WORKSPACE_SWITCHED.into(),
-                description: "Re-discover workspace workflows".into(),
-            },
-            EventSubscribeSpec {
-                topic: TOPIC_WORKSPACE_RELOAD.into(),
-                description: "Reload workflows".into(),
-            },
-        ];
-        m.events.handles = vec![
-            EventHandleSpec {
-                topic: TOPIC_WORKFLOWS_MOUNT_DIR.into(),
-                description: "Mount plugin workflow directory".into(),
-                input_schema: None,
-                output_schema: None,
-            },
-            EventHandleSpec {
-                topic: TOPIC_WORKFLOWS_UNMOUNT_DIR.into(),
-                description: "Unmount plugin workflow directory".into(),
-                input_schema: None,
-                output_schema: None,
-            },
-        ];
-        m.routes = vec![
-            PluginRouteSpec {
-                method: "GET".into(),
-                path: "/workflows".into(),
-                auth: RouteAuthMode::Required,
-                permission: None,
-                description: "List available workflows".into(),
-                request_schema: None,
-                response_schema: None,
-            },
-            PluginRouteSpec {
-                method: "POST".into(),
-                path: "/workflows".into(),
-                auth: RouteAuthMode::Required,
-                permission: None,
-                description: "Register a workflow definition".into(),
-                request_schema: None,
-                response_schema: None,
-            },
-            PluginRouteSpec {
-                method: "POST".into(),
-                path: "/workflows/{id}/run".into(),
-                auth: RouteAuthMode::Required,
-                permission: None,
-                description: "Execute a workflow via Host Event Bus".into(),
-                request_schema: None,
-                response_schema: None,
-            },
-        ];
-        m
-    }
-}
-
-#[async_trait]
-impl ZeroPrivilegePlugin for WorkflowsPlugin {
-    fn manifest(&self) -> PluginManifestV2 {
-        Self::build_manifest()
-    }
-
-    async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        {
-            let svc = self.service.clone();
-            host.events_handle(
-                TOPIC_WORKFLOWS_MOUNT_DIR,
-                Arc::new(move |env| {
-                    let s = svc.clone();
-                    Box::pin(async move {
-                        let pid = env
-                            .payload
-                            .get("plugin_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&env.source_plugin);
-                        let dir = env
-                            .payload
-                            .get("dir")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| RuntimeError::Other("missing dir".into()))?;
-                        s.register_plugin_dir(pid, PathBuf::from(dir));
-                        Ok(json!({ "mounted": true, "workflows_count": s.list().len() }))
-                    })
-                }),
-            )?;
-        }
-        {
-            let svc = self.service.clone();
-            host.events_handle(
-                TOPIC_WORKFLOWS_UNMOUNT_DIR,
-                Arc::new(move |env| {
-                    let s = svc.clone();
-                    Box::pin(async move {
-                        let pid = env
-                            .payload
-                            .get("plugin_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&env.source_plugin);
-                        s.unregister_plugin_dir(pid);
-                        Ok(json!({ "unmounted": true }))
-                    })
-                }),
-            )?;
-        }
-        for topic in [TOPIC_WORKSPACE_SWITCHED, TOPIC_WORKSPACE_RELOAD] {
-            let svc = self.service.clone();
-            host.events_subscribe(
-                topic,
-                "*",
-                Arc::new(move |env| {
-                    let s = svc.clone();
-                    Box::pin(async move {
-                        if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
-                            s.set_workspace_root(&PathBuf::from(root));
-                        }
-                    })
-                }),
-            )?;
-        }
-
-        {
-            let svc = self.service.clone();
-            host.routes_register(
-                "GET",
-                "/workflows",
-                route_handler(move |_req| {
-                    let s = svc.clone();
-                    async move { PluginHttpResponse::ok_json(&s.list()) }
-                }),
-            )?;
-        }
-        {
-            let svc = self.service.clone();
-            host.routes_register(
-                "POST",
-                "/workflows",
-                route_handler(move |req| {
-                    let s = svc.clone();
-                    async move {
-                        let def: WorkflowDefinition = match req.json_body() {
-                            Ok(d) => d,
-                            Err(e) => return PluginHttpResponse::error(400, e),
-                        };
-                        s.register(def.clone());
-                        PluginHttpResponse::ok_json(&def)
-                    }
-                }),
-            )?;
-        }
-        {
-            let svc = self.service.clone();
-            let host_c = host.clone();
-            host.routes_register(
-                "POST",
-                "/workflows/{id}/run",
-                route_handler(move |req| {
-                    let s = svc.clone();
-                    let h = host_c.clone();
-                    async move {
-                        let id = req.param("id").unwrap_or("").to_string();
-                        let body = req.json_value().unwrap_or_else(|_| json!({}));
-                        let sid = body
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                            .unwrap_or_else(|| {
-                                format!("wf-{}-{}", id, uuid::Uuid::new_v4().simple())
-                            });
-                        let exec = EventBusWorkflowExecutor {
-                            host: h,
-                            principal: req.principal,
-                        };
-                        match s.run(&id, &sid, &exec).await {
-                            Ok(run) => PluginHttpResponse::ok_json(&run),
-                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
-                        }
-                    }
-                }),
-            )?;
-        }
-        Ok(())
-    }
-}
-
-pub struct WorkflowsFactory {
-    workspace_root: PathBuf,
-    persistence: Option<Arc<dyn StatePersistencePort>>,
-}
-
-impl WorkflowsFactory {
-    pub fn new(
-        workspace_root: PathBuf,
-        persistence: Option<Arc<dyn StatePersistencePort>>,
-    ) -> Self {
-        Self {
-            workspace_root,
-            persistence,
-        }
-    }
-}
-
-impl PluginFactory for WorkflowsFactory {
-    fn manifest(&self) -> PluginManifestV2 {
-        WorkflowsPlugin::build_manifest()
-    }
-    fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(WorkflowsPlugin::new(
-            self.workspace_root.clone(),
-            self.persistence.clone(),
-        ))
     }
 }

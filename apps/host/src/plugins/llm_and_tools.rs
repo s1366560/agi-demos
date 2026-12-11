@@ -420,6 +420,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             }
         });
 
+        let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
         register_llm_routes(
             host,
             LlmRouteDeps {
@@ -429,6 +430,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                 vault: self.vault.clone(),
                 image_resolver: self.image_resolver.clone(),
             },
+            is_cloud,
         )?;
 
         Ok(())
@@ -643,6 +645,9 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                 Arc::new(move |env| {
                     let tools_c = Arc::clone(&bt);
                     Box::pin(async move {
+                        if !env.caller_superadmin {
+                            return;
+                        }
                         if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
                             tools_c.set_workspace_root(PathBuf::from(root));
                         }

@@ -37,6 +37,8 @@ pub struct EventEnvelope {
     pub source_plugin: String,
     pub tenant_id: String,
     pub user_id: String,
+    #[serde(default)]
+    pub caller_superadmin: bool,
     pub trace_id: String,
     pub timestamp_ms: i64,
     pub payload: Value,
@@ -56,6 +58,7 @@ impl EventEnvelope {
             source_plugin: source_plugin.into(),
             tenant_id: principal.tenant_id.clone(),
             user_id: principal.user_id.clone(),
+            caller_superadmin: principal.is_platform_superadmin(),
             trace_id: String::new(),
             timestamp_ms: 0,
             payload,

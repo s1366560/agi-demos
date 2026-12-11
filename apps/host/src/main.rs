@@ -39,7 +39,7 @@ use agistack_tools_builtin::{
     BuiltinToolsHost, SandboxBackendMode, CONCURRENCY_SAFE_BUILTIN_TOOLS,
     DEFAULT_DOCKER_SANDBOX_IMAGE,
 };
-use agistack_vault_auth::{ApplicationCredentialVault, TenantUserStore};
+use agistack_vault_auth::{ApplicationCredentialVault, TenantRole, TenantUserStore};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -276,6 +276,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     register_all_packaged_plugins(
         &plugin_manager,
         PackagedPluginsInput {
+            runtime_profile: cli.profile.as_str().to_string(),
             workspace_root: cli.workspace.clone(),
             data_dir: cli.data_dir.clone(),
             harness: Arc::clone(&harness),
@@ -313,19 +314,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .as_deref()
                 .unwrap_or(&profile_cfg.host.bind)
                 .parse()?;
-            if let (Ok(email), Ok(password)) = (
-                std::env::var("AGISTACK_BOOTSTRAP_ADMIN_EMAIL"),
-                std::env::var("AGISTACK_BOOTSTRAP_ADMIN_PASSWORD"),
-            ) {
-                if !email.trim().is_empty() && !password.is_empty() {
-                    if let Err(err) = identity.bootstrap_owner_if_empty(
-                        email.trim(),
-                        "Administrator",
-                        &password,
-                        "default",
-                    ) {
-                        tracing::warn!(error = %err, "failed to bootstrap initial owner account");
-                    }
+            if let Some(cfg) = resolve_bootstrap_admin_config(
+                std::env::var("AGISTACK_BOOTSTRAP_ADMIN_EMAIL")
+                    .ok()
+                    .as_deref(),
+                std::env::var("AGISTACK_BOOTSTRAP_ADMIN_PASSWORD")
+                    .ok()
+                    .as_deref(),
+                std::env::var("AGISTACK_BOOTSTRAP_ADMIN_ROLE")
+                    .ok()
+                    .as_deref(),
+                std::env::var("AGISTACK_BOOTSTRAP_ADMIN_TENANT")
+                    .ok()
+                    .as_deref(),
+            )? {
+                let created = identity
+                    .bootstrap_admin_if_empty(
+                        &cfg.email,
+                        "Platform Administrator",
+                        &cfg.password,
+                        &cfg.tenant_id,
+                        cfg.role,
+                    )
+                    .map_err(|err| format!("failed to bootstrap initial admin account: {err}"))?;
+                if created {
+                    tracing::info!(
+                        email = %cfg.email,
+                        tenant = %cfg.tenant_id,
+                        role = cfg.role.as_str(),
+                        "bootstrapped initial platform admin account"
+                    );
                 }
             }
 
@@ -338,41 +356,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_ws_registry(ws_registry)
             .with_cors_origins(profile_cfg.host.cors_origins.clone());
 
-            if let Ok(secret) = std::env::var("AGISTACK_IPC_SECRET") {
-                if !secret.is_empty() {
-                    state = state.with_ipc_secret(secret);
+            if cli.profile == HostProfile::Desktop {
+                if let Ok(secret) = std::env::var("AGISTACK_IPC_SECRET") {
+                    if !secret.is_empty() {
+                        state = state.with_ipc_secret(secret);
+                    }
                 }
             }
             if cli.profile == HostProfile::Cloud {
-                let allow_insecure = std::env::var("AGISTACK_ALLOW_INSECURE_NO_AUTH")
-                    .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                    || std::env::var("AGISTACK_REQUIRE_AUTH")
-                        .is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
-                let is_loopback = bind_addr.ip().is_loopback();
-                let require_auth = !allow_insecure && !is_loopback
-                    || std::env::var("AGISTACK_REQUIRE_AUTH")
-                        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-                if require_auth {
-                    let jwt_secret = std::env::var("SECRET_KEY").unwrap_or_default();
-                    if jwt_secret.len() < 32
-                        || jwt_secret == "agistack-dev-signing-secret-change-me"
-                    {
-                        return Err(
-                            "SECRET_KEY must be set to a strong secret (>= 32 bytes) when authentication is enabled in cloud mode"
-                                .into(),
-                        );
-                    }
-                    state = state
-                        .with_require_auth(true)
-                        .with_jwt_secret(jwt_secret.into_bytes());
-                } else if let Ok(jwt_secret) = std::env::var("SECRET_KEY") {
-                    if jwt_secret.len() >= 32 {
-                        state = state.with_jwt_secret(jwt_secret.into_bytes());
-                    }
+                let allow_insecure_env = std::env::var("AGISTACK_ALLOW_INSECURE_NO_AUTH").ok();
+                let secret_key_env = std::env::var("SECRET_KEY").ok();
+                let policy = resolve_cloud_auth_policy(
+                    allow_insecure_env.as_deref(),
+                    secret_key_env.as_deref(),
+                )?;
+                if !policy.require_auth {
+                    tracing::warn!(
+                        "AGISTACK_ALLOW_INSECURE_NO_AUTH is enabled in cloud profile; authentication is DISABLED (dev/test only)"
+                    );
+                }
+                state = state.with_require_auth(policy.require_auth);
+                if let Some(secret) = policy.jwt_secret {
+                    state = state.with_jwt_secret(secret);
                 }
             } else if let Ok(jwt_secret) = std::env::var("SECRET_KEY") {
-                if jwt_secret.len() >= 32 {
-                    state = state.with_jwt_secret(jwt_secret.into_bytes());
+                let secret = jwt_secret.trim();
+                if is_strong_jwt_secret(secret) {
+                    state = state.with_jwt_secret(secret.as_bytes().to_vec());
                 }
             }
 
@@ -495,4 +505,181 @@ async fn run_headless(
         }
     }
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct BootstrapAdminConfig {
+    email: String,
+    password: String,
+    tenant_id: String,
+    role: TenantRole,
+}
+
+fn resolve_bootstrap_admin_config(
+    email_env: Option<&str>,
+    password_env: Option<&str>,
+    role_env: Option<&str>,
+    tenant_env: Option<&str>,
+) -> Result<Option<BootstrapAdminConfig>, String> {
+    let role = match role_env.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => TenantRole::parse(raw)
+            .ok_or_else(|| format!("invalid AGISTACK_BOOTSTRAP_ADMIN_ROLE '{raw}'"))?,
+        None => TenantRole::Superadmin,
+    };
+
+    let Some(email) = email_env.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let password = password_env.unwrap_or_default();
+    if password.trim().len() < 4 {
+        return Err(
+            "AGISTACK_BOOTSTRAP_ADMIN_PASSWORD must be set and contain at least 4 non-whitespace characters when AGISTACK_BOOTSTRAP_ADMIN_EMAIL is set"
+                .into(),
+        );
+    }
+    let tenant_id = tenant_env
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string();
+    Ok(Some(BootstrapAdminConfig {
+        email: email.to_string(),
+        password: password.to_string(),
+        tenant_id,
+        role,
+    }))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CloudAuthPolicy {
+    require_auth: bool,
+    jwt_secret: Option<Vec<u8>>,
+}
+
+fn is_strong_jwt_secret(secret: &str) -> bool {
+    secret.chars().filter(|c| !c.is_whitespace()).count() >= 32
+        && secret != "agistack-dev-signing-secret-change-me"
+}
+
+fn resolve_cloud_auth_policy(
+    allow_insecure_env: Option<&str>,
+    secret_key_env: Option<&str>,
+) -> Result<CloudAuthPolicy, String> {
+    let allow_insecure = allow_insecure_env
+        .map(str::trim)
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let require_auth = !allow_insecure;
+    let secret = secret_key_env.map(str::trim).unwrap_or_default();
+    if require_auth {
+        if !is_strong_jwt_secret(secret) {
+            return Err(
+                "SECRET_KEY must be set to a strong secret (>= 32 non-whitespace characters) in cloud mode (or set AGISTACK_ALLOW_INSECURE_NO_AUTH=1 for local dev)"
+                    .into(),
+            );
+        }
+        Ok(CloudAuthPolicy {
+            require_auth: true,
+            jwt_secret: Some(secret.as_bytes().to_vec()),
+        })
+    } else {
+        let jwt_secret = is_strong_jwt_secret(secret).then(|| secret.as_bytes().to_vec());
+        Ok(CloudAuthPolicy {
+            require_auth: false,
+            jwt_secret,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_auth_policy_enforces_unconditional_auth_and_strong_secret() {
+        assert!(resolve_cloud_auth_policy(None, None).is_err());
+        assert!(resolve_cloud_auth_policy(None, Some("short-secret")).is_err());
+        assert!(
+            resolve_cloud_auth_policy(None, Some("agistack-dev-signing-secret-change-me")).is_err()
+        );
+        // Whitespace-only 32-space secret, internal-whitespace-padded secret, and
+        // whitespace-padded default dev secret MUST fail closed.
+        assert!(resolve_cloud_auth_policy(None, Some(&" ".repeat(32))).is_err());
+        let internal_spaces = format!("a{}b", " ".repeat(30));
+        assert!(resolve_cloud_auth_policy(None, Some(&internal_spaces)).is_err());
+        assert!(!is_strong_jwt_secret(&internal_spaces));
+        assert!(
+            resolve_cloud_auth_policy(None, Some(" agistack-dev-signing-secret-change-me "))
+                .is_err()
+        );
+        assert!(resolve_cloud_auth_policy(Some("0"), None).is_err());
+        assert!(resolve_cloud_auth_policy(Some("false"), None).is_err());
+
+        let strong = "0123456789abcdef0123456789abcdef";
+        let policy = resolve_cloud_auth_policy(None, Some(&format!("  {strong}  "))).unwrap();
+        assert!(policy.require_auth);
+        assert_eq!(policy.jwt_secret.as_deref(), Some(strong.as_bytes()));
+
+        let insecure_one = resolve_cloud_auth_policy(Some("1"), None).unwrap();
+        assert!(!insecure_one.require_auth);
+        assert_eq!(insecure_one.jwt_secret, None);
+
+        let insecure_spaces = resolve_cloud_auth_policy(Some("1"), Some(&" ".repeat(40))).unwrap();
+        assert!(!insecure_spaces.require_auth);
+        assert_eq!(insecure_spaces.jwt_secret, None);
+
+        let insecure_internal =
+            resolve_cloud_auth_policy(Some("1"), Some(&internal_spaces)).unwrap();
+        assert!(!insecure_internal.require_auth);
+        assert_eq!(insecure_internal.jwt_secret, None);
+
+        let insecure_true = resolve_cloud_auth_policy(Some("TRUE"), Some(strong)).unwrap();
+        assert!(!insecure_true.require_auth);
+        assert_eq!(insecure_true.jwt_secret.as_deref(), Some(strong.as_bytes()));
+    }
+
+    #[test]
+    fn bootstrap_admin_config_validates_role_and_password_fail_closed() {
+        // Invalid role fails closed EVEN when email and password are empty/absent.
+        assert!(resolve_bootstrap_admin_config(None, None, Some("bogus_role"), None).is_err());
+        assert!(resolve_bootstrap_admin_config(
+            Some("root@cloud.test"),
+            Some(""),
+            Some("bogus"),
+            None
+        )
+        .is_err());
+        // Email set with missing, empty, or pure-whitespace password fails closed.
+        assert!(resolve_bootstrap_admin_config(Some("root@cloud.test"), None, None, None).is_err());
+        assert!(
+            resolve_bootstrap_admin_config(Some("root@cloud.test"), Some(""), None, None).is_err()
+        );
+        assert!(
+            resolve_bootstrap_admin_config(Some("root@cloud.test"), Some("    "), None, None)
+                .is_err()
+        );
+        assert!(resolve_bootstrap_admin_config(
+            Some("root@cloud.test"),
+            Some("  ab  "),
+            None,
+            None
+        )
+        .is_err());
+        // Neither email nor invalid role -> None.
+        assert_eq!(
+            resolve_bootstrap_admin_config(None, None, None, None).unwrap(),
+            None
+        );
+        // Valid default role is Superadmin.
+        let cfg = resolve_bootstrap_admin_config(
+            Some("  root@cloud.test "),
+            Some("Str0ngPass!"),
+            None,
+            Some("  acme "),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cfg.email, "root@cloud.test");
+        assert_eq!(cfg.tenant_id, "acme");
+        assert_eq!(cfg.role, TenantRole::Superadmin);
+    }
 }

@@ -57,6 +57,7 @@ pub async fn dispatch_plugin_ws(
     Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
     let relative = format!("/{}", rest.trim_start_matches('/'));
+    let full_path = format!("/api/v1/p/{plugin_id}/ws{relative}");
     let Some(matched) = state.ws_registry.match_ws(&plugin_id, &relative) else {
         // Authenticate before revealing plugin/route existence to unauthenticated callers.
         if let Err(resp) = authenticate_for_mode(
@@ -64,7 +65,7 @@ pub async fn dispatch_plugin_ws(
             &headers,
             &query,
             RouteAuthMode::Required,
-            &format!("/api/v1/p/{plugin_id}/ws{relative}"),
+            &full_path,
         ) {
             return resp;
         }
@@ -87,7 +88,8 @@ pub async fn dispatch_plugin_ws(
             .into_response();
     };
 
-    let principal = match authenticate_for_mode(&state, &headers, &query, matched.auth, &relative) {
+    let principal = match authenticate_for_mode(&state, &headers, &query, matched.auth, &full_path)
+    {
         Ok(p) => p,
         Err(resp) => return resp,
     };

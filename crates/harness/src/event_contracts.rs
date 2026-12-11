@@ -17,6 +17,7 @@ pub const TOPIC_AGENT_CMD_SEND: &str = "agent.command.send_message";
 pub const TOPIC_AGENT_CMD_STEER: &str = "agent.command.steer";
 pub const TOPIC_AGENT_CMD_CANCEL: &str = "agent.command.cancel";
 pub const TOPIC_AGENT_CMD_APPROVAL: &str = "agent.command.resolve_approval";
+pub const TOPIC_AGENT_CMD_AUTHORIZE: &str = "agent.command.authorize";
 pub const TOPIC_AGENT_AUDIT_RECORD: &str = "agent.audit.record";
 pub const TOPIC_AGENT_AUDIT_LIST: &str = "agent.audit.list";
 pub const TOPIC_AGENT_TELEMETRY_SUMMARY: &str = "agent.telemetry.summary";
@@ -24,6 +25,7 @@ pub const TOPIC_AGENT_SUBAGENT_SPAWN: &str = "agent.subagent.spawn";
 pub const TOPIC_AGENT_SESSION_SEARCH: &str = "agent.session.search";
 pub const TOPIC_AGENT_SESSION_EVENTS: &str = "agent.session.events";
 pub const TOPIC_AGENT_SESSION_DISTILL: &str = "agent.session.distill";
+pub const TOPIC_AGENT_SESSION_DELETED: &str = "agent.session.deleted";
 
 pub const TOPIC_WORKSPACE_SWITCHED: &str = "workspace.switched";
 pub const TOPIC_WORKSPACE_RELOAD: &str = "workspace.reload";

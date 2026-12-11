@@ -12,10 +12,8 @@ plugins:
   - agistack.deliverables
   - agistack.subagent-team
   - agistack.memory-graph
-  - agistack.dev-workspace
   - agistack.mcp
   - agistack.observability
-  - agistack.plugin-tools
 host:
   bind: "0.0.0.0:8000"
   cors_origins:

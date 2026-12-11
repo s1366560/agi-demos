@@ -200,8 +200,8 @@ impl ImageBlobResolver for SqliteAttachmentAdapter {
 /// so Plans, Todos, Deliverables, Goals, and Workflows survive restarts cleanly.
 pub struct SqliteStateAdapter(pub SqliteStateStore);
 
-impl StatePersistencePort for SqliteStateAdapter {
-    fn save_plan_state(&self, state: &PersistedPlanState) -> CoreResult<()> {
+impl SqliteStateAdapter {
+    fn plan_row(state: &PersistedPlanState) -> StoredPlanRow {
         let (version, title, content_markdown, status) = match &state.plan {
             Some(doc) => (
                 doc.version,
@@ -211,7 +211,7 @@ impl StatePersistencePort for SqliteStateAdapter {
             ),
             None => (0, None, None, None),
         };
-        self.0.save_plan(&StoredPlanRow {
+        StoredPlanRow {
             session_id: state.session_id.clone(),
             mode: state.mode.as_str().to_string(),
             version,
@@ -219,7 +219,38 @@ impl StatePersistencePort for SqliteStateAdapter {
             content_markdown,
             status,
             updated_at_ms: state.updated_at_ms,
-        })
+        }
+    }
+
+    fn deliverable_row(item: &DeliverableItem) -> StoredDeliverableRow {
+        StoredDeliverableRow {
+            id: item.id.clone(),
+            session_id: item.session_id.clone(),
+            title: item.title.clone(),
+            kind: item.kind.clone(),
+            content: item.content.clone(),
+            path: item.path.clone(),
+            created_at_ms: item.created_at_ms,
+        }
+    }
+}
+
+impl StatePersistencePort for SqliteStateAdapter {
+    fn save_plan_state(&self, state: &PersistedPlanState) -> CoreResult<()> {
+        self.0.save_plan(&Self::plan_row(state))
+    }
+
+    fn save_plan_state_for_tenant(
+        &self,
+        state: &PersistedPlanState,
+        expected_tenant: &str,
+    ) -> CoreResult<bool> {
+        self.0
+            .save_plan_for_tenant(&Self::plan_row(state), expected_tenant)
+    }
+
+    fn delete_plan_state(&self, session_id: &str) -> CoreResult<()> {
+        self.0.delete_plan(session_id)
     }
 
     fn load_plan_states(&self) -> CoreResult<Vec<PersistedPlanState>> {
@@ -263,6 +294,26 @@ impl StatePersistencePort for SqliteStateAdapter {
             .save_todos(session_id, &json, chrono::Utc::now().timestamp_millis())
     }
 
+    fn save_todos_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        items: &[TodoItem],
+    ) -> CoreResult<bool> {
+        let json = serde_json::to_string(items)
+            .map_err(|e| CoreError::Storage(format!("serialize todos: {e}")))?;
+        self.0.save_todos_for_tenant(
+            session_id,
+            expected_tenant,
+            &json,
+            chrono::Utc::now().timestamp_millis(),
+        )
+    }
+
+    fn delete_todos(&self, session_id: &str) -> CoreResult<()> {
+        self.0.delete_todos(session_id)
+    }
+
     fn load_todos(&self) -> CoreResult<Vec<(String, Vec<TodoItem>)>> {
         let rows = self.0.load_todos()?;
         let mut out = Vec::with_capacity(rows.len());
@@ -275,15 +326,20 @@ impl StatePersistencePort for SqliteStateAdapter {
     }
 
     fn save_deliverable(&self, item: &DeliverableItem) -> CoreResult<()> {
-        self.0.insert_deliverable(&StoredDeliverableRow {
-            id: item.id.clone(),
-            session_id: item.session_id.clone(),
-            title: item.title.clone(),
-            kind: item.kind.clone(),
-            content: item.content.clone(),
-            path: item.path.clone(),
-            created_at_ms: item.created_at_ms,
-        })
+        self.0.insert_deliverable(&Self::deliverable_row(item))
+    }
+
+    fn save_deliverable_for_tenant(
+        &self,
+        item: &DeliverableItem,
+        expected_tenant: &str,
+    ) -> CoreResult<bool> {
+        self.0
+            .insert_deliverable_for_tenant(&Self::deliverable_row(item), expected_tenant)
+    }
+
+    fn delete_deliverables(&self, session_id: &str) -> CoreResult<()> {
+        self.0.delete_deliverables(session_id)
     }
 
     fn load_deliverables(&self) -> CoreResult<Vec<DeliverableItem>> {
@@ -312,6 +368,25 @@ impl StatePersistencePort for SqliteStateAdapter {
             criteria_json,
             updated_at_ms: goal.updated_at_ms,
         })
+    }
+
+    fn save_goal_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        goal: &SessionGoal,
+    ) -> CoreResult<bool> {
+        let criteria_json = serde_json::to_string(&goal.acceptance_criteria)
+            .map_err(|e| CoreError::Storage(format!("serialize goal criteria: {e}")))?;
+        self.0.save_goal_for_tenant(
+            &StoredGoalRow {
+                session_id: session_id.to_string(),
+                title: goal.title.clone(),
+                criteria_json,
+                updated_at_ms: goal.updated_at_ms,
+            },
+            expected_tenant,
+        )
     }
 
     fn delete_goal(&self, session_id: &str) -> CoreResult<()> {
@@ -557,6 +632,10 @@ pub fn resolve_initial_model_with_catalog(
 
 /// Resolve concrete `LlmProviderConfig` + metadata for any `models.dev` provider,
 /// Ollama, or custom OpenAI-compatible gateway without mutating the vault.
+///
+/// Defense-in-depth: when a caller supplies a custom `base_url_override` that differs
+/// from the provider's canonical default endpoint without explicitly supplying an
+/// `api_key`, stored host vault/env secrets are NEVER auto-injected onto the custom URL.
 pub fn resolve_provider_config_for_probe(
     provider: &str,
     model_override: &str,
@@ -565,11 +644,32 @@ pub fn resolve_provider_config_for_probe(
     vault: Option<&ApplicationCredentialVault>,
     catalog: &ModelsDevCatalog,
 ) -> Result<(LlmProviderConfig, String, String, Option<ModelsDevModel>), String> {
+    resolve_provider_config_inner(
+        provider,
+        model_override,
+        base_url_override,
+        supplied_api_key,
+        vault,
+        catalog,
+        false,
+    )
+}
+
+fn resolve_provider_config_inner(
+    provider: &str,
+    model_override: &str,
+    base_url_override: Option<&str>,
+    supplied_api_key: Option<&str>,
+    vault: Option<&ApplicationCredentialVault>,
+    catalog: &ModelsDevCatalog,
+    allow_stored_key_on_custom_base: bool,
+) -> Result<(LlmProviderConfig, String, String, Option<ModelsDevModel>), String> {
     let provider_norm = provider.trim().to_ascii_lowercase();
     let fresh_key = supplied_api_key
         .map(str::trim)
         .filter(|k| !k.is_empty() && *k != "[REDACTED]");
     let model_opt = (!model_override.trim().is_empty()).then_some(model_override.trim());
+    let custom_base = base_url_override.map(str::trim).filter(|s| !s.is_empty());
 
     match provider_norm.as_str() {
         "ollama" => {
@@ -578,14 +678,17 @@ pub fn resolve_provider_config_for_probe(
             Ok((cfg, "ollama".into(), model, None))
         }
         "openai_compatible" => {
-            let base = base_url_override
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let base = custom_base
                 .ok_or_else(|| "openai_compatible provider requires base_url".to_string())?;
             let key = fresh_key
                 .map(str::to_string)
                 .or_else(|| {
-                    resolve_provider_api_key("openai_compatible", catalog, vault).map(|(k, _, _)| k)
+                    allow_stored_key_on_custom_base
+                        .then(|| {
+                            resolve_provider_api_key("openai_compatible", catalog, vault)
+                                .map(|(k, _, _)| k)
+                        })
+                        .flatten()
                 })
                 .unwrap_or_default();
             let model = model_opt.unwrap_or("default").to_string();
@@ -596,9 +699,34 @@ pub fn resolve_provider_config_for_probe(
             let prov = catalog
                 .provider(&provider_norm)
                 .ok_or_else(|| format!("unsupported provider '{provider_norm}'"))?;
+            let custom_base_differs = match custom_base {
+                Some(raw) => {
+                    let model_id = model_opt
+                        .map(str::to_string)
+                        .or_else(|| prov.default_model_id());
+                    let model_meta = model_id.as_deref().and_then(|id| prov.models.get(id));
+                    match (
+                        prov.resolve_endpoint(model_meta, None).ok(),
+                        prov.resolve_endpoint(model_meta, Some(raw)).ok(),
+                    ) {
+                        (Some(canon), Some(ovr)) => {
+                            !canon.base_url.eq_ignore_ascii_case(&ovr.base_url)
+                        }
+                        _ => true,
+                    }
+                }
+                None => false,
+            };
+            let allow_stored = allow_stored_key_on_custom_base || !custom_base_differs;
             let key = fresh_key
                 .map(str::to_string)
-                .or_else(|| resolve_provider_api_key(&prov.id, catalog, vault).map(|(k, _, _)| k))
+                .or_else(|| {
+                    allow_stored
+                        .then(|| {
+                            resolve_provider_api_key(&prov.id, catalog, vault).map(|(k, _, _)| k)
+                        })
+                        .flatten()
+                })
                 .unwrap_or_default();
             let resolved = prov.build_provider_config(key, model_opt, base_url_override)?;
             Ok((
@@ -654,13 +782,14 @@ pub fn build_model_from_settings_with_catalog(
             ctx.catalog,
         ),
         _ => {
-            let (cfg, prov_id, model_id, _) = resolve_provider_config_for_probe(
+            let (cfg, prov_id, model_id, _) = resolve_provider_config_inner(
                 &provider_norm,
                 model_override,
                 base_url_override,
                 fresh_key,
                 ctx.vault,
                 ctx.catalog,
+                true,
             )?;
             let port = build_surface_model_with_media(cfg, ctx.image_resolver)
                 .map_err(|e| e.to_string())?;

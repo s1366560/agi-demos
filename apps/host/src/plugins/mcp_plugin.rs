@@ -15,8 +15,8 @@ use agistack_mcp::{McpManager, McpServerConfig, McpTransportConfig};
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, EventHandleSpec, EventInterceptSpec, PluginHttpResponse, PluginManifestV2,
-    PluginRouteSpec, PluginRuntimeKind, PluginUiRenderer, PluginUiViewSpec, RouteAuthMode,
-    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginRouteSpec, PluginRuntimeKind, PluginUiRenderer, PluginUiViewSpec, PrincipalContext,
+    RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -145,12 +145,26 @@ impl McpClientPlugin {
     }
 }
 
-fn parse_mcp_config_from_json(v: &Value) -> Result<McpServerConfig, String> {
+fn require_cloud_superadmin(
+    is_cloud: bool,
+    principal: &PrincipalContext,
+) -> Option<PluginHttpResponse> {
+    if is_cloud && !principal.is_platform_superadmin() {
+        Some(PluginHttpResponse::error(
+            403,
+            "forbidden: platform superadmin required for cloud MCP administration",
+        ))
+    } else {
+        None
+    }
+}
+
+fn parse_mcp_config_from_json(v: &Value, is_cloud: bool) -> Result<McpServerConfig, (u16, String)> {
     let name = v
         .get("name")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "missing MCP server name".to_string())?
+        .ok_or_else(|| (400, "missing MCP server name".to_string()))?
         .to_string();
     let transport_kind = v
         .get("transport")
@@ -167,7 +181,7 @@ fn parse_mcp_config_from_json(v: &Value) -> Result<McpServerConfig, String> {
                 .get("url")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| "http transport requires url".to_string())?
+                .ok_or_else(|| (400, "http transport requires url".to_string()))?
                 .to_string();
             let bearer_token = v
                 .get("bearer_token")
@@ -184,7 +198,7 @@ fn parse_mcp_config_from_json(v: &Value) -> Result<McpServerConfig, String> {
                 .get("url")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| "ws transport requires url".to_string())?
+                .ok_or_else(|| (400, "ws transport requires url".to_string()))?
                 .to_string();
             let bearer_token = v
                 .get("bearer_token")
@@ -192,12 +206,19 @@ fn parse_mcp_config_from_json(v: &Value) -> Result<McpServerConfig, String> {
                 .map(str::to_string);
             McpTransportConfig::WebSocket { url, bearer_token }
         }
-        _ => {
+        "stdio" => {
+            if is_cloud {
+                return Err((
+                    403,
+                    "stdio MCP servers are disabled in cloud profile; use http or ws transport"
+                        .to_string(),
+                ));
+            }
             let command = v
                 .get("command")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| "stdio transport requires command".to_string())?
+                .ok_or_else(|| (400, "stdio transport requires command".to_string()))?
                 .to_string();
             let args = v
                 .get("args")
@@ -226,6 +247,9 @@ fn parse_mcp_config_from_json(v: &Value) -> Result<McpServerConfig, String> {
                 cwd,
             }
         }
+        other => {
+            return Err((400, format!("unsupported MCP transport '{other}'")));
+        }
     };
     Ok(McpServerConfig {
         name,
@@ -242,11 +266,20 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
         for cfg in self.manager.read_persisted_configs() {
-            if cfg.enabled {
-                if let Err(err) = self.manager.connect_server(cfg.clone()).await {
-                    tracing::warn!(server = %cfg.name, error = %err, "failed to reconnect persisted MCP server");
-                }
+            if !cfg.enabled {
+                continue;
+            }
+            if is_cloud && matches!(cfg.transport, McpTransportConfig::Stdio { .. }) {
+                tracing::warn!(
+                    server = %cfg.name,
+                    "skipping persisted stdio MCP server in cloud profile"
+                );
+                continue;
+            }
+            if let Err(err) = self.manager.connect_server(cfg.clone()).await {
+                tracing::warn!(server = %cfg.name, error = %err, "failed to reconnect persisted MCP server");
             }
         }
 
@@ -332,9 +365,26 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                 Arc::new(move |env| {
                     let m = Arc::clone(&mgr);
                     Box::pin(async move {
+                        if is_cloud && !env.caller_superadmin {
+                            return Err(RuntimeError::PermissionDenied {
+                                plugin: MCP_PLUGIN_ID.into(),
+                                capability: "mcp:admin".into(),
+                                reason: "forbidden: platform superadmin required for cloud MCP administration"
+                                    .into(),
+                            });
+                        }
                         let cfg_json = env.payload.get("config").unwrap_or(&env.payload);
-                        let cfg =
-                            parse_mcp_config_from_json(cfg_json).map_err(RuntimeError::Other)?;
+                        let cfg = match parse_mcp_config_from_json(cfg_json, is_cloud) {
+                            Ok(c) => c,
+                            Err((403, reason)) => {
+                                return Err(RuntimeError::PermissionDenied {
+                                    plugin: MCP_PLUGIN_ID.into(),
+                                    capability: "mcp:transport:stdio".into(),
+                                    reason,
+                                });
+                            }
+                            Err((_, msg)) => return Err(RuntimeError::Other(msg)),
+                        };
                         let tools = m
                             .connect_server(cfg)
                             .await
@@ -351,6 +401,14 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                 Arc::new(move |env| {
                     let m = Arc::clone(&mgr);
                     Box::pin(async move {
+                        if is_cloud && !env.caller_superadmin {
+                            return Err(RuntimeError::PermissionDenied {
+                                plugin: MCP_PLUGIN_ID.into(),
+                                capability: "mcp:admin".into(),
+                                reason: "forbidden: platform superadmin required for cloud MCP administration"
+                                    .into(),
+                            });
+                        }
                         let name = env
                             .payload
                             .get("name")
@@ -405,13 +463,16 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                 route_handler(move |req| {
                     let m = Arc::clone(&mgr);
                     async move {
+                        if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
+                            return resp;
+                        }
                         let body = match req.json_value() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let cfg = match parse_mcp_config_from_json(&body) {
+                        let cfg = match parse_mcp_config_from_json(&body, is_cloud) {
                             Ok(c) => c,
-                            Err(e) => return PluginHttpResponse::error(400, e),
+                            Err((status, msg)) => return PluginHttpResponse::error(status, msg),
                         };
                         let name = cfg.name.clone();
                         match m.connect_server(cfg).await {
@@ -433,6 +494,9 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                 route_handler(move |req| {
                     let m = Arc::clone(&mgr);
                     async move {
+                        if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
+                            return resp;
+                        }
                         let name = req.param("name").unwrap_or("");
                         let removed = m.disconnect_server(name).await;
                         PluginHttpResponse::ok_json(&json!({ "name": name, "removed": removed }))
@@ -448,6 +512,9 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                 route_handler(move |req| {
                     let m = Arc::clone(&mgr);
                     async move {
+                        if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
+                            return resp;
+                        }
                         let name = req.param("name").unwrap_or("");
                         match m.reload_server(name).await {
                             Ok(tools) => PluginHttpResponse::ok_json(&json!({
@@ -468,6 +535,9 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                 route_handler(move |req| {
                     let m = Arc::clone(&mgr);
                     async move {
+                        if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
+                            return resp;
+                        }
                         let body = match req.json_value() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -479,6 +549,12 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                                 format!("invalid mode '{mode_raw}'"),
                             );
                         };
+                        if is_cloud && mode == ExecdTransportMode::Local {
+                            return PluginHttpResponse::error(
+                                403,
+                                "local execd mount is disabled in cloud profile; use docker or ssh mode",
+                            );
+                        }
                         let spec = ExecdMountSpec {
                             name: body
                                 .get("name")

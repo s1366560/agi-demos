@@ -4,6 +4,8 @@
 
 use rusqlite::Connection;
 
+pub const CURRENT_SCHEMA_VERSION: i64 = 4;
+
 pub const SCHEMA_SQL: &str = r#"
 PRAGMA busy_timeout = 5000;
 PRAGMA journal_mode = WAL;
@@ -11,11 +13,11 @@ PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA trusted_schema = OFF;
 PRAGMA application_id = 0x41474953;
-PRAGMA user_version = 3;
 
 -- Session headers (mirrors cloud PG session_headers)
 CREATE TABLE IF NOT EXISTS session_headers (
     session_id TEXT PRIMARY KEY NOT NULL,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
     format_version INTEGER NOT NULL DEFAULT 3,
     parent_session_id TEXT,
     inherited_event_count INTEGER NOT NULL DEFAULT 0,
@@ -236,8 +238,24 @@ CREATE INDEX IF NOT EXISTS idx_audit_events_created
 "#;
 
 pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let current_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     conn.execute_batch(SCHEMA_SQL)?;
-    ensure_session_header_columns(conn)
+    ensure_session_header_columns(conn)?;
+    conn.execute(
+        "UPDATE session_headers
+         SET tenant_id = 'default'
+         WHERE tenant_id IS NULL OR trim(tenant_id) = ''",
+        [],
+    )?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_session_headers_tenant
+         ON session_headers (tenant_id, pinned DESC, updated_at_ms DESC, session_id ASC)",
+        [],
+    )?;
+    if current_version < CURRENT_SCHEMA_VERSION {
+        conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))?;
+    }
+    Ok(())
 }
 
 fn ensure_session_header_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -250,6 +268,10 @@ fn ensure_session_header_columns(conn: &Connection) -> Result<(), rusqlite::Erro
         }
     }
     for (col, ddl) in [
+        (
+            "tenant_id",
+            "ALTER TABLE session_headers ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default'",
+        ),
         (
             "workspace_root",
             "ALTER TABLE session_headers ADD COLUMN workspace_root TEXT",

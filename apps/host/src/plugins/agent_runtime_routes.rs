@@ -10,11 +10,14 @@ use agistack_api::contracts::{
 use agistack_core::agent::session::SessionMetaUpdate;
 use agistack_harness::PermissionPreset;
 use agistack_runtime::{route_handler, PluginHttpResponse, RuntimeResult, ScopedHostApi};
-use base64::Engine;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::agent_runtime::{parse_approval_decision, AgentRuntimePlugin};
+use super::agent_runtime_auth::{
+    authorize_http_existing, ensure_or_authorize_http, map_tenant_write_http_error,
+    normalize_tenant_id, session_missing_or_reclaimed_http, validate_session_id,
+};
 
 impl AgentRuntimePlugin {
     pub(super) fn register_http_routes(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
@@ -68,6 +71,12 @@ impl AgentRuntimePlugin {
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
                     async move {
+                        if !req.principal.is_platform_superadmin() {
+                            return PluginHttpResponse::error(
+                                403,
+                                "forbidden: platform superadmin required to change global permission preset",
+                            );
+                        }
                         let body = match req.json_value() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -90,11 +99,25 @@ impl AgentRuntimePlugin {
             host.routes_register(
                 "GET",
                 "/sessions",
-                route_handler(move |_| {
+                route_handler(move |req| {
                     let rt = Arc::clone(&h);
                     async move {
                         match rt.list_session_headers().await {
-                            Ok(headers) => PluginHttpResponse::ok_json(&headers),
+                            Ok(headers) => {
+                                let scoped: Vec<_> = if req.principal.is_platform_superadmin() {
+                                    headers
+                                } else {
+                                    let caller_tenant =
+                                        normalize_tenant_id(&req.principal.tenant_id);
+                                    headers
+                                        .into_iter()
+                                        .filter(|hdr| {
+                                            normalize_tenant_id(&hdr.tenant_id) == caller_tenant
+                                        })
+                                        .collect()
+                                };
+                                PluginHttpResponse::ok_json(&scoped)
+                            }
                             Err(e) => PluginHttpResponse::error(500, e.to_string()),
                         }
                     }
@@ -130,15 +153,44 @@ impl AgentRuntimePlugin {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_string);
-                        let session_id =
-                            format!("sess-{}", &Uuid::new_v4().simple().to_string()[..12]);
-                        if let Ok(mut guard) = tenants.write() {
-                            guard.insert(session_id.clone(), req.principal.tenant_id.clone());
+                        let session_id = match body.get("session_id") {
+                            Some(Value::String(raw)) => match validate_session_id(raw) {
+                                Ok(valid) => valid.to_string(),
+                                Err(e) => return e.into_http_response(),
+                            },
+                            Some(Value::Null) | None => {
+                                format!("sess-{}", &Uuid::new_v4().simple().to_string()[..12])
+                            }
+                            Some(_) => {
+                                return PluginHttpResponse::error(
+                                    400,
+                                    "session_id must be a string",
+                                );
+                            }
+                        };
+                        let owner_tenant = normalize_tenant_id(&req.principal.tenant_id);
+                        match rt
+                            .create_session_header_if_absent_for_tenant(
+                                &session_id,
+                                &owner_tenant,
+                                title,
+                                preset_id,
+                                workspace_root,
+                            )
+                            .await
+                        {
+                            Ok(true) => {
+                                if let Ok(mut guard) = tenants.write() {
+                                    guard.insert(session_id.clone(), owner_tenant);
+                                }
+                                PluginHttpResponse::ok_json(&json!({ "session_id": session_id }))
+                            }
+                            Ok(false) => PluginHttpResponse::error(
+                                409,
+                                format!("session_id '{session_id}' already exists"),
+                            ),
+                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
                         }
-                        let _ = rt
-                            .create_session_header(&session_id, title, preset_id, workspace_root)
-                            .await;
-                        PluginHttpResponse::ok_json(&json!({ "session_id": session_id }))
                     }
                 }),
             )?;
@@ -156,7 +208,14 @@ impl AgentRuntimePlugin {
                             .query_param("limit")
                             .and_then(|s| s.parse::<usize>().ok())
                             .unwrap_or(20);
-                        match rt.search_sessions(q, limit).await {
+                        let res = if req.principal.is_platform_superadmin() {
+                            rt.search_sessions(q, limit).await
+                        } else {
+                            let caller_tenant = normalize_tenant_id(&req.principal.tenant_id);
+                            rt.search_sessions_for_tenant(q, &caller_tenant, limit)
+                                .await
+                        };
+                        match res {
                             Ok(hits) => PluginHttpResponse::ok_json(&hits),
                             Err(e) => PluginHttpResponse::error(500, e.to_string()),
                         }
@@ -166,13 +225,20 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "GET",
                 "/sessions/{id}",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let tenants = Arc::clone(&tenants);
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
+                        let sid = req.param("id").unwrap_or("");
+                        if let Err(resp) =
+                            authorize_http_existing(&rt, &tenants, sid, &req.principal).await
+                        {
+                            return resp;
+                        }
                         match rt.snapshot(sid).await {
                             Ok(snap) => {
                                 PluginHttpResponse::ok_json(&SessionSnapshotDto::from(&snap))
@@ -193,11 +259,40 @@ impl AgentRuntimePlugin {
                     let rt = Arc::clone(&h);
                     let tenants = Arc::clone(&tenants);
                     async move {
-                        let sid = req.param("id").unwrap_or("");
-                        match rt.delete_session(sid).await {
+                        let sid = match validate_session_id(req.param("id").unwrap_or("")) {
+                            Ok(s) => s,
+                            Err(e) => return e.into_http_response(),
+                        };
+                        let owner_tenant = match rt.read_session_header(sid).await {
+                            Ok(Some(hdr)) => {
+                                let owner = normalize_tenant_id(&hdr.tenant_id);
+                                if !req.principal.is_platform_superadmin()
+                                    && owner != normalize_tenant_id(&req.principal.tenant_id)
+                                {
+                                    return PluginHttpResponse::error(
+                                        403,
+                                        format!("cross-tenant access denied for session '{sid}'"),
+                                    );
+                                }
+                                owner
+                            }
+                            Ok(None) => {
+                                return PluginHttpResponse::ok_json(
+                                    &json!({ "id": sid, "deleted": false }),
+                                );
+                            }
+                            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
+                        };
+                        match rt.delete_session_for_tenant(sid, &owner_tenant).await {
                             Ok(deleted) => {
-                                if let Ok(mut guard) = tenants.write() {
-                                    guard.remove(sid);
+                                if deleted {
+                                    if let Ok(mut guard) = tenants.write() {
+                                        if guard.get(sid).map(String::as_str)
+                                            == Some(owner_tenant.as_str())
+                                        {
+                                            guard.remove(sid);
+                                        }
+                                    }
                                 }
                                 PluginHttpResponse::ok_json(
                                     &json!({ "id": sid, "deleted": deleted }),
@@ -211,20 +306,34 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "PUT",
                 "/sessions/{id}/title",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
+                        let owner_tenant =
+                            match authorize_http_existing(&rt, &tenants, sid, &req.principal).await
+                            {
+                                Ok(owner) => owner,
+                                Err(resp) => return resp,
+                            };
                         let body = match req.json_value() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
                         let title = body.get("title").and_then(Value::as_str).unwrap_or("");
-                        match rt.rename_session(sid, title).await {
-                            Ok(ok) => PluginHttpResponse::ok_json(&json!({ "updated": ok })),
+                        match rt
+                            .rename_session_for_tenant(sid, &owner_tenant, title)
+                            .await
+                        {
+                            Ok(true) => PluginHttpResponse::ok_json(&json!({ "updated": true })),
+                            Ok(false) => {
+                                session_missing_or_reclaimed_http(&rt, sid, &owner_tenant).await
+                            }
                             Err(e) => PluginHttpResponse::error(400, e.to_string()),
                         }
                     }
@@ -233,13 +342,26 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "PUT",
                 "/sessions/{id}/meta",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
+                        let owner_tenant = match ensure_or_authorize_http(
+                            &rt,
+                            &tenants,
+                            sid,
+                            &req.principal,
+                        )
+                        .await
+                        {
+                            Ok(owner) => owner,
+                            Err(resp) => return resp,
+                        };
                         let body = match req.json_value() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -260,8 +382,14 @@ impl AgentRuntimePlugin {
                             pinned: body.get("pinned").and_then(Value::as_bool),
                             archived: body.get("archived").and_then(Value::as_bool),
                         };
-                        match rt.update_session_meta(sid, &update).await {
-                            Ok(ok) => PluginHttpResponse::ok_json(&json!({ "updated": ok })),
+                        match rt
+                            .update_session_meta_for_tenant(sid, &owner_tenant, &update)
+                            .await
+                        {
+                            Ok(true) => PluginHttpResponse::ok_json(&json!({ "updated": true })),
+                            Ok(false) => {
+                                session_missing_or_reclaimed_http(&rt, sid, &owner_tenant).await
+                            }
                             Err(e) => PluginHttpResponse::error(400, e.to_string()),
                         }
                     }
@@ -270,13 +398,20 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "GET",
                 "/sessions/{id}/events",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let tenants = Arc::clone(&tenants);
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
+                        let sid = req.param("id").unwrap_or("");
+                        if let Err(resp) =
+                            authorize_http_existing(&rt, &tenants, sid, &req.principal).await
+                        {
+                            return resp;
+                        }
                         match rt.load_session(sid).await {
                             Ok(log) => {
                                 let dtos: Vec<SessionEventDto> =
@@ -291,16 +426,24 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "GET",
                 "/sessions/{id}/lineage",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let tenants = Arc::clone(&tenants);
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
-                        match rt.session_lineage(sid).await {
+                        let sid = req.param("id").unwrap_or("");
+                        let owner_tenant =
+                            match authorize_http_existing(&rt, &tenants, sid, &req.principal).await
+                            {
+                                Ok(owner) => owner,
+                                Err(resp) => return resp,
+                            };
+                        match rt.session_lineage_for_tenant(sid, &owner_tenant).await {
                             Ok(lin) => PluginHttpResponse::ok_json(&lin),
-                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
+                            Err(e) => map_tenant_write_http_error(&e, 500),
                         }
                     }
                 }),
@@ -308,13 +451,20 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "GET",
                 "/sessions/{id}/export",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let tenants = Arc::clone(&tenants);
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
+                        let sid = req.param("id").unwrap_or("");
+                        if let Err(resp) =
+                            authorize_http_existing(&rt, &tenants, sid, &req.principal).await
+                        {
+                            return resp;
+                        }
                         let fmt = req.query_param("format").unwrap_or("md");
                         match rt.export_session(sid, fmt).await {
                             Ok((ctype, content)) => PluginHttpResponse {
@@ -340,10 +490,14 @@ impl AgentRuntimePlugin {
                     let rt = Arc::clone(&h);
                     let tenants = Arc::clone(&tenants);
                     async move {
-                        let sid = req.param("id").unwrap_or("default").to_string();
-                        if let Ok(mut guard) = tenants.write() {
-                            guard.insert(sid.clone(), req.principal.tenant_id.clone());
-                        }
+                        let sid = req.param("id").unwrap_or("").to_string();
+                        let owner_tenant =
+                            match ensure_or_authorize_http(&rt, &tenants, &sid, &req.principal)
+                                .await
+                            {
+                                Ok(owner) => owner,
+                                Err(resp) => return resp,
+                            };
                         let body = match req.json_value() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -361,7 +515,13 @@ impl AgentRuntimePlugin {
                             })
                             .unwrap_or_default();
                         match rt
-                            .send_message_with_attachments(&sid, msg, preset, &attachments)
+                            .send_message_with_attachments_for_tenant(
+                                &sid,
+                                &owner_tenant,
+                                msg,
+                                preset,
+                                &attachments,
+                            )
                             .await
                         {
                             Ok(res) => PluginHttpResponse::ok_json(&SendMessageResponse {
@@ -371,7 +531,7 @@ impl AgentRuntimePlugin {
                                 reason: format_turn_end_reason(res.reason),
                                 final_text: res.final_text,
                             }),
-                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
+                            Err(e) => map_tenant_write_http_error(&e, 500),
                         }
                     }
                 }),
@@ -387,18 +547,21 @@ impl AgentRuntimePlugin {
                     let rt = Arc::clone(&h);
                     let tenants = Arc::clone(&tenants);
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
-                        if let Ok(mut guard) = tenants.write() {
-                            guard.insert(sid.to_string(), req.principal.tenant_id.clone());
-                        }
+                        let sid = req.param("id").unwrap_or("");
+                        let owner_tenant =
+                            match authorize_http_existing(&rt, &tenants, sid, &req.principal).await
+                            {
+                                Ok(owner) => owner,
+                                Err(resp) => return resp,
+                            };
                         let body = match req.json_value() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
                         let msg = body.get("message").and_then(Value::as_str).unwrap_or("");
-                        match rt.steer_message(sid, msg).await {
+                        match rt.steer_message_for_tenant(sid, &owner_tenant, msg).await {
                             Ok(()) => PluginHttpResponse::ok_json(&json!({ "ok": true })),
-                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
+                            Err(e) => map_tenant_write_http_error(&e, 500),
                         }
                     }
                 }),
@@ -406,14 +569,22 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "POST",
                 "/sessions/{id}/cancel",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let tenants = Arc::clone(&tenants);
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
-                        let cancelled = rt.cancel_session(sid).await;
+                        let sid = req.param("id").unwrap_or("");
+                        let owner_tenant =
+                            match authorize_http_existing(&rt, &tenants, sid, &req.principal).await
+                            {
+                                Ok(owner) => owner,
+                                Err(resp) => return resp,
+                            };
+                        let cancelled = rt.cancel_session_for_tenant(sid, &owner_tenant).await;
                         PluginHttpResponse::ok_json(&json!({ "cancelled": cancelled }))
                     }
                 }),
@@ -429,24 +600,83 @@ impl AgentRuntimePlugin {
                     let rt = Arc::clone(&h);
                     let tenants = Arc::clone(&tenants);
                     async move {
-                        let parent = req.param("id").unwrap_or("default");
-                        let child = req
-                            .json_value()
-                            .ok()
-                            .and_then(|v| {
-                                v.get("child_session_id")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string)
-                            })
-                            .unwrap_or_else(|| {
-                                format!("fork-{}", &Uuid::new_v4().simple().to_string()[..10])
-                            });
-                        if let Ok(mut guard) = tenants.write() {
-                            guard.insert(child.clone(), req.principal.tenant_id.clone());
+                        let parent = req.param("id").unwrap_or("");
+                        let parent_owner =
+                            match authorize_http_existing(&rt, &tenants, parent, &req.principal)
+                                .await
+                            {
+                                Ok(owner) => owner,
+                                Err(resp) => return resp,
+                            };
+                        let child = match req.json_value() {
+                            Ok(v) => match v.get("child_session_id") {
+                                Some(Value::String(s)) => match validate_session_id(s) {
+                                    Ok(valid) => valid.to_string(),
+                                    Err(e) => return e.into_http_response(),
+                                },
+                                Some(Value::Null) | None => {
+                                    format!("fork-{}", &Uuid::new_v4().simple().to_string()[..10])
+                                }
+                                Some(_) => {
+                                    return PluginHttpResponse::error(
+                                        400,
+                                        "child_session_id must be a string",
+                                    );
+                                }
+                            },
+                            Err(e) => return PluginHttpResponse::error(400, e),
+                        };
+                        match rt.read_session_header(&child).await {
+                            Ok(Some(_)) => {
+                                return PluginHttpResponse::error(
+                                    409,
+                                    format!("session_id '{child}' already exists"),
+                                );
+                            }
+                            Ok(None) => {}
+                            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
                         }
-                        match rt.fork_session(parent, &child).await {
-                            Ok(_) => PluginHttpResponse::ok_json(&json!({ "session_id": child })),
-                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
+                        match rt
+                            .fork_session_for_tenant(parent, &child, &parent_owner)
+                            .await
+                        {
+                            Ok(_) => {
+                                if let Ok(mut guard) = tenants.write() {
+                                    guard.insert(child.clone(), parent_owner);
+                                }
+                                PluginHttpResponse::ok_json(&json!({ "session_id": child }))
+                            }
+                            Err(e) => {
+                                let msg = e.to_string();
+                                if msg.contains("tenant ownership changed")
+                                    || msg.contains("reassigned")
+                                    || msg.contains("no longer exists")
+                                    || msg.contains("was deleted")
+                                    || msg.contains("cannot fork missing parent session")
+                                {
+                                    map_tenant_write_http_error(&e, 404)
+                                } else if msg.contains("cannot fork an empty session")
+                                    || msg.contains("cannot fork inside an open turn boundary")
+                                    || msg.contains("no longer has")
+                                {
+                                    PluginHttpResponse::error(409, msg)
+                                } else if msg.contains("UNIQUE constraint failed")
+                                    || msg.contains("already exists")
+                                    || rt
+                                        .read_session_header(&child)
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                        .is_some()
+                                {
+                                    PluginHttpResponse::error(
+                                        409,
+                                        format!("session_id '{child}' already exists"),
+                                    )
+                                } else {
+                                    map_tenant_write_http_error(&e, 500)
+                                }
+                            }
                         }
                     }
                 }),
@@ -454,13 +684,20 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "GET",
                 "/sessions/{id}/approvals",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let tenants = Arc::clone(&tenants);
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
+                        let sid = req.param("id").unwrap_or("");
+                        if let Err(resp) =
+                            authorize_http_existing(&rt, &tenants, sid, &req.principal).await
+                        {
+                            return resp;
+                        }
                         let list: Vec<PendingApprovalDto> = rt
                             .list_pending_approvals(sid)
                             .into_iter()
@@ -490,10 +727,13 @@ impl AgentRuntimePlugin {
                     let rt = Arc::clone(&h);
                     let tenants = Arc::clone(&tenants);
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
-                        if let Ok(mut guard) = tenants.write() {
-                            guard.insert(sid.to_string(), req.principal.tenant_id.clone());
-                        }
+                        let sid = req.param("id").unwrap_or("");
+                        let owner_tenant =
+                            match authorize_http_existing(&rt, &tenants, sid, &req.principal).await
+                            {
+                                Ok(owner) => owner,
+                                Err(resp) => return resp,
+                            };
                         let call_id = req.param("call_id").unwrap_or("");
                         let body = match req.json_value() {
                             Ok(v) => v,
@@ -504,7 +744,10 @@ impl AgentRuntimePlugin {
                         let Some(decision) = parse_approval_decision(dec_raw, text) else {
                             return PluginHttpResponse::error(400, "invalid approval decision");
                         };
-                        match rt.resolve_approval(sid, call_id, decision).await {
+                        match rt
+                            .resolve_approval_for_tenant(sid, &owner_tenant, call_id, decision)
+                            .await
+                        {
                             Ok(res) => PluginHttpResponse::ok_json(&SendMessageResponse {
                                 session_id: sid.to_string(),
                                 turn: res.turn,
@@ -512,131 +755,13 @@ impl AgentRuntimePlugin {
                                 reason: format_turn_end_reason(res.reason),
                                 final_text: res.final_text,
                             }),
-                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
+                            Err(e) => map_tenant_write_http_error(&e, 400),
                         }
                     }
                 }),
             )?;
         }
-        {
-            let h = Arc::clone(&self.harness);
-            host.routes_register(
-                "GET",
-                "/sessions/{id}/attachments",
-                route_handler(move |req| {
-                    let rt = Arc::clone(&h);
-                    async move {
-                        let sid = req.param("id").unwrap_or("default");
-                        let Some(store) = rt.attachments() else {
-                            return PluginHttpResponse::ok_json(&Vec::<Value>::new());
-                        };
-                        match store.list_for_session(sid) {
-                            Ok(list) => PluginHttpResponse::ok_json(&list),
-                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
-                        }
-                    }
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.routes_register(
-                "POST",
-                "/sessions/{id}/attachments",
-                route_handler(move |req| {
-                    let rt = Arc::clone(&h);
-                    async move {
-                        let sid = req.param("id").unwrap_or("default");
-                        let Some(store) = rt.attachments() else {
-                            return PluginHttpResponse::error(503, "attachment store unavailable");
-                        };
-                        let body = match req.json_value() {
-                            Ok(v) => v,
-                            Err(e) => return PluginHttpResponse::error(400, e),
-                        };
-                        let filename = body
-                            .get("filename")
-                            .and_then(Value::as_str)
-                            .unwrap_or("attachment.bin");
-                        let mime_type = body
-                            .get("mime_type")
-                            .and_then(Value::as_str)
-                            .unwrap_or("application/octet-stream");
-                        let b64 = body
-                            .get("data_base64")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let bytes = match base64::engine::general_purpose::STANDARD.decode(b64) {
-                            Ok(b) => b,
-                            Err(e) => {
-                                return PluginHttpResponse::error(
-                                    400,
-                                    format!("invalid base64: {e}"),
-                                )
-                            }
-                        };
-                        match store.save_bytes(sid, filename, mime_type, &bytes) {
-                            Ok(meta) => PluginHttpResponse::ok_json(&meta),
-                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
-                        }
-                    }
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.routes_register(
-                "GET",
-                "/attachments/{id}",
-                route_handler(move |req| {
-                    let rt = Arc::clone(&h);
-                    async move {
-                        let id = req.param("id").unwrap_or("");
-                        let Some(store) = rt.attachments() else {
-                            return PluginHttpResponse::error(404, "not found");
-                        };
-                        match store.read_bytes(id) {
-                            Ok(Some((meta, bytes))) => {
-                                let safe_name: String = meta
-                                    .filename
-                                    .chars()
-                                    .filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n'))
-                                    .collect();
-                                let inline_safe = matches!(
-                                    meta.mime_type.as_str(),
-                                    "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-                                );
-                                let disposition = if inline_safe {
-                                    format!("inline; filename=\"{safe_name}\"")
-                                } else {
-                                    format!("attachment; filename=\"{safe_name}\"")
-                                };
-                                PluginHttpResponse {
-                                    status: 200,
-                                    headers: [
-                                        ("content-type".to_string(), meta.mime_type),
-                                        (
-                                            "x-content-type-options".to_string(),
-                                            "nosniff".to_string(),
-                                        ),
-                                        ("content-disposition".to_string(), disposition),
-                                        (
-                                            "content-security-policy".to_string(),
-                                            "sandbox; default-src 'none'".to_string(),
-                                        ),
-                                    ]
-                                    .into_iter()
-                                    .collect(),
-                                    body: bytes,
-                                }
-                            }
-                            Ok(None) => PluginHttpResponse::error(404, "attachment not found"),
-                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
-                        }
-                    }
-                }),
-            )?;
-        }
+        self.register_attachment_routes(host)?;
         Ok(())
     }
 }

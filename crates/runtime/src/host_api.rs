@@ -421,6 +421,10 @@ impl ScopedHostApi {
         &self.plugin_id
     }
 
+    pub fn runtime_profile(&self) -> &str {
+        self.kernel.context().label()
+    }
+
     pub fn manifest(&self) -> &PluginManifestV2 {
         &self.manifest
     }

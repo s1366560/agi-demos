@@ -2,7 +2,10 @@
 //! mounted strictly under `/api/v1/plugins/*`.
 
 use agistack_plugins::{MarketSearchQuery, PluginLogQuery};
-use agistack_runtime::{PrincipalContext, HOST_PERM_PERMISSIONS_MANAGE, HOST_PERM_PLUGINS_MANAGE};
+use agistack_runtime::{
+    PrincipalContext, HOST_PERM_PERMISSIONS_MANAGE, HOST_PERM_PLUGINS_INSPECT,
+    HOST_PERM_PLUGINS_MANAGE,
+};
 use axum::body::Body;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -69,13 +72,38 @@ fn require_perm(
         })
 }
 
+fn require_superadmin(principal: &PrincipalContext) -> Result<(), (StatusCode, Json<Value>)> {
+    if principal.is_platform_superadmin() {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "detail": "platform superadmin privilege is required for host plugin administration"
+            })),
+        ))
+    }
+}
+
+fn require_plugin_admin(
+    state: &ApiState,
+    principal: &PrincipalContext,
+    perm: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    require_superadmin(principal)?;
+    require_perm(state, principal, perm)
+}
+
 fn bad_request(msg: String) -> (StatusCode, Json<Value>) {
     (StatusCode::BAD_REQUEST, Json(json!({ "error": msg })))
 }
 
 async fn list_plugins_overview(
     State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
 ) -> Result<Json<PluginOverviewDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
     let pm = &state.plugin_manager;
     let plugins = pm
         .list_plugins()
@@ -109,8 +137,10 @@ async fn list_plugins_overview(
 
 async fn inspect_plugin(
     State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
     Json(req): Json<PluginInspectRequest>,
 ) -> Result<Json<PluginInspectDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let detail = state
         .plugin_manager
         .inspect_spec(&req.spec)
@@ -124,7 +154,7 @@ async fn install_plugin(
     Extension(principal): Extension<PrincipalContext>,
     Json(req): Json<PluginInstallRequestDto>,
 ) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
-    require_perm(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let task = state
         .plugin_manager
         .enqueue_install(req.into())
@@ -138,7 +168,7 @@ async fn toggle_plugin(
     Path(id): Path<String>,
     Json(req): Json<PluginToggleRequest>,
 ) -> Result<Json<PluginToggleResponse>, (StatusCode, Json<Value>)> {
-    require_perm(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let res = state
         .plugin_manager
         .toggle_plugin(&id, req.enabled, req.cascade)
@@ -153,7 +183,7 @@ async fn update_plugin_config(
     Path(id): Path<String>,
     Json(req): Json<PluginConfigUpdateRequest>,
 ) -> Result<Json<PluginConfigUpdateResponse>, (StatusCode, Json<Value>)> {
-    require_perm(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let res = state
         .plugin_manager
         .update_plugin_config(&id, req.config)
@@ -167,7 +197,7 @@ async fn update_plugin_permissions(
     Path(id): Path<String>,
     Json(req): Json<UpdatePluginPermissionsRequest>,
 ) -> Result<Json<UpdatePluginPermissionsResponse>, (StatusCode, Json<Value>)> {
-    require_perm(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
+    require_plugin_admin(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
     let res = state
         .plugin_manager
         .update_plugin_permissions(&id, req.granted_permissions)
@@ -179,8 +209,16 @@ async fn update_plugin_permissions(
 /// Serve self-contained static UI assets for a plugin inside strict CSP sandbox headers.
 async fn serve_plugin_asset(
     State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
     Path((id, path)): Path<(String, String)>,
 ) -> Response {
+    if principal.auth_method == "none" {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
     match state.plugin_manager.read_plugin_asset(&id, &path) {
         Ok((mime, bytes)) => {
             let mut resp = Response::builder()
@@ -215,7 +253,7 @@ async fn update_plugin(
     Extension(principal): Extension<PrincipalContext>,
     Path(id): Path<String>,
 ) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
-    require_perm(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let task = state
         .plugin_manager
         .enqueue_update(&id)
@@ -228,7 +266,7 @@ async fn uninstall_plugin(
     Extension(principal): Extension<PrincipalContext>,
     Path(id): Path<String>,
 ) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
-    require_perm(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let task = state
         .plugin_manager
         .enqueue_uninstall(&id)
@@ -236,8 +274,12 @@ async fn uninstall_plugin(
     Ok(Json(task.into()))
 }
 
-async fn list_plugin_tasks(State(state): State<ApiState>) -> Json<Vec<PluginTaskDto>> {
-    Json(
+async fn list_plugin_tasks(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<Vec<PluginTaskDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    Ok(Json(
         state
             .plugin_manager
             .tasks()
@@ -245,13 +287,15 @@ async fn list_plugin_tasks(State(state): State<ApiState>) -> Json<Vec<PluginTask
             .into_iter()
             .map(Into::into)
             .collect(),
-    )
+    ))
 }
 
 async fn get_plugin_task(
     State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
     Path(id): Path<String>,
 ) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
     let task = state.plugin_manager.tasks().get(&id).ok_or_else(|| {
         (
             StatusCode::NOT_FOUND,
@@ -266,7 +310,7 @@ async fn cancel_plugin_task(
     Extension(principal): Extension<PrincipalContext>,
     Path(id): Path<String>,
 ) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
-    require_perm(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let task = state
         .plugin_manager
         .tasks()
@@ -275,15 +319,19 @@ async fn cancel_plugin_task(
     Ok(Json(task.into()))
 }
 
-async fn list_market_indexes(State(state): State<ApiState>) -> Json<Vec<MarketIndexConfigDto>> {
-    Json(
+async fn list_market_indexes(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<Vec<MarketIndexConfigDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    Ok(Json(
         state
             .plugin_manager
             .list_indexes()
             .into_iter()
             .map(Into::into)
             .collect(),
-    )
+    ))
 }
 
 async fn replace_market_indexes(
@@ -291,7 +339,7 @@ async fn replace_market_indexes(
     Extension(principal): Extension<PrincipalContext>,
     Json(next): Json<Vec<MarketIndexConfigDto>>,
 ) -> Result<Json<Vec<MarketIndexConfigDto>>, (StatusCode, Json<Value>)> {
-    require_perm(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let parsed: Result<Vec<_>, _> = next.into_iter().map(TryInto::try_into).collect();
     let saved = state
         .plugin_manager
@@ -322,8 +370,10 @@ struct MarketSearchParams {
 
 async fn search_market(
     State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
     Query(p): Query<MarketSearchParams>,
-) -> Json<MarketSearchResponseDto> {
+) -> Result<Json<MarketSearchResponseDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
     let query = MarketSearchQuery {
         query: p.q,
         category: p.category,
@@ -334,13 +384,17 @@ async fn search_market(
         page: p.page.unwrap_or(1),
         page_size: p.page_size.unwrap_or(24),
     };
-    Json(state.plugin_manager.search_market(&query).await.into())
+    Ok(Json(
+        state.plugin_manager.search_market(&query).await.into(),
+    ))
 }
 
 async fn list_market_versions(
     State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<MarketVersionDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
     let versions = state
         .plugin_manager
         .market_versions(&id)
@@ -349,15 +403,19 @@ async fn list_market_versions(
     Ok(Json(versions.into_iter().map(Into::into).collect()))
 }
 
-async fn list_exemptions(State(state): State<ApiState>) -> Json<Vec<CompatibilityExemptionDto>> {
-    Json(
+async fn list_exemptions(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<Vec<CompatibilityExemptionDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    Ok(Json(
         state
             .plugin_manager
             .list_exemptions()
             .into_iter()
             .map(Into::into)
             .collect(),
-    )
+    ))
 }
 
 async fn set_exemption(
@@ -365,7 +423,7 @@ async fn set_exemption(
     Extension(principal): Extension<PrincipalContext>,
     Json(req): Json<SetExemptionRequest>,
 ) -> Result<Json<CompatibilityExemptionDto>, (StatusCode, Json<Value>)> {
-    require_perm(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let ex = state
         .plugin_manager
         .set_exemption(
@@ -383,7 +441,7 @@ async fn revoke_exemption(
     Extension(principal): Extension<PrincipalContext>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    require_perm(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let removed = state
         .plugin_manager
         .revoke_exemption(&id)
@@ -405,26 +463,32 @@ struct LogParams {
 
 async fn query_logs(
     State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
     Query(p): Query<LogParams>,
-) -> Json<Vec<PluginLogEntryDto>> {
+) -> Result<Json<Vec<PluginLogEntryDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
     let entries = state.plugin_manager.query_logs(&PluginLogQuery {
         category: p.category,
         level: p.level,
         plugin_id: p.plugin_id,
         limit: p.limit.unwrap_or(200),
     });
-    Json(entries.into_iter().map(Into::into).collect())
+    Ok(Json(entries.into_iter().map(Into::into).collect()))
 }
 
 async fn clear_logs(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    require_perm(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     state.plugin_manager.clear_logs().map_err(bad_request)?;
     Ok(Json(json!({ "cleared": true })))
 }
 
-async fn get_diagnostics(State(state): State<ApiState>) -> Json<PluginDiagnosticsDto> {
-    Json(state.plugin_manager.diagnostics().await.into())
+async fn get_diagnostics(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<PluginDiagnosticsDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    Ok(Json(state.plugin_manager.diagnostics().await.into()))
 }

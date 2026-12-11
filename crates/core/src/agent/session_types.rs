@@ -101,9 +101,17 @@ pub enum CacheControlHint {
     LastUserTurn,
 }
 
+pub const DEFAULT_TENANT_ID: &str = "default";
+
+fn default_tenant_id() -> String {
+    DEFAULT_TENANT_ID.to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionHeader {
     pub session_id: String,
+    #[serde(default = "default_tenant_id")]
+    pub tenant_id: String,
     pub format_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,

@@ -5,8 +5,32 @@
 use std::sync::{Arc, Mutex};
 
 use agistack_core::ports::{CoreError, CoreResult};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+
+fn normalize_state_tenant(raw: Option<String>) -> String {
+    match raw {
+        Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+        _ => "default".to_string(),
+    }
+}
+
+fn session_owned_by_tenant(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    expected_tenant: &str,
+) -> CoreResult<bool> {
+    let target = normalize_state_tenant(Some(expected_tenant.to_string()));
+    let owner_opt: Option<Option<String>> = tx
+        .query_row(
+            "SELECT tenant_id FROM session_headers WHERE session_id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| CoreError::Storage(format!("verify session owner: {e}")))?;
+    Ok(owner_opt.is_some_and(|raw| normalize_state_tenant(raw) == target))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSettingRow {
@@ -130,6 +154,44 @@ impl SqliteStateStore {
             .conn
             .lock()
             .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        Self::upsert_plan_on(&conn, row)
+    }
+
+    pub fn save_plan_for_tenant(
+        &self,
+        row: &StoredPlanRow,
+        expected_tenant: &str,
+    ) -> CoreResult<bool> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("save plan tx: {e}")))?;
+        if !session_owned_by_tenant(&tx, &row.session_id, expected_tenant)? {
+            return Ok(false);
+        }
+        Self::upsert_plan_on(&tx, row)?;
+        tx.commit()
+            .map_err(|e| CoreError::Storage(format!("save plan commit: {e}")))?;
+        Ok(true)
+    }
+
+    pub fn delete_plan(&self, session_id: &str) -> CoreResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        conn.execute(
+            "DELETE FROM session_plans WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| CoreError::Storage(format!("delete session plan: {e}")))?;
+        Ok(())
+    }
+
+    fn upsert_plan_on(conn: &Connection, row: &StoredPlanRow) -> CoreResult<()> {
         conn.execute(
             "INSERT INTO session_plans
              (session_id, mode, version, title, content_markdown, status, updated_at_ms)
@@ -194,6 +256,51 @@ impl SqliteStateStore {
             .conn
             .lock()
             .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        Self::upsert_todos_on(&conn, session_id, items_json, updated_at_ms)
+    }
+
+    pub fn save_todos_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        items_json: &str,
+        updated_at_ms: i64,
+    ) -> CoreResult<bool> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("save todos tx: {e}")))?;
+        if !session_owned_by_tenant(&tx, session_id, expected_tenant)? {
+            return Ok(false);
+        }
+        Self::upsert_todos_on(&tx, session_id, items_json, updated_at_ms)?;
+        tx.commit()
+            .map_err(|e| CoreError::Storage(format!("save todos commit: {e}")))?;
+        Ok(true)
+    }
+
+    pub fn delete_todos(&self, session_id: &str) -> CoreResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        conn.execute(
+            "DELETE FROM session_todos WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| CoreError::Storage(format!("delete session todos: {e}")))?;
+        Ok(())
+    }
+
+    fn upsert_todos_on(
+        conn: &Connection,
+        session_id: &str,
+        items_json: &str,
+        updated_at_ms: i64,
+    ) -> CoreResult<()> {
         conn.execute(
             "INSERT INTO session_todos (session_id, items_json, updated_at_ms)
              VALUES (?1, ?2, ?3)
@@ -233,6 +340,44 @@ impl SqliteStateStore {
             .conn
             .lock()
             .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        Self::insert_deliverable_on(&conn, row)
+    }
+
+    pub fn insert_deliverable_for_tenant(
+        &self,
+        row: &StoredDeliverableRow,
+        expected_tenant: &str,
+    ) -> CoreResult<bool> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("insert deliverable tx: {e}")))?;
+        if !session_owned_by_tenant(&tx, &row.session_id, expected_tenant)? {
+            return Ok(false);
+        }
+        Self::insert_deliverable_on(&tx, row)?;
+        tx.commit()
+            .map_err(|e| CoreError::Storage(format!("insert deliverable commit: {e}")))?;
+        Ok(true)
+    }
+
+    pub fn delete_deliverables(&self, session_id: &str) -> CoreResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        conn.execute(
+            "DELETE FROM session_deliverables WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| CoreError::Storage(format!("delete deliverables: {e}")))?;
+        Ok(())
+    }
+
+    fn insert_deliverable_on(conn: &Connection, row: &StoredDeliverableRow) -> CoreResult<()> {
         conn.execute(
             "INSERT OR REPLACE INTO session_deliverables
              (id, session_id, title, kind, content, path, created_at_ms)
@@ -286,6 +431,31 @@ impl SqliteStateStore {
             .conn
             .lock()
             .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        Self::upsert_goal_on(&conn, row)
+    }
+
+    pub fn save_goal_for_tenant(
+        &self,
+        row: &StoredGoalRow,
+        expected_tenant: &str,
+    ) -> CoreResult<bool> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("save goal tx: {e}")))?;
+        if !session_owned_by_tenant(&tx, &row.session_id, expected_tenant)? {
+            return Ok(false);
+        }
+        Self::upsert_goal_on(&tx, row)?;
+        tx.commit()
+            .map_err(|e| CoreError::Storage(format!("save goal commit: {e}")))?;
+        Ok(true)
+    }
+
+    fn upsert_goal_on(conn: &Connection, row: &StoredGoalRow) -> CoreResult<()> {
         conn.execute(
             "INSERT INTO session_goals (session_id, title, criteria_json, updated_at_ms)
              VALUES (?1, ?2, ?3, ?4)

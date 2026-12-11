@@ -1,11 +1,13 @@
 //! Zero-privilege `agistack.deliverables` and `agistack.subagent-team` plugins.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use agistack_core::ports::ToolHost;
 use agistack_harness::event_contracts::{
-    tool_invoke_topic, TOPIC_AGENT_SUBAGENT_SPAWN, TOPIC_TOOLS_CATALOG, TOPIC_WORKSPACE_SWITCHED,
+    tool_invoke_topic, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_SESSION_DELETED,
+    TOPIC_AGENT_SUBAGENT_SPAWN, TOPIC_TOOLS_CATALOG, TOPIC_WORKSPACE_SWITCHED,
 };
 use agistack_harness::{
     DeliverablesService, DeliverablesTools, StatePersistencePort, WorkspaceChangesService,
@@ -14,13 +16,16 @@ use agistack_harness::{
 };
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
-    route_handler, EventHandleSpec, EventInterceptSpec, EventSubscribeSpec, PluginHttpResponse,
-    PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer,
-    PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
-    ZeroPrivilegePlugin,
+    route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, EventSubscribeSpec,
+    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec,
+    PluginUiRenderer, PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeError,
+    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
+
+use super::agent_runtime::AGENT_RUNTIME_PLUGIN_ID;
+use super::agent_runtime_auth::{authorize_session_via_bus, normalize_tenant_id};
 
 pub const DELIVERABLES_PLUGIN_ID: &str = "agistack.deliverables";
 pub const TEAM_PLUGIN_ID: &str = "agistack.subagent-team";
@@ -69,16 +74,41 @@ impl DeliverablesPlugin {
                 "event:handle:{}",
                 tool_invoke_topic(PRESENT_DELIVERABLE_TOOL)
             ),
+            format!("event:request:{TOPIC_AGENT_CMD_AUTHORIZE}"),
             format!("event:subscribe:{TOPIC_WORKSPACE_SWITCHED}"),
+            format!("event:subscribe:{TOPIC_AGENT_SESSION_DELETED}"),
             "route:register:/sessions/*".into(),
             "route:register:/changes".into(),
             "route:register:/revert".into(),
             "ui:view".into(),
         ];
-        m.events.subscribes = vec![EventSubscribeSpec {
-            topic: TOPIC_WORKSPACE_SWITCHED.into(),
-            description: "Re-root Git changes service on workspace switch".into(),
-        }];
+        m.permissions.declares = vec![
+            DeclaredPermission {
+                id: format!("{DELIVERABLES_PLUGIN_ID}:read"),
+                description: "Read session deliverables and workspace changes".into(),
+                default_roles: vec![
+                    "owner".into(),
+                    "admin".into(),
+                    "member".into(),
+                    "viewer".into(),
+                ],
+            },
+            DeclaredPermission {
+                id: format!("{DELIVERABLES_PLUGIN_ID}:write"),
+                description: "Revert workspace files".into(),
+                default_roles: vec!["owner".into(), "admin".into(), "member".into()],
+            },
+        ];
+        m.events.subscribes = vec![
+            EventSubscribeSpec {
+                topic: TOPIC_WORKSPACE_SWITCHED.into(),
+                description: "Re-root Git changes service on workspace switch".into(),
+            },
+            EventSubscribeSpec {
+                topic: TOPIC_AGENT_SESSION_DELETED.into(),
+                description: "Evict cached session deliverables when a session is deleted".into(),
+            },
+        ];
         m.events.intercepts = vec![EventInterceptSpec {
             topic: TOPIC_TOOLS_CATALOG.into(),
             priority: 30,
@@ -95,7 +125,7 @@ impl DeliverablesPlugin {
                 method: "GET".into(),
                 path: "/sessions/{id}/deliverables".into(),
                 auth: RouteAuthMode::Required,
-                permission: None,
+                permission: Some(format!("{DELIVERABLES_PLUGIN_ID}:read")),
                 description: "List deliverables for session".into(),
                 request_schema: None,
                 response_schema: None,
@@ -104,7 +134,7 @@ impl DeliverablesPlugin {
                 method: "GET".into(),
                 path: "/changes".into(),
                 auth: RouteAuthMode::Required,
-                permission: None,
+                permission: Some(format!("{DELIVERABLES_PLUGIN_ID}:read")),
                 description: "Inspect Git working tree changes".into(),
                 request_schema: None,
                 response_schema: None,
@@ -113,7 +143,7 @@ impl DeliverablesPlugin {
                 method: "POST".into(),
                 path: "/revert".into(),
                 auth: RouteAuthMode::Required,
-                permission: None,
+                permission: Some(format!("{DELIVERABLES_PLUGIN_ID}:write")),
                 description: "Revert a file in the Git workspace".into(),
                 request_schema: None,
                 response_schema: None,
@@ -206,13 +236,56 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
                             .get("arguments")
                             .cloned()
                             .unwrap_or_else(|| json!({}));
-                        let raw = serde_json::to_string(&args)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        let th = DeliverablesTools::new(sid, d);
-                        let out = th
-                            .call(PRESENT_DELIVERABLE_TOOL, &raw)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        let out = if !env.caller_superadmin {
+                            let caller_tenant = normalize_tenant_id(&env.tenant_id);
+                            let title = args
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .ok_or_else(|| {
+                                    RuntimeError::Other(
+                                        "invalid present_deliverable args: missing title".into(),
+                                    )
+                                })?
+                                .to_string();
+                            let kind = args
+                                .get("kind")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    RuntimeError::Other(
+                                        "invalid present_deliverable args: missing kind".into(),
+                                    )
+                                })?
+                                .to_string();
+                            let content = args
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    RuntimeError::Other(
+                                        "invalid present_deliverable args: missing content".into(),
+                                    )
+                                })?
+                                .to_string();
+                            let path = args.get("path").and_then(Value::as_str).map(str::to_string);
+                            let item = d
+                                .add_for_tenant(sid, &caller_tenant, title, kind, content, path)
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?
+                                .ok_or_else(|| RuntimeError::PermissionDenied {
+                                    plugin: DELIVERABLES_PLUGIN_ID.to_string(),
+                                    capability: format!("{DELIVERABLES_PLUGIN_ID}:write"),
+                                    reason: format!(
+                                        "session '{sid}' deleted or not owned by caller tenant"
+                                    ),
+                                })?;
+                            serde_json::to_string(&item).unwrap_or_default()
+                        } else {
+                            let raw = serde_json::to_string(&args)
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                            let th = DeliverablesTools::new(sid, d);
+                            th.call(PRESENT_DELIVERABLE_TOOL, &raw)
+                                .await
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?
+                        };
                         Ok(json!({ "output": out }))
                     })
                 }),
@@ -227,6 +300,9 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
                 Arc::new(move |env| {
                     let ch = Arc::clone(&changes);
                     Box::pin(async move {
+                        if !env.caller_superadmin {
+                            return;
+                        }
                         if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
                             if let Ok(mut g) = ch.write() {
                                 *g = WorkspaceChangesService::new(PathBuf::from(root));
@@ -239,13 +315,44 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
 
         {
             let deliv = self.deliverables.clone();
+            host.events_subscribe(
+                TOPIC_AGENT_SESSION_DELETED,
+                "*",
+                Arc::new(move |env| {
+                    let d = deliv.clone();
+                    Box::pin(async move {
+                        if env.source_plugin != AGENT_RUNTIME_PLUGIN_ID {
+                            return;
+                        }
+                        if let Some(sid) = env
+                            .payload
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            d.remove_session(sid);
+                        }
+                    })
+                }),
+            )?;
+        }
+
+        let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
+        {
+            let deliv = self.deliverables.clone();
+            let host_c = host.clone();
             host.routes_register(
                 "GET",
                 "/sessions/{id}/deliverables",
                 route_handler(move |req| {
                     let d = deliv.clone();
+                    let h = host_c.clone();
                     async move {
-                        let sid = req.param("id").unwrap_or("default");
+                        let sid = req.param("id").unwrap_or("");
+                        if let Err(resp) = authorize_session_via_bus(&h, &req.principal, sid).await
+                        {
+                            return resp;
+                        }
                         PluginHttpResponse::ok_json(&d.list(sid))
                     }
                 }),
@@ -256,9 +363,15 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
             host.routes_register(
                 "GET",
                 "/changes",
-                route_handler(move |_req| {
+                route_handler(move |req| {
                     let ch = Arc::clone(&changes);
                     async move {
+                        if is_cloud && !req.principal.is_platform_superadmin() {
+                            return PluginHttpResponse::error(
+                                403,
+                                "forbidden: host workspace git changes require platform superadmin in cloud profile",
+                            );
+                        }
                         let svc = ch.read().ok().map(|g| g.clone());
                         let Some(svc) = svc else {
                             return PluginHttpResponse::error(500, "changes lock poisoned");
@@ -279,6 +392,12 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
                 route_handler(move |req| {
                     let ch = Arc::clone(&changes);
                     async move {
+                        if is_cloud && !req.principal.is_platform_superadmin() {
+                            return PluginHttpResponse::error(
+                                403,
+                                "forbidden: host workspace git revert requires platform superadmin in cloud profile",
+                            );
+                        }
                         let body = match req.json_value() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -463,9 +582,26 @@ impl ZeroPrivilegePlugin for SubagentTeamPlugin {
                             .get("arguments")
                             .cloned()
                             .unwrap_or_else(|| json!({}));
+                        let caller_principal = if env.caller_superadmin {
+                            let mut p = PrincipalContext::system();
+                            p.tenant_id = normalize_tenant_id(&env.tenant_id);
+                            p
+                        } else {
+                            PrincipalContext {
+                                tenant_id: normalize_tenant_id(&env.tenant_id),
+                                user_id: env.user_id.clone(),
+                                email: String::new(),
+                                role: "member".to_string(),
+                                permissions: BTreeSet::from([
+                                    "agistack.agent-runtime:read".to_string(),
+                                    "agistack.agent-runtime:write".to_string(),
+                                ]),
+                                auth_method: "event_bus".to_string(),
+                            }
+                        };
                         let res = h
                             .events_request(
-                                &PrincipalContext::system(),
+                                &caller_principal,
                                 TOPIC_AGENT_SUBAGENT_SPAWN,
                                 json!({
                                     "parent_session_id": sid,

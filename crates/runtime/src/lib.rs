@@ -46,8 +46,8 @@ pub use routes::{
 pub use security::{
     permission_matches, CatalogPermissionEntry, PermissionGrantTable, PrincipalContext,
     SecurityAuditRecord, HOST_PERM_EVENTS_INSPECT, HOST_PERM_EVENTS_PUBLISH,
-    HOST_PERM_PERMISSIONS_MANAGE, HOST_PERM_PLUGINS_MANAGE, HOST_PERM_ROUTES_INSPECT,
-    HOST_PERM_TENANTS_ADMIN, HOST_PERM_USERS_MANAGE,
+    HOST_PERM_PERMISSIONS_MANAGE, HOST_PERM_PLUGINS_INSPECT, HOST_PERM_PLUGINS_MANAGE,
+    HOST_PERM_ROUTES_INSPECT, HOST_PERM_TENANTS_ADMIN, HOST_PERM_USERS_MANAGE,
 };
 pub use volatile::{validate_json_schema, SettingsNamespaceSpec, SettingsRegistry, Volatile};
 pub use waterfall::{Next, Waterfall, WaterfallMiddleware, WaterfallTerminal};

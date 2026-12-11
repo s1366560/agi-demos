@@ -55,15 +55,32 @@ impl GoalService {
     }
 
     pub fn set_goal(&self, session_id: &str, goal: SessionGoal) {
-        let persist = if let Ok(mut guard) = self.inner.write() {
-            guard.goals.insert(session_id.to_string(), goal.clone());
-            guard.persistence.clone()
-        } else {
-            None
-        };
-        if let Some(store) = persist {
-            let _ = store.save_goal(session_id, &goal);
+        if let Ok(mut guard) = self.inner.write() {
+            if let Some(store) = &guard.persistence {
+                let _ = store.save_goal(session_id, &goal);
+            }
+            guard.goals.insert(session_id.to_string(), goal);
         }
+    }
+
+    pub fn set_goal_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        goal: SessionGoal,
+    ) -> CoreResult<bool> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| CoreError::Storage("goal service lock poisoned".into()))?;
+        if let Some(store) = &guard.persistence {
+            let written = store.save_goal_for_tenant(session_id, expected_tenant, &goal)?;
+            if !written {
+                return Ok(false);
+            }
+        }
+        guard.goals.insert(session_id.to_string(), goal);
+        Ok(true)
     }
 
     pub fn get_goal(&self, session_id: &str) -> Option<SessionGoal> {
@@ -74,16 +91,15 @@ impl GoalService {
     }
 
     pub fn clear_goal(&self, session_id: &str) -> bool {
-        let (removed, persist) = if let Ok(mut guard) = self.inner.write() {
+        if let Ok(mut guard) = self.inner.write() {
             let removed = guard.goals.remove(session_id).is_some();
-            (removed, guard.persistence.clone())
+            if let Some(store) = &guard.persistence {
+                let _ = store.delete_goal(session_id);
+            }
+            removed
         } else {
-            (false, None)
-        };
-        if let Some(store) = persist {
-            let _ = store.delete_goal(session_id);
+            false
         }
-        removed
     }
 }
 
@@ -164,6 +180,13 @@ impl JobsService {
 
     pub fn get(&self, job_id: &str) -> Option<BackgroundJobInfo> {
         self.jobs.read().ok().and_then(|g| g.get(job_id).cloned())
+    }
+
+    /// Evict all background jobs associated with `session_id`.
+    pub fn clear_session(&self, session_id: &str) {
+        if let Ok(mut guard) = self.jobs.write() {
+            guard.retain(|_, job| job.session_id != session_id);
+        }
     }
 }
 
@@ -288,6 +311,64 @@ impl ScheduleService {
             );
         }
         Some(updated)
+    }
+
+    /// Cancel a schedule persistently (`active = false`, `next_fire_at_ms = None`)
+    /// and evict it from the in-memory registry so it is never listed or fired again.
+    pub fn purge_schedule(&self, scope_id: &str, schedule_id: &str) -> CoreResult<bool> {
+        let removed = {
+            let mut guard = self
+                .records
+                .write()
+                .map_err(|_| CoreError::Storage("schedule lock poisoned".into()))?;
+            if guard
+                .get(schedule_id)
+                .is_some_and(|rec| rec.scope_id == scope_id)
+            {
+                guard.remove(schedule_id);
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            if let Some(store) = &self.store {
+                let _ = store.cancel_schedule(schedule_id, Utc::now().timestamp_millis());
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Remove previously purged schedule IDs from the in-memory map (e.g. on restart hydration).
+    pub fn evict_ids(&self, ids: &[String]) {
+        if let Ok(mut guard) = self.records.write() {
+            for id in ids {
+                guard.remove(id);
+            }
+        }
+    }
+
+    /// List all non-evicted schedules with their `scope_id` for tenant-wide filtering.
+    pub fn list_all_schedules(&self) -> CoreResult<Vec<(String, ScheduledTriggerInfo)>> {
+        let guard = self
+            .records
+            .read()
+            .map_err(|_| CoreError::Storage("schedule lock poisoned".into()))?;
+        Ok(guard
+            .values()
+            .map(|r| {
+                (
+                    r.scope_id.clone(),
+                    ScheduledTriggerInfo {
+                        id: r.id.clone(),
+                        title: r.title.clone(),
+                        kind: r.spec.kind_name().to_string(),
+                        next_fire_at_ms: r.next_fire_at_ms,
+                        active: r.active,
+                    },
+                )
+            })
+            .collect())
     }
 }
 

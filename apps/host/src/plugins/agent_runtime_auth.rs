@@ -1,0 +1,479 @@
+//! Persistent multi-tenant session ownership authorization and DB read-through
+//! cache helpers for `agistack.agent-runtime`.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use agistack_harness::HarnessRuntime;
+use agistack_runtime::{
+    route_handler, PluginHttpResponse, PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi,
+};
+use base64::Engine;
+use serde_json::Value;
+
+use super::agent_runtime::{AgentRuntimePlugin, AGENT_RUNTIME_PLUGIN_ID};
+
+pub(super) type TenantCache = Arc<RwLock<BTreeMap<String, String>>>;
+
+pub(super) fn normalize_tenant_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "default".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub(super) fn validate_session_id(raw: &str) -> Result<&str, SessionAuthError> {
+    if raw.is_empty() || raw != raw.trim() || raw.chars().any(char::is_control) {
+        return Err(SessionAuthError::BadRequest(
+            "session_id must not be empty, contain control characters, or have leading/trailing whitespace"
+                .to_string(),
+        ));
+    }
+    if raw
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"tenant:"))
+    {
+        return Err(SessionAuthError::BadRequest(
+            "session_id must not start with reserved prefix 'tenant:'".to_string(),
+        ));
+    }
+    Ok(raw)
+}
+
+pub(super) enum SessionAuthError {
+    BadRequest(String),
+    NotFound(String),
+    Forbidden(String),
+    Internal(String),
+}
+
+impl SessionAuthError {
+    pub(super) fn into_http_response(self) -> PluginHttpResponse {
+        match self {
+            Self::BadRequest(msg) => PluginHttpResponse::error(400, msg),
+            Self::NotFound(msg) => PluginHttpResponse::error(404, msg),
+            Self::Forbidden(msg) => PluginHttpResponse::error(403, msg),
+            Self::Internal(msg) => PluginHttpResponse::error(500, msg),
+        }
+    }
+
+    pub(super) fn into_runtime_error(self) -> RuntimeError {
+        match self {
+            Self::Forbidden(reason) => RuntimeError::PermissionDenied {
+                plugin: AGENT_RUNTIME_PLUGIN_ID.to_string(),
+                capability: "session:tenant_isolation".to_string(),
+                reason,
+            },
+            Self::BadRequest(msg) | Self::NotFound(msg) | Self::Internal(msg) => {
+                RuntimeError::Other(msg)
+            }
+        }
+    }
+}
+
+/// Authorize caller access to an existing persisted session.
+/// Never overwrites `cache` with caller's tenant — caches strictly the persisted owner.
+pub(super) async fn authorize_existing_session(
+    rt: &HarnessRuntime,
+    cache: &TenantCache,
+    session_id: &str,
+    caller_tenant: &str,
+    caller_is_superadmin: bool,
+) -> Result<String, SessionAuthError> {
+    let sid = validate_session_id(session_id)?;
+    let header = rt
+        .read_session_header(sid)
+        .await
+        .map_err(|e| SessionAuthError::Internal(e.to_string()))?;
+    let Some(h) = header else {
+        return Err(SessionAuthError::NotFound(format!(
+            "session '{sid}' not found"
+        )));
+    };
+    let owner = normalize_tenant_id(&h.tenant_id);
+    if let Ok(mut guard) = cache.write() {
+        guard.insert(sid.to_string(), owner.clone());
+    }
+    if caller_is_superadmin || owner == normalize_tenant_id(caller_tenant) {
+        Ok(owner)
+    } else {
+        Err(SessionAuthError::Forbidden(format!(
+            "cross-tenant access denied for session '{sid}'"
+        )))
+    }
+}
+
+/// Authorize access to a session or lazily create its persisted header owned by
+/// `caller_tenant` when absent. Uses atomic `create_session_header_if_absent_for_tenant`
+/// so concurrent races never overwrite existing metadata and always fail closed.
+pub(super) async fn ensure_or_authorize_session(
+    rt: &HarnessRuntime,
+    cache: &TenantCache,
+    session_id: &str,
+    caller_tenant: &str,
+    caller_is_superadmin: bool,
+) -> Result<String, SessionAuthError> {
+    let sid = validate_session_id(session_id)?;
+    let desired = normalize_tenant_id(caller_tenant);
+    if let Some(h) = rt
+        .read_session_header(sid)
+        .await
+        .map_err(|e| SessionAuthError::Internal(e.to_string()))?
+    {
+        let owner = normalize_tenant_id(&h.tenant_id);
+        if let Ok(mut guard) = cache.write() {
+            guard.insert(sid.to_string(), owner.clone());
+        }
+        return if caller_is_superadmin || owner == desired {
+            Ok(owner)
+        } else {
+            Err(SessionAuthError::Forbidden(format!(
+                "cross-tenant access denied for session '{sid}'"
+            )))
+        };
+    }
+
+    let created = rt
+        .create_session_header_if_absent_for_tenant(sid, &desired, None, None, None)
+        .await
+        .map_err(|e| SessionAuthError::Internal(e.to_string()))?;
+
+    if created {
+        if let Ok(mut guard) = cache.write() {
+            guard.insert(sid.to_string(), desired.clone());
+        }
+        return Ok(desired);
+    }
+
+    let persisted = rt
+        .read_session_header(sid)
+        .await
+        .map_err(|e| SessionAuthError::Internal(e.to_string()))?;
+    let Some(h) = persisted else {
+        return Err(SessionAuthError::NotFound(format!(
+            "session '{sid}' not found"
+        )));
+    };
+    let owner = normalize_tenant_id(&h.tenant_id);
+    if let Ok(mut guard) = cache.write() {
+        guard.insert(sid.to_string(), owner.clone());
+    }
+    if caller_is_superadmin || owner == desired {
+        Ok(owner)
+    } else {
+        Err(SessionAuthError::Forbidden(format!(
+            "cross-tenant access denied for session '{sid}'"
+        )))
+    }
+}
+
+pub(super) async fn authorize_http_existing(
+    rt: &HarnessRuntime,
+    cache: &TenantCache,
+    session_id: &str,
+    principal: &PrincipalContext,
+) -> Result<String, PluginHttpResponse> {
+    authorize_existing_session(
+        rt,
+        cache,
+        session_id,
+        &principal.tenant_id,
+        principal.is_platform_superadmin(),
+    )
+    .await
+    .map_err(SessionAuthError::into_http_response)
+}
+
+pub(super) async fn ensure_or_authorize_http(
+    rt: &HarnessRuntime,
+    cache: &TenantCache,
+    session_id: &str,
+    principal: &PrincipalContext,
+) -> Result<String, PluginHttpResponse> {
+    ensure_or_authorize_session(
+        rt,
+        cache,
+        session_id,
+        &principal.tenant_id,
+        principal.is_platform_superadmin(),
+    )
+    .await
+    .map_err(SessionAuthError::into_http_response)
+}
+
+pub(super) async fn session_missing_or_reclaimed_http(
+    rt: &HarnessRuntime,
+    session_id: &str,
+    expected_tenant: &str,
+) -> PluginHttpResponse {
+    match rt.read_session_header(session_id).await {
+        Ok(Some(hdr)) if normalize_tenant_id(&hdr.tenant_id) != expected_tenant => {
+            PluginHttpResponse::error(
+                403,
+                format!("cross-tenant access denied for session '{session_id}'"),
+            )
+        }
+        Ok(None) => PluginHttpResponse::error(404, format!("session '{session_id}' not found")),
+        Ok(Some(_)) => PluginHttpResponse::error(
+            409,
+            format!("session '{session_id}' was concurrently modified"),
+        ),
+        Err(e) => PluginHttpResponse::error(500, e.to_string()),
+    }
+}
+
+pub(super) fn map_tenant_write_http_error(
+    err: &agistack_core::ports::CoreError,
+    default_status: u16,
+) -> PluginHttpResponse {
+    let msg = err.to_string();
+    if msg.contains("tenant ownership changed") || msg.contains("reassigned") {
+        PluginHttpResponse::error(403, msg)
+    } else if msg.contains("no longer exists")
+        || msg.contains("was deleted")
+        || msg.contains("cannot fork missing parent session")
+    {
+        PluginHttpResponse::error(404, msg)
+    } else {
+        PluginHttpResponse::error(default_status, msg)
+    }
+}
+
+pub(super) fn map_tenant_write_runtime_error(
+    err: &agistack_core::ports::CoreError,
+) -> RuntimeError {
+    let msg = err.to_string();
+    if msg.contains("tenant ownership changed") || msg.contains("reassigned") {
+        RuntimeError::PermissionDenied {
+            plugin: AGENT_RUNTIME_PLUGIN_ID.to_string(),
+            capability: "session:tenant_isolation".to_string(),
+            reason: msg,
+        }
+    } else {
+        RuntimeError::Other(msg)
+    }
+}
+
+/// Cross-plugin helper authorizing an existing session via `TOPIC_AGENT_CMD_AUTHORIZE`
+/// (`create_if_missing: false`), mapping `PermissionDenied` -> 403, missing -> 404,
+/// invalid `session_id` -> 400, and unavailable runtime -> 503.
+pub(super) async fn authorize_session_via_bus(
+    host: &ScopedHostApi,
+    principal: &PrincipalContext,
+    session_id: &str,
+) -> Result<String, PluginHttpResponse> {
+    let sid = validate_session_id(session_id).map_err(SessionAuthError::into_http_response)?;
+    match host
+        .events_request(
+            principal,
+            agistack_harness::event_contracts::TOPIC_AGENT_CMD_AUTHORIZE,
+            serde_json::json!({ "session_id": sid, "create_if_missing": false }),
+        )
+        .await
+    {
+        Ok(val) => Ok(val
+            .get("tenant_id")
+            .and_then(Value::as_str)
+            .map(normalize_tenant_id)
+            .unwrap_or_else(|| normalize_tenant_id(&principal.tenant_id))),
+        Err(RuntimeError::PermissionDenied { reason, .. }) => {
+            Err(PluginHttpResponse::error(403, reason))
+        }
+        Err(RuntimeError::Other(msg)) if msg.contains("not found") => {
+            Err(PluginHttpResponse::error(404, msg))
+        }
+        Err(RuntimeError::Other(msg)) if msg.contains("session_id must not") => {
+            Err(PluginHttpResponse::error(400, msg))
+        }
+        Err(err) => Err(PluginHttpResponse::error(503, err.to_string())),
+    }
+}
+
+impl AgentRuntimePlugin {
+    pub(super) fn register_attachment_routes(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        {
+            let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
+            host.routes_register(
+                "GET",
+                "/sessions/{id}/attachments",
+                route_handler(move |req| {
+                    let rt = Arc::clone(&h);
+                    let tenants = Arc::clone(&tenants);
+                    async move {
+                        let sid = req.param("id").unwrap_or("");
+                        if let Err(resp) =
+                            authorize_http_existing(&rt, &tenants, sid, &req.principal).await
+                        {
+                            return resp;
+                        }
+                        let Some(store) = rt.attachments() else {
+                            return PluginHttpResponse::ok_json(&Vec::<Value>::new());
+                        };
+                        match store.list_for_session(sid) {
+                            Ok(list) => PluginHttpResponse::ok_json(&list),
+                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
+                        }
+                    }
+                }),
+            )?;
+        }
+        {
+            let h = Arc::clone(&self.harness);
+            let tenants = Arc::clone(&self.session_tenants);
+            host.routes_register(
+                "POST",
+                "/sessions/{id}/attachments",
+                route_handler(move |req| {
+                    let rt = Arc::clone(&h);
+                    let tenants = Arc::clone(&tenants);
+                    async move {
+                        let sid = req.param("id").unwrap_or("");
+                        let owner_tenant = match ensure_or_authorize_http(
+                            &rt,
+                            &tenants,
+                            sid,
+                            &req.principal,
+                        )
+                        .await
+                        {
+                            Ok(owner) => owner,
+                            Err(resp) => return resp,
+                        };
+                        let Some(store) = rt.attachments() else {
+                            return PluginHttpResponse::error(503, "attachment store unavailable");
+                        };
+                        let body = match req.json_value() {
+                            Ok(v) => v,
+                            Err(e) => return PluginHttpResponse::error(400, e),
+                        };
+                        let filename = body
+                            .get("filename")
+                            .and_then(Value::as_str)
+                            .unwrap_or("attachment.bin");
+                        let mime_type = body
+                            .get("mime_type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("application/octet-stream");
+                        let b64 = body
+                            .get("data_base64")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let bytes = match base64::engine::general_purpose::STANDARD.decode(b64) {
+                            Ok(b) => b,
+                            Err(e) => {
+                                return PluginHttpResponse::error(
+                                    400,
+                                    format!("invalid base64: {e}"),
+                                )
+                            }
+                        };
+                        let _turn_guard = rt.session_turn_lock(sid).await;
+                        match rt.read_session_header(sid).await {
+                            Ok(Some(hdr))
+                                if normalize_tenant_id(&hdr.tenant_id) == owner_tenant => {}
+                            Ok(Some(_)) => {
+                                return PluginHttpResponse::error(
+                                    403,
+                                    format!("cross-tenant access denied for session '{sid}'"),
+                                );
+                            }
+                            Ok(None) => {
+                                return PluginHttpResponse::error(
+                                    404,
+                                    format!("session '{sid}' not found"),
+                                );
+                            }
+                            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
+                        }
+                        match store.save_bytes(sid, filename, mime_type, &bytes) {
+                            Ok(meta) => PluginHttpResponse::ok_json(&meta),
+                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
+                        }
+                    }
+                }),
+            )?;
+        }
+        {
+            let h = Arc::clone(&self.harness);
+            host.routes_register(
+                "GET",
+                "/attachments/{id}",
+                route_handler(move |req| {
+                    let rt = Arc::clone(&h);
+                    async move {
+                        let id = req.param("id").unwrap_or("");
+                        let Some(store) = rt.attachments() else {
+                            return PluginHttpResponse::error(404, "not found");
+                        };
+                        let meta = match store.get_meta(id) {
+                            Ok(Some(m)) => m,
+                            Ok(None) => {
+                                return PluginHttpResponse::error(404, "attachment not found")
+                            }
+                            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
+                        };
+                        let caller_tenant = normalize_tenant_id(&req.principal.tenant_id);
+                        let allowed = if req.principal.is_platform_superadmin() {
+                            true
+                        } else {
+                            match rt.read_session_header(&meta.session_id).await {
+                                Ok(Some(h)) => normalize_tenant_id(&h.tenant_id) == caller_tenant,
+                                Ok(None) => false,
+                                Err(e) => return PluginHttpResponse::error(500, e.to_string()),
+                            }
+                        };
+                        if !allowed {
+                            return PluginHttpResponse::error(
+                                403,
+                                format!("cross-tenant access denied for attachment '{id}'"),
+                            );
+                        }
+                        match store.read_bytes(id) {
+                            Ok(Some((meta, bytes))) => {
+                                let safe_name: String = meta
+                                    .filename
+                                    .chars()
+                                    .filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n'))
+                                    .collect();
+                                let inline_safe = matches!(
+                                    meta.mime_type.as_str(),
+                                    "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                                );
+                                let disposition = if inline_safe {
+                                    format!("inline; filename=\"{safe_name}\"")
+                                } else {
+                                    format!("attachment; filename=\"{safe_name}\"")
+                                };
+                                PluginHttpResponse {
+                                    status: 200,
+                                    headers: [
+                                        ("content-type".to_string(), meta.mime_type),
+                                        (
+                                            "x-content-type-options".to_string(),
+                                            "nosniff".to_string(),
+                                        ),
+                                        ("content-disposition".to_string(), disposition),
+                                        (
+                                            "content-security-policy".to_string(),
+                                            "sandbox; default-src 'none'".to_string(),
+                                        ),
+                                    ]
+                                    .into_iter()
+                                    .collect(),
+                                    body: bytes,
+                                }
+                            }
+                            Ok(None) => PluginHttpResponse::error(404, "attachment not found"),
+                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
+                        }
+                    }
+                }),
+            )?;
+        }
+        Ok(())
+    }
+}
