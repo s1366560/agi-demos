@@ -21,24 +21,66 @@ use agistack_core::tool_definition::ToolDefinition;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
     EventEnvelope, PluginHttpRequest, PluginHttpResponse, PluginManifestV2, PluginRuntimeSpec,
-    Volatile,
+    PrincipalContext, ScopedHostApi, Volatile,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-struct DenyAllPtcInvoker;
+struct EventBusPtcInvoker {
+    allowed_host_tools: Vec<String>,
+    host: Option<ScopedHostApi>,
+    principal: PrincipalContext,
+}
 
 #[async_trait]
-impl PtcToolInvoker for DenyAllPtcInvoker {
+impl PtcToolInvoker for EventBusPtcInvoker {
     async fn invoke_tool(
         &self,
-        _call_id: &str,
+        call_id: &str,
         tool: &str,
-        _arguments: Value,
+        arguments: Value,
     ) -> CoreResult<PtcToolCallRecord> {
-        Err(CoreError::Tool(format!(
-            "PLUGIN_TOOL_NOT_ALLOWED: host tool '{tool}' is not permitted for this plugin"
-        )))
+        let allowed = self
+            .allowed_host_tools
+            .iter()
+            .any(|t| t == "*" || t == tool);
+        if !allowed {
+            return Err(CoreError::Tool(format!(
+                "PLUGIN_TOOL_NOT_ALLOWED: host tool '{tool}' is not permitted for this plugin"
+            )));
+        }
+        let Some(host) = &self.host else {
+            return Err(CoreError::Tool(format!(
+                "PLUGIN_TOOL_NOT_ALLOWED: host tool '{tool}' requires an active ScopedHostApi"
+            )));
+        };
+        let topic = format!("tools.invoke.{tool}");
+        let reply = host
+            .events_request(
+                &self.principal,
+                topic,
+                json!({
+                    "call_id": call_id,
+                    "tool": tool,
+                    "arguments": arguments,
+                }),
+            )
+            .await
+            .map_err(|e| CoreError::Tool(format!("PLUGIN_HOST_TOOL_ERROR: {e}")))?;
+        let output = reply
+            .get("output")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| reply.to_string());
+        let preview: String = output.chars().take(160).collect();
+        Ok(PtcToolCallRecord {
+            call_id: call_id.to_string(),
+            tool: tool.to_string(),
+            arguments,
+            output: Value::String(output),
+            is_error: false,
+            result_preview: preview,
+        })
     }
 }
 
@@ -52,6 +94,7 @@ pub struct WasmPluginToolHost {
     quota: PtcQuota,
     ptc: Arc<WasmtimePtcRuntime>,
     config_cell: Arc<Volatile<Value>>,
+    host: Option<ScopedHostApi>,
 }
 
 impl WasmPluginToolHost {
@@ -68,6 +111,11 @@ impl WasmPluginToolHost {
             ptc,
             config_cell,
         )
+    }
+
+    pub fn with_host(mut self, host: ScopedHostApi) -> Self {
+        self.host = Some(host);
+        self
     }
 
     pub fn from_runtime_spec(
@@ -114,6 +162,7 @@ impl WasmPluginToolHost {
             quota,
             ptc,
             config_cell,
+            host: None,
         })
     }
 
@@ -199,7 +248,11 @@ impl WasmPluginToolHost {
             quota: self.quota.clone(),
         };
 
-        let invoker = DenyAllPtcInvoker;
+        let invoker = EventBusPtcInvoker {
+            allowed_host_tools: self.allowed_host_tools.clone(),
+            host: self.host.clone(),
+            principal: req.principal,
+        };
         match self.ptc.execute(&request, &invoker).await {
             Ok(outcome) => {
                 if let Some(obj) = outcome.output.as_object() {
@@ -217,6 +270,13 @@ impl WasmPluginToolHost {
     /// Invoke JS `handleEvent(envelope, config)` inside QuickJS-NG WASM sandbox.
     pub async fn call_event(&self, env: EventEnvelope) -> Result<Value, String> {
         let cfg = (*self.config_cell.get()).clone();
+        let mut principal = PrincipalContext::system();
+        if !env.tenant_id.is_empty() {
+            principal.tenant_id = env.tenant_id.clone();
+        }
+        if !env.user_id.is_empty() {
+            principal.user_id = env.user_id.clone();
+        }
         let request = PtcRequest {
             program_id: format!("plugin:{}:event:{}", self.plugin_id, env.topic),
             source: self.build_event_harness(),
@@ -227,7 +287,11 @@ impl WasmPluginToolHost {
             allowed_tools: self.allowed_host_tools.clone(),
             quota: self.quota.clone(),
         };
-        let invoker = DenyAllPtcInvoker;
+        let invoker = EventBusPtcInvoker {
+            allowed_host_tools: self.allowed_host_tools.clone(),
+            host: self.host.clone(),
+            principal,
+        };
         let outcome = self
             .ptc
             .execute(&request, &invoker)
@@ -274,7 +338,11 @@ impl ToolHost for WasmPluginToolHost {
             quota: self.quota.clone(),
         };
 
-        let invoker = DenyAllPtcInvoker;
+        let invoker = EventBusPtcInvoker {
+            allowed_host_tools: self.allowed_host_tools.clone(),
+            host: self.host.clone(),
+            principal: PrincipalContext::system(),
+        };
         let outcome = self.ptc.execute(&request, &invoker).await?;
         match outcome.output {
             Value::String(s) => Ok(s),

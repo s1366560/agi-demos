@@ -233,7 +233,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     profile_dir_writable: true,
     wasm_ptc_ready: true,
     active_fibers_count: 18,
-    active_seams_count: 18,
+    active_capabilities_count: 18,
     installed_packages_count: 2,
     enabled_indexes_count: 1,
     pending_restarts: [],

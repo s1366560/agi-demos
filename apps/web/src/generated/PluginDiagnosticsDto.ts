@@ -2,4 +2,4 @@
 import type { IndexHealthCheckDto } from "./IndexHealthCheckDto";
 import type { PendingRestartItemDto } from "./PendingRestartItemDto";
 
-export type PluginDiagnosticsDto = { host_api_version: string, platform: string, profile: string, profile_dir: string, profile_dir_writable: boolean, wasm_ptc_ready: boolean, active_fibers_count: number, active_seams_count: number, installed_packages_count: number, enabled_indexes_count: number, pending_restarts: Array<PendingRestartItemDto>, index_checks: Array<IndexHealthCheckDto>, };
+export type PluginDiagnosticsDto = { host_api_version: string, platform: string, profile: string, profile_dir: string, profile_dir_writable: boolean, wasm_ptc_ready: boolean, active_fibers_count: number, active_capabilities_count: number, installed_packages_count: number, enabled_indexes_count: number, pending_restarts: Array<PendingRestartItemDto>, index_checks: Array<IndexHealthCheckDto>, };

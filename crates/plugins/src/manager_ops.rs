@@ -203,9 +203,14 @@ impl PluginManager {
                 "granting a compatibility exemption strictly requires accept_risk=true".into(),
             );
         }
+        let version = allowed_version.trim();
+        if version.is_empty() || version == "*" {
+            return Err("compatibility exemption must specify an exact plugin version (wildcards are forbidden)".into());
+        }
         let ex = CompatibilityExemption {
             plugin_id: plugin_id.to_string(),
-            allowed_version: allowed_version.to_string(),
+            allowed_version: version.to_string(),
+            host_api_version: AGISTACK_PLUGIN_API_VERSION.to_string(),
             reason: if reason.trim().is_empty() {
                 "operator accepted compatibility risk".to_string()
             } else {
@@ -269,7 +274,7 @@ impl PluginManager {
             .iter()
             .filter(|f| f.state == FiberState::Active)
             .count();
-        let active_seams_count = self.kernel.context().active_seams().len();
+        let active_capabilities_count = self.kernel.context().active_capabilities().len();
         let installed_packages_count = self.packages.read().map(|g| g.len()).unwrap_or(0);
         let profile_dir_writable = check_dir_writable(&self.profile_dir);
 
@@ -325,7 +330,7 @@ impl PluginManager {
             profile_dir_writable,
             wasm_ptc_ready: true,
             active_fibers_count,
-            active_seams_count,
+            active_capabilities_count,
             installed_packages_count,
             enabled_indexes_count,
             pending_restarts: self.pending_restarts(),

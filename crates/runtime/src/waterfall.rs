@@ -152,58 +152,6 @@ where
     })
 }
 
-/// Ordered asynchronous serial listener bus (`serial` events in Cordis).
-pub type SerialListener<T> = Arc<dyn for<'a> Fn(&'a T) -> BoxFuture<'a, ()> + Send + Sync>;
-
-pub struct SerialEvent<T> {
-    next_id: AtomicU64,
-    listeners: Arc<RwLock<Vec<Entry<SerialListener<T>>>>>,
-}
-
-impl<T: Send + Sync + 'static> Default for SerialEvent<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T: Send + Sync + 'static> SerialEvent<T> {
-    pub fn new() -> Self {
-        Self {
-            next_id: AtomicU64::new(1),
-            listeners: Arc::new(RwLock::new(Vec::new())),
-        }
-    }
-
-    pub fn on(&self, priority: i32, listener: SerialListener<T>) -> impl FnOnce() + Send + 'static {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut guard) = self.listeners.write() {
-            guard.push(Entry {
-                id,
-                priority,
-                handler: listener,
-            });
-            guard.sort_by_key(|e| (e.priority, e.id));
-        }
-        let listeners = Arc::clone(&self.listeners);
-        move || {
-            if let Ok(mut guard) = listeners.write() {
-                guard.retain(|e| e.id != id);
-            }
-        }
-    }
-
-    pub async fn emit(&self, payload: &T) {
-        let snapshot: Vec<SerialListener<T>> = self
-            .listeners
-            .read()
-            .map(|g| g.iter().map(|e| Arc::clone(&e.handler)).collect())
-            .unwrap_or_default();
-        for listener in snapshot {
-            listener(payload).await;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

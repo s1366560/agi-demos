@@ -101,8 +101,8 @@ pub struct FiberInfo {
     pub metadata: PluginMetadata,
     pub state: FiberState,
     pub scope_label: String,
-    pub provided_seams: Vec<String>,
-    pub required_seams: Vec<String>,
+    pub provided_capabilities: Vec<String>,
+    pub required_capabilities: Vec<String>,
     pub effect_count: usize,
     pub last_error: Option<String>,
 }
@@ -111,7 +111,6 @@ pub(crate) struct RegisteredFiber {
     pub metadata: PluginMetadata,
     pub state: FiberState,
     pub scope_label: String,
-    pub provided_seams: Vec<String>,
     pub effects: Option<EffectStack>,
     pub last_error: Option<String>,
     pub mount_seq: u64,
@@ -119,19 +118,13 @@ pub(crate) struct RegisteredFiber {
 
 impl RegisteredFiber {
     pub(crate) fn to_info(&self) -> FiberInfo {
-        let mut provided = self.metadata.provides.clone();
-        for seam in &self.provided_seams {
-            if !provided.contains(seam) {
-                provided.push(seam.clone());
-            }
-        }
         FiberInfo {
             id: self.metadata.id.clone(),
             metadata: self.metadata.clone(),
             state: self.state,
             scope_label: self.scope_label.clone(),
-            provided_seams: provided,
-            required_seams: self.metadata.inject.clone(),
+            provided_capabilities: self.metadata.provides.clone(),
+            required_capabilities: self.metadata.inject.clone(),
             effect_count: self.effects.as_ref().map(EffectStack::len).unwrap_or(0),
             last_error: self.last_error.clone(),
         }
@@ -193,7 +186,6 @@ impl PluginRegistry {
                 metadata,
                 state: FiberState::Loading,
                 scope_label,
-                provided_seams: Vec::new(),
                 effects: None,
                 last_error: None,
                 mount_seq: seq,
@@ -202,16 +194,10 @@ impl PluginRegistry {
         Ok(())
     }
 
-    pub(crate) fn mark_active(
-        &self,
-        plugin_id: &str,
-        provided_seams: Vec<String>,
-        effects: EffectStack,
-    ) {
+    pub(crate) fn mark_active(&self, plugin_id: &str, effects: EffectStack) {
         if let Ok(mut guard) = self.inner.write() {
             if let Some(entry) = guard.fibers.get_mut(plugin_id) {
                 entry.state = FiberState::Active;
-                entry.provided_seams = provided_seams;
                 entry.effects = Some(effects);
                 entry.last_error = None;
             }
@@ -266,9 +252,24 @@ impl PluginRegistry {
         guard.fibers.values().any(|f| {
             f.state == FiberState::Active
                 && (f.metadata.id == capability
-                    || f.metadata.provides.iter().any(|p| p == capability)
-                    || f.provided_seams.iter().any(|s| s == capability))
+                    || f.metadata.provides.iter().any(|p| p == capability))
         })
+    }
+
+    /// Return all unique capabilities (`provides`) declared by active plugins.
+    pub fn active_capabilities(&self) -> Vec<String> {
+        let Ok(guard) = self.inner.read() else {
+            return Vec::new();
+        };
+        let mut caps = BTreeSet::new();
+        for fiber in guard.fibers.values() {
+            if fiber.state == FiberState::Active {
+                for cap in &fiber.metadata.provides {
+                    caps.insert(cap.clone());
+                }
+            }
+        }
+        caps.into_iter().collect()
     }
 
     pub fn get(&self, plugin_id: &str) -> Option<FiberInfo> {
@@ -299,12 +300,7 @@ impl PluginRegistry {
             if fiber.state != FiberState::Active {
                 continue;
             }
-            for cap in fiber
-                .metadata
-                .provides
-                .iter()
-                .chain(fiber.provided_seams.iter())
-            {
+            for cap in &fiber.metadata.provides {
                 cap_providers
                     .entry(cap.clone())
                     .or_default()

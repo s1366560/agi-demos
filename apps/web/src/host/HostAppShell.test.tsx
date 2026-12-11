@@ -148,7 +148,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       status: 'ok',
       profile: 'desktop',
       version: '0.2.0',
-      active_seams: [],
+      active_capabilities: [],
       active_plugins: ['demo.alpha', 'demo.declarative', 'demo.sandbox'],
     });
     vi.spyOn(apiClient, 'getPrincipal').mockResolvedValue(samplePrincipal);

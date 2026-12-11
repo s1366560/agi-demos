@@ -628,19 +628,6 @@ impl PluginManager {
         let manifest = self
             .manifest_for(plugin_id)
             .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
-        let is_disk = self
-            .packages
-            .read()
-            .ok()
-            .is_some_and(|g| g.contains_key(plugin_id));
-        let def_enabled = if is_disk {
-            true
-        } else {
-            self.default_enabled
-                .read()
-                .ok()
-                .is_some_and(|g| g.is_empty() || g.contains(plugin_id))
-        };
 
         let affected = if enabled {
             let compat = self.evaluate_manifest_compat(&manifest);
@@ -668,7 +655,20 @@ impl PluginManager {
 
         if let Ok(mut patch) = self.patch.write() {
             for id in &affected {
-                patch.set_enabled(id, enabled, def_enabled);
+                let id_is_disk = self
+                    .packages
+                    .read()
+                    .ok()
+                    .is_some_and(|g| g.contains_key(id));
+                let id_def_enabled = if id_is_disk {
+                    true
+                } else {
+                    self.default_enabled
+                        .read()
+                        .ok()
+                        .is_some_and(|g| g.is_empty() || g.contains(id))
+                };
+                patch.set_enabled(id, enabled, id_def_enabled);
             }
             let _ = patch.save(&self.patch_path);
         }
@@ -710,7 +710,7 @@ impl PluginManager {
     pub fn update_plugin_config(
         &self,
         plugin_id: &str,
-        next_config: Value,
+        mut next_config: Value,
     ) -> Result<PluginConfigUpdateResult, String> {
         let manifest = self
             .manifest_for(plugin_id)
@@ -720,6 +720,22 @@ impl PluginManager {
         }
 
         let ns = format!("plugin:{plugin_id}");
+        // Preserve live secret values when caller echoes back "[REDACTED]" placeholder.
+        if let (Some(next_obj), Some(curr_val)) = (
+            next_config.as_object_mut(),
+            self.kernel.context().settings().get_raw(&ns),
+        ) {
+            if let Some(curr_obj) = curr_val.as_object() {
+                for key in &manifest.settings.secret_fields {
+                    if next_obj.get(key).and_then(Value::as_str) == Some("[REDACTED]") {
+                        if let Some(existing) = curr_obj.get(key) {
+                            next_obj.insert(key.clone(), existing.clone());
+                        }
+                    }
+                }
+            }
+        }
+
         let revision = if self.kernel.context().settings().get_redacted(&ns).is_some() {
             self.kernel
                 .context()
@@ -738,8 +754,23 @@ impl PluginManager {
                 redact_secret_fields(&next_config, &manifest.settings.secret_fields)
             });
 
+        // Strip secret fields before persisting to profile.patch.yaml so plaintext secrets
+        // are never written to YAML and literal "[REDACTED]" never corrupts saved config.
+        let mut persist_cfg = next_config.clone();
+        if let Some(obj) = persist_cfg.as_object_mut() {
+            for key in &manifest.settings.secret_fields {
+                obj.remove(key);
+            }
+        }
+        let mut persist_defaults = manifest.settings.defaults.clone();
+        if let Some(obj) = persist_defaults.as_object_mut() {
+            for key in &manifest.settings.secret_fields {
+                obj.remove(key);
+            }
+        }
+
         if let Ok(mut patch) = self.patch.write() {
-            patch.set_config(plugin_id, redacted.clone(), &manifest.settings.defaults);
+            patch.set_config(plugin_id, persist_cfg, &persist_defaults);
             patch.save(&self.patch_path)?;
         }
 
@@ -783,11 +814,28 @@ impl PluginManager {
         let was_active = self.kernel.context().plugin_registry().is_active(plugin_id);
         let mut reloaded = false;
         if was_active {
-            let _ = self.kernel.unload_plugin(plugin_id, true).await;
+            let unloaded = self
+                .kernel
+                .unload_plugin(plugin_id, true)
+                .await
+                .unwrap_or_else(|_| vec![plugin_id.to_string()]);
             if let Err(err) = self.activate_known_plugin(plugin_id).await {
                 return Err(format!(
                     "permissions saved, but plugin '{plugin_id}' failed to re-activate under new grants: {err}"
                 ));
+            }
+            for dep_id in unloaded.into_iter().rev() {
+                if dep_id == plugin_id {
+                    continue;
+                }
+                if let Err(err) = self.activate_known_plugin(&dep_id).await {
+                    tracing::warn!(
+                        plugin = %dep_id,
+                        parent = %plugin_id,
+                        error = %err,
+                        "failed to re-activate cascaded dependent after permission update"
+                    );
+                }
             }
             reloaded = true;
         }

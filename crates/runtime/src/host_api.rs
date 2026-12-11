@@ -303,7 +303,7 @@ impl HostKernel {
 
     /// Check whether a logical capability, event topic, or plugin ID is currently satisfied.
     pub fn is_dependency_satisfied(&self, target: &str) -> bool {
-        if self.context.plugin_registry().is_active(target) || self.context.has_seam(target) {
+        if self.context.plugin_registry().has_capability(target) {
             return true;
         }
         if let Some(topic) = target.strip_prefix("event:") {

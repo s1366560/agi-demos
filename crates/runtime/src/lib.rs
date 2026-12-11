@@ -1,4 +1,4 @@
-//! `agistack-runtime`: wasm32-clean zero-privilege microkernel for AGI Stack.
+//! `agistack-runtime`: wasm32-clean event-driven zero-privilege microkernel for AGI Stack.
 //!
 //! Owns strictly the Host microkernel primitives (zero business logic, zero privileged plugins):
 //! - [`Context`], [`Fiber`], [`Plugin`], [`PluginMetadata`], [`PluginRegistry`]
@@ -7,7 +7,7 @@
 //! - [`HostRouteRegistry`], [`PluginHttpRequest`], [`PluginHttpResponse`] (`/api/v1/p/{plugin_id}/*`)
 //! - [`PermissionGrantTable`], [`PrincipalContext`] (Fail-Closed capability & open RBAC enforcement)
 //! - [`HostKernel`], [`ScopedHostApi`], [`ZeroPrivilegePlugin`]
-//! - [`EffectStack`], [`ScopeTopology`], [`ScopedLayers`], [`Waterfall`], [`Volatile`], 12 [`SeamKey`]s
+//! - [`EffectStack`], [`Waterfall`], [`Volatile`], [`SettingsRegistry`]
 
 pub mod context;
 pub mod effect;
@@ -16,13 +16,11 @@ pub mod host_api;
 pub mod manifest;
 pub mod plugin;
 pub mod routes;
-pub mod scope;
-pub mod seams;
 pub mod security;
 pub mod volatile;
 pub mod waterfall;
 
-pub use context::{Context, Fiber, Plugin, RuntimeError, RuntimeResult, SeamKey};
+pub use context::{Context, Fiber, Plugin, RuntimeError, RuntimeResult};
 pub use effect::{EffectHandle, EffectStack, EffectState};
 pub use event_bus::{
     topic_matches, EventAuditEntry, EventEnvelope, EventInterceptor, EventRequestHandler,
@@ -45,13 +43,6 @@ pub use routes::{
     HostRouteRegistry, MatchedRoute, PluginHttpRequest, PluginHttpResponse, PluginRouteHandler,
     RegisteredRouteInfo,
 };
-pub use scope::{ScopeKey, ScopeTopology, ScopedLayers};
-pub use seams::{
-    ApprovalSeam, CompactionSeam, MemoryGraphPort, MemoryGraphSeam, ModelSeam, PtcSeam,
-    SandboxSeam, SchedulePort, ScheduleSeam, ScheduledTriggerInfo, SeamDescriptor, SessionSeam,
-    SpillSeam, SubagentTeamSeam, SupervisorSeam, SystemPromptPort, SystemPromptSeam, ToolsSeam,
-    CANONICAL_SEAMS,
-};
 pub use security::{
     permission_matches, CatalogPermissionEntry, PermissionGrantTable, PrincipalContext,
     SecurityAuditRecord, HOST_PERM_EVENTS_INSPECT, HOST_PERM_EVENTS_PUBLISH,
@@ -59,6 +50,4 @@ pub use security::{
     HOST_PERM_TENANTS_ADMIN, HOST_PERM_USERS_MANAGE,
 };
 pub use volatile::{validate_json_schema, SettingsNamespaceSpec, SettingsRegistry, Volatile};
-pub use waterfall::{
-    Next, SerialEvent, SerialListener, Waterfall, WaterfallMiddleware, WaterfallTerminal,
-};
+pub use waterfall::{Next, Waterfall, WaterfallMiddleware, WaterfallTerminal};

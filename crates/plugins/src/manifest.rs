@@ -516,6 +516,18 @@ fn normalize_manifest_defaults(
             .required
             .push("event:request:rules.*".into());
     }
+    if !manifest.runtime.mcp_servers.is_empty()
+        && !manifest
+            .permissions
+            .required
+            .iter()
+            .any(|p| p == "event:request:mcp.server.*")
+    {
+        manifest
+            .permissions
+            .required
+            .push("event:request:mcp.server.*".into());
+    }
 
     Ok(())
 }
