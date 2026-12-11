@@ -1,24 +1,23 @@
 //! Optional zero-privilege external capability plugins (zero idle RSS when disabled):
 //! - `agistack.lsp`: on-demand stdio Language Server host with auto-detection.
-//! - `agistack.browser`: optional WebSocket Browser Automation adapter.
-//! - `agistack.cua`: optional Desktop Computer-Use Automation adapter.
+//! - `agistack.browser`: lightweight MCP sidecar launcher for `agistack-browser-mcp`.
+//! - `agistack.cua`: lightweight MCP sidecar launcher for `agistack-cua-mcp`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use agistack_adapters_browser::{BridgeWsClient, BrowserToolHost};
-use agistack_adapters_cua::{CuaClient, CuaToolHost};
 use agistack_core::ports::ToolHost;
 use agistack_harness::detect_workspace_lsps;
 use agistack_harness::event_contracts::{
-    tool_invoke_topic, TOPIC_TOOLS_CATALOG, TOPIC_WORKSPACE_SWITCHED,
+    tool_invoke_topic, TOPIC_MCP_CONNECT, TOPIC_MCP_DISCONNECT, TOPIC_TOOLS_CATALOG,
+    TOPIC_WORKSPACE_SWITCHED,
 };
 use agistack_lsp::{LspHost, LspServerConfig};
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
-    route_handler, EventHandleSpec, EventInterceptSpec, EventSubscribeSpec, PluginHttpResponse,
-    PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, RouteAuthMode, RuntimeError,
-    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    route_handler, EventHandleSpec, EventInterceptSpec, EventSubscribeSpec, PluginDependencySpec,
+    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext,
+    RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -333,8 +332,37 @@ impl PluginFactory for LspFactory {
 }
 
 // ---------------------------------------------------------------------------
-// 4. agistack.browser (Optional, default OFF)
+// Helper: locate sibling sidecar binary next to `agistack-host` or on PATH
 // ---------------------------------------------------------------------------
+
+fn resolve_sidecar_bin(configured: &str, default_bin_name: &str) -> String {
+    let trimmed = configured.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join(default_bin_name);
+            if candidate.is_file() {
+                return candidate.to_string_lossy().to_string();
+            }
+            #[cfg(windows)]
+            {
+                let exe_candidate = dir.join(format!("{default_bin_name}.exe"));
+                if exe_candidate.is_file() {
+                    return exe_candidate.to_string_lossy().to_string();
+                }
+            }
+        }
+    }
+    default_bin_name.to_string()
+}
+
+// ---------------------------------------------------------------------------
+// 4. agistack.browser (Optional MCP Sidecar Plugin, default OFF)
+// ---------------------------------------------------------------------------
+
+const BROWSER_MCP_SERVER_NAME: &str = "agistack_browser";
 
 pub struct BrowserAdapterPlugin;
 
@@ -342,18 +370,22 @@ impl BrowserAdapterPlugin {
     pub fn build_manifest() -> PluginManifestV2 {
         let mut m = PluginManifestV2::new(
             BROWSER_PLUGIN_ID,
-            "Browser Bridge Automation",
+            "Browser Bridge Automation (MCP Sidecar)",
             env!("CARGO_PKG_VERSION"),
-            PluginRuntimeKind::NativeModule,
+            PluginRuntimeKind::Mcp,
         );
         m.description =
-            "Optional WebSocket Browser Bridge automation tools (zero idle RSS when disabled)."
+            "Optional out-of-process MCP stdio sidecar (`agistack-browser-mcp`) for Chrome Browser Bridge automation."
                 .into();
         m.category = "automation".into();
         m.provides = vec!["capability:browser".into()];
+        m.dependencies = vec![PluginDependencySpec {
+            target: "agistack.mcp".into(),
+            version_range: None,
+            optional: false,
+        }];
         m.permissions.required = vec![
-            format!("event:intercept:{TOPIC_TOOLS_CATALOG}"),
-            "event:handle:tools.invoke.*".into(),
+            "event:request:mcp.server.*".into(),
             "route:register:/status".into(),
         ];
         m.routes = vec![PluginRouteSpec {
@@ -361,18 +393,20 @@ impl BrowserAdapterPlugin {
             path: "/status".into(),
             auth: RouteAuthMode::Required,
             permission: None,
-            description: "Inspect browser bridge connection status".into(),
+            description: "Inspect browser MCP sidecar connection status".into(),
             request_schema: None,
             response_schema: None,
         }];
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {
-                "bridge_url": { "type": "string", "title": "Browser Bridge WebSocket URL" }
+                "bridge_url": { "type": "string", "title": "Browser Bridge WebSocket URL" },
+                "sidecar_bin": { "type": "string", "title": "agistack-browser-mcp Binary Path (Optional)" }
             }
         }));
         m.settings.defaults = json!({
-            "bridge_url": "ws://127.0.0.1:9229/api/v1/browser-bridge/ws"
+            "bridge_url": "ws://127.0.0.1:9229/api/v1/browser-bridge/ws",
+            "sidecar_bin": ""
         });
         m
     }
@@ -391,32 +425,73 @@ impl ZeroPrivilegePlugin for BrowserAdapterPlugin {
             .and_then(Value::as_str)
             .unwrap_or("ws://127.0.0.1:9229/api/v1/browser-bridge/ws")
             .to_string();
-        let token = std::env::var("AGISTACK_BROWSER_BRIDGE_TOKEN").unwrap_or_default();
-        let connected = match BridgeWsClient::connect(&url, &token).await {
-            Ok(client) => {
-                let th: Arc<dyn ToolHost> = Arc::new(BrowserToolHost::new(client));
-                agistack_harness::event_bridge::register_tool_host_on_event_bus(
-                    host,
-                    th,
-                    &[],
-                    &["browser"],
-                    &["browser"],
-                )?;
-                true
+        let sidecar = resolve_sidecar_bin(
+            settings
+                .get("sidecar_bin")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            "agistack-browser-mcp",
+        );
+
+        let mut env_map = serde_json::Map::new();
+        env_map.insert("AGISTACK_BROWSER_BRIDGE_URL".into(), json!(url));
+        if let Ok(token) = std::env::var("AGISTACK_BROWSER_BRIDGE_TOKEN") {
+            if !token.is_empty() {
+                env_map.insert("AGISTACK_BROWSER_BRIDGE_TOKEN".into(), json!(token));
             }
+        }
+
+        let cfg = json!({
+            "name": BROWSER_MCP_SERVER_NAME,
+            "transport": "stdio",
+            "command": sidecar,
+            "args": ["--bridge-url", url],
+            "env": env_map,
+            "enabled": true,
+        });
+        let connected = match host
+            .events_request(
+                &PrincipalContext::system(),
+                TOPIC_MCP_CONNECT,
+                json!({ "plugin_id": BROWSER_PLUGIN_ID, "config": cfg }),
+            )
+            .await
+        {
+            Ok(_) => true,
             Err(err) => {
-                tracing::warn!(url = %url, error = %err, "browser bridge unavailable on activation");
+                tracing::warn!(
+                    sidecar = %sidecar,
+                    url = %url,
+                    error = %err,
+                    "browser MCP sidecar unavailable on activation"
+                );
                 false
             }
         };
+
+        let host_dispose = host.clone();
+        host.on_dispose_async(move || async move {
+            let _ = host_dispose
+                .events_request(
+                    &PrincipalContext::system(),
+                    TOPIC_MCP_DISCONNECT,
+                    json!({ "name": BROWSER_MCP_SERVER_NAME }),
+                )
+                .await;
+        });
+
         host.routes_register(
             "GET",
             "/status",
             route_handler(move |_| {
                 let u = url.clone();
+                let bin = sidecar.clone();
                 async move {
                     PluginHttpResponse::ok_json(&json!({
                         "connected": connected,
+                        "mode": "mcp_sidecar",
+                        "sidecar_bin": bin,
+                        "mcp_server": BROWSER_MCP_SERVER_NAME,
                         "bridge_url": u,
                     }))
                 }
@@ -438,8 +513,10 @@ impl PluginFactory for BrowserAdapterFactory {
 }
 
 // ---------------------------------------------------------------------------
-// 5. agistack.cua (Optional, default OFF)
+// 5. agistack.cua (Optional MCP Sidecar Plugin, default OFF)
 // ---------------------------------------------------------------------------
+
+const CUA_MCP_SERVER_NAME: &str = "agistack_cua";
 
 pub struct CuaAdapterPlugin;
 
@@ -447,17 +524,22 @@ impl CuaAdapterPlugin {
     pub fn build_manifest() -> PluginManifestV2 {
         let mut m = PluginManifestV2::new(
             CUA_PLUGIN_ID,
-            "Desktop Computer-Use Automation",
+            "Desktop Computer-Use Automation (MCP Sidecar)",
             env!("CARGO_PKG_VERSION"),
-            PluginRuntimeKind::NativeModule,
+            PluginRuntimeKind::Mcp,
         );
         m.description =
-            "Optional native Computer-Use helper tools (zero idle RSS when disabled).".into();
+            "Optional out-of-process MCP stdio sidecar (`agistack-cua-mcp`) for native Desktop Computer-Use."
+                .into();
         m.category = "automation".into();
         m.provides = vec!["capability:cua".into()];
+        m.dependencies = vec![PluginDependencySpec {
+            target: "agistack.mcp".into(),
+            version_range: None,
+            optional: false,
+        }];
         m.permissions.required = vec![
-            format!("event:intercept:{TOPIC_TOOLS_CATALOG}"),
-            "event:handle:tools.invoke.*".into(),
+            "event:request:mcp.server.*".into(),
             "route:register:/status".into(),
         ];
         m.routes = vec![PluginRouteSpec {
@@ -465,17 +547,18 @@ impl CuaAdapterPlugin {
             path: "/status".into(),
             auth: RouteAuthMode::Required,
             permission: None,
-            description: "Inspect desktop CUA helper status".into(),
+            description: "Inspect desktop CUA MCP sidecar status".into(),
             request_schema: None,
             response_schema: None,
         }];
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {
-                "helper_bin": { "type": "string", "title": "CUA Helper Binary Path (Optional)" }
+                "helper_bin": { "type": "string", "title": "CUA Helper Binary Path (Optional)" },
+                "sidecar_bin": { "type": "string", "title": "agistack-cua-mcp Binary Path (Optional)" }
             }
         }));
-        m.settings.defaults = json!({ "helper_bin": "" });
+        m.settings.defaults = json!({ "helper_bin": "", "sidecar_bin": "" });
         m
     }
 }
@@ -487,34 +570,77 @@ impl ZeroPrivilegePlugin for CuaAdapterPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        let helper = host
-            .settings_get()
+        let settings = host.settings_get();
+        let helper = settings
             .get("helper_bin")
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
             .to_string();
-        let mut builder = CuaClient::builder();
+        let sidecar = resolve_sidecar_bin(
+            settings
+                .get("sidecar_bin")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            "agistack-cua-mcp",
+        );
+
+        let mut args = Vec::new();
         if !helper.is_empty() {
-            builder = builder.helper_path(PathBuf::from(&helper));
+            args.push("--helper-bin".to_string());
+            args.push(helper.clone());
         }
-        let client = Arc::new(builder.build());
-        let th: Arc<dyn ToolHost> = Arc::new(CuaToolHost::new(client));
-        agistack_harness::event_bridge::register_tool_host_on_event_bus(
-            host,
-            th,
-            &[],
-            &["cua"],
-            &["cua"],
-        )?;
+
+        let cfg = json!({
+            "name": CUA_MCP_SERVER_NAME,
+            "transport": "stdio",
+            "command": sidecar,
+            "args": args,
+            "enabled": true,
+        });
+        let connected = match host
+            .events_request(
+                &PrincipalContext::system(),
+                TOPIC_MCP_CONNECT,
+                json!({ "plugin_id": CUA_PLUGIN_ID, "config": cfg }),
+            )
+            .await
+        {
+            Ok(_) => true,
+            Err(err) => {
+                tracing::warn!(
+                    sidecar = %sidecar,
+                    error = %err,
+                    "CUA MCP sidecar unavailable on activation"
+                );
+                false
+            }
+        };
+
+        let host_dispose = host.clone();
+        host.on_dispose_async(move || async move {
+            let _ = host_dispose
+                .events_request(
+                    &PrincipalContext::system(),
+                    TOPIC_MCP_DISCONNECT,
+                    json!({ "name": CUA_MCP_SERVER_NAME }),
+                )
+                .await;
+        });
+
         host.routes_register(
             "GET",
             "/status",
             route_handler(move |_| {
                 let h_bin = helper.clone();
+                let s_bin = sidecar.clone();
                 async move {
                     PluginHttpResponse::ok_json(&json!({
                         "mounted": true,
+                        "connected": connected,
+                        "mode": "mcp_sidecar",
+                        "sidecar_bin": s_bin,
+                        "mcp_server": CUA_MCP_SERVER_NAME,
                         "helper_bin": if h_bin.is_empty() { "default" } else { h_bin.as_str() },
                     }))
                 }

@@ -80,23 +80,53 @@ impl McpClientPlugin {
                 output_schema: None,
             },
         ];
-        let route = |method: &str, path: &str, desc: &str| PluginRouteSpec {
+        m.permissions.declares = vec![
+            agistack_runtime::DeclaredPermission {
+                id: format!("{MCP_PLUGIN_ID}:read"),
+                description: "Inspect connected MCP servers".into(),
+                default_roles: vec![
+                    "owner".into(),
+                    "admin".into(),
+                    "member".into(),
+                    "viewer".into(),
+                ],
+            },
+            agistack_runtime::DeclaredPermission {
+                id: format!("{MCP_PLUGIN_ID}:manage"),
+                description: "Connect, reload, disconnect MCP servers and mount execd".into(),
+                default_roles: vec!["owner".into(), "admin".into()],
+            },
+        ];
+        let perm_read = format!("{MCP_PLUGIN_ID}:read");
+        let perm_manage = format!("{MCP_PLUGIN_ID}:manage");
+        let route = |method: &str, path: &str, perm: &str, desc: &str| PluginRouteSpec {
             method: method.into(),
             path: path.into(),
             auth: RouteAuthMode::Required,
-            permission: None,
+            permission: Some(perm.into()),
             description: desc.into(),
             request_schema: None,
             response_schema: None,
         };
         m.routes = vec![
-            route("GET", "/servers", "List connected MCP servers"),
-            route("POST", "/servers", "Connect a new MCP server"),
-            route("DELETE", "/servers/{name}", "Disconnect an MCP server"),
-            route("POST", "/servers/{name}/reload", "Reload an MCP server"),
+            route("GET", "/servers", &perm_read, "List connected MCP servers"),
+            route("POST", "/servers", &perm_manage, "Connect a new MCP server"),
+            route(
+                "DELETE",
+                "/servers/{name}",
+                &perm_manage,
+                "Disconnect an MCP server",
+            ),
+            route(
+                "POST",
+                "/servers/{name}/reload",
+                &perm_manage,
+                "Reload an MCP server",
+            ),
             route(
                 "POST",
                 "/execd/mount",
+                &perm_manage,
                 "Mount agistack-execd over local, docker, or ssh",
             ),
         ];
@@ -229,6 +259,7 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                 Arc::new(move |mut env, next| {
                     let m = Arc::clone(&mgr);
                     Box::pin(async move {
+                        let _ = m.sync_changed_catalogs().await;
                         let defs = m.tool_definitions().unwrap_or_default();
                         let mut arr = env
                             .payload
@@ -244,7 +275,7 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                                 "input_schema": d.input_schema,
                                 "read_only": false,
                                 "mutating": true,
-                                "elevated": false,
+                                "elevated": true,
                             }));
                         }
                         env.payload["tools"] = Value::Array(arr);
@@ -252,6 +283,16 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                     })
                 }),
             )?;
+        }
+
+        // Cleanly disconnect all live MCP subprocesses/sockets when this plugin unloads.
+        {
+            let mgr = Arc::clone(&self.manager);
+            host.on_dispose_async(move || async move {
+                for (cfg, _) in mgr.server_summaries().await {
+                    let _ = mgr.disconnect_server(&cfg.name).await;
+                }
+            });
         }
 
         // Wildcard `tools.invoke.mcp__*` handler.
@@ -283,7 +324,7 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
             )?;
         }
 
-        // External MCP plugin connect / disconnect handlers.
+        // External & sidecar MCP plugin connect / disconnect handlers.
         {
             let mgr = Arc::clone(&self.manager);
             host.events_handle(
@@ -291,8 +332,9 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                 Arc::new(move |env| {
                     let m = Arc::clone(&mgr);
                     Box::pin(async move {
-                        let cfg = parse_mcp_config_from_json(&env.payload)
-                            .map_err(RuntimeError::Other)?;
+                        let cfg_json = env.payload.get("config").unwrap_or(&env.payload);
+                        let cfg =
+                            parse_mcp_config_from_json(cfg_json).map_err(RuntimeError::Other)?;
                         let tools = m
                             .connect_server(cfg)
                             .await
