@@ -6,6 +6,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Layers,
   Pencil,
   Pin,
   PinOff,
@@ -17,7 +18,15 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 
 import { MillerDirectoryModal } from '@/components/workspace/MillerDirectoryModal';
+import { WorkspaceFoldersTray } from '@/components/workspace/WorkspaceFoldersTray';
+import {
+  folderBasename,
+  getWorkspaceProfileFolders,
+  normalizeWorkspaceInfo,
+  workspaceInfoFromSwitch,
+} from '@/components/workspace/workspaceUtils';
 import type { HostViewContext } from '@/host/PluginUiSdk';
+import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { useI18n } from '@/i18n/localeRuntime';
 import { apiClient } from '@/services/apiClient';
 import { useSessionStore } from '@/stores/sessionStore';
@@ -25,6 +34,8 @@ import { useSessionStore } from '@/stores/sessionStore';
 import type { SessionSearchHitDto } from '@/generated/SessionSearchHitDto';
 import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
+import type { WorkspaceFolderDto } from '@/generated/WorkspaceFolderDto';
+import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 
 export interface WorkspaceTreeSidebarProps {
   host: HostViewContext;
@@ -32,10 +43,11 @@ export interface WorkspaceTreeSidebarProps {
 
 const DEFAULT_WATERMARK = 5;
 
-function basename(path: string): string {
-  const clean = path.replace(/[\\/]+$/, '');
-  const parts = clean.split(/[\\/]/);
-  return parts[parts.length - 1] || clean || '/';
+interface ModalState {
+  open: boolean;
+  mode: 'workspace' | 'add-folder';
+  targetRoot?: string;
+  mountedFolders?: string[];
 }
 
 export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React.JSX.Element {
@@ -45,10 +57,11 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
   const [groupMode, setGroupMode] = useState<'workspace' | 'flat'>('workspace');
   const [showArchived, setShowArchived] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [collapsedFolderTrays, setCollapsedFolderTrays] = useState<Record<string, boolean>>({});
   const [expandedWatermarks, setExpandedWatermarks] = useState<Record<string, boolean>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
-  const [modalOpen, setModalOpen] = useState(false);
+  const [modalState, setModalState] = useState<ModalState>({ open: false, mode: 'workspace' });
 
   const { sessions, sessionSummaries, activeSessionId, workspaceInfo, setWorkspaceInfo } =
     useSessionStore(
@@ -60,6 +73,11 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
         setWorkspaceInfo: s.setWorkspaceInfo,
       })),
     );
+
+  const normalizedWs = useMemo(
+    () => (workspaceInfo ? normalizeWorkspaceInfo(workspaceInfo) : null),
+    [workspaceInfo],
+  );
 
   useEffect(() => {
     if (!workspaceInfo) {
@@ -103,7 +121,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
           title: null,
           parent_session_id: null,
           agent_preset: null,
-          workspace_root: workspaceInfo?.current_root ?? null,
+          workspace_root: normalizedWs?.current_root ?? null,
           pinned: false,
           archived: false,
           created_at_ms: 0,
@@ -127,11 +145,18 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
         return (b.updated_at_ms || 0) - (a.updated_at_ms || 0);
       });
-  }, [sessions, sessionSummaries, workspaceInfo?.current_root, showArchived, searchQuery, hitBySession]);
+  }, [
+    sessions,
+    sessionSummaries,
+    normalizedWs?.current_root,
+    showArchived,
+    searchQuery,
+    hitBySession,
+  ]);
 
   const workspaceGroups = useMemo(() => {
-    const currentRoot = workspaceInfo?.current_root ?? '';
-    const recent = workspaceInfo?.recent_workspaces ?? [];
+    const currentRoot = normalizedWs?.current_root ?? '';
+    const recent = normalizedWs?.recent_workspaces ?? [];
     const orderedKeys: string[] = [];
     const pushKey = (k: string): void => {
       if (k && !orderedKeys.includes(k)) orderedKeys.push(k);
@@ -151,26 +176,55 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
     }
 
     return orderedKeys
-      .map((key) => ({
-        key,
-        label: key === '__ungrouped__' ? t('workspace.ungrouped') : basename(key),
-        isCurrent: Boolean(currentRoot && key === currentRoot),
-        items: byKey.get(key) ?? [],
-      }))
+      .map((key) => {
+        const folders: WorkspaceFolderDto[] =
+          key === '__ungrouped__' ? [] : getWorkspaceProfileFolders(normalizedWs, key);
+        return {
+          key,
+          label: key === '__ungrouped__' ? t('workspace.ungrouped') : folderBasename(key),
+          isCurrent: Boolean(currentRoot && key === currentRoot),
+          folders,
+          gitBranch: folders[0]?.git_branch ?? null,
+          items: byKey.get(key) ?? [],
+        };
+      })
       .filter((g) => g.isCurrent || g.items.length > 0 || !searchQuery.trim());
-  }, [workspaceInfo, normalizedSessions, searchQuery, t]);
+  }, [normalizedWs, normalizedSessions, searchQuery, t]);
 
   const handleWorkspaceSwitched = (res: SwitchWorkspaceResponse): void => {
-    setWorkspaceInfo({
-      current_root: res.current_root,
-      recent_workspaces: res.recent_workspaces,
-    });
+    setWorkspaceInfo(workspaceInfoFromSwitch(res));
+    const countSuffix =
+      res.folders && res.folders.length > 1
+        ? ` · ${t('workspace.foldersCount', { count: res.folders.length })}`
+        : '';
     host.onNotify(
-      `Switched workspace to ${basename(res.current_root)} (${res.current_root})`,
+      `Switched workspace to ${folderBasename(res.current_root)} (${res.current_root})${countSuffix}`,
+    );
+  };
+
+  const handleWorkspaceUpdated = (info: WorkspaceInfoDto): void => {
+    setWorkspaceInfo(info);
+    host.onNotify(
+      `${folderBasename(info.current_root)} · ${t('workspace.foldersCount', { count: info.folders.length })}`,
     );
   };
 
   const handleAddWorkspaceClick = async (): Promise<void> => {
+    if (window.agistackDesktop?.pickWorkspaceFolders) {
+      const picked = await window.agistackDesktop.pickWorkspaceFolders();
+      if (picked.length > 0) {
+        try {
+          const res = await apiClient.switchWorkspace({
+            path: picked[0],
+            folders: picked.length > 1 ? picked : undefined,
+          });
+          handleWorkspaceSwitched(res);
+        } catch (err) {
+          host.onNotify(String(err));
+        }
+      }
+      return;
+    }
     if (window.agistackDesktop?.pickWorkspace) {
       const picked = await window.agistackDesktop.pickWorkspace();
       if (picked) {
@@ -183,11 +237,71 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
       }
       return;
     }
-    setModalOpen(true);
+    setModalState({ open: true, mode: 'workspace' });
+  };
+
+  const handleAddFolderToWorkspace = async (
+    workspaceRoot: string,
+    mountedFolders: string[],
+  ): Promise<void> => {
+    if (window.agistackDesktop?.pickWorkspaceFolders) {
+      const picked = await window.agistackDesktop.pickWorkspaceFolders();
+      if (picked.length === 0) return;
+      try {
+        let latest: WorkspaceInfoDto | null = null;
+        for (const folderPath of picked) {
+          latest = await apiClient.addWorkspaceFolder({
+            path: folderPath,
+            workspace_root: workspaceRoot,
+            make_primary: false,
+          });
+        }
+        if (latest) {
+          handleWorkspaceUpdated(latest);
+        }
+      } catch (err) {
+        host.onNotify(String(err));
+      }
+      return;
+    }
+    setModalState({
+      open: true,
+      mode: 'add-folder',
+      targetRoot: workspaceRoot,
+      mountedFolders,
+    });
+  };
+
+  const handleSetPrimaryFolder = async (
+    workspaceRoot: string,
+    folders: WorkspaceFolderDto[],
+    targetPath: string,
+  ): Promise<void> => {
+    const reordered = [targetPath, ...folders.map((f) => f.path).filter((p) => p !== targetPath)];
+    try {
+      const updated = await apiClient.updateWorkspaceFolders({
+        workspace_root: workspaceRoot,
+        folders: reordered,
+      });
+      setWorkspaceInfo(updated);
+      host.onNotify(`Primary folder set to ${folderBasename(targetPath)}`);
+    } catch (err) {
+      host.onNotify(String(err));
+    }
+  };
+
+  const handleRemoveFolder = async (workspaceRoot: string, folderPath: string): Promise<void> => {
+    try {
+      const updated = await apiClient.removeWorkspaceFolder(folderPath, workspaceRoot);
+      setWorkspaceInfo(updated);
+      host.onNotify(`Removed ${folderBasename(folderPath)} from workspace`);
+    } catch (err) {
+      host.onNotify(String(err));
+    }
   };
 
   const handleSelectWorkspace = async (root: string): Promise<void> => {
-    if (!root || root === '__ungrouped__' || root === workspaceInfo?.current_root) return;
+    if (!root || root === '__ungrouped__' || root === normalizedWs?.current_root) return;
     try {
       const res = await apiClient.switchWorkspace({ path: root });
       handleWorkspaceSwitched(res);
@@ -196,26 +310,65 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
     }
   };
 
+  const handleOpenFolderInFiles = async (
+    workspaceRoot: string,
+    folder: WorkspaceFolderDto,
+  ): Promise<void> => {
+    if (workspaceRoot !== normalizedWs?.current_root) {
+      await handleSelectWorkspace(workspaceRoot);
+    }
+    const sessionKey = activeSessionId || '__global__';
+    useRightbarStore.getState().openTab(sessionKey, {
+      id: 'tab:files',
+      kind: 'files',
+      title: t('rightbar.tab.files'),
+      closable: false,
+      params: { folderRoot: folder.path },
+    });
+  };
+
   useEffect(() => {
-    const unsub = window.agistackDesktop?.onWorkspacePicked?.((picked) => {
+    const unsubPicked = window.agistackDesktop?.onWorkspacePicked?.((picked) => {
       if (!picked) return;
       void apiClient
         .switchWorkspace({ path: picked })
         .then((res) => {
-          setWorkspaceInfo({
-            current_root: res.current_root,
-            recent_workspaces: res.recent_workspaces,
-          });
+          setWorkspaceInfo(workspaceInfoFromSwitch(res));
           host.onNotify(
-            `Switched workspace to ${basename(res.current_root)} (${res.current_root})`,
+            `Switched workspace to ${folderBasename(res.current_root)} (${res.current_root})`,
           );
         })
         .catch((err) => {
           host.onNotify(String(err));
         });
     });
+
+    const unsubFolders = window.agistackDesktop?.onFoldersAdded?.((pickedFolders) => {
+      if (!pickedFolders || pickedFolders.length === 0) return;
+      void (async () => {
+        try {
+          let latest: WorkspaceInfoDto | null = null;
+          for (const folderPath of pickedFolders) {
+            latest = await apiClient.addWorkspaceFolder({
+              path: folderPath,
+              make_primary: false,
+            });
+          }
+          if (latest) {
+            setWorkspaceInfo(latest);
+            host.onNotify(
+              `Added ${pickedFolders.map(folderBasename).join(', ')} to workspace`,
+            );
+          }
+        } catch (err) {
+          host.onNotify(String(err));
+        }
+      })();
+    });
+
     return () => {
-      unsub?.();
+      unsubPicked?.();
+      unsubFolders?.();
     };
   }, [host, setWorkspaceInfo]);
 
@@ -227,7 +380,10 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
     }
   };
 
-  const renderSessionItem = (s: SessionSummaryDto, showWorkspaceBadge: boolean): React.JSX.Element => {
+  const renderSessionItem = (
+    s: SessionSummaryDto,
+    showWorkspaceBadge: boolean,
+  ): React.JSX.Element => {
     const isActive = s.session_id === activeSessionId;
     const isEditing = editingId === s.session_id;
     const label = s.title?.trim() || s.session_id;
@@ -272,7 +428,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
           </span>
           <span className="ws-session-meta">
             {showWorkspaceBadge && s.workspace_root && (
-              <span className="ws-mini-tag">{basename(s.workspace_root)}</span>
+              <span className="ws-mini-tag">{folderBasename(s.workspace_root)}</span>
             )}
             {s.updated_at_ms > 0 && <span>{formatRelativeTime(s.updated_at_ms)}</span>}
           </span>
@@ -338,7 +494,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
             className="btn ghost icon-only"
             aria-label={t('shell.newSession')}
             title={t('shell.newSession')}
-            onClick={() => void host.onNewSession(workspaceInfo?.current_root)}
+            onClick={() => void host.onNewSession(normalizedWs?.current_root)}
           >
             <SquarePen size={13} />
           </button>
@@ -404,14 +560,21 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
             const showAll = Boolean(expandedWatermarks[group.key]) || Boolean(searchQuery.trim());
             const visibleItems = showAll ? group.items : group.items.slice(0, DEFAULT_WATERMARK);
             const hiddenCount = group.items.length - visibleItems.length;
+            const hasMultiFolders = group.folders.length > 1;
+            const trayCollapsed = Boolean(collapsedFolderTrays[group.key]);
+            const mountedPaths = group.folders.map((f) => f.path);
 
             return (
-              <div key={group.key} className="ws-group">
+              <div key={group.key} className="ws-group" data-testid={`ws-group-${group.label}`}>
                 <div className={`ws-group-header ${group.isCurrent ? 'current' : ''}`}>
                   <button
                     type="button"
                     className="ws-group-toggle"
-                    title={group.key}
+                    title={
+                      hasMultiFolders
+                        ? group.folders.map((f) => f.path).join('\n')
+                        : group.key
+                    }
                     onClick={() => {
                       setCollapsedGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }));
                       if (group.key !== '__ungrouped__') {
@@ -425,23 +588,78 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
                     />
                     {group.isCurrent ? <FolderOpen size={13} /> : <Folder size={13} />}
                     <span className="ws-group-name">{group.label}</span>
+                    {group.gitBranch && (
+                      <span className="ws-branch-badge">{group.gitBranch}</span>
+                    )}
+                    {hasMultiFolders && (
+                      <span
+                        className="ws-folder-count-pill"
+                        title={t('workspace.foldersCount', { count: group.folders.length })}
+                        data-testid={`ws-folder-count-${group.label}`}
+                      >
+                        <Layers size={10} />
+                        {group.folders.length}
+                      </span>
+                    )}
                     {group.isCurrent && <span className="ws-active-dot" />}
                   </button>
+
+                  {isCollapsed && group.items.length > 0 && (
+                    <span className="ws-collapsed-count">
+                      {t('workspace.sessionsCount', { count: group.items.length })}
+                    </span>
+                  )}
+
                   {group.key !== '__ungrouped__' && (
-                    <button
-                      type="button"
-                      className="btn ghost icon-only ws-group-plus"
-                      aria-label={t('workspace.newSessionIn', { name: group.label })}
-                      title={t('workspace.newSessionIn', { name: group.label })}
-                      onClick={() => void host.onNewSession(group.key)}
-                    >
-                      <Plus size={12} />
-                    </button>
+                    <div className="ws-group-actions">
+                      <button
+                        type="button"
+                        className="btn ghost icon-only ws-group-plus"
+                        aria-label={t('workspace.addFolderTo', { name: group.label })}
+                        title={t('workspace.addFolderTo', { name: group.label })}
+                        data-testid={`ws-add-folder-${group.label}`}
+                        onClick={() => void handleAddFolderToWorkspace(group.key, mountedPaths)}
+                      >
+                        <FolderPlus size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost icon-only ws-group-plus"
+                        aria-label={t('workspace.newSessionIn', { name: group.label })}
+                        title={t('workspace.newSessionIn', { name: group.label })}
+                        onClick={() => void host.onNewSession(group.key)}
+                      >
+                        <Plus size={12} />
+                      </button>
+                    </div>
                   )}
                 </div>
 
                 {!isCollapsed && (
                   <div className="ws-group-items">
+                    {hasMultiFolders && (
+                      <WorkspaceFoldersTray
+                        workspaceKey={group.key}
+                        workspaceLabel={group.label}
+                        folders={group.folders}
+                        collapsed={trayCollapsed}
+                        onToggleCollapsed={() =>
+                          setCollapsedFolderTrays((prev) => ({
+                            ...prev,
+                            [group.key]: !prev[group.key],
+                          }))
+                        }
+                        onAddFolder={() => void handleAddFolderToWorkspace(group.key, mountedPaths)}
+                        onOpenFolder={(folder) => void handleOpenFolderInFiles(group.key, folder)}
+                        onSetPrimary={(folderPath) =>
+                          void handleSetPrimaryFolder(group.key, group.folders, folderPath)
+                        }
+                        onRemoveFolder={(folderPath) =>
+                          void handleRemoveFolder(group.key, folderPath)
+                        }
+                      />
+                    )}
+
                     {visibleItems.map((s) => renderSessionItem(s, false))}
                     {hiddenCount > 0 && (
                       <button
@@ -483,13 +701,13 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
           <FolderPlus size={14} />
           <span>{t('workspace.add')}</span>
         </button>
-        {window.agistackDesktop?.pickWorkspace && (
+        {(window.agistackDesktop?.pickWorkspace || window.agistackDesktop?.pickWorkspaceFolders) && (
           <button
             type="button"
             className="btn ghost icon-only"
             title={t('workspace.modalTitle')}
             aria-label={t('workspace.modalTitle')}
-            onClick={() => setModalOpen(true)}
+            onClick={() => setModalState({ open: true, mode: 'workspace' })}
           >
             <Plus size={13} />
           </button>
@@ -497,11 +715,15 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
       </div>
 
       <MillerDirectoryModal
-        open={modalOpen}
-        initialPath={workspaceInfo?.current_root}
-        recentWorkspaces={workspaceInfo?.recent_workspaces ?? []}
-        onClose={() => setModalOpen(false)}
+        open={modalState.open}
+        mode={modalState.mode}
+        initialPath={modalState.targetRoot ?? normalizedWs?.current_root}
+        targetWorkspaceRoot={modalState.targetRoot}
+        mountedFolders={modalState.mountedFolders}
+        recentWorkspaces={normalizedWs?.recent_workspaces ?? []}
+        onClose={() => setModalState({ open: false, mode: 'workspace' })}
         onSwitched={handleWorkspaceSwitched}
+        onWorkspaceUpdated={handleWorkspaceUpdated}
         onNotify={host.onNotify}
       />
     </div>

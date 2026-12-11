@@ -1,7 +1,7 @@
 //! OS-sandboxed `bash`, git-filter-hardened `worktree`, and SSRF-guarded `web_fetch`.
 
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use agistack_core::ports::{CoreError, CoreResult};
@@ -9,7 +9,9 @@ use agistack_sandbox_local::{LocalSandboxRunner, SandboxPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::path_guard::resolve_write_in_workspace;
+use crate::path_guard::{
+    canonicalize_workspace_roots, resolve_existing_in_roots, resolve_write_in_workspace,
+};
 
 pub const DEFAULT_DOCKER_SANDBOX_IMAGE: &str = "alpine:3.20";
 
@@ -54,8 +56,8 @@ pub async fn tool_bash(
     input_json: &str,
     allow_network: bool,
 ) -> CoreResult<String> {
-    tool_bash_with_backend(
-        workspace,
+    tool_bash_with_roots(
+        &[workspace.to_path_buf()],
         input_json,
         allow_network,
         SandboxBackendMode::Local,
@@ -73,16 +75,38 @@ pub async fn tool_bash_with_backend(
     backend: SandboxBackendMode,
     docker_image: &str,
 ) -> CoreResult<String> {
+    tool_bash_with_roots(
+        &[workspace.to_path_buf()],
+        input_json,
+        allow_network,
+        backend,
+        docker_image,
+    )
+    .await
+}
+
+/// Execute a shell command with all mounted workspace folders attached as writable paths
+/// in OS confinement (bwrap, Landlock, Seatbelt) or Docker container mounts.
+pub async fn tool_bash_with_roots(
+    roots: &[PathBuf],
+    input_json: &str,
+    allow_network: bool,
+    backend: SandboxBackendMode,
+    docker_image: &str,
+) -> CoreResult<String> {
     let args: BashArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid bash args: {e}")))?;
     if args.command.trim().is_empty() {
         return Err(CoreError::Tool("bash command must not be empty".into()));
     }
     let timeout_ms = args.timeout_ms.map(|ms| ms.clamp(500, 120_000));
+    let labeled = canonicalize_workspace_roots(roots)?;
+    let primary = &labeled[0].1;
+    let extra_roots: Vec<PathBuf> = labeled.iter().skip(1).map(|(_, p)| p.clone()).collect();
 
     if backend == SandboxBackendMode::Docker {
         return run_docker_sandbox(
-            workspace,
+            &labeled,
             &args.command,
             args.cwd.as_deref(),
             allow_network,
@@ -92,7 +116,8 @@ pub async fn tool_bash_with_backend(
         .await;
     }
 
-    let mut policy = SandboxPolicy::for_workspace(workspace);
+    let mut policy = SandboxPolicy::for_workspace(primary);
+    policy.writable_paths = extra_roots;
     policy.allow_network = allow_network;
     if let Some(ms) = timeout_ms {
         policy.timeout_ms = ms;
@@ -100,9 +125,16 @@ pub async fn tool_bash_with_backend(
     let runner = LocalSandboxRunner::new(policy)
         .map_err(|e| CoreError::Tool(format!("sandbox init failed: {e}")))?;
 
-    let cwd_path = args.cwd.as_deref().map(Path::new);
+    let resolved_cwd = match args.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw_cwd) => Some(resolve_existing_in_roots(roots, raw_cwd)?),
+        None => None,
+    };
     let out = runner
-        .run("/bin/sh", &["-c".to_string(), args.command], cwd_path)
+        .run(
+            "/bin/sh",
+            &["-c".to_string(), args.command],
+            resolved_cwd.as_deref(),
+        )
         .await
         .map_err(|e| CoreError::Tool(format!("sandbox exec failed: {e}")))?;
 
@@ -120,16 +152,14 @@ pub async fn tool_bash_with_backend(
 }
 
 async fn run_docker_sandbox(
-    workspace: &Path,
+    labeled_roots: &[(String, PathBuf)],
     command: &str,
     cwd: Option<&str>,
     allow_network: bool,
     timeout_ms: u64,
     docker_image: &str,
 ) -> CoreResult<String> {
-    let ws_canon = workspace
-        .canonicalize()
-        .unwrap_or_else(|_| workspace.to_path_buf());
+    let ws_canon = &labeled_roots[0].1;
     let container_workdir = match cwd {
         Some(rel) if !rel.trim().is_empty() => {
             let clean = rel.trim().trim_start_matches('/');
@@ -163,13 +193,29 @@ async fn run_docker_sandbox(
         if allow_network { "bridge" } else { "none" },
         "-v",
         &format!("{}:/workspace", ws_canon.display()),
-        "-w",
-        &container_workdir,
-        image,
-        "sh",
-        "-c",
-        command,
     ]);
+    for (idx, (label, extra_root)) in labeled_roots.iter().enumerate().skip(1) {
+        let safe_label: String = label
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let mount_name = if safe_label.is_empty() {
+            format!("folder-{idx}")
+        } else {
+            safe_label
+        };
+        cmd.args([
+            "-v",
+            &format!("{}:/workspace-folders/{mount_name}", extra_root.display()),
+        ]);
+    }
+    cmd.args(["-w", &container_workdir, image, "sh", "-c", command]);
 
     let run = tokio::time::timeout(Duration::from_millis(timeout_ms), cmd.output()).await;
     let duration_ms = started.elapsed().as_millis() as u64;

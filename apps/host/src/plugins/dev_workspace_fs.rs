@@ -149,36 +149,139 @@ pub fn create_directory(parent: &str, name: &str) -> Result<String, String> {
     Ok(target.to_string_lossy().into_owned())
 }
 
-/// Read a text/code file strictly inside `workspace_root`, rejecting any
-/// directory traversal or symlink escape outside the active workspace, and
-/// capping memory allocation to `limit + 1` bytes.
-pub fn read_workspace_file_content(
-    workspace_root: &Path,
+/// Assign deterministic unique display labels for workspace folders (basename,
+/// or `name (parent)` when multiple folders share a basename).
+pub fn workspace_folder_labels(roots: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    let mut base_counts = std::collections::HashMap::<String, usize>::new();
+    let bases: Vec<String> = roots
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("workspace")
+                .to_string()
+        })
+        .collect();
+    for b in &bases {
+        *base_counts.entry(b.clone()).or_insert(0) += 1;
+    }
+
+    let mut used = std::collections::HashSet::<String>::new();
+    let mut out = Vec::with_capacity(roots.len());
+    for (idx, (root, base)) in roots.iter().zip(bases).enumerate() {
+        let mut label = if base_counts.get(&base).copied().unwrap_or(0) > 1 {
+            if let Some(parent_name) = root
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+            {
+                format!("{base} ({parent_name})")
+            } else {
+                format!("{base}-{}", idx + 1)
+            }
+        } else {
+            base.clone()
+        };
+        if !used.insert(label.clone()) {
+            let mut n = 2usize;
+            while !used.insert(format!("{label}-{n}")) {
+                n += 1;
+            }
+            label = format!("{label}-{n}");
+        }
+        out.push((label, root.clone()));
+    }
+    out
+}
+
+/// Read a text/code file strictly inside one of the mounted `workspace_roots`,
+/// honoring an optional explicit `folder_root` selector and rejecting any
+/// traversal or symlink escape outside all mounted folders.
+pub fn read_workspace_file_content_in_roots(
+    workspace_roots: &[PathBuf],
     relative_or_abs: &str,
+    folder_root: Option<&str>,
     max_bytes: Option<usize>,
 ) -> Result<FileContentResponse, String> {
     let trimmed = relative_or_abs.trim();
     if trimmed.is_empty() {
         return Err("path is required".into());
     }
-    let root_canon = workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| workspace_root.to_path_buf());
-    let candidate = Path::new(trimmed);
-    let joined = if candidate.is_absolute() {
-        candidate.to_path_buf()
+    let canon_roots: Vec<PathBuf> = workspace_roots
+        .iter()
+        .map(|r| r.canonicalize().unwrap_or_else(|_| r.clone()))
+        .collect();
+    if canon_roots.is_empty() {
+        return Err("no workspace roots configured".into());
+    }
+    let labeled = workspace_folder_labels(&canon_roots);
+
+    let (matched_label, matched_root, joined) = if let Some(explicit_folder) =
+        folder_root.map(str::trim).filter(|s| !s.is_empty())
+    {
+        let explicit_canon = PathBuf::from(explicit_folder)
+            .canonicalize()
+            .map_err(|e| format!("invalid folder root: {e}"))?;
+        let Some((lbl, root)) = labeled.iter().find(|(_, r)| r == &explicit_canon) else {
+            return Err("requested folder is not mounted in active workspace".into());
+        };
+        let candidate = Path::new(trimmed);
+        let target = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            for comp in candidate.components() {
+                if matches!(comp, Component::ParentDir) {
+                    return Err("path traversal outside workspace root is not allowed".into());
+                }
+            }
+            // Strip leading `<folder_name>/` if caller passed a display path.
+            let stripped = trimmed.strip_prefix(&format!("{lbl}/")).unwrap_or(trimmed);
+            root.join(stripped)
+        };
+        (lbl.clone(), root.clone(), target)
     } else {
-        for comp in candidate.components() {
-            if matches!(comp, Component::ParentDir) {
-                return Err("path traversal outside workspace root is not allowed".into());
+        let candidate = Path::new(trimmed);
+        if candidate.is_absolute() {
+            let Some((lbl, root)) = labeled
+                .iter()
+                .filter(|(_, r)| candidate.starts_with(r))
+                .max_by_key(|(_, r)| r.as_os_str().len())
+            else {
+                return Err("path escapes active workspace root".into());
+            };
+            (lbl.clone(), root.clone(), candidate.to_path_buf())
+        } else {
+            for comp in candidate.components() {
+                if matches!(comp, Component::ParentDir) {
+                    return Err("path traversal outside workspace root is not allowed".into());
+                }
+            }
+            let (primary_lbl, primary_root) = &labeled[0];
+            let primary_joined = primary_root.join(candidate);
+            if primary_joined.exists() || labeled.len() == 1 {
+                (primary_lbl.clone(), primary_root.clone(), primary_joined)
+            } else {
+                let mut found = None;
+                for (lbl, root) in &labeled {
+                    if let Some(rest) = trimmed
+                        .strip_prefix(lbl.as_str())
+                        .and_then(|r| r.strip_prefix('/').or_else(|| r.strip_prefix('\\')))
+                    {
+                        found = Some((lbl.clone(), root.clone(), root.join(rest)));
+                        break;
+                    }
+                }
+                found.unwrap_or_else(|| (primary_lbl.clone(), primary_root.clone(), primary_joined))
             }
         }
-        root_canon.join(candidate)
     };
+
     let file_canon = joined
         .canonicalize()
         .map_err(|e| format!("file not found: {e}"))?;
-    if !file_canon.starts_with(&root_canon) {
+    if !file_canon.starts_with(&matched_root) {
         return Err("path escapes active workspace root".into());
     }
     if !file_canon.is_file() {
@@ -200,10 +303,11 @@ pub fn read_workspace_file_content(
     let is_binary = bytes[..sample_len].contains(&0);
 
     let rel_path = file_canon
-        .strip_prefix(&root_canon)
-        .map(|p| p.to_string_lossy().into_owned())
+        .strip_prefix(&matched_root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| file_canon.to_string_lossy().into_owned());
     let language = detect_language(&rel_path);
+    let folder_root_str = matched_root.to_string_lossy().into_owned();
 
     if is_binary {
         return Ok(FileContentResponse {
@@ -214,6 +318,8 @@ pub fn read_workspace_file_content(
             size_bytes: total_size,
             truncated: false,
             is_binary: true,
+            folder_name: Some(matched_label),
+            folder_root: Some(folder_root_str),
         });
     }
 
@@ -238,6 +344,8 @@ pub fn read_workspace_file_content(
         size_bytes: total_size,
         truncated,
         is_binary: false,
+        folder_name: Some(matched_label),
+        folder_root: Some(folder_root_str),
     })
 }
 
@@ -286,7 +394,7 @@ pub fn inspect_workspace_metadata(dir: &Path) -> WorkspaceMetadataDto {
     }
 }
 
-fn read_git_branch(dir: &Path) -> Option<String> {
+pub fn read_git_branch(dir: &Path) -> Option<String> {
     let dot_git = dir.join(".git");
     let head_path = if dot_git.is_dir() {
         dot_git.join("HEAD")
@@ -370,12 +478,14 @@ mod tests {
         let file = dir.path().join("hello.rs");
         fs::write(&file, "fn main() {}\n").unwrap();
 
-        let ok = read_workspace_file_content(dir.path(), "hello.rs", None).unwrap();
+        let roots = vec![dir.path().to_path_buf()];
+        let ok = read_workspace_file_content_in_roots(&roots, "hello.rs", None, None).unwrap();
         assert_eq!(ok.language, "rust");
         assert_eq!(ok.line_count, 1);
         assert!(!ok.is_binary);
 
-        let err = read_workspace_file_content(dir.path(), "../etc/passwd", None).unwrap_err();
+        let err =
+            read_workspace_file_content_in_roots(&roots, "../etc/passwd", None, None).unwrap_err();
         assert!(err.contains("traversal") || err.contains("escapes"));
     }
 
@@ -401,5 +511,63 @@ mod tests {
         assert!(create_directory(dir.path().to_str().unwrap(), "../escape").is_err());
         let created = create_directory(dir.path().to_str().unwrap(), "sub").unwrap();
         assert!(Path::new(&created).is_dir());
+    }
+
+    #[test]
+    fn read_workspace_file_in_roots_supports_explicit_folder_prefix_and_blocks_escape() {
+        let root_a = TempTestDir::new("ws-multi-a");
+        let root_b = TempTestDir::new("ws-multi-b");
+        let outside = TempTestDir::new("ws-outside");
+
+        fs::write(root_a.path().join("README.md"), "# Folder A\n").unwrap();
+        fs::write(root_b.path().join("README.md"), "# Folder B\n").unwrap();
+        fs::write(outside.path().join("secret.txt"), "nope\n").unwrap();
+
+        let roots = vec![root_a.path().to_path_buf(), root_b.path().to_path_buf()];
+
+        // Default relative resolves against primary (root_a)
+        let a_res = read_workspace_file_content_in_roots(&roots, "README.md", None, None).unwrap();
+        assert!(a_res.content.contains("Folder A"));
+
+        // Explicit folder_root resolves same relative path in root_b
+        let b_res = read_workspace_file_content_in_roots(
+            &roots,
+            "README.md",
+            Some(root_b.path().to_str().unwrap()),
+            None,
+        )
+        .unwrap();
+        assert!(b_res.content.contains("Folder B"));
+        assert_eq!(
+            b_res.folder_name.as_deref(),
+            root_b.path().file_name().and_then(|s| s.to_str())
+        );
+
+        // Labeled prefix `<folder_b>/README.md` resolves root_b
+        let b_name = root_b.path().file_name().unwrap().to_string_lossy();
+        let prefix_res = read_workspace_file_content_in_roots(
+            &roots,
+            &format!("{b_name}/README.md"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(prefix_res.content.contains("Folder B"));
+
+        // Unmounted folder_root and outside absolute path are rejected
+        assert!(read_workspace_file_content_in_roots(
+            &roots,
+            "secret.txt",
+            Some(outside.path().to_str().unwrap()),
+            None
+        )
+        .is_err());
+        assert!(read_workspace_file_content_in_roots(
+            &roots,
+            outside.path().join("secret.txt").to_str().unwrap(),
+            None,
+            None
+        )
+        .is_err());
     }
 }

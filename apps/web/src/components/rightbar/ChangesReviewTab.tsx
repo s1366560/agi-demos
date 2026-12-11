@@ -8,7 +8,9 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
+import { getActiveWorkspaceFolders } from '@/components/workspace/workspaceUtils';
 import type { HostViewContext } from '@/host/PluginUiSdk';
+import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { useI18n } from '@/i18n/localeRuntime';
 import { apiClient } from '@/services/apiClient';
 import { useSessionStore } from '@/stores/sessionStore';
@@ -23,6 +25,10 @@ export interface ChangesReviewTabProps {
 }
 
 const EMPTY_DELIVERABLES: DeliverableDto[] = [];
+
+function changeKey(change: Pick<WorkspaceChangeDto, 'path' | 'folder_root'>): string {
+  return `${change.folder_root ?? ''}::${change.path}`;
+}
 
 function diffLineClass(line: string): string {
   if (line.startsWith('+++') || line.startsWith('---')) return 'diff-line meta';
@@ -91,28 +97,37 @@ export function ChangesReviewTab({
 }: ChangesReviewTabProps): React.JSX.Element {
   const { t } = useI18n();
   const [changes, setChanges] = useState<WorkspaceChangeDto[]>([]);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified');
   const [showDeliverables, setShowDeliverables] = useState(false);
-  const [busyPath, setBusyPath] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const { activeSessionId, deliverables, setSessionDeliverables } = useSessionStore(
+  const { activeSessionId, deliverables, setSessionDeliverables, workspaceInfo } = useSessionStore(
     useShallow((s) => {
       const sid = s.activeSessionId;
       return {
         activeSessionId: sid,
         deliverables: sid ? (s.deliverablesBySession[sid] ?? EMPTY_DELIVERABLES) : EMPTY_DELIVERABLES,
         setSessionDeliverables: s.setSessionDeliverables,
+        workspaceInfo: s.workspaceInfo,
       };
     }),
   );
+
+  const activeFolders = useMemo(() => getActiveWorkspaceFolders(workspaceInfo), [workspaceInfo]);
+  const isMultiFolder = activeFolders.length > 1;
+  const folderSignature = activeFolders.map((f) => f.path).join('\0');
 
   const load = useCallback(async () => {
     try {
       const next = await apiClient.listWorkspaceChanges();
       setChanges(next);
-      setSelectedPath((prev) =>
-        prev && next.some((c) => c.path === prev) ? prev : (next[0]?.path ?? null),
+      setSelectedKey((prev) =>
+        prev && next.some((c) => changeKey(c) === prev)
+          ? prev
+          : next[0]
+            ? changeKey(next[0])
+            : null,
       );
       if (activeSessionId) {
         const items = await apiClient.listSessionDeliverables(activeSessionId);
@@ -125,31 +140,55 @@ export function ChangesReviewTab({
 
   useEffect(() => {
     void load();
-  }, [load, revision]);
+  }, [load, revision, folderSignature]);
 
   useEffect(() => {
     const paramPath = typeof params?.path === 'string' ? params.path : null;
     if (paramPath) {
-      setSelectedPath(paramPath);
+      const match = changes.find((c) => c.path === paramPath || changeKey(c) === paramPath);
+      if (match) {
+        setSelectedKey(changeKey(match));
+      }
     }
-  }, [params?.path, revision]);
+  }, [params?.path, revision, changes]);
 
-  const activeChange = changes.find((c) => c.path === selectedPath) ?? changes[0] ?? null;
+  const activeChange = changes.find((c) => changeKey(c) === selectedKey) ?? changes[0] ?? null;
   const splitRows = useMemo(
     () => (viewMode === 'split' && activeChange ? buildSplitRows(activeChange.diff) : []),
     [viewMode, activeChange],
   );
 
-  const handleRevert = async (path: string): Promise<void> => {
-    setBusyPath(path);
+  const handleOpenChangeFile = (change: WorkspaceChangeDto): void => {
+    if (change.folder_root) {
+      const sessionKey = activeSessionId || '__global__';
+      useRightbarStore.getState().openTab(sessionKey, {
+        id: 'tab:files',
+        kind: 'files',
+        title: change.path.split(/[\\/]/).pop() || change.path,
+        closable: false,
+        params: { path: change.path, folderRoot: change.folder_root },
+      });
+      return;
+    }
+    host.onOpenFile(change.path);
+  };
+
+  const handleRevert = async (change: WorkspaceChangeDto): Promise<void> => {
+    const key = changeKey(change);
+    setBusyKey(key);
     try {
-      await apiClient.revertWorkspaceFile({ path });
-      host.onNotify(`Reverted ${path}`);
+      await apiClient.revertWorkspaceFile({
+        path: change.path,
+        folder_root: change.folder_root ?? undefined,
+      });
+      host.onNotify(
+        change.folder_name ? `Reverted ${change.folder_name}/${change.path}` : `Reverted ${change.path}`,
+      );
       await load();
     } catch (err) {
       host.onNotify(`Revert failed: ${String(err)}`);
     } finally {
-      setBusyPath(null);
+      setBusyKey(null);
     }
   };
 
@@ -161,20 +200,30 @@ export function ChangesReviewTab({
           <select
             aria-label={t('rightbar.tab.changes')}
             className="select-input compact-select"
-            value={activeChange?.path ?? ''}
-            onChange={(e) => setSelectedPath(e.target.value)}
+            value={activeChange ? changeKey(activeChange) : ''}
+            onChange={(e) => setSelectedKey(e.target.value)}
             disabled={changes.length === 0}
           >
             {changes.length === 0 ? (
               <option value="">{t('rightbar.tab.changes')} (0)</option>
             ) : (
-              changes.map((c) => (
-                <option key={c.path} value={c.path}>
-                  {c.path} (+{c.added_lines}/-{c.removed_lines})
-                </option>
-              ))
+              changes.map((c) => {
+                const key = changeKey(c);
+                const prefix = isMultiFolder && c.folder_name ? `[${c.folder_name}] ` : '';
+                return (
+                  <option key={key} value={key}>
+                    {prefix}
+                    {c.path} (+{c.added_lines}/-{c.removed_lines})
+                  </option>
+                );
+              })
             )}
           </select>
+          {isMultiFolder && activeChange?.folder_name && (
+            <span className="ws-mini-tag" title={activeChange.folder_root ?? undefined}>
+              {activeChange.folder_name}
+            </span>
+          )}
         </div>
 
         <div className="rightbar-toolbar-actions">
@@ -200,15 +249,15 @@ export function ChangesReviewTab({
                 type="button"
                 className="btn ghost icon-only"
                 title={t('timeline.openFile', { path: activeChange.path })}
-                onClick={() => host.onOpenFile(activeChange.path)}
+                onClick={() => handleOpenChangeFile(activeChange)}
               >
                 <FileCode2 size={13} />
               </button>
               <button
                 type="button"
                 className="btn ghost sm"
-                disabled={busyPath === activeChange.path}
-                onClick={() => void handleRevert(activeChange.path)}
+                disabled={busyKey === changeKey(activeChange)}
+                onClick={() => void handleRevert(activeChange)}
               >
                 <RotateCcw size={12} />
                 {t('rightbar.changes.revert')}

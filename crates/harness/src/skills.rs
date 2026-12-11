@@ -75,12 +75,33 @@ impl SkillCatalog {
 
     /// Rebind the workspace skills root and immediately rescan skills live.
     pub fn set_workspace_root(&self, workspace_root: &Path) -> usize {
+        self.set_workspace_roots(&[workspace_root.to_path_buf()])
+    }
+
+    /// Rebind all workspace folder skill roots and immediately rescan skills live.
+    /// Primary folder (index 0) is scanned last so it retains highest precedence.
+    pub fn set_workspace_roots(&self, workspace_roots: &[PathBuf]) -> usize {
         if let Ok(mut roots) = self.roots.write() {
-            roots.retain(|(_, scope)| scope != "workspace");
-            roots.push((
-                workspace_root.join(".agents").join("skills"),
-                "workspace".to_string(),
-            ));
+            roots.retain(|(_, scope)| scope != "workspace" && !scope.starts_with("workspace:"));
+            let mut deduped = Vec::new();
+            for r in workspace_roots {
+                if !deduped.contains(r) {
+                    deduped.push(r.clone());
+                }
+            }
+            for (idx, root) in deduped.iter().enumerate().rev() {
+                let scope = if idx == 0 {
+                    "workspace".to_string()
+                } else {
+                    let name = root
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("folder");
+                    format!("workspace:{name}")
+                };
+                roots.push((root.join(".agents").join("skills"), scope));
+            }
         }
         self.reload()
     }
@@ -90,10 +111,10 @@ impl SkillCatalog {
         let scope_tag = format!("plugin:{plugin_id}");
         if let Ok(mut roots) = self.roots.write() {
             roots.retain(|(_, scope)| scope != &scope_tag);
-            // Insert before workspace root so workspace-local skills retain highest precedence.
+            // Insert before workspace roots so workspace-local skills retain highest precedence.
             let insert_idx = roots
                 .iter()
-                .position(|(_, scope)| scope == "workspace")
+                .position(|(_, scope)| scope == "workspace" || scope.starts_with("workspace:"))
                 .unwrap_or(roots.len());
             roots.insert(insert_idx, (dir, scope_tag));
         }
@@ -432,5 +453,46 @@ mod tests {
             .is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn multi_folder_skills_discover_all_roots_with_primary_precedence() {
+        let base =
+            std::env::temp_dir().join(format!("agistack-skill-multi-{}", uuid::Uuid::new_v4()));
+        let primary = base.join("primary");
+        let extra = base.join("extra");
+        std::fs::create_dir_all(primary.join(".agents/skills/shared")).unwrap();
+        std::fs::create_dir_all(extra.join(".agents/skills/shared")).unwrap();
+        std::fs::create_dir_all(extra.join(".agents/skills/extra-only")).unwrap();
+
+        std::fs::write(
+            primary.join(".agents/skills/shared/SKILL.md"),
+            "---\nname: shared\ndescription: Primary version\n---\nPrimary instructions",
+        )
+        .unwrap();
+        std::fs::write(
+            extra.join(".agents/skills/shared/SKILL.md"),
+            "---\nname: shared\ndescription: Extra version\n---\nExtra instructions",
+        )
+        .unwrap();
+        std::fs::write(
+            extra.join(".agents/skills/extra-only/SKILL.md"),
+            "---\nname: extra-only\ndescription: From secondary folder\n---\nSecondary instructions",
+        )
+        .unwrap();
+
+        let catalog = SkillCatalog::discover(&primary, None);
+        catalog.set_workspace_roots(&[primary.clone(), extra.clone()]);
+
+        let names: Vec<String> = catalog.list().into_iter().map(|s| s.name).collect();
+        assert!(names.contains(&"shared".to_string()));
+        assert!(names.contains(&"extra-only".to_string()));
+        let shared = catalog.load_body("shared").unwrap();
+        assert!(shared["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Primary instructions"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

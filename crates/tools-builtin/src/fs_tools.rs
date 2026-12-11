@@ -2,7 +2,7 @@
 //! `read`, `write`, `edit`, `list`, `glob`, `grep`, `patch`.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use agistack_core::ports::{CoreError, CoreResult};
 use regex::Regex;
@@ -10,7 +10,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use walkdir::WalkDir;
 
-use crate::path_guard::{atomic_write_in_workspace, resolve_existing_in_workspace};
+use crate::path_guard::{
+    atomic_write_in_roots, canonicalize_workspace_roots, resolve_existing_in_roots,
+};
 
 const MAX_READ_BYTES: usize = 512 * 1024;
 const MAX_SEARCH_HITS: usize = 200;
@@ -34,9 +36,13 @@ fn default_read_lines() -> usize {
 }
 
 pub fn tool_read(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    tool_read_in_roots(&[workspace.to_path_buf()], input_json)
+}
+
+pub fn tool_read_in_roots(roots: &[PathBuf], input_json: &str) -> CoreResult<String> {
     let args: ReadArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid read args: {e}")))?;
-    let canon = resolve_existing_in_workspace(workspace, &args.path)?;
+    let canon = resolve_existing_in_roots(roots, &args.path)?;
     let meta = fs::metadata(&canon).map_err(|e| CoreError::Tool(e.to_string()))?;
     if !meta.is_file() {
         return Err(CoreError::Tool(format!("not a file: {}", args.path)));
@@ -78,9 +84,13 @@ struct WriteArgs {
 }
 
 pub fn tool_write(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    tool_write_in_roots(&[workspace.to_path_buf()], input_json)
+}
+
+pub fn tool_write_in_roots(roots: &[PathBuf], input_json: &str) -> CoreResult<String> {
     let args: WriteArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid write args: {e}")))?;
-    let dest = atomic_write_in_workspace(workspace, &args.path, args.content.as_bytes())?;
+    let dest = atomic_write_in_roots(roots, &args.path, args.content.as_bytes())?;
     Ok(json!({
         "path": args.path,
         "resolved": dest.display().to_string(),
@@ -101,12 +111,16 @@ struct EditArgs {
 }
 
 pub fn tool_edit(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    tool_edit_in_roots(&[workspace.to_path_buf()], input_json)
+}
+
+pub fn tool_edit_in_roots(roots: &[PathBuf], input_json: &str) -> CoreResult<String> {
     let args: EditArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid edit args: {e}")))?;
     if args.old_text.is_empty() {
         return Err(CoreError::Tool("old_text must not be empty".into()));
     }
-    let canon = resolve_existing_in_workspace(workspace, &args.path)?;
+    let canon = resolve_existing_in_roots(roots, &args.path)?;
     let original = fs::read_to_string(&canon).map_err(|e| CoreError::Tool(e.to_string()))?;
     let count = original.matches(&args.old_text).count();
     if count == 0 {
@@ -122,7 +136,7 @@ pub fn tool_edit(workspace: &Path, input_json: &str) -> CoreResult<String> {
     } else {
         original.replacen(&args.old_text, &args.new_text, 1)
     };
-    atomic_write_in_workspace(workspace, &args.path, updated.as_bytes())?;
+    atomic_write_in_roots(roots, &args.path, updated.as_bytes())?;
     Ok(json!({
         "path": args.path,
         "replacements": if args.replace_all { count } else { 1 },
@@ -148,15 +162,77 @@ fn default_depth() -> usize {
     2
 }
 
+fn format_display_path(
+    labeled: &[(String, PathBuf)],
+    root_idx: usize,
+    entry_path: &Path,
+) -> String {
+    let (label, root) = &labeled[root_idx];
+    let rel = entry_path
+        .strip_prefix(root)
+        .unwrap_or(entry_path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    if labeled.len() > 1 && root_idx > 0 {
+        format!("{label}/{rel}")
+    } else {
+        rel
+    }
+}
+
 pub fn tool_list(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    tool_list_in_roots(&[workspace.to_path_buf()], input_json)
+}
+
+pub fn tool_list_in_roots(roots: &[PathBuf], input_json: &str) -> CoreResult<String> {
     let args: ListArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid list args: {e}")))?;
-    let ws = fs::canonicalize(workspace).map_err(|e| CoreError::Tool(e.to_string()))?;
-    let root = resolve_existing_in_workspace(&ws, &args.path)?;
+    let labeled = canonicalize_workspace_roots(roots)?;
+    let max_depth = args.max_depth.clamp(1, 6);
     let mut entries = Vec::new();
-    for entry in WalkDir::new(&root)
+
+    if args.path.trim() == "." && labeled.len() > 1 {
+        for (idx, (label, root)) in labeled.iter().enumerate() {
+            if entries.len() >= MAX_SEARCH_HITS {
+                break;
+            }
+            for entry in WalkDir::new(root)
+                .min_depth(1)
+                .max_depth(max_depth)
+                .into_iter()
+                .filter_entry(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_none_or(|name| !SKIP_DIRS.contains(&name))
+                })
+                .flatten()
+            {
+                if entries.len() >= MAX_SEARCH_HITS {
+                    break;
+                }
+                let rel = format_display_path(&labeled, idx, entry.path());
+                entries.push(json!({
+                    "path": rel,
+                    "is_dir": entry.file_type().is_dir(),
+                    "folder": label,
+                }));
+            }
+        }
+        return Ok(json!({ "entries": entries, "count": entries.len() }).to_string());
+    }
+
+    let target = resolve_existing_in_roots(roots, &args.path)?;
+    let matched_idx = labeled
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, r))| target.starts_with(r))
+        .max_by_key(|(_, (_, r))| r.as_os_str().len())
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+
+    for entry in WalkDir::new(&target)
         .min_depth(1)
-        .max_depth(args.max_depth.clamp(1, 6))
+        .max_depth(max_depth)
         .into_iter()
         .filter_entry(|e| {
             e.file_name()
@@ -168,12 +244,7 @@ pub fn tool_list(workspace: &Path, input_json: &str) -> CoreResult<String> {
         if entries.len() >= MAX_SEARCH_HITS {
             break;
         }
-        let rel = entry
-            .path()
-            .strip_prefix(&ws)
-            .unwrap_or(entry.path())
-            .display()
-            .to_string();
+        let rel = format_display_path(&labeled, matched_idx, entry.path());
         entries.push(json!({
             "path": rel,
             "is_dir": entry.file_type().is_dir(),
@@ -189,6 +260,10 @@ struct GlobArgs {
 }
 
 pub fn tool_glob(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    tool_glob_in_roots(&[workspace.to_path_buf()], input_json)
+}
+
+pub fn tool_glob_in_roots(roots: &[PathBuf], input_json: &str) -> CoreResult<String> {
     let args: GlobArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid glob args: {e}")))?;
     if args.pattern.contains("..") || Path::new(&args.pattern).is_absolute() {
@@ -196,34 +271,45 @@ pub fn tool_glob(workspace: &Path, input_json: &str) -> CoreResult<String> {
             "PATH_ESCAPE_DENIED: glob pattern must stay relative inside workspace".into(),
         ));
     }
-    let ws = fs::canonicalize(workspace).map_err(|e| CoreError::Tool(e.to_string()))?;
+    let labeled = canonicalize_workspace_roots(roots)?;
     let matcher = glob::Pattern::new(&args.pattern)
         .map_err(|e| CoreError::Tool(format!("invalid glob pattern: {e}")))?;
     let mut matches = Vec::new();
-    for entry in WalkDir::new(&ws)
-        .into_iter()
-        .filter_entry(|e| {
-            e.file_name()
-                .to_str()
-                .is_none_or(|name| !SKIP_DIRS.contains(&name))
-        })
-        .flatten()
-    {
+    for (idx, (label, root)) in labeled.iter().enumerate() {
         if matches.len() >= MAX_SEARCH_HITS {
             break;
         }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let Ok(rel) = entry.path().strip_prefix(&ws) else {
-            continue;
-        };
-        let rel_str = rel.to_string_lossy();
-        if matcher.matches(&rel_str) {
-            matches.push(rel_str.into_owned());
+        for entry in WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_none_or(|name| !SKIP_DIRS.contains(&name))
+            })
+            .flatten()
+        {
+            if matches.len() >= MAX_SEARCH_HITS {
+                break;
+            }
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let Ok(rel) = entry.path().strip_prefix(root) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let prefixed = format!("{label}/{rel_str}");
+            if matcher.matches(&rel_str) || (labeled.len() > 1 && matcher.matches(&prefixed)) {
+                matches.push(if labeled.len() > 1 && idx > 0 {
+                    prefixed
+                } else {
+                    rel_str
+                });
+            }
         }
     }
     matches.sort();
+    matches.dedup();
     Ok(json!({ "pattern": args.pattern, "matches": matches, "count": matches.len() }).to_string())
 }
 
@@ -242,54 +328,75 @@ fn default_grep_limit() -> usize {
 }
 
 pub fn tool_grep(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    tool_grep_in_roots(&[workspace.to_path_buf()], input_json)
+}
+
+pub fn tool_grep_in_roots(roots: &[PathBuf], input_json: &str) -> CoreResult<String> {
     let args: GrepArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid grep args: {e}")))?;
     let regex = Regex::new(&args.pattern)
         .map_err(|e| CoreError::Tool(format!("invalid regex pattern: {e}")))?;
-    let ws = fs::canonicalize(workspace).map_err(|e| CoreError::Tool(e.to_string()))?;
-    let search_root = resolve_existing_in_workspace(&ws, &args.path)?;
+    let labeled = canonicalize_workspace_roots(roots)?;
     let cap = args.max_matches.clamp(1, MAX_SEARCH_HITS);
     let mut hits: Vec<Value> = Vec::new();
 
-    for entry in WalkDir::new(&search_root)
-        .into_iter()
-        .filter_entry(|e| {
-            e.file_name()
-                .to_str()
-                .is_none_or(|name| !SKIP_DIRS.contains(&name))
-        })
-        .flatten()
-    {
+    let search_targets: Vec<(usize, PathBuf)> = if args.path.trim() == "." && labeled.len() > 1 {
+        labeled
+            .iter()
+            .enumerate()
+            .map(|(i, (_, r))| (i, r.clone()))
+            .collect()
+    } else {
+        let search_root = resolve_existing_in_roots(roots, &args.path)?;
+        let idx = labeled
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, r))| search_root.starts_with(r))
+            .max_by_key(|(_, (_, r))| r.as_os_str().len())
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        vec![(idx, search_root)]
+    };
+
+    for (root_idx, search_root) in search_targets {
         if hits.len() >= cap {
             break;
         }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.len() > MAX_READ_BYTES as u64 {
-            continue;
-        }
-        let Ok(text) = fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        let rel = entry
-            .path()
-            .strip_prefix(&ws)
-            .unwrap_or(entry.path())
-            .display()
-            .to_string();
-        for (idx, line) in text.lines().enumerate() {
-            if regex.is_match(line) {
-                hits.push(json!({
-                    "path": rel,
-                    "line": idx + 1,
-                    "text": line.chars().take(300).collect::<String>(),
-                }));
-                if hits.len() >= cap {
-                    break;
+        for entry in WalkDir::new(&search_root)
+            .into_iter()
+            .filter_entry(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_none_or(|name| !SKIP_DIRS.contains(&name))
+            })
+            .flatten()
+        {
+            if hits.len() >= cap {
+                break;
+            }
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.len() > MAX_READ_BYTES as u64 {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            let rel = format_display_path(&labeled, root_idx, entry.path());
+            for (idx, line) in text.lines().enumerate() {
+                if regex.is_match(line) {
+                    hits.push(json!({
+                        "path": rel,
+                        "line": idx + 1,
+                        "text": line.chars().take(300).collect::<String>(),
+                    }));
+                    if hits.len() >= cap {
+                        break;
+                    }
                 }
             }
         }
@@ -307,9 +414,13 @@ struct PatchArgs {
 }
 
 pub fn tool_patch(workspace: &Path, input_json: &str) -> CoreResult<String> {
+    tool_patch_in_roots(&[workspace.to_path_buf()], input_json)
+}
+
+pub fn tool_patch_in_roots(roots: &[PathBuf], input_json: &str) -> CoreResult<String> {
     let args: PatchArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid patch args: {e}")))?;
-    let canon = resolve_existing_in_workspace(workspace, &args.path)?;
+    let canon = resolve_existing_in_roots(roots, &args.path)?;
     let original = fs::read_to_string(&canon).map_err(|e| CoreError::Tool(e.to_string()))?;
     let trailing_newline = original.ends_with('\n');
     let orig_lines: Vec<&str> = original.lines().collect();
@@ -319,7 +430,7 @@ pub fn tool_patch(workspace: &Path, input_json: &str) -> CoreResult<String> {
     if trailing_newline && !rendered.is_empty() {
         rendered.push('\n');
     }
-    atomic_write_in_workspace(workspace, &args.path, rendered.as_bytes())?;
+    atomic_write_in_roots(roots, &args.path, rendered.as_bytes())?;
     Ok(json!({
         "path": args.path,
         "added_lines": added,
@@ -438,5 +549,46 @@ mod tests {
 
         let glob_res = tool_glob(ws.path(), &json!({"pattern":"**/*.rs"}).to_string()).unwrap();
         assert!(glob_res.contains("src/app.rs"));
+    }
+
+    #[test]
+    fn multi_root_fs_tools_span_multiple_folders_safely() {
+        let container = tempfile::tempdir().unwrap();
+        let web_dir = container.path().join("web");
+        let api_dir = container.path().join("api");
+        fs::create_dir_all(&web_dir).unwrap();
+        fs::create_dir_all(&api_dir).unwrap();
+        let roots = vec![web_dir.clone(), api_dir.clone()];
+
+        tool_write_in_roots(
+            &roots,
+            &json!({"path":"src/index.ts","content":"export const greeting = 'hello';\n"})
+                .to_string(),
+        )
+        .unwrap();
+        tool_write_in_roots(
+            &roots,
+            &json!({"path":"api/src/lib.rs","content":"pub fn greeting() -> &'static str { \"hello\" }\n"})
+                .to_string(),
+        )
+        .unwrap();
+
+        let listed =
+            tool_list_in_roots(&roots, &json!({"path":".","max_depth":3}).to_string()).unwrap();
+        assert!(listed.contains("src/index.ts"));
+        assert!(listed.contains("api/src/lib.rs"));
+
+        let globbed =
+            tool_glob_in_roots(&roots, &json!({"pattern":"**/*.rs"}).to_string()).unwrap();
+        assert!(globbed.contains("api/src/lib.rs"));
+
+        let grepped =
+            tool_grep_in_roots(&roots, &json!({"pattern":"greeting"}).to_string()).unwrap();
+        assert!(grepped.contains("src/index.ts"));
+        assert!(grepped.contains("api/src/lib.rs"));
+
+        let read_extra =
+            tool_read_in_roots(&roots, &json!({"path":"api/src/lib.rs"}).to_string()).unwrap();
+        assert!(read_extra.contains("pub fn greeting"));
     }
 }

@@ -351,6 +351,20 @@ async function pickWorkspaceFolder(): Promise<string | null> {
   return result.filePaths[0] ?? null;
 }
 
+async function pickWorkspaceFolders(): Promise<string[]> {
+  const opts = {
+    title: 'Add Folder(s) to AGI Stack Workspace',
+    properties: ['openDirectory' as const, 'multiSelections' as const],
+  };
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, opts)
+    : await dialog.showOpenDialog(opts);
+  if (result.canceled || result.filePaths.length === 0) {
+    return [];
+  }
+  return result.filePaths;
+}
+
 function installAppMenu(locale = 'en'): void {
   const isMac = process.platform === 'darwin';
   const isZh = locale.toLowerCase().startsWith('zh');
@@ -366,6 +380,17 @@ function installAppMenu(locale = 'en'): void {
             void pickWorkspaceFolder().then((chosen) => {
               if (chosen && mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('desktop:workspace-picked', chosen);
+              }
+            });
+          },
+        },
+        {
+          label: isZh ? '向工作区添加文件夹...' : 'Add Folder to Workspace...',
+          accelerator: 'CmdOrCtrl+Shift+O',
+          click: () => {
+            void pickWorkspaceFolders().then((chosen) => {
+              if (chosen.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('desktop:folders-added', chosen);
               }
             });
           },
@@ -421,6 +446,11 @@ ipcMain.handle('desktop:get-info', (event): DesktopInfo => {
 ipcMain.handle('desktop:pick-workspace', async (event): Promise<string | null> => {
   assertTrustedSender(event);
   return pickWorkspaceFolder();
+});
+
+ipcMain.handle('desktop:pick-workspace-folders', async (event): Promise<string[]> => {
+  assertTrustedSender(event);
+  return pickWorkspaceFolders();
 });
 
 ipcMain.handle('desktop:set-theme-source', (event, rawSource: unknown): boolean => {

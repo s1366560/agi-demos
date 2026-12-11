@@ -328,10 +328,10 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                     let s = skills.clone();
                     let r = rules.clone();
                     Box::pin(async move {
-                        if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
-                            let path = PathBuf::from(root);
-                            s.set_workspace_root(&path);
-                            r.set_workspace_root(&path);
+                        let roots = super::extract_workspace_roots(&env.payload);
+                        if !roots.is_empty() {
+                            s.set_workspace_roots(&roots);
+                            r.set_workspace_roots(&roots);
                         }
                     })
                 }),
@@ -396,13 +396,15 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                     let s = skills.clone();
                     let r = rules.clone();
                     async move {
-                        if let Some(root) = req
-                            .json_value()
-                            .ok()
-                            .and_then(|v| v.get("root").and_then(Value::as_str).map(PathBuf::from))
-                        {
-                            s.set_workspace_root(&root);
-                            r.set_workspace_root(&root);
+                        if let Ok(body) = req.json_value() {
+                            let roots = super::extract_workspace_roots(&body);
+                            if !roots.is_empty() {
+                                s.set_workspace_roots(&roots);
+                                r.set_workspace_roots(&roots);
+                            } else {
+                                s.reload();
+                                r.reload();
+                            }
                         } else {
                             s.reload();
                             r.reload();
@@ -420,12 +422,17 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
 }
 
 pub struct SkillsRulesFactory {
-    workspace_root: PathBuf,
+    workspace_roots: Vec<PathBuf>,
 }
 
 impl SkillsRulesFactory {
+    #[allow(dead_code)]
     pub fn new(workspace_root: PathBuf) -> Self {
-        Self { workspace_root }
+        Self::new_multi(vec![workspace_root])
+    }
+
+    pub fn new_multi(workspace_roots: Vec<PathBuf>) -> Self {
+        Self { workspace_roots }
     }
 }
 
@@ -434,7 +441,17 @@ impl PluginFactory for SkillsRulesFactory {
         SkillsRulesPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(SkillsRulesPlugin::new(self.workspace_root.clone()))
+        let primary = self
+            .workspace_roots
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let plugin = SkillsRulesPlugin::new(primary);
+        if self.workspace_roots.len() > 1 {
+            plugin.skills.set_workspace_roots(&self.workspace_roots);
+            plugin.rules.set_workspace_roots(&self.workspace_roots);
+        }
+        Arc::new(plugin)
     }
 }
 
@@ -662,8 +679,9 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                 Arc::new(move |env| {
                     let s = svc.clone();
                     Box::pin(async move {
-                        if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
-                            s.set_workspace_root(&PathBuf::from(root));
+                        let roots = super::extract_workspace_roots(&env.payload);
+                        if !roots.is_empty() {
+                            s.set_workspace_roots(&roots);
                         }
                     })
                 }),
@@ -735,17 +753,25 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
 }
 
 pub struct WorkflowsFactory {
-    workspace_root: PathBuf,
+    workspace_roots: Vec<PathBuf>,
     persistence: Option<Arc<dyn StatePersistencePort>>,
 }
 
 impl WorkflowsFactory {
+    #[allow(dead_code)]
     pub fn new(
         workspace_root: PathBuf,
         persistence: Option<Arc<dyn StatePersistencePort>>,
     ) -> Self {
+        Self::new_multi(vec![workspace_root], persistence)
+    }
+
+    pub fn new_multi(
+        workspace_roots: Vec<PathBuf>,
+        persistence: Option<Arc<dyn StatePersistencePort>>,
+    ) -> Self {
         Self {
-            workspace_root,
+            workspace_roots,
             persistence,
         }
     }
@@ -756,9 +782,15 @@ impl PluginFactory for WorkflowsFactory {
         WorkflowsPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(WorkflowsPlugin::new(
-            self.workspace_root.clone(),
-            self.persistence.clone(),
-        ))
+        let primary = self
+            .workspace_roots
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let plugin = WorkflowsPlugin::new(primary, self.persistence.clone());
+        if self.workspace_roots.len() > 1 {
+            plugin.service.set_workspace_roots(&self.workspace_roots);
+        }
+        Arc::new(plugin)
     }
 }

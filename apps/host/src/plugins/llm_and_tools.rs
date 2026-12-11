@@ -1,7 +1,6 @@
 //! Zero-privilege `agistack.llm-router`, `agistack.tools-workspace`, and
 //! `agistack.ptc-wasm` plugins.
 
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use agistack_core::agent::loop_driver::SurfaceModelPort;
@@ -643,8 +642,9 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                 Arc::new(move |env| {
                     let tools_c = Arc::clone(&bt);
                     Box::pin(async move {
-                        if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
-                            tools_c.set_workspace_root(PathBuf::from(root));
+                        let roots = super::extract_workspace_roots(&env.payload);
+                        if !roots.is_empty() {
+                            tools_c.set_workspace_roots(roots);
                         }
                     })
                 }),

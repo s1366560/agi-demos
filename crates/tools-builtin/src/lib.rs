@@ -33,10 +33,10 @@ pub const CONCURRENCY_SAFE_BUILTIN_TOOLS: &[&str] = &[
     "graph_query",
 ];
 
-/// First-party `ToolHost` rooted at `workspace_root` with optional Memory/Vector/Graph stores.
+/// First-party `ToolHost` rooted at one or more workspace folders with optional Memory/Vector/Graph stores.
 #[derive(Clone)]
 pub struct BuiltinToolsHost {
-    workspace_root: Arc<RwLock<PathBuf>>,
+    workspace_roots: Arc<RwLock<Vec<PathBuf>>>,
     project_id: String,
     memories: Option<Arc<dyn MemoryRepository>>,
     vectors: Option<Arc<dyn VectorIndexPort>>,
@@ -50,7 +50,7 @@ pub struct BuiltinToolsHost {
 impl BuiltinToolsHost {
     pub fn new(workspace_root: impl Into<PathBuf>, project_id: impl Into<String>) -> Self {
         Self {
-            workspace_root: Arc::new(RwLock::new(workspace_root.into())),
+            workspace_roots: Arc::new(RwLock::new(vec![workspace_root.into()])),
             project_id: project_id.into(),
             memories: None,
             vectors: None,
@@ -125,16 +125,37 @@ impl BuiltinToolsHost {
     }
 
     pub fn set_workspace_root(&self, root: impl AsRef<Path>) {
-        if let Ok(mut guard) = self.workspace_root.write() {
-            *guard = root.as_ref().to_path_buf();
+        self.set_workspace_roots(vec![root.as_ref().to_path_buf()]);
+    }
+
+    pub fn set_workspace_roots(&self, roots: Vec<PathBuf>) {
+        let mut deduped = Vec::new();
+        for root in roots {
+            if !deduped.contains(&root) {
+                deduped.push(root);
+            }
+        }
+        if deduped.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.workspace_roots.write() {
+            *guard = deduped;
         }
     }
 
     pub fn workspace_root(&self) -> PathBuf {
-        self.workspace_root
+        self.workspace_roots
+            .read()
+            .ok()
+            .and_then(|g| g.first().cloned())
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub fn workspace_roots(&self) -> Vec<PathBuf> {
+        self.workspace_roots
             .read()
             .map(|g| g.clone())
-            .unwrap_or_else(|_| PathBuf::from("."))
+            .unwrap_or_else(|_| vec![PathBuf::from(".")])
     }
 
     pub fn presenter() -> Arc<BuiltinToolPresenter> {
@@ -367,20 +388,21 @@ impl ToolHost for BuiltinToolsHost {
     }
 
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
-        let ws = self.workspace_root();
+        let roots = self.workspace_roots();
+        let ws = roots.first().cloned().unwrap_or_else(|| PathBuf::from("."));
         match tool {
-            "read" => fs_tools::tool_read(&ws, input_json),
-            "write" => fs_tools::tool_write(&ws, input_json),
-            "edit" => fs_tools::tool_edit(&ws, input_json),
-            "list" => fs_tools::tool_list(&ws, input_json),
-            "glob" => fs_tools::tool_glob(&ws, input_json),
-            "grep" => fs_tools::tool_grep(&ws, input_json),
-            "patch" => fs_tools::tool_patch(&ws, input_json),
+            "read" => fs_tools::tool_read_in_roots(&roots, input_json),
+            "write" => fs_tools::tool_write_in_roots(&roots, input_json),
+            "edit" => fs_tools::tool_edit_in_roots(&roots, input_json),
+            "list" => fs_tools::tool_list_in_roots(&roots, input_json),
+            "glob" => fs_tools::tool_glob_in_roots(&roots, input_json),
+            "grep" => fs_tools::tool_grep_in_roots(&roots, input_json),
+            "patch" => fs_tools::tool_patch_in_roots(&roots, input_json),
             "bash" => {
                 let backend = self.sandbox_backend();
                 let image = self.docker_image();
-                exec_tools::tool_bash_with_backend(
-                    &ws,
+                exec_tools::tool_bash_with_roots(
+                    &roots,
                     input_json,
                     self.allow_network(),
                     backend,

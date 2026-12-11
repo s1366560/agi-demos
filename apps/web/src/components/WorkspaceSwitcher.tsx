@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, RefreshCw } from 'lucide-react';
+import { FolderOpen, Layers, RefreshCw } from 'lucide-react';
 
+import {
+  folderBasename,
+  getActiveWorkspaceFolders,
+  normalizeWorkspaceInfo,
+  workspaceInfoFromSwitch,
+} from '@/components/workspace/workspaceUtils';
 import { apiClient } from '@/services/apiClient';
 
 import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
@@ -9,12 +15,6 @@ import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 interface WorkspaceSwitcherProps {
   onSwitched: (res: SwitchWorkspaceResponse) => void;
   onError: (msg: string) => void;
-}
-
-function basename(path: string): string {
-  const cleaned = path.replace(/[\\/]+$/, '');
-  const parts = cleaned.split(/[\\/]/);
-  return parts[parts.length - 1] || path || 'workspace';
 }
 
 export function WorkspaceSwitcher({
@@ -30,8 +30,9 @@ export function WorkspaceSwitcher({
     void apiClient
       .getWorkspaceInfo()
       .then((res) => {
-        setInfo(res);
-        setDraftPath(res.current_root);
+        const norm = normalizeWorkspaceInfo(res);
+        setInfo(norm);
+        setDraftPath(norm.current_root);
       })
       .catch(() => null);
   }, []);
@@ -42,10 +43,7 @@ export function WorkspaceSwitcher({
     setBusy(true);
     try {
       const res = await apiClient.switchWorkspace({ path: trimmed });
-      setInfo({
-        current_root: res.current_root,
-        recent_workspaces: res.recent_workspaces,
-      });
+      setInfo(workspaceInfoFromSwitch(res));
       setDraftPath(res.current_root);
       setOpen(false);
       onSwitched(res);
@@ -76,6 +74,8 @@ export function WorkspaceSwitcher({
     setOpen((prev) => !prev);
   };
 
+  const activeFolders = getActiveWorkspaceFolders(info);
+
   return (
     <div
       style={{
@@ -91,16 +91,29 @@ export function WorkspaceSwitcher({
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
         <span
           className="mono"
-          title={info?.current_root ?? 'Active workspace'}
+          title={
+            activeFolders.length > 1
+              ? activeFolders.map((f) => f.path).join('\n')
+              : (info?.current_root ?? 'Active workspace')
+          }
           style={{
             fontSize: 11,
             color: 'var(--text-secondary)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
           }}
         >
-          {info ? basename(info.current_root) : 'workspace'}
+          {info ? folderBasename(info.current_root) : 'workspace'}
+          {activeFolders.length > 1 && (
+            <span className="ws-folder-count-pill">
+              <Layers size={10} />
+              {activeFolders.length}
+            </span>
+          )}
         </span>
         <button
           type="button"
@@ -161,7 +174,7 @@ export function WorkspaceSwitcher({
                   title={p}
                   onClick={() => void performSwitch(p)}
                 >
-                  {basename(p)}
+                  {folderBasename(p)}
                 </button>
               ))}
             </div>

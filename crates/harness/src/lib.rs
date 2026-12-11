@@ -58,7 +58,8 @@ pub use plan_todo::{
 pub use preset::{AgentPreset, PresetCatalog, PresetCatalogFile};
 pub use profile::RuntimeProfileConfig;
 pub use project_rules::{
-    list_workspace_files, ProjectRuleEntry, ProjectRulesCatalog, WorkspaceFileEntry,
+    list_workspace_files, list_workspace_files_multi, ProjectRuleEntry, ProjectRulesCatalog,
+    WorkspaceFileEntry,
 };
 pub use session_actor::{HarnessConfig, HarnessEvent, HarnessRuntime};
 pub use session_ops::{SessionLineage, SessionSearchHit, WorkspaceReloadSummary};
