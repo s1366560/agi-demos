@@ -166,6 +166,14 @@ pub fn enqueue_session_input(
     timestamp_ms: u64,
 ) -> CoreResult<()> {
     let snap = fold_session_inbox(session)?;
+    let duplicate = snap
+        .next_turn
+        .iter()
+        .chain(snap.next_step.iter())
+        .any(|existing| existing.message_id == input.message_id);
+    if duplicate {
+        return Ok(());
+    }
     let start = match target {
         InboxTarget::NextTurn => snap.next_turn.len(),
         InboxTarget::NextStep => snap.next_step.len(),
@@ -194,13 +202,12 @@ pub fn claim_session_step_batch(
     let snap = fold_session_inbox(session)?;
     let mut batch = Vec::new();
     if is_turn_start && !snap.next_turn.is_empty() {
-        let len = snap.next_turn.len();
-        batch.extend(snap.next_turn);
+        batch.push(snap.next_turn[0].clone());
         session.append(
             SessionEventPayload::InboxSpliced {
                 target: InboxTarget::NextTurn,
                 start: 0,
-                delete_count: len,
+                delete_count: 1,
                 inserted: vec![],
             },
             timestamp_ms,

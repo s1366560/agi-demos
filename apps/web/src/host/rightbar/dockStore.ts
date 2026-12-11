@@ -34,8 +34,11 @@ const DEFAULT_DOCK: SessionDockState = {
 };
 
 const STORAGE_PREFIX = 'agistack.rightbar.v1.';
+const persistedDockCache = new Map<string, SessionDockState>();
 
 function loadPersistedDock(sessionId: string): SessionDockState {
+  const cached = persistedDockCache.get(sessionId);
+  if (cached) return cached;
   try {
     if (typeof localStorage === 'undefined') return DEFAULT_DOCK;
     const raw = localStorage.getItem(`${STORAGE_PREFIX}${sessionId}`);
@@ -43,7 +46,7 @@ function loadPersistedDock(sessionId: string): SessionDockState {
     const parsed = JSON.parse(raw) as Partial<SessionDockState>;
     if (!Array.isArray(parsed.tabs) || parsed.tabs.length === 0) return DEFAULT_DOCK;
     const activeValid = parsed.tabs.some((t) => t.id === parsed.activeTabId);
-    return {
+    const hydrated: SessionDockState = {
       expanded: Boolean(parsed.expanded),
       fullscreen: false,
       split: Boolean(parsed.split && parsed.tabs.length >= 2),
@@ -54,12 +57,15 @@ function loadPersistedDock(sessionId: string): SessionDockState {
           ? parsed.secondaryTabId
           : null,
     };
+    persistedDockCache.set(sessionId, hydrated);
+    return hydrated;
   } catch {
     return DEFAULT_DOCK;
   }
 }
 
 function savePersistedDock(sessionId: string, state: SessionDockState): void {
+  persistedDockCache.set(sessionId, state);
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(`${STORAGE_PREFIX}${sessionId}`, JSON.stringify(state));
@@ -292,5 +298,8 @@ export const useRightbarStore = create<RightbarDockStore>((set, get) => ({
       return { bySession: { ...s.bySession, [sessionId]: next } };
     }),
 
-  reset: () => set({ bySession: {} }),
+  reset: () => {
+    persistedDockCache.clear();
+    set({ bySession: {} });
+  },
 }));

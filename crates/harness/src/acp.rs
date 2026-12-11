@@ -293,9 +293,20 @@ where
                                     break;
                                 }
                                 msg = rx.recv() => {
-                                    let Ok(ev) = msg else { break; };
-                                    if let Some(update) = harness_event_to_acp_update(&sid_stream, ev) {
-                                        send_update(&tx_stream, &sid_stream, update);
+                                    match msg {
+                                        Ok(ev) => {
+                                            if let Some(update) = harness_event_to_acp_update(&sid_stream, ev) {
+                                                send_update(&tx_stream, &sid_stream, update);
+                                            }
+                                        }
+                                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                                            tracing::warn!(
+                                                session_id = %sid_stream,
+                                                skipped = skipped,
+                                                "ACP event stream lagged; continuing with subsequent frames"
+                                            );
+                                        }
+                                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                                     }
                                 }
                             }

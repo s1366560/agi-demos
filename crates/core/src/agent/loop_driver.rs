@@ -91,6 +91,18 @@ pub trait LoopHookPort: Send + Sync {
         Ok(StepErrorRecovery::Fail)
     }
 
+    /// Invoked immediately after an `AssistantMessage` is appended to `SessionLog`
+    /// so hosts can calibrate provider-usage token meters and drain live mid-turn
+    /// steer messages before tool execution or turn completion.
+    async fn on_after_model(
+        &self,
+        _session: &mut SessionLog,
+        _turn: u32,
+        _step: u32,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+
     /// Invoked immediately after a step's tool batch finishes and before `StepEnd`
     /// (enables in-step `ToolPtcDispatch` persistence before `TurnEnd`).
     async fn on_after_tool_batch(
@@ -523,7 +535,11 @@ impl<'a> AgentLoopDriver<'a> {
                     turn,
                     step,
                 };
+                let captured_stream = std::sync::Mutex::new(Vec::<CompactStreamFrame>::new());
                 let on_frame = |delta: CompactStreamFrame| {
+                    if let Ok(mut guard) = captured_stream.lock() {
+                        guard.push(delta.clone());
+                    }
                     self.hooks
                         .on_stream_frame(&AssistantStreamFrame::Chunk { turn, step, delta });
                 };
@@ -542,11 +558,12 @@ impl<'a> AgentLoopDriver<'a> {
                             step,
                             interrupted: true,
                         });
+                        let partial_stream = captured_stream.into_inner().unwrap_or_default();
                         session.append(
                             SessionEventPayload::AssistantAttempt {
                                 turn,
                                 step,
-                                stream: vec![],
+                                stream: partial_stream,
                                 usage: None,
                             },
                             self.now_ms(),
@@ -616,6 +633,8 @@ impl<'a> AgentLoopDriver<'a> {
                 generation_digest,
                 false,
             )?;
+
+            self.hooks.on_after_model(session, turn, step).await?;
 
             for block in &model_out.content {
                 if let ContentBlock::Text { text } = block {
@@ -815,6 +834,52 @@ impl<'a> AgentLoopDriver<'a> {
             }
 
             tracker.record_round();
+
+            if model_out.tool_calls.is_empty() {
+                if model_out.stop_reason == Some(StopReason::Refusal) {
+                    return self.finish_turn(
+                        session,
+                        turn,
+                        step,
+                        TurnEndReason::Refusal,
+                        final_text,
+                        generation_digest,
+                    );
+                }
+                // Check for pending NextStep steer/inject messages or hook continuation
+                // before closing the turn naturally.
+                let mut wants_continuation = !fold_session_inbox(session)?.next_step.is_empty();
+                if !wants_continuation {
+                    if let Some(cont) = self.hooks.on_turn_stopping(session, turn).await? {
+                        let msg_id = format!("hook-cont-{turn}-{step}");
+                        let source = MessageSource::Injected {
+                            producer: "loop_hook".into(),
+                        };
+                        enqueue_session_input(
+                            session,
+                            InboxTarget::NextStep,
+                            QueuedInput {
+                                message_id: msg_id,
+                                content: vec![ContentBlock::Text { text: cont }],
+                                source,
+                            },
+                            self.now_ms(),
+                        )?;
+                        wants_continuation = true;
+                    }
+                }
+                if !wants_continuation {
+                    return self.finish_turn(
+                        session,
+                        turn,
+                        step,
+                        TurnEndReason::Completed,
+                        final_text,
+                        generation_digest,
+                    );
+                }
+            }
+
             if step >= self.max_steps_per_turn || tracker.over_budget() {
                 let reason = TurnEndReason::MaxSteps;
                 let stop = match self.supervisor {
@@ -838,50 +903,6 @@ impl<'a> AgentLoopDriver<'a> {
                         generation_digest,
                     );
                 }
-            }
-
-            if model_out.tool_calls.is_empty() {
-                if model_out.stop_reason == Some(StopReason::Refusal) {
-                    return self.finish_turn(
-                        session,
-                        turn,
-                        step,
-                        TurnEndReason::Refusal,
-                        final_text,
-                        generation_digest,
-                    );
-                }
-                // Check for pending NextStep steer/inject messages before closing the turn.
-                if !fold_session_inbox(session)?.next_step.is_empty() {
-                    step += 1;
-                    continue;
-                }
-                if let Some(cont) = self.hooks.on_turn_stopping(session, turn).await? {
-                    let msg_id = format!("hook-cont-{turn}-{step}");
-                    let source = MessageSource::Injected {
-                        producer: "loop_hook".into(),
-                    };
-                    enqueue_session_input(
-                        session,
-                        InboxTarget::NextStep,
-                        QueuedInput {
-                            message_id: msg_id,
-                            content: vec![ContentBlock::Text { text: cont }],
-                            source,
-                        },
-                        self.now_ms(),
-                    )?;
-                    step += 1;
-                    continue;
-                }
-                return self.finish_turn(
-                    session,
-                    turn,
-                    step,
-                    TurnEndReason::Completed,
-                    final_text,
-                    generation_digest,
-                );
             }
 
             step += 1;

@@ -243,24 +243,24 @@ function insertEventOrdered(
   return [event, ...existing];
 }
 
-function mergeHydratedEvents(
+export function mergeHydratedEvents(
   existing: readonly SessionEventDto[] | undefined,
   incoming: readonly SessionEventDto[],
 ): SessionEventDto[] {
   const bySeq = new Map<number, SessionEventDto>();
-  const shouldKeepNewerLive =
-    Boolean(existing && existing.length > incoming.length) &&
-    (incoming.length === 0 ||
-      (existing![0]?.seq === incoming[0]?.seq &&
-        existing![incoming.length - 1]?.seq === incoming[incoming.length - 1]?.seq));
-
-  if (shouldKeepNewerLive && existing) {
-    for (const ev of existing) {
-      bySeq.set(ev.seq, ev);
-    }
-  }
+  let maxIncomingSeq = -1;
   for (const ev of incoming) {
     bySeq.set(ev.seq, ev);
+    if (ev.seq > maxIncomingSeq) {
+      maxIncomingSeq = ev.seq;
+    }
+  }
+  if (existing) {
+    for (const ev of existing) {
+      if (ev.seq > maxIncomingSeq) {
+        bySeq.set(ev.seq, ev);
+      }
+    }
   }
   return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
 }

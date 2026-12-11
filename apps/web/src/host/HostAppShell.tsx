@@ -604,14 +604,16 @@ export function HostAppShell(): React.JSX.Element {
 
   const rightIsFullscreen =
     rightbarDock.expanded && (rightbarDock.fullscreen || columns.rightAutoFullscreen);
-  const showLeftColumn = columns.leftTrack > 0;
+  const showLeftTrack = columns.leftTrack > 0;
+  const showLeftDrawer = columns.leftDrawer && sidebarOpen;
+  const showLeftSidebar = showLeftTrack || showLeftDrawer;
   const showRightColumn = columns.rightTrack > 0 || rightIsFullscreen;
   const showCenterColumn = !rightIsFullscreen;
 
   const gridTemplateColumns = rightIsFullscreen
     ? '1fr'
     : [
-        showLeftColumn ? `${columns.leftTrack}px` : null,
+        showLeftTrack ? `${columns.leftTrack}px` : null,
         `minmax(${columns.centerMin}px, 1fr)`,
         showRightColumn ? `${columns.rightTrack}px` : null,
       ]
@@ -624,7 +626,14 @@ export function HostAppShell(): React.JSX.Element {
       style={{ gridTemplateColumns }}
       data-testid="host-app-shell"
     >
-      {showLeftColumn && (
+      {showLeftDrawer && (
+        <div
+          className="sidebar-drawer-backdrop"
+          aria-hidden="true"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+      {showLeftSidebar && (
         <aside className="sidebar sidebar-v2">
           <div className="brand-header">
             <div className="brand-identity">

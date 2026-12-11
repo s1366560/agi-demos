@@ -157,17 +157,32 @@ export function useHostSessionBridge({
     [hydrateAuxState, hydrateSession, setActiveSession],
   );
 
+  const completedToolCount = activeSnapshot
+    ? activeSnapshot.tool_cards.filter((c) => c.status !== 'running').length
+    : 0;
+  const lastTurnEndReason = activeSnapshot?.last_turn_end_reason ?? null;
+  const pendingHitlCount = activeSnapshot?.pending_hitl_calls.length ?? 0;
+
   useEffect(() => {
     if (!activeSessionId || !activeSnapshot) return;
-    void hydrateAuxState(activeSessionId);
-    if (activeSnapshot.last_turn_end_reason !== null) {
-      void refreshSummaries();
+    if (completedToolCount === 0 && lastTurnEndReason === null && pendingHitlCount === 0) {
+      return;
     }
+    const timer = setTimeout(() => {
+      void hydrateAuxState(activeSessionId);
+      if (lastTurnEndReason !== null) {
+        void refreshSummaries();
+      }
+    }, 120);
+    return () => clearTimeout(timer);
+    // Intentionally keyed on state transitions (tool completions, HITL changes, turn end)
+    // rather than raw event_count to prevent 6-GET bursts on every event tick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     activeSessionId,
-    activeSnapshot?.event_count,
-    activeSnapshot?.last_turn_end_reason,
-    activeSnapshot?.pending_hitl_calls.length,
+    completedToolCount,
+    lastTurnEndReason,
+    pendingHitlCount,
     hydrateAuxState,
     refreshSummaries,
   ]);
@@ -203,12 +218,12 @@ export function useHostSessionBridge({
       if (!agentActive) return;
 
       try {
-        const [presets, existing, summaries, perm] = await Promise.all([
+        const [presets, summaries, perm] = await Promise.all([
           apiClient.listPresets(),
-          apiClient.listSessions(),
           apiClient.listSessionSummaries().catch(() => [] as SessionSummaryDto[]),
           apiClient.getPermissionPreset(),
         ]);
+        const existing = summaries.map((s) => s.session_id);
         setPresets(presets);
         setSessions(existing);
         setSessionSummaries(summaries);

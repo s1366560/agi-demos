@@ -5,10 +5,13 @@
 use rusqlite::Connection;
 
 pub const SCHEMA_SQL: &str = r#"
+PRAGMA busy_timeout = 5000;
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA trusted_schema = OFF;
+PRAGMA application_id = 0x41474953;
+PRAGMA user_version = 3;
 
 -- Session headers (mirrors cloud PG session_headers)
 CREATE TABLE IF NOT EXISTS session_headers (

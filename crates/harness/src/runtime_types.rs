@@ -5,16 +5,20 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use agistack_core::agent::compaction_seam::{CompactionPolicy, SyncedSessionJournal};
+use agistack_core::agent::compaction_seam::{
+    AnchoredTokenMeter, CompactionPolicy, SyncedSessionJournal,
+};
 use agistack_core::agent::loop_driver::{
     LoopCancellation, LoopHookPort, PreStepAdmission, StepErrorRecovery,
 };
 use agistack_core::agent::projections::{
-    AssistantStreamFrame, SessionProjectionRegistry, SessionProjectionsSnapshot,
+    enqueue_session_input, AssistantStreamFrame, SessionProjectionRegistry,
+    SessionProjectionsSnapshot,
 };
 use agistack_core::agent::ptc::record_ptc_dispatches;
 use agistack_core::agent::session::{
-    ContentBlock, MessageSource, SessionEventEnvelope, SessionEventPayload, SessionLog, SurfaceOp,
+    ContentBlock, InboxTarget, MessageSource, QueuedInput, SessionEventEnvelope,
+    SessionEventPayload, SessionLog, SurfaceOp,
 };
 use agistack_core::ports::{Clock, CoreError, CoreResult};
 use async_trait::async_trait;
@@ -109,6 +113,9 @@ pub(crate) struct SessionSlot {
     pub lock: Arc<Mutex<()>>,
     pub cancel: Arc<Mutex<Option<LoopCancellation>>>,
     pub last_reminder_hash: Arc<Mutex<Option<String>>>,
+    pub pending_steers: Arc<Mutex<Vec<QueuedInput>>>,
+    pub token_meter: Arc<AnchoredTokenMeter>,
+    pub projections: Arc<Mutex<SessionProjectionRegistry>>,
 }
 
 impl SessionSlot {
@@ -117,6 +124,9 @@ impl SessionSlot {
             lock: Arc::new(Mutex::new(())),
             cancel: Arc::new(Mutex::new(None)),
             last_reminder_hash: Arc::new(Mutex::new(None)),
+            pending_steers: Arc::new(Mutex::new(Vec::new())),
+            token_meter: Arc::new(AnchoredTokenMeter::new()),
+            projections: Arc::new(Mutex::new(SessionProjectionRegistry::new())),
         }
     }
 }
@@ -131,8 +141,27 @@ pub(crate) struct BroadcastLoopHook {
     pub event_bus: Option<agistack_runtime::HostEventBus>,
     pub event_bus_only: bool,
     pub last_reminder_hash: Arc<Mutex<Option<String>>>,
+    pub pending_steers: Arc<Mutex<Vec<QueuedInput>>>,
+    pub projections: Arc<Mutex<SessionProjectionRegistry>>,
     pub composite: Arc<CompositeToolHost>,
     pub coordination: Arc<CoordinationTools>,
+}
+
+impl BroadcastLoopHook {
+    async fn drain_pending_steers(&self, session: &mut SessionLog) -> CoreResult<()> {
+        let queued: Vec<QueuedInput> = {
+            let mut guard = self.pending_steers.lock().await;
+            if guard.is_empty() {
+                return Ok(());
+            }
+            std::mem::take(&mut *guard)
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        for input in queued {
+            enqueue_session_input(session, InboxTarget::NextStep, input, now_ms)?;
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -225,6 +254,15 @@ impl LoopHookPort for BroadcastLoopHook {
         Ok(())
     }
 
+    async fn on_after_model(
+        &self,
+        session: &mut SessionLog,
+        _turn: u32,
+        _step: u32,
+    ) -> CoreResult<()> {
+        self.drain_pending_steers(session).await
+    }
+
     async fn on_after_tool_batch(
         &self,
         session: &mut SessionLog,
@@ -257,6 +295,7 @@ impl LoopHookPort for BroadcastLoopHook {
                 false,
             )?;
         }
+        self.drain_pending_steers(session).await?;
         Ok(())
     }
 
@@ -293,7 +332,11 @@ impl LoopHookPort for BroadcastLoopHook {
                     event: ev.clone(),
                 });
             }
-            if let Ok(snap) = SessionProjectionRegistry::project(session) {
+            let snap_res = {
+                let mut reg = self.projections.lock().await;
+                reg.snapshot(session)
+            };
+            if let Ok(snap) = snap_res {
                 let _ = self.tx.send(HarnessEvent::Projection {
                     session_id: self.session_id.clone(),
                     snapshot: snap,

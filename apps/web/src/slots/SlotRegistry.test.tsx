@@ -115,4 +115,41 @@ describe('SlotRegistry algebra', () => {
     expect(screen.getByText('HealthySurvivor')).toBeInTheDocument();
     errorSpy.mockRestore();
   });
+
+  it('preserves child component state across parent re-renders', async () => {
+    const { fireEvent } = await import('@testing-library/react');
+    const React = await import('react');
+    const reg = new SlotRegistry();
+    reg.defineSlot('s.stateful', 'single');
+
+    function Counter({ label }: { label: string }): React.JSX.Element {
+      const [count, setCount] = React.useState(0);
+      return (
+        <button type="button" data-testid="slot-counter" onClick={() => setCount((c) => c + 1)}>
+          {label}:{count}
+        </button>
+      );
+    }
+
+    reg.register<{ label: string }>('s.stateful', {
+      id: 'counter',
+      render: (p) => <Counter label={p.label} />,
+    });
+
+    const { rerender } = render(
+      <SlotRegistryProvider registry={reg}>
+        <SlotHost name="s.stateful" props={{ label: 'v1' }} />
+      </SlotRegistryProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('slot-counter'));
+    expect(screen.getByTestId('slot-counter').textContent).toBe('v1:1');
+
+    rerender(
+      <SlotRegistryProvider registry={reg}>
+        <SlotHost name="s.stateful" props={{ label: 'v2' }} />
+      </SlotRegistryProvider>,
+    );
+    expect(screen.getByTestId('slot-counter').textContent).toBe('v2:1');
+  });
 });

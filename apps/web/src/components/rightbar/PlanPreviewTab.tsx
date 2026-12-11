@@ -3,9 +3,12 @@ import { CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { MarkdownBody } from '@/components/MarkdownBody';
+import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { HostViewContext } from '@/host/PluginUiSdk';
 import { useI18n } from '@/i18n/localeRuntime';
 import { useSessionStore } from '@/stores/sessionStore';
+
+const EMPTY_TODOS: TodoItemDto[] = [];
 
 export interface PlanPreviewTabProps {
   host: HostViewContext;
@@ -18,7 +21,7 @@ export function PlanPreviewTab({ host }: PlanPreviewTabProps): React.JSX.Element
       const sid = s.activeSessionId;
       return {
         plan: sid ? (s.planBySession[sid] ?? null) : null,
-        todos: sid ? (s.todosBySession[sid] ?? []) : [],
+        todos: sid ? (s.todosBySession[sid] ?? EMPTY_TODOS) : EMPTY_TODOS,
       };
     }),
   );

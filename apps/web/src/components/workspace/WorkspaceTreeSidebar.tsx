@@ -196,6 +196,29 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
     }
   };
 
+  useEffect(() => {
+    const unsub = window.agistackDesktop?.onWorkspacePicked?.((picked) => {
+      if (!picked) return;
+      void apiClient
+        .switchWorkspace({ path: picked })
+        .then((res) => {
+          setWorkspaceInfo({
+            current_root: res.current_root,
+            recent_workspaces: res.recent_workspaces,
+          });
+          host.onNotify(
+            `Switched workspace to ${basename(res.current_root)} (${res.current_root})`,
+          );
+        })
+        .catch((err) => {
+          host.onNotify(String(err));
+        });
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [host, setWorkspaceInfo]);
+
   const commitRename = async (sessionId: string): Promise<void> => {
     const trimmed = draftTitle.trim();
     setEditingId(null);

@@ -12,6 +12,24 @@
   color: var(--text-primary);
 }
 
+.sidebar-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-backdrop);
+  z-index: 35;
+}
+
+.app-shell-v2.left-overlay-mode .sidebar-v2 {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 260px;
+  max-width: 82vw;
+  z-index: 40;
+  box-shadow: var(--shadow-modal);
+}
+
 .main-workspace {
   position: relative;
   display: flex;
@@ -1709,7 +1727,7 @@
   font-size: 12px;
 }
 
-.toggle-switch {
+.toggle-switch:has(.toggle-track) {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -1717,7 +1735,7 @@
   flex-shrink: 0;
 }
 
-.toggle-switch input {
+.toggle-switch:has(.toggle-track) input {
   position: absolute;
   opacity: 0;
   width: 1px;

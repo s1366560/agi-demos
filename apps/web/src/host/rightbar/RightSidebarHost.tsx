@@ -156,7 +156,7 @@ export function RightSidebarHost({
     const sdk = makeSdk(reg.pluginId);
     return (
       <SlotEntryBoundary
-        key={`${tab.id}:${tab.revision}`}
+        key={tab.id}
         entryId={`rightbar:${tab.id}`}
         onAbdicate={() => host.onNotify(`Right sidebar tab '${tab.kind}' encountered an error.`)}
         fallback={
