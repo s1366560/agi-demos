@@ -402,7 +402,7 @@ mod tests {
         assert_eq!(desktop.sandbox.mode, "os_local");
 
         assert_eq!(headless.profile, "headless");
-        assert_eq!(headless.harness.max_steps_per_turn, 24);
+        assert_eq!(headless.harness.max_steps_per_turn, 99_999);
         assert_eq!(headless.sandbox.mode, "os_local");
     }
 
