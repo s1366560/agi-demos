@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
-use crate::state::ApiState;
+use crate::state::{ApiState, WsAuthOutcome};
 
 const MAX_PLUGIN_BODY_BYTES: usize = 32 * 1024 * 1024;
 
@@ -60,7 +60,7 @@ pub async fn dispatch_plugin_ws(
     let full_path = format!("/api/v1/p/{plugin_id}/ws{relative}");
     let Some(matched) = state.ws_registry.match_ws(&plugin_id, &relative) else {
         // Authenticate before revealing plugin/route existence to unauthenticated callers.
-        if let Err(resp) = authenticate_for_mode(
+        if let Err(resp) = authenticate_ws_for_mode(
             &state,
             &headers,
             &query,
@@ -88,11 +88,11 @@ pub async fn dispatch_plugin_ws(
             .into_response();
     };
 
-    let principal = match authenticate_for_mode(&state, &headers, &query, matched.auth, &full_path)
-    {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
+    let principal =
+        match authenticate_ws_for_mode(&state, &headers, &query, matched.auth, &full_path) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
 
     if let Some(perm) = &matched.permission {
         if let Err(reason) = state
@@ -132,10 +132,9 @@ async fn dispatch_plugin_route_inner(
         .match_route(&plugin_id, &method_str, &relative_path)
     else {
         // Authenticate before revealing plugin/route existence to unauthenticated callers.
-        if let Err(resp) = authenticate_for_mode(
+        if let Err(resp) = authenticate_http_for_mode(
             &state,
             &headers,
-            &query,
             RouteAuthMode::Required,
             &format!("/api/v1/p/{plugin_id}{relative_path}"),
         ) {
@@ -169,10 +168,9 @@ async fn dispatch_plugin_route_inner(
             .into_response();
     };
 
-    let principal = match authenticate_for_mode(
+    let principal = match authenticate_http_for_mode(
         &state,
         &headers,
-        &query,
         matched.info.auth,
         &matched.info.full_path,
     ) {
@@ -219,6 +217,15 @@ async fn dispatch_plugin_route_inner(
             header_map.insert(key, val.to_string());
         }
     }
+    let sanitized_query: BTreeMap<String, String> = query
+        .into_iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.to_ascii_lowercase().as_str(),
+                "ticket" | "token" | "api_key" | "access_token"
+            )
+        })
+        .collect();
     let trace_id = headers
         .get("x-trace-id")
         .and_then(|v| v.to_str().ok())
@@ -231,7 +238,7 @@ async fn dispatch_plugin_route_inner(
         relative_path: relative_path.clone(),
         full_path: matched.info.full_path.clone(),
         path_params: matched.path_params,
-        query,
+        query: sanitized_query,
         headers: header_map,
         body: bytes,
         principal,
@@ -254,7 +261,38 @@ async fn dispatch_plugin_route_inner(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-fn authenticate_for_mode(
+/// Authenticate regular plugin HTTP routes via headers ONLY (never accepts `?token=`
+/// and never accepts or consumes `?ticket=`).
+fn authenticate_http_for_mode(
+    state: &ApiState,
+    headers: &HeaderMap,
+    auth_mode: RouteAuthMode,
+    path: &str,
+) -> Result<agistack_runtime::PrincipalContext, Response> {
+    let auth_hdr = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let ipc_hdr = headers
+        .get("x-agistack-ipc-secret")
+        .and_then(|v| v.to_str().ok());
+    let api_key_hdr = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+
+    match state.resolve_principal(auth_hdr, ipc_hdr, api_key_hdr, path) {
+        Some(principal) => Ok(principal),
+        None if matches!(auth_mode, RouteAuthMode::Public | RouteAuthMode::Optional) => {
+            Ok(agistack_runtime::PrincipalContext::anonymous("default"))
+        }
+        None => Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing or invalid credentials" })),
+        )
+            .into_response()),
+    }
+}
+
+/// Authenticate plugin WebSocket upgrades via one-time `?ticket=` or standard auth headers.
+///
+/// Fail-closed: an invalid, empty, expired, or replayed `?ticket=` ALWAYS yields `401`
+/// even on `RouteAuthMode::Public` or `RouteAuthMode::Optional` routes.
+fn authenticate_ws_for_mode(
     state: &ApiState,
     headers: &HeaderMap,
     query: &BTreeMap<String, String>,
@@ -266,17 +304,21 @@ fn authenticate_for_mode(
         .get("x-agistack-ipc-secret")
         .and_then(|v| v.to_str().ok());
     let api_key_hdr = headers.get("x-api-key").and_then(|v| v.to_str().ok());
-    let q_tok = query.get("token").map(String::as_str);
+    let q_ticket = query.get("ticket").map(String::as_str);
 
-    match state.resolve_principal(auth_hdr, ipc_hdr, api_key_hdr, q_tok, path) {
-        Some(principal) => Ok(principal),
-        None if auth_mode == RouteAuthMode::Public => {
+    match state.resolve_ws_principal(auth_hdr, ipc_hdr, api_key_hdr, q_ticket, path) {
+        WsAuthOutcome::Authenticated(principal) => Ok(principal),
+        WsAuthOutcome::InvalidTicket => Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing or invalid credentials" })),
+        )
+            .into_response()),
+        WsAuthOutcome::Unauthenticated
+            if matches!(auth_mode, RouteAuthMode::Public | RouteAuthMode::Optional) =>
+        {
             Ok(agistack_runtime::PrincipalContext::anonymous("default"))
         }
-        None if auth_mode == RouteAuthMode::Optional => {
-            Ok(agistack_runtime::PrincipalContext::anonymous("default"))
-        }
-        None => Err((
+        WsAuthOutcome::Unauthenticated => Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "missing or invalid credentials" })),
         )

@@ -1,7 +1,9 @@
-//! Multi-server `McpManager` with live `tools/list_changed` resync and `ToolHost` adapter.
+//! Multi-server `McpManager` with vault-backed secret persistence, atomic `0o600`
+//! scrubbed config storage, live `tools/list_changed` resync, and `ToolHost` adapter.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use agistack_core::ports::{CoreError, CoreResult, ToolHost};
@@ -12,6 +14,10 @@ use serde_json::Value;
 use crate::http_ws::{StreamableHttpMcpClient, WebSocketMcpClient};
 use crate::protocol::{
     parse_namespaced_tool, McpError, McpServerConfig, McpToolInfo, McpTransportConfig,
+};
+use crate::secret_store::{
+    hydrate_persisted_config, migrate_disk_entry, plan_scrubbed_config, write_private_atomic,
+    DiskMcpServerConfig, McpSecretStore, PersistedMcpServerConfig,
 };
 use crate::stdio::StdioMcpClient;
 
@@ -48,7 +54,9 @@ impl ConnectedTransport {
 }
 
 struct ServerEntry {
-    config: McpServerConfig,
+    persisted: PersistedMcpServerConfig,
+    /// Only populated in pure ephemeral in-memory mode (`config_path` and `secret_store` both `None`).
+    ephemeral_config: Option<McpServerConfig>,
     client: Arc<ConnectedTransport>,
     last_synced_gen: u64,
     tools: Vec<McpToolInfo>,
@@ -58,8 +66,14 @@ struct ServerEntry {
 #[derive(Default)]
 pub struct McpManager {
     servers: tokio::sync::RwLock<BTreeMap<String, ServerEntry>>,
+    inactive_persisted: tokio::sync::RwLock<BTreeMap<String, PersistedMcpServerConfig>>,
     cached_defs: RwLock<Vec<ToolDefinition>>,
     config_path: RwLock<Option<PathBuf>>,
+    secret_store: RwLock<Option<Arc<dyn McpSecretStore>>>,
+    persist_lock: tokio::sync::Mutex<()>,
+    has_unmigrated_legacy: AtomicBool,
+    #[cfg(test)]
+    net_guard_policy_override: RwLock<Option<agistack_net_guard::NetGuardPolicy>>,
 }
 
 impl McpManager {
@@ -67,8 +81,8 @@ impl McpManager {
         Self::default()
     }
 
-    /// Attach a JSON config file where dynamically added/removed MCP server
-    /// definitions are persisted across host restarts.
+    /// Attach a JSON config file where scrubbed MCP server definitions are persisted
+    /// atomically with `0o600` permissions across host restarts.
     pub fn with_config_file(self, path: PathBuf) -> Self {
         if let Ok(mut guard) = self.config_path.write() {
             *guard = Some(path);
@@ -76,73 +90,222 @@ impl McpManager {
         self
     }
 
-    /// Read previously persisted MCP server configs (if any) without mutating live state.
-    pub fn read_persisted_configs(&self) -> Vec<McpServerConfig> {
-        let path = self.config_path.read().ok().and_then(|g| g.clone());
-        let Some(path) = path else {
-            return Vec::new();
-        };
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Vec::new();
-        };
-        serde_json::from_str(&raw).unwrap_or_default()
+    /// Attach a scoped secret store (backed by `ApplicationCredentialVault` via `ScopedHostApi`).
+    pub fn with_secret_store(self, store: Arc<dyn McpSecretStore>) -> Self {
+        self.set_secret_store(store);
+        self
     }
 
-    async fn persist_configs(&self) {
-        let path = self.config_path.read().ok().and_then(|g| g.clone());
-        let Some(path) = path else {
-            return;
-        };
-        let configs = self.server_configs().await;
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&configs) {
-            let _ = std::fs::write(&path, json);
+    /// Attach or replace the scoped secret store after construction (e.g. during plugin `activate()`).
+    pub fn set_secret_store(&self, store: Arc<dyn McpSecretStore>) {
+        if let Ok(mut guard) = self.secret_store.write() {
+            *guard = Some(store);
         }
     }
 
-    pub async fn connect_server(
+    #[cfg(test)]
+    pub(crate) fn with_test_net_guard_policy(
+        self,
+        policy: agistack_net_guard::NetGuardPolicy,
+    ) -> Self {
+        if let Ok(mut guard) = self.net_guard_policy_override.write() {
+            *guard = Some(policy);
+        }
+        self
+    }
+
+    fn current_config_path(&self) -> Option<PathBuf> {
+        self.config_path.read().ok().and_then(|g| g.clone())
+    }
+
+    fn current_secret_store(&self) -> Option<Arc<dyn McpSecretStore>> {
+        self.secret_store.read().ok().and_then(|g| g.clone())
+    }
+
+    async fn connect_transport(
         &self,
-        config: McpServerConfig,
-    ) -> Result<Vec<McpToolInfo>, McpError> {
-        let transport = match &config.transport {
+        config: &McpServerConfig,
+    ) -> Result<ConnectedTransport, McpError> {
+        match &config.transport {
             McpTransportConfig::Stdio {
                 command,
                 args,
                 env,
                 cwd,
-            } => ConnectedTransport::Stdio(
+            } => Ok(ConnectedTransport::Stdio(
                 StdioMcpClient::connect(command, args, env, cwd.as_deref(), config.call_timeout_ms)
                     .await?,
-            ),
+            )),
             McpTransportConfig::StreamableHttp {
                 url,
                 bearer_token,
                 headers,
-            } => ConnectedTransport::Http(
-                StreamableHttpMcpClient::connect(
-                    url.clone(),
-                    bearer_token.clone(),
-                    headers.clone(),
-                    config.call_timeout_ms,
-                )
-                .await?,
-            ),
-            McpTransportConfig::WebSocket { url, bearer_token } => ConnectedTransport::Ws(
-                WebSocketMcpClient::connect(url, bearer_token.as_deref(), config.call_timeout_ms)
+            } => {
+                #[cfg(test)]
+                if let Some(policy) = self
+                    .net_guard_policy_override
+                    .read()
+                    .ok()
+                    .and_then(|g| g.clone())
+                {
+                    return Ok(ConnectedTransport::Http(
+                        StreamableHttpMcpClient::connect_with_policy(
+                            url.clone(),
+                            bearer_token.clone(),
+                            headers.clone(),
+                            config.call_timeout_ms,
+                            policy,
+                        )
+                        .await?,
+                    ));
+                }
+                Ok(ConnectedTransport::Http(
+                    StreamableHttpMcpClient::connect(
+                        url.clone(),
+                        bearer_token.clone(),
+                        headers.clone(),
+                        config.call_timeout_ms,
+                    )
                     .await?,
-            ),
+                ))
+            }
+            McpTransportConfig::WebSocket { url, bearer_token } => {
+                #[cfg(test)]
+                if let Some(policy) = self
+                    .net_guard_policy_override
+                    .read()
+                    .ok()
+                    .and_then(|g| g.clone())
+                {
+                    return Ok(ConnectedTransport::Ws(
+                        WebSocketMcpClient::connect_with_policy(
+                            url,
+                            bearer_token.as_deref(),
+                            config.call_timeout_ms,
+                            policy,
+                        )
+                        .await?,
+                    ));
+                }
+                Ok(ConnectedTransport::Ws(
+                    WebSocketMcpClient::connect(
+                        url,
+                        bearer_token.as_deref(),
+                        config.call_timeout_ms,
+                    )
+                    .await?,
+                ))
+            }
+        }
+    }
+
+    /// Load persisted MCP server configs from disk, transparently migrating any legacy
+    /// plaintext secrets into the attached secret store and atomically scrubbing `mcp_servers.json`
+    /// to `0o600`, then hydrating all healthy entries for boot reconnection.
+    pub async fn load_persisted_configs(&self) -> Result<Vec<McpServerConfig>, McpError> {
+        let _persist_guard = self.persist_lock.lock().await;
+        let Some(path) = self.current_config_path() else {
+            return Ok(Vec::new());
         };
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(McpError::Io(err)),
+        };
+        let disk_entries: Vec<DiskMcpServerConfig> = serde_json::from_str(&raw)?;
+        let store = self.current_secret_store();
+
+        // Pass 1: Migrate legacy plaintext fields into vault and validate all secret keys.
+        let mut scrubbed_entries = Vec::with_capacity(disk_entries.len());
+        let mut migrated_any = false;
+        let mut migration_failed = false;
+        let mut failed_servers = BTreeSet::new();
+
+        for disk_entry in disk_entries {
+            let entry_name = disk_entry.name.clone();
+            match migrate_disk_entry(disk_entry, store.as_deref()).await {
+                Ok((persisted, migrated)) => {
+                    if migrated {
+                        migrated_any = true;
+                    }
+                    scrubbed_entries.push(persisted);
+                }
+                Err(err) => {
+                    migration_failed = true;
+                    failed_servers.insert(entry_name.clone());
+                    tracing::error!(
+                        server = %entry_name,
+                        error = %err,
+                        "failed to migrate legacy MCP server secrets; preserving disk file without overwriting"
+                    );
+                }
+            }
+        }
+
+        self.has_unmigrated_legacy
+            .store(migration_failed, Ordering::SeqCst);
+        if migrated_any && !migration_failed {
+            let bytes = serde_json::to_vec_pretty(&scrubbed_entries)?;
+            write_private_atomic(&path, &bytes)?;
+        }
+
+        // Pass 2: Record persisted entries as inactive until connected, and hydrate healthy configs.
+        {
+            let active = self.servers.read().await;
+            let mut inactive = self.inactive_persisted.write().await;
+            for persisted in &scrubbed_entries {
+                if !active.contains_key(&persisted.name) {
+                    inactive.insert(persisted.name.clone(), persisted.clone());
+                }
+            }
+        }
+
+        let mut hydrated = Vec::new();
+        for persisted in &scrubbed_entries {
+            if failed_servers.contains(&persisted.name) {
+                continue;
+            }
+            match hydrate_persisted_config(persisted, store.as_deref()).await {
+                Ok(cfg) => hydrated.push(cfg),
+                Err(err) => {
+                    tracing::warn!(
+                        server = %persisted.name,
+                        error = %err,
+                        "failed to hydrate persisted MCP server secrets; skipping server"
+                    );
+                }
+            }
+        }
+
+        Ok(hydrated)
+    }
+
+    /// Connect a server already loaded by [`Self::load_persisted_configs`] during plugin startup
+    /// without redundantly re-writing vault secrets or clobbering sibling persisted servers.
+    pub async fn connect_persisted_server(
+        &self,
+        config: McpServerConfig,
+    ) -> Result<Vec<McpToolInfo>, McpError> {
+        let transport = self.connect_transport(&config).await?;
         let tools = transport.list_tools().await?;
         let gen = transport.tools_changed_generation();
         let name = config.name.clone();
+
+        let persisted = {
+            let mut inactive = self.inactive_persisted.write().await;
+            match inactive.remove(&name) {
+                Some(p) => p,
+                None => plan_scrubbed_config(&config)?.0,
+            }
+        };
+
         {
             let mut guard = self.servers.write().await;
             guard.insert(
                 name,
                 ServerEntry {
-                    config,
+                    persisted,
+                    ephemeral_config: None,
                     client: Arc::new(transport),
                     last_synced_gen: gen,
                     tools: tools.clone(),
@@ -150,28 +313,199 @@ impl McpManager {
             );
         }
         self.rebuild_cached_defs().await;
-        self.persist_configs().await;
         Ok(tools)
     }
 
+    async fn persist_configs(&self) -> Result<(), McpError> {
+        let _persist_guard = self.persist_lock.lock().await;
+        let Some(path) = self.current_config_path() else {
+            return Ok(());
+        };
+        if self.has_unmigrated_legacy.load(Ordering::SeqCst) {
+            return Err(McpError::SecretStore(
+                "refusing to overwrite mcp_servers.json while unmigrated legacy secret entries remain on disk"
+                    .into(),
+            ));
+        }
+        let mut combined: BTreeMap<String, PersistedMcpServerConfig> = {
+            let inactive = self.inactive_persisted.read().await;
+            inactive.clone()
+        };
+        {
+            let active = self.servers.read().await;
+            for (name, entry) in active.iter() {
+                combined.insert(name.clone(), entry.persisted.clone());
+            }
+        }
+        let ordered: Vec<PersistedMcpServerConfig> = combined.into_values().collect();
+        let bytes = serde_json::to_vec_pretty(&ordered)?;
+        write_private_atomic(&path, &bytes)
+    }
+
+    pub async fn connect_server(
+        &self,
+        config: McpServerConfig,
+    ) -> Result<Vec<McpToolInfo>, McpError> {
+        // Step 1: Pre-flight fail-closed secret & key validation BEFORE dialing transport.
+        let (persisted, secrets) = plan_scrubbed_config(&config)?;
+        let has_secrets = !secrets.is_empty();
+        let has_config_path = self.current_config_path().is_some();
+        let store = self.current_secret_store();
+        if has_config_path && self.has_unmigrated_legacy.load(Ordering::SeqCst) {
+            return Err(McpError::SecretStore(
+                "cannot persist new MCP server while unmigrated legacy secret entries remain on disk"
+                    .into(),
+            ));
+        }
+        if has_secrets && has_config_path && store.is_none() {
+            return Err(McpError::SecretStore(
+                "cannot persist MCP server secrets without an attached secret store".into(),
+            ));
+        }
+
+        // Step 2: Connect transport & verify tools list (vault & disk untouched on failure).
+        let transport = self.connect_transport(&config).await?;
+        let tools = transport.list_tools().await?;
+        let gen = transport.tools_changed_generation();
+
+        // Step 3: Persist secrets into vault BEFORE mutating active state or disk.
+        let old_keys = self.existing_secret_keys(&config.name).await;
+        let new_keys = persisted.secret_keys();
+        if has_secrets {
+            if let Some(secret_store) = store.as_deref() {
+                let mut newly_created: Vec<String> = Vec::new();
+                for (k, v) in &secrets {
+                    if let Err(err) = secret_store.set_secret(k, v).await {
+                        for created in &newly_created {
+                            let _ = secret_store.delete_secret(created).await;
+                        }
+                        return Err(err);
+                    }
+                    if !old_keys.contains(k) {
+                        newly_created.push(k.clone());
+                    }
+                }
+            }
+        }
+
+        // Step 4: Commit in-memory state, atomically persist scrubbed config, clean up orphan keys.
+        let ephemeral_config = if store.is_none() && !has_config_path {
+            Some(config.clone())
+        } else {
+            None
+        };
+        let name = config.name.clone();
+        {
+            let mut guard = self.servers.write().await;
+            guard.insert(
+                name.clone(),
+                ServerEntry {
+                    persisted,
+                    ephemeral_config,
+                    client: Arc::new(transport),
+                    last_synced_gen: gen,
+                    tools: tools.clone(),
+                },
+            );
+        }
+        self.inactive_persisted.write().await.remove(&name);
+        self.rebuild_cached_defs().await;
+        self.persist_configs().await?;
+
+        if let Some(secret_store) = store.as_deref() {
+            for orphan in old_keys.difference(&new_keys) {
+                if let Err(err) = secret_store.delete_secret(orphan).await {
+                    tracing::warn!(
+                        server = %name,
+                        secret_key = %orphan,
+                        error = %err,
+                        "failed to clean up orphaned MCP secret key"
+                    );
+                }
+            }
+        }
+        Ok(tools)
+    }
+
+    async fn existing_secret_keys(&self, name: &str) -> BTreeSet<String> {
+        if let Some(keys) = self
+            .servers
+            .read()
+            .await
+            .get(name)
+            .map(|e| e.persisted.secret_keys())
+        {
+            return keys;
+        }
+        self.inactive_persisted
+            .read()
+            .await
+            .get(name)
+            .map(PersistedMcpServerConfig::secret_keys)
+            .unwrap_or_default()
+    }
+
     pub async fn disconnect_server(&self, name: &str) -> bool {
-        let removed = self.servers.write().await.remove(name).is_some();
+        let removed_active = self.servers.write().await.remove(name);
+        let removed_inactive = self.inactive_persisted.write().await.remove(name);
+        let mut keys_to_delete = BTreeSet::new();
+        if let Some(entry) = &removed_active {
+            keys_to_delete.extend(entry.persisted.secret_keys());
+        }
+        if let Some(persisted) = &removed_inactive {
+            keys_to_delete.extend(persisted.secret_keys());
+        }
+        let removed = removed_active.is_some() || removed_inactive.is_some();
         if removed {
             self.rebuild_cached_defs().await;
-            self.persist_configs().await;
+            // Persist updated disk file BEFORE deleting vault keys so a crash cannot resurrect
+            // an entry pointing to already-deleted keys.
+            if let Err(err) = self.persist_configs().await {
+                tracing::warn!(server = %name, error = %err, "failed to persist mcp_servers.json after disconnect");
+            }
+            if !keys_to_delete.is_empty() {
+                if let Some(secret_store) = self.current_secret_store() {
+                    for key in &keys_to_delete {
+                        if let Err(err) = secret_store.delete_secret(key).await {
+                            tracing::warn!(
+                                server = %name,
+                                secret_key = %key,
+                                error = %err,
+                                "failed to delete vaulted MCP secret on disconnect"
+                            );
+                        }
+                    }
+                }
+            }
         }
         removed
     }
 
-    /// Reconnect an already-registered MCP server using its saved config and
-    /// refresh its tool definitions live.
+    /// Close all live MCP transports and subprocesses in memory WITHOUT modifying
+    /// `mcp_servers.json` or deleting vaulted secrets (for host shutdown / plugin unload).
+    pub async fn shutdown_all(&self) {
+        self.servers.write().await.clear();
+        if let Ok(mut cache) = self.cached_defs.write() {
+            cache.clear();
+        }
+    }
+
+    /// Reconnect an already-registered MCP server by re-hydrating its latest vaulted secrets
+    /// and refreshing its tool definitions live.
     pub async fn reload_server(&self, name: &str) -> Result<Vec<McpToolInfo>, McpError> {
-        let config = {
+        let (persisted, ephemeral_config) = {
             let guard = self.servers.read().await;
             guard
                 .get(name)
-                .map(|entry| entry.config.clone())
+                .map(|entry| (entry.persisted.clone(), entry.ephemeral_config.clone()))
                 .ok_or_else(|| McpError::UnknownServer(name.to_string()))?
+        };
+        let config = match ephemeral_config {
+            Some(cfg) => cfg,
+            None => {
+                let store = self.current_secret_store();
+                hydrate_persisted_config(&persisted, store.as_deref()).await?
+            }
         };
         self.connect_server(config).await
     }
@@ -206,22 +540,23 @@ impl McpManager {
         Ok(refreshed)
     }
 
+    /// Return redacted configs for all live servers (zero secrets exposed).
     pub async fn server_configs(&self) -> Vec<McpServerConfig> {
         self.servers
             .read()
             .await
             .values()
-            .map(|e| e.config.clone())
+            .map(|e| e.persisted.redacted_config())
             .collect()
     }
 
-    /// Return each registered server config alongside its active tool count.
+    /// Return each registered server's redacted config alongside its active tool count.
     pub async fn server_summaries(&self) -> Vec<(McpServerConfig, usize)> {
         self.servers
             .read()
             .await
             .values()
-            .map(|e| (e.config.clone(), e.tools.len()))
+            .map(|e| (e.persisted.redacted_config(), e.tools.len()))
             .collect()
     }
 
@@ -279,3 +614,7 @@ impl ToolHost for McpManager {
         serde_json::to_string(&result).map_err(|e| CoreError::Tool(e.to_string()))
     }
 }
+
+#[cfg(test)]
+#[path = "manager_tests.rs"]
+mod tests;

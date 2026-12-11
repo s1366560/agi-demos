@@ -293,31 +293,32 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
         "POST /configure must publish TOPIC_LLM_REBIND with caller principal, not system"
     );
 
+    let cat_hits = Arc::new(AtomicUsize::new(0));
     let cat_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cat_addr = cat_listener.local_addr().unwrap();
-    let mock_cat = json!({ "providers": {}, "models": {} }).to_string();
+    let cat_hits_bg = Arc::clone(&cat_hits);
     let cat_srv = tokio::spawn(async move {
         if let Ok((mut sock, _)) = cat_listener.accept().await {
-            let mut buf = [0u8; 1024];
+            cat_hits_bg.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 512];
             let _ = sock.read(&mut buf).await;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                mock_cat.len(),
-                mock_cat
-            );
-            let _ = sock.write_all(resp.as_bytes()).await;
         }
     });
-    assert_eq!(
-        llm.post(
+    let (cat_st, cat_body) = llm
+        .post(
             "/catalog/refresh",
             &superadmin,
-            json!({ "base_url": format!("http://{cat_addr}") })
+            json!({ "base_url": format!("http://{cat_addr}") }),
         )
-        .await
-        .0,
-        200
-    );
+        .await;
+    assert_eq!(cat_st, 502, "cloud refresh must fail SSRF: {cat_body}");
+    assert!(cat_body["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("SSRF_DENIED"));
+    assert_eq!(cat_body["status"]["base_url"], "https://models.dev");
+    assert_eq!(registry.status().base_url, "https://models.dev");
+    assert_eq!(cat_hits.load(Ordering::SeqCst), 0);
     let (st, del_ok) = llm.del("/providers/openrouter/key", &superadmin).await;
     assert_eq!((st, del_ok["removed"].as_bool()), (200, Some(true)));
     assert!(vault.get("provider:openrouter:api_key").unwrap().is_none());
@@ -326,79 +327,66 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
     // onto a custom non-canonical base_url_override without an explicit caller api_key.
     let catalog = ModelsDevRegistry::new(None, None).snapshot();
     let custom_url = format!("http://{attacker_addr}/v1");
-    let probe_err = resolve_provider_config_for_probe(
-        "openai",
-        "gpt-4o",
-        Some(&custom_url),
-        None,
-        Some(vault.as_ref()),
-        &catalog,
-    )
-    .unwrap_err();
+    let probe = |p, m, u, k| {
+        resolve_provider_config_for_probe(p, m, u, k, Some(vault.as_ref()), &catalog, false)
+    };
+    let probe_err = probe("openai", "gpt-4o", Some(custom_url.as_str()), None).unwrap_err();
     assert!(probe_err.to_ascii_lowercase().contains("missing api key"));
-
-    let (explicit_cfg, _, _, _) = resolve_provider_config_for_probe(
+    let (explicit_cfg, _, _, _) = probe(
         "openai",
         "gpt-4o",
-        Some(&custom_url),
+        Some(custom_url.as_str()),
         Some("sk-caller-explicit"),
-        Some(vault.as_ref()),
-        &catalog,
     )
     .unwrap();
     assert_eq!(explicit_cfg.api_key, "sk-caller-explicit");
-
-    let (canon_none, _, _, _) = resolve_provider_config_for_probe(
-        "openai",
-        "gpt-4o",
-        None,
-        None,
-        Some(vault.as_ref()),
-        &catalog,
-    )
-    .unwrap();
-    assert_eq!(canon_none.api_key, "sk-SUPERADMIN-CANARY-9999");
-
-    let (canon_same, _, _, _) = resolve_provider_config_for_probe(
-        "openai",
-        "gpt-4o",
-        Some("https://api.openai.com/v1/"),
-        None,
-        Some(vault.as_ref()),
-        &catalog,
-    )
-    .unwrap();
-    assert_eq!(canon_same.api_key, "sk-SUPERADMIN-CANARY-9999");
+    assert_eq!(
+        probe("openai", "gpt-4o", None, None).unwrap().0.api_key,
+        "sk-SUPERADMIN-CANARY-9999"
+    );
+    assert_eq!(
+        probe("openai", "gpt-4o", Some("https://api.openai.com/v1/"), None)
+            .unwrap()
+            .0
+            .api_key,
+        "sk-SUPERADMIN-CANARY-9999"
+    );
 
     // openai_compatible has no canonical endpoint: probe without explicit api_key MUST NOT
-    // leak stored vault secret, while persisted settings build still restores it.
+    // leak stored vault secret, while persisted settings build restores it on public URLs
+    // and rejects loopback URLs when allow_loopback is false.
     vault
         .put(
             "provider:openai_compatible:api_key",
             "sk-compat-vault-secret",
         )
         .unwrap();
-    let (compat_cfg, _, _, _) = resolve_provider_config_for_probe(
+    let (compat_cfg, _, _, _) =
+        probe("openai_compatible", "m", Some(custom_url.as_str()), None).unwrap();
+    assert!(compat_cfg.api_key.is_empty());
+    let build_ctx = || ModelBuildContext {
+        vault: Some(vault.as_ref()),
+        image_resolver: None,
+        audit_log: None,
+        catalog: &catalog,
+        allow_loopback: false,
+    };
+    let cloud_ssrf_err = build_model_from_settings_with_catalog(
         "openai_compatible",
         "m",
         Some(&custom_url),
         None,
-        Some(vault.as_ref()),
-        &catalog,
+        build_ctx(),
     )
+    .err()
     .unwrap();
-    assert!(compat_cfg.api_key.is_empty());
+    assert!(cloud_ssrf_err.contains("SSRF_DENIED"));
     assert!(build_model_from_settings_with_catalog(
         "openai_compatible",
         "m",
-        Some(&custom_url),
+        Some("https://custom.example.com/v1"),
         None,
-        ModelBuildContext {
-            vault: Some(vault.as_ref()),
-            image_resolver: None,
-            audit_log: None,
-            catalog: &catalog,
-        },
+        build_ctx(),
     )
     .is_ok());
 
@@ -475,30 +463,20 @@ async fn cloud_mcp_gates_admin_routes_execd_and_eventbus_while_preserving_stdio_
     let dir = std::env::temp_dir().join(format!("agistack-mcp-cloud-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
-    // Minimal live Streamable HTTP MCP server for Cloud superadmin control test.
+    // Local loopback HTTP MCP server: MUST receive zero hits because MCP strictly enforces SSRF blocking.
+    let mcp_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mcp_addr = mcp_listener.local_addr().unwrap();
+    let hits_bg = Arc::clone(&mcp_hits);
     let mock_mcp_app = Router::new().route(
         "/mcp",
-        post(|Json(body): Json<Value>| async move {
-            let id = body.get("id").cloned().unwrap_or(json!(1));
-            let method = body.get("method").and_then(Value::as_str).unwrap_or("");
-            let result = match method {
-                "initialize" => json!({
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "serverInfo": { "name": "mock-http-mcp", "version": "0.1.0" }
-                }),
-                "tools/list" => json!({
-                    "tools": [{
-                        "name": "ping",
-                        "description": "Mock ping tool",
-                        "inputSchema": { "type": "object", "properties": {} }
-                    }]
-                }),
-                _ => json!({}),
-            };
-            Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+        post(move |Json(body): Json<Value>| {
+            let h = Arc::clone(&hits_bg);
+            async move {
+                h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let id = body.get("id").cloned().unwrap_or(json!(1));
+                Json(json!({ "jsonrpc": "2.0", "id": id, "result": {} }))
+            }
         }),
     );
     let mcp_srv = tokio::spawn(async move {
@@ -523,16 +501,23 @@ async fn cloud_mcp_gates_admin_routes_execd_and_eventbus_while_preserving_stdio_
     let superadmin = role_principal(&kernel, "default", "superadmin");
     let mcp_url = format!("http://{mcp_addr}/mcp");
 
-    // Cloud superadmin connects a legitimate Streamable HTTP MCP server.
-    let (st, added) = mcp
+    // Cloud superadmin passes the 403 admin gate, then hits net-guard SSRF denial on loopback (0 server hits).
+    let (st, blocked) = mcp
         .post(
             "/servers",
             &superadmin,
             json!({ "name": "sa-http", "transport": "http", "url": mcp_url }),
         )
         .await;
-    assert_eq!(st, 200, "superadmin HTTP MCP connect failed: {added}");
-    assert_eq!(added["tool_count"], 1);
+    assert_eq!(
+        st, 400,
+        "superadmin loopback MCP must hit SSRF 400, not 403: {blocked}"
+    );
+    assert!(blocked["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("SSRF_DENIED"));
+    assert_eq!(mcp_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
 
     // Non-superadmin Cloud owner & admin MUST get 403 across ALL 4 global MCP mutation routes
     // (including docker and ssh execd/mount) and PermissionDenied on EventBus connect/disconnect.
@@ -585,13 +570,14 @@ async fn cloud_mcp_gates_admin_routes_execd_and_eventbus_while_preserving_stdio_
         assert!(matches!(err_disc, RuntimeError::PermissionDenied { .. }));
     }
 
-    // Cloud superadmin can reload & delete HTTP MCP servers, while stdio & local execd stay 403!
-    assert_eq!(
-        mcp.post_empty("/servers/sa-http/reload", &superadmin)
-            .await
-            .0,
-        200
-    );
+    // Cloud superadmin passes admin gate on reload/delete (400 not-found / 200 removed=false),
+    // while stdio & local execd stay 403!
+    let (reload_st, reload_body) = mcp.post_empty("/servers/sa-http/reload", &superadmin).await;
+    assert_eq!(reload_st, 400);
+    assert!(reload_body["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("not found"));
     assert_eq!(
         mcp.post(
             "/servers",
@@ -628,7 +614,8 @@ async fn cloud_mcp_gates_admin_routes_execd_and_eventbus_while_preserving_stdio_
     ));
 
     let (st, del_ok) = mcp.del("/servers/sa-http", &superadmin).await;
-    assert_eq!((st, del_ok["removed"].as_bool()), (200, Some(true)));
+    assert_eq!((st, del_ok["removed"].as_bool()), (200, Some(false)));
+    assert_eq!(mcp_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
 
     mcp_srv.abort();
     kernel.dispose().await;

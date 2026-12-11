@@ -1,9 +1,9 @@
 //! Pure Zero-Privilege Host Axum HTTP + WebSocket transport router.
 //!
 //! Host owns strictly system routes (`/health`, `/api/v1/profile`, `/api/v1/ws`,
-//! `/api/v1/auth/*`, `/api/v1/tenants/*`, `/api/v1/users/*`, `/api/v1/permissions/*`,
-//! `/api/v1/plugins/*`, `/api/v1/events/*`, `/api/v1/routes`, `/api/v1/ui/assembly`)
-//! plus the dynamic isolated plugin router `/api/v1/p/{plugin_id}/*`.
+//! `/api/v1/ws/ticket`, `/api/v1/auth/*`, `/api/v1/tenants/*`, `/api/v1/users/*`,
+//! `/api/v1/permissions/*`, `/api/v1/plugins/*`, `/api/v1/events/*`, `/api/v1/routes`,
+//! `/api/v1/ui/assembly`) plus the dynamic isolated plugin router `/api/v1/p/{plugin_id}/*`.
 
 use std::time::Instant;
 
@@ -11,7 +11,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde_json::json;
 use tower_http::cors::{Any, CorsLayer};
@@ -23,11 +23,12 @@ use crate::dynamic_router::{dispatch_plugin_root, dispatch_plugin_subpath, dispa
 use crate::routes_host_admin::host_admin_routes;
 use crate::routes_plugins::plugin_api_routes;
 use crate::state::ApiState;
-use crate::ws::ws_handler;
+use crate::ws::{mint_ws_ticket, ws_handler};
 
 pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>) -> Router {
     let host_api_routes = Router::new()
         .route("/profile", get(get_profile))
+        .route("/ws/ticket", post(mint_ws_ticket))
         .merge(host_admin_routes())
         .merge(plugin_api_routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth_guard));
@@ -155,8 +156,7 @@ async fn auth_guard(
     let api_key_hdr = headers.get("x-api-key").and_then(|v| v.to_str().ok());
     let path = request.uri().path().to_string();
 
-    let Some(principal) = state.resolve_principal(auth_hdr, ipc_hdr, api_key_hdr, None, &path)
-    else {
+    let Some(principal) = state.resolve_principal(auth_hdr, ipc_hdr, api_key_hdr, &path) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "missing or invalid credentials" })),

@@ -41,6 +41,14 @@ impl From<PrincipalContext> for PrincipalDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct WsTicketResponse {
+    pub ticket: String,
+    #[ts(type = "number")]
+    pub expires_in_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct TenantDto {
     pub id: String,
     pub name: String,

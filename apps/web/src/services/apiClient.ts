@@ -7,6 +7,7 @@ import {
   pluginAssetUrl,
   pluginFetch,
   pluginRouteUrl,
+  requestWsTicket,
   setHostAuthToken,
 } from '@/services/httpBase';
 import { pluginApiClients } from '@/services/pluginApiClients';
@@ -19,6 +20,7 @@ export {
   pluginAssetUrl,
   pluginFetch,
   pluginRouteUrl,
+  requestWsTicket,
   setHostAuthToken,
 };
 

@@ -53,10 +53,13 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
     let dir = std::env::temp_dir().join(format!("agistack-llm-plugin-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let vault = Arc::new(ApplicationCredentialVault::open(&dir).unwrap());
-    let registry = Arc::new(ModelsDevRegistry::new(
-        Some(dir.join("models_dev_catalog.json")),
-        Some("https://models.dev".to_string()),
-    ));
+    let registry = Arc::new(
+        ModelsDevRegistry::new(
+            Some(dir.join("models_dev_catalog.json")),
+            Some("https://models.dev".to_string()),
+        )
+        .with_allow_loopback(true),
+    );
 
     let slot = SharedModelSlot {
         inner: Arc::new(RwLock::new((

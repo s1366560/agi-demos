@@ -604,7 +604,7 @@ async fn non_default_tenant_superadmin_llm_rebind_persists_across_restart() {
         Some(json!({
             "provider_id": "openai_compatible",
             "model": "old-default-model",
-            "base_url": "http://127.0.0.1:19999/v1",
+            "base_url": "https://gateway.example.com/v1",
             "api_key": "sk-restart-canary-1234",
             "activate": true
         })),
@@ -622,7 +622,7 @@ async fn non_default_tenant_superadmin_llm_rebind_persists_across_restart() {
         Some(json!({
             "provider_id": "openai_compatible",
             "model": "new-ops-model",
-            "base_url": "http://127.0.0.1:19999/v1",
+            "base_url": "https://gateway.example.com/v1",
             "activate": true
         })),
     )

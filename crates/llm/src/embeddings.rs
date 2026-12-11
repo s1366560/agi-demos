@@ -8,8 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agistack_core::ports::{CoreError, CoreResult, EmbeddingPort};
+use agistack_net_guard::{read_response_json_strict, NetGuardPolicy, ValidatedHttpClient};
 use async_trait::async_trait;
 use serde_json::{json, Value};
+
+use crate::http_guard::{read_error_snippet, LLM_EMBEDDINGS_MAX_BYTES};
 
 const DEFAULT_HASH_DIM: usize = 128;
 
@@ -103,11 +106,11 @@ pub enum EmbeddingApiFlavor {
 /// with optional offline fallback when an external endpoint is unreachable.
 #[derive(Clone)]
 pub struct HttpEmbeddingClient {
-    http: reqwest::Client,
     endpoint_url: String,
     api_key: String,
     model: String,
     flavor: EmbeddingApiFlavor,
+    allow_loopback: bool,
     fallback: Option<Arc<dyn EmbeddingPort>>,
 }
 
@@ -153,19 +156,19 @@ impl HttpEmbeddingClient {
         model: String,
         flavor: EmbeddingApiFlavor,
     ) -> CoreResult<Self> {
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|e| CoreError::Llm(format!("embedding http client init failed: {e}")))?;
         Ok(Self {
-            http,
             endpoint_url,
             api_key,
             model,
             flavor,
+            allow_loopback: false,
             fallback: None,
         })
+    }
+
+    pub fn with_allow_loopback(mut self, allow: bool) -> Self {
+        self.allow_loopback = allow;
+        self
     }
 
     pub fn with_fallback(mut self, fallback: Arc<dyn EmbeddingPort>) -> Self {
@@ -185,7 +188,17 @@ impl HttpEmbeddingClient {
             }),
         };
 
-        let mut req = self.http.post(&self.endpoint_url).json(&body);
+        let policy = NetGuardPolicy::strict()
+            .with_allow_loopback(self.allow_loopback)
+            .with_connect_timeout(Duration::from_secs(5))
+            .with_timeout(Duration::from_secs(20))
+            .with_max_response_bytes(LLM_EMBEDDINGS_MAX_BYTES);
+        let (http, parsed) = ValidatedHttpClient::new(policy)
+            .prepare_url(&self.endpoint_url)
+            .await
+            .map_err(|e| CoreError::Llm(e.to_string()))?;
+
+        let mut req = http.post(parsed).json(&body);
         if !self.api_key.trim().is_empty() {
             req = req.bearer_auth(&self.api_key);
         }
@@ -196,14 +209,13 @@ impl HttpEmbeddingClient {
             .map_err(|e| CoreError::Llm(format!("embedding request failed: {e}")))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = read_error_snippet(resp).await;
             return Err(CoreError::Llm(format!(
                 "embedding HTTP {status}: {err_body}"
             )));
         }
 
-        let payload: Value = resp
-            .json()
+        let payload: Value = read_response_json_strict(resp, LLM_EMBEDDINGS_MAX_BYTES)
             .await
             .map_err(|e| CoreError::Llm(format!("invalid embedding JSON: {e}")))?;
 
@@ -274,5 +286,18 @@ mod tests {
             cosine(&q, &close) > cosine(&q, &far) + 0.25,
             "expected overlapping text to score far higher"
         );
+    }
+
+    #[tokio::test]
+    async fn http_embedding_client_blocks_loopback_and_metadata_by_default() {
+        for bad in ["http://127.0.0.1:11434/v1", "http://169.254.169.254/v1"] {
+            let client =
+                HttpEmbeddingClient::openai_compatible(bad, "", "text-embedding-3-small").unwrap();
+            let err = client.embed("hello").await.unwrap_err().to_string();
+            assert!(
+                err.contains("SSRF_DENIED"),
+                "expected SSRF_DENIED for {bad}, got {err}"
+            );
+        }
     }
 }

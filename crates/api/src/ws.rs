@@ -7,23 +7,58 @@ use std::sync::Arc;
 
 use agistack_runtime::{EffectStack, EventEnvelope, PrincipalContext};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Extension, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
+use axum::Json;
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Mutex;
 
 use crate::contracts::{ClientWireCommand, ServerWireFrame};
-use crate::state::ApiState;
+use crate::contracts_host::WsTicketResponse;
+use crate::state::{ApiState, WsAuthOutcome};
 
 #[derive(Deserialize)]
 pub struct WsQuery {
     #[serde(default)]
-    pub token: Option<String>,
+    pub ticket: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
+}
+
+/// Mint a single-use, 30-second CSPRNG WebSocket ticket bound to the authenticated principal.
+///
+/// Mounted under `auth_guard` at `POST /api/v1/ws/ticket` with `Cache-Control: no-store`.
+/// Rejects anonymous (`auth_method == "none"`) principals with `401 Unauthorized`.
+pub async fn mint_ws_ticket(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> impl IntoResponse {
+    if principal.auth_method == "none" {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing or invalid credentials" })),
+        )
+            .into_response();
+    }
+    match state.ws_tickets.issue(principal) {
+        Ok((ticket, expires_in_secs)) => (
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+            Json(WsTicketResponse {
+                ticket,
+                expires_in_secs,
+            }),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "failed to mint websocket ticket" })),
+        )
+            .into_response(),
+    }
 }
 
 pub async fn ws_handler(
@@ -37,14 +72,21 @@ pub async fn ws_handler(
         .get("x-agistack-ipc-secret")
         .and_then(|v| v.to_str().ok());
     let api_key_hdr = headers.get("x-api-key").and_then(|v| v.to_str().ok());
-    let Some(principal) = state.resolve_principal(
+    let principal = match state.resolve_ws_principal(
         auth_hdr,
         ipc_hdr,
         api_key_hdr,
-        query.token.as_deref(),
+        query.ticket.as_deref(),
         "/api/v1/ws",
-    ) else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    ) {
+        WsAuthOutcome::Authenticated(p) => p,
+        WsAuthOutcome::InvalidTicket | WsAuthOutcome::Unauthenticated => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "missing or invalid credentials" })),
+            )
+                .into_response();
+        }
     };
     ws.on_upgrade(move |socket| handle_socket(socket, state, principal, query.session_id))
 }

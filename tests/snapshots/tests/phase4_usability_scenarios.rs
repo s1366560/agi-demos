@@ -186,7 +186,9 @@ async fn snapshot_21_local_vision_blob_hydration_openai_and_anthropic() {
     );
     let (openai_base, openai_req) = spawn_capture_server(openai_http).await;
     let openai = OpenAiCompatibleClient::new(
-        LlmProviderConfig::openai("sk-test", "gpt-4o").with_base_url(Some(&openai_base)),
+        LlmProviderConfig::openai("sk-test", "gpt-4o")
+            .with_base_url(Some(&openai_base))
+            .with_allow_loopback(true),
     )
     .unwrap()
     .with_image_resolver(Arc::clone(&resolver));
@@ -211,7 +213,8 @@ async fn snapshot_21_local_vision_blob_hydration_openai_and_anthropic() {
     let (anth_base, anth_req) = spawn_capture_server(anth_http).await;
     let anthropic = AnthropicClient::new(
         LlmProviderConfig::anthropic("ak-test", "claude-sonnet-4-5")
-            .with_base_url(Some(&anth_base)),
+            .with_base_url(Some(&anth_base))
+            .with_allow_loopback(true),
     )
     .unwrap()
     .with_image_resolver(resolver);
@@ -237,7 +240,8 @@ async fn snapshot_22_ollama_and_openai_compatible_custom_base_url_config() {
 
     // 1. Ollama probe (no Authorization header when key is empty)
     let (ollama_base, ollama_cap) = spawn_capture_server(http_resp.clone()).await;
-    let ollama_cfg = LlmProviderConfig::ollama(Some(&ollama_base), "llama3.2:latest");
+    let ollama_cfg =
+        LlmProviderConfig::ollama(Some(&ollama_base), "llama3.2:latest").with_allow_loopback(true);
     let discovered_ollama = probe_provider_models(&ollama_cfg).await.unwrap();
     assert_eq!(
         discovered_ollama,
@@ -255,7 +259,8 @@ async fn snapshot_22_ollama_and_openai_compatible_custom_base_url_config() {
     // 2. OpenAI-compatible custom endpoint with Bearer token
     let (compat_base, compat_cap) = spawn_capture_server(http_resp).await;
     let compat_cfg =
-        LlmProviderConfig::openai_compatible(&compat_base, "tok-vllm-42", "qwen2.5-coder:14b");
+        LlmProviderConfig::openai_compatible(&compat_base, "tok-vllm-42", "qwen2.5-coder:14b")
+            .with_allow_loopback(true);
     let discovered_compat = probe_provider_models(&compat_cfg).await.unwrap();
     assert_eq!(discovered_compat.len(), 2);
     let compat_raw = compat_cap.await.unwrap();
@@ -698,7 +703,8 @@ async fn snapshot_27_models_dev_catalog_api_key_only_streaming_and_disk_cache() 
     let (catalog_base, catalog_cap) = spawn_capture_server(catalog_http).await;
 
     let cache_path = dir.path().join("models_dev_catalog.json");
-    let registry = ModelsDevRegistry::new(Some(cache_path.clone()), Some(catalog_base));
+    let registry = ModelsDevRegistry::new(Some(cache_path.clone()), Some(catalog_base))
+        .with_allow_loopback(true);
     let sync = registry.refresh().await.unwrap();
     assert_eq!(sync.source, "live");
     assert_eq!(sync.provider_count, 1);
@@ -712,7 +718,7 @@ async fn snapshot_27_models_dev_catalog_api_key_only_streaming_and_disk_cache() 
     assert_eq!(resolved.model_id, "MiniMax-M2.5");
     assert!(resolved.config.base_url.ends_with("/anthropic/v1"));
 
-    let port = build_surface_model(resolved.config).unwrap();
+    let port = build_surface_model(resolved.config.with_allow_loopback(true)).unwrap();
     let header = EpochHeader {
         provider: resolved.provider_id,
         model: resolved.model_id,

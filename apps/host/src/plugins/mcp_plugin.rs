@@ -2,7 +2,6 @@
 //! Concurrent multiplexed stdio, Streamable HTTP, and WebSocket MCP client manager
 //! with `mcp.server.{connect,disconnect}` EventBus handlers and `/api/v1/p/agistack.mcp/*`.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,7 +10,7 @@ use agistack_harness::event_contracts::{
     TOPIC_MCP_CONNECT, TOPIC_MCP_DISCONNECT, TOPIC_TOOLS_CATALOG,
 };
 use agistack_harness::{build_execd_mcp_config, ExecdMountSpec, ExecdTransportMode};
-use agistack_mcp::{McpManager, McpServerConfig, McpTransportConfig};
+use agistack_mcp::{McpError, McpManager, McpSecretStore, McpServerConfig, McpTransportConfig};
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, EventHandleSpec, EventInterceptSpec, PluginHttpResponse, PluginManifestV2,
@@ -22,6 +21,35 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 pub const MCP_PLUGIN_ID: &str = "agistack.mcp";
+const MCP_SECRET_TENANT_ID: &str = "default";
+
+struct ScopedHostMcpSecretStore {
+    host: ScopedHostApi,
+}
+
+#[async_trait]
+impl McpSecretStore for ScopedHostMcpSecretStore {
+    async fn get_secret(&self, key: &str) -> Result<Option<String>, McpError> {
+        self.host
+            .secret_get(MCP_SECRET_TENANT_ID, key)
+            .await
+            .map_err(|e| McpError::SecretStore(e.to_string()))
+    }
+
+    async fn set_secret(&self, key: &str, value: &str) -> Result<(), McpError> {
+        self.host
+            .secret_set(MCP_SECRET_TENANT_ID, key, value)
+            .await
+            .map_err(|e| McpError::SecretStore(e.to_string()))
+    }
+
+    async fn delete_secret(&self, key: &str) -> Result<bool, McpError> {
+        self.host
+            .secret_delete(MCP_SECRET_TENANT_ID, key)
+            .await
+            .map_err(|e| McpError::SecretStore(e.to_string()))
+    }
+}
 
 pub struct McpClientPlugin {
     manager: Arc<McpManager>,
@@ -53,6 +81,7 @@ impl McpClientPlugin {
             format!("event:handle:{TOPIC_MCP_DISCONNECT}"),
             "route:register:/servers*".into(),
             "route:register:/execd/*".into(),
+            "secret:self".into(),
             "ui:view".into(),
         ];
         m.events.intercepts = vec![EventInterceptSpec {
@@ -186,14 +215,24 @@ fn parse_mcp_config_from_json(v: &Value, is_cloud: bool) -> Result<McpServerConf
             let bearer_token = v
                 .get("bearer_token")
                 .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            let headers = v
+                .get("headers")
+                .and_then(Value::as_object)
+                .map(|obj| {
+                    obj.iter()
+                        .filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
             McpTransportConfig::StreamableHttp {
                 url,
                 bearer_token,
-                headers: BTreeMap::new(),
+                headers,
             }
         }
-        "ws" | "websocket" => {
+        "ws" | "websocket" | "web_socket" => {
             let url = v
                 .get("url")
                 .and_then(Value::as_str)
@@ -203,6 +242,7 @@ fn parse_mcp_config_from_json(v: &Value, is_cloud: bool) -> Result<McpServerConf
             let bearer_token = v
                 .get("bearer_token")
                 .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(str::to_string);
             McpTransportConfig::WebSocket { url, bearer_token }
         }
@@ -266,20 +306,34 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        self.manager
+            .set_secret_store(Arc::new(ScopedHostMcpSecretStore { host: host.clone() }));
+
         let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
-        for cfg in self.manager.read_persisted_configs() {
-            if !cfg.enabled {
-                continue;
+        match self.manager.load_persisted_configs().await {
+            Ok(configs) => {
+                for cfg in configs {
+                    if !cfg.enabled {
+                        continue;
+                    }
+                    if is_cloud && matches!(cfg.transport, McpTransportConfig::Stdio { .. }) {
+                        tracing::warn!(
+                            server = %cfg.name,
+                            "skipping persisted stdio MCP server in cloud profile"
+                        );
+                        continue;
+                    }
+                    if let Err(err) = self.manager.connect_persisted_server(cfg.clone()).await {
+                        tracing::warn!(
+                            server = %cfg.name,
+                            error = %err,
+                            "failed to reconnect persisted MCP server"
+                        );
+                    }
+                }
             }
-            if is_cloud && matches!(cfg.transport, McpTransportConfig::Stdio { .. }) {
-                tracing::warn!(
-                    server = %cfg.name,
-                    "skipping persisted stdio MCP server in cloud profile"
-                );
-                continue;
-            }
-            if let Err(err) = self.manager.connect_server(cfg.clone()).await {
-                tracing::warn!(server = %cfg.name, error = %err, "failed to reconnect persisted MCP server");
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to load persisted MCP server configs");
             }
         }
 
@@ -318,13 +372,12 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
             )?;
         }
 
-        // Cleanly disconnect all live MCP subprocesses/sockets when this plugin unloads.
+        // Close live MCP subprocesses/sockets on plugin unload WITHOUT wiping persisted
+        // server definitions or vaulted secrets.
         {
             let mgr = Arc::clone(&self.manager);
             host.on_dispose_async(move || async move {
-                for (cfg, _) in mgr.server_summaries().await {
-                    let _ = mgr.disconnect_server(&cfg.name).await;
-                }
+                mgr.shutdown_all().await;
             });
         }
 

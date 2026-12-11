@@ -1,4 +1,4 @@
-import { API_BASE, requestJson } from '@/services/httpBase';
+import { API_BASE, requestJson, requestWsTicket } from '@/services/httpBase';
 
 import type { ApiKeySummaryDto } from '@/generated/ApiKeySummaryDto';
 import type { AssignMembershipRequest } from '@/generated/AssignMembershipRequest';
@@ -38,6 +38,7 @@ import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UpdatePluginPermissionsRequest } from '@/generated/UpdatePluginPermissionsRequest';
 import type { UpdatePluginPermissionsResponse } from '@/generated/UpdatePluginPermissionsResponse';
 import type { UserDto } from '@/generated/UserDto';
+import type { WsTicketResponse } from '@/generated/WsTicketResponse';
 
 /**
  * Pure 5-Responsibility Host Platform APIs:
@@ -58,6 +59,8 @@ export const hostApiClient = {
     }),
 
   getPrincipal: (): Promise<PrincipalDto> => requestJson<PrincipalDto>(`${API_BASE}/auth/me`),
+
+  mintWsTicket: (): Promise<WsTicketResponse> => requestWsTicket(),
 
   listApiKeys: (): Promise<ApiKeySummaryDto[]> =>
     requestJson<ApiKeySummaryDto[]>(`${API_BASE}/auth/api-keys`),

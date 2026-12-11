@@ -43,6 +43,8 @@ pub struct LlmProviderConfig {
     pub stream_idle_timeout_secs: u64,
     #[serde(default)]
     pub extra_headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub allow_loopback: bool,
 }
 
 fn default_idle_timeout_secs() -> u64 {
@@ -60,6 +62,7 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
         }
     }
 
@@ -73,6 +76,7 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
         }
     }
 
@@ -86,6 +90,7 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
         }
     }
 
@@ -99,6 +104,7 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
         }
     }
 
@@ -118,6 +124,7 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
         }
     }
 
@@ -136,6 +143,7 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
         }
     }
 
@@ -143,6 +151,11 @@ impl LlmProviderConfig {
         if let Some(url) = base_url.map(str::trim).filter(|s| !s.is_empty()) {
             self.base_url = url.to_string();
         }
+        self
+    }
+
+    pub fn with_allow_loopback(mut self, allow: bool) -> Self {
+        self.allow_loopback = allow;
         self
     }
 

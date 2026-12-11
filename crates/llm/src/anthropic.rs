@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use agistack_core::agent::loop_driver::{
     LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
@@ -19,32 +18,30 @@ use agistack_core::agent::session::{
     EpochHeader, StopReason, TokenUsage, ToolCallSpec,
 };
 use agistack_core::ports::{CoreError, CoreResult};
+use agistack_net_guard::{read_response_json_strict, validate_url_static, ValidatedHttpClient};
 use async_trait::async_trait;
 use futures::StreamExt;
 use serde_json::{json, Value};
 
-use crate::config::{ImageBlobResolver, LlmProviderConfig, DEFAULT_CONNECT_TIMEOUT_SECS};
+use crate::config::{ImageBlobResolver, LlmProviderConfig};
 use crate::error::{
     aborted_error, classify_http_error, empty_response_error, stream_idle_timeout_error,
 };
+use crate::http_guard::{probe_policy, read_error_snippet, stream_policy, LLM_MODELS_MAX_BYTES};
 use crate::sse::SseParser;
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 pub struct AnthropicClient {
-    http: reqwest::Client,
     config: LlmProviderConfig,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
 }
 
 impl AnthropicClient {
     pub fn new(config: LlmProviderConfig) -> CoreResult<Self> {
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
-            .build()
-            .map_err(|e| CoreError::Llm(format!("failed to build HTTP client: {e}")))?;
+        validate_url_static(&config.base_url, &stream_policy(config.allow_loopback))
+            .map_err(|e| CoreError::Llm(e.to_string()))?;
         Ok(Self {
-            http,
             config,
             image_resolver: None,
         })
@@ -80,10 +77,12 @@ impl AnthropicClient {
     /// Probe `GET {base_url}/v1/models` with `x-api-key` and `anthropic-version`.
     pub async fn list_models(&self) -> CoreResult<Vec<String>> {
         let url = self.models_url();
-        let mut req = self
-            .http
-            .get(&url)
-            .timeout(Duration::from_secs(8))
+        let (http, parsed) = ValidatedHttpClient::new(probe_policy(self.config.allow_loopback))
+            .prepare_url(&url)
+            .await
+            .map_err(|e| CoreError::Llm(e.to_string()))?;
+        let mut req = http
+            .get(parsed)
             .header("x-api-key", &self.config.api_key)
             .header("anthropic-version", ANTHROPIC_VERSION);
         for (k, v) in &self.config.extra_headers {
@@ -95,11 +94,10 @@ impl AnthropicClient {
             .map_err(|e| CoreError::Llm(format!("anthropic model probe failed: {e}")))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = read_error_snippet(resp).await;
             return Err(classify_http_error(status, &err_body));
         }
-        let body: Value = resp
-            .json()
+        let body: Value = read_response_json_strict(resp, LLM_MODELS_MAX_BYTES)
             .await
             .map_err(|e| CoreError::Llm(format!("invalid anthropic /models json: {e}")))?;
         let mut models = Vec::new();
@@ -550,9 +548,13 @@ impl SurfaceModelPort for AnthropicClient {
         let url = self.messages_url();
         let body = self.build_messages_request_body(request);
 
-        let mut req_builder = self
-            .http
-            .post(&url)
+        let (http, parsed) = ValidatedHttpClient::new(stream_policy(self.config.allow_loopback))
+            .prepare_streaming_url(&url)
+            .await
+            .map_err(|e| CoreError::Llm(e.to_string()))?;
+
+        let mut req_builder = http
+            .post(parsed)
             .header("x-api-key", &self.config.api_key)
             .header("anthropic-version", ANTHROPIC_VERSION)
             .json(&body);
@@ -568,7 +570,7 @@ impl SurfaceModelPort for AnthropicClient {
 
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = read_error_snippet(resp).await;
             return Err(classify_http_error(status, &err_body));
         }
 
@@ -609,203 +611,5 @@ impl SurfaceModelPort for AnthropicClient {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agistack_core::tool_definition::ToolDefinition;
-
-    #[test]
-    fn anthropic_request_applies_cache_control_breakpoints() {
-        let client =
-            AnthropicClient::new(LlmProviderConfig::anthropic("k", "claude-3-7-sonnet")).unwrap();
-        let header = EpochHeader {
-            provider: "anthropic".into(),
-            model: "claude-3-7-sonnet".into(),
-            reasoning_effort: None,
-            max_tokens: Some(4096),
-            tool_names: vec!["read".into()],
-        };
-        let messages = vec![
-            DerivedModelMessage {
-                seq: 0,
-                role: DerivedRole::System,
-                content: vec![ContentBlock::Text {
-                    text: "static system".into(),
-                }],
-                tool_calls: vec![],
-                call_id: None,
-                is_error: false,
-            },
-            DerivedModelMessage {
-                seq: 1,
-                role: DerivedRole::User,
-                content: vec![ContentBlock::Text {
-                    text: "hello".into(),
-                }],
-                tool_calls: vec![],
-                call_id: None,
-                is_error: false,
-            },
-        ];
-        let tools = vec![ToolDefinition::new(
-            "read",
-            "Read file",
-            json!({"type":"object"}),
-        )];
-        let req = ModelStepRequest {
-            header: &header,
-            messages: &messages,
-            tools: &tools,
-            cache_hints: vec![
-                CacheControlHint::SystemPrefix,
-                CacheControlHint::ToolDefinitions,
-                CacheControlHint::LastUserTurn,
-            ],
-            turn: 1,
-            step: 1,
-        };
-        let body = client.build_messages_request_body(&req);
-        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
-        assert_eq!(body["tools"][0]["cache_control"]["type"], "ephemeral");
-        assert_eq!(
-            body["messages"][0]["content"][0]["cache_control"]["type"],
-            "ephemeral"
-        );
-    }
-
-    #[test]
-    fn anthropic_accumulator_parses_cache_usage_thinking_and_tool_use() {
-        let mut acc = AnthropicStreamAccumulator::default();
-        let frames = std::sync::Mutex::new(Vec::new());
-        let cb = |f: CompactStreamFrame| frames.lock().unwrap().push(f);
-        acc.apply_event(
-            Some("message_start"),
-            &json!({"message":{"usage":{"input_tokens":50,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200}}}),
-            &cb,
-        );
-        acc.apply_event(
-            Some("content_block_start"),
-            &json!({"index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"read"}}),
-            &cb,
-        );
-        acc.apply_event(
-            Some("content_block_delta"),
-            &json!({"index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"x\"}"}}),
-            &cb,
-        );
-        acc.apply_event(
-            Some("message_delta"),
-            &json!({"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":33}}),
-            &cb,
-        );
-
-        let emitted = frames.lock().unwrap().clone();
-        assert_eq!(
-            emitted[0],
-            CompactStreamFrame::ToolCallDelta {
-                call_id: "toolu_1".into(),
-                name: Some("read".into()),
-                delta: String::new(),
-            }
-        );
-        assert_eq!(
-            emitted[1],
-            CompactStreamFrame::ToolCallDelta {
-                call_id: "toolu_1".into(),
-                name: Some("read".into()),
-                delta: "{\"path\":\"x\"}".into(),
-            }
-        );
-
-        let out = acc.finalize("anthropic", "claude").unwrap();
-        assert_eq!(out.tool_calls.len(), 1);
-        assert_eq!(out.tool_calls[0].call_id, "toolu_1");
-        assert_eq!(out.stop_reason, Some(StopReason::ToolUse));
-        let u = out.usage.unwrap();
-        assert_eq!(u.prompt_tokens, 50);
-        assert_eq!(u.completion_tokens, 33);
-        assert_eq!(u.cached_tokens, 1000);
-        assert_eq!(u.cache_write_tokens, 200);
-    }
-
-    struct MockAnthropicBlobResolver;
-    impl ImageBlobResolver for MockAnthropicBlobResolver {
-        fn resolve_image_base64(&self, media_id: &str) -> CoreResult<Option<(String, String)>> {
-            if media_id == "att-shot-7" {
-                Ok(Some(("image/webp".into(), "UklGRg==".into())))
-            } else {
-                Ok(None)
-            }
-        }
-    }
-
-    #[test]
-    fn anthropic_hydrates_local_image_blob_base64() {
-        let client = AnthropicClient::new(LlmProviderConfig::anthropic("k", "claude-sonnet-4"))
-            .unwrap()
-            .with_image_resolver(Arc::new(MockAnthropicBlobResolver));
-        let header = EpochHeader {
-            provider: "anthropic".into(),
-            model: "claude-sonnet-4".into(),
-            reasoning_effort: None,
-            max_tokens: Some(1024),
-            tool_names: vec![],
-        };
-        let messages = vec![DerivedModelMessage {
-            seq: 1,
-            role: DerivedRole::User,
-            content: vec![ContentBlock::ImageRef {
-                media_id: "att-shot-7".into(),
-                mime_type: "image/png".into(),
-                offloaded: false,
-            }],
-            tool_calls: vec![],
-            call_id: None,
-            is_error: false,
-        }];
-        let req = ModelStepRequest {
-            header: &header,
-            messages: &messages,
-            tools: &[],
-            cache_hints: vec![],
-            turn: 1,
-            step: 1,
-        };
-        let body = client.build_messages_request_body(&req);
-        assert_eq!(
-            body["messages"][0]["content"][0]["source"]["media_type"],
-            "image/webp"
-        );
-        assert_eq!(
-            body["messages"][0]["content"][0]["source"]["data"],
-            "UklGRg=="
-        );
-    }
-
-    #[test]
-    fn resolves_messages_and_models_urls_without_duplicate_v1() {
-        let std_client =
-            AnthropicClient::new(LlmProviderConfig::anthropic("k", "claude-sonnet-4-6")).unwrap();
-        assert_eq!(
-            std_client.messages_url(),
-            "https://api.anthropic.com/v1/messages"
-        );
-        assert_eq!(
-            std_client.models_url(),
-            "https://api.anthropic.com/v1/models"
-        );
-
-        let minimax_client = AnthropicClient::new(
-            LlmProviderConfig::anthropic("k", "MiniMax-M2.5")
-                .with_base_url(Some("https://api.minimax.io/anthropic/v1")),
-        )
-        .unwrap();
-        assert_eq!(
-            minimax_client.messages_url(),
-            "https://api.minimax.io/anthropic/v1/messages"
-        );
-        assert_eq!(
-            minimax_client.models_url(),
-            "https://api.minimax.io/anthropic/v1/models"
-        );
-    }
-}
+#[path = "anthropic_tests.rs"]
+mod tests;

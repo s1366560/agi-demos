@@ -11,9 +11,11 @@ pub mod routes_host_admin;
 pub mod routes_plugins;
 pub mod state;
 pub mod ws;
+pub mod ws_ticket;
 
 pub use routes::build_router;
-pub use state::{ApiState, HostWsRegistry, PluginWsHandler};
+pub use state::{ApiState, HostWsRegistry, PluginWsHandler, WsAuthOutcome};
+pub use ws_ticket::WsTicketStore;
 
 #[cfg(test)]
 mod tests {

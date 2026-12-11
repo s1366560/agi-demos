@@ -24,6 +24,7 @@ pub mod orchestration;
 mod orchestration_schedules;
 pub mod plan_todo;
 pub mod skills_workflows;
+pub mod tools_workspace;
 pub mod workflows;
 
 use std::collections::BTreeMap;
@@ -49,9 +50,7 @@ use serde_json::Value;
 use self::agent_runtime::AgentRuntimeFactory;
 use self::deliverables_team::{DeliverablesFactory, SubagentTeamFactory};
 use self::dev_workspace::DevWorkspaceFactory;
-use self::llm_and_tools::{
-    LlmRouterFactory, PtcWasmFactory, SharedModelSlot, WorkspaceToolsFactory,
-};
+use self::llm_and_tools::{LlmRouterFactory, SharedModelSlot};
 use self::mcp_plugin::McpClientFactory;
 use self::memory_observability::MemoryGraphFactory;
 use self::observability::ObservabilityFactory;
@@ -59,6 +58,7 @@ use self::optional_adapters::{BrowserAdapterFactory, CuaAdapterFactory, LspFacto
 use self::orchestration::OrchestrationFactory;
 use self::plan_todo::PlanTodoFactory;
 use self::skills_workflows::SkillsRulesFactory;
+use self::tools_workspace::{PtcWasmFactory, WorkspaceToolsFactory};
 use self::workflows::WorkflowsFactory;
 
 // ---------------------------------------------------------------------------
@@ -369,6 +369,8 @@ mod cloud_hardening_tests;
 #[cfg(test)]
 mod cross_plugin_tenant_tests;
 #[cfg(test)]
+mod mcp_vault_secrets_tests;
+#[cfg(test)]
 mod session_concurrency_tests;
 #[cfg(test)]
 mod session_delete_race_tests;
@@ -380,3 +382,7 @@ mod session_plugin_toctou_tests;
 mod session_subagent_approval_race_tests;
 #[cfg(test)]
 mod session_wire_fork_race_tests;
+#[cfg(test)]
+mod ssrf_guard_tests;
+#[cfg(test)]
+mod ssrf_regression_tests;

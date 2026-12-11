@@ -16,6 +16,7 @@ mod cli;
 mod mock_model;
 mod plugins;
 mod wiring;
+mod wiring_llm;
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -50,9 +51,10 @@ use crate::plugins::{
     PackagedPluginsInput, SqliteScopedStorageAdapter, VaultScopedSecretAdapter,
 };
 use crate::wiring::{
-    build_local_embedder, build_model_from_settings_with_catalog, load_runtime_profile,
-    maybe_connect_neo4j, resolve_initial_model_with_catalog, ModelBuildContext,
-    SqliteAttachmentAdapter, SqliteAuditAdapter, SqliteScheduleAdapter, SqliteStateAdapter,
+    build_local_embedder, build_model_from_settings_with_catalog, llm_allow_loopback_for_profile,
+    load_runtime_profile, maybe_connect_neo4j, resolve_initial_model_with_catalog,
+    InitialModelSelection, ModelBuildContext, SqliteAttachmentAdapter, SqliteAuditAdapter,
+    SqliteScheduleAdapter, SqliteStateAdapter,
 };
 
 type StorageBundle = (
@@ -116,41 +118,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get("llm")
         .and_then(|v| v.get("base_url"))
         .and_then(Value::as_str)
+        .map(str::trim)
         .unwrap_or("")
         .to_string();
-    let (provider_name, model_name, model_port, enable_llm_intel) =
-        if let Some(llm_val) = legacy.get("llm") {
-            let prov = llm_val
-                .get("provider")
-                .and_then(Value::as_str)
-                .unwrap_or("local");
-            let mdl = llm_val.get("model").and_then(Value::as_str).unwrap_or("");
-            build_model_from_settings_with_catalog(
-                prov,
-                mdl,
-                Some(&saved_base_url),
-                None,
-                ModelBuildContext {
-                    vault: vault.as_deref(),
-                    image_resolver: Some(Arc::clone(&image_resolver)),
-                    audit_log: None,
-                    catalog: &boot_catalog,
+    let llm_allow_loopback = llm_allow_loopback_for_profile(cli.profile.as_str());
+    let InitialModelSelection {
+        provider: provider_name,
+        model: model_name,
+        base_url: initial_base_url,
+        port: model_port,
+        enable_llm_intel,
+    } = if let Some(llm_val) = legacy.get("llm") {
+        let prov = llm_val
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("local");
+        let mdl = llm_val.get("model").and_then(Value::as_str).unwrap_or("");
+        match build_model_from_settings_with_catalog(
+            prov,
+            mdl,
+            Some(&saved_base_url),
+            None,
+            ModelBuildContext {
+                vault: vault.as_deref(),
+                image_resolver: Some(Arc::clone(&image_resolver)),
+                audit_log: None,
+                catalog: &boot_catalog,
+                allow_loopback: llm_allow_loopback,
+            },
+        ) {
+            Ok((provider, model, port, enable_llm_intel)) => InitialModelSelection {
+                base_url: if matches!(provider.as_str(), "local" | "auto") {
+                    String::new()
+                } else {
+                    saved_base_url.clone()
                 },
-            )
-            .unwrap_or_else(|_| {
-                resolve_initial_model_with_catalog(
-                    vault.as_deref(),
-                    Some(Arc::clone(&image_resolver)),
-                    &boot_catalog,
-                )
-            })
-        } else {
-            resolve_initial_model_with_catalog(
+                provider,
+                model,
+                port,
+                enable_llm_intel,
+            },
+            Err(_) => resolve_initial_model_with_catalog(
                 vault.as_deref(),
                 Some(Arc::clone(&image_resolver)),
                 &boot_catalog,
-            )
-        };
+                llm_allow_loopback,
+            ),
+        }
+    } else {
+        resolve_initial_model_with_catalog(
+            vault.as_deref(),
+            Some(Arc::clone(&image_resolver)),
+            &boot_catalog,
+            llm_allow_loopback,
+        )
+    };
 
     let model_slot = SharedModelSlot {
         inner: Arc::new(RwLock::new((
@@ -286,7 +308,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             memories,
             graph,
             vectors: Some(Arc::new(sqlite.vectors())),
-            embedder: Some(build_local_embedder()),
+            embedder: Some(build_local_embedder(llm_allow_loopback)),
             vault,
             image_resolver: Some(image_resolver),
             state_persistence: Arc::new(SqliteStateAdapter(state_store)),
@@ -294,7 +316,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ws_registry: ws_registry.clone(),
             default_provider: provider_name,
             default_model: model_name,
-            default_base_url: saved_base_url,
+            default_base_url: initial_base_url,
             default_permission_preset: initial_perm_preset.as_str().to_string(),
             default_sandbox_backend: initial_sandbox_backend,
             default_allow_network: initial_allow_network,

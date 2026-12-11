@@ -1,0 +1,23 @@
+[package]
+name = "agistack-net-guard"
+description = "Shared SSRF-safe HTTP/WebSocket client with IPv4/IPv6/mapped-IP validation, fail-closed DNS pinning, redirect blocking, and bounded streaming reads."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+ws = ["dep:tokio-tungstenite"]
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite = { version = "0.24", optional = true, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
+url = "2"
+
+[dev-dependencies]
+futures.workspace = true

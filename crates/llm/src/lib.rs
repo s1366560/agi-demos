@@ -10,6 +10,7 @@ pub mod broker;
 pub mod config;
 pub mod embeddings;
 pub mod error;
+pub(crate) mod http_guard;
 pub mod models_dev;
 pub mod openai;
 pub mod sse;

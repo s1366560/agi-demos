@@ -4,6 +4,7 @@
 pub mod http_ws;
 pub mod manager;
 pub mod protocol;
+pub mod secret_store;
 pub mod stdio;
 
 pub use http_ws::{StreamableHttpMcpClient, WebSocketMcpClient};
@@ -12,4 +13,5 @@ pub use protocol::{
     parse_namespaced_tool, McpError, McpServerConfig, McpToolInfo, McpTransportConfig,
     MCP_PROTOCOL_VERSION,
 };
+pub use secret_store::{InMemoryMcpSecretStore, McpSecretStore};
 pub use stdio::StdioMcpClient;

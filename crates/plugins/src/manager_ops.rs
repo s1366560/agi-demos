@@ -295,20 +295,21 @@ impl PluginManager {
                     message: "embedded curated catalog ready".into(),
                 }),
                 MarketIndexKind::DshV1 | MarketIndexKind::DshHubApi => {
-                    let res = reqwest::Client::builder()
-                        .timeout(std::time::Duration::from_secs(4))
-                        .build()
-                        .ok();
-                    let (ok, message) = if let Some(client) = res {
-                        match client.get(&idx.url).send().await {
+                    let policy = agistack_net_guard::NetGuardPolicy::strict()
+                        .with_timeout(std::time::Duration::from_secs(4))
+                        .with_connect_timeout(std::time::Duration::from_secs(4))
+                        .with_max_response_bytes(64 * 1024)
+                        .with_user_agent(format!("agistack-plugins/{}", env!("CARGO_PKG_VERSION")));
+                    let guard = agistack_net_guard::ValidatedHttpClient::new(policy);
+                    let (ok, message) = match guard.prepare_url(&idx.url).await {
+                        Ok((client, url)) => match client.get(url).send().await {
                             Ok(resp) if resp.status().is_success() => {
                                 (true, format!("HTTP {}", resp.status().as_u16()))
                             }
                             Ok(resp) => (false, format!("HTTP {}", resp.status().as_u16())),
                             Err(err) => (false, format!("unreachable: {err}")),
-                        }
-                    } else {
-                        (false, "http client unavailable".into())
+                        },
+                        Err(err) => (false, err.to_string()),
                     };
                     index_checks.push(IndexHealthCheck {
                         id: idx.id,

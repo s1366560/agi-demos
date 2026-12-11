@@ -14,6 +14,15 @@ use agistack_vault_auth::{verify_session_token, TenantUserStore};
 use axum::extract::ws::WebSocket;
 use futures::future::BoxFuture;
 
+use crate::ws_ticket::WsTicketStore;
+
+/// Result of authenticating a WebSocket upgrade request via one-time `?ticket=` or headers.
+pub enum WsAuthOutcome {
+    Authenticated(PrincipalContext),
+    InvalidTicket,
+    Unauthenticated,
+}
+
 pub type PluginWsHandler = Arc<
     dyn Fn(WebSocket, BTreeMap<String, String>, PrincipalContext) -> BoxFuture<'static, ()>
         + Send
@@ -124,6 +133,7 @@ pub struct ApiState {
     pub plugin_manager: Arc<PluginManager>,
     pub identity: Arc<TenantUserStore>,
     pub ws_registry: HostWsRegistry,
+    pub ws_tickets: WsTicketStore,
     /// Required bearer/IPC token for desktop mode (`--profile desktop`).
     pub ipc_secret: Option<String>,
     /// When true in cloud mode, enforces signed HMAC session tokens or `as_sk_` API keys.
@@ -166,6 +176,7 @@ impl ApiState {
             plugin_manager,
             identity,
             ws_registry: HostWsRegistry::new(),
+            ws_tickets: WsTicketStore::new(),
             ipc_secret: None,
             require_auth: false,
             jwt_secret: ephemeral_csprng_secret(),
@@ -175,6 +186,11 @@ impl ApiState {
 
     pub fn with_ws_registry(mut self, ws_registry: HostWsRegistry) -> Self {
         self.ws_registry = ws_registry;
+        self
+    }
+
+    pub fn with_ws_tickets(mut self, ws_tickets: WsTicketStore) -> Self {
+        self.ws_tickets = ws_tickets;
         self
     }
 
@@ -199,13 +215,14 @@ impl ApiState {
     }
 
     /// Resolve authenticated [`PrincipalContext`] from Desktop IPC secret, Cloud JWT,
-    /// or `as_sk_` API key (failing closed when credentials are required and invalid).
+    /// or `as_sk_` API key headers (failing closed when credentials are required and invalid).
+    ///
+    /// Long-lived credentials are NEVER accepted in URL query parameters.
     pub fn resolve_principal(
         &self,
         auth_header: Option<&str>,
         ipc_header: Option<&str>,
         api_key_header: Option<&str>,
-        query_token: Option<&str>,
         path: &str,
     ) -> Option<PrincipalContext> {
         let bearer = auth_header
@@ -217,9 +234,6 @@ impl ApiState {
             let valid = bearer.is_some_and(|v| constant_time_str_eq(v, expected))
                 || ipc_header
                     .map(str::trim)
-                    .is_some_and(|v| constant_time_str_eq(v, expected))
-                || query_token
-                    .map(str::trim)
                     .is_some_and(|v| constant_time_str_eq(v, expected));
             return if valid {
                 Some(PrincipalContext::local_desktop())
@@ -228,10 +242,9 @@ impl ApiState {
             };
         }
 
-        // 2. Attempt explicit token resolution whenever a credential is presented.
+        // 2. Attempt explicit token resolution whenever a credential header is presented.
         let candidate = bearer
             .or_else(|| api_key_header.map(str::trim))
-            .or_else(|| query_token.map(str::trim))
             .filter(|t| !t.is_empty());
 
         if let Some(token) = candidate {
@@ -296,5 +309,31 @@ impl ApiState {
 
         // 4. Local/dev unauthenticated default falls back to local owner principal.
         Some(PrincipalContext::local_desktop())
+    }
+
+    /// Resolve a WebSocket upgrade principal from a single-use `?ticket=` query parameter
+    /// or standard auth headers.
+    ///
+    /// Fail-closed: if `?ticket=` is present and empty, unknown, expired, or replayed,
+    /// ALWAYS returns [`WsAuthOutcome::InvalidTicket`] without falling back to headers,
+    /// `require_auth == false`, or local desktop defaults.
+    pub fn resolve_ws_principal(
+        &self,
+        auth_header: Option<&str>,
+        ipc_header: Option<&str>,
+        api_key_header: Option<&str>,
+        query_ticket: Option<&str>,
+        path: &str,
+    ) -> WsAuthOutcome {
+        if let Some(raw_ticket) = query_ticket {
+            return match self.ws_tickets.consume(raw_ticket.trim()) {
+                Some(principal) => WsAuthOutcome::Authenticated(principal),
+                None => WsAuthOutcome::InvalidTicket,
+            };
+        }
+        match self.resolve_principal(auth_header, ipc_header, api_key_header, path) {
+            Some(principal) => WsAuthOutcome::Authenticated(principal),
+            None => WsAuthOutcome::Unauthenticated,
+        }
     }
 }

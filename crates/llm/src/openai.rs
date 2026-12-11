@@ -8,7 +8,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use agistack_core::agent::loop_driver::{
     LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
@@ -19,32 +18,28 @@ use agistack_core::agent::session::{
 };
 use agistack_core::ports::{CoreError, CoreResult};
 use agistack_core::tool_definition::ToolDefinition;
+use agistack_net_guard::{read_response_json_strict, validate_url_static, ValidatedHttpClient};
 use async_trait::async_trait;
 use futures::StreamExt;
 use serde_json::{json, Value};
 
-use crate::config::{
-    ImageBlobResolver, LlmProviderConfig, ProviderKind, DEFAULT_CONNECT_TIMEOUT_SECS,
-};
+use crate::config::{ImageBlobResolver, LlmProviderConfig, ProviderKind};
 use crate::error::{
     aborted_error, classify_http_error, empty_response_error, stream_idle_timeout_error,
 };
+use crate::http_guard::{probe_policy, read_error_snippet, stream_policy, LLM_MODELS_MAX_BYTES};
 use crate::sse::SseParser;
 
 pub struct OpenAiCompatibleClient {
-    http: reqwest::Client,
     config: LlmProviderConfig,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
 }
 
 impl OpenAiCompatibleClient {
     pub fn new(config: LlmProviderConfig) -> CoreResult<Self> {
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
-            .build()
-            .map_err(|e| CoreError::Llm(format!("failed to build HTTP client: {e}")))?;
+        validate_url_static(&config.base_url, &stream_policy(config.allow_loopback))
+            .map_err(|e| CoreError::Llm(e.to_string()))?;
         Ok(Self {
-            http,
             config,
             image_resolver: None,
         })
@@ -63,7 +58,11 @@ impl OpenAiCompatibleClient {
     pub async fn list_models(&self) -> CoreResult<Vec<String>> {
         let base = self.config.base_url.trim_end_matches('/');
         let url = format!("{base}/models");
-        let mut req = self.http.get(&url).timeout(Duration::from_secs(8));
+        let (http, parsed) = ValidatedHttpClient::new(probe_policy(self.config.allow_loopback))
+            .prepare_url(&url)
+            .await
+            .map_err(|e| CoreError::Llm(e.to_string()))?;
+        let mut req = http.get(parsed);
         if !self.config.api_key.trim().is_empty() {
             req = req.bearer_auth(&self.config.api_key);
         }
@@ -76,11 +75,10 @@ impl OpenAiCompatibleClient {
             .map_err(|e| CoreError::Llm(format!("model probe failed: {e}")))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = read_error_snippet(resp).await;
             return Err(classify_http_error(status, &err_body));
         }
-        let body: Value = resp
-            .json()
+        let body: Value = read_response_json_strict(resp, LLM_MODELS_MAX_BYTES)
             .await
             .map_err(|e| CoreError::Llm(format!("invalid /models json: {e}")))?;
         let mut models = Vec::new();
@@ -499,7 +497,12 @@ impl SurfaceModelPort for OpenAiCompatibleClient {
         let url = self.endpoint_url();
         let body = self.build_chat_request_body(request);
 
-        let mut req_builder = self.http.post(&url).json(&body);
+        let (http, parsed) = ValidatedHttpClient::new(stream_policy(self.config.allow_loopback))
+            .prepare_streaming_url(&url)
+            .await
+            .map_err(|e| CoreError::Llm(e.to_string()))?;
+
+        let mut req_builder = http.post(parsed).json(&body);
         if !self.config.api_key.trim().is_empty() {
             req_builder = req_builder.bearer_auth(&self.config.api_key);
         }
@@ -515,7 +518,7 @@ impl SurfaceModelPort for OpenAiCompatibleClient {
 
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = read_error_snippet(resp).await;
             return Err(classify_http_error(status, &err_body));
         }
 
@@ -579,7 +582,8 @@ mod tests {
 
     #[test]
     fn openai_hydrates_local_image_blob_and_supports_ollama_config() {
-        let cfg = LlmProviderConfig::ollama(Some("http://127.0.0.1:11434/v1"), "qwen2.5-vl");
+        let cfg = LlmProviderConfig::ollama(Some("http://127.0.0.1:11434/v1"), "qwen2.5-vl")
+            .with_allow_loopback(true);
         assert!(cfg.api_key.is_empty());
         let client = OpenAiCompatibleClient::new(cfg)
             .unwrap()
@@ -716,5 +720,37 @@ mod tests {
                 delta: "{\"path\":\"Cargo.toml\"}".into(),
             }
         );
+    }
+
+    #[test]
+    fn openai_client_enforces_ssrf_policy_and_loopback_toggle() {
+        for blocked in [
+            "http://127.0.0.1:11434/v1",
+            "http://localhost:11434/v1",
+            "http://169.254.169.254/v1",
+            "http://10.0.0.1/v1",
+            "http://100.64.0.1/v1",
+            "http://[::ffff:169.254.169.254]/v1",
+        ] {
+            let cfg = LlmProviderConfig::openai_compatible(blocked, "k", "m");
+            let err = OpenAiCompatibleClient::new(cfg).err().unwrap().to_string();
+            assert!(
+                err.contains("SSRF_DENIED"),
+                "expected SSRF_DENIED for {blocked}, got {err}"
+            );
+        }
+
+        let loopback_ok = LlmProviderConfig::ollama(Some("http://127.0.0.1:11434/v1"), "llama3.2")
+            .with_allow_loopback(true);
+        assert!(OpenAiCompatibleClient::new(loopback_ok).is_ok());
+
+        let metadata_still_blocked =
+            LlmProviderConfig::openai_compatible("http://169.254.169.254/v1", "k", "m")
+                .with_allow_loopback(true);
+        let err = OpenAiCompatibleClient::new(metadata_still_blocked)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("SSRF_DENIED"));
     }
 }

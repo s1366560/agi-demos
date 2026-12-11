@@ -13,6 +13,10 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 pub enum McpError {
     #[error("MCP transport disconnected: {0}")]
     Disconnected(String),
+    #[error("{0}")]
+    SsrfDenied(String),
+    #[error("MCP secret store error: {0}")]
+    SecretStore(String),
     #[error("MCP request timed out after {0}ms")]
     TimedOut(u64),
     #[error("MCP protocol error ({code}): {message}")]
@@ -27,7 +31,7 @@ pub enum McpError {
     Io(#[from] std::io::Error),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "transport", rename_all = "snake_case")]
 pub enum McpTransportConfig {
     Stdio {
@@ -53,6 +57,49 @@ pub enum McpTransportConfig {
     },
 }
 
+impl std::fmt::Debug for McpTransportConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                let redacted_env: BTreeMap<&str, &str> =
+                    env.keys().map(|k| (k.as_str(), "[REDACTED]")).collect();
+                f.debug_struct("Stdio")
+                    .field("command", command)
+                    .field("args", args)
+                    .field("env", &redacted_env)
+                    .field("cwd", cwd)
+                    .finish()
+            }
+            Self::StreamableHttp {
+                url,
+                bearer_token,
+                headers,
+            } => {
+                let redacted_token = bearer_token.as_ref().map(|_| "[REDACTED]");
+                let redacted_headers: BTreeMap<&str, &str> =
+                    headers.keys().map(|k| (k.as_str(), "[REDACTED]")).collect();
+                f.debug_struct("StreamableHttp")
+                    .field("url", url)
+                    .field("bearer_token", &redacted_token)
+                    .field("headers", &redacted_headers)
+                    .finish()
+            }
+            Self::WebSocket { url, bearer_token } => {
+                let redacted_token = bearer_token.as_ref().map(|_| "[REDACTED]");
+                f.debug_struct("WebSocket")
+                    .field("url", url)
+                    .field("bearer_token", &redacted_token)
+                    .finish()
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerConfig {
     pub name: String,
@@ -61,6 +108,37 @@ pub struct McpServerConfig {
     pub call_timeout_ms: u64,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+}
+
+impl McpServerConfig {
+    /// Return a copy with all secret material (`bearer_token`, `env`, `headers`) stripped.
+    pub fn redacted(&self) -> Self {
+        let transport = match &self.transport {
+            McpTransportConfig::Stdio {
+                command, args, cwd, ..
+            } => McpTransportConfig::Stdio {
+                command: command.clone(),
+                args: args.clone(),
+                env: BTreeMap::new(),
+                cwd: cwd.clone(),
+            },
+            McpTransportConfig::StreamableHttp { url, .. } => McpTransportConfig::StreamableHttp {
+                url: url.clone(),
+                bearer_token: None,
+                headers: BTreeMap::new(),
+            },
+            McpTransportConfig::WebSocket { url, .. } => McpTransportConfig::WebSocket {
+                url: url.clone(),
+                bearer_token: None,
+            },
+        };
+        Self {
+            name: self.name.clone(),
+            transport,
+            call_timeout_ms: self.call_timeout_ms,
+            enabled: self.enabled,
+        }
+    }
 }
 
 fn default_call_timeout_ms() -> u64 {

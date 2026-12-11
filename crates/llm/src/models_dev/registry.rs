@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use agistack_net_guard::{
+    read_response_text_strict, validate_url_static, NetGuardPolicy, ValidatedHttpClient,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::config::DEFAULT_CONNECT_TIMEOUT_SECS;
@@ -14,6 +17,7 @@ use super::{
 };
 
 const MODELS_DEV_FETCH_TIMEOUT_SECS: u64 = 20;
+const MODELS_DEV_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelsDevSyncStatus {
@@ -44,7 +48,7 @@ struct RegistryState {
 
 /// Live + disk-cached + offline-fallback `models.dev` catalog registry.
 pub struct ModelsDevRegistry {
-    http: reqwest::Client,
+    allow_loopback: bool,
     cache_path: Option<PathBuf>,
     state: RwLock<RegistryState>,
 }
@@ -74,15 +78,8 @@ impl ModelsDevRegistry {
             })
             .unwrap_or_else(|| (ModelsDevCatalog::builtin(), "builtin".to_string(), None));
 
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
-            .timeout(Duration::from_secs(MODELS_DEV_FETCH_TIMEOUT_SECS))
-            .user_agent(concat!("agistack-llm/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-
         Self {
-            http,
+            allow_loopback: false,
             cache_path,
             state: RwLock::new(RegistryState {
                 catalog,
@@ -92,6 +89,11 @@ impl ModelsDevRegistry {
                 last_error: None,
             }),
         }
+    }
+
+    pub fn with_allow_loopback(mut self, allow: bool) -> Self {
+        self.allow_loopback = allow;
+        self
     }
 
     pub fn builtin_only() -> Self {
@@ -112,14 +114,31 @@ impl ModelsDevRegistry {
             .unwrap_or_else(|_| DEFAULT_MODELS_DEV_BASE_URL.to_string())
     }
 
-    pub fn set_base_url(&self, base_url: &str) {
+    fn net_guard_policy(&self) -> NetGuardPolicy {
+        NetGuardPolicy::strict()
+            .with_allow_loopback(self.allow_loopback)
+            .with_connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
+            .with_timeout(Duration::from_secs(MODELS_DEV_FETCH_TIMEOUT_SECS))
+            .with_max_response_bytes(MODELS_DEV_MAX_RESPONSE_BYTES)
+            .with_user_agent(concat!("agistack-llm/", env!("CARGO_PKG_VERSION")))
+    }
+
+    /// Validate `base_url` statically against this registry's `NetGuardPolicy` before
+    /// updating the stored URL so SSRF-blocked or malformed URLs can never poison state.
+    pub fn try_set_base_url(&self, base_url: &str) -> Result<(), String> {
         let clean = base_url.trim().trim_end_matches('/');
         if clean.is_empty() {
-            return;
+            return Err("base_url must not be empty".to_string());
         }
+        validate_url_static(clean, &self.net_guard_policy()).map_err(|e| e.to_string())?;
         if let Ok(mut g) = self.state.write() {
             g.base_url = clean.to_string();
         }
+        Ok(())
+    }
+
+    pub fn set_base_url(&self, base_url: &str) {
+        let _ = self.try_set_base_url(base_url);
     }
 
     pub fn status(&self) -> ModelsDevSyncStatus {
@@ -165,8 +184,34 @@ impl ModelsDevRegistry {
     /// to `api.json?type=all` + `models.json?type=all`), atomically persist to disk cache,
     /// and hot-swap the active catalog.
     pub async fn refresh(&self) -> Result<ModelsDevSyncStatus, String> {
-        let base_url = self.base_url();
-        let fetched = self.fetch_remote_catalog(&base_url).await;
+        self.refresh_with_base_url(None).await
+    }
+
+    /// Fetch latest metadata from `candidate_base_url` (or the current `base_url` when `None`),
+    /// validating against `NetGuardPolicy` and committing `base_url` ONLY after the guarded
+    /// request and catalog parse succeed.
+    pub async fn refresh_with_base_url(
+        &self,
+        candidate_base_url: Option<&str>,
+    ) -> Result<ModelsDevSyncStatus, String> {
+        let target_base_url = match candidate_base_url
+            .map(|s| s.trim().trim_end_matches('/'))
+            .filter(|s| !s.is_empty())
+        {
+            Some(clean) => {
+                if let Err(err) = validate_url_static(clean, &self.net_guard_policy()) {
+                    let msg = format!("failed to fetch {clean}: {err}");
+                    if let Ok(mut g) = self.state.write() {
+                        g.last_error = Some(msg.clone());
+                    }
+                    return Err(msg);
+                }
+                clean.to_string()
+            }
+            None => self.base_url(),
+        };
+
+        let fetched = self.fetch_remote_catalog(&target_base_url).await;
 
         match fetched {
             Ok(catalog) => {
@@ -174,7 +219,7 @@ impl ModelsDevRegistry {
                 if let Some(path) = &self.cache_path {
                     let envelope = CachedCatalogEnvelope {
                         synced_at_ms: now_ms,
-                        base_url: base_url.clone(),
+                        base_url: target_base_url.clone(),
                         catalog: catalog.clone(),
                     };
                     if let Err(err) = save_cached_catalog(path, &envelope) {
@@ -182,6 +227,7 @@ impl ModelsDevRegistry {
                     }
                 }
                 if let Ok(mut g) = self.state.write() {
+                    g.base_url = target_base_url;
                     g.catalog = Arc::new(catalog);
                     g.source = "live".to_string();
                     g.synced_at_ms = Some(now_ms);
@@ -209,10 +255,14 @@ impl ModelsDevRegistry {
 
         // 1. Prefer combined catalog.json?type=all (providers + canonical models in 1 request).
         let catalog_url = format!("{base}{MODELS_DEV_CATALOG_PATH}");
-        if let Ok(text) = self.fetch_text(&catalog_url).await {
-            if let Ok(parsed) = ModelsDevCatalog::from_json_str(&text) {
-                return Ok(parsed);
+        match self.fetch_text(&catalog_url).await {
+            Ok(text) => {
+                if let Ok(parsed) = ModelsDevCatalog::from_json_str(&text) {
+                    return Ok(parsed);
+                }
             }
+            Err(err) if err.contains("SSRF_DENIED") => return Err(err),
+            Err(_) => {}
         }
 
         // 2. Fall back to api.json?type=all (plus best-effort models.json?type=all).
@@ -229,9 +279,12 @@ impl ModelsDevRegistry {
     }
 
     async fn fetch_text(&self, url: &str) -> Result<String, String> {
-        let resp = self
-            .http
-            .get(url)
+        let (http, parsed) = ValidatedHttpClient::new(self.net_guard_policy())
+            .prepare_url(url)
+            .await
+            .map_err(|e| format!("failed to fetch {url}: {e}"))?;
+        let resp = http
+            .get(parsed)
             .send()
             .await
             .map_err(|e| format!("failed to fetch {url}: {e}"))?;
@@ -239,7 +292,7 @@ impl ModelsDevRegistry {
         if !status.is_success() {
             return Err(format!("GET {url} returned HTTP {}", status.as_u16()));
         }
-        resp.text()
+        read_response_text_strict(resp, MODELS_DEV_MAX_RESPONSE_BYTES)
             .await
             .map_err(|e| format!("failed to read body from {url}: {e}"))
     }
@@ -543,7 +596,8 @@ mod tests {
         let cache_file = tmp_dir.join("models_dev_catalog.json");
         let base_url = format!("http://{addr}");
 
-        let registry = ModelsDevRegistry::new(Some(cache_file.clone()), Some(base_url.clone()));
+        let registry = ModelsDevRegistry::new(Some(cache_file.clone()), Some(base_url.clone()))
+            .with_allow_loopback(true);
         assert_eq!(registry.status().source, "builtin");
 
         let status = registry.refresh().await.unwrap();
@@ -560,11 +614,60 @@ mod tests {
         assert_eq!(resolved.config.default_max_tokens, Some(16_384));
 
         // Reloading a fresh registry from disk cache should immediately serve `acme-ai`.
-        let reloaded = ModelsDevRegistry::new(Some(cache_file.clone()), Some(base_url));
+        let reloaded = ModelsDevRegistry::new(Some(cache_file.clone()), Some(base_url))
+            .with_allow_loopback(true);
         assert_eq!(reloaded.status().source, "cache");
         assert!(reloaded.snapshot().provider("acme-ai").is_some());
 
         server.abort();
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn registry_blocks_loopback_and_metadata_ssrf_by_default() {
+        for bad in [
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.1/catalog.json",
+            "http://[::ffff:127.0.0.1]:8080",
+        ] {
+            let reg = ModelsDevRegistry::new(None, Some(bad.to_string()));
+            let err = reg.refresh().await.unwrap_err();
+            assert!(
+                err.contains("SSRF_DENIED"),
+                "expected SSRF_DENIED for {bad}, got {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_with_base_url_and_try_set_base_url_never_poison_stored_url_on_failure() {
+        let reg = ModelsDevRegistry::new(None, Some(DEFAULT_MODELS_DEV_BASE_URL.to_string()));
+        for bad in [
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://169.254.169.254",
+            "file:///etc/passwd",
+        ] {
+            let set_err = reg.try_set_base_url(bad).unwrap_err();
+            assert!(
+                set_err.contains("SSRF_DENIED"),
+                "try_set_base_url must reject {bad} with SSRF_DENIED, got {set_err}"
+            );
+            reg.set_base_url(bad);
+            assert_eq!(reg.base_url(), DEFAULT_MODELS_DEV_BASE_URL);
+
+            let ref_err = reg.refresh_with_base_url(Some(bad)).await.unwrap_err();
+            assert!(
+                ref_err.contains("SSRF_DENIED"),
+                "refresh_with_base_url must reject {bad} with SSRF_DENIED, got {ref_err}"
+            );
+            assert_eq!(
+                reg.status().base_url,
+                DEFAULT_MODELS_DEV_BASE_URL,
+                "failed refresh_with_base_url({bad}) must not poison base_url"
+            );
+        }
     }
 }

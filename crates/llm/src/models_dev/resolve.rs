@@ -176,6 +176,7 @@ impl ModelsDevProvider {
             default_max_tokens,
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: endpoint.extra_headers,
+            allow_loopback: false,
         };
         if let Some(m) = &model_meta {
             if m.temperature == Some(false) {

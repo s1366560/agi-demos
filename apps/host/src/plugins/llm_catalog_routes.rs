@@ -35,6 +35,18 @@ fn require_cloud_superadmin(
     }
 }
 
+/// Extract the exact HTTP status code from a classified `CoreError::Llm` provider error
+/// (`PROVIDER_FAILURE: HTTP <status> ...`) so arbitrary upstream response bodies can never
+/// spoof a `404` or `405` missing-`/models` verdict.
+fn probe_error_http_status(err: &agistack_core::ports::CoreError) -> Option<u16> {
+    let agistack_core::ports::CoreError::Llm(msg) = err else {
+        return None;
+    };
+    let rest = msg.strip_prefix("PROVIDER_FAILURE: HTTP ")?;
+    let digits = rest.split_whitespace().next()?;
+    digits.parse::<u16>().ok()
+}
+
 pub fn register_llm_routes(
     host: &ScopedHostApi,
     deps: LlmRouteDeps,
@@ -85,6 +97,7 @@ pub fn register_llm_routes(
                                 image_resolver: d_c.image_resolver.clone(),
                                 audit_log: None,
                                 catalog: &catalog,
+                                allow_loopback: d_c.allow_loopback,
                             },
                         );
                         return match res {
@@ -114,6 +127,7 @@ pub fn register_llm_routes(
                         body.api_key.as_deref(),
                         d_c.vault.as_deref(),
                         &catalog,
+                        d_c.allow_loopback,
                     ) {
                         Ok(v) => v,
                         Err(e) => {
@@ -161,11 +175,10 @@ pub fn register_llm_routes(
                         }
                         Err(err) => {
                             let err_text = err.to_string();
-                            let lower = err_text.to_ascii_lowercase();
-                            let missing_models_route = lower.contains("404")
-                                || lower.contains("405")
-                                || lower.contains("not found");
-                            if missing_models_route && !catalog_models.is_empty() {
+                            let is_ssrf = err_text.contains("SSRF_DENIED");
+                            let missing_models_route =
+                                matches!(probe_error_http_status(&err), Some(404 | 405));
+                            if !is_ssrf && missing_models_route && !catalog_models.is_empty() {
                                 PluginHttpResponse::ok_json(&TestLlmResponse {
                                     ok: true,
                                     provider: prov_id.clone(),
@@ -483,18 +496,19 @@ pub fn register_llm_routes(
                     if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
                         return resp;
                     }
-                    if let Ok(body) = req.json_value() {
-                        if let Some(url) = body
-                            .get("base_url")
+                    let custom_url = req.json_value().ok().and_then(|body| {
+                        body.get("base_url")
                             .or_else(|| body.get("catalog_url"))
                             .and_then(Value::as_str)
-                        {
-                            if !url.trim().is_empty() {
-                                d_c.registry.set_base_url(url);
-                            }
-                        }
-                    }
-                    match d_c.registry.refresh().await {
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    });
+                    match d_c
+                        .registry
+                        .refresh_with_base_url(custom_url.as_deref())
+                        .await
+                    {
                         Ok(status) => PluginHttpResponse::ok_json(&sync_status_dto(status)),
                         Err(err) => PluginHttpResponse::json(
                             502,
@@ -540,23 +554,13 @@ pub fn register_llm_routes(
                         .map(str::trim)
                         .filter(|k| !k.is_empty() && *k != "[REDACTED]");
 
-                    let mut key_saved = false;
-                    if let Some(key) = fresh_key {
-                        if !matches!(canonical.as_str(), "local" | "ollama" | "auto") {
-                            let Some(vault) = d_c.vault.as_deref() else {
-                                return PluginHttpResponse::error(
-                                    500,
-                                    "encrypted credential vault is unavailable",
-                                );
-                            };
-                            if let Err(err) = vault.put(&vault_key_for_provider(&canonical), key) {
-                                return PluginHttpResponse::error(
-                                    500,
-                                    format!("failed to persist API key to vault: {err}"),
-                                );
-                            }
-                            key_saved = true;
-                        }
+                    let needs_vault_save = fresh_key.is_some()
+                        && !matches!(canonical.as_str(), "local" | "ollama" | "auto");
+                    if needs_vault_save && d_c.vault.is_none() {
+                        return PluginHttpResponse::error(
+                            500,
+                            "encrypted credential vault is unavailable",
+                        );
                     }
 
                     let model_override = body.model.as_deref().unwrap_or("").trim();
@@ -577,11 +581,25 @@ pub fn register_llm_routes(
                                 image_resolver: d_c.image_resolver.clone(),
                                 audit_log: None,
                                 catalog: &catalog,
+                                allow_loopback: d_c.allow_loopback,
                             },
                         ) {
                             Ok(sel) => sel,
                             Err(err) => return PluginHttpResponse::error(400, err),
                         };
+
+                    let mut key_saved = false;
+                    if let (true, Some(key), Some(vault)) =
+                        (needs_vault_save, fresh_key, d_c.vault.as_deref())
+                    {
+                        if let Err(err) = vault.put(&vault_key_for_provider(&canonical), key) {
+                            return PluginHttpResponse::error(
+                                500,
+                                format!("failed to persist API key to vault: {err}"),
+                            );
+                        }
+                        key_saved = true;
+                    }
 
                     let prov_meta = catalog.provider(&resolved_provider);
                     let model_meta = prov_meta.and_then(|p| p.models.get(&resolved_model));

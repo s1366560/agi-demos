@@ -33,12 +33,13 @@ use crate::plugins::deliverables_team::{
     DeliverablesFactory, SubagentTeamFactory, DELIVERABLES_PLUGIN_ID as DELIV,
     TEAM_PLUGIN_ID as TEAM,
 };
-use crate::plugins::llm_and_tools::{SharedModelSlot, WorkspaceToolsFactory};
+use crate::plugins::llm_and_tools::SharedModelSlot;
 use crate::plugins::memory_observability::{MemoryGraphFactory, MEMORY_PLUGIN_ID as MEM};
 use crate::plugins::observability::{ObservabilityFactory, OBSERVABILITY_PLUGIN_ID as OBS};
 use crate::plugins::orchestration::{OrchestrationFactory, PLUGIN_ID as ORCH};
 use crate::plugins::plan_todo::{PlanTodoFactory, PLUGIN_ID as PLAN};
 use crate::plugins::skills_workflows::{SkillsRulesFactory, SKILLS_PLUGIN_ID as SKILLS};
+use crate::plugins::tools_workspace::WorkspaceToolsFactory;
 use crate::plugins::workflows::{WorkflowsFactory, WORKFLOWS_PLUGIN_ID as WF};
 use crate::plugins::SqliteScopedStorageAdapter;
 use crate::wiring::{SqliteScheduleAdapter, SqliteStateAdapter};

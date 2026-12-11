@@ -23,6 +23,7 @@ pub struct LlmRouteDeps {
     pub registry: Arc<ModelsDevRegistry>,
     pub vault: Option<Arc<ApplicationCredentialVault>>,
     pub image_resolver: Option<Arc<dyn ImageBlobResolver>>,
+    pub allow_loopback: bool,
 }
 
 pub fn sync_status_dto(status: ModelsDevSyncStatus) -> ModelsDevCatalogStatusDto {

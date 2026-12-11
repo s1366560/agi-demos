@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use agistack_net_guard::{
+    read_response_json_strict, validate_url_static, NetGuardPolicy, ValidatedHttpClient,
+};
 use agistack_runtime::PluginRuntimeKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +23,7 @@ use crate::builtin_catalog::{find_curated_plugin, official_curated_plugins};
 use crate::manifest::{sanitize_plugin_id, CompatibilityReport, CompatibilityStore, SemVer};
 
 const CACHE_TTL_SECS: u64 = 3600;
+const MARKET_MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -130,7 +134,6 @@ pub struct PluginMarketService {
     config_path: PathBuf,
     cache_dir: PathBuf,
     indexes: RwLock<Vec<MarketIndexConfig>>,
-    http: reqwest::Client,
 }
 
 impl PluginMarketService {
@@ -138,16 +141,10 @@ impl PluginMarketService {
         let config_path = profile_dir.join("market-indexes.json");
         let cache_dir = profile_dir.join("market-cache");
         let indexes = load_or_default_indexes(&config_path);
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .user_agent(format!("agistack-plugins/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             config_path,
             cache_dir,
             indexes: RwLock::new(indexes),
-            http,
         }
     }
 
@@ -443,18 +440,20 @@ impl PluginMarketService {
         &self,
         idx: &MarketIndexConfig,
     ) -> Result<Vec<MarketPluginSummary>, String> {
-        validate_index_url(&idx.url)?;
-        let resp = self
-            .http
-            .get(&idx.url)
+        let policy = market_net_guard_policy();
+        let (client, url) = ValidatedHttpClient::new(policy)
+            .prepare_url(&idx.url)
+            .await
+            .map_err(|e| format!("fetch {}: {e}", idx.url))?;
+        let resp = client
+            .get(url)
             .send()
             .await
             .map_err(|e| format!("fetch {}: {e}", idx.url))?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {} from {}", resp.status(), idx.url));
         }
-        let payload: Value = resp
-            .json()
+        let payload: Value = read_response_json_strict(resp, MARKET_MAX_INDEX_BYTES)
             .await
             .map_err(|e| format!("decode JSON from {}: {e}", idx.url))?;
 
@@ -495,61 +494,19 @@ fn load_or_default_indexes(path: &Path) -> Vec<MarketIndexConfig> {
     vec![default_builtin_index()]
 }
 
-fn is_blocked_market_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => {
-            let [a, b, _, _] = v4.octets();
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || (a == 169 && b == 254)
-                || (a == 100 && (64..=127).contains(&b))
-        }
-        std::net::IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_blocked_market_ip(std::net::IpAddr::V4(v4));
-            }
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
-        }
-    }
+fn market_net_guard_policy() -> NetGuardPolicy {
+    NetGuardPolicy::strict()
+        .with_timeout(Duration::from_secs(10))
+        .with_connect_timeout(Duration::from_secs(5))
+        .with_max_response_bytes(MARKET_MAX_INDEX_BYTES)
+        .with_user_agent(format!("agistack-plugins/{}", env!("CARGO_PKG_VERSION")))
 }
 
 fn validate_index_url(url: &str) -> Result<(), String> {
-    let trimmed = url.trim();
-    let parsed = reqwest::Url::parse(trimmed)
-        .map_err(|e| format!("invalid market index URL '{url}': {e}"))?;
-    if !matches!(parsed.scheme(), "https" | "http") {
-        return Err(format!(
-            "market index URL must use http:// or https://: '{url}'"
-        ));
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| format!("market index URL missing host: '{url}'"))?;
-    let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    let lower = unbracketed.to_ascii_lowercase();
-    if lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".internal")
-        || lower == "metadata.google.internal"
-    {
-        return Err(format!(
-            "market index URL targets a blocked local or metadata host '{host}'"
-        ));
-    }
-    if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>() {
-        if is_blocked_market_ip(ip) {
-            return Err(format!(
-                "market index URL targets a blocked private or loopback IP '{ip}'"
-            ));
-        }
-    }
-    Ok(())
+    let policy = market_net_guard_policy();
+    validate_url_static(url, &policy)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 fn now_epoch_secs() -> u64 {
@@ -557,4 +514,50 @@ fn now_epoch_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn market_replace_and_fetch_block_ssrf_targets() {
+        let dir =
+            std::env::temp_dir().join(format!("agistack-market-ssrf-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let market = PluginMarketService::open(&dir);
+
+        for bad in [
+            "http://127.0.0.1:8000/index.json",
+            "http://localhost./index.json",
+            "http://[::1]:8000/index.json",
+            "http://[::ffff:127.0.0.1]:8000/index.json",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/index.json",
+            "http://100.64.0.1/index.json",
+            "http://metadata.google.internal/index.json",
+            "file:///etc/passwd",
+        ] {
+            let idx = MarketIndexConfig {
+                id: "evil".into(),
+                name: "Evil Index".into(),
+                url: bad.into(),
+                kind: MarketIndexKind::DshV1,
+                enabled: true,
+                priority: 10,
+            };
+            let err = market.replace_indexes(vec![idx.clone()]).unwrap_err();
+            assert!(
+                err.contains("SSRF_DENIED"),
+                "replace_indexes must reject {bad} with SSRF_DENIED, got {err}"
+            );
+            let fetch_err = market.fetch_remote_index(&idx).await.unwrap_err();
+            assert!(
+                fetch_err.contains("SSRF_DENIED"),
+                "fetch_remote_index must reject {bad} with SSRF_DENIED, got {fetch_err}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
