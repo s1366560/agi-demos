@@ -364,6 +364,27 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
     let (compat_cfg, _, _, _) =
         probe("openai_compatible", "m", Some(custom_url.as_str()), None).unwrap();
     assert!(compat_cfg.api_key.is_empty());
+
+    // openai_responses MUST NOT inject stored provider:openai_responses:api_key or
+    // provider:openai:api_key onto a custom non-canonical base_url during probe.
+    vault
+        .put("provider:openai_responses:api_key", "sk-responses-canary")
+        .unwrap();
+    let (resp_custom_cfg, _, _, _) = probe(
+        "openai_responses",
+        "gpt-4.1",
+        Some(custom_url.as_str()),
+        None,
+    )
+    .unwrap();
+    assert!(resp_custom_cfg.api_key.is_empty());
+    assert_eq!(
+        probe("openai_responses", "gpt-4.1", None, None)
+            .unwrap()
+            .0
+            .api_key,
+        "sk-responses-canary"
+    );
     let build_ctx = || ModelBuildContext {
         vault: Some(vault.as_ref()),
         image_resolver: None,

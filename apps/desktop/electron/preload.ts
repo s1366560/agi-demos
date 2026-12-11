@@ -5,6 +5,7 @@ export interface DesktopInfo {
   appVersion: string;
   hostUrl: string;
   profile: string;
+  safeMode?: boolean;
 }
 
 contextBridge.exposeInMainWorld('agistackDesktop', {

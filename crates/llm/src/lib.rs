@@ -13,6 +13,7 @@ pub mod error;
 pub(crate) mod http_guard;
 pub mod models_dev;
 pub mod openai;
+pub mod openai_responses;
 pub mod sse;
 
 use std::sync::Arc;
@@ -36,6 +37,9 @@ pub use models_dev::{
     DEFAULT_MODELS_DEV_BASE_URL,
 };
 pub use openai::{OpenAiCompatibleClient, OpenAiStreamAccumulator};
+pub use openai_responses::{
+    build_responses_request_body, OpenAiResponsesAccumulator, OpenAiResponsesClient,
+};
 pub use sse::{SseEvent, SseParser};
 
 /// Construct a concrete streaming `SurfaceModelPort` from `LlmProviderConfig`.
@@ -57,8 +61,14 @@ pub fn build_surface_model_with_media(
             }
             Ok(Arc::new(client))
         }
+        ProviderKind::OpenAiResponses => {
+            let mut client = OpenAiResponsesClient::new(config)?;
+            if let Some(resolver) = image_resolver {
+                client = client.with_image_resolver(resolver);
+            }
+            Ok(Arc::new(client))
+        }
         ProviderKind::OpenAi
-        | ProviderKind::OpenAiResponses
         | ProviderKind::DeepSeek
         | ProviderKind::Gemini
         | ProviderKind::Ollama
@@ -77,6 +87,10 @@ pub async fn probe_provider_models(config: &LlmProviderConfig) -> CoreResult<Vec
     match config.kind {
         ProviderKind::Anthropic => {
             let client = AnthropicClient::new(config.clone())?;
+            client.list_models().await
+        }
+        ProviderKind::OpenAiResponses => {
+            let client = OpenAiResponsesClient::new(config.clone())?;
             client.list_models().await
         }
         _ => {

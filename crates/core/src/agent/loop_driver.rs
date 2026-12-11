@@ -317,6 +317,13 @@ fn build_supervisor_transcript(
                         preview.chars().take(200).collect::<String>()
                     ),
                     ContentBlock::ImageRef { media_id, .. } => format!("[image:{media_id}]"),
+                    ContentBlock::Thinking { text, redacted, .. } => {
+                        if *redacted {
+                            "[redacted thinking]".to_string()
+                        } else {
+                            format!("[thinking] {}", text.chars().take(200).collect::<String>())
+                        }
+                    }
                 })
                 .collect();
             for tc in &msg.tool_calls {

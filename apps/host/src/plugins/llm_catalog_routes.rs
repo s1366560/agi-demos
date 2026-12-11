@@ -142,8 +142,13 @@ pub fn register_llm_routes(
                         }
                     };
 
+                    let lookup_id = if prov_id == "openai_responses" {
+                        "openai"
+                    } else {
+                        prov_id.as_str()
+                    };
                     let catalog_models: Vec<String> = catalog
-                        .provider(&prov_id)
+                        .provider(lookup_id)
                         .map(|p| {
                             let mut ids: Vec<String> = p
                                 .models
@@ -601,20 +606,33 @@ pub fn register_llm_routes(
                         key_saved = true;
                     }
 
-                    let prov_meta = catalog.provider(&resolved_provider);
+                    let is_responses = resolved_provider == "openai_responses";
+                    let prov_meta = catalog.provider(if is_responses {
+                        "openai"
+                    } else {
+                        resolved_provider.as_str()
+                    });
                     let model_meta = prov_meta.and_then(|p| p.models.get(&resolved_model));
-                    let provider_name = prov_meta
-                        .map(|p| p.display_name().to_string())
-                        .unwrap_or_else(|| resolved_provider.clone());
+                    let provider_name = if is_responses {
+                        "OpenAI Responses".to_string()
+                    } else {
+                        prov_meta
+                            .map(|p| p.display_name().to_string())
+                            .unwrap_or_else(|| resolved_provider.clone())
+                    };
                     let model_name = model_meta
                         .map(|m| m.display_name().to_string())
                         .unwrap_or_else(|| resolved_model.clone());
                     let effective_base_url = base_override
                         .map(str::to_string)
                         .or_else(|| {
-                            prov_meta
-                                .and_then(|p| p.resolve_endpoint(model_meta, None).ok())
-                                .map(|ep| ep.base_url)
+                            if is_responses {
+                                Some("https://api.openai.com/v1".to_string())
+                            } else {
+                                prov_meta
+                                    .and_then(|p| p.resolve_endpoint(model_meta, None).ok())
+                                    .map(|ep| ep.base_url)
+                            }
                         })
                         .unwrap_or_default();
 

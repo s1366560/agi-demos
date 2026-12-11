@@ -5,6 +5,7 @@ use agistack_api::contracts_llm::{
     ConfigureLlmProviderResponse, LlmRouterStatusDto, ModelsDevCanonicalModelDto,
     ModelsDevCatalogResponseDto, ModelsDevCatalogStatusDto, ModelsDevProviderDetailDto,
 };
+use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_llm::ModelsDevRegistry;
 use agistack_plugins::PluginManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
@@ -272,5 +273,108 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
     assert!(vault.get("provider:nova-cloud:api_key").unwrap().is_none());
 
     mock_server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn openai_responses_configure_status_and_test_roundtrip_on_desktop() {
+    let dir = std::env::temp_dir().join(format!(
+        "agistack-llm-responses-routes-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let registry = Arc::new(ModelsDevRegistry::new(Some(dir.clone()), None));
+    let vault = Arc::new(ApplicationCredentialVault::open(&dir).unwrap());
+    let slot = SharedModelSlot {
+        inner: Arc::new(RwLock::new((
+            "local".into(),
+            "echo".into(),
+            Arc::new(LocalEchoModel) as Arc<dyn SurfaceModelPort>,
+            false,
+        ))),
+    };
+
+    let kernel = HostKernel::new("desktop");
+    let pm = PluginManager::new(
+        "desktop",
+        &dir,
+        kernel.clone(),
+        Arc::new(WasmtimePtcRuntime::new()),
+    );
+    pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
+        slot,
+        registry,
+        Some(vault),
+        None,
+        "local".into(),
+        "echo".into(),
+        String::new(),
+    )));
+    pm.bootstrap_all(&["agistack.llm-router".to_string()]).await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_srv = tokio::spawn(async move {
+        let body = r#"{"data":[{"id":"gpt-4.1"},{"id":"o4-mini"}]}"#;
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let base_url = format!("http://{addr}/v1/responses");
+    let (st, raw_test) = call_plugin_route(
+        &kernel,
+        "POST",
+        "/test",
+        BTreeMap::new(),
+        Some(json!({
+            "provider": "openai_responses",
+            "model": "gpt-4.1",
+            "base_url": base_url,
+            "api_key": "sk-resp-local"
+        })),
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert_eq!(raw_test["ok"], json!(true), "test failed: {raw_test}");
+    assert_eq!(raw_test["provider"], "openai_responses");
+
+    let (st, raw_cfg) = call_plugin_route(
+        &kernel,
+        "POST",
+        "/configure",
+        BTreeMap::new(),
+        Some(json!({
+            "provider_id": "openai_responses",
+            "model": "gpt-4.1",
+            "base_url": base_url,
+            "api_key": "sk-resp-local",
+            "activate": true
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "configure failed: {raw_cfg}");
+    assert_eq!(raw_cfg["provider_id"], "openai_responses");
+    assert_eq!(raw_cfg["provider_name"], "OpenAI Responses");
+    assert_eq!(raw_cfg["model_id"], "gpt-4.1");
+
+    let (st, raw_status) =
+        call_plugin_route(&kernel, "GET", "/status", BTreeMap::new(), None).await;
+    assert_eq!(st, 200);
+    assert_eq!(raw_status["provider"], "openai_responses");
+    assert_eq!(raw_status["provider_name"], "OpenAI Responses");
+    assert_eq!(raw_status["model"], "gpt-4.1");
+    assert_eq!(raw_status["base_url"], base_url);
+
+    mock_srv.abort();
+    kernel.dispose().await;
     let _ = std::fs::remove_dir_all(&dir);
 }

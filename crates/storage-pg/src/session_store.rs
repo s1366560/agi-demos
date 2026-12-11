@@ -163,7 +163,7 @@ fn extract_search_text(payload: &SessionEventPayload) -> String {
         .filter_map(|b| match b {
             ContentBlock::Text { text } => Some(text.as_str()),
             ContentBlock::SpillPreview { preview, .. } => Some(preview.as_str()),
-            ContentBlock::ImageRef { .. } => None,
+            ContentBlock::ImageRef { .. } | ContentBlock::Thinking { .. } => None,
         })
         .collect::<Vec<_>>()
         .join("\n")

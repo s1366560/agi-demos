@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod fiber_bridge;
 pub mod log_store;
 pub mod manager;
+mod manager_bootstrap;
 mod manager_install;
 mod manager_ops;
 pub mod manifest;
@@ -28,6 +29,7 @@ pub use log_store::{
     PluginLogQuery, PluginLogStore,
 };
 pub use manager::PluginManager;
+pub use manager_bootstrap::PluginBootstrapOptions;
 pub use manifest::{
     current_host_platform, load_package_manifest, parse_manifest_value, read_package_asset,
     semver_matches_range, verify_package_entries, CompatibilityExemption, CompatibilityReport,

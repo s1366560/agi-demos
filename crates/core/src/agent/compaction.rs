@@ -238,6 +238,18 @@ pub async fn compact_balanced_region(
                     super::compaction_seam::ESTIMATED_IMAGE_TOKENS
                 }
             }
+            ContentBlock::Thinking {
+                text,
+                signature,
+                redacted,
+            } => {
+                let bytes = if *redacted && text.is_empty() {
+                    signature.as_deref().map_or(0, str::len)
+                } else {
+                    text.len()
+                };
+                (bytes as u64 / 4).max(1)
+            }
         })
         .sum();
     let summary_seq = session.next_seq() + 1;

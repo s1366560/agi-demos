@@ -469,12 +469,13 @@ fn extract_event_text(ev: &SessionEventEnvelope) -> Option<String> {
     };
     let joined = blocks
         .iter()
-        .map(|b| match b {
-            ContentBlock::Text { text } => text.clone(),
+        .filter_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.clone()),
             ContentBlock::SpillPreview {
                 spill_id, preview, ..
-            } => format!("[spill:{spill_id}] {preview}"),
-            ContentBlock::ImageRef { media_id, .. } => format!("[image:{media_id}]"),
+            } => Some(format!("[spill:{spill_id}] {preview}")),
+            ContentBlock::ImageRef { media_id, .. } => Some(format!("[image:{media_id}]")),
+            ContentBlock::Thinking { .. } => None,
         })
         .collect::<Vec<_>>()
         .join("\n");

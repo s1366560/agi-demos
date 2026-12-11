@@ -31,7 +31,7 @@ use agistack_core::ports::{GraphStore, MemoryRepository};
 use agistack_harness::acp::run_acp_stdio;
 use agistack_harness::{HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog};
 use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
-use agistack_plugins::PluginManager;
+use agistack_plugins::{PluginBootstrapOptions, PluginManager};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::HostKernel;
 use agistack_storage_pg::PgStore;
@@ -324,7 +324,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             initial_recent_workspaces,
         },
     );
-    plugin_manager.bootstrap_all(&profile_cfg.plugins).await;
+    if cli.disable_external_plugins {
+        tracing::warn!(
+            "Safe Mode active (--disable-external-plugins): external disk-installed plugins will not be activated on boot"
+        );
+    }
+    plugin_manager
+        .bootstrap_with_options(
+            &profile_cfg.plugins,
+            PluginBootstrapOptions {
+                disable_external_plugins: cli.disable_external_plugins,
+            },
+        )
+        .await;
 
     // 6. Serve selected runtime profile.
     match cli.profile {
@@ -424,6 +436,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "profile": cli.profile.as_str(),
                     "port": actual_addr.port(),
                     "url": format!("http://{}", actual_addr),
+                    "safe_mode": cli.disable_external_plugins,
                 })
             );
 

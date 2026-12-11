@@ -170,17 +170,28 @@ pub fn build_status_dto(deps: &LlmRouteDeps) -> LlmRouterStatusDto {
     let sync = deps.registry.status();
     let configured_providers = list_configured_providers(&catalog, deps.vault.as_deref());
 
-    let catalog_provider = catalog.provider(&provider);
+    let is_responses = provider == "openai_responses";
+    let catalog_provider = catalog.provider(if is_responses {
+        "openai"
+    } else {
+        provider.as_str()
+    });
     let catalog_model = catalog_provider.and_then(|p| p.models.get(&model));
-    let provider_name = catalog_provider
-        .map(|p| p.display_name().to_string())
-        .unwrap_or_else(|| provider.clone());
+    let provider_name = if is_responses {
+        "OpenAI Responses".to_string()
+    } else {
+        catalog_provider
+            .map(|p| p.display_name().to_string())
+            .unwrap_or_else(|| provider.clone())
+    };
     let logo_url = catalog_provider.map(|p| ModelsDevCatalog::logo_url(&sync.base_url, &p.id));
     let model_name = catalog_model
         .map(|m| m.display_name().to_string())
         .unwrap_or_else(|| model.clone());
     let resolved_base = if !base_url.trim().is_empty() {
         base_url
+    } else if is_responses {
+        "https://api.openai.com/v1".to_string()
     } else {
         catalog_provider
             .and_then(|p| p.resolve_endpoint(catalog_model, None).ok())

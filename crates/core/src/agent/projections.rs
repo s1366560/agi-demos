@@ -559,6 +559,13 @@ fn first_block_preview(blocks: &[ContentBlock]) -> String {
     match blocks.first() {
         Some(ContentBlock::Text { text }) => text.chars().take(120).collect(),
         Some(ContentBlock::SpillPreview { preview, .. }) => preview.chars().take(120).collect(),
+        Some(ContentBlock::Thinking { text, redacted, .. }) => {
+            if *redacted {
+                "[redacted thinking]".to_string()
+            } else {
+                text.chars().take(120).collect()
+            }
+        }
         Some(other) => serde_json::to_string(other)
             .unwrap_or_default()
             .chars()

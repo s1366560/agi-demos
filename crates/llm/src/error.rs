@@ -30,12 +30,18 @@ impl LlmErrorCode {
     }
 }
 
-/// Classify a provider HTTP status and response body into a canonical `CoreError::Llm`.
-pub fn classify_http_error(status: u16, body: &str) -> CoreError {
-    let lower = body.to_ascii_lowercase();
-    let code = if status == 401 || status == 403 {
+fn classify_error_code(status: Option<u16>, text: &str) -> LlmErrorCode {
+    let lower = text.to_ascii_lowercase();
+    if matches!(status, Some(401 | 403))
+        || lower.contains("invalid_api_key")
+        || lower.contains("authentication_error")
+        || lower.contains("unauthorized")
+    {
         LlmErrorCode::Authentication
-    } else if status == 429 {
+    } else if status == Some(429)
+        || lower.contains("rate_limit")
+        || lower.contains("insufficient_quota")
+    {
         LlmErrorCode::RateLimited
     } else if lower.contains("context_length_exceeded")
         || lower.contains("context_window_exceeded")
@@ -54,10 +60,30 @@ pub fn classify_http_error(status: u16, body: &str) -> CoreError {
         LlmErrorCode::ImageOffloadRequired
     } else {
         LlmErrorCode::ProviderFailure
-    };
+    }
+}
 
+/// Classify a provider HTTP status and response body into a canonical `CoreError::Llm`.
+pub fn classify_http_error(status: u16, body: &str) -> CoreError {
+    let code = classify_error_code(Some(status), body);
     let snippet: String = body.chars().take(400).collect();
     CoreError::Llm(format!("{}: HTTP {status} {snippet}", code.as_str()))
+}
+
+/// Classify a mid-stream SSE error payload (`response.failed` or `error`) into a canonical `CoreError::Llm`.
+pub fn classify_stream_error(code: Option<&str>, message: &str) -> CoreError {
+    let combined = match code.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) if !message.trim().is_empty() => format!("{c}: {}", message.trim()),
+        Some(c) => c.to_string(),
+        None => message.trim().to_string(),
+    };
+    let err_code = classify_error_code(None, &combined);
+    let detail: String = if combined.is_empty() {
+        "stream failed without details".to_string()
+    } else {
+        combined.chars().take(400).collect()
+    };
+    CoreError::Llm(format!("{}: {detail}", err_code.as_str()))
 }
 
 pub fn empty_response_error(provider: &str, model: &str) -> CoreError {
@@ -91,5 +117,21 @@ mod tests {
         let err = classify_http_error(400, r#"{"error":{"code":"context_length_exceeded"}}"#);
         assert!(err.to_string().contains("CONTEXT_WINDOW_EXCEEDED"));
         assert!(is_context_overflow_error(&err));
+    }
+
+    #[test]
+    fn stream_error_classification_preserves_canonical_codes() {
+        let overflow = classify_stream_error(Some("context_length_exceeded"), "context limit hit");
+        assert!(overflow.to_string().contains("CONTEXT_WINDOW_EXCEEDED"));
+        assert!(is_context_overflow_error(&overflow));
+
+        let rate = classify_stream_error(Some("rate_limit_exceeded"), "slow down");
+        assert!(rate.to_string().contains("RATE_LIMITED"));
+
+        let auth = classify_stream_error(Some("invalid_api_key"), "bad key");
+        assert!(auth.to_string().contains("AUTH_ERROR"));
+
+        let generic = classify_stream_error(Some("server_error"), "upstream boom");
+        assert!(generic.to_string().contains("PROVIDER_FAILURE"));
     }
 }

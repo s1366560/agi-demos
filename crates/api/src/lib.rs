@@ -300,4 +300,75 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn session_event_dto_text_excludes_thinking_and_redacted_blocks() {
+        use agistack_core::agent::session::{
+            ContentBlock, SessionEventEnvelope, SessionEventPayload,
+        };
+
+        use crate::contracts::SessionEventDto;
+
+        let thinking_only = SessionEventEnvelope {
+            seq: 1,
+            timestamp_ms: 1000,
+            ignorable: false,
+            surface_op: None,
+            source_event_seqs: vec![],
+            generation_digest: String::new(),
+            payload: SessionEventPayload::AssistantMessage {
+                turn: 1,
+                step: 1,
+                content: vec![
+                    ContentBlock::Thinking {
+                        text: "private chain".into(),
+                        signature: Some("sig_1".into()),
+                        redacted: false,
+                    },
+                    ContentBlock::Thinking {
+                        text: "OPAQUE_CIPHER".into(),
+                        signature: None,
+                        redacted: true,
+                    },
+                ],
+                tool_calls: vec![],
+                stream: vec![],
+                usage: None,
+                interrupted: false,
+            },
+        };
+        let dto_only = SessionEventDto::from(&thinking_only);
+        assert_eq!(dto_only.text, None);
+        assert_eq!(dto_only.payload["data"]["content"][0]["kind"], "thinking");
+        assert_eq!(dto_only.payload["data"]["content"][0]["signature"], "sig_1");
+
+        let mixed = SessionEventEnvelope {
+            seq: 2,
+            timestamp_ms: 1001,
+            ignorable: false,
+            surface_op: None,
+            source_event_seqs: vec![],
+            generation_digest: String::new(),
+            payload: SessionEventPayload::AssistantMessage {
+                turn: 1,
+                step: 2,
+                content: vec![
+                    ContentBlock::Thinking {
+                        text: "private chain".into(),
+                        signature: Some("sig_2".into()),
+                        redacted: false,
+                    },
+                    ContentBlock::Text {
+                        text: "visible text".into(),
+                    },
+                ],
+                tool_calls: vec![],
+                stream: vec![],
+                usage: None,
+                interrupted: false,
+            },
+        };
+        let dto_mixed = SessionEventDto::from(&mixed);
+        assert_eq!(dto_mixed.text.as_deref(), Some("visible text"));
+    }
 }

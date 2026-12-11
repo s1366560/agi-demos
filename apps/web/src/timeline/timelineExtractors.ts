@@ -227,6 +227,25 @@ export function extractThinkingFromEvent(payload: Record<string, unknown>): stri
     unknown
   >;
 
+  if (Array.isArray(data.content)) {
+    const parts: string[] = [];
+    for (const block of data.content) {
+      if (block && typeof block === 'object') {
+        const b = block as Record<string, unknown>;
+        const tag = b.kind ?? b.type;
+        if (
+          (tag === 'thinking' || tag === 'reasoning') &&
+          b.redacted !== true &&
+          typeof b.text === 'string' &&
+          b.text.trim()
+        ) {
+          parts.push(b.text.trim());
+        }
+      }
+    }
+    if (parts.length > 0) return parts.join('\n\n');
+  }
+
   if (Array.isArray(data.stream)) {
     const streamChunks: string[] = [];
     for (const frame of data.stream) {
@@ -248,20 +267,6 @@ export function extractThinkingFromEvent(payload: Record<string, unknown>): stri
     return data.reasoning.trim();
   }
 
-  if (Array.isArray(data.content)) {
-    const parts: string[] = [];
-    for (const block of data.content) {
-      if (block && typeof block === 'object') {
-        const b = block as Record<string, unknown>;
-        const tag = b.kind ?? b.type;
-        if ((tag === 'thinking' || tag === 'reasoning') && typeof b.text === 'string') {
-          if (b.text.trim()) parts.push(b.text.trim());
-        }
-      }
-    }
-    if (parts.length > 0) return parts.join('\n\n');
-  }
-
   return '';
 }
 
@@ -272,7 +277,7 @@ export function extractTextFromBlocks(content: unknown): string {
     if (block && typeof block === 'object') {
       const b = block as Record<string, unknown>;
       const kind = b.kind ?? b.type;
-      if (kind === 'image_ref') continue;
+      if (kind === 'image_ref' || kind === 'thinking' || kind === 'reasoning') continue;
       if (typeof b.text === 'string' && b.text.trim()) {
         parts.push(b.text);
       } else if (typeof b.preview === 'string' && b.preview.trim()) {
@@ -326,6 +331,7 @@ export function extractAssistantText(
     }
     const joined = parts.join('\n');
     if (joined.trim()) return joined;
+    if (data.content.length > 0) return '';
   }
   return fallbackText ?? '';
 }

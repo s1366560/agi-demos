@@ -760,19 +760,30 @@ impl WorkflowExecutorPort for HarnessRuntime {
 fn render_blocks_md(blocks: &[ContentBlock]) -> String {
     blocks
         .iter()
-        .map(|b| match b {
-            ContentBlock::Text { text } => text.clone(),
+        .filter_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.clone()),
+            ContentBlock::Thinking { redacted: true, .. } => {
+                Some("<details><summary>Redacted thinking</summary></details>".into())
+            }
+            ContentBlock::Thinking { text, .. } if text.trim().is_empty() => None,
+            ContentBlock::Thinking { text, .. } => Some(format!(
+                "<details>\n<summary>Thinking</summary>\n\n{text}\n\n</details>"
+            )),
             ContentBlock::ImageRef {
                 media_id,
                 mime_type,
                 offloaded,
-            } => format!("![attachment:{media_id} ({mime_type}, offloaded={offloaded})]"),
+            } => Some(format!(
+                "![attachment:{media_id} ({mime_type}, offloaded={offloaded})]"
+            )),
             ContentBlock::SpillPreview {
                 spill_id,
                 preview,
                 total_lines,
                 ..
-            } => format!("[Spill {spill_id}, {total_lines} lines]\n{preview}"),
+            } => Some(format!(
+                "[Spill {spill_id}, {total_lines} lines]\n{preview}"
+            )),
         })
         .collect::<Vec<_>>()
         .join("\n")

@@ -160,6 +160,7 @@ async fn cloud_llm_blocks_loopback_and_private_ssrf_for_openai_compatible_and_an
 
     for (provider, model) in [
         ("openai_compatible", "local-model"),
+        ("openai_responses", "gpt-4.1"),
         ("anthropic", "claude-sonnet-4-5"),
         ("ollama", "llama3.2"),
     ] {
@@ -238,9 +239,10 @@ async fn desktop_and_headless_llm_allow_loopback_for_openai_and_anthropic_but_st
             spawn_mock_models_server(&["local-qwen", "claude-local"]).await;
         let local = PrincipalContext::local_desktop();
 
-        // 1. Both openai_compatible and anthropic succeed against 127.0.0.1 in desktop & headless.
+        // 1. Both openai_compatible, openai_responses, and anthropic succeed against 127.0.0.1 in desktop & headless.
         for (provider, base_url, model) in [
             ("openai_compatible", format!("{mock_base}/v1"), "local-qwen"),
+            ("openai_responses", format!("{mock_base}/v1"), "gpt-4.1"),
             ("anthropic", mock_base.clone(), "claude-local"),
             ("ollama", format!("{mock_base}/v1"), "local-qwen"),
         ] {
@@ -284,10 +286,10 @@ async fn desktop_and_headless_llm_allow_loopback_for_openai_and_anthropic_but_st
                 "{profile} /configure must allow loopback for {provider}, got {cfg_body}"
             );
         }
-        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
 
         // 2. Non-loopback private/metadata IPs MUST remain blocked with SSRF_DENIED.
-        for provider in ["openai_compatible", "anthropic"] {
+        for provider in ["openai_compatible", "openai_responses", "anthropic"] {
             for blocked in [
                 "http://169.254.169.254/v1",
                 "http://10.0.0.1/v1",

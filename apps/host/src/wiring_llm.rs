@@ -89,11 +89,26 @@ pub fn resolve_provider_api_key(
                 }
             }
         }
+        if canonical == "openai_responses" {
+            if let Ok(Some(key)) = v.get("provider:openai:api_key") {
+                if !key.trim().is_empty() {
+                    return Some((key, "vault", None));
+                }
+            }
+        }
     }
 
     if let Some(prov) = catalog.provider(&canonical) {
         if let Some((env_name, val)) = find_env_key_for_provider(prov) {
             return Some((val, "env", Some(env_name)));
+        }
+    }
+
+    if canonical == "openai_responses" {
+        if let Ok(val) = std::env::var("OPENAI_API_KEY") {
+            if !val.trim().is_empty() {
+                return Some((val, "env", Some("OPENAI_API_KEY".into())));
+            }
         }
     }
 
@@ -297,6 +312,50 @@ fn resolve_provider_config_inner(
             let cfg = LlmProviderConfig::openai_compatible(base, key, &model)
                 .with_allow_loopback(flags.allow_loopback);
             Ok((cfg, "openai_compatible".into(), model, None))
+        }
+        "openai_responses" | "openai-responses" => {
+            const DEFAULT_BASE: &str = "https://api.openai.com/v1";
+            let custom_base_differs = custom_base.is_some_and(|raw| {
+                let norm = raw.trim().trim_end_matches('/');
+                !norm.eq_ignore_ascii_case(DEFAULT_BASE)
+                    && !norm.eq_ignore_ascii_case("https://api.openai.com/v1/responses")
+            });
+            let allow_stored = flags.allow_stored_key_on_custom_base || !custom_base_differs;
+            let key = fresh_key
+                .map(str::to_string)
+                .or_else(|| {
+                    allow_stored
+                        .then(|| {
+                            resolve_provider_api_key("openai_responses", catalog, vault)
+                                .map(|(k, _, _)| k)
+                        })
+                        .flatten()
+                })
+                .unwrap_or_default();
+            if !custom_base_differs && key.trim().is_empty() {
+                return Err(
+                    "missing API key for provider 'openai_responses' (expected OPENAI_API_KEY)"
+                        .into(),
+                );
+            }
+            let openai_prov = catalog.provider("openai");
+            let model = model_opt
+                .map(str::to_string)
+                .or_else(|| openai_prov.and_then(|p| p.default_model_id()))
+                .unwrap_or_else(|| "gpt-4.1".into());
+            let model_meta = openai_prov.and_then(|p| p.models.get(&model).cloned());
+            let effective_base = custom_base.unwrap_or(DEFAULT_BASE);
+            let mut cfg = LlmProviderConfig::openai_responses(key, &model)
+                .with_base_url(Some(effective_base))
+                .with_allow_loopback(flags.allow_loopback);
+            if let Some(out_lim) = model_meta
+                .as_ref()
+                .map(|m| m.output_limit())
+                .filter(|&n| n > 0)
+            {
+                cfg.default_max_tokens = Some((out_lim.clamp(1024, 16_384)) as u32);
+            }
+            Ok((cfg, "openai_responses".into(), model, model_meta))
         }
         _ => {
             let prov = catalog

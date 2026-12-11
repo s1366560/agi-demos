@@ -69,6 +69,18 @@ impl TokenMeterPort for CharEstimateTokenMeter {
                                 ESTIMATED_IMAGE_TOKENS
                             }
                         }
+                        ContentBlock::Thinking {
+                            text,
+                            signature,
+                            redacted,
+                        } => {
+                            let bytes = if *redacted && text.is_empty() {
+                                signature.as_deref().map_or(0, str::len)
+                            } else {
+                                text.len()
+                            };
+                            (bytes as u64 / 4).max(1)
+                        }
                     })
                     .sum();
                 let tool_call_tokens: u64 = msg
@@ -251,10 +263,11 @@ impl CompactionSummarizerPort for ExtractiveCompactionSummarizer {
             let snippet: String = msg
                 .content
                 .iter()
-                .map(|b| match b {
-                    ContentBlock::Text { text } => text.as_str(),
-                    ContentBlock::SpillPreview { preview, .. } => preview.as_str(),
-                    ContentBlock::ImageRef { media_id, .. } => media_id.as_str(),
+                .filter_map(|b| match b {
+                    ContentBlock::Text { text } => Some(text.as_str()),
+                    ContentBlock::SpillPreview { preview, .. } => Some(preview.as_str()),
+                    ContentBlock::ImageRef { media_id, .. } => Some(media_id.as_str()),
+                    ContentBlock::Thinking { .. } => None,
                 })
                 .collect::<Vec<_>>()
                 .join(" ")

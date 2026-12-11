@@ -23,10 +23,10 @@ use crate::fiber_bridge::{
 };
 use crate::log_store::{InstalledVersionsLedger, PendingRestartItem, PluginLogStore};
 use crate::manifest::{
-    load_package_manifest, read_package_asset, verify_package_entries, CompatibilityReport,
-    CompatibilityState, CompatibilityStore, ProfilePatchFile,
+    read_package_asset, CompatibilityReport, CompatibilityState, CompatibilityStore,
+    ProfilePatchFile,
 };
-use crate::market::{read_package_readme, PluginMarketService};
+use crate::market::PluginMarketService;
 use crate::task_queue::PluginTaskQueue;
 
 pub use crate::fiber_bridge::{
@@ -137,186 +137,6 @@ impl PluginManager {
         }
     }
 
-    /// Scan disk packages, record profile default enabled set, and activate all enabled
-    /// plugins (both `native_module` and disk packages) in dependency-topological order.
-    pub async fn bootstrap_all(self: &Arc<Self>, enabled_by_default: &[String]) {
-        if let Ok(mut guard) = self.default_enabled.write() {
-            guard.clear();
-            for id in enabled_by_default {
-                guard.insert(id.clone());
-            }
-        }
-        self.scan_installed_disk_packages();
-
-        // Collect all candidate manifests that should be enabled.
-        let mut to_mount: Vec<(String, PluginManifestV2)> = Vec::new();
-        let all_manifests = self.all_known_manifests();
-        for (id, manifest, is_disk) in all_manifests {
-            let def_enabled = if is_disk {
-                true
-            } else {
-                enabled_by_default.is_empty() || enabled_by_default.iter().any(|e| e == &id)
-            };
-            let enabled = self
-                .patch
-                .read()
-                .map(|p| p.is_enabled(&id, def_enabled))
-                .unwrap_or(def_enabled);
-            if !enabled {
-                continue;
-            }
-            let compat = self.evaluate_manifest_compat(&manifest);
-            if compat.state == CompatibilityState::Incompatible {
-                self.logs.record(
-                    "warn",
-                    "compatibility",
-                    Some(&id),
-                    None,
-                    format!(
-                        "Refused to mount incompatible plugin on boot: {}",
-                        compat.reason.as_deref().unwrap_or("incompatible")
-                    ),
-                    json!({ "version": manifest.version }),
-                );
-                continue;
-            }
-            to_mount.push((id, manifest));
-        }
-
-        // Iterative topological activation (resolves plugin ID, capability, and event dependencies).
-        let mut remaining = to_mount;
-        loop {
-            let mut progress = false;
-            let mut next_round = Vec::new();
-            for (id, manifest) in remaining {
-                let deps_ready = manifest
-                    .required_dependency_targets()
-                    .iter()
-                    .all(|dep| self.kernel.is_dependency_satisfied(dep));
-                if deps_ready {
-                    match self.activate_known_plugin(&id).await {
-                        Ok(()) => progress = true,
-                        Err(err) => {
-                            self.logs.record(
-                                "error",
-                                "lifecycle",
-                                Some(&id),
-                                None,
-                                format!("Boot activation failed: {err}"),
-                                json!({}),
-                            );
-                        }
-                    }
-                } else {
-                    next_round.push((id, manifest));
-                }
-            }
-            remaining = next_round;
-            if remaining.is_empty() || !progress {
-                break;
-            }
-        }
-
-        for (id, manifest) in remaining {
-            let missing: Vec<String> = manifest
-                .required_dependency_targets()
-                .into_iter()
-                .filter(|d| !self.kernel.is_dependency_satisfied(d))
-                .collect();
-            self.logs.record(
-                "warn",
-                "lifecycle",
-                Some(&id),
-                None,
-                format!(
-                    "Skipped plugin with unsatisfied dependencies: {}",
-                    missing.join(", ")
-                ),
-                json!({ "missing": missing }),
-            );
-        }
-    }
-
-    /// Convenience alias for disk-only bootstrap in tests.
-    pub async fn bootstrap_installed_plugins(self: &Arc<Self>) {
-        self.bootstrap_all(&[]).await;
-    }
-
-    fn scan_installed_disk_packages(&self) {
-        let Ok(entries) = std::fs::read_dir(&self.installed_dir) else {
-            return;
-        };
-        let mut dirs: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        dirs.sort();
-
-        for dir in dirs {
-            let manifest = match load_package_manifest(&dir) {
-                Ok(m) => m,
-                Err(err) => {
-                    self.logs.record(
-                        "warn",
-                        "lifecycle",
-                        None,
-                        None,
-                        format!(
-                            "Skipped invalid installed package '{}': {err}",
-                            dir.display()
-                        ),
-                        json!({}),
-                    );
-                    continue;
-                }
-            };
-            if let Err(err) = verify_package_entries(&dir, &manifest) {
-                self.logs.record(
-                    "warn",
-                    "lifecycle",
-                    Some(&manifest.id),
-                    None,
-                    format!("Package entry verification failed on boot: {err}"),
-                    json!({}),
-                );
-                continue;
-            }
-            let readme = read_package_readme(&dir);
-            let source = self
-                .ledger
-                .read()
-                .ok()
-                .and_then(|l| l.packages.get(&manifest.id).map(|r| r.source.clone()))
-                .unwrap_or_else(|| "local".to_string());
-            let pkg_state = InstalledPackageState {
-                dir,
-                manifest: manifest.clone(),
-                source,
-                readme,
-            };
-            if let Ok(mut guard) = self.packages.write() {
-                guard.insert(manifest.id.clone(), pkg_state);
-            }
-        }
-    }
-
-    fn all_known_manifests(&self) -> Vec<(String, PluginManifestV2, bool)> {
-        let mut map: BTreeMap<String, (PluginManifestV2, bool)> = BTreeMap::new();
-        if let Ok(guard) = self.native_factories.read() {
-            for (id, factory) in guard.iter() {
-                map.insert(id.clone(), (factory.manifest(), false));
-            }
-        }
-        // Disk-installed packages can override packaged native plugins of the same ID!
-        if let Ok(guard) = self.packages.read() {
-            for (id, pkg) in guard.iter() {
-                map.insert(id.clone(), (pkg.manifest.clone(), true));
-            }
-        }
-        map.into_iter().map(|(id, (m, d))| (id, m, d)).collect()
-    }
-
     pub(crate) fn manifest_for(&self, plugin_id: &str) -> Option<PluginManifestV2> {
         if let Some(pkg) = self
             .packages
@@ -347,15 +167,7 @@ impl PluginManager {
         {
             return self.mount_installed_package(&pkg).await;
         }
-        let factory = self
-            .native_factories
-            .read()
-            .ok()
-            .and_then(|g| g.get(plugin_id).cloned())
-            .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
-        let manifest = factory.manifest();
-        let plugin = factory.build();
-        self.mount_zero_privilege(&manifest, plugin).await
+        self.activate_native_plugin(plugin_id).await
     }
 
     pub(crate) async fn mount_installed_package(
@@ -370,7 +182,7 @@ impl PluginManager {
         self.mount_zero_privilege(&pkg.manifest, plugin).await
     }
 
-    async fn mount_zero_privilege(
+    pub(crate) async fn mount_zero_privilege(
         &self,
         manifest: &PluginManifestV2,
         plugin: Arc<dyn ZeroPrivilegePlugin>,

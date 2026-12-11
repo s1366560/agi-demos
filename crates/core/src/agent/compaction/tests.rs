@@ -282,3 +282,84 @@ fn compaction_of_a_fork_persists_only_new_events_without_rewriting_shared_histor
         assert_eq!(parent.derive_messages().len(), 3);
     });
 }
+
+#[test]
+fn char_estimate_token_meter_counts_thinking_and_redacted_blocks() {
+    use crate::agent::compaction_seam::{CharEstimateTokenMeter, TokenMeterPort};
+    use crate::agent::session::DerivedRole;
+
+    let meter = CharEstimateTokenMeter;
+    let baseline = vec![DerivedModelMessage {
+        seq: 1,
+        role: DerivedRole::Assistant,
+        content: vec![ContentBlock::Text {
+            text: "abcd".into(),
+        }],
+        tool_calls: Vec::new(),
+        call_id: None,
+        is_error: false,
+    }];
+    let with_thinking = vec![DerivedModelMessage {
+        seq: 1,
+        role: DerivedRole::Assistant,
+        content: vec![
+            ContentBlock::Thinking {
+                text: "x".repeat(400),
+                signature: Some("sig_1".into()),
+                redacted: false,
+            },
+            ContentBlock::Thinking {
+                text: "y".repeat(200),
+                signature: None,
+                redacted: true,
+            },
+            ContentBlock::Text {
+                text: "abcd".into(),
+            },
+        ],
+        tool_calls: Vec::new(),
+        call_id: None,
+        is_error: false,
+    }];
+    let base_est = meter.estimate_messages(&baseline);
+    let thinking_est = meter.estimate_messages(&with_thinking);
+    assert_eq!(thinking_est - base_est, 150);
+}
+
+#[test]
+fn extractive_compaction_summarizer_omits_thinking_and_redacted_blocks() {
+    use crate::agent::compaction_seam::ExtractiveCompactionSummarizer;
+    use crate::agent::session::DerivedRole;
+
+    block_on(async {
+        let messages = vec![DerivedModelMessage {
+            seq: 2,
+            role: DerivedRole::Assistant,
+            content: vec![
+                ContentBlock::Thinking {
+                    text: "secret internal chain of thought".into(),
+                    signature: Some("sig_abc".into()),
+                    redacted: false,
+                },
+                ContentBlock::Thinking {
+                    text: "OPAQUE_CIPHERTEXT_BLOB".into(),
+                    signature: None,
+                    redacted: true,
+                },
+                ContentBlock::Text {
+                    text: "Visible answer".into(),
+                },
+            ],
+            tool_calls: Vec::new(),
+            call_id: None,
+            is_error: false,
+        }];
+        let summary = ExtractiveCompactionSummarizer
+            .summarize(&messages)
+            .await
+            .unwrap();
+        assert!(summary.contains("Visible answer"));
+        assert!(!summary.contains("secret internal chain of thought"));
+        assert!(!summary.contains("OPAQUE_CIPHERTEXT_BLOB"));
+    });
+}

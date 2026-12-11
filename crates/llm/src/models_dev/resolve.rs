@@ -78,8 +78,17 @@ impl ModelsDevProvider {
             .map(|h| h.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
 
-        let (kind, default_url, protocol_label, needs_api_key) =
+        let (mut kind, default_url, mut protocol_label, needs_api_key) =
             classify_provider_protocol(&self.id, effective_npm, catalog_api.as_deref());
+        let shape = model
+            .and_then(|m| m.provider.as_ref())
+            .and_then(|p| p.shape.as_deref());
+        if shape == Some("responses")
+            && matches!(kind, ProviderKind::OpenAi | ProviderKind::OpenAiCompatible)
+        {
+            kind = ProviderKind::OpenAiResponses;
+            protocol_label = "openai_responses";
+        }
 
         let chosen_raw = raw_override
             .or(catalog_api)
@@ -234,6 +243,12 @@ fn classify_provider_protocol(
             "openai",
             true,
         ),
+        "@ai-sdk/openai-responses" => (
+            ProviderKind::OpenAiResponses,
+            Some("https://api.openai.com/v1"),
+            "openai_responses",
+            true,
+        ),
         "@ai-sdk/google" => (
             ProviderKind::Gemini,
             Some("https://generativelanguage.googleapis.com/v1beta/openai"),
@@ -326,6 +341,12 @@ fn classify_provider_protocol(
                 ProviderKind::OpenAi,
                 Some("https://api.openai.com/v1"),
                 "openai",
+                true,
+            ),
+            "openai_responses" | "openai-responses" => (
+                ProviderKind::OpenAiResponses,
+                Some("https://api.openai.com/v1"),
+                "openai_responses",
                 true,
             ),
             "google" | "gemini" => (
