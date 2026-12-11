@@ -1,6 +1,7 @@
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { WorkspaceTreeSidebar } from '@/components/workspace/WorkspaceTreeSidebar';
 import { clientPluginRegistry } from '@/host/PluginUiSdk';
 import { AgentRuntimeProvider, useAgentRuntime } from '@/plugins/agent-runtime/AgentRuntimeContext';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
@@ -701,6 +702,66 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
       '/api/v1/p/agistack.plan-todo/sessions/sess-fresh/plan',
     ]);
 
+    unmount();
+  });
+
+  it.each([1, 2])('uses the workspace scope only for implicit multi-folder sessions (initial count %i)', async count => {
+    const { sdk, hostRuntime } = makeSdkAndHost();
+    const roots: (string | null)[] = [];
+    const info = {
+      current_root: '/repo/a',
+      recent_workspaces: ['/repo/a', '/repo/c'],
+      workspaces: [],
+      folders: [
+        { path: '/repo/a', name: 'a', is_primary: true },
+        { path: '/repo/b', name: 'b', is_primary: false },
+      ],
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/workspace')) return jsonRes({ ...info, folders: info.folders.slice(0, count) });
+      if (url.endsWith('/sessions') && init?.method === 'POST') {
+        roots.push(JSON.parse(String(init.body)).workspace_root);
+        return jsonRes({ session_id: 'sess-1' });
+      }
+      if (url.endsWith('/permissions')) return jsonRes({ preset: 'workspace_write' });
+      if (url.endsWith('/sessions/sess-1')) return jsonRes(makeSnapshot());
+      if (url.endsWith('/mode')) return jsonRes({ mode: 'execute' });
+      if (url.endsWith('/plan')) return jsonRes(null);
+      return jsonRes([]);
+    });
+    const { getByRole, unmount } = render(
+      <AgentRuntimeProvider sdk={sdk} hostRuntime={hostRuntime}>
+        <WorkspaceTreeSidebar sdk={sdk} host={{
+          principal: null, sidebarOpen: true, rightbarOpen: false,
+          onToggleSidebar: vi.fn(), onToggleRightbar: vi.fn(),
+          onOpenFile: vi.fn(), onOpenChanges: vi.fn(), onOpenSettings: vi.fn(),
+          onOpenCommandPalette: vi.fn(), onNavigateView: vi.fn(),
+          onNotify: vi.fn(), onAssemblyChanged: vi.fn(),
+        }} />
+      </AgentRuntimeProvider>,
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    const click = async (name: string) => act(async () => {
+      fireEvent.click(getByRole('button', { name }));
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    const defaultRoot = count === 1 ? info.current_root : null;
+    expect(roots).toEqual([defaultRoot]);
+    act(() => {
+      useSessionStore.getState().updateSessionTitle('sess-1', 'Draft');
+      useSessionStore.getState().updateSessionMetaLocal('sess-1', { pinned: true });
+    });
+    expect(useSessionStore.getState().sessionSummaries['sess-1'].workspace_root).toBe(defaultRoot);
+    await click('New session');
+    await click('New session in a');
+    await click('New session in c');
+    expect(roots).toEqual([defaultRoot, defaultRoot, '/repo/a', '/repo/c']);
+
+    // Changing the folder count alone must invalidate the default binding.
+    act(() => useSessionStore.getState().setWorkspaceInfo({ ...info, folders: info.folders.slice(0, 3 - count) }));
+    await click('New session');
+    expect(roots.at(-1)).toBe(count === 1 ? null : info.current_root);
     unmount();
   });
 

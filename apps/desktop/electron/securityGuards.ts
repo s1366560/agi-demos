@@ -387,6 +387,16 @@ export function acceptSyncedWorkspaceRoot(
   envConstrainedRoots: ReadonlySet<string> | null,
   platform: NodeJS.Platform = process.platform,
 ): string | null {
+  const canonical = validatedWorkspaceRoot(candidateDir, envConstrainedRoots, platform);
+  if (canonical) allowedWorkspaceRoots.add(canonical);
+  return canonical;
+}
+
+function validatedWorkspaceRoot(
+  candidateDir: unknown,
+  envConstrainedRoots: ReadonlySet<string> | null,
+  platform: NodeJS.Platform,
+): string | null {
   if (typeof candidateDir !== 'string') {
     return null;
   }
@@ -405,7 +415,9 @@ export function acceptSyncedWorkspaceRoot(
     let withinConfigured = false;
     for (const root of envConstrainedRoots) {
       const realRoot = canonicalizeDirectory(root);
-      if (realRoot && isPathWithinRoot(canonical, realRoot, platform)) {
+      if (
+        realRoot && unchangedRoot(root, realRoot) && isPathWithinRoot(canonical, realRoot, platform)
+      ) {
         withinConfigured = true;
         break;
       }
@@ -414,8 +426,43 @@ export function acceptSyncedWorkspaceRoot(
       return null;
     }
   }
-  allowedWorkspaceRoots.add(canonical);
   return canonical;
+}
+
+// The authenticated Host sends canonical paths. A symlink substituted for a
+// previously mounted root cannot transfer that grant to its new destination.
+function unchangedRoot(candidate: string, canonical: string): boolean {
+  return path.isAbsolute(candidate) &&
+    path.relative(path.toNamespacedPath(candidate), path.toNamespacedPath(canonical)) === '';
+}
+
+export function activeWorkspaceRoots(
+  payload: unknown,
+  envConstrainedRoots: ReadonlySet<string> | null,
+): ReadonlySet<string> {
+  const roots = new Set<string>();
+  if (!payload || typeof payload !== 'object') return roots;
+  const snapshot = payload as Record<string, unknown>;
+  const primary = snapshot.current_root ?? snapshot.workspace_root;
+  if (typeof primary !== 'string') return roots;
+  // Support single-root Hosts, but never use saved profiles or recent history.
+  const folders = snapshot.folders === undefined
+    ? [{ path: primary, is_primary: true }]
+    : snapshot.folders;
+  if (!Array.isArray(folders) || !folders.length) return roots;
+  for (const [index, folder] of folders.entries()) {
+    if (!folder || typeof folder.path !== 'string' || folder.is_primary !== (index === 0)) {
+      return new Set();
+    }
+    if (index === 0 && folder.path !== primary) return new Set();
+    const canonical = validatedWorkspaceRoot(folder.path, envConstrainedRoots, process.platform);
+    if (!canonical || !unchangedRoot(folder.path, canonical)) {
+      if (index === 0) return new Set();
+      continue;
+    }
+    roots.add(canonical);
+  }
+  return roots;
 }
 
 export function resolveAllowedWorkspacePath(
@@ -446,6 +493,7 @@ export function resolveAllowedWorkspacePath(
     } catch {
       continue;
     }
+    if (allowedWorkspaceRoots.has(root) && !unchangedRoot(root, realRoot)) continue;
     if (isPathWithinRoot(realTarget, realRoot, platform)) {
       return realTarget;
     }

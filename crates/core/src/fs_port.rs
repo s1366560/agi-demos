@@ -1,6 +1,8 @@
 //! Wasm32-clean Execution World filesystem port (`FileSystemPort`), opaque
 //! target/version tokens, guarded write intents, and typed `FsError` taxonomy.
 
+pub mod workspace;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

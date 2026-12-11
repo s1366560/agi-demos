@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 
+import { defaultSessionWorkspaceRoot, normalizeWorkspaceInfo } from '@/components/workspace/workspaceUtils';
+
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { DeliverableDto } from '@/generated/DeliverableDto';
 import type { HealthResponse } from '@/generated/HealthResponse';
@@ -198,7 +200,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   setWsConnected: (wsConnected) => set({ wsConnected }),
 
-  setWorkspaceInfo: (workspaceInfo) => set({ workspaceInfo }),
+  setWorkspaceInfo: (workspaceInfo) =>
+    set({ workspaceInfo: workspaceInfo ? normalizeWorkspaceInfo(workspaceInfo) : null }),
 
   setSessions: (sessions) => set({ sessions }),
 
@@ -223,7 +226,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             title,
             parent_session_id: prev?.parent_session_id ?? null,
             agent_preset: prev?.agent_preset ?? null,
-            workspace_root: prev?.workspace_root ?? s.workspaceInfo?.current_root ?? null,
+            workspace_root: prev?.workspace_root ?? defaultSessionWorkspaceRoot(s.workspaceInfo),
             pinned: prev?.pinned ?? false,
             archived: prev?.archived ?? false,
             created_at_ms: prev?.created_at_ms ?? now,
@@ -253,7 +256,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             workspace_root:
               update.workspace_root !== undefined && update.workspace_root !== null
                 ? update.workspace_root
-                : (prev?.workspace_root ?? s.workspaceInfo?.current_root ?? null),
+                : (prev?.workspace_root ?? defaultSessionWorkspaceRoot(s.workspaceInfo)),
             pinned: nextPinned,
             archived: nextArchived,
             created_at_ms: prev?.created_at_ms ?? now,

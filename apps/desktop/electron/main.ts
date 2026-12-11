@@ -22,8 +22,7 @@ import {
 } from './hostRecovery';
 import { readLoginShellEnvironment, resolveLoginShellConfig } from './loginShellEnv';
 import {
-  acceptSyncedWorkspaceRoot,
-  addAllowedWorkspaceRoot,
+  activeWorkspaceRoots,
   assertTrustedIpcSender,
   buildTrustedOrigins,
   isSafeExternalUrl,
@@ -62,11 +61,12 @@ let cachedHostEnv: NodeJS.ProcessEnv | null = null;
 let hostStopping = false;
 let appQuitting = false;
 let pendingStop: Promise<void> | null = null;
-let envWorkspaceConstraintActive = false;
 
 const hostLogBuffer = new BoundedLogBuffer(DEFAULT_LOG_BUFFER_LINES);
-const allowedWorkspaceRoots = new Set<string>();
-const envConfiguredWorkspaceRoots = new Set<string>();
+const configuredRoots = process.env.AGISTACK_ALLOWED_WORKSPACE_ROOTS;
+const envConfiguredWorkspaceRoots = configuredRoots
+  ? new Set(parseAllowedWorkspaceRoots(configuredRoots))
+  : null;
 
 function isProcessAlive(child: ChildProcess): boolean {
   return child.exitCode === null && child.signalCode === null;
@@ -80,21 +80,14 @@ function resolveInitialWorkspace(): string {
   return process.env.AGISTACK_WORKSPACE || process.cwd();
 }
 
-function seedAllowedWorkspaceRoots(): void {
-  addAllowedWorkspaceRoot(allowedWorkspaceRoots, resolveInitialWorkspace());
-  envConfiguredWorkspaceRoots.clear();
-  envWorkspaceConstraintActive = Boolean(process.env.AGISTACK_ALLOWED_WORKSPACE_ROOTS?.trim());
-  for (const root of parseAllowedWorkspaceRoots(process.env.AGISTACK_ALLOWED_WORKSPACE_ROOTS)) {
-    allowedWorkspaceRoots.add(root);
-    envConfiguredWorkspaceRoots.add(root);
-  }
-}
-
-async function syncActiveWorkspaceRootFromHost(): Promise<void> {
+// Each request is authorized by a fresh snapshot. Folder choices and previously
+// mounted workspaces do not grant shell access after a switch or plugin unload.
+async function readActiveWorkspaceRoots(): Promise<ReadonlySet<string>> {
   const handshake = activeHandshake;
   const secret = activeIpcSecret;
-  if (!handshake || !secret) {
-    return;
+  const child = hostProcess;
+  if (!handshake || !secret || !child || !isProcessAlive(child) || hostStopping) {
+    return new Set();
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1_000);
@@ -106,21 +99,20 @@ async function syncActiveWorkspaceRootFromHost(): Promise<void> {
         method: 'GET',
         headers: { 'X-AgiStack-IPC-Secret': secret },
         redirect: 'error',
+        cache: 'no-store',
         signal: controller.signal,
       },
     );
-    if (!resp.ok) {
-      return;
+    if (!resp.ok) return new Set();
+    const payload: unknown = await resp.json();
+    if (
+      handshake !== activeHandshake || child !== hostProcess || !isProcessAlive(child) || hostStopping
+    ) {
+      return new Set();
     }
-    const payload = (await resp.json()) as Record<string, unknown>;
-    const candidate = payload.current_root ?? payload.workspace_root;
-    acceptSyncedWorkspaceRoot(
-      candidate,
-      allowedWorkspaceRoots,
-      envWorkspaceConstraintActive ? envConfiguredWorkspaceRoots : null,
-    );
+    return activeWorkspaceRoots(payload, envConfiguredWorkspaceRoots);
   } catch {
-    // Ignore transient host query failures; allowlist stays fail-closed
+    return new Set();
   } finally {
     clearTimeout(timer);
   }
@@ -488,11 +480,21 @@ async function pickWorkspaceFolder(): Promise<string | null> {
   if (result.canceled || result.filePaths.length === 0) {
     return null;
   }
-  const chosen = result.filePaths[0] ?? null;
-  if (chosen) {
-    addAllowedWorkspaceRoot(allowedWorkspaceRoots, chosen);
+  return result.filePaths[0] ?? null;
+}
+
+async function pickWorkspaceFolders(): Promise<string[]> {
+  const opts = {
+    title: 'Add Folder(s) to AGI Stack Workspace',
+    properties: ['openDirectory' as const, 'multiSelections' as const],
+  };
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, opts)
+    : await dialog.showOpenDialog(opts);
+  if (result.canceled || result.filePaths.length === 0) {
+    return [];
   }
-  return chosen;
+  return result.filePaths;
 }
 
 function installAppMenu(locale = 'en'): void {
@@ -510,6 +512,17 @@ function installAppMenu(locale = 'en'): void {
             void pickWorkspaceFolder().then((chosen) => {
               if (chosen && mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('desktop:workspace-picked', chosen);
+              }
+            });
+          },
+        },
+        {
+          label: isZh ? '向工作区添加文件夹...' : 'Add Folder to Workspace...',
+          accelerator: 'CmdOrCtrl+Shift+O',
+          click: () => {
+            void pickWorkspaceFolders().then((chosen) => {
+              if (chosen.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('desktop:folders-added', chosen);
               }
             });
           },
@@ -626,6 +639,11 @@ ipcMain.handle('desktop:pick-workspace', async (event): Promise<string | null> =
   return pickWorkspaceFolder();
 });
 
+ipcMain.handle('desktop:pick-workspace-folders', async (event): Promise<string[]> => {
+  assertTrustedSender(event);
+  return pickWorkspaceFolders();
+});
+
 ipcMain.handle('desktop:set-theme-source', (event, rawSource: unknown): boolean => {
   assertTrustedSender(event);
   if (rawSource !== 'light' && rawSource !== 'dark' && rawSource !== 'system') {
@@ -651,12 +669,9 @@ ipcMain.handle('desktop:set-locale', (event, rawLocale: unknown): boolean => {
 
 ipcMain.handle('desktop:reveal-path', async (event, rawPath: unknown): Promise<boolean> => {
   assertTrustedSender(event);
-  const extraRoots = [resolveDataDir()];
-  let safePath = validateRevealPath(rawPath, allowedWorkspaceRoots, extraRoots);
-  if (!safePath) {
-    await syncActiveWorkspaceRootFromHost();
-    safePath = validateRevealPath(rawPath, allowedWorkspaceRoots, extraRoots);
-  }
+  const allowedWorkspaceRoots = await readActiveWorkspaceRoots();
+  assertTrustedSender(event);
+  const safePath = validateRevealPath(rawPath, allowedWorkspaceRoots, [resolveDataDir()]);
   if (!safePath) {
     return false;
   }
@@ -668,11 +683,9 @@ ipcMain.handle(
   'desktop:open-in-app',
   async (event, rawPath: unknown, _appName: unknown): Promise<boolean> => {
     assertTrustedSender(event);
-    let safePath = validateOpenInAppPath(rawPath, allowedWorkspaceRoots);
-    if (!safePath) {
-      await syncActiveWorkspaceRootFromHost();
-      safePath = validateOpenInAppPath(rawPath, allowedWorkspaceRoots);
-    }
+    const allowedWorkspaceRoots = await readActiveWorkspaceRoots();
+    assertTrustedSender(event);
+    const safePath = validateOpenInAppPath(rawPath, allowedWorkspaceRoots);
     if (!safePath) {
       return false;
     }
@@ -704,7 +717,6 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
-    seedAllowedWorkspaceRoots();
     const initialSafeMode = process.argv.includes(SAFE_MODE_HOST_FLAG);
 
     app.on('activate', () => {

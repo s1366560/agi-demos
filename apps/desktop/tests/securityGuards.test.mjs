@@ -400,3 +400,44 @@ test('validateOpenInAppPath and validateRevealPath enforce canonical workspace a
   );
   assert.equal(dynamicRoots.has(fs.realpathSync(siblingEvil)), true);
 });
+
+test('active workspace roots include authorized siblings and drop revoked folders immediately', (t) => {
+  const base = fs.realpathSync(makeTempDir('agistack-active-folders-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const [main, second, inactive] = ['main', 'sibling', 'recent'].map(name => path.join(base, name));
+  for (const root of [main, second, inactive]) {
+    fs.mkdirSync(root);
+    fs.writeFileSync(path.join(root, 'notes.md'), 'test', { mode: 0o644 });
+  }
+  const snapshot = {
+    current_root: main,
+    folders: [{ path: main, is_primary: true }, { path: second, is_primary: false }],
+    recent_workspaces: [inactive],
+    workspaces: [{ primary_root: inactive, folders: [{ path: inactive, is_primary: true }] }],
+  };
+  const notes = path.join(second, 'notes.md');
+  const active = guards.activeWorkspaceRoots(snapshot, new Set([base]));
+  assert.deepEqual([...active], [main, second]);
+  assert.equal(guards.validateOpenInAppPath(notes, active), notes);
+  assert.equal(guards.validateRevealPath(notes, active), notes);
+  assert.equal(guards.validateOpenInAppPath(path.join(inactive, 'notes.md'), active), null);
+
+  const revoked = guards.activeWorkspaceRoots({ ...snapshot, folders: [snapshot.folders[0]] }, null);
+  assert.deepEqual([...revoked], [main]);
+  assert.equal(guards.validateOpenInAppPath(notes, revoked), null);
+  assert.equal(guards.validateRevealPath(notes, revoked), null);
+  const constrained = guards.activeWorkspaceRoots(snapshot, new Set([main]));
+  assert.equal(guards.validateOpenInAppPath(notes, constrained), null);
+  assert.equal(guards.activeWorkspaceRoots(snapshot, new Set()).size, 0);
+  assert.deepEqual([...guards.activeWorkspaceRoots({ current_root: main }, null)], [main]);
+  assert.deepEqual([...guards.activeWorkspaceRoots({ workspace_root: main }, null)], [main]);
+  for (const bad of [null, {}, { ...snapshot, folders: [] }, { ...snapshot, folders: 'bad' },
+    { ...snapshot, current_root: inactive }, { ...snapshot, folders: [null] }]) {
+    assert.equal(guards.activeWorkspaceRoots(bad, null).size, 0);
+  }
+
+  fs.renameSync(second, path.join(base, 'removed'));
+  fs.symlinkSync(inactive, second, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(guards.validateOpenInAppPath(notes, active), null);
+  assert.equal(guards.validateOpenInAppPath(notes, guards.activeWorkspaceRoots(snapshot, null)), null);
+});

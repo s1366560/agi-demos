@@ -1,18 +1,28 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronRight,
+  FileText,
   Folder,
   FolderGit2,
   FolderPlus,
   HardDrive,
   Pencil,
   Plug,
+  Plus,
   Server,
   X,
 } from 'lucide-react';
 
+import {
+  buildBreadcrumbs,
+  folderBasename,
+  formatShortPath,
+  workspaceInfoFromSwitch,
+} from '@/components/workspace/workspaceUtils';
 import { useI18n } from '@/i18n/localeRuntime';
+import type { PluginUiSdk } from '@/host/PluginUiSdk';
+import { resolveWorkspaceClient } from '@/plugins/dev-workspace/workspaceClient';
 import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 
 import type { ConnectExecdRequest } from '@/generated/ConnectExecdRequest';
@@ -20,83 +30,48 @@ import type { CreateDirectoryRequest } from '@/generated/CreateDirectoryRequest'
 import type { CreateWorktreeRequest } from '@/generated/CreateWorktreeRequest';
 import type { DirectoryListResponse } from '@/generated/DirectoryListResponse';
 import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
-import type { SwitchWorkspaceRequest } from '@/generated/SwitchWorkspaceRequest';
 import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
+import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 import type { WorktreeDto } from '@/generated/WorktreeDto';
 
-function listDir(path?: string, showHidden = false): Promise<DirectoryListResponse> {
-  const params = new URLSearchParams();
-  if (path) params.set('path', path);
-  if (showHidden) params.set('show_hidden', 'true');
-  const qs = params.toString();
-  return pluginFetch<DirectoryListResponse>(
-    PLUGIN_IDS.DEV_WORKSPACE,
-    `/fs/list${qs ? `?${qs}` : ''}`,
-  );
-}
-
 export interface MillerDirectoryModalProps {
+  sdk?: PluginUiSdk;
   open: boolean;
+  mode?: 'workspace' | 'add-folder';
   initialPath?: string;
+  targetWorkspaceRoot?: string;
+  mountedFolders?: string[];
   recentWorkspaces: string[];
   onClose: () => void;
-  onSwitched: (res: SwitchWorkspaceResponse) => void;
+  onSwitched?: (res: SwitchWorkspaceResponse) => void;
+  onWorkspaceUpdated?: (info: WorkspaceInfoDto) => void;
   onNotify: (msg: string) => void;
 }
 
 type ModalTab = 'local' | 'worktree' | 'remote';
 
-function basename(p: string): string {
-  const trimmed = p.replace(/[\\/]+$/, '');
-  if (!trimmed) return '/';
-  const parts = trimmed.split(/[\\/]/);
-  return parts[parts.length - 1] || '/';
-}
-
-function buildBreadcrumbs(
-  path: string,
-  homePath: string | null,
-): { label: string; fullPath: string }[] {
-  if (!path) return [];
-  const normalized = path.replace(/\\/g, '/');
-  if (homePath && normalized.startsWith(homePath.replace(/\\/g, '/'))) {
-    const cleanHome = homePath.replace(/\\/g, '/').replace(/\/+$/, '');
-    const rest = normalized.slice(cleanHome.length).replace(/^\/+/, '');
-    const crumbs: { label: string; fullPath: string }[] = [{ label: '~', fullPath: cleanHome }];
-    if (rest) {
-      let acc = cleanHome;
-      for (const seg of rest.split('/')) {
-        if (!seg) continue;
-        acc = `${acc}/${seg}`;
-        crumbs.push({ label: seg, fullPath: acc });
-      }
-    }
-    return crumbs;
-  }
-  const parts = normalized.split('/').filter(Boolean);
-  const crumbs: { label: string; fullPath: string }[] = [{ label: '/', fullPath: '/' }];
-  let acc = '';
-  for (const seg of parts) {
-    acc = `${acc}/${seg}`;
-    crumbs.push({ label: seg, fullPath: acc });
-  }
-  return crumbs;
-}
-
 export function MillerDirectoryModal({
+  sdk,
   open,
+  mode = 'workspace',
   initialPath,
+  targetWorkspaceRoot,
+  mountedFolders,
   recentWorkspaces,
   onClose,
   onSwitched,
+  onWorkspaceUpdated,
   onNotify,
 }: MillerDirectoryModalProps): React.JSX.Element | null {
+  const workspaceClient = useMemo(() => resolveWorkspaceClient(sdk), [sdk]);
   const { t } = useI18n();
+  const isAddFolder = mode === 'add-folder';
   const [tab, setTab] = useState<ModalTab>('local');
   const [showHidden, setShowHidden] = useState(false);
   const [leftCol, setLeftCol] = useState<DirectoryListResponse | null>(null);
   const [rightCol, setRightCol] = useState<DirectoryListResponse | null>(null);
   const [selectedPath, setSelectedPath] = useState<string>(initialPath ?? '');
+  const [stagedPaths, setStagedPaths] = useState<string[]>([]);
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState('');
   const [creatingDir, setCreatingDir] = useState(false);
@@ -116,20 +91,32 @@ export function MillerDirectoryModal({
   const [execdTarget, setExecdTarget] = useState('');
   const [execdWorkspace, setExecdWorkspace] = useState('/workspace');
 
+  const mountedSet = useMemo(() => new Set(mountedFolders ?? []), [mountedFolders]);
+
   useEffect(() => {
     setRecentList(recentWorkspaces);
   }, [recentWorkspaces]);
+
+  useEffect(() => {
+    if (open) {
+      setStagedPaths([]);
+      setTab('local');
+      setError(null);
+      setEditingPath(false);
+      setCreatingDir(false);
+    }
+  }, [open, mode]);
 
   const loadDirectoryPair = useCallback(
     async (targetPath?: string) => {
       setError(null);
       try {
-        const current = await listDir(targetPath, showHidden);
+        const current = await workspaceClient.listDirectory(targetPath, showHidden);
         setRightCol(current);
         setSelectedPath(current.path);
         setPathDraft(current.path);
         if (current.parent_path) {
-          const parent = await listDir(current.parent_path, showHidden).catch(() => current);
+          const parent = await workspaceClient.listDirectory(current.parent_path, showHidden).catch(() => current);
           setLeftCol(parent);
         } else {
           setLeftCol(current);
@@ -138,19 +125,19 @@ export function MillerDirectoryModal({
         setError(String(err));
       }
     },
-    [showHidden],
+    [showHidden, workspaceClient],
   );
 
   useEffect(() => {
     if (!open) return;
     if (tab === 'local') {
-      void loadDirectoryPair(initialPath || undefined);
+      void loadDirectoryPair(initialPath || targetWorkspaceRoot || undefined);
     } else if (tab === 'worktree') {
       void pluginFetch<WorktreeDto[]>(PLUGIN_IDS.DEV_WORKSPACE, '/worktrees')
         .then(setWorktrees)
         .catch(() => setWorktrees([]));
     }
-  }, [open, tab, initialPath, loadDirectoryPair]);
+  }, [open, tab, initialPath, targetWorkspaceRoot, loadDirectoryPair]);
 
   useEffect(() => {
     if (!open) return;
@@ -166,12 +153,21 @@ export function MillerDirectoryModal({
 
   if (!open) return null;
 
+  const toggleStagePath = (dirPath: string): void => {
+    const clean = dirPath.trim();
+    if (!clean) return;
+    if (isAddFolder && mountedSet.has(clean)) return;
+    setStagedPaths((prev) =>
+      prev.includes(clean) ? prev.filter((item) => item !== clean) : [...prev, clean],
+    );
+  };
+
   const handleSelectLeftDir = async (dirPath: string): Promise<void> => {
     setError(null);
     setSelectedPath(dirPath);
     setPathDraft(dirPath);
     try {
-      const listed = await listDir(dirPath, showHidden);
+      const listed = await workspaceClient.listDirectory(dirPath, showHidden);
       setRightCol(listed);
     } catch (err) {
       setError(String(err));
@@ -207,30 +203,41 @@ export function MillerDirectoryModal({
     }
   };
 
-  const handleConfirmSwitch = async (targetPath: string): Promise<void> => {
-    const clean = targetPath.trim();
-    if (!clean) return;
+  const commitFolders = async (paths: string[]): Promise<void> => {
+    const unique: string[] = [];
+    for (const raw of paths) {
+      const clean = raw.trim();
+      if (!clean || unique.includes(clean)) continue;
+      if (isAddFolder && mountedSet.has(clean)) continue;
+      unique.push(clean);
+    }
+    if (unique.length === 0) return;
+
     setBusy(true);
     setError(null);
     try {
-      const raw = await pluginFetch<{ current_root: string; recent_workspaces: string[] }>(
-        PLUGIN_IDS.DEV_WORKSPACE,
-        '/workspace/switch',
-        {
-          method: 'POST',
-          body: JSON.stringify({ path: clean } satisfies SwitchWorkspaceRequest),
-        },
-      );
-      onSwitched({
-        current_root: raw.current_root,
-        recent_workspaces: raw.recent_workspaces,
-        skills_count: 0,
-        workflows_count: 0,
-        rules_count: 0,
-        lsp_active: false,
-        lsp_language: null,
-      });
-      onClose();
+      if (isAddFolder) {
+        let latest: WorkspaceInfoDto | null = null;
+        for (const folderPath of unique) {
+          latest = await workspaceClient.addWorkspaceFolder({
+            path: folderPath,
+            workspace_root: targetWorkspaceRoot,
+            make_primary: false,
+          });
+        }
+        if (latest) {
+          onWorkspaceUpdated?.(latest);
+        }
+        onClose();
+      } else {
+        const res = await workspaceClient.switchWorkspace({
+          path: unique[0],
+          folders: unique.length > 1 ? unique : undefined,
+        });
+        onSwitched?.(res);
+        onWorkspaceUpdated?.(workspaceInfoFromSwitch(res));
+        onClose();
+      }
     } catch (err) {
       setError(String(err));
     } finally {
@@ -268,7 +275,7 @@ export function MillerDirectoryModal({
       setWtBranch('');
       setWtDir('');
       onNotify(`Created Git worktree ${created.branch}`);
-      await handleConfirmSwitch(created.path);
+      await commitFolders([created.path]);
     } catch (err) {
       setError(String(err));
       setBusy(false);
@@ -302,10 +309,27 @@ export function MillerDirectoryModal({
     }
   };
 
-  const crumbs = buildBreadcrumbs(selectedPath, rightCol?.home_path ?? null);
+  const homePath = rightCol?.home_path ?? null;
+  const crumbs = buildBreadcrumbs(selectedPath, homePath);
   const leftDirs = (leftCol?.entries ?? []).filter((e) => e.is_dir);
   const rightEntries = rightCol?.entries ?? [];
   const meta = rightCol?.metadata;
+  const effectiveTargets =
+    stagedPaths.length > 0
+      ? stagedPaths
+      : selectedPath.trim() && !(isAddFolder && mountedSet.has(selectedPath.trim()))
+        ? [selectedPath.trim()]
+        : [];
+  const selectedIsStaged = Boolean(selectedPath && stagedPaths.includes(selectedPath));
+  const selectedIsMounted = Boolean(isAddFolder && selectedPath && mountedSet.has(selectedPath));
+  const modalTitle = isAddFolder ? t('workspace.addFolderModalTitle') : t('workspace.modalTitle');
+  const confirmLabel = isAddFolder
+    ? effectiveTargets.length > 1
+      ? t('workspace.addFoldersConfirm', { count: effectiveTargets.length })
+      : t('workspace.addFolderConfirm')
+    : effectiveTargets.length > 1
+      ? t('workspace.addWorkspaceWithFolders', { count: effectiveTargets.length })
+      : t('workspace.addAndOpen');
 
   return (
     <div
@@ -319,56 +343,59 @@ export function MillerDirectoryModal({
         className="miller-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={t('workspace.modalTitle')}
+        aria-label={modalTitle}
         data-testid="miller-directory-modal"
       >
         <header className="miller-header">
           <div className="miller-title-row">
             <HardDrive size={16} />
-            <h2>{t('workspace.modalTitle')}</h2>
+            <h2>{modalTitle}</h2>
           </div>
-          <button
-            type="button"
-            className="btn ghost icon-only"
-            aria-label={t('common.close')}
-            onClick={onClose}
-          >
-            <X size={15} />
-          </button>
+          <div className="miller-header-right">
+            <div className="miller-tabs-inline" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'local'}
+                className={`miller-tab ${tab === 'local' ? 'active' : ''}`}
+                onClick={() => setTab('local')}
+              >
+                <Folder size={13} />
+                {t('workspace.tabLocal')}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'worktree'}
+                className={`miller-tab ${tab === 'worktree' ? 'active' : ''}`}
+                onClick={() => setTab('worktree')}
+              >
+                <FolderGit2 size={13} />
+                {t('workspace.tabWorktree')}
+              </button>
+              {!isAddFolder && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'remote'}
+                  className={`miller-tab ${tab === 'remote' ? 'active' : ''}`}
+                  onClick={() => setTab('remote')}
+                >
+                  <Server size={13} />
+                  {t('workspace.tabRemote')}
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn ghost icon-only sm"
+              aria-label={t('common.close')}
+              onClick={onClose}
+            >
+              <X size={15} />
+            </button>
+          </div>
         </header>
-
-        <div className="miller-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'local'}
-            className={`miller-tab ${tab === 'local' ? 'active' : ''}`}
-            onClick={() => setTab('local')}
-          >
-            <Folder size={13} />
-            {t('workspace.tabLocal')}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'worktree'}
-            className={`miller-tab ${tab === 'worktree' ? 'active' : ''}`}
-            onClick={() => setTab('worktree')}
-          >
-            <FolderGit2 size={13} />
-            {t('workspace.tabWorktree')}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'remote'}
-            className={`miller-tab ${tab === 'remote' ? 'active' : ''}`}
-            onClick={() => setTab('remote')}
-          >
-            <Server size={13} />
-            {t('workspace.tabRemote')}
-          </button>
-        </div>
 
         {error && <div className="miller-error">{error}</div>}
 
@@ -397,22 +424,24 @@ export function MillerDirectoryModal({
                   </button>
                 </form>
               ) : (
-                <div className="miller-crumbs">
-                  {crumbs.map((c, idx) => (
-                    <React.Fragment key={c.fullPath}>
-                      {idx > 0 && <ChevronRight size={12} className="crumb-sep" />}
-                      <button
-                        type="button"
-                        className="miller-crumb-btn"
-                        onClick={() => void loadDirectoryPair(c.fullPath)}
-                      >
-                        {c.label}
-                      </button>
-                    </React.Fragment>
-                  ))}
+                <div className="miller-crumbs-wrap">
+                  <div className="miller-crumbs">
+                    {crumbs.map((c, idx) => (
+                      <React.Fragment key={c.fullPath}>
+                        {idx > 0 && <ChevronRight size={12} className="crumb-sep" />}
+                        <button
+                          type="button"
+                          className="miller-crumb-btn"
+                          onClick={() => void loadDirectoryPair(c.fullPath)}
+                        >
+                          {c.label}
+                        </button>
+                      </React.Fragment>
+                    ))}
+                  </div>
                   <button
                     type="button"
-                    className="btn ghost icon-only"
+                    className="btn ghost icon-only sm miller-edit-path-btn"
                     aria-label={t('workspace.editPath')}
                     title={t('workspace.editPath')}
                     onClick={() => setEditingPath(true)}
@@ -422,14 +451,26 @@ export function MillerDirectoryModal({
                 </div>
               )}
 
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={() => setCreatingDir((v) => !v)}
-              >
-                <FolderPlus size={13} />
-                {t('workspace.newFolder')}
-              </button>
+              <div className="miller-bar-actions">
+                <button
+                  type="button"
+                  className={`btn ghost sm ${selectedIsStaged ? 'active-chrome' : ''}`}
+                  disabled={!selectedPath || selectedIsMounted}
+                  onClick={() => toggleStagePath(selectedPath)}
+                  data-testid="miller-stage-current-btn"
+                >
+                  {selectedIsStaged ? <Check size={13} /> : <Plus size={13} />}
+                  {t('workspace.stageFolder')}
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() => setCreatingDir((v) => !v)}
+                >
+                  <FolderPlus size={13} />
+                  {t('workspace.newFolder')}
+                </button>
+              </div>
             </div>
 
             {creatingDir && (
@@ -457,23 +498,51 @@ export function MillerDirectoryModal({
 
             <div className="miller-columns">
               <div className="miller-col" aria-label="Parent directories">
+                {leftCol && (
+                  <div className="miller-col-header">
+                    <span className="mono miller-col-path" title={leftCol.path}>
+                      {formatShortPath(leftCol.path, homePath)}
+                    </span>
+                    <span className="miller-col-count">
+                      {t('workspace.itemsCount', { count: leftDirs.length })}
+                    </span>
+                  </div>
+                )}
                 {leftDirs.length === 0 ? (
                   <div className="miller-empty">{t('workspace.emptyDir')}</div>
                 ) : (
                   leftDirs.map((entry) => {
                     const active = entry.path === selectedPath;
+                    const staged = stagedPaths.includes(entry.path);
+                    const mounted = isAddFolder && mountedSet.has(entry.path);
                     return (
-                      <button
-                        key={entry.path}
-                        type="button"
-                        className={`miller-row ${active ? 'active' : ''}`}
-                        onClick={() => void handleSelectLeftDir(entry.path)}
-                        onDoubleClick={() => void handleOpenRightDir(entry.path)}
-                      >
-                        <Folder size={13} />
-                        <span className="miller-row-name">{entry.name}</span>
-                        <ChevronRight size={12} className="miller-row-arrow" />
-                      </button>
+                      <div key={entry.path} className={`miller-row-wrap ${active ? 'active' : ''}`}>
+                        <button
+                          type="button"
+                          className={`miller-row ${active ? 'active' : ''}`}
+                          onClick={() => void handleSelectLeftDir(entry.path)}
+                          onDoubleClick={() => void handleOpenRightDir(entry.path)}
+                        >
+                          <Folder size={13} />
+                          <span className="miller-row-name">{entry.name}</span>
+                          <ChevronRight size={12} className="miller-row-arrow" />
+                        </button>
+                        {mounted ? (
+                          <span className="miller-mounted-pill">
+                            {t('workspace.mountedBadge')}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className={`miller-stage-btn ${staged ? 'staged' : ''}`}
+                            aria-label={`${t('workspace.stageFolder')} ${entry.name}`}
+                            title={t('workspace.stageFolder')}
+                            onClick={() => toggleStagePath(entry.path)}
+                          >
+                            {staged ? <Check size={12} /> : <Plus size={12} />}
+                          </button>
+                        )}
+                      </div>
                     );
                   })
                 )}
@@ -483,24 +552,76 @@ export function MillerDirectoryModal({
                 {rightEntries.length === 0 ? (
                   <div className="miller-empty">{t('workspace.emptyDir')}</div>
                 ) : (
-                  rightEntries.map((entry) => (
-                    <button
-                      key={entry.path}
-                      type="button"
-                      className={`miller-row ${entry.is_dir ? 'dir' : 'file'}`}
-                      onClick={() => {
-                        if (entry.is_dir) void handleOpenRightDir(entry.path);
-                      }}
-                      disabled={!entry.is_dir}
-                    >
-                      <Folder size={13} style={{ opacity: entry.is_dir ? 1 : 0.35 }} />
-                      <span className="miller-row-name">{entry.name}</span>
-                      {entry.is_dir && <ChevronRight size={12} className="miller-row-arrow" />}
-                    </button>
-                  ))
+                  rightEntries.map((entry) => {
+                    const staged = entry.is_dir && stagedPaths.includes(entry.path);
+                    const mounted = entry.is_dir && isAddFolder && mountedSet.has(entry.path);
+                    return (
+                      <div key={entry.path} className="miller-row-wrap">
+                        <button
+                          type="button"
+                          className={`miller-row ${entry.is_dir ? 'dir' : 'file'}`}
+                          onClick={() => {
+                            if (entry.is_dir) void handleOpenRightDir(entry.path);
+                          }}
+                          disabled={!entry.is_dir}
+                        >
+                          {entry.is_dir ? (
+                            <Folder size={13} />
+                          ) : (
+                            <FileText size={13} className="miller-file-icon" />
+                          )}
+                          <span className="miller-row-name">
+                            {entry.is_dir ? `${entry.name}/` : entry.name}
+                          </span>
+                          {entry.is_dir && <ChevronRight size={12} className="miller-row-arrow" />}
+                        </button>
+                        {entry.is_dir &&
+                          (mounted ? (
+                            <span className="miller-mounted-pill">
+                              {t('workspace.mountedBadge')}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className={`miller-stage-btn ${staged ? 'staged' : ''}`}
+                              aria-label={`${t('workspace.stageFolder')} ${entry.name}`}
+                              title={t('workspace.stageFolder')}
+                              onClick={() => toggleStagePath(entry.path)}
+                            >
+                              {staged ? <Check size={12} /> : <Plus size={12} />}
+                            </button>
+                          ))}
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>
+
+            {stagedPaths.length > 0 && (
+              <div className="miller-stage-strip" data-testid="miller-staged-folders">
+                <span className="miller-recent-label">
+                  {t('workspace.stagedFolders')} ({stagedPaths.length}):
+                </span>
+                {stagedPaths.map((p, idx) => (
+                  <span key={p} className="miller-stage-chip" title={p}>
+                    <Folder size={11} />
+                    <span className="mono">{folderBasename(p)}</span>
+                    {!isAddFolder && idx === 0 && (
+                      <span className="ws-primary-pill">{t('workspace.primaryBadge')}</span>
+                    )}
+                    <button
+                      type="button"
+                      className="miller-recent-del"
+                      aria-label={`${t('workspace.remove')} ${folderBasename(p)}`}
+                      onClick={() => toggleStagePath(p)}
+                    >
+                      <X size={10} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
 
             {meta && (
               <div className="miller-meta-strip">
@@ -527,7 +648,7 @@ export function MillerDirectoryModal({
               </div>
             )}
 
-            {recentList.length > 0 && (
+            {!isAddFolder && recentList.length > 0 && (
               <div className="miller-recent-strip">
                 <span className="miller-recent-label">{t('workspace.recentWorkspaces')}:</span>
                 {recentList.slice(0, 5).map((r) => (
@@ -538,12 +659,12 @@ export function MillerDirectoryModal({
                       title={r}
                       onClick={() => void loadDirectoryPair(r)}
                     >
-                      {basename(r)}
+                      {folderBasename(r)}
                     </button>
                     <button
                       type="button"
                       className="miller-recent-del"
-                      aria-label={`${t('workspace.remove')} ${basename(r)}`}
+                      aria-label={`${t('workspace.remove')} ${folderBasename(r)}`}
                       onClick={() => void handleRemoveRecent(r)}
                     >
                       <X size={10} />
@@ -570,11 +691,11 @@ export function MillerDirectoryModal({
                 <button
                   type="button"
                   className="btn primary"
-                  disabled={busy || !selectedPath}
-                  onClick={() => void handleConfirmSwitch(selectedPath)}
+                  disabled={busy || effectiveTargets.length === 0}
+                  onClick={() => void commitFolders(effectiveTargets)}
                   data-testid="miller-confirm-btn"
                 >
-                  {t('workspace.addAndOpen')}
+                  {confirmLabel}
                 </button>
               </div>
             </footer>
@@ -595,9 +716,14 @@ export function MillerDirectoryModal({
                   <button
                     type="button"
                     className="btn ghost sm"
-                    onClick={() => void handleConfirmSwitch(wt.path)}
+                    disabled={busy || (isAddFolder && mountedSet.has(wt.path))}
+                    onClick={() => void commitFolders([wt.path])}
                   >
-                    {t('common.open')}
+                    {isAddFolder && mountedSet.has(wt.path)
+                      ? t('workspace.mountedBadge')
+                      : isAddFolder
+                        ? t('workspace.addFolderConfirm')
+                        : t('common.open')}
                   </button>
                 </div>
               ))}
@@ -625,7 +751,7 @@ export function MillerDirectoryModal({
           </div>
         )}
 
-        {tab === 'remote' && (
+        {tab === 'remote' && !isAddFolder && (
           <form className="miller-alt-body" onSubmit={(e) => void handleConnectRemote(e)}>
             <div className="miller-alt-form-grid">
               <input

@@ -44,6 +44,16 @@ pub fn validate_workspace_root_allowed(canon: &Path) -> Result<(), String> {
     validate_workspace_root_with_env(canon, allowed_env.as_deref())
 }
 
+/// A saved or mounted path is already canonical. A later symlink must not
+/// turn that grant into access to a different directory.
+pub(super) fn validate_mounted_root(root: &Path) -> Result<(), String> {
+    if !root.is_absolute() || !root.is_dir() || !root.canonicalize().is_ok_and(|path| path == root)
+    {
+        return Err("mounted workspace root is unavailable or changed".into());
+    }
+    validate_workspace_root_allowed(root)
+}
+
 pub(crate) fn validate_not_blocked_root(canon: &Path) -> Result<(), String> {
     if canon.parent().is_none() {
         return Err("accessing or switching to filesystem root is not allowed".into());
@@ -101,15 +111,22 @@ pub(crate) fn validate_workspace_root_with_env(
 /// Resolve and validate a terminal `cwd` against canonicalization, directory-ness,
 /// `validate_workspace_root_allowed`, and strict containment inside `workspace_root`.
 pub fn resolve_and_validate_terminal_cwd(
-    workspace_root: &Path,
+    workspace_roots: &[PathBuf],
     requested_cwd: Option<&str>,
 ) -> Result<PathBuf, (u16, String)> {
     let allowed_env = std::env::var("AGISTACK_ALLOWED_WORKSPACE_ROOTS").ok();
-    resolve_and_validate_terminal_cwd_with_env(
-        workspace_root,
-        requested_cwd,
-        allowed_env.as_deref(),
-    )
+    let Some(primary) = workspace_roots.first() else {
+        return Err((403, "no authorized workspace root".into()));
+    };
+    let selected = requested_cwd
+        .map(str::trim)
+        .map(Path::new)
+        .filter(|cwd| cwd.is_absolute())
+        .and_then(|cwd| cwd.canonicalize().ok())
+        .and_then(|cwd| workspace_roots.iter().find(|root| cwd.starts_with(root)))
+        .unwrap_or(primary);
+    validate_mounted_root(selected).map_err(|msg| (403, msg))?;
+    resolve_and_validate_terminal_cwd_with_env(selected, requested_cwd, allowed_env.as_deref())
 }
 
 pub(crate) fn resolve_and_validate_terminal_cwd_with_env(
@@ -183,7 +200,10 @@ pub fn list_directory(
         .parent()
         .filter(|p| validate_workspace_root_allowed(p).is_ok())
         .map(|p| p.to_string_lossy().into_owned());
-    let home_path = resolve_home_dir().map(|p| p.to_string_lossy().into_owned());
+    let home_path = resolve_home_dir()
+        .and_then(|home| home.canonicalize().ok())
+        .filter(|home| validate_workspace_root_allowed(home).is_ok())
+        .map(|home| home.to_string_lossy().into_owned());
 
     let read_dir = fs::read_dir(&canon).map_err(|e| format!("failed to read directory: {e}"))?;
     let mut entries = Vec::new();
@@ -252,38 +272,141 @@ pub fn create_directory(parent: &str, name: &str) -> Result<String, String> {
     Ok(target.to_string_lossy().into_owned())
 }
 
-/// Read a text/code file strictly inside `workspace_root`, rejecting any
-/// directory traversal or symlink escape outside the active workspace, and
-/// capping memory allocation to `limit + 1` bytes.
-pub fn read_workspace_file_content(
-    workspace_root: &Path,
+/// Assign deterministic unique display labels for workspace folders (basename,
+/// or `name (parent)` when multiple folders share a basename).
+pub fn workspace_folder_labels(roots: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    let mut base_counts = std::collections::HashMap::<String, usize>::new();
+    let bases: Vec<String> = roots
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("workspace")
+                .to_string()
+        })
+        .collect();
+    for b in &bases {
+        *base_counts.entry(b.clone()).or_insert(0) += 1;
+    }
+
+    let mut used = std::collections::HashSet::<String>::new();
+    let mut out = Vec::with_capacity(roots.len());
+    for (idx, (root, base)) in roots.iter().zip(bases).enumerate() {
+        let mut label = if base_counts.get(&base).copied().unwrap_or(0) > 1 {
+            if let Some(parent_name) = root
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+            {
+                format!("{base} ({parent_name})")
+            } else {
+                format!("{base}-{}", idx + 1)
+            }
+        } else {
+            base.clone()
+        };
+        if !used.insert(label.clone()) {
+            let mut n = 2usize;
+            while !used.insert(format!("{label}-{n}")) {
+                n += 1;
+            }
+            label = format!("{label}-{n}");
+        }
+        out.push((label, root.clone()));
+    }
+    out
+}
+
+/// Read a text/code file strictly inside one of the mounted `workspace_roots`,
+/// honoring an optional explicit `folder_root` selector and rejecting any
+/// traversal or symlink escape outside all mounted folders.
+pub fn read_workspace_file_content_in_roots(
+    workspace_roots: &[PathBuf],
     relative_or_abs: &str,
+    folder_root: Option<&str>,
     max_bytes: Option<usize>,
 ) -> Result<FileContentResponse, String> {
     let trimmed = relative_or_abs.trim();
     if trimmed.is_empty() {
         return Err("path is required".into());
     }
-    let root_canon = workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| workspace_root.to_path_buf());
-    let candidate = Path::new(trimmed);
-    let joined = if candidate.is_absolute() {
-        candidate.to_path_buf()
+    if workspace_roots.is_empty() {
+        return Err("no workspace roots configured".into());
+    }
+    for root in workspace_roots {
+        validate_mounted_root(root)?;
+    }
+    let labeled = workspace_folder_labels(workspace_roots);
+
+    let (matched_label, matched_root, joined) = if let Some(explicit_folder) =
+        folder_root.map(str::trim).filter(|s| !s.is_empty())
+    {
+        let explicit_canon = PathBuf::from(explicit_folder)
+            .canonicalize()
+            .map_err(|e| format!("invalid folder root: {e}"))?;
+        let Some((lbl, root)) = labeled.iter().find(|(_, r)| r == &explicit_canon) else {
+            return Err("requested folder is not mounted in active workspace".into());
+        };
+        let candidate = Path::new(trimmed);
+        let target = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            for comp in candidate.components() {
+                if matches!(comp, Component::ParentDir) {
+                    return Err("path traversal outside workspace root is not allowed".into());
+                }
+            }
+            // Strip leading `<folder_name>/` if caller passed a display path.
+            let stripped = trimmed.strip_prefix(&format!("{lbl}/")).unwrap_or(trimmed);
+            root.join(stripped)
+        };
+        (lbl.clone(), root.clone(), target)
     } else {
-        for comp in candidate.components() {
-            if matches!(comp, Component::ParentDir) {
-                return Err("path traversal outside workspace root is not allowed".into());
+        let candidate = Path::new(trimmed);
+        if candidate.is_absolute() {
+            let Some((lbl, root)) = labeled
+                .iter()
+                .filter(|(_, r)| candidate.starts_with(r))
+                .max_by_key(|(_, r)| r.as_os_str().len())
+            else {
+                return Err("path escapes active workspace root".into());
+            };
+            (lbl.clone(), root.clone(), candidate.to_path_buf())
+        } else {
+            for comp in candidate.components() {
+                if matches!(comp, Component::ParentDir) {
+                    return Err("path traversal outside workspace root is not allowed".into());
+                }
+            }
+            let (primary_lbl, primary_root) = &labeled[0];
+            let primary_joined = primary_root.join(candidate);
+            if primary_joined.exists() || labeled.len() == 1 {
+                (primary_lbl.clone(), primary_root.clone(), primary_joined)
+            } else {
+                let mut found = None;
+                for (lbl, root) in &labeled {
+                    if let Some(rest) = trimmed
+                        .strip_prefix(lbl.as_str())
+                        .and_then(|r| r.strip_prefix('/').or_else(|| r.strip_prefix('\\')))
+                    {
+                        found = Some((lbl.clone(), root.clone(), root.join(rest)));
+                        break;
+                    }
+                }
+                found.unwrap_or_else(|| (primary_lbl.clone(), primary_root.clone(), primary_joined))
             }
         }
-        root_canon.join(candidate)
     };
+
     let file_canon = joined
         .canonicalize()
         .map_err(|e| format!("file not found: {e}"))?;
-    if !file_canon.starts_with(&root_canon) {
+    if !file_canon.starts_with(&matched_root) {
         return Err("path escapes active workspace root".into());
     }
+    validate_workspace_root_allowed(&file_canon)?;
     if !file_canon.is_file() {
         return Err("target path is not a regular file".into());
     }
@@ -303,10 +426,11 @@ pub fn read_workspace_file_content(
     let is_binary = bytes[..sample_len].contains(&0);
 
     let rel_path = file_canon
-        .strip_prefix(&root_canon)
-        .map(|p| p.to_string_lossy().into_owned())
+        .strip_prefix(&matched_root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| file_canon.to_string_lossy().into_owned());
     let language = detect_language(&rel_path);
+    let folder_root_str = matched_root.to_string_lossy().into_owned();
 
     if is_binary {
         return Ok(FileContentResponse {
@@ -317,6 +441,8 @@ pub fn read_workspace_file_content(
             size_bytes: total_size,
             truncated: false,
             is_binary: true,
+            folder_name: Some(matched_label),
+            folder_root: Some(folder_root_str),
         });
     }
 
@@ -341,6 +467,8 @@ pub fn read_workspace_file_content(
         size_bytes: total_size,
         truncated,
         is_binary: false,
+        folder_name: Some(matched_label),
+        folder_root: Some(folder_root_str),
     })
 }
 
@@ -389,7 +517,8 @@ pub fn inspect_workspace_metadata(dir: &Path) -> WorkspaceMetadataDto {
     }
 }
 
-fn read_git_branch(dir: &Path) -> Option<String> {
+pub fn read_git_branch(dir: &Path) -> Option<String> {
+    validate_mounted_root(dir).ok()?;
     let dot_git = dir.join(".git");
     let head_path = if dot_git.is_dir() {
         dot_git.join("HEAD")
@@ -442,215 +571,5 @@ fn detect_language(path: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    struct TempTestDir(PathBuf);
-
-    impl TempTestDir {
-        fn new(prefix: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("agistack-{prefix}-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempTestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn read_workspace_file_rejects_traversal_and_reads_valid_file() {
-        let dir = TempTestDir::new("ws-read");
-        let file = dir.path().join("hello.rs");
-        fs::write(&file, "fn main() {}\n").unwrap();
-
-        let ok = read_workspace_file_content(dir.path(), "hello.rs", None).unwrap();
-        assert_eq!(ok.language, "rust");
-        assert_eq!(ok.line_count, 1);
-        assert!(!ok.is_binary);
-
-        let err = read_workspace_file_content(dir.path(), "../etc/passwd", None).unwrap_err();
-        assert!(err.contains("traversal") || err.contains("escapes"));
-    }
-
-    #[test]
-    fn list_directory_filters_hidden_and_creates_safe_subdir() {
-        let dir = TempTestDir::new("ws-list");
-        fs::create_dir(dir.path().join(".secret")).unwrap();
-        fs::create_dir(dir.path().join("visible")).unwrap();
-        fs::write(dir.path().join("Cargo.toml"), "[package]\nname='x'\n").unwrap();
-
-        let no_hidden =
-            list_directory(Some(dir.path().to_str().unwrap()), dir.path(), false).unwrap();
-        assert!(no_hidden.entries.iter().all(|e| !e.is_hidden));
-        assert!(no_hidden
-            .metadata
-            .detected_languages
-            .contains(&"Rust".to_string()));
-
-        let with_hidden =
-            list_directory(Some(dir.path().to_str().unwrap()), dir.path(), true).unwrap();
-        assert!(with_hidden.entries.iter().any(|e| e.name == ".secret"));
-
-        assert!(create_directory(dir.path().to_str().unwrap(), "../escape").is_err());
-        let created = create_directory(dir.path().to_str().unwrap(), "sub").unwrap();
-        assert!(Path::new(&created).is_dir());
-    }
-
-    #[test]
-    fn validate_workspace_root_blocks_system_roots_and_fail_closed_allowlist() {
-        for blocked in ["/", "/etc", "/etc/ssh", "/proc", "/run", "/var/run"] {
-            assert!(
-                validate_workspace_root_with_env(Path::new(blocked), None).is_err(),
-                "expected blocked root {blocked}"
-            );
-        }
-
-        let parent = TempTestDir::new("ws-allowlist");
-        let dir_a = parent.path().join("alpha");
-        let dir_a_sub = dir_a.join("sub");
-        let dir_a_evil = parent.path().join("alpha_evil");
-        let dir_b = parent.path().join("beta");
-        fs::create_dir_all(&dir_a_sub).unwrap();
-        fs::create_dir_all(&dir_a_evil).unwrap();
-        fs::create_dir_all(&dir_b).unwrap();
-
-        let dir_a_canon = dir_a.canonicalize().unwrap();
-        let dir_a_sub_canon = dir_a_sub.canonicalize().unwrap();
-        let dir_a_evil_canon = dir_a_evil.canonicalize().unwrap();
-        let dir_b_canon = dir_b.canonicalize().unwrap();
-
-        // Fail-closed: non-empty env pointing only to nonexistent directories must reject!
-        assert!(validate_workspace_root_with_env(
-            &dir_a_canon,
-            Some("/nonexistent/agistack/allowlist/root")
-        )
-        .is_err());
-
-        let allow = dir_a_canon.to_string_lossy().into_owned();
-        assert!(validate_workspace_root_with_env(&dir_a_canon, Some(&allow)).is_ok());
-        assert!(validate_workspace_root_with_env(&dir_a_sub_canon, Some(&allow)).is_ok());
-        assert!(validate_workspace_root_with_env(&dir_a_evil_canon, Some(&allow)).is_err());
-        assert!(validate_workspace_root_with_env(&dir_b_canon, Some(&allow)).is_err());
-
-        // Fail-closed: colon-only, whitespace-only, or nonexistent allowlist values MUST reject.
-        assert!(validate_workspace_root_with_env(&dir_a_canon, Some(":::")).is_err());
-        assert!(validate_workspace_root_with_env(&dir_a_canon, Some(" : : ")).is_err());
-        assert!(validate_workspace_root_with_env(&dir_a_canon, Some("   ")).is_err());
-        assert!(validate_workspace_root_with_env(&dir_a_canon, Some("\t\n")).is_err());
-
-        // Unset (None) or empty string ("") falls back to blocklist only.
-        assert!(validate_workspace_root_with_env(&dir_b_canon, None).is_ok());
-        assert!(validate_workspace_root_with_env(&dir_b_canon, Some("")).is_ok());
-    }
-
-    #[test]
-    fn resolve_and_validate_terminal_cwd_enforces_containment_symlinks_and_dirs() {
-        let parent = TempTestDir::new("term-cwd");
-        let ws = parent.path().join("workspace");
-        let sub = ws.join("sub");
-        let outside = parent.path().join("outside");
-        fs::create_dir_all(&sub).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        fs::write(ws.join("file.txt"), "hello").unwrap();
-
-        let ws_canon = ws.canonicalize().unwrap();
-        let sub_canon = sub.canonicalize().unwrap();
-
-        assert_eq!(
-            resolve_and_validate_terminal_cwd_with_env(&ws, None, None).unwrap(),
-            ws_canon
-        );
-        assert_eq!(
-            resolve_and_validate_terminal_cwd_with_env(&ws, Some("   "), None).unwrap(),
-            ws_canon
-        );
-        assert_eq!(
-            resolve_and_validate_terminal_cwd_with_env(&ws, Some("sub"), None).unwrap(),
-            sub_canon
-        );
-
-        let err_traversal =
-            resolve_and_validate_terminal_cwd_with_env(&ws, Some("../outside"), None).unwrap_err();
-        assert_eq!(err_traversal.0, 403);
-
-        for sys in ["/etc", "/"] {
-            let err_sys =
-                resolve_and_validate_terminal_cwd_with_env(&ws, Some(sys), None).unwrap_err();
-            assert_eq!(err_sys.0, 403, "expected 403 for {sys}");
-        }
-
-        // File inside a blocked system root returns 403 (not 400) when present.
-        if Path::new("/etc/passwd").exists() {
-            let err_etc_file =
-                resolve_and_validate_terminal_cwd_with_env(&ws, Some("/etc/passwd"), None)
-                    .unwrap_err();
-            assert_eq!(err_etc_file.0, 403);
-        }
-
-        // Colon-only and whitespace-only allowlists fail closed with 403 even for default cwd.
-        let err_colons =
-            resolve_and_validate_terminal_cwd_with_env(&ws, None, Some(":::")).unwrap_err();
-        assert_eq!(err_colons.0, 403);
-        let err_spaces =
-            resolve_and_validate_terminal_cwd_with_env(&ws, None, Some("   ")).unwrap_err();
-        assert_eq!(err_spaces.0, 403);
-
-        let err_missing =
-            resolve_and_validate_terminal_cwd_with_env(&ws, Some("does-not-exist"), None)
-                .unwrap_err();
-        assert_eq!(err_missing.0, 400);
-
-        let err_file =
-            resolve_and_validate_terminal_cwd_with_env(&ws, Some("file.txt"), None).unwrap_err();
-        assert_eq!(err_file.0, 400);
-
-        if resolve_home_dir().is_some() {
-            let err_home =
-                resolve_and_validate_terminal_cwd_with_env(&ws, Some("~"), None).unwrap_err();
-            assert_eq!(err_home.0, 403);
-        }
-
-        // Workspace root itself outside configured allowlist -> 403 even for cwd: None.
-        let outside_allow = outside
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let err_allow = resolve_and_validate_terminal_cwd_with_env(&ws, None, Some(&outside_allow))
-            .unwrap_err();
-        assert_eq!(err_allow.0, 403);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            let link_etc = ws.join("link_etc");
-            symlink("/etc", &link_etc).unwrap();
-            let err_etc = resolve_and_validate_terminal_cwd_with_env(&ws, Some("link_etc"), None)
-                .unwrap_err();
-            assert_eq!(err_etc.0, 403);
-
-            let link_out = ws.join("link_out");
-            symlink(&outside, &link_out).unwrap();
-            let err_out = resolve_and_validate_terminal_cwd_with_env(&ws, Some("link_out"), None)
-                .unwrap_err();
-            assert_eq!(err_out.0, 403);
-
-            let link_in = ws.join("link_sub");
-            symlink(&sub, &link_in).unwrap();
-            assert_eq!(
-                resolve_and_validate_terminal_cwd_with_env(&ws, Some("link_sub"), None).unwrap(),
-                sub_canon
-            );
-        }
-    }
-}
+#[path = "dev_workspace_fs_tests.rs"]
+mod tests;

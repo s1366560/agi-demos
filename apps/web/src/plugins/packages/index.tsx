@@ -68,6 +68,11 @@ const LazyPlanPreviewTab = React.lazy(() =>
     default: mod.PlanPreviewTab,
   })),
 );
+const LazyWorkspaceFoldersSettingsCard = React.lazy(() =>
+  import('@/components/workspace/WorkspaceFoldersSettingsCard').then((mod) => ({
+    default: mod.WorkspaceFoldersSettingsCard,
+  })),
+);
 const LazyLlmModelsSettingsPanel = React.lazy(() =>
   import('@/components/LlmModelsSettingsPanel').then((mod) => ({
     default: mod.LlmModelsSettingsPanel,
@@ -313,6 +318,10 @@ export function registerPackagedClientPlugins(): void {
     component: ({ host }) => <LazyPlanPreviewTab host={host} />,
   });
 
+  clientPluginRegistry.registerSettingsView(
+    'agistack.dev-workspace:workspace-folders',
+    ({ sdk }) => <LazyWorkspaceFoldersSettingsCard sdk={sdk} onNotify={sdk.ui.notify} />,
+  );
   clientPluginRegistry.registerSettingsAction('agistack.llm-router', LlmRouterSettingsAction);
   clientPluginRegistry.registerSettingsView(
     'agistack.llm-router:models-config',

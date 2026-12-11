@@ -7,30 +7,20 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use agistack_core::fs_port::{FsError, FsResult};
 use agistack_core::ports::{CoreError, CoreResult};
 
+pub use crate::workspace_roots::{
+    atomic_write_in_roots, canonicalize_workspace_roots, resolve_existing_in_roots,
+    resolve_write_in_roots, workspace_root_labels,
+};
+
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Normalize a path lexically without hitting the filesystem (resolves `.` and `..`).
-pub fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(seg) => out.push(seg),
-        }
-    }
-    out
-}
+pub use agistack_core::fs_port::workspace::lexical_normalize;
 
 /// Resolve an existing path for read operations; canonicalizes symlinks and verifies
 /// the final realpath stays strictly within canonical `workspace_root`.
@@ -244,11 +234,20 @@ pub fn resolve_canonical_target_in_workspace(
         message: format!("invalid workspace root: {e}"),
     })?;
 
+    // On macOS the configured /var/... grant may resolve to /private/var/....
+    // Rebase only its exact lexical prefix, then run canonical containment.
+    let absolute_candidate = |path: &Path| {
+        let normalized = lexical_normalize(path);
+        match normalized.strip_prefix(workspace_root) {
+            Ok(relative) if workspace_root.is_absolute() => ws.join(relative),
+            _ => normalized,
+        }
+    };
     let base_canon = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
         Some(c) => {
             let c_path = Path::new(c);
             let base_cand = if c_path.is_absolute() {
-                lexical_normalize(c_path)
+                absolute_candidate(c_path)
             } else {
                 lexical_normalize(&ws.join(c_path))
             };
@@ -277,7 +276,7 @@ pub fn resolve_canonical_target_in_workspace(
 
     let input = Path::new(raw);
     let candidate = if input.is_absolute() {
-        lexical_normalize(input)
+        absolute_candidate(input)
     } else {
         lexical_normalize(&base_canon.join(input))
     };
@@ -618,5 +617,36 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err_dangling, FsError::PathEscape { .. }));
         assert!(!outside.path().join("missing").exists());
+    }
+    #[test]
+    fn multi_root_allows_labeled_and_absolute_paths_while_blocking_outside() {
+        let container = tempfile::tempdir().unwrap();
+        let primary = container.path().join("frontend");
+        let extra = container.path().join("backend");
+        let outside = container.path().join("secret-other");
+        fs::create_dir_all(&primary).unwrap();
+        fs::create_dir_all(&extra).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("leak.txt"), "nope").unwrap();
+
+        let roots = vec![primary.clone(), extra.clone()];
+
+        // Write into extra root using `<folder>/rel/path`.
+        let written =
+            atomic_write_in_roots(&roots, "backend/src/lib.rs", b"pub fn ok() {}").unwrap();
+        assert_eq!(fs::read_to_string(&written).unwrap(), "pub fn ok() {}");
+
+        // Read back via folder-prefixed path and via absolute path.
+        let resolved_rel = resolve_existing_in_roots(&roots, "backend/src/lib.rs").unwrap();
+        assert_eq!(resolved_rel, written.canonicalize().unwrap());
+        let resolved_abs = resolve_existing_in_roots(&roots, written.to_str().unwrap()).unwrap();
+        assert_eq!(resolved_abs, resolved_rel);
+
+        // Traversal out of extra folder is strictly rejected.
+        assert!(resolve_existing_in_roots(&roots, "backend/../secret-other/leak.txt").is_err());
+        assert!(
+            resolve_existing_in_roots(&roots, outside.join("leak.txt").to_str().unwrap()).is_err()
+        );
+        assert!(atomic_write_in_roots(&roots, "backend/../secret-other/pwn.txt", b"x").is_err());
     }
 }

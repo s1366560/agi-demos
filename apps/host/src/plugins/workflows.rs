@@ -282,11 +282,9 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                 Arc::new(move |env| {
                     let s = svc.clone();
                     Box::pin(async move {
-                        if !env.caller_superadmin {
-                            return;
-                        }
-                        if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
-                            s.set_workspace_root(&PathBuf::from(root));
+                        let roots = super::dev_workspace_registry::event_roots(&env);
+                        if !roots.is_empty() {
+                            s.set_workspace_roots(&roots);
                         }
                     })
                 }),
@@ -393,17 +391,25 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
 }
 
 pub struct WorkflowsFactory {
-    workspace_root: PathBuf,
+    workspace_roots: Vec<PathBuf>,
     persistence: Option<Arc<dyn StatePersistencePort>>,
 }
 
 impl WorkflowsFactory {
+    #[cfg(test)]
     pub fn new(
         workspace_root: PathBuf,
         persistence: Option<Arc<dyn StatePersistencePort>>,
     ) -> Self {
+        Self::new_multi(vec![workspace_root], persistence)
+    }
+
+    pub fn new_multi(
+        workspace_roots: Vec<PathBuf>,
+        persistence: Option<Arc<dyn StatePersistencePort>>,
+    ) -> Self {
         Self {
-            workspace_root,
+            workspace_roots,
             persistence,
         }
     }
@@ -414,9 +420,15 @@ impl PluginFactory for WorkflowsFactory {
         WorkflowsPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(WorkflowsPlugin::new(
-            self.workspace_root.clone(),
-            self.persistence.clone(),
-        ))
+        let primary = self
+            .workspace_roots
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let plugin = WorkflowsPlugin::new(primary, self.persistence.clone());
+        if self.workspace_roots.len() > 1 {
+            plugin.service.set_workspace_roots(&self.workspace_roots);
+        }
+        Arc::new(plugin)
     }
 }

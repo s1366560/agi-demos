@@ -621,7 +621,22 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
         .await;
     assert_eq!(
         harness.default_workspace_root().as_deref(),
-        Some(ws1.as_path())
+        Some(ws1.canonicalize().unwrap().as_path())
+    );
+
+    // Even a privileged caller cannot substitute a different workspace publisher.
+    kernel
+        .events()
+        .publish(EventEnvelope::new(
+            TOPIC_WORKSPACE_SWITCHED,
+            "plugin.other",
+            &superadmin_principal(),
+            json!({ "root": ws2.to_string_lossy() }),
+        ))
+        .await;
+    assert_eq!(
+        harness.default_workspace_root().as_deref(),
+        Some(ws1.canonicalize().unwrap().as_path())
     );
 
     // Superadmin TOPIC_WORKSPACE_SWITCHED updates HarnessRuntime default workspace to ws2!
@@ -637,7 +652,7 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
         .await;
     assert_eq!(
         harness.default_workspace_root().as_deref(),
-        Some(ws2.as_path())
+        Some(ws2.canonicalize().unwrap().as_path())
     );
 
     // Brand-new Session B (no explicit workspace_root) reads from ws2 ("WS2").
@@ -700,3 +715,6 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
         "explicit session A must stay pinned to ws_a, got: {a_output}"
     );
 }
+
+#[path = "agent_turn_workspace_tests.rs"]
+mod turn_workspace;

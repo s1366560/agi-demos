@@ -146,6 +146,7 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
             enforce_docker_sandbox: true,
             docker_hardening: agistack_sandbox_docker::DockerHardeningPolicy::default(),
             initial_recent_workspaces: vec![],
+            initial_workspaces: Default::default(),
         },
     );
 
@@ -196,7 +197,11 @@ async fn cloud_profile_blocks_dev_workspace_bootstrap_patch_and_runtime_toggle()
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
-    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(ws.clone(), vec![])));
+    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(
+        ws.clone(),
+        vec![],
+        Default::default(),
+    )));
 
     let cloud_cfg = load_runtime_profile(HostProfile::Cloud).unwrap();
     pm.bootstrap_all(&cloud_cfg.plugins).await;
@@ -405,7 +410,11 @@ async fn desktop_post_terminals_validates_cwd_before_spawning_pty() {
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
-    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(ws.clone(), vec![])));
+    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(
+        ws.clone(),
+        vec![],
+        Default::default(),
+    )));
     pm.bootstrap_all(&[DEV_WORKSPACE_PLUGIN_ID.to_string()])
         .await;
 

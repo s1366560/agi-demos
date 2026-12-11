@@ -59,7 +59,9 @@ pub(crate) fn authorize_workspace_root_for_execution_detailed_with_env(
             ws.display()
         ))
     })?;
-    if !canon.is_dir() {
+    // Session roots are resolved at admission. Do not follow a replacement
+    // symlink at the granted directory during observation or execution.
+    if !fs::symlink_metadata(ws).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(WorkspaceAuthError::InvalidPath(format!(
             "session workspace_root '{}' is not a directory",
             ws.display()

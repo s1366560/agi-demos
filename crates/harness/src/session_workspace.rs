@@ -239,10 +239,10 @@ impl HarnessRuntime {
 
     /// Return the current active host-default workspace root (updated live by `switch_workspace`).
     pub fn default_workspace_root(&self) -> Option<PathBuf> {
-        self.default_workspace_root
+        self.default_workspace_roots
             .read()
             .ok()
-            .and_then(|g| g.clone())
+            .and_then(|g| g.first().cloned())
     }
 
     /// Compute the effective workspace root for `session_id`:
@@ -264,8 +264,20 @@ impl HarnessRuntime {
     /// to `new_root` live and log an audit record. Per-session `WorkspaceRootChanged` roots
     /// remain isolated; plugin extensions react via `TOPIC_WORKSPACE_SWITCHED`.
     pub fn switch_workspace(&self, new_root: &Path) -> WorkspaceReloadSummary {
-        if let Ok(mut guard) = self.default_workspace_root.write() {
-            *guard = Some(new_root.to_path_buf());
+        self.switch_workspace_roots(new_root, &[])
+    }
+
+    /// Replace the primary and additional host-authorized roots atomically.
+    /// Active turns keep their original ordered snapshot.
+    pub fn switch_workspace_roots(
+        &self,
+        new_root: &Path,
+        additional: &[PathBuf],
+    ) -> WorkspaceReloadSummary {
+        let mut roots = vec![new_root.to_path_buf()];
+        roots.extend_from_slice(additional);
+        if let Ok(mut guard) = self.default_workspace_roots.write() {
+            *guard = roots;
         }
         self.fs_observations
             .set_default_workspace(Some(new_root.to_path_buf()));
@@ -279,6 +291,7 @@ impl HarnessRuntime {
             latency_ms: 0,
             payload: serde_json::json!({
                 "path": new_root.to_string_lossy(),
+                "additional_roots": additional,
             }),
         });
         WorkspaceReloadSummary {
@@ -459,13 +472,17 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(rt.default_workspace_root().as_deref(), Some(ws1.path()));
+        let primary = ws1.path().canonicalize().unwrap();
+        assert_eq!(
+            rt.default_workspace_root().as_deref(),
+            Some(primary.as_path())
+        );
         assert_eq!(
             rt.effective_workspace_root("sess-b")
                 .await
                 .unwrap()
                 .as_deref(),
-            Some(ws1.path().to_string_lossy().as_ref())
+            Some(primary.to_string_lossy().as_ref())
         );
 
         rt.switch_workspace(ws2.path());

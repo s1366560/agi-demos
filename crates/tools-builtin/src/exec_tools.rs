@@ -1,6 +1,6 @@
 //! OS-sandboxed `bash`, git-filter-hardened `worktree`, and SSRF-guarded `web_fetch`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -123,6 +123,34 @@ pub async fn tool_bash_with_options(
     input_json: &str,
     opts: BashExecOptions<'_>,
 ) -> CoreResult<String> {
+    tool_bash_with_root_options(&[workspace.to_path_buf()], input_json, opts).await
+}
+
+pub async fn tool_bash_with_roots(
+    roots: &[PathBuf],
+    input_json: &str,
+    allow_network: bool,
+    backend: SandboxBackendMode,
+    docker_image: &str,
+) -> CoreResult<String> {
+    tool_bash_with_root_options(
+        roots,
+        input_json,
+        BashExecOptions {
+            allow_network,
+            backend,
+            docker_image,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub async fn tool_bash_with_root_options(
+    roots: &[PathBuf],
+    input_json: &str,
+    opts: BashExecOptions<'_>,
+) -> CoreResult<String> {
     let args: BashArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid bash args: {e}")))?;
     if args.command.trim().is_empty() {
@@ -133,17 +161,39 @@ pub async fn tool_bash_with_options(
         .map(|ms| ms.clamp(500, 120_000))
         .unwrap_or(30_000);
 
+    let labeled = crate::workspace_roots::canonical_snapshot(roots).await?;
+    let workspace = &labeled[0].1;
     let mut req = SubprocessRequest::new(
         "/bin/sh",
         vec!["-c".to_string(), args.command],
         workspace.to_string_lossy().into_owned(),
+    )
+    .with_writable_paths(
+        labeled
+            .iter()
+            .skip(1)
+            .map(|(_, p)| p.to_string_lossy().into_owned())
+            .collect(),
     )
     .with_mode(opts.sandbox_mode)
     .with_allow_network(opts.allow_network)
     .with_timeout_ms(timeout_ms)
     .with_cancel(opts.cancel);
     if let Some(cwd) = args.cwd {
-        req = req.with_cwd(cwd);
+        let (idx, rel) = crate::workspace_roots::route(&labeled, &cwd)?;
+        let resolved = if labeled.len() > 1 {
+            let root = &labeled[idx].1;
+            let path = crate::path_guard::lexical_normalize(&root.join(rel));
+            if !path.starts_with(root) {
+                return Err(CoreError::Tool(
+                    "PATH_ESCAPE_DENIED: cwd escapes workspace".into(),
+                ));
+            }
+            path.to_string_lossy().into_owned()
+        } else {
+            cwd
+        };
+        req = req.with_cwd(resolved);
     }
 
     let out = if let Some(port) = opts.subprocess {

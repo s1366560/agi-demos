@@ -3,9 +3,10 @@
 //! All functions here perform synchronous filesystem syscalls and MUST ONLY be
 //! invoked inside `tokio::task::spawn_blocking` (or synchronous unit tests).
 
+use agistack_core::fs_port::workspace::lexical_normalize;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use agistack_core::agent::tool_pipeline::PreToolDecision;
 use agistack_core::fs_port::{
@@ -16,22 +17,6 @@ pub(super) fn normalize_alias_key(raw: &str) -> String {
     lexical_normalize(Path::new(raw))
         .to_string_lossy()
         .into_owned()
-}
-
-pub(super) fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(seg) => out.push(seg),
-        }
-    }
-    out
 }
 
 /// Inspect whether `raw_path` inside an ALREADY-AUTHORIZED canonical workspace root

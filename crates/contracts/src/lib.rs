@@ -49,8 +49,10 @@ pub use wire::{
     ClientWireCommand, ServerWireFrame, StreamFrameDto, TerminalClientFrame, TerminalServerFrame,
 };
 pub use workspace::{
-    CreateDirectoryRequest, CreateTerminalRequest, CreateWorktreeRequest, DirectoryEntryDto,
-    DirectoryListResponse, FileContentResponse, RevertFileRequest, SwitchWorkspaceRequest,
-    SwitchWorkspaceResponse, TerminalSessionDto, WorkspaceChangeDto, WorkspaceFileEntryDto,
-    WorkspaceInfoDto, WorkspaceMetadataDto, WorkspaceReloadResponse, WorktreeDto,
+    AddWorkspaceFolderRequest, CreateDirectoryRequest, CreateTerminalRequest,
+    CreateWorktreeRequest, DirectoryEntryDto, DirectoryListResponse, FileContentResponse,
+    RevertFileRequest, SwitchWorkspaceRequest, SwitchWorkspaceResponse, TerminalSessionDto,
+    UpdateWorkspaceFoldersRequest, WorkspaceChangeDto, WorkspaceFileEntryDto, WorkspaceFolderDto,
+    WorkspaceInfoDto, WorkspaceMetadataDto, WorkspaceProfileDto, WorkspaceReloadResponse,
+    WorktreeDto,
 };

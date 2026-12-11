@@ -79,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 1. Parse CLI, strictly load & validate profile YAML, resolve bind address,
     //    and validate Cloud auth policy BEFORE touching storage (fail-closed security).
-    let cli = HostCli::from_env_and_args();
+    let mut cli = HostCli::from_env_and_args();
     let profile_cfg = load_runtime_profile(cli.profile)?;
     let bind_addr: Option<SocketAddr> = match cli.profile {
         HostProfile::Desktop | HostProfile::Cloud => {
@@ -104,6 +104,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
 
+    let root = cli.workspace.canonicalize()?;
+    cli.workspace = plugins::dev_workspace_auth::authorize_workspace_root_for_execution(
+        &root,
+        Some(&root),
+        cli.profile == HostProfile::Cloud,
+        false,
+    )?;
     let preconnected_cloud = prepare_cloud_storage(&cli, &profile_cfg, bind_addr).await?;
 
     std::fs::create_dir_all(&cli.data_dir)?;
@@ -235,8 +242,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(Value::as_str)
         .and_then(PermissionPreset::parse)
         .unwrap_or(PermissionPreset::FullAccess);
-    let initial_recent_workspaces: Vec<String> = legacy
-        .get("workspaces")
+
+    let persisted_ws_val = legacy
+        .get("kv:default:agistack.dev-workspace:workspaces")
+        .or_else(|| legacy.get("workspaces"))
+        .filter(|_| cli.profile != HostProfile::Cloud);
+    let initial_recent_workspaces: Vec<String> = persisted_ws_val
         .and_then(|v| v.get("recent"))
         .and_then(Value::as_array)
         .map(|arr| {
@@ -245,7 +256,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect()
         })
         .unwrap_or_default();
-
+    let initial_workspaces: std::collections::BTreeMap<String, Vec<String>> = persisted_ws_val
+        .and_then(|v| v.get("workspaces"))
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| {
+                    let arr = v.as_array()?;
+                    let folders: Vec<String> = arr
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect();
+                    (!folders.is_empty()).then(|| (k.clone(), folders))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     // 5. Prepare plugin-owned runtime engines (Harness in pure Event-Bus-Only mode).
     let ptc_runtime = Arc::new(WasmtimePtcRuntime::new());
     let presets = Arc::new(
@@ -379,6 +405,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             enforce_docker_sandbox: resolved_sandbox.forbid_local_backend,
             docker_hardening: resolved_sandbox.docker_hardening,
             initial_recent_workspaces,
+            initial_workspaces,
         },
     );
     if cli.disable_external_plugins {

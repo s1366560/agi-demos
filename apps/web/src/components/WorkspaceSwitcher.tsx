@@ -1,21 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, RefreshCw } from 'lucide-react';
+import { FolderOpen, Layers, RefreshCw } from 'lucide-react';
 
-import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
+import {
+  folderBasename,
+  getActiveWorkspaceFolders,
+  normalizeWorkspaceInfo,
+  workspaceInfoFromSwitch,
+} from '@/components/workspace/workspaceUtils';
+import { workspaceClient } from '@/plugins/dev-workspace/workspaceClient';
 
-import type { SwitchWorkspaceRequest } from '@/generated/SwitchWorkspaceRequest';
 import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
 import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 
 interface WorkspaceSwitcherProps {
   onSwitched: (res: SwitchWorkspaceResponse) => void;
   onError: (msg: string) => void;
-}
-
-function basename(path: string): string {
-  const cleaned = path.replace(/[\\/]+$/, '');
-  const parts = cleaned.split(/[\\/]/);
-  return parts[parts.length - 1] || path || 'workspace';
 }
 
 export function WorkspaceSwitcher({
@@ -28,10 +27,11 @@ export function WorkspaceSwitcher({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    void pluginFetch<WorkspaceInfoDto>(PLUGIN_IDS.DEV_WORKSPACE, '/workspace')
+    void workspaceClient.getWorkspaceInfo()
       .then((res) => {
-        setInfo(res);
-        setDraftPath(res.current_root);
+        const norm = normalizeWorkspaceInfo(res);
+        setInfo(norm);
+        setDraftPath(norm.current_root);
       })
       .catch(() => null);
   }, []);
@@ -41,27 +41,8 @@ export function WorkspaceSwitcher({
     if (!trimmed) return;
     setBusy(true);
     try {
-      const raw = await pluginFetch<{ current_root: string; recent_workspaces: string[] }>(
-        PLUGIN_IDS.DEV_WORKSPACE,
-        '/workspace/switch',
-        {
-          method: 'POST',
-          body: JSON.stringify({ path: trimmed } satisfies SwitchWorkspaceRequest),
-        },
-      );
-      const res: SwitchWorkspaceResponse = {
-        current_root: raw.current_root,
-        recent_workspaces: raw.recent_workspaces,
-        skills_count: 0,
-        workflows_count: 0,
-        rules_count: 0,
-        lsp_active: false,
-        lsp_language: null,
-      };
-      setInfo({
-        current_root: res.current_root,
-        recent_workspaces: res.recent_workspaces,
-      });
+      const res = await workspaceClient.switchWorkspace({ path: trimmed });
+      setInfo(workspaceInfoFromSwitch(res));
       setDraftPath(res.current_root);
       setOpen(false);
       onSwitched(res);
@@ -92,6 +73,8 @@ export function WorkspaceSwitcher({
     setOpen((prev) => !prev);
   };
 
+  const activeFolders = getActiveWorkspaceFolders(info);
+
   return (
     <div
       style={{
@@ -107,16 +90,29 @@ export function WorkspaceSwitcher({
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
         <span
           className="mono"
-          title={info?.current_root ?? 'Active workspace'}
+          title={
+            activeFolders.length > 1
+              ? activeFolders.map((f) => f.path).join('\n')
+              : (info?.current_root ?? 'Active workspace')
+          }
           style={{
             fontSize: 11,
             color: 'var(--text-secondary)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
           }}
         >
-          {info ? basename(info.current_root) : 'workspace'}
+          {info ? folderBasename(info.current_root) : 'workspace'}
+          {activeFolders.length > 1 && (
+            <span className="ws-folder-count-pill">
+              <Layers size={10} />
+              {activeFolders.length}
+            </span>
+          )}
         </span>
         <button
           type="button"
@@ -177,7 +173,7 @@ export function WorkspaceSwitcher({
                   title={p}
                   onClick={() => void performSwitch(p)}
                 >
-                  {basename(p)}
+                  {folderBasename(p)}
                 </button>
               ))}
             </div>

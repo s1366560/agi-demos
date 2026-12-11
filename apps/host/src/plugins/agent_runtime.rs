@@ -619,21 +619,9 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                 Arc::new(move |env| {
                     let h = Arc::clone(&harness);
                     Box::pin(async move {
-                        if !env.caller_superadmin {
-                            return;
-                        }
-                        if let Some(root) = env
-                            .payload
-                            .get("root")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            let path = std::path::PathBuf::from(root);
-                            let _ = tokio::task::spawn_blocking(move || {
-                                h.switch_workspace(&path);
-                            })
-                            .await;
+                        let roots = super::dev_workspace_registry::event_roots(&env);
+                        if let Some((primary, extra)) = roots.split_first() {
+                            h.switch_workspace_roots(primary, extra);
                         }
                     })
                 }),

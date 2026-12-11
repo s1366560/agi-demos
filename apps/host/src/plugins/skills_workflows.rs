@@ -35,6 +35,8 @@ pub const SKILLS_PLUGIN_ID: &str = "agistack.skills-rules";
 struct ReloadWorkspaceRequest {
     #[serde(default)]
     root: Option<String>,
+    #[serde(default)]
+    roots: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -338,13 +340,10 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                     let s = skills.clone();
                     let r = rules.clone();
                     Box::pin(async move {
-                        if !env.caller_superadmin {
-                            return;
-                        }
-                        if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
-                            let path = PathBuf::from(root);
-                            s.set_workspace_root(&path);
-                            r.set_workspace_root(&path);
+                        let roots = super::dev_workspace_registry::event_roots(&env);
+                        if !roots.is_empty() {
+                            s.set_workspace_roots(&roots);
+                            r.set_workspace_roots(&roots);
                         }
                     })
                 }),
@@ -427,15 +426,18 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        if let Some(root) = body
-                            .root
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(PathBuf::from)
-                        {
-                            s.set_workspace_root(&root);
-                            r.set_workspace_root(&root);
+                        let raw_roots = if body.roots.is_empty() {
+                            body.root.into_iter().filter(|root| !root.trim().is_empty()).collect()
+                        } else {
+                            body.roots
+                        };
+                        if !raw_roots.is_empty() {
+                            let roots = match super::dev_workspace_registry::validated_folders(&raw_roots) {
+                                Ok(roots) => roots,
+                                Err((code, msg)) => return PluginHttpResponse::error(code, msg),
+                            };
+                            s.set_workspace_roots(&roots);
+                            r.set_workspace_roots(&roots);
                         } else {
                             s.reload();
                             r.reload();
@@ -453,12 +455,17 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
 }
 
 pub struct SkillsRulesFactory {
-    workspace_root: PathBuf,
+    workspace_roots: Vec<PathBuf>,
 }
 
 impl SkillsRulesFactory {
+    #[cfg(test)]
     pub fn new(workspace_root: PathBuf) -> Self {
-        Self { workspace_root }
+        Self::new_multi(vec![workspace_root])
+    }
+
+    pub fn new_multi(workspace_roots: Vec<PathBuf>) -> Self {
+        Self { workspace_roots }
     }
 }
 
@@ -467,6 +474,16 @@ impl PluginFactory for SkillsRulesFactory {
         SkillsRulesPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(SkillsRulesPlugin::new(self.workspace_root.clone()))
+        let primary = self
+            .workspace_roots
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let plugin = SkillsRulesPlugin::new(primary);
+        if self.workspace_roots.len() > 1 {
+            plugin.skills.set_workspace_roots(&self.workspace_roots);
+            plugin.rules.set_workspace_roots(&self.workspace_roots);
+        }
+        Arc::new(plugin)
     }
 }

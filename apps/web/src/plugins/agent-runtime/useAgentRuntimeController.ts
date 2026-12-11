@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
+import { defaultSessionWorkspaceRoot } from '@/components/workspace/workspaceUtils';
 import { createAgentRuntimeClient } from '@/plugins/agent-runtime/agentRuntimeClient';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 import { AgiStackWsClient } from '@/services/httpBase';
@@ -458,7 +459,7 @@ export function useAgentRuntimeController(
           await selectAndHydrate(existing[0]);
         } else {
           const created = await client.createSession({
-            workspace_root: wsInfo?.current_root ?? null,
+            workspace_root: defaultSessionWorkspaceRoot(wsInfo),
           });
           if (cancelled) return;
           selectSeqRef.current += 1;
@@ -493,13 +494,13 @@ export function useAgentRuntimeController(
     setWsConnected,
   ]);
 
+  const defaultWorkspaceRoot = defaultSessionWorkspaceRoot(workspaceInfo);
   const handleNewSession = useCallback(
     async (workspaceRoot?: string): Promise<void> => {
-      const effectiveRoot = workspaceRoot ?? workspaceInfo?.current_root ?? null;
       const created = await client.createSession({
         title: null,
         preset_id: selectedPresetId,
-        workspace_root: effectiveRoot,
+        workspace_root: workspaceRoot ?? defaultWorkspaceRoot,
       });
       selectSeqRef.current += 1;
       seedSnapshotTracking(created.session_id);
@@ -516,7 +517,7 @@ export function useAgentRuntimeController(
       seedSnapshotTracking,
       selectAndHydrate,
       selectedPresetId,
-      workspaceInfo?.current_root,
+      defaultWorkspaceRoot,
     ],
   );
 

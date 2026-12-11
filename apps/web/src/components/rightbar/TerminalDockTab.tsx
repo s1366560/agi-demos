@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Terminal, Trash2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 
+import {
+  folderBasename,
+  getActiveWorkspaceFolders,
+} from '@/components/workspace/workspaceUtils';
 import { useI18n } from '@/i18n/localeRuntime';
+import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
 import { AgiStackTerminalWsClient, PLUGIN_IDS } from '@/services/httpBase';
 
@@ -20,11 +26,31 @@ export function TerminalDockTab({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.
   const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.DEV_WORKSPACE, sdk), [sdk]);
   const [terminals, setTerminals] = useState<TerminalSessionDto[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [selectedFolder, setSelectedFolder] = useState<string>('');
   const [output, setOutput] = useState('');
   const [connected, setConnected] = useState(false);
   const [cmdInput, setCmdInput] = useState('');
   const wsRef = useRef<AgiStackTerminalWsClient | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  const { workspaceInfo } = useSessionStore(
+    useShallow((s) => ({
+      workspaceInfo: s.workspaceInfo,
+    })),
+  );
+
+  const folders = useMemo(() => getActiveWorkspaceFolders(workspaceInfo), [workspaceInfo]);
+  const isMultiFolder = folders.length > 1;
+
+  useEffect(() => {
+    if (folders.length === 0) {
+      setSelectedFolder('');
+      return;
+    }
+    setSelectedFolder((prev) =>
+      prev && folders.some((f) => f.path === prev) ? prev : folders[0].path,
+    );
+  }, [folders]);
 
   const loadTerminals = useCallback(async () => {
     try {
@@ -79,9 +105,10 @@ export function TerminalDockTab({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.
 
   const handleCreate = async (): Promise<void> => {
     try {
+      const cwd = isMultiFolder && selectedFolder ? selectedFolder : null;
       const created = await routes.fetch<TerminalSessionDto>('/terminals', {
         method: 'POST',
-        body: JSON.stringify({ cwd: null, cols: 100, rows: 24 } satisfies CreateTerminalRequest),
+        body: JSON.stringify({ cwd, cols: 100, rows: 24 } satisfies CreateTerminalRequest),
       });
       setTerminals((prev) => [...prev, created]);
       setActiveId(created.terminal_id);
@@ -117,6 +144,7 @@ export function TerminalDockTab({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.
             <div
               key={term.terminal_id}
               className={`terminal-pill ${term.terminal_id === activeId ? 'active' : ''}`}
+              title={term.cwd}
             >
               <button
                 type="button"
@@ -125,7 +153,8 @@ export function TerminalDockTab({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.
               >
                 <Terminal size={11} />
                 <span>
-                  {term.shell.split(/[\\/]/).pop() ?? 'sh'} #{idx + 1}
+                  {term.shell.split(/[\\/]/).pop() ?? 'sh'}
+                  {isMultiFolder && term.cwd ? ` · ${folderBasename(term.cwd)}` : ''} #{idx + 1}
                 </span>
               </button>
               <button
@@ -138,6 +167,21 @@ export function TerminalDockTab({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.
               </button>
             </div>
           ))}
+          {isMultiFolder && (
+            <select
+              aria-label={t('workspace.spawnInFolder')}
+              className="select-input compact-select terminal-folder-select"
+              value={selectedFolder}
+              onChange={(e) => setSelectedFolder(e.target.value)}
+              data-testid="terminal-folder-select"
+            >
+              {folders.map((folder) => (
+                <option key={folder.path} value={folder.path}>
+                  {folder.name}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             className="btn ghost sm"

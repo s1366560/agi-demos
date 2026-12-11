@@ -15,6 +15,7 @@ pub mod execd_transport;
 pub mod fs_observation;
 pub mod guards;
 pub mod lsp_detect;
+mod mounted_roots;
 pub mod orchestration;
 pub mod plan_todo;
 pub mod preset;
@@ -65,7 +66,8 @@ pub use plan_todo::{
 pub use preset::{AgentPreset, PresetCatalog, PresetCatalogFile};
 pub use profile::RuntimeProfileConfig;
 pub use project_rules::{
-    list_workspace_files, ProjectRuleEntry, ProjectRulesCatalog, WorkspaceFileEntry,
+    list_workspace_files, list_workspace_files_multi, ProjectRuleEntry, ProjectRulesCatalog,
+    WorkspaceFileEntry,
 };
 pub use runtime::durable_inbox::{
     session_durable_inbox_prefix, DurableInboxEntry, DurableInboxPort, InMemoryDurableInbox,

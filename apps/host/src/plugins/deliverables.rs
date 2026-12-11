@@ -308,12 +308,10 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
                 Arc::new(move |env| {
                     let ch = Arc::clone(&changes);
                     Box::pin(async move {
-                        if !env.caller_superadmin {
-                            return;
-                        }
-                        if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
-                            if let Ok(mut g) = ch.write() {
-                                *g = WorkspaceChangesService::new(PathBuf::from(root));
+                        let roots = super::dev_workspace_registry::event_roots(&env);
+                        if !roots.is_empty() {
+                            if let Ok(g) = ch.read() {
+                                g.set_workspace_roots(roots);
                             }
                         }
                     })
@@ -411,11 +409,12 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
                         let path = body.path.as_str();
+                        let folder_root = body.folder_root.as_deref();
                         let svc = ch.read().ok().map(|g| g.clone());
                         let Some(svc) = svc else {
                             return PluginHttpResponse::error(500, "changes lock poisoned");
                         };
-                        match svc.revert_file(path) {
+                        match svc.revert_file_in_folder(path, folder_root) {
                             Ok(reverted) => PluginHttpResponse::ok_json(
                                 &json!({ "path": path, "reverted": reverted }),
                             ),
@@ -431,17 +430,25 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
 }
 
 pub struct DeliverablesFactory {
-    workspace_root: PathBuf,
+    workspace_roots: Vec<PathBuf>,
     persistence: Option<Arc<dyn StatePersistencePort>>,
 }
 
 impl DeliverablesFactory {
+    #[cfg(test)]
     pub fn new(
         workspace_root: PathBuf,
         persistence: Option<Arc<dyn StatePersistencePort>>,
     ) -> Self {
+        Self::new_multi(vec![workspace_root], persistence)
+    }
+
+    pub fn new_multi(
+        workspace_roots: Vec<PathBuf>,
+        persistence: Option<Arc<dyn StatePersistencePort>>,
+    ) -> Self {
         Self {
-            workspace_root,
+            workspace_roots,
             persistence,
         }
     }
@@ -452,9 +459,15 @@ impl PluginFactory for DeliverablesFactory {
         DeliverablesPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(DeliverablesPlugin::new(
-            self.workspace_root.clone(),
-            self.persistence.clone(),
-        ))
+        let primary = self
+            .workspace_roots
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let plugin = DeliverablesPlugin::new(primary, self.persistence.clone());
+        if let Ok(g) = plugin.changes.read() {
+            g.set_workspace_roots(self.workspace_roots.clone());
+        }
+        Arc::new(plugin)
     }
 }

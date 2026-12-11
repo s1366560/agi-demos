@@ -33,6 +33,14 @@ pub struct DiscoveredEventTool {
     pub elevated: bool,
 }
 
+/// Bind a turn to its ordered workspace grants without disclosing mount paths
+/// on the event bus. A digest is a consistency check, never an authorization.
+pub fn workspace_snapshot_digest(roots: &[std::path::PathBuf]) -> CoreResult<String> {
+    let input = serde_json::to_string(roots)
+        .map_err(|e| CoreError::Tool(format!("invalid workspace snapshot: {e}")))?;
+    agistack_core::tool_permission::permission_input_digest(&input)
+}
+
 /// Snapshot of tools dynamically advertised by all active plugins via `tools.catalog`.
 pub struct EventBusToolHost {
     session_id: String,
@@ -40,6 +48,7 @@ pub struct EventBusToolHost {
     principal: PrincipalContext,
     tools: BTreeMap<String, DiscoveredEventTool>,
     workspace_root: Option<String>,
+    workspace_snapshot: Option<String>,
     fs_observations: Option<FsObservationPolicy>,
     pending_session_events: Arc<Mutex<Vec<SessionEventPayload>>>,
 }
@@ -144,6 +153,7 @@ impl EventBusToolHost {
             principal,
             tools,
             workspace_root: None,
+            workspace_snapshot: None,
             fs_observations: None,
             pending_session_events: Arc::new(Mutex::new(Vec::new())),
         }
@@ -151,6 +161,11 @@ impl EventBusToolHost {
 
     pub fn with_workspace_root(mut self, workspace_root: Option<String>) -> Self {
         self.workspace_root = workspace_root.filter(|s| !s.trim().is_empty());
+        self
+    }
+
+    pub(crate) fn with_workspace_snapshot(mut self, digest: Option<String>) -> Self {
+        self.workspace_snapshot = digest;
         self
     }
 
@@ -259,6 +274,9 @@ impl ToolHost for EventBusToolHost {
         }
         if let Some(ws) = &self.workspace_root {
             payload["workspace_root"] = Value::String(ws.clone());
+        }
+        if let Some(digest) = &self.workspace_snapshot {
+            payload["workspace_snapshot"] = Value::String(digest.clone());
         }
         if let Some(fs_obs) = &self.fs_observations {
             if let Some(intent) = fs_obs

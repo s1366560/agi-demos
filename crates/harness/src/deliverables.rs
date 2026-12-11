@@ -23,98 +23,153 @@ pub struct WorkspaceChangeEntry {
     pub added_lines: usize,
     pub removed_lines: usize,
     pub diff: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_root: Option<String>,
 }
 
 #[derive(Clone)]
 pub struct WorkspaceChangesService {
-    workspace_root: Arc<RwLock<PathBuf>>,
+    workspace_roots: crate::mounted_roots::MountedRoots,
 }
 
 impl WorkspaceChangesService {
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
-            workspace_root: Arc::new(RwLock::new(workspace_root.into())),
+            workspace_roots: crate::mounted_roots::MountedRoots::new(vec![workspace_root.into()]),
+        }
+    }
+
+    pub fn with_roots(workspace_roots: Vec<PathBuf>) -> Self {
+        Self {
+            workspace_roots: crate::mounted_roots::MountedRoots::new(workspace_roots),
         }
     }
 
     pub fn set_workspace_root(&self, workspace_root: impl AsRef<Path>) {
-        if let Ok(mut guard) = self.workspace_root.write() {
-            *guard = workspace_root.as_ref().to_path_buf();
-        }
+        self.set_workspace_roots(vec![workspace_root.as_ref().to_path_buf()]);
+    }
+
+    pub fn set_workspace_roots(&self, workspace_roots: Vec<PathBuf>) {
+        self.workspace_roots.replace(workspace_roots);
     }
 
     pub fn workspace_root(&self) -> PathBuf {
-        self.workspace_root
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_else(|_| PathBuf::from("."))
+        self.workspace_roots()
+            .into_iter()
+            .next()
+            .unwrap_or_default()
     }
 
-    /// Inspect uncommitted workspace modifications via `git status` + `git diff`.
-    /// Returns an empty list cleanly if the workspace is not a Git repository.
-    pub fn list_changes(&self) -> CoreResult<Vec<WorkspaceChangeEntry>> {
-        let ws = self.workspace_root();
-        let status_out = hardened_git(&ws)
-            .args(["status", "--porcelain=v1", "-uall"])
-            .output()
-            .map_err(|e| CoreError::Tool(format!("git status failed: {e}")))?;
-        if !status_out.status.success() {
-            return Ok(Vec::new());
-        }
+    pub fn workspace_roots(&self) -> Vec<PathBuf> {
+        self.workspace_roots.snapshot()
+    }
 
-        let stdout = String::from_utf8_lossy(&status_out.stdout);
+    /// Inspect uncommitted workspace modifications across all mounted folders via
+    /// `git status` + `git diff`. Deduplicates files in overlapping mounts
+    /// and returns an empty list cleanly for non-Git directories.
+    pub fn list_changes(&self) -> CoreResult<Vec<WorkspaceChangeEntry>> {
+        let roots = self.workspace_roots();
         let mut entries = Vec::new();
-        for line in stdout.lines() {
-            if line.len() < 4 {
+        let mut seen_files = std::collections::BTreeSet::<PathBuf>::new();
+
+        for root_canon in roots {
+            let top_out = hardened_git(&root_canon)
+                .args(["rev-parse", "--show-toplevel"])
+                .output();
+            let repo_root = match top_out {
+                Ok(o) if o.status.success() => {
+                    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    PathBuf::from(s)
+                        .canonicalize()
+                        .unwrap_or_else(|_| root_canon.clone())
+                }
+                _ => continue,
+            };
+
+            let folder_name = root_canon
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("workspace")
+                .to_string();
+            let folder_root = root_canon.to_string_lossy().into_owned();
+
+            let status_out = hardened_git(&root_canon)
+                .args(["status", "--porcelain=v1", "-z", "-uall", "--", "."])
+                .output()
+                .map_err(|e| CoreError::Tool(format!("git status failed: {e}")))?;
+            if !status_out.status.success() {
                 continue;
             }
-            let code = line[..2].trim();
-            let raw_path = line[3..].trim();
-            // Handle rename syntax `old -> new`.
-            let rel_path = raw_path
-                .split(" -> ")
-                .last()
-                .unwrap_or(raw_path)
-                .trim_matches('"')
-                .to_string();
 
-            let (status, diff) = if code == "??" {
-                let preview = read_untracked_diff(&ws.join(&rel_path), &rel_path);
-                ("untracked".to_string(), preview)
-            } else {
-                let diff_out = hardened_git(&ws)
-                    .args(["diff", "HEAD", "--", &rel_path])
-                    .output()
-                    .ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                    .unwrap_or_default();
-                let final_diff = if diff_out.is_empty() {
-                    hardened_git(&ws)
-                        .args(["diff", "--", &rel_path])
+            // Porcelain paths are repository-relative, even when a single
+            // subdirectory is mounted. Never preview a sibling or follow a link.
+            let mut records = status_out.stdout.split(|b| *b == 0);
+            while let Some(record) = records.next() {
+                if record.len() < 4 {
+                    continue;
+                }
+                if record[..2].iter().any(|b| matches!(b, b'R' | b'C')) {
+                    records.next();
+                }
+                let Ok(line) = std::str::from_utf8(record) else {
+                    continue;
+                };
+                let code = line[..2].trim();
+                let file = repo_root.join(&line[3..]);
+                let Ok(relative) = file.strip_prefix(&root_canon) else {
+                    continue;
+                };
+                if !seen_files.insert(file.clone()) {
+                    continue;
+                }
+                let rel_path = relative.to_string_lossy().into_owned();
+                let (status, diff) = if code == "??" {
+                    let preview = if file.is_symlink() {
+                        "(symbolic link)".into()
+                    } else {
+                        read_untracked_diff(&file, &rel_path)
+                    };
+                    ("untracked".to_string(), preview)
+                } else {
+                    let diff_out = hardened_git(&root_canon)
+                        .args(["diff", "HEAD", "--", &rel_path])
                         .output()
                         .ok()
                         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                        .unwrap_or_default()
-                } else {
-                    diff_out
+                        .unwrap_or_default();
+                    let final_diff = if diff_out.is_empty() {
+                        hardened_git(&root_canon)
+                            .args(["diff", "--", &rel_path])
+                            .output()
+                            .ok()
+                            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                            .unwrap_or_default()
+                    } else {
+                        diff_out
+                    };
+                    let label = match code {
+                        "A" => "added",
+                        "D" => "deleted",
+                        "R" => "renamed",
+                        _ => "modified",
+                    };
+                    (label.to_string(), final_diff)
                 };
-                let label = match code {
-                    "A" => "added",
-                    "D" => "deleted",
-                    "R" => "renamed",
-                    _ => "modified",
-                };
-                (label.to_string(), final_diff)
-            };
 
-            let (added_lines, removed_lines) = count_diff_lines(&diff);
-            entries.push(WorkspaceChangeEntry {
-                path: rel_path,
-                status,
-                added_lines,
-                removed_lines,
-                diff: truncate_diff(&diff, 32_768),
-            });
+                let (added_lines, removed_lines) = count_diff_lines(&diff);
+                entries.push(WorkspaceChangeEntry {
+                    path: rel_path,
+                    status,
+                    added_lines,
+                    removed_lines,
+                    diff: truncate_diff(&diff, 32_768),
+                    folder_name: Some(folder_name.clone()),
+                    folder_root: Some(folder_root.clone()),
+                });
+            }
         }
         Ok(entries)
     }
@@ -122,17 +177,46 @@ impl WorkspaceChangesService {
     /// Safely revert a single workspace-relative file (restoring tracked files
     /// via `git checkout HEAD -- <path>` or deleting untracked files).
     pub fn revert_file(&self, rel_path: &str) -> CoreResult<bool> {
+        self.revert_file_in_folder(rel_path, None)
+    }
+
+    /// Safely revert a workspace-relative file inside an explicit mounted folder
+    /// (or the primary folder when `folder_root` is `None`).
+    pub fn revert_file_in_folder(
+        &self,
+        rel_path: &str,
+        folder_root: Option<&str>,
+    ) -> CoreResult<bool> {
         let trimmed = rel_path.trim();
-        if trimmed.is_empty() || Path::new(trimmed).is_absolute() || trimmed.contains("..") {
+        if trimmed.is_empty()
+            || trimmed == "."
+            || Path::new(trimmed).is_absolute()
+            || trimmed.contains("..")
+        {
             return Err(CoreError::Tool(format!(
                 "invalid workspace-relative path '{rel_path}'"
             )));
         }
 
-        let ws = self.workspace_root();
-        let root_canon = ws
-            .canonicalize()
-            .map_err(|e| CoreError::Tool(format!("canonicalize workspace: {e}")))?;
+        let roots = self.workspace_roots();
+        let root_canon = match folder_root.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(target_folder) => {
+                let target_canon = PathBuf::from(target_folder)
+                    .canonicalize()
+                    .map_err(|e| CoreError::Tool(format!("invalid folder root: {e}")))?;
+                if !roots.contains(&target_canon) {
+                    return Err(CoreError::Tool(format!(
+                        "folder '{target_folder}' is not mounted in the active workspace"
+                    )));
+                }
+                target_canon
+            }
+            None => roots
+                .first()
+                .cloned()
+                .ok_or_else(|| CoreError::Tool("workspace unavailable".into()))?,
+        };
+
         let candidate = root_canon.join(trimmed);
         if candidate.exists() {
             let canon = candidate
@@ -145,14 +229,17 @@ impl WorkspaceChangesService {
             }
         }
 
+        if candidate.is_dir() {
+            return Err(CoreError::Tool("expected a single file".into()));
+        }
         // Check if path is tracked in git.
-        let tracked = hardened_git(&ws)
+        let tracked = hardened_git(&root_canon)
             .args(["ls-files", "--error-unmatch", "--", trimmed])
             .output()
             .is_ok_and(|o| o.status.success());
 
         if tracked {
-            let out = hardened_git(&ws)
+            let out = hardened_git(&root_canon)
                 .args(["checkout", "HEAD", "--", trimmed])
                 .output()
                 .map_err(|e| CoreError::Tool(format!("git checkout failed: {e}")))?;
@@ -174,7 +261,9 @@ impl WorkspaceChangesService {
 
 fn hardened_git(ws: &Path) -> Command {
     let mut cmd = Command::new("git");
-    cmd.args(agistack_core::HARDENED_GIT_ARGS).current_dir(ws);
+    cmd.args(agistack_core::HARDENED_GIT_ARGS)
+        .arg("--literal-pathspecs")
+        .current_dir(ws);
     cmd
 }
 
@@ -485,5 +574,91 @@ mod tests {
             !canary.exists(),
             "HARDENED_GIT_ARGS must neutralize post-checkout hooks during revert_file"
         );
+    }
+
+    fn init_git_repo(dir: &Path, filename: &str, content: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-q"]);
+        std::fs::write(dir.join(filename), content).unwrap();
+        run(&["add", filename]);
+        run(&["commit", "-q", "-m", "init"]);
+    }
+
+    #[test]
+    fn diff_stays_inside_mounted_subdirectories() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        init_git_repo(repo, "private.txt", "outside\n");
+        std::fs::write(repo.join("private.txt"), "outside-edited\n").unwrap();
+        let mounts = [repo.join("a"), repo.join("b")];
+        for folder in &mounts {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("文件 -> a.txt"), "local\n").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(repo.join("private.txt"), mounts[0].join("link")).unwrap();
+        let svc = WorkspaceChangesService::with_roots(mounts.to_vec());
+        let changes = svc.list_changes().unwrap();
+        assert_eq!(
+            changes.iter().filter(|c| c.path == "文件 -> a.txt").count(),
+            2
+        );
+        assert!(changes.iter().all(|c| !c.diff.contains("outside-edited")));
+        assert!(svc
+            .revert_file_in_folder("private.txt", repo.to_str())
+            .is_err());
+    }
+
+    #[test]
+    fn multi_folder_changes_aggregate_and_revert_scoped_folder() {
+        let base =
+            std::env::temp_dir().join(format!("agistack-diff-multi-{}", uuid::Uuid::new_v4()));
+        let repo_a = base.join("repo-a");
+        let repo_b = base.join("repo-b");
+        init_git_repo(&repo_a, "README.md", "alpha-orig\n");
+        init_git_repo(&repo_b, "README.md", "beta-orig\n");
+
+        std::fs::write(repo_a.join("README.md"), "alpha-edited\n").unwrap();
+        std::fs::write(repo_b.join("README.md"), "beta-edited\n").unwrap();
+
+        let svc = WorkspaceChangesService::new(&repo_a);
+        svc.set_workspace_roots(vec![repo_a.clone(), repo_b.clone()]);
+
+        let changes = svc.list_changes().unwrap();
+        assert_eq!(changes.len(), 2);
+        assert!(changes
+            .iter()
+            .any(|c| c.folder_name.as_deref() == Some("repo-a") && c.path == "README.md"));
+        assert!(changes
+            .iter()
+            .any(|c| c.folder_name.as_deref() == Some("repo-b") && c.path == "README.md"));
+
+        // Revert only repo-b's README.md without touching repo-a.
+        let reverted = svc
+            .revert_file_in_folder("README.md", Some(repo_b.to_str().unwrap()))
+            .unwrap();
+        assert!(reverted);
+        assert_eq!(
+            std::fs::read_to_string(repo_b.join("README.md")).unwrap(),
+            "beta-orig\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo_a.join("README.md")).unwrap(),
+            "alpha-edited\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

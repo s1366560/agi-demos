@@ -118,6 +118,13 @@ impl LocalSandboxRunner {
         let (ws_canon, effective_cwd, canonical_writable) =
             tokio::task::spawn_blocking(move || -> Result<_, SandboxError> {
                 let ws_canon = std::fs::canonicalize(&ws_root)?;
+                let mut roots = vec![ws_canon.clone()];
+                for extra in &writable_paths {
+                    let root = std::fs::canonicalize(extra)?;
+                    if !roots.contains(&root) {
+                        roots.push(root);
+                    }
+                }
                 let effective_cwd = match cwd_owned {
                     Some(dir) => {
                         let resolved = if dir.is_absolute() {
@@ -126,7 +133,7 @@ impl LocalSandboxRunner {
                             ws_canon.join(dir)
                         };
                         let canon = std::fs::canonicalize(&resolved)?;
-                        if !canon.starts_with(&ws_canon) {
+                        if !roots.iter().any(|root| canon.starts_with(root)) {
                             return Err(SandboxError::CwdOutsideWorkspace(
                                 canon.display().to_string(),
                             ));
@@ -135,20 +142,10 @@ impl LocalSandboxRunner {
                     }
                     None => ws_canon.clone(),
                 };
-                let canonical_writable: Vec<PathBuf> = if mode == SandboxMode::ReadOnly {
-                    Vec::new()
-                } else {
-                    let mut paths = vec![ws_canon.clone()];
-                    for extra in &writable_paths {
-                        if let Ok(c) = std::fs::canonicalize(extra) {
-                            paths.push(c);
-                        } else {
-                            paths.push(extra.clone());
-                        }
-                    }
-                    paths
-                };
-                Ok((ws_canon, effective_cwd, canonical_writable))
+                if mode == SandboxMode::ReadOnly {
+                    roots.clear();
+                }
+                Ok((ws_canon, effective_cwd, roots))
             })
             .await
             .map_err(|e| {
@@ -679,5 +676,43 @@ mod tests {
             }
             panic!("grandchild pid {pid} survived run_with_cancel future drop");
         }
+    }
+    #[tokio::test]
+    async fn multi_folder_writable_paths_allow_cwd_and_writes_while_blocking_outside() {
+        let primary = tempfile::tempdir().unwrap();
+        let extra = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+
+        let mut policy = test_policy_for_host(primary.path());
+        policy.writable_paths.push(extra.path().to_path_buf());
+        let runner = LocalSandboxRunner::new(policy).unwrap();
+
+        // 1. Running with cwd in the additional folder succeeds and writes inside it.
+        let out_extra = runner
+            .run(
+                "/bin/sh",
+                &["-c".into(), "echo from-extra > extra.txt && pwd".into()],
+                Some(extra.path()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out_extra.exit_code, 0);
+        assert_eq!(
+            std::fs::read_to_string(extra.path().join("extra.txt"))
+                .unwrap()
+                .trim(),
+            "from-extra"
+        );
+
+        // 2. Running with cwd outside all mounted folders is rejected.
+        let err = runner
+            .run(
+                "/bin/sh",
+                &["-c".into(), "pwd".into()],
+                Some(outside.path()),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SandboxError::CwdOutsideWorkspace(_)));
     }
 }

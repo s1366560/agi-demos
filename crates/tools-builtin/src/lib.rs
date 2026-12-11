@@ -7,13 +7,15 @@ pub mod local_fs;
 pub mod memory_tools;
 pub mod path_guard;
 pub mod presenters;
+mod workspace_fs;
+mod workspace_roots;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
-use agistack_core::fs_port::{FsError, FsWriteIntent};
+use agistack_core::fs_port::{FileSystemPort, FsError, FsWriteIntent};
 use agistack_core::ports::{
     CoreError, CoreResult, EmbeddingPort, GraphStore, MemoryRepository, ToolHost, VectorIndexPort,
 };
@@ -63,7 +65,7 @@ impl std::fmt::Debug for BuiltinToolCallOptions<'_> {
 /// First-party `ToolHost` rooted at `workspace_root` with optional Memory/Vector/Graph stores.
 #[derive(Clone)]
 pub struct BuiltinToolsHost {
-    workspace_root: Arc<RwLock<PathBuf>>,
+    workspace_roots: Arc<RwLock<Vec<PathBuf>>>,
     project_id: String,
     memories: Option<Arc<dyn MemoryRepository>>,
     vectors: Option<Arc<dyn VectorIndexPort>>,
@@ -80,7 +82,7 @@ pub struct BuiltinToolsHost {
 impl BuiltinToolsHost {
     pub fn new(workspace_root: impl Into<PathBuf>, project_id: impl Into<String>) -> Self {
         Self {
-            workspace_root: Arc::new(RwLock::new(workspace_root.into())),
+            workspace_roots: Arc::new(RwLock::new(vec![workspace_root.into()])),
             project_id: project_id.into(),
             memories: None,
             vectors: None,
@@ -181,16 +183,34 @@ impl BuiltinToolsHost {
     }
 
     pub fn set_workspace_root(&self, root: impl AsRef<Path>) {
-        if let Ok(mut guard) = self.workspace_root.write() {
-            *guard = root.as_ref().to_path_buf();
+        self.set_workspace_roots(vec![root.as_ref().to_path_buf()]);
+    }
+
+    pub fn set_workspace_roots(&self, roots: Vec<PathBuf>) {
+        let mut unique = Vec::new();
+        for root in roots {
+            if !unique.contains(&root) {
+                unique.push(root);
+            }
         }
+        *self
+            .workspace_roots
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = unique;
     }
 
     pub fn workspace_root(&self) -> PathBuf {
-        self.workspace_root
+        self.workspace_roots()
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    }
+
+    pub fn workspace_roots(&self) -> Vec<PathBuf> {
+        self.workspace_roots
             .read()
-            .map(|g| g.clone())
-            .unwrap_or_else(|_| PathBuf::from("."))
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn fs_adapter_for(&self, workspace_root: &Path) -> LocalFileSystemAdapter {
@@ -209,16 +229,45 @@ impl BuiltinToolsHost {
         input_json: &str,
         opts: BuiltinToolCallOptions<'_>,
     ) -> CoreResult<String> {
-        let ws = opts
-            .workspace_root
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| self.workspace_root());
-        let fs = self.fs_adapter_for(&ws);
+        self.call_with_roots(tool, input_json, &self.workspace_roots(), opts)
+            .await
+    }
+
+    /// The caller supplies a trusted, immutable grant snapshot. A per-call
+    /// single-root override always replaces the snapshot in its entirety.
+    pub async fn call_with_roots(
+        &self,
+        tool: &str,
+        input_json: &str,
+        roots: &[PathBuf],
+        opts: BuiltinToolCallOptions<'_>,
+    ) -> CoreResult<String> {
+        let override_root = opts.workspace_root.map(Path::to_path_buf);
+        let roots = override_root
+            .as_ref()
+            .map(std::slice::from_ref)
+            .unwrap_or(roots);
+        let ws = roots
+            .first()
+            .ok_or_else(|| CoreError::Tool("no workspace roots configured".into()))?;
+        let single = self.fs_adapter_for(ws);
+        let multi;
+        let fs: &dyn FileSystemPort = if roots.len() > 1
+            && matches!(
+                tool,
+                "read" | "write" | "edit" | "patch" | "list" | "glob" | "grep"
+            ) {
+            let labeled = workspace_roots::canonical_snapshot(roots).await?;
+            multi = workspace_fs::WorkspaceFs::new(labeled, self.fs_locks.clone());
+            &multi
+        } else {
+            &single
+        };
         match tool {
-            "read" => fs_tools::tool_read_with_fs(&fs, input_json).await,
+            "read" => fs_tools::tool_read_with_fs(fs, input_json).await,
             "write" => {
                 let intent = opts.fs_intent.unwrap_or(FsWriteIntent::Unconditional);
-                fs_tools::tool_write_with_fs(&fs, input_json, intent).await
+                fs_tools::tool_write_with_fs(fs, input_json, intent).await
             }
             "edit" => {
                 let expected = match opts.fs_intent {
@@ -232,11 +281,11 @@ impl BuiltinToolsHost {
                     }
                     None | Some(FsWriteIntent::Unconditional) => None,
                 };
-                fs_tools::tool_edit_with_fs(&fs, input_json, expected).await
+                fs_tools::tool_edit_with_fs(fs, input_json, expected).await
             }
-            "list" => fs_tools::tool_list_with_fs(&fs, input_json).await,
-            "glob" => fs_tools::tool_glob_with_fs(&fs, input_json).await,
-            "grep" => fs_tools::tool_grep_with_fs(&fs, input_json).await,
+            "list" => fs_tools::tool_list_with_fs(fs, input_json).await,
+            "glob" => fs_tools::tool_glob_with_fs(fs, input_json).await,
+            "grep" => fs_tools::tool_grep_with_fs(fs, input_json).await,
             "patch" => {
                 let expected = match opts.fs_intent {
                     Some(FsWriteIntent::ReplaceIfVersion { ref version }) => Some(version),
@@ -249,14 +298,14 @@ impl BuiltinToolsHost {
                     }
                     None | Some(FsWriteIntent::Unconditional) => None,
                 };
-                fs_tools::tool_patch_with_fs(&fs, input_json, expected).await
+                fs_tools::tool_patch_with_fs(fs, input_json, expected).await
             }
             "bash" => {
                 let backend = self.sandbox_backend();
                 let image = self.docker_image();
                 let subprocess = opts.subprocess.or(self.subprocess.as_deref());
-                exec_tools::tool_bash_with_options(
-                    &ws,
+                exec_tools::tool_bash_with_root_options(
+                    roots,
                     input_json,
                     BashExecOptions {
                         allow_network: self.allow_network(),
@@ -272,7 +321,7 @@ impl BuiltinToolsHost {
             "worktree" => {
                 let subprocess = opts.subprocess.or(self.subprocess.as_deref());
                 exec_tools::tool_worktree_with_options(
-                    &ws,
+                    ws,
                     input_json,
                     self.sandbox_mode(),
                     subprocess,
@@ -611,5 +660,55 @@ mod tests {
         assert!(out_a.contains("\"fs_version\""));
         assert!(out_b.contains("BETA"));
         assert_eq!(host.workspace_root(), ws_default.path());
+    }
+
+    #[tokio::test]
+    async fn multi_root_dispatch_keeps_cas_guards_and_per_call_confinement() {
+        let ws = tempfile::tempdir().unwrap();
+        let primary = ws.path().join("web");
+        let extra = ws.path().join("api");
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::create_dir_all(&extra).unwrap();
+        std::fs::write(extra.join("x.rs"), "alpha").unwrap();
+        std::fs::write(primary.join("y.rs"), "alpha").unwrap();
+
+        let host = BuiltinToolsHost::new(&primary, "proj");
+        host.set_workspace_roots(vec![primary.clone(), extra.clone()]);
+        let args = r#"{"path":"api/x.rs"}"#;
+        let read = host.call("read", args).await.unwrap();
+        let value: serde_json::Value = serde_json::from_str(&read).unwrap();
+        let version = serde_json::from_value(value["fs_version"].clone()).unwrap();
+        for (tool, raw) in [
+            ("list", "{}"),
+            ("glob", r#"{"pattern":"**/*.rs"}"#),
+            ("grep", r#"{"pattern":"alpha"}"#),
+        ] {
+            let out = host.call(tool, raw).await.unwrap();
+            assert!(out.contains("api/x.rs") && out.contains("y.rs"), "{out}");
+        }
+        let single = BuiltinToolCallOptions {
+            workspace_root: Some(&primary),
+            ..Default::default()
+        };
+        assert!(host.call_with_options("read", args, single).await.is_err());
+        std::fs::write(extra.join("x.rs"), "bravo").unwrap();
+        let fenced = BuiltinToolCallOptions {
+            fs_intent: Some(FsWriteIntent::ReplaceIfVersion { version }),
+            ..Default::default()
+        };
+        assert!(host
+            .call_with_options("write", r#"{"path":"api/x.rs","content":"new"}"#, fenced)
+            .await
+            .is_err());
+        assert_eq!(
+            std::fs::read_to_string(extra.join("x.rs")).unwrap(),
+            "bravo"
+        );
+        assert!(host
+            .call("write", r#"{"path":"api/../web/other.rs","content":"new"}"#)
+            .await
+            .is_err());
+        host.set_workspace_roots(vec![]);
+        assert!(host.call("read", args).await.is_err());
     }
 }

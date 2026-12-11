@@ -33,6 +33,7 @@ const EPHEMERAL_LABEL: &str = "agistack.ephemeral";
 pub struct EphemeralCommandSpec {
     pub image: String,
     pub workspace_root: PathBuf,
+    pub writable_paths: Vec<PathBuf>,
     pub cwd: Option<String>,
     pub cmd: Vec<String>,
     pub env: Vec<(String, String)>,
@@ -57,6 +58,7 @@ impl EphemeralCommandSpec {
         Self {
             image: image.into(),
             workspace_root: workspace_root.into(),
+            writable_paths: Vec::new(),
             cwd: None,
             cmd,
             env: Vec::new(),
@@ -113,7 +115,6 @@ pub(crate) fn build_ephemeral_container_config(
         ));
     }
 
-    let working_dir = resolve_container_working_dir(spec.cwd.as_deref(), ws_canon)?;
     let read_only = spec.mode == SandboxMode::ReadOnly;
 
     let workspace_mount = Mount {
@@ -124,13 +125,57 @@ pub(crate) fn build_ephemeral_container_config(
         ..Default::default()
     };
 
+    let mut mounts = vec![workspace_mount];
+    let mut roots = vec![(ws_canon.to_path_buf(), "/workspace".to_string())];
+    for folder in &spec.writable_paths {
+        let canonical = std::fs::canonicalize(folder).map_err(gerr)?;
+        if !canonical.is_dir() {
+            return Err(CoreError::Tool(
+                "docker workspace folder must be a directory".into(),
+            ));
+        }
+        if roots.iter().any(|(root, _)| root == &canonical) {
+            continue;
+        }
+        let name: String = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("folder")
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let base = format!("/workspace-folders/{name}");
+        let mut target = base.clone();
+        let mut suffix = 2;
+        while roots.iter().any(|(_, label)| *label == target) {
+            target = format!("{base}-{suffix}");
+            suffix += 1;
+        }
+        mounts.push(Mount {
+            target: Some(target.clone()),
+            source: Some(canonical.to_string_lossy().into_owned()),
+            typ: Some(MountTypeEnum::BIND),
+            read_only: Some(read_only),
+            ..Default::default()
+        });
+        roots.push((canonical, target));
+    }
+
+    let working_dir = resolve_container_working_dir(spec.cwd.as_deref(), &roots)?;
+
     let cap_drop = (!spec.cap_drop.is_empty()).then(|| spec.cap_drop.clone());
     let security_opt = spec
         .no_new_privileges
         .then(|| vec!["no-new-privileges:true".to_string()]);
 
     let host_config = HostConfig {
-        mounts: Some(vec![workspace_mount]),
+        mounts: Some(mounts),
         cap_drop,
         security_opt,
         pids_limit: Some(spec.pids_limit.clamp(16, 65_536)),
@@ -175,7 +220,11 @@ pub(crate) fn build_ephemeral_container_config(
     })
 }
 
-fn resolve_container_working_dir(cwd: Option<&str>, ws_canon: &Path) -> CoreResult<String> {
+fn resolve_container_working_dir(
+    cwd: Option<&str>,
+    roots: &[(PathBuf, String)],
+) -> CoreResult<String> {
+    let ws_canon = &roots[0].0;
     let Some(raw) = cwd.map(str::trim).filter(|s| !s.is_empty() && *s != ".") else {
         return Ok("/workspace".to_string());
     };
@@ -183,8 +232,15 @@ fn resolve_container_working_dir(cwd: Option<&str>, ws_canon: &Path) -> CoreResu
     if path.is_absolute() {
         let canon = std::fs::canonicalize(path)
             .map_err(|_| CoreError::Tool("docker sandbox cwd must stay within workspace".into()))?;
+        let (root, target) = roots
+            .iter()
+            .filter(|(root, _)| canon.starts_with(root))
+            .max_by_key(|(root, _)| root.as_os_str().len())
+            .ok_or_else(|| {
+                CoreError::Tool("docker sandbox cwd must stay within workspace".into())
+            })?;
         let rel = canon
-            .strip_prefix(ws_canon)
+            .strip_prefix(root)
             .map_err(|_| CoreError::Tool("docker sandbox cwd must stay within workspace".into()))?;
         let joined = rel
             .components()
@@ -195,9 +251,9 @@ fn resolve_container_working_dir(cwd: Option<&str>, ws_canon: &Path) -> CoreResu
             .collect::<Vec<_>>()
             .join("/");
         if joined.is_empty() {
-            Ok("/workspace".to_string())
+            Ok(target.to_string())
         } else {
-            Ok(format!("/workspace/{joined}"))
+            Ok(format!("{target}/{joined}"))
         }
     } else {
         let mut segments = Vec::new();
@@ -531,6 +587,7 @@ impl SubprocessPort for DockerSubprocessAdapter {
         let mut spec =
             EphemeralCommandSpec::new(&self.image, PathBuf::from(&req.workspace_root), cmd)
                 .with_hardening(policy);
+        spec.writable_paths = req.writable_paths.into_iter().map(PathBuf::from).collect();
         spec.cwd = req.cwd;
         spec.env = req.extra_env.into_iter().collect();
         spec.mode = req.mode;

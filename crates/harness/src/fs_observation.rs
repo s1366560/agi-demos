@@ -13,6 +13,7 @@ use std::sync::{Arc, RwLock};
 use agistack_core::agent::tool_pipeline::{
     AroundExecuteMiddleware, PreExecutePolicy, PreToolDecision, ToolExecuteNext, ToolExecutionView,
 };
+use agistack_core::fs_port::workspace::{route, workspace_root_labels};
 use agistack_core::fs_port::{
     FileSystemPort, FsError, FsInfo, FsObservation, FsResult, FsTarget, FsVersion, FsWriteIntent,
 };
@@ -41,7 +42,7 @@ pub type WorkspaceAuthValidator =
 
 #[derive(Default)]
 struct SessionFsState {
-    workspace_root: Option<PathBuf>,
+    workspace_roots: Option<Vec<PathBuf>>,
     /// Fail-closed default (`false`) matching `session_tool_principal`.
     caller_superadmin: bool,
     /// Canonical `target_key` -> latest authoritative observation.
@@ -52,7 +53,7 @@ struct SessionFsState {
 }
 
 enum AuthorizedWorkspace {
-    Authorized(PathBuf),
+    Authorized(PathBuf, String),
     Denied(String),
     NotOnDisk,
 }
@@ -102,11 +103,18 @@ impl FsObservationPolicy {
     }
 
     pub fn set_session_workspace(&self, session_id: &str, workspace_root: PathBuf) {
+        self.set_session_workspaces(session_id, vec![workspace_root]);
+    }
+
+    /// Bind the same ordered snapshot used by the execution provider. Even a
+    /// label or ordering change invalidates read-before-write observations.
+    pub fn set_session_workspaces(&self, session_id: &str, roots: Vec<PathBuf>) {
         if let Ok(mut guard) = self.inner.write() {
             let entry = guard.entry(session_id.to_string()).or_default();
-            if entry.workspace_root.as_ref() != Some(&workspace_root) {
+            if entry.workspace_roots.as_ref() != Some(&roots) {
                 entry.aliases.clear();
-                entry.workspace_root = Some(workspace_root);
+                entry.observed.clear();
+                entry.workspace_roots = Some(roots);
             }
         }
     }
@@ -164,19 +172,23 @@ impl FsObservationPolicy {
         self.default_workspace.read().ok().and_then(|g| g.clone())
     }
 
-    fn effective_workspace(&self, session_id: &str, override_ws: Option<&str>) -> Option<PathBuf> {
+    fn effective_workspaces(
+        &self,
+        session_id: &str,
+        override_ws: Option<&str>,
+    ) -> Option<Vec<PathBuf>> {
+        let active = self
+            .inner
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(session_id)?.workspace_roots.clone());
         if let Some(ws) = override_ws.map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(PathBuf::from(ws));
-        }
-        if let Ok(guard) = self.inner.read() {
-            if let Some(ws) = guard
-                .get(session_id)
-                .and_then(|st| st.workspace_root.as_ref())
-            {
-                return Some(ws.clone());
+            let root = PathBuf::from(ws);
+            if active.as_ref().and_then(|roots| roots.first()) != Some(&root) {
+                return Some(vec![root]);
             }
         }
-        self.default_workspace.read().ok().and_then(|g| g.clone())
+        active.or_else(|| self.current_default_workspace().map(|root| vec![root]))
     }
 
     fn resolve_alias_key(&self, session_id: &str, raw_path: &str) -> String {
@@ -195,48 +207,70 @@ impl FsObservationPolicy {
         self.fs_factory.read().ok().and_then(|g| g.clone())
     }
 
+    /// Authorize every mount before routing the caller's path. Never skip a
+    /// revoked or missing root, which would change labels or the primary root.
     async fn resolve_authorized_workspace(
         &self,
         session_id: &str,
-        ws: &Path,
+        override_ws: Option<&str>,
+        raw_path: &str,
     ) -> AuthorizedWorkspace {
-        let ws_owned = ws.to_path_buf();
+        let Some(roots) = self.effective_workspaces(session_id, override_ws) else {
+            return AuthorizedWorkspace::NotOnDisk;
+        };
         let validator = self.current_validator();
         let default_ws = self.current_default_workspace();
         let is_superadmin = self.session_is_superadmin(session_id);
-        match tokio::task::spawn_blocking(move || {
-            if let Some(validate) = validator {
-                return match validate(&ws_owned, default_ws.as_deref(), is_superadmin) {
-                    Ok(canon) => AuthorizedWorkspace::Authorized(canon),
-                    Err(reason) => AuthorizedWorkspace::Denied(reason),
+        let raw = raw_path.to_string();
+        tokio::task::spawn_blocking(move || {
+            let mut canonical = Vec::new();
+            for ws in &roots {
+                let canon = if let Some(validate) = &validator {
+                    match validate(ws, default_ws.as_deref(), is_superadmin) {
+                        Ok(path) => path,
+                        Err(reason) => return AuthorizedWorkspace::Denied(reason),
+                    }
+                } else {
+                    if roots.len() == 1 && !ws.is_dir() {
+                        return AuthorizedWorkspace::NotOnDisk;
+                    }
+                    let path = match std::fs::canonicalize(ws) {
+                        Ok(path) if path.is_dir() => path,
+                        _ => {
+                            return AuthorizedWorkspace::Denied("Workspace root unavailable".into())
+                        }
+                    };
+                    if let Err(reason) =
+                        crate::session_workspace::validate_session_workspace_root_syntax(
+                            &path.to_string_lossy(),
+                        )
+                    {
+                        return AuthorizedWorkspace::Denied(reason);
+                    }
+                    path
                 };
-            }
-            if !ws_owned.is_dir() {
-                return AuthorizedWorkspace::NotOnDisk;
-            }
-            let canon = match std::fs::canonicalize(&ws_owned) {
-                Ok(c) => c,
-                Err(e) => {
-                    return AuthorizedWorkspace::Denied(format!(
-                        "invalid workspace root '{}': {e}",
-                        ws_owned.display()
-                    ));
+                if roots.len() > 1 && &canon != ws {
+                    return AuthorizedWorkspace::Denied("Mounted workspace root changed".into());
                 }
-            };
-            if let Err(reason) = crate::session_workspace::validate_session_workspace_root_syntax(
-                &canon.to_string_lossy(),
-            ) {
-                return AuthorizedWorkspace::Denied(reason);
+                if !canonical.contains(&canon) {
+                    canonical.push(canon);
+                }
             }
-            AuthorizedWorkspace::Authorized(canon)
+            if canonical.len() == 1 {
+                return AuthorizedWorkspace::Authorized(canonical.remove(0), raw);
+            }
+            match route(&workspace_root_labels(&canonical), &raw) {
+                Ok((idx, relative)) => AuthorizedWorkspace::Authorized(
+                    canonical.swap_remove(idx),
+                    relative.to_string(),
+                ),
+                Err(e) => AuthorizedWorkspace::Denied(e.to_string()),
+            }
         })
         .await
-        {
-            Ok(res) => res,
-            Err(e) => {
-                AuthorizedWorkspace::Denied(format!("workspace authorization task failed: {e}"))
-            }
-        }
+        .unwrap_or_else(|e| {
+            AuthorizedWorkspace::Denied(format!("workspace authorization task failed: {e}"))
+        })
     }
 
     async fn resolve_target(&self, ws: &Path, raw_path: &str) -> FsResult<FsTarget> {
@@ -295,22 +329,20 @@ impl FsObservationPolicy {
         let raw_path = arguments
             .get("path")
             .and_then(Value::as_str)
-            .map(str::trim)
             .filter(|s| !s.is_empty())?;
 
-        let target_key = match self.effective_workspace(session_id, workspace_override) {
-            Some(ws) => match self.resolve_authorized_workspace(session_id, &ws).await {
-                AuthorizedWorkspace::Authorized(canon_ws) => {
-                    match self.resolve_target(&canon_ws, raw_path).await {
-                        Ok(t) => t.target_key,
-                        Err(_) => self.resolve_alias_key(session_id, raw_path),
-                    }
+        let target_key = match self
+            .resolve_authorized_workspace(session_id, workspace_override, raw_path)
+            .await
+        {
+            AuthorizedWorkspace::Authorized(root, relative) => {
+                match self.resolve_target(&root, &relative).await {
+                    Ok(target) => target.target_key,
+                    Err(_) => return Some(FsWriteIntent::CreateIfAbsent),
                 }
-                AuthorizedWorkspace::Denied(_) | AuthorizedWorkspace::NotOnDisk => {
-                    self.resolve_alias_key(session_id, raw_path)
-                }
-            },
-            None => self.resolve_alias_key(session_id, raw_path),
+            }
+            AuthorizedWorkspace::Denied(_) => return Some(FsWriteIntent::CreateIfAbsent),
+            AuthorizedWorkspace::NotOnDisk => self.resolve_alias_key(session_id, raw_path),
         };
 
         let obs = self.observation(session_id, &target_key);
@@ -335,58 +367,38 @@ impl PreExecutePolicy for FsObservationPolicy {
             return PreToolDecision::Allow;
         }
 
-        let ws_opt = self.effective_workspace(&exec.session_id, None);
-        if is_read_fs {
-            if let Some(ws) = ws_opt {
-                if let AuthorizedWorkspace::Denied(reason) = self
-                    .resolve_authorized_workspace(&exec.session_id, &ws)
-                    .await
-                {
-                    return PreToolDecision::Deny {
-                        code: "FS_PERMISSION_DENIED".into(),
-                        reason: format!("WORKSPACE_ROOT_DENIED: {reason}"),
-                    };
-                }
-            }
-            return PreToolDecision::Allow;
-        }
-
-        // Mutating FS tools ("write" | "edit" | "patch"):
-        // Authorize workspace_root BEFORE inspecting raw_path or touching any file on disk!
-        let authorized_ws = match ws_opt {
-            Some(ws) => match self
-                .resolve_authorized_workspace(&exec.session_id, &ws)
-                .await
-            {
-                AuthorizedWorkspace::Authorized(canon) => Some(canon),
-                AuthorizedWorkspace::Denied(reason) => {
-                    return PreToolDecision::Deny {
-                        code: "FS_PERMISSION_DENIED".into(),
-                        reason: format!("WORKSPACE_ROOT_DENIED: {reason}"),
-                    };
-                }
-                AuthorizedWorkspace::NotOnDisk => None,
-            },
-            None => None,
-        };
-
-        let Some(raw_path) = exec
+        let raw_path = exec
             .arguments
             .get("path")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+            .filter(|s| !s.is_empty());
+        let authorized_ws = match self
+            .resolve_authorized_workspace(&exec.session_id, None, raw_path.unwrap_or("."))
+            .await
+        {
+            AuthorizedWorkspace::Authorized(canon, relative) => Some((canon, relative)),
+            AuthorizedWorkspace::Denied(reason) => {
+                return PreToolDecision::Deny {
+                    code: "FS_PERMISSION_DENIED".into(),
+                    reason: format!("WORKSPACE_ROOT_DENIED: {reason}"),
+                }
+            }
+            AuthorizedWorkspace::NotOnDisk => None,
+        };
+        if is_read_fs {
+            return PreToolDecision::Allow;
+        }
+        let Some(raw_path) = raw_path else {
             return PreToolDecision::Allow;
         };
 
-        if let Some(canon_ws) = authorized_ws {
+        if let Some((canon_ws, relative)) = authorized_ws {
             if let Some(deny) =
-                check_intra_workspace_symlink(canon_ws.clone(), raw_path.to_string()).await
+                check_intra_workspace_symlink(canon_ws.clone(), relative.clone()).await
             {
                 return deny;
             }
-            let (target, disk_info) = match self.resolve_and_stat(&canon_ws, raw_path).await {
+            let (target, disk_info) = match self.resolve_and_stat(&canon_ws, &relative).await {
                 Ok(pair) => pair,
                 // Only pass through PathEscape so tool returns canonical PATH_ESCAPE_DENIED / SYMLINK_ESCAPE_DENIED.
                 Err(FsError::PathEscape { .. }) => return PreToolDecision::Allow,
@@ -569,7 +581,6 @@ impl AroundExecuteMiddleware for FsObservationPolicy {
             .arguments
             .get("path")
             .and_then(Value::as_str)
-            .map(str::trim)
             .filter(|s| !s.is_empty());
 
         match &res {
@@ -581,7 +592,6 @@ impl AroundExecuteMiddleware for FsObservationPolicy {
                     let resolved = val
                         .get("resolved")
                         .and_then(Value::as_str)
-                        .map(str::trim)
                         .filter(|s| !s.is_empty());
                     let version = val
                         .get("fs_version")
@@ -597,15 +607,13 @@ impl AroundExecuteMiddleware for FsObservationPolicy {
                     }
                 }
                 if !recorded {
-                    if let (Some(raw), Some(ws)) =
-                        (raw_path, self.effective_workspace(&exec.session_id, None))
-                    {
-                        if let AuthorizedWorkspace::Authorized(canon_ws) = self
-                            .resolve_authorized_workspace(&exec.session_id, &ws)
+                    if let Some(raw) = raw_path {
+                        if let AuthorizedWorkspace::Authorized(canon_ws, relative) = self
+                            .resolve_authorized_workspace(&exec.session_id, None, raw)
                             .await
                         {
                             if let Ok((target, Some(info))) =
-                                self.resolve_and_stat(&canon_ws, raw).await
+                                self.resolve_and_stat(&canon_ws, &relative).await
                             {
                                 self.record_present(
                                     &exec.session_id,
@@ -621,14 +629,12 @@ impl AroundExecuteMiddleware for FsObservationPolicy {
             Err(err) if exec.name == "read" => {
                 let err_str = err.to_string();
                 if err_str.contains("FS_NOT_FOUND") || err_str.contains("No such file") {
-                    if let (Some(raw), Some(ws)) =
-                        (raw_path, self.effective_workspace(&exec.session_id, None))
-                    {
-                        if let AuthorizedWorkspace::Authorized(canon_ws) = self
-                            .resolve_authorized_workspace(&exec.session_id, &ws)
+                    if let Some(raw) = raw_path {
+                        if let AuthorizedWorkspace::Authorized(canon_ws, relative) = self
+                            .resolve_authorized_workspace(&exec.session_id, None, raw)
                             .await
                         {
-                            if let Ok(target) = self.resolve_target(&canon_ws, raw).await {
+                            if let Ok(target) = self.resolve_target(&canon_ws, &relative).await {
                                 self.record_absent(&exec.session_id, target.target_key.clone());
                                 self.record_alias(&exec.session_id, raw, target.target_key);
                             }
@@ -646,3 +652,7 @@ impl AroundExecuteMiddleware for FsObservationPolicy {
 #[cfg(test)]
 #[path = "fs_observation_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fs_observation_roots_tests.rs"]
+mod roots_tests;

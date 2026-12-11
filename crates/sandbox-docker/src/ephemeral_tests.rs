@@ -159,3 +159,30 @@ async fn ephemeral_config_rejects_relative_symlink_cwd_escape_with_zero_containe
     );
     server_task.abort();
 }
+
+#[test]
+fn ephemeral_multi_folder_cwd_uses_hardened_unique_mounts() {
+    let ws = tempfile::tempdir().unwrap();
+    let extra = tempfile::tempdir().unwrap();
+    let shared = extra.path().join("api");
+    let second = extra.path().join("other/api");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::create_dir_all(second.join("src")).unwrap();
+    let primary = ws.path().canonicalize().unwrap();
+    let mut spec = EphemeralCommandSpec::new("alpine:3.20", &primary, vec!["ls".into()]);
+    spec.mode = SandboxMode::ReadOnly;
+    spec.writable_paths = vec![shared.clone(), second.clone(), shared];
+    spec.cwd = Some(second.join("src").display().to_string());
+    let cfg = build_ephemeral_container_config(&spec, &primary).unwrap();
+    assert_eq!(
+        cfg.working_dir.as_deref(),
+        Some("/workspace-folders/api-2/src")
+    );
+    let host = cfg.host_config.unwrap();
+    let mounts = host.mounts.unwrap();
+    assert_eq!(mounts.len(), 3);
+    assert!(mounts.iter().all(|m| m.read_only == Some(true)));
+    assert_eq!(host.network_mode.as_deref(), Some("none"));
+    spec.cwd = Some(extra.path().display().to_string());
+    assert!(build_ephemeral_container_config(&spec, &primary).is_err());
+}

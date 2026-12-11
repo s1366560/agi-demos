@@ -50,6 +50,7 @@ impl WorkspaceToolsPlugin {
         initial_timeout_ms: u64,
         initial_docker_image: String,
     ) -> Self {
+        let workspace_root = workspace_root.canonicalize().unwrap_or(workspace_root);
         let tools = Arc::new(BuiltinToolsHost::new(&workspace_root, "default"));
         tools.set_allow_network(initial_allow_network);
         tools.set_sandbox_backend(
@@ -164,6 +165,93 @@ impl WorkspaceToolsPlugin {
         });
         m
     }
+}
+
+/// Revalidate the same immutable grant snapshot passed to the tool. A folder
+/// removed or replaced with a symlink must not expand an existing grant.
+fn validate_snapshot(roots: Vec<PathBuf>) -> RuntimeResult<Vec<PathBuf>> {
+    let denied = || RuntimeError::PermissionDenied {
+        plugin: TOOLS_PLUGIN_ID.into(),
+        capability: "workspace:root".into(),
+        reason: "Workspace grant expired or points to another directory".into(),
+    };
+    if roots.is_empty() {
+        return Err(denied());
+    }
+    for root in &roots {
+        let canonical = root.canonicalize().map_err(|_| denied())?;
+        if canonical != *root || !canonical.is_dir() {
+            return Err(denied());
+        }
+        super::dev_workspace_fs::validate_workspace_root_allowed(&canonical)
+            .map_err(|_| denied())?;
+    }
+    Ok(roots)
+}
+
+/// A default turn may only use its original, still-mounted ordered roots.
+/// Explicit sessions receive one validated root even when it is also primary.
+fn resolve_call_roots(
+    env: &agistack_runtime::EventEnvelope,
+    available: Vec<PathBuf>,
+    is_cloud: bool,
+) -> RuntimeResult<Vec<PathBuf>> {
+    let live = validate_snapshot(available)?;
+    let root = env.payload.get("workspace_root");
+    let frozen = env.payload.get("workspace_snapshot");
+    if root.is_none() && frozen.is_none() {
+        return Ok(vec![live[0].clone()]);
+    }
+    let denied = || RuntimeError::PermissionDenied {
+        plugin: TOOLS_PLUGIN_ID.into(),
+        capability: "workspace:root".into(),
+        reason: "Workspace grant is invalid or no longer active".into(),
+    };
+    let session_id = env
+        .payload
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if env.source_plugin != super::agent_runtime::AGENT_RUNTIME_PLUGIN_ID
+        || env.caller_auth_method != "session_tool"
+        || session_id.is_none()
+        || env.user_id.strip_prefix("session:") != session_id
+    {
+        return Err(denied());
+    }
+    let raw = root
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(denied)?;
+    let path = PathBuf::from(raw);
+    if let Some(value) = frozen {
+        if path != live[0] || (is_cloud && live.len() != 1) {
+            return Err(denied());
+        }
+        let digest = agistack_harness::event_bridge::workspace_snapshot_digest(&live)
+            .map_err(|_| denied())?;
+        if value.as_str() != Some(&digest) {
+            return Err(denied());
+        }
+        return Ok(live);
+    }
+    let canonical = super::dev_workspace_auth::authorize_workspace_root_for_execution_detailed(
+        &path,
+        Some(&live[0]),
+        is_cloud,
+        env.caller_superadmin,
+    )
+    .map_err(|err| match err {
+        super::dev_workspace_auth::WorkspaceAuthError::InvalidPath(msg) => RuntimeError::Other(msg),
+        super::dev_workspace_auth::WorkspaceAuthError::PermissionDenied(reason) => {
+            RuntimeError::PermissionDenied {
+                plugin: TOOLS_PLUGIN_ID.into(),
+                capability: "workspace:root".into(),
+                reason,
+            }
+        }
+    })?;
+    Ok(vec![canonical])
 }
 
 fn apply_workspace_tools_settings(tools: &BuiltinToolsHost, val: &Value, enforce_docker: bool) {
@@ -316,51 +404,20 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                         let raw = serde_json::to_string(&args)
                             .map_err(|e| RuntimeError::Other(e.to_string()))?;
 
-                        let ws_override: Option<PathBuf> = match env
-                            .payload
-                            .get("workspace_root")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            Some(ws_raw) => {
-                                let ws_str = ws_raw.to_string();
-                                let default_ws = tools_c.workspace_root();
-                                let caller_superadmin = env.caller_superadmin;
-                                let canon = tokio::task::spawn_blocking(move || {
-                                    let path = PathBuf::from(&ws_str);
-                                    super::dev_workspace_auth::authorize_workspace_root_for_execution_detailed(
-                                        &path,
-                                        Some(&default_ws),
-                                        is_cloud,
-                                        caller_superadmin,
-                                    )
-                                    .map_err(|err| match err {
-                                        super::dev_workspace_auth::WorkspaceAuthError::InvalidPath(
-                                            msg,
-                                        ) => RuntimeError::Other(msg),
-                                        super::dev_workspace_auth::WorkspaceAuthError::PermissionDenied(
-                                            reason,
-                                        ) => RuntimeError::PermissionDenied {
-                                            plugin: TOOLS_PLUGIN_ID.into(),
-                                            capability: "workspace:root".into(),
-                                            reason,
-                                        },
-                                    })
-                                })
-                                .await
-                                .map_err(|e| RuntimeError::Other(e.to_string()))??;
-                                Some(canon)
-                            }
-                            None => None,
-                        };
+                        let snapshot = tools_c.workspace_roots();
+                        let (env, roots) = tokio::task::spawn_blocking(move || {
+                            let roots = resolve_call_roots(&env, snapshot, is_cloud)?;
+                            Ok::<_, RuntimeError>((env, roots))
+                        })
+                        .await
+                        .map_err(|e| RuntimeError::Other(e.to_string()))??;
 
                         let fs_intent: Option<FsWriteIntent> = match env.payload.get("fs_guard") {
-                            Some(v) if !v.is_null() => Some(
-                                serde_json::from_value(v.clone()).map_err(|e| {
+                            Some(v) if !v.is_null() => {
+                                Some(serde_json::from_value(v.clone()).map_err(|e| {
                                     RuntimeError::Other(format!("invalid fs_guard payload: {e}"))
-                                })?,
-                            ),
+                                })?)
+                            }
                             _ => None,
                         };
 
@@ -372,11 +429,12 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                         );
 
                         let output = tools_c
-                            .call_with_options(
+                            .call_with_roots(
                                 &name,
                                 &raw,
+                                &roots,
                                 BuiltinToolCallOptions {
-                                    workspace_root: ws_override.as_deref(),
+                                    workspace_root: None,
                                     fs_intent,
                                     subprocess: Some(&scoped_subproc),
                                 },
@@ -418,11 +476,9 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                 Arc::new(move |env| {
                     let tools_c = Arc::clone(&bt);
                     Box::pin(async move {
-                        if !env.caller_superadmin {
-                            return;
-                        }
-                        if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
-                            tools_c.set_workspace_root(PathBuf::from(root));
+                        let roots = super::dev_workspace_registry::event_roots(&env);
+                        if !roots.is_empty() {
+                            tools_c.set_workspace_roots(roots);
                         }
                     })
                 }),
@@ -476,7 +532,7 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
 }
 
 pub struct WorkspaceToolsFactory {
-    workspace_root: PathBuf,
+    workspace_roots: Vec<PathBuf>,
     initial_backend: String,
     initial_sandbox_mode: SandboxMode,
     initial_allow_network: bool,
@@ -495,13 +551,14 @@ impl WorkspaceToolsFactory {
         initial_timeout_ms: u64,
         initial_docker_image: String,
     ) -> Self {
+        let workspace_root = workspace_root.canonicalize().unwrap_or(workspace_root);
         let docker_image = if initial_docker_image.trim().is_empty() {
             DEFAULT_DOCKER_SANDBOX_IMAGE.to_string()
         } else {
             initial_docker_image
         };
         Self {
-            workspace_root,
+            workspace_roots: vec![workspace_root],
             initial_backend,
             initial_sandbox_mode,
             initial_allow_network,
@@ -510,6 +567,13 @@ impl WorkspaceToolsFactory {
             enforce_docker: false,
             docker_hardening: DockerHardeningPolicy::default(),
         }
+    }
+
+    pub fn with_workspace_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        if !roots.is_empty() {
+            self.workspace_roots = roots;
+        }
+        self
     }
 
     pub fn with_enforce_docker(mut self, enforce_docker: bool) -> Self {
@@ -539,18 +603,20 @@ impl PluginFactory for WorkspaceToolsFactory {
     }
 
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(
-            WorkspaceToolsPlugin::from_config(
-                self.workspace_root.clone(),
-                self.initial_backend.clone(),
-                self.initial_sandbox_mode,
-                self.initial_allow_network,
-                self.initial_timeout_ms,
-                self.initial_docker_image.clone(),
-            )
-            .with_enforce_docker(self.enforce_docker)
-            .with_docker_hardening(self.docker_hardening.clone()),
+        let plugin = WorkspaceToolsPlugin::from_config(
+            self.workspace_roots[0].clone(),
+            self.initial_backend.clone(),
+            self.initial_sandbox_mode,
+            self.initial_allow_network,
+            self.initial_timeout_ms,
+            self.initial_docker_image.clone(),
         )
+        .with_enforce_docker(self.enforce_docker)
+        .with_docker_hardening(self.docker_hardening.clone());
+        plugin
+            .tools
+            .set_workspace_roots(self.workspace_roots.clone());
+        Arc::new(plugin)
     }
 }
 
@@ -660,5 +726,20 @@ mod tests {
         assert_eq!(plugin.tools.sandbox_mode(), SandboxMode::ReadOnly);
         assert!(plugin.tools.allow_network());
         assert_eq!(plugin.tools.docker_image(), "custom-hardened:1.0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_snapshot_rejects_a_symlink_replacing_a_granted_directory() {
+        let container = tempfile::tempdir().unwrap();
+        let base = container.path().canonicalize().unwrap();
+        let folder = base.join("workspace");
+        let other = base.join("other");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let snapshot = validate_snapshot(vec![folder.clone()]).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(other, folder).unwrap();
+        assert!(validate_snapshot(snapshot).is_err());
     }
 }

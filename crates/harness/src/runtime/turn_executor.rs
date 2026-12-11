@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::attachments::LocalImageOffloadAuthority;
 use crate::composite_tools::CompositeToolHost;
-use crate::event_bridge::session_tool_principal;
+use crate::event_bridge::{session_tool_principal, workspace_snapshot_digest};
 use crate::preset::AgentPreset;
 use crate::runtime::actor_registry::{ActiveSpawnPolicy, SessionSlot};
 use crate::runtime::durable_inbox::{
@@ -134,18 +134,18 @@ impl HarnessRuntime {
         }
 
         let mut session = self.load_session(session_id).await?;
-        let effective_workspace_root: Option<String> = session
-            .fold_workspace_root(header_workspace_root.as_deref())
-            .map(str::to_string)
-            .or_else(|| {
-                self.default_workspace_root()
-                    .map(|p| p.to_string_lossy().into_owned())
-            });
-        self.fs_observations
-            .set_session_superadmin(session_id, tool_principal.is_platform_superadmin());
-        if let Some(ref ws) = effective_workspace_root {
-            self.fs_observations
-                .set_session_workspace(session_id, std::path::PathBuf::from(ws));
+        let pinned = session.fold_workspace_root(header_workspace_root.as_deref());
+        let roots = match pinned {
+            Some(path) => vec![std::path::PathBuf::from(path)],
+            None => self.default_workspace_roots.read()
+                .map_err(|_| CoreError::Tool("workspace registry unavailable".into()))?.clone(),
+        };
+        let effective_workspace_root = roots.first().map(|p| p.to_string_lossy().into_owned());
+        let workspace_snapshot = (pinned.is_none() && !roots.is_empty())
+            .then(|| workspace_snapshot_digest(&roots)).transpose()?;
+        self.fs_observations.set_session_superadmin(session_id, tool_principal.is_platform_superadmin());
+        if !roots.is_empty() {
+            self.fs_observations.set_session_workspaces(session_id, roots);
         }
 
         self.close_stale_compaction_if_open(
@@ -264,6 +264,7 @@ impl HarnessRuntime {
             session_tenant_id,
             tool_principal: tool_principal.clone(),
             effective_workspace_root,
+            workspace_snapshot,
             can_spawn_subagents: preset.can_spawn && depth < effective_max_spawn_depth,
             allowed_patterns,
             concurrency_safe_tools: self.config.concurrency_safe_tools.clone(),
