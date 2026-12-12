@@ -425,13 +425,23 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                 if let Ok(mut g) = active_base_cb.write() {
                     *g = base_url.unwrap_or("").to_string();
                 }
+                let context_limit = catalog
+                    .provider(&p)
+                    .and_then(|prov| prov.models.get(&m))
+                    .map(|model_meta| model_meta.context_limit())
+                    .filter(|&n| n > 0);
                 let h = host_for_cb.clone();
                 tokio::spawn(async move {
                     let _ = h
                         .events_publish(
                             &PrincipalContext::system(),
                             TOPIC_LLM_REBIND,
-                            json!({ "provider": p, "model": m, "llm_intelligence": intel }),
+                            json!({
+                                "provider": p,
+                                "model": m,
+                                "llm_intelligence": intel,
+                                "context_limit": context_limit,
+                            }),
                         )
                         .await;
                 });

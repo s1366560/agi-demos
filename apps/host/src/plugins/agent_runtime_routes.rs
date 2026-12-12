@@ -128,13 +128,11 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "POST",
                 "/sessions",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let body = req.json_value().unwrap_or_else(|_| json!({}));
                         let title = body
@@ -187,9 +185,6 @@ impl AgentRuntimePlugin {
                             .await
                         {
                             Ok(true) => {
-                                if let Ok(mut guard) = tenants.write() {
-                                    guard.insert(session_id.clone(), owner_tenant);
-                                }
                                 PluginHttpResponse::ok_json(&json!({ "session_id": session_id }))
                             }
                             Ok(false) => PluginHttpResponse::error(
@@ -232,18 +227,14 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "GET",
                 "/sessions/{id}",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
-                        if let Err(resp) =
-                            authorize_http_existing(&rt, &tenants, sid, &req.principal).await
-                        {
+                        if let Err(resp) = authorize_http_existing(&rt, sid, &req.principal).await {
                             return resp;
                         }
                         match rt.snapshot(sid).await {
@@ -258,13 +249,11 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "DELETE",
                 "/sessions/{id}",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = match validate_session_id(req.param("id").unwrap_or("")) {
                             Ok(s) => s,
@@ -291,20 +280,9 @@ impl AgentRuntimePlugin {
                             Err(e) => return PluginHttpResponse::error(500, e.to_string()),
                         };
                         match rt.delete_session_for_tenant(sid, &owner_tenant).await {
-                            Ok(deleted) => {
-                                if deleted {
-                                    if let Ok(mut guard) = tenants.write() {
-                                        if guard.get(sid).map(String::as_str)
-                                            == Some(owner_tenant.as_str())
-                                        {
-                                            guard.remove(sid);
-                                        }
-                                    }
-                                }
-                                PluginHttpResponse::ok_json(
-                                    &json!({ "id": sid, "deleted": deleted }),
-                                )
-                            }
+                            Ok(deleted) => PluginHttpResponse::ok_json(
+                                &json!({ "id": sid, "deleted": deleted }),
+                            ),
                             Err(e) => PluginHttpResponse::error(500, e.to_string()),
                         }
                     }
@@ -313,18 +291,15 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "PUT",
                 "/sessions/{id}/title",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
                         let owner_tenant =
-                            match authorize_http_existing(&rt, &tenants, sid, &req.principal).await
-                            {
+                            match authorize_http_existing(&rt, sid, &req.principal).await {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
@@ -349,26 +324,18 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "PUT",
                 "/sessions/{id}/meta",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
-                        let owner_tenant = match ensure_or_authorize_http(
-                            &rt,
-                            &tenants,
-                            sid,
-                            &req.principal,
-                        )
-                        .await
-                        {
-                            Ok(owner) => owner,
-                            Err(resp) => return resp,
-                        };
+                        let owner_tenant =
+                            match ensure_or_authorize_http(&rt, sid, &req.principal).await {
+                                Ok(owner) => owner,
+                                Err(resp) => return resp,
+                            };
                         let body = match req.json_value() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -411,18 +378,14 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "GET",
                 "/sessions/{id}/events",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
-                        if let Err(resp) =
-                            authorize_http_existing(&rt, &tenants, sid, &req.principal).await
-                        {
+                        if let Err(resp) = authorize_http_existing(&rt, sid, &req.principal).await {
                             return resp;
                         }
                         match rt.load_session(sid).await {
@@ -439,18 +402,15 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "GET",
                 "/sessions/{id}/lineage",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
                         let owner_tenant =
-                            match authorize_http_existing(&rt, &tenants, sid, &req.principal).await
-                            {
+                            match authorize_http_existing(&rt, sid, &req.principal).await {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
@@ -464,18 +424,14 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "GET",
                 "/sessions/{id}/export",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
-                        if let Err(resp) =
-                            authorize_http_existing(&rt, &tenants, sid, &req.principal).await
-                        {
+                        if let Err(resp) = authorize_http_existing(&rt, sid, &req.principal).await {
                             return resp;
                         }
                         let fmt = req.query_param("format").unwrap_or("md");
@@ -495,19 +451,15 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "POST",
                 "/sessions/{id}/messages",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("").to_string();
                         let owner_tenant =
-                            match ensure_or_authorize_http(&rt, &tenants, &sid, &req.principal)
-                                .await
-                            {
+                            match ensure_or_authorize_http(&rt, &sid, &req.principal).await {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
@@ -552,18 +504,15 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "POST",
                 "/sessions/{id}/steer",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
                         let owner_tenant =
-                            match authorize_http_existing(&rt, &tenants, sid, &req.principal).await
-                            {
+                            match authorize_http_existing(&rt, sid, &req.principal).await {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
@@ -582,18 +531,15 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "POST",
                 "/sessions/{id}/cancel",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
                         let owner_tenant =
-                            match authorize_http_existing(&rt, &tenants, sid, &req.principal).await
-                            {
+                            match authorize_http_existing(&rt, sid, &req.principal).await {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
@@ -605,19 +551,15 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "POST",
                 "/sessions/{id}/fork",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let parent = req.param("id").unwrap_or("");
                         let parent_owner =
-                            match authorize_http_existing(&rt, &tenants, parent, &req.principal)
-                                .await
-                            {
+                            match authorize_http_existing(&rt, parent, &req.principal).await {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
@@ -653,12 +595,7 @@ impl AgentRuntimePlugin {
                             .fork_session_for_tenant(parent, &child, &parent_owner)
                             .await
                         {
-                            Ok(_) => {
-                                if let Ok(mut guard) = tenants.write() {
-                                    guard.insert(child.clone(), parent_owner);
-                                }
-                                PluginHttpResponse::ok_json(&json!({ "session_id": child }))
-                            }
+                            Ok(_) => PluginHttpResponse::ok_json(&json!({ "session_id": child })),
                             Err(e) => {
                                 let msg = e.to_string();
                                 if msg.contains("tenant ownership changed")
@@ -697,18 +634,14 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "GET",
                 "/sessions/{id}/approvals",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
-                        if let Err(resp) =
-                            authorize_http_existing(&rt, &tenants, sid, &req.principal).await
-                        {
+                        if let Err(resp) = authorize_http_existing(&rt, sid, &req.principal).await {
                             return resp;
                         }
                         let list: Vec<PendingApprovalDto> = rt
@@ -732,18 +665,15 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "POST",
                 "/sessions/{id}/approvals/{call_id}",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
                         let owner_tenant =
-                            match authorize_http_existing(&rt, &tenants, sid, &req.principal).await
-                            {
+                            match authorize_http_existing(&rt, sid, &req.principal).await {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };

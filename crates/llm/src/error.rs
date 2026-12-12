@@ -101,7 +101,7 @@ pub fn stream_idle_timeout_error(idle_secs: u64) -> CoreError {
 }
 
 pub fn aborted_error() -> CoreError {
-    CoreError::Llm(format!(
+    CoreError::Cancelled(format!(
         "{}: model step cancelled by caller",
         LlmErrorCode::Aborted.as_str()
     ))

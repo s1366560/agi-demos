@@ -195,6 +195,7 @@ async fn finding2_subagent_spawn_vs_delete_and_reclaim_plus_in_turn_spawn_no_dea
                     stream: vec![],
                     usage: None,
                     stop_reason: Some(StopReason::EndTurn),
+                    resolved_route: None,
                 });
             }
             let step = self.0.fetch_add(1, Ordering::SeqCst);
@@ -208,6 +209,7 @@ async fn finding2_subagent_spawn_vs_delete_and_reclaim_plus_in_turn_spawn_no_dea
                     stream: vec![],
                     usage: None,
                     stop_reason: Some(StopReason::EndTurn),
+                    resolved_route: None,
                 })
             } else if step == 1 {
                 Ok(ModelStepOutput {
@@ -220,6 +222,7 @@ async fn finding2_subagent_spawn_vs_delete_and_reclaim_plus_in_turn_spawn_no_dea
                     stream: vec![],
                     usage: None,
                     stop_reason: Some(StopReason::ToolUse),
+                    resolved_route: None,
                 })
             } else {
                 Ok(ModelStepOutput {
@@ -230,6 +233,7 @@ async fn finding2_subagent_spawn_vs_delete_and_reclaim_plus_in_turn_spawn_no_dea
                     stream: vec![],
                     usage: None,
                     stop_reason: Some(StopReason::EndTurn),
+                    resolved_route: None,
                 })
             }
         }
@@ -536,6 +540,7 @@ async fn defect8_tool_calls_prompt_assemble_and_distill_never_leak_to_default_ev
                 stream: vec![],
                 usage: None,
                 stop_reason,
+                resolved_route: None,
             })
         }
     }
@@ -554,7 +559,7 @@ async fn defect8_tool_calls_prompt_assemble_and_distill_never_leak_to_default_ev
     };
     let kernel = HostKernel::new("cloud");
     let harness = HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
-        .with_event_bus(kernel.events().clone(), true)
+        .with_event_bus(kernel.events().clone())
         .into_arc();
     let ptc = Arc::new(WasmtimePtcRuntime::new());
     let pm = PluginManager::new("cloud", &dir, kernel.clone(), ptc);

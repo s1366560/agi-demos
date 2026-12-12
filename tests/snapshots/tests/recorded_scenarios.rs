@@ -52,6 +52,7 @@ impl SurfaceModelPort for ScriptedModel {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         };
         Ok(self.steps.get(idx).cloned().unwrap_or(fallback))
     }
@@ -94,6 +95,7 @@ async fn snapshot_01_live_streaming_tools_presenters_and_sqlite_replay_parity() 
                 cache_write_tokens: 50,
             }),
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         },
         ModelStepOutput {
             content: vec![ContentBlock::Text {
@@ -115,6 +117,7 @@ async fn snapshot_01_live_streaming_tools_presenters_and_sqlite_replay_parity() 
                 cache_write_tokens: 20,
             }),
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         },
     ]));
 
@@ -195,6 +198,7 @@ async fn snapshot_02_spill_progressive_inspection_and_quickjs_ptc_batch() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         },
         ModelStepOutput {
             content: vec![],
@@ -210,6 +214,7 @@ async fn snapshot_02_spill_progressive_inspection_and_quickjs_ptc_batch() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         },
         ModelStepOutput {
             content: vec![ContentBlock::Text {
@@ -219,6 +224,7 @@ async fn snapshot_02_spill_progressive_inspection_and_quickjs_ptc_batch() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         },
     ]));
 
@@ -229,6 +235,7 @@ async fn snapshot_02_spill_progressive_inspection_and_quickjs_ptc_batch() {
 
     let cfg = HarnessConfig {
         use_llm_compaction_summarizer: false,
+        default_tool_timeout_ms: 120_000,
         ..HarnessConfig::default()
     };
 

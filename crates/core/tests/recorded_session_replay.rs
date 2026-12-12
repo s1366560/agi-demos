@@ -129,6 +129,7 @@ impl SurfaceModelPort for ScriptedModel {
                     cache_write_tokens: 0,
                 }),
                 stop_reason: None,
+                resolved_route: None,
             })
         } else {
             Ok(ModelStepOutput {
@@ -146,6 +147,7 @@ impl SurfaceModelPort for ScriptedModel {
                     cache_write_tokens: 0,
                 }),
                 stop_reason: None,
+                resolved_route: None,
             })
         }
     }
@@ -452,12 +454,14 @@ fn canonical_recorded_session_replays_deterministically_without_keys() {
         .unwrap());
     tree.settle(
         &mut session,
-        &child_path,
-        "sub-done",
-        "verified",
-        "ok",
-        false,
-        32,
+        agistack_core::SubagentSettleRequest {
+            target_path: &child_path,
+            message_id: "sub-done".into(),
+            summary: "verified".into(),
+            stop_reason: "ok".into(),
+            failed: false,
+            timestamp_ms: 32,
+        },
     )
     .unwrap();
     assert_eq!(
@@ -622,6 +626,7 @@ fn canonical_recorded_session_replays_deterministically_without_keys() {
             &mut s2,
             &store2,
             &DeterministicSummary,
+            &agistack_core::CharEstimateTokenMeter,
             CompactionRequest {
                 id: "cmp-ok",
                 start_seq: 0,

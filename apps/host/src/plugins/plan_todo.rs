@@ -9,8 +9,9 @@ use std::sync::Arc;
 use agistack_core::ports::ToolHost;
 use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_SEND,
-    TOPIC_AGENT_SESSION_DELETED, TOPIC_PLAN_APPROVED, TOPIC_PLAN_UPDATED, TOPIC_PROMPT_ASSEMBLE,
-    TOPIC_TOOLS_CATALOG, TOPIC_TOOLS_PIPELINE,
+    TOPIC_AGENT_SESSION_DELETED, TOPIC_PLAN_APPROVED, TOPIC_PLAN_GET, TOPIC_PLAN_MODE_GET,
+    TOPIC_PLAN_MODE_SET, TOPIC_PLAN_UPDATED, TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_CATALOG,
+    TOPIC_TOOLS_PIPELINE,
 };
 use agistack_harness::plan_todo::SettlePlanOutcome;
 use agistack_harness::{
@@ -72,6 +73,9 @@ impl PlanTodoPlugin {
             format!("event:handle:{}", tool_invoke_topic(SUBMIT_PLAN_TOOL)),
             format!("event:handle:{}", tool_invoke_topic(TODO_READ_TOOL)),
             format!("event:handle:{}", tool_invoke_topic(TODO_WRITE_TOOL)),
+            format!("event:handle:{TOPIC_PLAN_MODE_GET}"),
+            format!("event:handle:{TOPIC_PLAN_MODE_SET}"),
+            format!("event:handle:{TOPIC_PLAN_GET}"),
             format!("event:publish:{TOPIC_PLAN_UPDATED}"),
             format!("event:publish:{TOPIC_PLAN_APPROVED}"),
             format!("event:subscribe:{TOPIC_AGENT_SESSION_DELETED}"),
@@ -134,6 +138,18 @@ impl PlanTodoPlugin {
             m.events.handles.push(EventHandleSpec {
                 topic: tool_invoke_topic(t),
                 description: format!("Execute {t}"),
+                input_schema: None,
+                output_schema: None,
+            });
+        }
+        for (topic, desc) in [
+            (TOPIC_PLAN_MODE_GET, "Read session execution mode"),
+            (TOPIC_PLAN_MODE_SET, "Set session execution mode"),
+            (TOPIC_PLAN_GET, "Read session plan document"),
+        ] {
+            m.events.handles.push(EventHandleSpec {
+                topic: topic.into(),
+                description: desc.into(),
                 input_schema: None,
                 output_schema: None,
             });
@@ -690,6 +706,8 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
                 }),
             )?;
         }
+
+        super::plan_todo_events::register_plan_event_handlers(host, &self.plans)?;
 
         Ok(())
     }

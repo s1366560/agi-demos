@@ -380,6 +380,25 @@ impl SessionPersistencePort for SqliteSessionStore {
             .await
     }
 
+    async fn load_events_range(
+        &self,
+        session_id: &str,
+        start_seq: agistack_core::agent::session::SessionSeq,
+        end_seq_exclusive: Option<agistack_core::agent::session::SessionSeq>,
+    ) -> CoreResult<Vec<SessionEventEnvelope>> {
+        let session_id = session_id.to_string();
+        self.db
+            .read_snapshot_async(move |conn| {
+                crate::session_store_range::load_events_range_on(
+                    conn,
+                    &session_id,
+                    start_seq,
+                    end_seq_exclusive,
+                )
+            })
+            .await
+    }
+
     async fn read_header(&self, session_id: &str) -> CoreResult<Option<SessionHeader>> {
         let session_id = session_id.to_string();
         self.db

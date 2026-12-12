@@ -60,6 +60,32 @@ impl SessionPersistencePort for InMemorySessionPersistence {
         Ok(guard.get(session_id).cloned().unwrap_or_default())
     }
 
+    async fn load_events_range(
+        &self,
+        session_id: &str,
+        start_seq: agistack_core::agent::session::SessionSeq,
+        end_seq_exclusive: Option<agistack_core::agent::session::SessionSeq>,
+    ) -> CoreResult<Vec<SessionEventEnvelope>> {
+        if end_seq_exclusive.is_some_and(|end| start_seq >= end) {
+            return Ok(Vec::new());
+        }
+        let guard = self
+            .sessions
+            .lock()
+            .map_err(|_| CoreError::Storage("session persistence lock poisoned".into()))?;
+        let Some(events) = guard.get(session_id) else {
+            return Ok(Vec::new());
+        };
+        let start = (start_seq as usize).min(events.len());
+        let end = end_seq_exclusive
+            .map(|e| (e as usize).min(events.len()))
+            .unwrap_or(events.len());
+        if start >= end {
+            return Ok(Vec::new());
+        }
+        Ok(events[start..end].to_vec())
+    }
+
     async fn read_header(&self, session_id: &str) -> CoreResult<Option<SessionHeader>> {
         let guard = self
             .headers
@@ -117,6 +143,22 @@ impl SessionPersistencePort for InMemorySessionPersistence {
         }
         hdr.updated_at_ms = now_ms;
         Ok(true)
+    }
+
+    async fn delete_session(&self, session_id: &str) -> CoreResult<bool> {
+        let removed_events = self
+            .sessions
+            .lock()
+            .map_err(|_| CoreError::Storage("session persistence lock poisoned".into()))?
+            .remove(session_id)
+            .is_some();
+        let removed_header = self
+            .headers
+            .lock()
+            .map_err(|_| CoreError::Storage("header lock poisoned".into()))?
+            .remove(session_id)
+            .is_some();
+        Ok(removed_events || removed_header)
     }
 
     async fn list_session_ids(&self) -> CoreResult<Vec<String>> {

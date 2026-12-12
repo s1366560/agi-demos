@@ -1,8 +1,7 @@
-//! Persistent multi-tenant session ownership authorization and DB read-through
-//! cache helpers for `agistack.agent-runtime`.
+//! Persistent multi-tenant session ownership authorization helpers for
+//! `agistack.agent-runtime`.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_api::contracts::SessionEventDto;
 use agistack_core::agent::session::SessionEventEnvelope;
@@ -14,8 +13,6 @@ use base64::Engine;
 use serde_json::Value;
 
 use super::agent_runtime::{AgentRuntimePlugin, AGENT_RUNTIME_PLUGIN_ID};
-
-pub(super) type TenantCache = Arc<RwLock<BTreeMap<String, String>>>;
 
 pub(super) fn normalize_tenant_id(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -77,10 +74,8 @@ impl SessionAuthError {
 }
 
 /// Authorize caller access to an existing persisted session.
-/// Never overwrites `cache` with caller's tenant — caches strictly the persisted owner.
 pub(super) async fn authorize_existing_session(
     rt: &HarnessRuntime,
-    cache: &TenantCache,
     session_id: &str,
     caller_tenant: &str,
     caller_is_superadmin: bool,
@@ -96,9 +91,6 @@ pub(super) async fn authorize_existing_session(
         )));
     };
     let owner = normalize_tenant_id(&h.tenant_id);
-    if let Ok(mut guard) = cache.write() {
-        guard.insert(sid.to_string(), owner.clone());
-    }
     if caller_is_superadmin || owner == normalize_tenant_id(caller_tenant) {
         Ok(owner)
     } else {
@@ -113,7 +105,6 @@ pub(super) async fn authorize_existing_session(
 /// so concurrent races never overwrite existing metadata and always fail closed.
 pub(super) async fn ensure_or_authorize_session(
     rt: &HarnessRuntime,
-    cache: &TenantCache,
     session_id: &str,
     caller_tenant: &str,
     caller_is_superadmin: bool,
@@ -126,9 +117,6 @@ pub(super) async fn ensure_or_authorize_session(
         .map_err(|e| SessionAuthError::Internal(e.to_string()))?
     {
         let owner = normalize_tenant_id(&h.tenant_id);
-        if let Ok(mut guard) = cache.write() {
-            guard.insert(sid.to_string(), owner.clone());
-        }
         return if caller_is_superadmin || owner == desired {
             Ok(owner)
         } else {
@@ -144,9 +132,6 @@ pub(super) async fn ensure_or_authorize_session(
         .map_err(|e| SessionAuthError::Internal(e.to_string()))?;
 
     if created {
-        if let Ok(mut guard) = cache.write() {
-            guard.insert(sid.to_string(), desired.clone());
-        }
         return Ok(desired);
     }
 
@@ -160,9 +145,6 @@ pub(super) async fn ensure_or_authorize_session(
         )));
     };
     let owner = normalize_tenant_id(&h.tenant_id);
-    if let Ok(mut guard) = cache.write() {
-        guard.insert(sid.to_string(), owner.clone());
-    }
     if caller_is_superadmin || owner == desired {
         Ok(owner)
     } else {
@@ -174,13 +156,11 @@ pub(super) async fn ensure_or_authorize_session(
 
 pub(super) async fn authorize_http_existing(
     rt: &HarnessRuntime,
-    cache: &TenantCache,
     session_id: &str,
     principal: &PrincipalContext,
 ) -> Result<String, PluginHttpResponse> {
     authorize_existing_session(
         rt,
-        cache,
         session_id,
         &principal.tenant_id,
         principal.is_platform_superadmin(),
@@ -191,13 +171,11 @@ pub(super) async fn authorize_http_existing(
 
 pub(super) async fn ensure_or_authorize_http(
     rt: &HarnessRuntime,
-    cache: &TenantCache,
     session_id: &str,
     principal: &PrincipalContext,
 ) -> Result<String, PluginHttpResponse> {
     ensure_or_authorize_session(
         rt,
-        cache,
         session_id,
         &principal.tenant_id,
         principal.is_platform_superadmin(),
@@ -298,18 +276,14 @@ impl AgentRuntimePlugin {
     pub(super) fn register_attachment_routes(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "GET",
                 "/sessions/{id}/attachments",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
-                        if let Err(resp) =
-                            authorize_http_existing(&rt, &tenants, sid, &req.principal).await
-                        {
+                        if let Err(resp) = authorize_http_existing(&rt, sid, &req.principal).await {
                             return resp;
                         }
                         let Some(store) = rt.attachments() else {
@@ -325,26 +299,18 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.routes_register(
                 "POST",
                 "/sessions/{id}/attachments",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
-                    let tenants = Arc::clone(&tenants);
                     async move {
                         let sid = req.param("id").unwrap_or("");
-                        let owner_tenant = match ensure_or_authorize_http(
-                            &rt,
-                            &tenants,
-                            sid,
-                            &req.principal,
-                        )
-                        .await
-                        {
-                            Ok(owner) => owner,
-                            Err(resp) => return resp,
-                        };
+                        let owner_tenant =
+                            match ensure_or_authorize_http(&rt, sid, &req.principal).await {
+                                Ok(owner) => owner,
+                                Err(resp) => return resp,
+                            };
                         let Some(store) = rt.attachments() else {
                             return PluginHttpResponse::error(503, "attachment store unavailable");
                         };

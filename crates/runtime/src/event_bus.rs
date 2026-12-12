@@ -420,6 +420,15 @@ impl HostEventBus {
         result
     }
 
+    /// Return `true` when at least one active interceptor is registered for `topic`.
+    pub fn has_interceptors(&self, topic: &str) -> bool {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|g| g.waterfalls.get(topic).map(|wf| !wf.is_empty()))
+            .unwrap_or(false)
+    }
+
     pub fn catalog(&self) -> Vec<TopicCatalogEntry> {
         self.inner
             .read()

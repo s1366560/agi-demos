@@ -83,6 +83,7 @@ impl SurfaceModelPort for ScriptedModel {
             }],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         })
     }
 }
@@ -321,18 +322,22 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["mode"], "plan");
 
+    let mk_write_model = |call_id: &str| {
+        Arc::new(ScriptedModel::new(vec![ModelStepOutput {
+            content: vec![],
+            tool_calls: vec![ToolCallSpec {
+                call_id: call_id.into(),
+                name: "write".into(),
+                raw_arguments: json!({ "path": "a.txt" }).to_string(),
+            }],
+            stream: vec![],
+            usage: None,
+            stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
+        }]))
+    };
+
     // 2. Run pure Event-Bus-Only Agent Turn trying to call `write` -> BLOCKED by Plan Mode interceptor!
-    let model = Arc::new(ScriptedModel::new(vec![ModelStepOutput {
-        content: vec![],
-        tool_calls: vec![ToolCallSpec {
-            call_id: "c1".into(),
-            name: "write".into(),
-            raw_arguments: json!({ "path": "a.txt" }).to_string(),
-        }],
-        stream: vec![],
-        usage: None,
-        stop_reason: Some(StopReason::ToolUse),
-    }]));
     let harness = HarnessRuntime::new(
         HarnessConfig {
             default_permission_preset: PermissionPreset::FullAccess,
@@ -340,9 +345,9 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
             ..HarnessConfig::default()
         },
         sessions,
-        model,
+        mk_write_model("c1"),
     )
-    .with_event_bus(kernel.events().clone(), true)
+    .with_event_bus(kernel.events().clone())
     .with_presets(Arc::new(PresetCatalog::builtin_default()))
     .into_arc();
 
@@ -380,18 +385,7 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
     assert_eq!(disabled_body["error"], "plugin_disabled");
 
     // 5. Next Agent turn succeeds immediately because Plan Mode waterfall interceptor was auto-disposed!
-    let model2 = Arc::new(ScriptedModel::new(vec![ModelStepOutput {
-        content: vec![],
-        tool_calls: vec![ToolCallSpec {
-            call_id: "c2".into(),
-            name: "write".into(),
-            raw_arguments: json!({ "path": "a.txt" }).to_string(),
-        }],
-        stream: vec![],
-        usage: None,
-        stop_reason: Some(StopReason::ToolUse),
-    }]));
-    harness.rebind_model("test", "scripted", model2, false);
+    harness.rebind_model("test", "scripted", mk_write_model("c2"), false);
     let ok_turn = harness
         .send_message("s1", "write a file now", None)
         .await

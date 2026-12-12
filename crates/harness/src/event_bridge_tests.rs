@@ -36,6 +36,7 @@ async fn event_bus_tool_policy_fails_closed_on_interceptor_error() {
         arguments: Arc::new(json!({ "command": "rm -rf /" })),
         parent_token: None,
         token: agistack_core::ToolExecutionToken(1),
+        cancel: None,
     };
     let decision = policy.evaluate(&view).await;
     match decision {
@@ -62,6 +63,7 @@ async fn event_bus_policy_and_prompt_sections_audit_strictly_under_session_tenan
         arguments: Arc::new(json!({ "query": "CONFIDENTIAL_ARG_42" })),
         parent_token: None,
         token: agistack_core::ToolExecutionToken(1),
+        cancel: None,
     };
     assert_eq!(policy.evaluate(&view).await, PreToolDecision::Allow);
 
@@ -128,6 +130,7 @@ fn make_policy_view(session_id: &str, secret_arg: &str) -> ToolExecutionView {
         arguments: Arc::new(json!({ "query": secret_arg })),
         parent_token: None,
         token: agistack_core::ToolExecutionToken(1),
+        cancel: None,
     }
 }
 
@@ -296,6 +299,7 @@ async fn discover_fails_closed_on_omitted_or_contradictory_risk_and_forwards_pip
         arguments: Arc::new(json!({})),
         parent_token: None,
         token: agistack_core::ToolExecutionToken(1),
+        cancel: None,
     };
     assert_eq!(
         policy.evaluate(&view).await,

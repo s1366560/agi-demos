@@ -53,6 +53,7 @@ impl SurfaceModelPort for LocalEchoModel {
                 cache_write_tokens: 0,
             }),
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         })
     }
 

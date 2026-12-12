@@ -79,6 +79,7 @@ impl SurfaceModelPort for ScriptedTurnModel {
             }],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         })
     }
 }
@@ -94,14 +95,26 @@ fn tool_call_step(call_id: &str, name: &str, args: serde_json::Value) -> ModelSt
         stream: vec![],
         usage: None,
         stop_reason: Some(StopReason::ToolUse),
+        resolved_route: None,
     }
+}
+
+struct TestCatalogs {
+    skills: agistack_harness::SkillCatalog,
+    project_rules: agistack_harness::ProjectRulesCatalog,
+    workflows: agistack_harness::WorkflowService,
 }
 
 async fn build_harness_and_pm(
     data_dir: &std::path::Path,
     model: Arc<dyn SurfaceModelPort>,
     permission_preset: PermissionPreset,
-) -> (HostKernel, Arc<HarnessRuntime>, Arc<PluginManager>) {
+) -> (
+    HostKernel,
+    Arc<HarnessRuntime>,
+    Arc<PluginManager>,
+    TestCatalogs,
+) {
     let sqlite = SqliteStore::open(&data_dir.join("agistack.db")).unwrap();
     let sessions: Arc<dyn agistack_core::agent::session::SessionPersistencePort> =
         Arc::new(sqlite.sessions());
@@ -112,26 +125,33 @@ async fn build_harness_and_pm(
     let cfg = HarnessConfig {
         default_permission_preset: permission_preset,
         use_llm_compaction_summarizer: false,
+        default_tool_timeout_ms: 120_000,
         ..HarnessConfig::default()
     };
     let harness = HarnessRuntime::new(cfg, sessions, model)
-        .with_event_bus(kernel.events().clone(), true)
+        .with_event_bus(kernel.events().clone())
         .with_ptc(Arc::clone(&ptc) as Arc<dyn PtcRuntimePort>)
         .with_presets(Arc::new(PresetCatalog::builtin_default()))
         .into_arc();
 
-    // Wire EventBus declarative directory mount handlers to harness catalogs (mirroring
+    let catalogs = TestCatalogs {
+        skills: agistack_harness::SkillCatalog::new(),
+        project_rules: agistack_harness::ProjectRulesCatalog::new(),
+        workflows: agistack_harness::WorkflowService::new(),
+    };
+
+    // Wire EventBus declarative directory mount handlers to standalone catalogs (mirroring
     // `agistack.skills-rules` and `agistack.workflows` plugins in production).
     let effects = kernel.context().effects();
     {
-        let h = Arc::clone(&harness);
+        let s = catalogs.skills.clone();
         kernel
             .events()
             .handle(
                 "test.skills",
                 TOPIC_SKILLS_MOUNT_DIR,
                 Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
+                    let skills = s.clone();
                     Box::pin(async move {
                         let pid = env
                             .payload
@@ -139,7 +159,7 @@ async fn build_harness_and_pm(
                             .and_then(Value::as_str)
                             .unwrap_or(&env.source_plugin);
                         let dir = env.payload.get("dir").and_then(Value::as_str).unwrap_or("");
-                        rt.skills().register_plugin_root(pid, PathBuf::from(dir));
+                        skills.register_plugin_root(pid, PathBuf::from(dir));
                         Ok(json!({ "mounted": true }))
                     })
                 }),
@@ -148,21 +168,21 @@ async fn build_harness_and_pm(
             .unwrap();
     }
     {
-        let h = Arc::clone(&harness);
+        let s = catalogs.skills.clone();
         kernel
             .events()
             .handle(
                 "test.skills",
                 TOPIC_SKILLS_UNMOUNT_DIR,
                 Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
+                    let skills = s.clone();
                     Box::pin(async move {
                         let pid = env
                             .payload
                             .get("plugin_id")
                             .and_then(Value::as_str)
                             .unwrap_or(&env.source_plugin);
-                        rt.skills().unregister_plugin_root(pid);
+                        skills.unregister_plugin_root(pid);
                         Ok(json!({ "unmounted": true }))
                     })
                 }),
@@ -171,14 +191,14 @@ async fn build_harness_and_pm(
             .unwrap();
     }
     {
-        let h = Arc::clone(&harness);
+        let r = catalogs.project_rules.clone();
         kernel
             .events()
             .handle(
                 "test.skills",
                 TOPIC_RULES_MOUNT_DIR,
                 Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
+                    let rules = r.clone();
                     Box::pin(async move {
                         let pid = env
                             .payload
@@ -186,8 +206,7 @@ async fn build_harness_and_pm(
                             .and_then(Value::as_str)
                             .unwrap_or(&env.source_plugin);
                         let dir = env.payload.get("dir").and_then(Value::as_str).unwrap_or("");
-                        rt.project_rules()
-                            .register_plugin_dir(pid, PathBuf::from(dir));
+                        rules.register_plugin_dir(pid, PathBuf::from(dir));
                         Ok(json!({ "mounted": true }))
                     })
                 }),
@@ -196,21 +215,21 @@ async fn build_harness_and_pm(
             .unwrap();
     }
     {
-        let h = Arc::clone(&harness);
+        let r = catalogs.project_rules.clone();
         kernel
             .events()
             .handle(
                 "test.skills",
                 TOPIC_RULES_UNMOUNT_DIR,
                 Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
+                    let rules = r.clone();
                     Box::pin(async move {
                         let pid = env
                             .payload
                             .get("plugin_id")
                             .and_then(Value::as_str)
                             .unwrap_or(&env.source_plugin);
-                        rt.project_rules().unregister_plugin_dir(pid);
+                        rules.unregister_plugin_dir(pid);
                         Ok(json!({ "unmounted": true }))
                     })
                 }),
@@ -219,14 +238,14 @@ async fn build_harness_and_pm(
             .unwrap();
     }
     {
-        let h = Arc::clone(&harness);
+        let w = catalogs.workflows.clone();
         kernel
             .events()
             .handle(
                 "test.workflows",
                 TOPIC_WORKFLOWS_MOUNT_DIR,
                 Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
+                    let wf = w.clone();
                     Box::pin(async move {
                         let pid = env
                             .payload
@@ -234,7 +253,7 @@ async fn build_harness_and_pm(
                             .and_then(Value::as_str)
                             .unwrap_or(&env.source_plugin);
                         let dir = env.payload.get("dir").and_then(Value::as_str).unwrap_or("");
-                        rt.workflows().register_plugin_dir(pid, PathBuf::from(dir));
+                        wf.register_plugin_dir(pid, PathBuf::from(dir));
                         Ok(json!({ "mounted": true }))
                     })
                 }),
@@ -243,21 +262,21 @@ async fn build_harness_and_pm(
             .unwrap();
     }
     {
-        let h = Arc::clone(&harness);
+        let w = catalogs.workflows.clone();
         kernel
             .events()
             .handle(
                 "test.workflows",
                 TOPIC_WORKFLOWS_UNMOUNT_DIR,
                 Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
+                    let wf = w.clone();
                     Box::pin(async move {
                         let pid = env
                             .payload
                             .get("plugin_id")
                             .and_then(Value::as_str)
                             .unwrap_or(&env.source_plugin);
-                        rt.workflows().unregister_plugin_dir(pid);
+                        wf.unregister_plugin_dir(pid);
                         Ok(json!({ "unmounted": true }))
                     })
                 }),
@@ -269,7 +288,7 @@ async fn build_harness_and_pm(
     let pm = PluginManager::new("snapshot", data_dir, kernel.clone(), ptc);
     pm.register_native_plugin(Arc::new(PluginToolsFactory::new(Arc::clone(&pm))));
     pm.bootstrap_all(&["agistack.plugin-tools".into()]).await;
-    (kernel, harness, pm)
+    (kernel, harness, pm, catalogs)
 }
 
 async fn bus_has_tool(kernel: &HostKernel, tool_name: &str) -> bool {
@@ -338,7 +357,7 @@ async fn scenario_plugin_wasm_js_hot_install_execute_and_hot_disable() {
         "fx_convert",
         json!({ "usd": 100 }),
     )]));
-    let (kernel, harness, pm) =
+    let (kernel, harness, pm, _catalogs) =
         build_harness_and_pm(tmp.path(), model, PermissionPreset::FullAccess).await;
 
     // 1. Preflight inspect validates manifest & declared entry before install.
@@ -384,7 +403,7 @@ async fn scenario_plugin_wasm_js_hot_install_execute_and_hot_disable() {
 async fn scenario_plugin_declarative_bundle_and_dsh_package_json_compatibility() {
     let tmp = tempfile::tempdir().unwrap();
     let model = Arc::new(ScriptedTurnModel::new(vec![]));
-    let (_kernel, harness, pm) =
+    let (_kernel, _harness, pm, catalogs) =
         build_harness_and_pm(tmp.path(), model, PermissionPreset::FullAccess).await;
 
     // 1. Install official declarative Release Pack bundle.
@@ -400,17 +419,17 @@ async fn scenario_plugin_declarative_bundle_and_dsh_package_json_compatibility()
     assert_eq!(done.status, PluginTaskStatus::Done);
 
     // Skills, Project Rules, Workflows, and UI Slots are all live immediately!
-    assert!(harness
-        .skills()
+    assert!(catalogs
+        .skills
         .list()
         .iter()
         .any(|s| s.name == "release-audit"));
-    assert!(harness
-        .project_rules()
+    assert!(catalogs
+        .project_rules
         .list()
         .iter()
         .any(|r| r.path.contains("release-safety.md")));
-    assert!(harness.workflows().get("release-preflight").is_some());
+    assert!(catalogs.workflows.get("release-preflight").is_some());
     assert!(pm
         .ui_assembly()
         .await
@@ -422,17 +441,17 @@ async fn scenario_plugin_declarative_bundle_and_dsh_package_json_compatibility()
     pm.toggle_plugin("agistack-plugin-release-pack", false, false)
         .await
         .unwrap();
-    assert!(!harness
-        .skills()
+    assert!(!catalogs
+        .skills
         .list()
         .iter()
         .any(|s| s.name == "release-audit"));
-    assert!(!harness
-        .project_rules()
+    assert!(!catalogs
+        .project_rules
         .list()
         .iter()
         .any(|r| r.path.contains("release-safety.md")));
-    assert!(harness.workflows().get("release-preflight").is_none());
+    assert!(catalogs.workflows.get("release-preflight").is_none());
     assert!(!pm
         .ui_assembly()
         .await
@@ -482,8 +501,8 @@ async fn scenario_plugin_declarative_bundle_and_dsh_package_json_compatibility()
         .unwrap();
     let dsh_done = pm.tasks().wait_for(&t_dsh.id, 5_000).await.unwrap();
     assert_eq!(dsh_done.status, PluginTaskStatus::Done);
-    assert!(harness
-        .project_rules()
+    assert!(catalogs
+        .project_rules
         .list()
         .iter()
         .any(|r| r.path.contains("dsh-style.md")));
@@ -509,7 +528,7 @@ async fn scenario_agent_self_referential_plugin_tools_and_readonly_guard() {
             json!({ "action": "install", "spec": "agistack-plugin-text-metrics" }),
         ),
     ]));
-    let (kernel, harness, pm) =
+    let (kernel, harness, pm, _catalogs) =
         build_harness_and_pm(tmp.path(), model, PermissionPreset::ReadOnly).await;
 
     // Under ReadOnly: plugin_market & runtime_inspect succeed, plugin_manager is DENIED.

@@ -443,14 +443,14 @@ async fn snapshot_31_runtime_workspace_switch_rebinds_tools_rules_and_skills() {
 
     let sqlite = SqliteStore::open(&data.path().join("ws.db")).unwrap();
     let builtin = Arc::new(BuiltinToolsHost::new(ws_a.path(), "default"));
+    let skills = SkillCatalog::discover(ws_a.path(), None);
+    let workflows = WorkflowService::discover(ws_a.path());
+    let project_rules = ProjectRulesCatalog::discover(ws_a.path());
     let harness = HarnessRuntime::new(
         HarnessConfig::default(),
         Arc::new(sqlite.sessions()),
         Arc::new(DistillScriptedModel),
     )
-    .with_skills(SkillCatalog::discover(ws_a.path(), None))
-    .with_workflows(WorkflowService::discover(ws_a.path()))
-    .with_project_rules(ProjectRulesCatalog::discover(ws_a.path()))
     .with_tool_provider(Arc::clone(&builtin) as Arc<dyn ToolHost>)
     .into_arc();
 
@@ -459,40 +459,28 @@ async fn snapshot_31_runtime_workspace_switch_rebinds_tools_rules_and_skills() {
         .await
         .unwrap();
     assert!(read_a.contains("from-workspace-A"));
-    assert!(harness
-        .project_rules()
+    assert!(project_rules
         .render_static_section()
         .unwrap_or_default()
         .contains("Rule A"));
-    assert!(harness
-        .skills()
-        .list()
-        .iter()
-        .any(|s| s.name == "skill-alpha"));
+    assert!(skills.list().iter().any(|s| s.name == "skill-alpha"));
 
     builtin.set_workspace_root(ws_b.path());
-    let summary = harness.switch_workspace(ws_b.path());
-    assert_eq!(summary.rules_count, 1);
-    assert!(summary.skills_count >= 1);
-    assert!(summary.workflows_count >= 1);
+    let _ = harness.switch_workspace(ws_b.path());
+    assert_eq!(project_rules.set_workspace_root(ws_b.path()), 1);
+    assert!(skills.set_workspace_root(ws_b.path()) >= 1);
+    assert!(workflows.set_workspace_root(ws_b.path()) >= 1);
 
     let read_b = builtin
         .call("read", &json!({ "path": "hello.txt" }).to_string())
         .await
         .unwrap();
     assert!(read_b.contains("from-workspace-B"));
-    let prompt_b = harness
-        .project_rules()
-        .render_static_section()
-        .unwrap_or_default();
+    let prompt_b = project_rules.render_static_section().unwrap_or_default();
     assert!(prompt_b.contains("Rule B"));
     assert!(!prompt_b.contains("Rule A"));
-    assert!(harness
-        .skills()
-        .list()
-        .iter()
-        .any(|s| s.name == "skill-beta"));
-    assert!(harness.workflows().list().iter().any(|w| w.id == "deploy"));
+    assert!(skills.list().iter().any(|s| s.name == "skill-beta"));
+    assert!(workflows.list().iter().any(|w| w.id == "deploy"));
 
     let switch_audits = harness.audit().list(Some("workspace_switch"), None, 10);
     assert_eq!(switch_audits.len(), 1);

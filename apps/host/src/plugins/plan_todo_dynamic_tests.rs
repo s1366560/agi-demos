@@ -61,6 +61,7 @@ impl SurfaceModelPort for ScriptedModel {
                 stream: vec![],
                 usage: None,
                 stop_reason: Some(StopReason::EndTurn),
+                resolved_route: None,
             });
         Ok(next)
     }
@@ -114,7 +115,7 @@ async fn plan_todo_plugin_enforces_dynamic_risk_flags_and_rejects_invalid_mode_s
         Arc::clone(&sessions),
         Arc::clone(&model),
     )
-    .with_event_bus(kernel.events().clone(), true)
+    .with_event_bus(kernel.events().clone())
     .into_arc();
 
     let model_slot = SharedModelSlot {
@@ -257,97 +258,49 @@ async fn two_sessions_with_distinct_workspaces_run_isolated_with_read_before_wri
     ));
     kernel.mount_plugin(ws_plugin, None, None).await.unwrap();
 
+    let tool_out = |id: &str, name: &str, args: Value| ModelStepOutput {
+        content: vec![],
+        tool_calls: vec![ToolCallSpec {
+            call_id: id.into(),
+            name: name.into(),
+            raw_arguments: args.to_string(),
+        }],
+        stream: vec![],
+        usage: None,
+        stop_reason: Some(StopReason::ToolUse),
+        resolved_route: None,
+    };
+    let text_out = |text: &str| ModelStepOutput {
+        content: vec![ContentBlock::Text { text: text.into() }],
+        tool_calls: vec![],
+        stream: vec![],
+        usage: None,
+        stop_reason: Some(StopReason::EndTurn),
+        resolved_route: None,
+    };
+
     // Session A attempts unread edit (must get FS_NOT_OBSERVED), then reads, then edits.
     let model = Arc::new(ScriptedModel::new(vec![
-        ModelStepOutput {
-            content: vec![],
-            tool_calls: vec![ToolCallSpec {
-                call_id: "c-a-unread".into(),
-                name: "edit".into(),
-                raw_arguments: json!({
-                    "path": "note.txt",
-                    "old_text": "ALPHA_OLD",
-                    "new_text": "ALPHA_NEW"
-                })
-                .to_string(),
-            }],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::ToolUse),
-        },
-        ModelStepOutput {
-            content: vec![],
-            tool_calls: vec![ToolCallSpec {
-                call_id: "c-a-read".into(),
-                name: "read".into(),
-                raw_arguments: json!({ "path": "note.txt" }).to_string(),
-            }],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::ToolUse),
-        },
-        ModelStepOutput {
-            content: vec![],
-            tool_calls: vec![ToolCallSpec {
-                call_id: "c-a-edit".into(),
-                name: "edit".into(),
-                raw_arguments: json!({
-                    "path": "note.txt",
-                    "old_text": "ALPHA_OLD",
-                    "new_text": "ALPHA_NEW"
-                })
-                .to_string(),
-            }],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::ToolUse),
-        },
-        ModelStepOutput {
-            content: vec![ContentBlock::Text {
-                text: "alpha updated".into(),
-            }],
-            tool_calls: vec![],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::EndTurn),
-        },
+        tool_out(
+            "c-a-unread",
+            "edit",
+            json!({"path": "note.txt", "old_text": "ALPHA_OLD", "new_text": "ALPHA_NEW"}),
+        ),
+        tool_out("c-a-read", "read", json!({"path": "note.txt"})),
+        tool_out(
+            "c-a-edit",
+            "edit",
+            json!({"path": "note.txt", "old_text": "ALPHA_OLD", "new_text": "ALPHA_NEW"}),
+        ),
+        text_out("alpha updated"),
         // Session B reads & edits its own ws_b/note.txt.
-        ModelStepOutput {
-            content: vec![],
-            tool_calls: vec![ToolCallSpec {
-                call_id: "c-b-read".into(),
-                name: "read".into(),
-                raw_arguments: json!({ "path": "note.txt" }).to_string(),
-            }],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::ToolUse),
-        },
-        ModelStepOutput {
-            content: vec![],
-            tool_calls: vec![ToolCallSpec {
-                call_id: "c-b-edit".into(),
-                name: "edit".into(),
-                raw_arguments: json!({
-                    "path": "note.txt",
-                    "old_text": "BETA_OLD",
-                    "new_text": "BETA_NEW"
-                })
-                .to_string(),
-            }],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::ToolUse),
-        },
-        ModelStepOutput {
-            content: vec![ContentBlock::Text {
-                text: "beta updated".into(),
-            }],
-            tool_calls: vec![],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::EndTurn),
-        },
+        tool_out("c-b-read", "read", json!({"path": "note.txt"})),
+        tool_out(
+            "c-b-edit",
+            "edit",
+            json!({"path": "note.txt", "old_text": "BETA_OLD", "new_text": "BETA_NEW"}),
+        ),
+        text_out("beta updated"),
     ]));
 
     let pipeline = Arc::new(ToolExecutionPipeline::new(SpillPolicyConfig::default()));
@@ -360,7 +313,7 @@ async fn two_sessions_with_distinct_workspaces_run_isolated_with_read_before_wri
         Arc::clone(&sessions),
         model,
     )
-    .with_event_bus(kernel.events().clone(), true)
+    .with_event_bus(kernel.events().clone())
     .with_fs_factory(Arc::new(|ws| Arc::new(LocalFileSystemAdapter::new(ws))))
     .with_pipeline(pipeline)
     .into_arc();
@@ -557,7 +510,7 @@ async fn mount_minimal_agent_runtime(kernel: &HostKernel, session_id: &str) {
     let sessions: Arc<dyn SessionPersistencePort> = Arc::new(sqlite.sessions());
     let model: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
     let harness = HarnessRuntime::new(HarnessConfig::default(), sessions, Arc::clone(&model))
-        .with_event_bus(kernel.events().clone(), true)
+        .with_event_bus(kernel.events().clone())
         .into_arc();
     harness
         .create_session_header_if_absent_for_tenant(session_id, "default", None, None, None)
@@ -590,6 +543,7 @@ fn make_risk_view(
         arguments: Arc::new(json!({})),
         parent_token: None,
         token: agistack_core::ToolExecutionToken(1),
+        cancel: None,
     }
 }
 

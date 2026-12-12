@@ -3,23 +3,26 @@
 //! plugin's tools strictly through the Host's `HostEventBus` (zero direct coupling).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use agistack_core::agent::session::SessionPersistencePort;
+use agistack_core::agent::loop_driver::LoopCancellation;
+use agistack_core::agent::session::{SessionEventPayload, SessionPersistencePort};
 use agistack_core::agent::tool_pipeline::{
     PreExecutePolicy, PreToolDecision, ToolExecutionView, ToolRiskMetadata,
 };
 use agistack_core::agent::types::MediaAttachment;
 use agistack_core::ports::{CoreError, CoreResult, ToolHost, ToolResult};
 use agistack_core::tool_definition::ToolDefinition;
-use agistack_runtime::{EventEnvelope, HostEventBus, PrincipalContext};
+use agistack_runtime::{EffectStack, EventEnvelope, HostEventBus, PrincipalContext};
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
 
 use crate::event_contracts::{
     tool_invoke_topic, TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_CATALOG, TOPIC_TOOLS_PIPELINE,
 };
 use crate::fs_observation::FsObservationPolicy;
+use crate::subagent_tools::SPAWN_SUBAGENT_TOOL;
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredEventTool {
@@ -38,6 +41,7 @@ pub struct EventBusToolHost {
     tools: BTreeMap<String, DiscoveredEventTool>,
     workspace_root: Option<String>,
     fs_observations: Option<FsObservationPolicy>,
+    pending_session_events: Arc<Mutex<Vec<SessionEventPayload>>>,
 }
 
 impl EventBusToolHost {
@@ -47,6 +51,17 @@ impl EventBusToolHost {
         bus: HostEventBus,
         principal: PrincipalContext,
     ) -> Self {
+        Self::discover_with_spawn_allowed(session_id, bus, principal, true).await
+    }
+
+    /// Discover active plugin tools with explicit `allow_spawn` capability flag propagated
+    /// into `TOPIC_TOOLS_CATALOG` and enforced fail-closed against `spawn_subagent`.
+    pub async fn discover_with_spawn_allowed(
+        session_id: impl Into<String>,
+        bus: HostEventBus,
+        principal: PrincipalContext,
+        allow_spawn: bool,
+    ) -> Self {
         let session_id = session_id.into();
         let catalog = bus
             .run_intercept(
@@ -54,7 +69,11 @@ impl EventBusToolHost {
                     TOPIC_TOOLS_CATALOG,
                     "agistack.agent-runtime",
                     &principal,
-                    json!({ "session_id": session_id, "tools": [] }),
+                    json!({
+                        "session_id": session_id,
+                        "tools": [],
+                        "can_spawn": allow_spawn,
+                    }),
                 ),
                 Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
             )
@@ -68,6 +87,9 @@ impl EventBusToolHost {
                     continue;
                 };
                 if name.trim().is_empty() {
+                    continue;
+                }
+                if !allow_spawn && name == SPAWN_SUBAGENT_TOOL {
                     continue;
                 }
                 let plugin_id = item
@@ -123,6 +145,7 @@ impl EventBusToolHost {
             tools,
             workspace_root: None,
             fs_observations: None,
+            pending_session_events: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -146,6 +169,15 @@ impl EventBusToolHost {
 
     pub fn discovered_definitions(&self) -> Vec<ToolDefinition> {
         self.tools.values().map(|t| t.definition.clone()).collect()
+    }
+
+    /// Drain allowlisted non-surface session events (`TeamTaskUpdated`,
+    /// `SubagentCatalogAdded`) returned alongside EventBus tool responses.
+    pub fn drain_session_events(&self) -> Vec<SessionEventPayload> {
+        self.pending_session_events
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
     }
 }
 
@@ -186,6 +218,26 @@ impl ToolHost for EventBusToolHost {
         tool: &str,
         input_json: &str,
     ) -> CoreResult<ToolResult> {
+        self.call_with_cancel(call_id, tool, input_json, None).await
+    }
+
+    async fn call_with_cancel(
+        &self,
+        call_id: &str,
+        tool: &str,
+        input_json: &str,
+        cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<ToolResult> {
+        let token = CancellationToken::new();
+        let _cancel_guard = cancel.map(|c| {
+            let t = token.clone();
+            c.on_cancel_guard(move || t.cancel())
+        });
+        if token.is_cancelled() {
+            return Err(CoreError::Cancelled(format!(
+                "TOOL_CANCELLED: '{tool}' cancelled before EventBus dispatch"
+            )));
+        }
         if !self.tools.contains_key(tool) {
             return Err(CoreError::Tool(format!(
                 "tool '{tool}' is not registered by any active plugin"
@@ -224,16 +276,41 @@ impl ToolHost for EventBusToolHost {
         }
 
         let topic = tool_invoke_topic(tool);
-        let resp = self
-            .bus
-            .request(EventEnvelope::new(
-                topic,
-                "agistack.agent-runtime",
-                &self.principal,
-                payload,
-            ))
-            .await
-            .map_err(|e| CoreError::Tool(e.to_string()))?;
+        let env = EventEnvelope::new(topic, "agistack.agent-runtime", &self.principal, payload);
+        let resp = tokio::select! {
+            biased;
+            _ = token.cancelled() => {
+                return Err(CoreError::Cancelled(format!(
+                    "TOOL_CANCELLED: '{tool}' cancelled while awaiting EventBus response"
+                )));
+            }
+            res = self.bus.request(env) => {
+                res.map_err(|e| CoreError::Tool(e.to_string()))?
+            }
+        };
+
+        if let Some(arr) = resp.get("session_events").and_then(Value::as_array) {
+            let mut allowed = Vec::new();
+            for item in arr {
+                if let Ok(ev) = serde_json::from_value::<SessionEventPayload>(item.clone()) {
+                    let permitted = match &ev {
+                        SessionEventPayload::TeamTaskUpdated { .. } => true,
+                        SessionEventPayload::SubagentCatalogAdded { entry } => {
+                            entry.parent_session_id == self.session_id
+                        }
+                        _ => false,
+                    };
+                    if permitted {
+                        allowed.push(ev);
+                    }
+                }
+            }
+            if !allowed.is_empty() {
+                if let Ok(mut guard) = self.pending_session_events.lock() {
+                    guard.extend(allowed);
+                }
+            }
+        }
 
         let output_json = if let Some(output) = resp.get("output").and_then(Value::as_str) {
             output.to_string()
@@ -553,6 +630,94 @@ pub fn register_tool_host_on_event_bus(
         )?;
     }
     Ok(())
+}
+
+/// Mount any `ToolHost` directly onto a [`HostEventBus`] using each tool's declared
+/// [`ToolHost::tool_risk`] metadata, registering disposal into `effects`.
+pub fn mount_tool_host_on_bus(
+    bus: &HostEventBus,
+    plugin_id: impl Into<String>,
+    tool_host: Arc<dyn ToolHost>,
+    effects: &EffectStack,
+) {
+    let plugin_id = plugin_id.into();
+    let defs = tool_host.tool_definitions().unwrap_or_default();
+    if defs.is_empty() {
+        return;
+    }
+    let catalog_items: Vec<Value> = defs
+        .iter()
+        .map(|d| {
+            let risk = tool_host.tool_risk(&d.name);
+            json!({
+                "plugin_id": plugin_id,
+                "name": d.name,
+                "description": d.description,
+                "input_schema": d.input_schema,
+                "read_only": risk.read_only,
+                "mutating": risk.mutating,
+                "elevated": risk.elevated,
+            })
+        })
+        .collect();
+
+    bus.intercept(
+        TOPIC_TOOLS_CATALOG,
+        20,
+        Arc::new(move |mut env, next| {
+            let extra = catalog_items.clone();
+            Box::pin(async move {
+                let mut tools = env
+                    .payload
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                tools.extend(extra);
+                env.payload["tools"] = Value::Array(tools);
+                next(env).await
+            })
+        }),
+        effects,
+    );
+
+    for def in defs {
+        let name = def.name.clone();
+        let th = Arc::clone(&tool_host);
+        let _ = bus.handle(
+            &plugin_id,
+            tool_invoke_topic(&name),
+            Arc::new(move |env| {
+                let th_inner = Arc::clone(&th);
+                let tname = name.clone();
+                Box::pin(async move {
+                    let args = env
+                        .payload
+                        .get("arguments")
+                        .cloned()
+                        .unwrap_or_else(|| env.payload.clone());
+                    let raw = serde_json::to_string(&args)
+                        .map_err(|e| agistack_runtime::RuntimeError::Other(e.to_string()))?;
+                    let call_id = env
+                        .payload
+                        .get("call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let result = th_inner
+                        .call_with_context(call_id, &tname, &raw)
+                        .await
+                        .map_err(|e| agistack_runtime::RuntimeError::Other(e.to_string()))?;
+                    let mut resp = json!({ "output": result.output_json });
+                    if !result.media.is_empty() {
+                        resp["media"] = serde_json::to_value(&result.media)
+                            .map_err(|e| agistack_runtime::RuntimeError::Other(e.to_string()))?;
+                    }
+                    Ok(resp)
+                })
+            }),
+            effects,
+        );
+    }
 }
 
 #[cfg(test)]

@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::session::{
-    CompactStreamFrame, EpochHeader, SessionEventEnvelope, SessionSeq, SubagentCatalogEntry,
-    TeamTaskSnapshot, TokenUsage, TurnEndReason,
+    CompactStreamFrame, EpochHeader, RequestContext, SessionEventEnvelope, SessionSeq,
+    SubagentCatalogEntry, TeamTaskSnapshot, TokenUsage, TurnEndReason,
 };
 use crate::agent::team_task_board::{TeamTaskBoard, WriteScopeWarning};
 use crate::agent::tool_pipeline::ToolCardView;
@@ -82,6 +82,8 @@ pub struct SessionProjectionsSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_header: Option<EpochHeader>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_context: Option<RequestContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
     pub total_usage: TokenUsage,
     pub team_tasks: Vec<TeamTaskSnapshot>,
@@ -132,9 +134,13 @@ pub struct BuiltinProjectionCheckpoint {
     pub state_version: u32,
     /// Number of folded events (`0` = empty; `K` = events `0..K` folded).
     pub next_seq: SessionSeq,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_surface_count: Option<usize>,
     pub current_turn: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_header: Option<EpochHeader>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_context: Option<RequestContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
     pub total_usage: TokenUsage,

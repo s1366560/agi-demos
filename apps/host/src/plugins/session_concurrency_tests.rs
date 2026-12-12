@@ -178,7 +178,7 @@ async fn post_sessions_20_way_race_is_atomic_with_zero_metadata_clobber() {
     };
     let kernel = HostKernel::new("cloud");
     let harness = HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
-        .with_event_bus(kernel.events().clone(), true)
+        .with_event_bus(kernel.events().clone())
         .into_arc();
 
     let pm = PluginManager::new(
@@ -335,7 +335,7 @@ async fn fork_10_way_race_and_create_vs_fork_race_return_409_with_zero_500_or_cl
     };
     let kernel = HostKernel::new("cloud");
     let harness = HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
-        .with_event_bus(kernel.events().clone(), true)
+        .with_event_bus(kernel.events().clone())
         .into_arc();
 
     let pm = PluginManager::new(

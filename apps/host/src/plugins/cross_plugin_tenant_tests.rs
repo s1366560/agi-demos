@@ -86,7 +86,7 @@ impl Stack {
             sessions,
             model,
         )
-        .with_event_bus(kernel.events().clone(), true)
+        .with_event_bus(kernel.events().clone())
         .into_arc();
 
         let pm = PluginManager::new(

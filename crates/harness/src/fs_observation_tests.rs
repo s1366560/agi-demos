@@ -480,6 +480,7 @@ async fn unauthorized_workspace_validator_denies_without_stat_or_file_existence_
         arguments: Arc::new(json!({ "path": path, "content": "x" })),
         parent_token: None,
         token: agistack_core::ToolExecutionToken(1),
+        cancel: None,
     };
 
     // Both existing and nonexistent files produce identical WORKSPACE_ROOT_DENIED with 0 stat calls!
@@ -672,6 +673,7 @@ async fn evaluate_fails_closed_on_io_and_permission_errors_while_passing_through
         arguments: Arc::new(json!({ "path": "x.txt", "content": "hi" })),
         parent_token: None,
         token: agistack_core::ToolExecutionToken(1),
+        cancel: None,
     };
 
     let p_io = FsObservationPolicy::new(Some(dir.path().to_path_buf()));
@@ -722,6 +724,7 @@ async fn unread_intra_workspace_symlink_returns_symlink_write_denied_while_exter
         arguments: Arc::new(json!({ "path": path, "content": "pwn" })),
         parent_token: None,
         token: agistack_core::ToolExecutionToken(1),
+        cancel: None,
     };
 
     for tool in ["write", "edit", "patch"] {

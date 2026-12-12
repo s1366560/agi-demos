@@ -674,6 +674,11 @@ pub fn register_llm_routes(
                         }
                         let _ = h.settings_update(next_settings);
 
+                        let context_limit = catalog
+                            .provider(&resolved_provider)
+                            .and_then(|prov| prov.models.get(&resolved_model))
+                            .map(|model_meta| model_meta.context_limit())
+                            .filter(|&n| n > 0);
                         let _ = h
                             .events_publish(
                                 &req.principal,
@@ -682,6 +687,7 @@ pub fn register_llm_routes(
                                     "provider": resolved_provider,
                                     "model": resolved_model,
                                     "llm_intelligence": intel,
+                                    "context_limit": context_limit,
                                 }),
                             )
                             .await;

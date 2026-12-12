@@ -110,7 +110,7 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
         Arc::new(sqlite.sessions()),
         Arc::clone(&model),
     )
-    .with_event_bus(kernel.events().clone(), true)
+    .with_event_bus(kernel.events().clone())
     .into_arc();
 
     let pm = PluginManager::new(

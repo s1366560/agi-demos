@@ -91,6 +91,7 @@ impl SurfaceModelPort for AcpTestModel {
                 }],
                 usage: None,
                 stop_reason: Some(StopReason::ToolUse),
+                resolved_route: None,
             })
         } else {
             Ok(ModelStepOutput {
@@ -103,6 +104,7 @@ impl SurfaceModelPort for AcpTestModel {
                 }],
                 usage: None,
                 stop_reason: Some(StopReason::EndTurn),
+                resolved_route: None,
             })
         }
     }
@@ -169,6 +171,7 @@ impl SurfaceModelPort for DistillScriptedModel {
                 stream: vec![],
                 usage: None,
                 stop_reason: Some(StopReason::ToolUse),
+                resolved_route: None,
             });
         }
         Ok(ModelStepOutput {
@@ -201,6 +204,7 @@ impl SurfaceModelPort for DistillScriptedModel {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         })
     }
 }
@@ -256,6 +260,7 @@ impl SurfaceModelPort for DynamicToolCallerModel {
                 stream: vec![],
                 usage: None,
                 stop_reason: Some(StopReason::ToolUse),
+                resolved_route: None,
             })
         } else {
             Ok(text_reply(&format!(
@@ -289,6 +294,7 @@ impl SurfaceModelPort for RouterScriptedModel {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         })
     }
 }
@@ -315,6 +321,7 @@ impl SurfaceModelPort for UsageReportingModel {
                 cache_write_tokens: 100,
             }),
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         })
     }
 }
@@ -343,6 +350,7 @@ impl SurfaceModelPort for SupervisorVerdictModel {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         })
     }
 }
@@ -356,6 +364,7 @@ fn text_reply(text: &str) -> ModelStepOutput {
         stream: vec![],
         usage: None,
         stop_reason: Some(StopReason::EndTurn),
+        resolved_route: None,
     }
 }
 

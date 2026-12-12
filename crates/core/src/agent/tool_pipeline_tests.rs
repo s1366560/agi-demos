@@ -1,7 +1,10 @@
 use std::sync::Mutex;
 
+use async_trait::async_trait;
+
 use super::*;
 use crate::ports::CoreResult;
+use crate::tool_definition::ToolDefinition;
 
 struct DenyDeleteGuard;
 impl ToolGuard for DenyDeleteGuard {
@@ -196,4 +199,85 @@ fn structured_tool_error_code_extracts_fs_and_path_codes() {
         futures::executor::block_on(pipe.execute_call("s1", &call, &step, &StaleHost, None, None));
     assert!(res.is_error);
     assert_eq!(res.error.unwrap().code, "FS_STALE_VERSION");
+}
+
+#[test]
+fn pre_tool_respond_settles_inline_without_dispatching_tool_host() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct NeverHost(AtomicUsize);
+    #[async_trait]
+    impl ToolHost for NeverHost {
+        fn list_tools(&self) -> Vec<String> {
+            vec!["ask_user".into()]
+        }
+        async fn call(&self, _tool: &str, _input_json: &str) -> CoreResult<String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            panic!("ToolHost must not be invoked when PreToolDecision::Respond settles inline");
+        }
+    }
+    struct AskPolicy;
+    #[async_trait]
+    impl PreExecutePolicy for AskPolicy {
+        async fn evaluate(&self, _exec: &ToolExecutionView) -> PreToolDecision {
+            PreToolDecision::Ask {
+                reason: "needs answer".into(),
+            }
+        }
+    }
+    struct InlineAnswerPort;
+    #[async_trait]
+    impl ApprovalPort for InlineAnswerPort {
+        async fn request_approval(
+            &self,
+            _exec: &ToolExecutionView,
+            _reason: &str,
+        ) -> PreToolDecision {
+            PreToolDecision::Respond {
+                output_json: r#"{"answer":"yes, proceed"}"#.into(),
+            }
+        }
+    }
+    struct CountPost(Arc<AtomicUsize>);
+    #[async_trait]
+    impl PostExecutePolicy for CountPost {
+        async fn transform(
+            &self,
+            _exec: &ToolExecutionView,
+            outcome: ToolPipelineOutcome,
+        ) -> ToolPipelineOutcome {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            outcome
+        }
+    }
+
+    let post_hits = Arc::new(AtomicUsize::new(0));
+    let mut pipe = ToolExecutionPipeline::default();
+    pipe.add_pre_policy(Arc::new(AskPolicy));
+    pipe.set_approval_port(Arc::new(InlineAnswerPort));
+    pipe.add_post_policy(Arc::new(CountPost(Arc::clone(&post_hits))));
+
+    let step = ToolStep::from_definitions(
+        vec![ToolDefinition::new(
+            "ask_user",
+            "ask user",
+            serde_json::json!({}),
+        )],
+        &[],
+    );
+    let call = ToolCallSpec {
+        call_id: "c-ask-1".into(),
+        name: "ask_user".into(),
+        raw_arguments: r#"{"question":"ok?"}"#.into(),
+    };
+    let host = NeverHost(AtomicUsize::new(0));
+    let out = futures::executor::block_on(pipe.execute_call("s1", &call, &step, &host, None, None));
+    assert!(!out.is_error);
+    assert_eq!(host.0.load(Ordering::SeqCst), 0);
+    assert_eq!(post_hits.load(Ordering::SeqCst), 1);
+    assert!(out.meta.is_some());
+    assert!(matches!(
+        out.content.first(),
+        Some(ContentBlock::Text { text }) if text.contains("yes, proceed")
+    ));
 }

@@ -61,7 +61,7 @@ impl TestStack {
         };
         let harness =
             HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
-                .with_event_bus(kernel.events().clone(), true)
+                .with_event_bus(kernel.events().clone())
                 .with_audit_persistence(Arc::new(SqliteAuditAdapter(sqlite.state())))
                 .unwrap()
                 .into_arc();
@@ -254,6 +254,7 @@ fn tool_step(tool_calls: Vec<ToolCallSpec>) -> CoreResult<ModelStepOutput> {
         stream: vec![],
         usage: None,
         stop_reason: Some(StopReason::ToolUse),
+        resolved_route: None,
     })
 }
 
@@ -324,6 +325,7 @@ impl SurfaceModelPort for SeedToolModel {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         })
     }
 }

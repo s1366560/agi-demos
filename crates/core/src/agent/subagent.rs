@@ -1,133 +1,26 @@
 //! Unified SubagentSeam: spawn, zero-copy prefix fork, external backends,
-//! hierarchical slash-path addressing, cold resume, and SubagentSettled receipts
-//! (ADR-0017).
+//! hierarchical slash-path addressing, depth/capacity limits, cascading cancellation,
+//! cold resume, and SubagentSettled receipts (ADR-0017).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-
-use crate::agent::doom_loop::CostBudget;
-use crate::agent::loop_driver::{AgentLoopDriver, NoopLoopHook, SurfaceModelPort};
+use crate::agent::loop_driver::{
+    AgentLoopDriver, LoopCancellation, NoopLoopHook, StaticToolStepProvider, TurnRunOptions,
+    DEFAULT_MAX_PARALLEL_TOOL_CALLS,
+};
 use crate::agent::projections::enqueue_session_input;
 use crate::agent::session::{
-    ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionEventPayload,
-    SessionLog, SessionSeq, SubagentCatalogEntry, TurnEndReason,
+    ContentBlock, InboxTarget, MessageSource, QueuedInput, SessionEventPayload, SessionLog,
+    SessionSeq, SubagentCatalogEntry, TurnEndReason,
 };
-use crate::agent::spill::SpillStorePort;
-use crate::agent::tool_pipeline::{ToolExecutionPipeline, ToolStep};
-use crate::ports::{Clock, CoreError, CoreResult, ToolHost};
+use crate::agent::tool_pipeline::ToolStep;
+use crate::ports::{CoreError, CoreResult};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentCapacity {
-    pub running: usize,
-    pub limit: usize,
-}
-
-#[async_trait]
-pub trait SubagentProvider: Send + Sync {
-    fn provider_name(&self) -> &str;
-    async fn run_external(
-        &self,
-        child_session_id: &str,
-        prompt: &[ContentBlock],
-        capabilities: &SubagentCapabilities,
-    ) -> CoreResult<(String, String)>;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SubagentMode {
-    Spawn,
-    Fork,
-    External,
-}
-
-impl SubagentMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Spawn => "spawn",
-            Self::Fork => "fork",
-            Self::External => "external",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SubagentStatus {
-    Active,
-    Idle,
-    Settled,
-    Failed,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentCapabilities {
-    #[serde(default)]
-    pub allowed_tools: Vec<String>,
-    #[serde(default)]
-    pub max_steps: u32,
-    #[serde(default)]
-    pub writable_scopes: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentActivationSpec {
-    pub name: String,
-    pub label: String,
-    pub mode: SubagentMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preset_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub boundary_seq: Option<SessionSeq>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external_backend: Option<String>,
-    #[serde(default)]
-    pub capabilities: SubagentCapabilities,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentSettledEvent {
-    pub path: String,
-    pub child_session_id: String,
-    pub parent_path: String,
-    pub summary: String,
-    pub stop_reason: String,
-    pub failed: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct SubagentRecord {
-    pub path: String,
-    pub child_session_id: String,
-    pub parent_path: String,
-    pub parent_session_id: String,
-    pub label: String,
-    pub mode: SubagentMode,
-    pub status: SubagentStatus,
-    pub inherited_event_count: usize,
-    pub preset_id: Option<String>,
-    pub external_backend: Option<String>,
-    pub capabilities: SubagentCapabilities,
-    pub session: SessionLog,
-    pub summary: Option<String>,
-    pub stop_reason: Option<String>,
-}
-
-impl SubagentRecord {
-    pub fn to_catalog_entry(&self) -> SubagentCatalogEntry {
-        SubagentCatalogEntry {
-            child_session_id: self.child_session_id.clone(),
-            parent_session_id: self.parent_session_id.clone(),
-            name: self.path.clone(),
-            mode: self.mode.as_str().to_string(),
-            label: self.label.clone(),
-        }
-    }
-}
+pub use crate::agent::subagent_types::{
+    ChildTurnRequest, SubagentActivationSpec, SubagentCapabilities, SubagentCapacity, SubagentMode,
+    SubagentProvider, SubagentRecord, SubagentRecordSummary, SubagentSettleRequest,
+    SubagentSettledEvent, SubagentStatus,
+};
 
 /// Manages the hierarchical tree of subagents rooted at `"lead"`.
 #[derive(Debug, Clone)]
@@ -136,10 +29,13 @@ pub struct SubagentTree {
     records: BTreeMap<String, SubagentRecord>,
     seq: u64,
     capacity_limit: usize,
+    max_depth: u32,
+    root_cancel: LoopCancellation,
 }
 
 impl SubagentTree {
     pub const DEFAULT_CAPACITY_LIMIT: usize = 8;
+    pub const DEFAULT_MAX_DEPTH: u32 = 6;
 
     pub fn new(lead_session_id: impl Into<String>) -> Self {
         Self {
@@ -147,12 +43,35 @@ impl SubagentTree {
             records: BTreeMap::new(),
             seq: 0,
             capacity_limit: Self::DEFAULT_CAPACITY_LIMIT,
+            max_depth: Self::DEFAULT_MAX_DEPTH,
+            root_cancel: LoopCancellation::new(),
         }
     }
 
     pub fn with_capacity_limit(mut self, limit: usize) -> Self {
         self.capacity_limit = limit.max(1);
         self
+    }
+
+    pub fn with_max_depth(mut self, max_depth: u32) -> Self {
+        self.max_depth = max_depth.max(1);
+        self
+    }
+
+    pub fn max_depth(&self) -> u32 {
+        self.max_depth
+    }
+
+    pub fn root_cancel(&self) -> &LoopCancellation {
+        &self.root_cancel
+    }
+
+    pub fn link_root_cancel(&self, parent_cancel: &LoopCancellation) {
+        parent_cancel.link_child(&self.root_cancel);
+    }
+
+    pub fn depth_of_path(path: &str) -> u32 {
+        path.split('/').count().saturating_sub(1) as u32
     }
 
     pub fn capacity(&self) -> SubagentCapacity {
@@ -178,6 +97,17 @@ impl SubagentTree {
         Ok(())
     }
 
+    fn ensure_depth(&self, path: &str) -> CoreResult<()> {
+        let depth = Self::depth_of_path(path);
+        if depth > self.max_depth {
+            return Err(CoreError::Plan(format!(
+                "subagent depth limit exceeded: depth={depth} limit={}",
+                self.max_depth
+            )));
+        }
+        Ok(())
+    }
+
     pub fn lead_session_id(&self) -> &str {
         &self.lead_session_id
     }
@@ -190,10 +120,68 @@ impl SubagentTree {
         self.records.get_mut(slash_path)
     }
 
+    pub fn path_for_session_id(&self, session_id: &str) -> Option<&str> {
+        if session_id == self.lead_session_id {
+            return Some("lead");
+        }
+        self.records
+            .values()
+            .find(|rec| rec.child_session_id == session_id)
+            .map(|rec| rec.path.as_str())
+    }
+
+    pub fn lookup_by_session_id(&self, child_session_id: &str) -> Option<&SubagentRecord> {
+        self.records
+            .values()
+            .find(|rec| rec.child_session_id == child_session_id)
+    }
+
+    /// Generate a valid, unique slash-path segment under `parent_path` derived from `preferred`.
+    pub fn allocate_unique_segment(&self, parent_path: &str, preferred: &str) -> String {
+        let cleaned: String = preferred
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let trimmed = cleaned.trim_matches('-');
+        let base = if trimmed.is_empty() || trimmed == "lead" {
+            "worker"
+        } else {
+            trimmed
+        };
+        let parent = parent_path.trim().trim_end_matches('/');
+        let parent = if parent.is_empty() { "lead" } else { parent };
+        let direct = format!("{parent}/{base}");
+        if !self.records.contains_key(&direct) {
+            return base.to_string();
+        }
+        let mut suffix = 2u64;
+        loop {
+            let candidate = format!("{base}-{suffix}");
+            if !self.records.contains_key(&format!("{parent}/{candidate}")) {
+                return candidate;
+            }
+            suffix += 1;
+        }
+    }
+
     pub fn catalog(&self) -> Vec<SubagentCatalogEntry> {
         self.records
             .values()
             .map(SubagentRecord::to_catalog_entry)
+            .collect()
+    }
+
+    pub fn summaries(&self) -> Vec<SubagentRecordSummary> {
+        self.records
+            .values()
+            .map(SubagentRecord::to_summary)
             .collect()
     }
 
@@ -231,38 +219,181 @@ impl SubagentTree {
         Ok(())
     }
 
+    fn make_child_cancel(
+        &self,
+        parent_path: &str,
+        parent_cancel: Option<&LoopCancellation>,
+    ) -> LoopCancellation {
+        let child = if parent_path == "lead" {
+            self.root_cancel.child()
+        } else if let Some(parent_rec) = self.records.get(parent_path) {
+            parent_rec.cancellation.child()
+        } else {
+            self.root_cancel.child()
+        };
+        if let Some(pc) = parent_cancel {
+            pc.link_child(&child);
+        }
+        child
+    }
+
+    /// Atomically validate capacity & depth, register a managed subagent with a
+    /// caller-chosen `child_session_id` (e.g. `sub-<12hex>`), link cascading
+    /// cancellation, and return `(slash_path, catalog_entry, child_cancel)`.
+    pub fn activate_managed(
+        &mut self,
+        parent_session_id: impl Into<String>,
+        child_session_id: impl Into<String>,
+        spec: SubagentActivationSpec,
+        inherited_event_count: usize,
+        parent_cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<(String, SubagentCatalogEntry, LoopCancellation)> {
+        self.ensure_capacity()?;
+        let name = spec.name.trim();
+        if name.is_empty() || name.contains('/') || name == "lead" {
+            return Err(CoreError::Plan(format!("invalid subagent segment: {name}")));
+        }
+        let parent_path = spec
+            .parent_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .unwrap_or("lead")
+            .to_string();
+        if parent_path != "lead" && !self.records.contains_key(&parent_path) {
+            return Err(CoreError::Plan(format!(
+                "unknown parent subagent path: {parent_path}"
+            )));
+        }
+        let path = format!("{parent_path}/{name}");
+        self.ensure_depth(&path)?;
+        if self.records.contains_key(&path) {
+            return Err(CoreError::Plan(format!("duplicate subagent path: {path}")));
+        }
+        if spec.mode == SubagentMode::External
+            && spec
+                .external_backend
+                .as_deref()
+                .is_none_or(|b| b.trim().is_empty())
+        {
+            return Err(CoreError::Plan(
+                "external subagent requires external_backend".into(),
+            ));
+        }
+
+        let child_id = child_session_id.into();
+        let child_cancel = self.make_child_cancel(&parent_path, parent_cancel);
+        let rec = SubagentRecord {
+            path: path.clone(),
+            child_session_id: child_id.clone(),
+            parent_path,
+            parent_session_id: parent_session_id.into(),
+            label: spec.label,
+            mode: spec.mode,
+            status: SubagentStatus::Active,
+            inherited_event_count,
+            preset_id: spec.preset_id,
+            external_backend: spec.external_backend,
+            capabilities: spec.capabilities,
+            session: SessionLog::new(&child_id),
+            summary: None,
+            stop_reason: None,
+            cancellation: child_cancel.clone(),
+        };
+        let entry = rec.to_catalog_entry();
+        self.records.insert(path.clone(), rec);
+        Ok((path, entry, child_cancel))
+    }
+
+    pub fn set_inherited_event_count(&mut self, target_path: &str, count: usize) {
+        if let Some(rec) = self.records.get_mut(target_path) {
+            rec.inherited_event_count = count;
+        }
+    }
+
+    /// Roll back a reserved slot if child session creation fails prior to task launch.
+    pub fn rollback_activation(&mut self, target_path: &str) -> bool {
+        if let Some(rec) = self.records.remove(target_path) {
+            rec.cancellation.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Transition a managed child to `Settled` or `Failed` (releasing its active
+    /// capacity slot) without mutating a parent `&mut SessionLog` directly.
+    pub fn settle_detached(
+        &mut self,
+        target_path: &str,
+        summary: impl Into<String>,
+        stop_reason: impl Into<String>,
+        failed: bool,
+    ) -> CoreResult<SubagentSettledEvent> {
+        let summary = summary.into();
+        let stop_reason = stop_reason.into();
+        let rec = self
+            .records
+            .get_mut(target_path)
+            .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {target_path}")))?;
+        rec.status = if failed {
+            SubagentStatus::Failed
+        } else {
+            SubagentStatus::Settled
+        };
+        rec.summary = Some(summary.clone());
+        rec.stop_reason = Some(stop_reason.clone());
+        Ok(SubagentSettledEvent {
+            path: target_path.to_string(),
+            child_session_id: rec.child_session_id.clone(),
+            parent_path: rec.parent_path.clone(),
+            summary,
+            stop_reason,
+            failed,
+        })
+    }
+
+    /// Enforce ancestor authority and cancel `target_path` plus all strict descendants.
+    /// Returns cancelled `child_session_id`s.
+    pub fn cancel_subtree(&self, caller_path: &str, target_path: &str) -> CoreResult<Vec<String>> {
+        self.require_ancestor_authority(caller_path, target_path)?;
+        let mut cancelled_ids = Vec::new();
+        for (path, rec) in &self.records {
+            if path == target_path || Self::is_ancestor_of(target_path, path) {
+                rec.cancellation.cancel();
+                cancelled_ids.push(rec.child_session_id.clone());
+            }
+        }
+        Ok(cancelled_ids)
+    }
+
+    /// Cancel every record in the tree and its root cancellation handle.
+    pub fn cancel_all(&self) -> Vec<String> {
+        self.root_cancel.cancel();
+        let mut ids = Vec::with_capacity(self.records.len());
+        for rec in self.records.values() {
+            rec.cancellation.cancel();
+            ids.push(rec.child_session_id.clone());
+        }
+        ids
+    }
+
     /// Execute one real turn inside a spawned, forked, or external subagent and
     /// settle its deterministic `SubagentSettled` receipt into `parent` (ADR-0017).
-    ///
-    /// For `Spawn`/`Fork`, drives `AgentLoopDriver` on the child's own `SessionLog`
-    /// with a fail-closed `ToolStep` restricted to `capabilities.allowed_tools` and
-    /// `capabilities.max_steps`. For `External`, delegates to `external_provider`.
-    #[allow(clippy::too_many_arguments)]
     pub async fn execute_child_turn(
         &mut self,
-        caller_path: &str,
         parent: &mut SessionLog,
-        target_path: &str,
-        prompt: Vec<ContentBlock>,
-        header: &EpochHeader,
-        model: &dyn SurfaceModelPort,
-        tools: &dyn ToolHost,
-        pipeline: &ToolExecutionPipeline,
-        base_tool_step: &ToolStep,
-        spill: Option<&dyn SpillStorePort>,
-        external_provider: Option<&dyn SubagentProvider>,
-        clock: &dyn Clock,
-        budget: CostBudget,
+        req: ChildTurnRequest<'_>,
     ) -> CoreResult<SubagentSettledEvent> {
-        self.require_ancestor_authority(caller_path, target_path)?;
-        let (mode, child_id, capabilities, parent_session_id) = {
-            let rec = self
-                .records
-                .get(target_path)
-                .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {target_path}")))?;
+        self.require_ancestor_authority(req.caller_path, req.target_path)?;
+        let (mode, child_id, capabilities, parent_session_id, child_cancel) = {
+            let rec = self.records.get(req.target_path).ok_or_else(|| {
+                CoreError::Plan(format!("unknown subagent path: {}", req.target_path))
+            })?;
             if matches!(rec.status, SubagentStatus::Settled | SubagentStatus::Failed) {
                 return Err(CoreError::Plan(format!(
-                    "cannot execute terminal subagent: {target_path}"
+                    "cannot execute terminal subagent: {}",
+                    req.target_path
                 )));
             }
             (
@@ -270,49 +401,57 @@ impl SubagentTree {
                 rec.child_session_id.clone(),
                 rec.capabilities.clone(),
                 rec.parent_session_id.clone(),
+                rec.cancellation.clone(),
             )
         };
         if parent.id() != parent_session_id {
             return Err(CoreError::Plan(format!(
-                "subagent {target_path} belongs to parent session {parent_session_id}, not {}",
+                "subagent {} belongs to parent session {parent_session_id}, not {}",
+                req.target_path,
                 parent.id()
             )));
         }
 
-        let now = clock.now_ms().max(0) as u64;
+        let now = req.clock.now_ms().max(0) as u64;
         let (summary, stop_reason, failed) = if mode == SubagentMode::External {
-            let provider = external_provider.ok_or_else(|| {
+            let provider = req.external_provider.ok_or_else(|| {
                 CoreError::Plan("external subagent requires a configured SubagentProvider".into())
             })?;
             match provider
-                .run_external(&child_id, &prompt, &capabilities)
+                .run_external_cancellable(
+                    &child_id,
+                    &req.prompt,
+                    &capabilities,
+                    Some(&child_cancel),
+                )
                 .await
             {
                 Ok((summary, reason)) => (summary, reason, false),
                 Err(err) => (err.to_string(), "provider_error".to_string(), true),
             }
         } else {
-            // Fail-closed tool narrowing: child only sees explicitly allowed tools.
             let allowed: BTreeSet<&str> = capabilities
                 .allowed_tools
                 .iter()
                 .map(String::as_str)
                 .collect();
-            let filtered_defs: Vec<_> = base_tool_step
+            let filtered_defs: Vec<_> = req
+                .base_tool_step
                 .tool_names()
                 .into_iter()
                 .filter(|name| allowed.contains(name.as_str()))
-                .filter_map(|name| base_tool_step.get(&name).cloned())
+                .filter_map(|name| req.base_tool_step.get(&name).cloned())
                 .collect();
             let safe_names: Vec<String> = filtered_defs
                 .iter()
-                .filter(|d| base_tool_step.is_concurrency_safe(&d.name))
+                .filter(|d| req.base_tool_step.is_concurrency_safe(&d.name))
                 .map(|d| d.name.clone())
                 .collect();
             let safe_refs: Vec<&str> = safe_names.iter().map(String::as_str).collect();
             let mut child_step = ToolStep::from_definitions(filtered_defs.clone(), &safe_refs);
             for d in &filtered_defs {
-                child_step = child_step.with_risk(d.name.clone(), base_tool_step.risk_for(&d.name));
+                child_step =
+                    child_step.with_risk(d.name.clone(), req.base_tool_step.risk_for(&d.name));
             }
             let max_steps = if capabilities.max_steps == 0 {
                 6
@@ -320,17 +459,16 @@ impl SubagentTree {
                 capabilities.max_steps
             };
 
-            let rec = self
-                .records
-                .get_mut(target_path)
-                .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {target_path}")))?;
+            let rec = self.records.get_mut(req.target_path).ok_or_else(|| {
+                CoreError::Plan(format!("unknown subagent path: {}", req.target_path))
+            })?;
             rec.status = SubagentStatus::Active;
             enqueue_session_input(
                 &mut rec.session,
                 InboxTarget::NextTurn,
                 QueuedInput {
                     message_id: format!("{child_id}-input-{now}"),
-                    content: prompt,
+                    content: req.prompt,
                     source: MessageSource::AgentMessage {
                         sender_session_id: parent.id().to_string(),
                     },
@@ -338,17 +476,30 @@ impl SubagentTree {
                 now,
             )?;
             let driver = AgentLoopDriver {
-                model,
-                tools,
-                pipeline,
-                spill,
+                model: req.model,
+                tools: req.tools,
+                pipeline: req.pipeline,
+                spill: req.spill,
                 hooks: &NoopLoopHook,
-                clock,
+                clock: req.clock,
                 supervisor: None,
                 max_steps_per_turn: max_steps,
             };
+            let provider = StaticToolStepProvider(&child_step);
             match driver
-                .run_turn(&mut rec.session, 1, header, &child_step, budget)
+                .run_turn_with_options(
+                    &mut rec.session,
+                    TurnRunOptions {
+                        turn: 1,
+                        header: req.header,
+                        tool_step_provider: &provider,
+                        budget: req.budget,
+                        cancel: Some(&child_cancel),
+                        max_parallel_tool_calls: DEFAULT_MAX_PARALLEL_TOOL_CALLS,
+                        generation_digest: "",
+                        context_window: None,
+                    },
+                )
                 .await
             {
                 Ok(res) => {
@@ -358,7 +509,7 @@ impl SubagentTree {
                     );
                     let summary = res
                         .final_text
-                        .unwrap_or_else(|| format!("subagent {target_path} finished"));
+                        .unwrap_or_else(|| format!("subagent {} finished", req.target_path));
                     let stop = format!("{:?}", res.reason).to_lowercase();
                     (summary, stop, failed)
                 }
@@ -366,15 +517,17 @@ impl SubagentTree {
             }
         };
 
-        let settle_ts = clock.now_ms().max(0) as u64;
+        let settle_ts = req.clock.now_ms().max(0) as u64;
         self.settle(
             parent,
-            target_path,
-            format!("{child_id}-settled-{settle_ts}"),
-            summary,
-            stop_reason,
-            failed,
-            settle_ts,
+            SubagentSettleRequest {
+                target_path: req.target_path,
+                message_id: format!("{child_id}-settled-{settle_ts}"),
+                summary,
+                stop_reason,
+                failed,
+                timestamp_ms: settle_ts,
+            },
         )
     }
 
@@ -385,6 +538,7 @@ impl SubagentTree {
         timestamp_ms: u64,
     ) -> CoreResult<String> {
         let (path, parent_path, child_id) = self.prepare_slot(&spec, SubagentMode::Spawn)?;
+        let cancellation = self.make_child_cancel(&parent_path, None);
         let session = SessionLog::new(&child_id);
         let rec = SubagentRecord {
             path: path.clone(),
@@ -401,6 +555,7 @@ impl SubagentTree {
             session,
             summary: None,
             stop_reason: None,
+            cancellation,
         };
         self.commit_record(parent, rec, timestamp_ms)?;
         Ok(path)
@@ -415,6 +570,7 @@ impl SubagentTree {
         timestamp_ms: u64,
     ) -> CoreResult<String> {
         let (path, parent_path, child_id) = self.prepare_slot(&spec, SubagentMode::Fork)?;
+        let cancellation = self.make_child_cancel(&parent_path, None);
         let child_session = parent.fork(&child_id, Some(boundary_seq), timestamp_ms)?;
         let inherited_event_count = child_session.inherited_event_count() as usize;
         let rec = SubagentRecord {
@@ -432,6 +588,7 @@ impl SubagentTree {
             session: child_session,
             summary: None,
             stop_reason: None,
+            cancellation,
         };
         self.commit_record(parent, rec, timestamp_ms)?;
         Ok(path)
@@ -449,6 +606,7 @@ impl SubagentTree {
             .filter(|b| !b.trim().is_empty())
             .ok_or_else(|| CoreError::Plan("external subagent requires external_backend".into()))?;
         let (path, parent_path, child_id) = self.prepare_slot(&spec, SubagentMode::External)?;
+        let cancellation = self.make_child_cancel(&parent_path, None);
         let session = SessionLog::new(&child_id);
         let rec = SubagentRecord {
             path: path.clone(),
@@ -465,6 +623,7 @@ impl SubagentTree {
             session,
             summary: None,
             stop_reason: None,
+            cancellation,
         };
         self.commit_record(parent, rec, timestamp_ms)?;
         Ok(path)
@@ -531,65 +690,43 @@ impl SubagentTree {
 
     /// Settle a child subagent and emit a deterministic `SubagentSettled`
     /// receipt into `parent`'s inbox.
-    #[allow(clippy::too_many_arguments)]
     pub fn settle(
         &mut self,
         parent: &mut SessionLog,
-        target_path: &str,
-        message_id: impl Into<String>,
-        summary: impl Into<String>,
-        stop_reason: impl Into<String>,
-        failed: bool,
-        timestamp_ms: u64,
+        req: SubagentSettleRequest<'_>,
     ) -> CoreResult<SubagentSettledEvent> {
-        let summary = summary.into();
-        let stop_reason = stop_reason.into();
-        let rec = self
-            .records
-            .get_mut(target_path)
-            .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {target_path}")))?;
-        if parent.id() != rec.parent_session_id {
-            return Err(CoreError::Plan(format!(
-                "subagent {target_path} belongs to parent session {}, not {}",
-                rec.parent_session_id,
-                parent.id()
-            )));
+        {
+            let rec = self.records.get(req.target_path).ok_or_else(|| {
+                CoreError::Plan(format!("unknown subagent path: {}", req.target_path))
+            })?;
+            if parent.id() != rec.parent_session_id {
+                return Err(CoreError::Plan(format!(
+                    "subagent {} belongs to parent session {}, not {}",
+                    req.target_path,
+                    rec.parent_session_id,
+                    parent.id()
+                )));
+            }
         }
-        rec.status = if failed {
-            SubagentStatus::Failed
-        } else {
-            SubagentStatus::Settled
-        };
-        rec.summary = Some(summary.clone());
-        rec.stop_reason = Some(stop_reason.clone());
-        let child_id = rec.child_session_id.clone();
-        let parent_path = rec.parent_path.clone();
-
+        let settled =
+            self.settle_detached(req.target_path, req.summary, req.stop_reason, req.failed)?;
         enqueue_session_input(
             parent,
             InboxTarget::NextTurn,
             QueuedInput {
-                message_id: message_id.into(),
+                message_id: req.message_id,
                 content: vec![ContentBlock::Text {
-                    text: summary.clone(),
+                    text: settled.summary.clone(),
                 }],
                 source: MessageSource::SubagentSettled {
-                    sender_session_id: child_id.clone(),
-                    summary: summary.clone(),
-                    stop_reason: stop_reason.clone(),
+                    sender_session_id: settled.child_session_id.clone(),
+                    summary: settled.summary.clone(),
+                    stop_reason: settled.stop_reason.clone(),
                 },
             },
-            timestamp_ms,
+            req.timestamp_ms,
         )?;
-
-        Ok(SubagentSettledEvent {
-            path: target_path.to_string(),
-            child_session_id: child_id,
-            parent_path,
-            summary,
-            stop_reason,
-            failed,
-        })
+        Ok(settled)
     }
 
     fn prepare_slot(
@@ -622,6 +759,7 @@ impl SubagentTree {
             )));
         }
         let path = format!("{parent_path}/{name}");
+        self.ensure_depth(&path)?;
         if self.records.contains_key(&path) {
             return Err(CoreError::Plan(format!("duplicate subagent path: {path}")));
         }

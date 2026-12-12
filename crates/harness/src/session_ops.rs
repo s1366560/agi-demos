@@ -5,7 +5,6 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use agistack_core::agent::loop_driver::LoopTurnResult;
 use agistack_core::agent::ptc::{PtcQuota, PtcRequest, ToolPtcDispatch};
 use agistack_core::agent::session::{
     ContentBlock, SessionEventEnvelope, SessionEventPayload, SessionHeader, SessionMetaUpdate,
@@ -17,9 +16,15 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::composite_tools::CompositeToolHost;
-use crate::plan_todo::PlanDocument;
-use crate::session_actor::HarnessRuntime;
-use crate::workflows::{WorkflowExecutorPort, WorkflowRunResult};
+use crate::runtime::actor_registry::SlotLockGuard;
+use crate::runtime::HarnessRuntime;
+use crate::workflows::WorkflowExecutorPort;
+
+/// Opaque RAII guard holding a session's live turn lock and waking waiting
+/// idle inbox flushers automatically on drop.
+pub struct SessionTurnLockGuard {
+    _guard: SlotLockGuard,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceReloadSummary {
@@ -286,150 +291,9 @@ impl HarnessRuntime {
     }
 
     /// Acquire the live per-session turn lock serialized against active turns and deletes.
-    pub async fn session_turn_lock(&self, session_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub async fn session_turn_lock(&self, session_id: &str) -> SessionTurnLockGuard {
         let (_slot, guard) = self.acquire_live_slot(session_id).await;
-        guard
-    }
-
-    pub(crate) async fn evict_slot_if_current(
-        &self,
-        session_id: &str,
-        slot: &Arc<crate::runtime_types::SessionSlot>,
-    ) {
-        let mut slots = self.slots.lock().await;
-        if slots
-            .get(session_id)
-            .is_some_and(|cur| Arc::ptr_eq(cur, slot))
-        {
-            slots.remove(session_id);
-        }
-    }
-
-    async fn clear_session_runtime_state(
-        &self,
-        session_id: &str,
-        slot: &Arc<crate::runtime_types::SessionSlot>,
-    ) {
-        self.plans.remove_session(session_id);
-        self.todos.remove_session(session_id);
-        self.deliverables.remove_session(session_id);
-        self.goals.clear_goal(session_id);
-        self.audit.remove_session(session_id);
-        self.approvals.clear_session(session_id);
-        self.fs_observations.clear_session(session_id);
-        slot.pending_steers.lock().await.clear();
-    }
-
-    async fn publish_session_deleted(&self, session_id: &str, tenant_id: &str) {
-        if let Some(bus) = &self.event_bus {
-            let normalized = normalize_tenant_id(tenant_id);
-            let principal = crate::event_bridge::session_tool_principal(&normalized, session_id);
-            let env = agistack_runtime::EventEnvelope::new(
-                crate::event_contracts::TOPIC_AGENT_SESSION_DELETED,
-                "agistack.agent-runtime",
-                &principal,
-                serde_json::json!({
-                    "session_id": session_id,
-                    "tenant_id": normalized,
-                }),
-            );
-            bus.publish(env).await;
-        }
-    }
-
-    pub async fn delete_session(&self, session_id: &str) -> CoreResult<bool> {
-        self.cancel_session(session_id).await;
-        let (slot, _turn_guard) = self.acquire_live_slot(session_id).await;
-        let tenant_id = self
-            .persistence
-            .read_header(session_id)
-            .await?
-            .map(|h| normalize_tenant_id(&h.tenant_id))
-            .unwrap_or_else(|| "default".to_string());
-        self.approvals.clear_session(session_id);
-        let removed = self.persistence.delete_session(session_id).await?;
-        self.clear_session_runtime_state(session_id, &slot).await;
-        if removed {
-            self.publish_session_deleted(session_id, &tenant_id).await;
-        }
-        self.evict_slot_if_current(session_id, &slot).await;
-        Ok(removed)
-    }
-
-    /// Cancel any active turn, acquire the per-session lock, and atomically delete
-    /// `session_id` only if it is still owned by `expected_tenant`.
-    pub async fn delete_session_for_tenant(
-        &self,
-        session_id: &str,
-        expected_tenant: &str,
-    ) -> CoreResult<bool> {
-        let target = normalize_tenant_id(expected_tenant);
-        match self.persistence.read_header(session_id).await? {
-            Some(hdr) if normalize_tenant_id(&hdr.tenant_id) == target => {}
-            _ => return Ok(false),
-        }
-        self.cancel_session_for_tenant(session_id, &target).await;
-        let (slot, _turn_guard) = self.acquire_live_slot(session_id).await;
-        let removed = self
-            .persistence
-            .delete_session_for_tenant(session_id, &target)
-            .await?;
-        if removed {
-            self.clear_session_runtime_state(session_id, &slot).await;
-            self.publish_session_deleted(session_id, &target).await;
-            self.evict_slot_if_current(session_id, &slot).await;
-        } else if self.persistence.read_header(session_id).await?.is_none() {
-            self.evict_slot_if_current(session_id, &slot).await;
-        }
-        Ok(removed)
-    }
-
-    /// Hot-reload `.agents/skills/`, `.agents/workflows/`, and `AGENTS.md` /
-    /// `.agistack/rules/*.md` live from disk without restarting the host.
-    pub fn reload_workspace_extensions(&self) -> WorkspaceReloadSummary {
-        let skills_count = self.skills.reload();
-        let workflows_count = self.workflows.reload();
-        let rules_count = self.project_rules.reload();
-        WorkspaceReloadSummary {
-            skills_count,
-            workflows_count,
-            rules_count,
-        }
-    }
-
-    /// Approve or reject the current session's submitted plan. When approved,
-    /// switches mode back to `ExecutionMode::Execute` and immediately resumes
-    /// execution with a continuation turn; when rejected, sends revision feedback.
-    pub async fn approve_plan_and_resume(
-        &self,
-        session_id: &str,
-        approve: bool,
-        feedback: Option<&str>,
-    ) -> CoreResult<(PlanDocument, LoopTurnResult)> {
-        let doc = self.plans.settle_plan(session_id, approve).ok_or_else(|| {
-            CoreError::Plan(format!("no submitted plan for session '{session_id}'"))
-        })?;
-
-        let extra = feedback
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| format!(" Feedback: {s}"))
-            .unwrap_or_default();
-
-        let prompt = if approve {
-            format!(
-                "[Plan Approved v{}] User approved plan '{}'. Session switched to Execute mode. Proceed with implementation now.{}",
-                doc.version, doc.title, extra
-            )
-        } else {
-            format!(
-                "[Plan Revision Requested v{}] User rejected plan '{}'. Remain in Plan mode and revise the plan.{}",
-                doc.version, doc.title, extra
-            )
-        };
-
-        let turn = self.send_message(session_id, &prompt, None).await?;
-        Ok((doc, turn))
+        SessionTurnLockGuard { _guard: guard }
     }
 
     /// Full-text search across all persisted sessions (SQLite FTS5 when backed by SQLite).
@@ -624,15 +488,6 @@ impl HarnessRuntime {
                 Ok(("text/markdown; charset=utf-8".into(), md))
             }
         }
-    }
-
-    /// Execute a registered declarative workflow against `session_id`.
-    pub async fn run_workflow(
-        &self,
-        workflow_id: &str,
-        session_id: &str,
-    ) -> CoreResult<WorkflowRunResult> {
-        self.workflows.run(workflow_id, session_id, self).await
     }
 }
 

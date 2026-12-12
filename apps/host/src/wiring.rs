@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use agistack_core::ports::{CoreError, CoreResult, GraphStore};
 use agistack_harness::{
-    AttachmentMeta, AttachmentStorePort, AuditEntry, AuditPersistencePort, DeliverableItem,
-    ExecutionMode, ManagedSchedule, PersistedPlanState, PlanDocument, PlanStatus,
-    RuntimeProfileConfig, SchedulePersistencePort, SessionGoal, StatePersistencePort, TodoItem,
-    WorkflowDefinition, WorkflowRunResult,
+    session_durable_inbox_prefix, AttachmentMeta, AttachmentStorePort, AuditEntry,
+    AuditPersistencePort, DeliverableItem, DurableInboxEntry, DurableInboxPort, ExecutionMode,
+    ManagedSchedule, PersistedPlanState, PlanDocument, PlanStatus, RuntimeProfileConfig,
+    SchedulePersistencePort, SessionGoal, StatePersistencePort, TodoItem, WorkflowDefinition,
+    WorkflowRunResult, DURABLE_INBOX_KEY_PREFIX,
 };
 use agistack_llm::ImageBlobResolver;
 use agistack_schedule::ScheduleSpec;
@@ -499,6 +500,56 @@ impl AuditPersistencePort for SqliteAuditAdapter {
                 created_at_ms: r.created_at_ms,
             })
             .collect())
+    }
+}
+
+/// Bridges `SqliteStateStore` indexed `runtime_settings` KV into
+/// `agistack_harness::DurableInboxPort` (`inbox-wal:` prefix, zero schema migration).
+#[derive(Clone)]
+pub struct SqliteDurableInboxAdapter(pub SqliteStateStore);
+
+#[async_trait::async_trait]
+impl DurableInboxPort for SqliteDurableInboxAdapter {
+    async fn put(&self, entry: &DurableInboxEntry) -> CoreResult<()> {
+        let json = serde_json::to_string(entry)
+            .map_err(|e| CoreError::Storage(format!("serialize durable inbox entry: {e}")))?;
+        self.0
+            .save_setting_async(entry.key.clone(), json, entry.created_at_ms as i64)
+            .await
+    }
+
+    async fn delete(&self, key: &str) -> CoreResult<bool> {
+        self.0.delete_setting_async(key.to_string()).await
+    }
+
+    async fn delete_session(&self, session_id: &str) -> CoreResult<()> {
+        let prefix = session_durable_inbox_prefix(session_id);
+        let rows = self.0.list_settings_prefix_async(prefix).await?;
+        for row in rows {
+            let _ = self.0.delete_setting_async(row.namespace).await?;
+        }
+        Ok(())
+    }
+
+    async fn list_all(&self) -> CoreResult<Vec<DurableInboxEntry>> {
+        let rows = self
+            .0
+            .list_settings_prefix_async(DURABLE_INBOX_KEY_PREFIX.to_string())
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            match serde_json::from_str::<DurableInboxEntry>(&row.value_json) {
+                Ok(entry) => out.push(entry),
+                Err(err) => {
+                    tracing::warn!(
+                        namespace = %row.namespace,
+                        error = %err,
+                        "skipping corrupt durable inbox WAL row during recovery"
+                    );
+                }
+            }
+        }
+        Ok(out)
     }
 }
 

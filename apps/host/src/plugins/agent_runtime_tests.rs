@@ -111,7 +111,7 @@ pub(super) async fn boot_cloud_agent_stack(
         sessions,
         model,
     )
-    .with_event_bus(kernel.events().clone(), true)
+    .with_event_bus(kernel.events().clone())
     .with_attachments(Arc::new(SqliteAttachmentAdapter(sqlite.attachments())))
     .into_arc();
 

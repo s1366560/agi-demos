@@ -134,6 +134,7 @@ fn doom_loop_supervisor_receives_real_transcript_and_recovers_orphaned_tool_call
                 stream: vec![],
                 usage: Some(TokenUsage::default()),
                 stop_reason: Some(StopReason::ToolUse),
+                resolved_route: None,
             })
         }
     }
@@ -249,6 +250,7 @@ fn pending_next_step_steer_continues_turn_and_awaiting_human_suspends_cleanly() 
                 }],
                 usage: None,
                 stop_reason: Some(StopReason::EndTurn),
+                resolved_route: None,
             })
         }
     }
@@ -366,6 +368,7 @@ fn pending_next_step_steer_continues_turn_and_awaiting_human_suspends_cleanly() 
                 stream: vec![],
                 usage: None,
                 stop_reason: Some(StopReason::ToolUse),
+                resolved_route: None,
             })
         }
     }

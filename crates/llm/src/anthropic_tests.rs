@@ -1,4 +1,5 @@
 use super::*;
+use agistack_core::agent::session::{StopReason, ToolCallSpec};
 use agistack_core::tool_definition::ToolDefinition;
 
 #[test]

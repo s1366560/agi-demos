@@ -65,6 +65,21 @@ pub enum CoreError {
     Container(String),
     #[error("email error: {0}")]
     Email(String),
+    #[error("cancelled: {0}")]
+    Cancelled(String),
+}
+
+impl CoreError {
+    /// Returns `true` when this error represents a caller-initiated cancellation/abort.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled(_))
+            || matches!(self, Self::Llm(msg) if msg.starts_with("ABORTED:"))
+            || matches!(
+                self,
+                Self::Tool(msg)
+                    if msg.starts_with("ABORTED:") || msg.starts_with("TOOL_CANCELLED:")
+            )
+    }
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;
@@ -307,6 +322,24 @@ pub trait ToolHost: Send + Sync {
         input_json: &str,
     ) -> CoreResult<ToolResult> {
         self.call_with_content(tool, input_json).await
+    }
+
+    /// Invoke a tool with structured content, originating LLM `call_id`, and an optional
+    /// cooperative cancellation handle. Defaults to checking `cancel` before delegating
+    /// to [`Self::call_with_context`].
+    async fn call_with_cancel(
+        &self,
+        call_id: &str,
+        tool: &str,
+        input_json: &str,
+        cancel: Option<&crate::agent::loop_driver::LoopCancellation>,
+    ) -> CoreResult<ToolResult> {
+        if cancel.is_some_and(crate::agent::loop_driver::LoopCancellation::is_cancelled) {
+            return Err(CoreError::Cancelled(format!(
+                "TOOL_CANCELLED: '{tool}' cancelled before dispatch"
+            )));
+        }
+        self.call_with_context(call_id, tool, input_json).await
     }
 }
 

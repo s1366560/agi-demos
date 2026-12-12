@@ -6,6 +6,7 @@ use std::sync::{
 use futures::executor::block_on;
 
 use super::*;
+use crate::agent::compaction_seam::CharEstimateTokenMeter;
 use crate::agent::session::{SessionEventEnvelope, ToolCallSpec};
 
 struct Store {
@@ -136,13 +137,25 @@ fn refuses_split_pair_and_rejected_start_before_summarizer() {
             store: &db,
             calls: AtomicUsize::new(0),
         };
-        assert!(compact_balanced_region(&mut log, &db, &model, request(1))
-            .await
-            .is_err());
+        assert!(compact_balanced_region(
+            &mut log,
+            &db,
+            &model,
+            &CharEstimateTokenMeter,
+            request(1)
+        )
+        .await
+        .is_err());
         assert_eq!(db.appends.load(Ordering::SeqCst), 0);
-        assert!(compact_balanced_region(&mut log, &db, &model, request(2))
-            .await
-            .is_err());
+        assert!(compact_balanced_region(
+            &mut log,
+            &db,
+            &model,
+            &CharEstimateTokenMeter,
+            request(2)
+        )
+        .await
+        .is_err());
         assert_eq!(db.appends.load(Ordering::SeqCst), 1);
         assert_eq!(model.calls.load(Ordering::SeqCst), 0);
         assert_eq!(db.load_events(log.id()).await.unwrap(), log.events());
@@ -159,9 +172,10 @@ fn publishes_committed_summary_and_preserves_original_transcript() {
             calls: AtomicUsize::new(0),
         };
         let old = log.events().to_vec();
-        let receipt = compact_balanced_region(&mut log, &db, &model, request(2))
-            .await
-            .unwrap();
+        let receipt =
+            compact_balanced_region(&mut log, &db, &model, &CharEstimateTokenMeter, request(2))
+                .await
+                .unwrap();
         assert_eq!(receipt.shadowed_seqs, [0, 1, 2]);
         assert_eq!(db.appends.load(Ordering::SeqCst), 2);
         let mut replayed =
@@ -189,9 +203,15 @@ fn rejected_replacement_leaves_durable_marker_and_no_partial_summary() {
             store: &db,
             calls: AtomicUsize::new(0),
         };
-        assert!(compact_balanced_region(&mut log, &db, &model, request(2))
-            .await
-            .is_err());
+        assert!(compact_balanced_region(
+            &mut log,
+            &db,
+            &model,
+            &CharEstimateTokenMeter,
+            request(2)
+        )
+        .await
+        .is_err());
         let events = db.load_events(log.id()).await.unwrap();
         assert_eq!(events, log.events());
         assert_eq!(events.len(), 4);
@@ -229,11 +249,15 @@ fn dropping_summary_attempt_keeps_original_history_and_recoverable_marker() {
 
     let mut log = session();
     let db = store(&log, 0);
-    assert!(
-        compact_balanced_region(&mut log, &db, &PendingSummarizer, request(2))
-            .now_or_never()
-            .is_none()
-    );
+    assert!(compact_balanced_region(
+        &mut log,
+        &db,
+        &PendingSummarizer,
+        &CharEstimateTokenMeter,
+        request(2)
+    )
+    .now_or_never()
+    .is_none());
     block_on(async {
         let events = db.load_events(log.id()).await.unwrap();
         let mut restored = SessionLog::from_events(log.id(), events, 0).unwrap();
@@ -265,9 +289,15 @@ fn compaction_of_a_fork_persists_only_new_events_without_rewriting_shared_histor
             calls: AtomicUsize::new(0),
         };
         let parent_history = parent.events().to_vec();
-        let result = compact_balanced_region(&mut branch, &db, &model, request(2))
-            .await
-            .unwrap();
+        let result = compact_balanced_region(
+            &mut branch,
+            &db,
+            &model,
+            &CharEstimateTokenMeter,
+            request(2),
+        )
+        .await
+        .unwrap();
         let written = db.load_events(branch.id()).await.unwrap();
         assert_eq!(result.summary_seq, seeded.len() as u64 + 2);
         assert_eq!(&written[..seeded.len()], &seeded);
@@ -361,5 +391,35 @@ fn extractive_compaction_summarizer_omits_thinking_and_redacted_blocks() {
         assert!(summary.contains("Visible answer"));
         assert!(!summary.contains("secret internal chain of thought"));
         assert!(!summary.contains("OPAQUE_CIPHERTEXT_BLOB"));
+    });
+}
+
+#[test]
+fn compact_balanced_region_uses_injected_token_meter_for_shadowed_tokens() {
+    struct FixedMeter(u64);
+    impl TokenMeterPort for FixedMeter {
+        fn estimate_messages(&self, _messages: &[DerivedModelMessage]) -> u64 {
+            self.0
+        }
+    }
+
+    block_on(async {
+        let mut log = session();
+        let db = store(&log, 0);
+        let model = Summarizer {
+            store: &db,
+            calls: AtomicUsize::new(0),
+        };
+        let meter = FixedMeter(7_777);
+        compact_balanced_region(&mut log, &db, &model, &meter, request(2))
+            .await
+            .unwrap();
+        let shadowed_tokens = log.iter_events().find_map(|e| match &e.payload {
+            SessionEventPayload::CompactionSummary {
+                shadowed_tokens, ..
+            } => Some(*shadowed_tokens),
+            _ => None,
+        });
+        assert_eq!(shadowed_tokens, Some(7_777));
     });
 }

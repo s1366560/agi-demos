@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use agistack_core::agent::loop_driver::{
-    LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
+    LoopCancellation, ModelStepOutput, ModelStepRequest, ResolvedModelRoute, SurfaceModelPort,
 };
 use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader,
@@ -23,6 +23,8 @@ use agistack_core::tool_definition::ToolDefinition;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use crate::error::aborted_error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelTargetMeta {
@@ -132,6 +134,18 @@ impl AutoBroker {
         &self,
         request: &ModelStepRequest<'_>,
     ) -> CoreResult<(&ModelTarget, RoutingAuditRecord)> {
+        self.select_target_with_cancel(request, None).await
+    }
+
+    /// Select a concrete target honoring cooperative `LoopCancellation` during router-agent calls.
+    pub async fn select_target_with_cancel(
+        &self,
+        request: &ModelStepRequest<'_>,
+        cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<(&ModelTarget, RoutingAuditRecord)> {
+        if cancel.is_some_and(LoopCancellation::is_cancelled) {
+            return Err(aborted_error());
+        }
         let started = Instant::now();
 
         // 1. Structural check: explicit model match in EpochHeader.
@@ -264,7 +278,10 @@ impl AutoBroker {
             step: request.step,
         };
 
-        let out = router.stream_step(&route_req, &|_| {}, None).await?;
+        let out = router.stream_step(&route_req, &|_| {}, cancel).await?;
+        if cancel.is_some_and(LoopCancellation::is_cancelled) {
+            return Err(aborted_error());
+        }
         let parsed: RouteToolArgs = out
             .tool_calls
             .iter()
@@ -332,7 +349,13 @@ impl SurfaceModelPort for AutoBroker {
         on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
         cancel: Option<&LoopCancellation>,
     ) -> CoreResult<ModelStepOutput> {
-        let (target, audit) = self.select_target(request).await?;
+        if cancel.is_some_and(LoopCancellation::is_cancelled) {
+            return Err(aborted_error());
+        }
+        let (target, audit) = self.select_target_with_cancel(request, cancel).await?;
+        if cancel.is_some_and(LoopCancellation::is_cancelled) {
+            return Err(aborted_error());
+        }
         if let Some(hook) = &self.audit_hook {
             hook(&audit);
         }
@@ -347,6 +370,16 @@ impl SurfaceModelPort for AutoBroker {
             turn: request.turn,
             step: request.step,
         };
-        target.port.stream_step(&routed_req, on_frame, cancel).await
+        let mut out = target
+            .port
+            .stream_step(&routed_req, on_frame, cancel)
+            .await?;
+        out.resolved_route = Some(ResolvedModelRoute {
+            provider: target.meta.provider.clone(),
+            model: target.meta.model.clone(),
+            context_window: (target.meta.max_context_tokens > 0)
+                .then_some(target.meta.max_context_tokens),
+        });
+        Ok(out)
     }
 }

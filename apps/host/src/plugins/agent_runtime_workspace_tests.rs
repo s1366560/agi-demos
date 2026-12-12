@@ -63,6 +63,7 @@ impl SurfaceModelPort for ScriptedModel {
                 stream: vec![],
                 usage: None,
                 stop_reason: Some(StopReason::EndTurn),
+                resolved_route: None,
             });
         Ok(next)
     }
@@ -204,7 +205,7 @@ async fn http_workspace_root_hardening_rejects_symlinks_allowlist_and_cloud_esca
         ..HarnessConfig::default()
     };
     let harness = HarnessRuntime::new(cfg, sessions, Arc::clone(&model))
-        .with_event_bus(kernel.events().clone(), true)
+        .with_event_bus(kernel.events().clone())
         .into_arc();
     let slot = SharedModelSlot {
         inner: Arc::new(RwLock::new(("local".into(), "echo".into(), model, false))),
@@ -385,6 +386,7 @@ async fn fs_observation_policy_closes_file_existence_oracle_even_on_preseeded_un
                     stream: vec![],
                     usage: None,
                     stop_reason: Some(StopReason::ToolUse),
+                    resolved_route: None,
                 },
                 ModelStepOutput {
                     content: vec![ContentBlock::Text {
@@ -394,6 +396,7 @@ async fn fs_observation_policy_closes_file_existence_oracle_even_on_preseeded_un
                     stream: vec![],
                     usage: None,
                     stop_reason: Some(StopReason::EndTurn),
+                    resolved_route: None,
                 },
             ]));
 
@@ -403,7 +406,7 @@ async fn fs_observation_policy_closes_file_existence_oracle_even_on_preseeded_un
                 ..HarnessConfig::default()
             };
             let rt = HarnessRuntime::new(cfg, sessions, model)
-                .with_event_bus(kernel.events().clone(), true)
+                .with_event_bus(kernel.events().clone())
                 .with_fs_factory(Arc::new(|ws| Arc::new(LocalFileSystemAdapter::new(ws))))
                 .with_workspace_validator(Arc::new(move |ws, default_ws, is_superadmin| {
                     authorize_workspace_root_for_execution_with_env(
@@ -532,6 +535,7 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         },
         ModelStepOutput {
             content: vec![ContentBlock::Text {
@@ -541,6 +545,7 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         },
         ModelStepOutput {
             content: vec![],
@@ -552,6 +557,7 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         },
         ModelStepOutput {
             content: vec![ContentBlock::Text {
@@ -561,6 +567,7 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         },
     ]));
 
@@ -570,7 +577,7 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
         ..HarnessConfig::default()
     };
     let harness = HarnessRuntime::new(cfg, sessions, Arc::clone(&model))
-        .with_event_bus(kernel.events().clone(), true)
+        .with_event_bus(kernel.events().clone())
         .with_fs_factory(Arc::new(|ws| Arc::new(LocalFileSystemAdapter::new(ws))))
         .into_arc();
 

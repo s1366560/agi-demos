@@ -18,6 +18,7 @@ pub mod plan_todo;
 pub mod preset;
 pub mod profile;
 pub mod project_rules;
+pub mod runtime;
 pub(crate) mod runtime_types;
 pub mod session_actor;
 pub mod session_ops;
@@ -46,8 +47,9 @@ pub use execd_transport::{
 };
 pub use fs_observation::{FsObservationPolicy, FsPortFactory, WorkspaceAuthValidator};
 pub use guards::{
-    ApprovalDecision, ApprovalLedger, PendingApproval, PermissionPreset, PermissionPresetPolicy,
-    RepeatToolReminderPolicy, TimeoutAroundMiddleware, ASK_USER_TOOL,
+    ApprovalBroker, ApprovalDecision, ApprovalLedger, ApprovalProjectionNotifier, PendingApproval,
+    PermissionPreset, PermissionPresetPolicy, RepeatToolReminderPolicy, TimeoutAroundMiddleware,
+    ASK_USER_TOOL,
 };
 pub use lsp_detect::{detect_workspace_lsps, find_executable_in_path, DetectedLspSpec};
 pub use orchestration::{
@@ -63,6 +65,10 @@ pub use profile::RuntimeProfileConfig;
 pub use project_rules::{
     list_workspace_files, ProjectRuleEntry, ProjectRulesCatalog, WorkspaceFileEntry,
 };
+pub use runtime::durable_inbox::{
+    session_durable_inbox_prefix, DurableInboxEntry, DurableInboxPort, InMemoryDurableInbox,
+    DURABLE_INBOX_KEY_PREFIX,
+};
 pub use session_actor::{HarnessConfig, HarnessEvent, HarnessRuntime};
 pub use session_ops::{SessionLineage, SessionSearchHit, WorkspaceReloadSummary};
 pub use session_workspace::validate_session_workspace_root_syntax;
@@ -71,8 +77,9 @@ pub use skills::{
 };
 pub use state_ports::{PersistedPlanState, PersistedWorkflowRun, StatePersistencePort};
 pub use subagent_tools::{
-    CoordinationTools, SubagentRunnerPort, SubagentSpawnOutcome, SPAWN_SUBAGENT_TOOL,
-    TEAM_TASK_CREATE_TOOL, TEAM_TASK_LIST_TOOL, TEAM_TASK_UPDATE_TOOL,
+    CoordinationTools, SubagentRunnerPort, SubagentSpawnOutcome, SubagentSpawnRequest,
+    CANCEL_SUBAGENT_TOOL, LIST_SUBAGENTS_TOOL, SPAWN_SUBAGENT_TOOL, TEAM_TASK_CREATE_TOOL,
+    TEAM_TASK_LIST_TOOL, TEAM_TASK_UPDATE_TOOL, WAIT_SUBAGENT_TOOL,
 };
 pub use supervisor::{LlmSupervisor, SupervisorAuditHook, SupervisorAuditRecord};
 pub use terminal::{TerminalManager, TerminalSessionInfo};

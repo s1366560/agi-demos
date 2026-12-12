@@ -169,7 +169,7 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
         Arc::new(sqlite.sessions()),
         model,
     )
-    .with_event_bus(kernel.events().clone(), true)
+    .with_event_bus(kernel.events().clone())
     .into_arc();
 
     let pm = PluginManager::new(
@@ -739,7 +739,7 @@ async fn post_sessions_custom_id_race_returns_409_without_poisoning_tenant_cache
     };
     let kernel = HostKernel::new("cloud");
     let harness = HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
-        .with_event_bus(kernel.events().clone(), true)
+        .with_event_bus(kernel.events().clone())
         .into_arc();
 
     let pm = PluginManager::new(

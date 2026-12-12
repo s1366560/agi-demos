@@ -24,6 +24,7 @@ pub mod optional_adapters;
 pub mod orchestration;
 mod orchestration_schedules;
 pub mod plan_todo;
+mod plan_todo_events;
 pub mod skills_workflows;
 pub mod tools_workspace;
 pub mod workflows;
@@ -350,6 +351,10 @@ pub fn load_legacy_settings_map(state_store: &SqliteStateStore) -> BTreeMap<Stri
         .load_settings()
         .unwrap_or_default()
         .into_iter()
+        .filter(|row| {
+            !row.namespace
+                .starts_with(agistack_harness::DURABLE_INBOX_KEY_PREFIX)
+        })
         .filter_map(|row| {
             serde_json::from_str::<Value>(&row.value_json)
                 .ok()
@@ -390,6 +395,8 @@ mod session_wire_fork_race_tests;
 mod ssrf_guard_tests;
 #[cfg(test)]
 mod ssrf_regression_tests;
+#[cfg(test)]
+mod subagent_team_e2e_tests;
 
 #[cfg(test)]
 mod scoped_storage_adapter_tests {

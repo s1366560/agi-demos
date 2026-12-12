@@ -9,6 +9,8 @@ mod types;
 #[cfg(test)]
 mod checkpoint_tests;
 #[cfg(test)]
+mod tail_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
@@ -16,7 +18,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::agent::session::{SessionLog, SessionSeq};
+use crate::agent::session::{SessionEventEnvelope, SessionLog, SessionSeq};
 use crate::ports::{CoreError, CoreResult};
 
 use builtin::BuiltinFoldState;
@@ -150,6 +152,7 @@ impl SessionProjectionRegistry {
             active_surface_count: session.surface().nodes().len(),
             current_turn: state.current_turn,
             active_header: state.active_header.clone(),
+            active_context: state.active_context.clone(),
             workspace_root: state.workspace_root.clone(),
             total_usage: state.total_usage.clone(),
             team_tasks: state.task_board.visible().cloned().collect(),
@@ -162,6 +165,251 @@ impl SessionProjectionRegistry {
             last_turn_end_reason: state.last_turn_end_reason,
             pending_hitl_calls: state.pending_hitl_calls.clone(),
             custom_views,
+        })
+    }
+
+    /// Compute the one-below anchor `floor_seq` from the in-memory cache for `session_id`
+    /// when both builtin (with known `active_surface_count`) and all registered units
+    /// match `inherited_event_count` and current `state_version`. Returns `None` if a
+    /// full replay is required.
+    pub fn cached_restore_floor(
+        &self,
+        session_id: &str,
+        inherited_event_count: u64,
+    ) -> Option<SessionSeq> {
+        let builtin = self.builtin_cache.get(session_id)?;
+        if builtin.inherited_event_count != inherited_event_count {
+            return None;
+        }
+        builtin.active_surface_count?;
+        if builtin.next_seq == 0 {
+            return Some(0);
+        }
+        let mut floor = builtin.next_seq - 1;
+        let unit_cells = self.unit_cache.get(session_id);
+        for (key, unit) in &self.units {
+            let cell = unit_cells.and_then(|m| m.get(key))?;
+            if cell.state_version != unit.state_version()
+                || cell.inherited_event_count != inherited_event_count
+                || cell.next_seq == 0
+            {
+                return None;
+            }
+            floor = floor.min(cell.next_seq - 1);
+        }
+        Some(floor)
+    }
+
+    /// Current cached builtin watermark (`next_seq`) for `session_id`, if warm.
+    pub fn cached_next_seq(&self, session_id: &str) -> Option<SessionSeq> {
+        self.builtin_cache.get(session_id).map(|b| b.next_seq)
+    }
+
+    /// Fold strictly the half-open tail slice loaded from
+    /// `load_events_range(session_id, floor_seq, None)` onto cached/restored state
+    /// without loading prefix events `0..floor_seq`.
+    ///
+    /// Fails closed with [`CoreError::Checkpoint`] and clears `session_id`'s cache on
+    /// any anchor mismatch, truncation, non-contiguous sequence, or fold violation.
+    pub fn snapshot_tail(
+        &mut self,
+        session_id: &str,
+        inherited_event_count: u64,
+        floor_seq: SessionSeq,
+        tail_events: &[SessionEventEnvelope],
+    ) -> CoreResult<SessionProjectionsSnapshot> {
+        let res =
+            self.snapshot_tail_inner(session_id, inherited_event_count, floor_seq, tail_events);
+        if res.is_err() {
+            self.remove_session(session_id);
+        }
+        res
+    }
+
+    fn snapshot_tail_inner(
+        &mut self,
+        session_id: &str,
+        inherited_event_count: u64,
+        floor_seq: SessionSeq,
+        tail_events: &[SessionEventEnvelope],
+    ) -> CoreResult<SessionProjectionsSnapshot> {
+        let (builtin_next, builtin_inherited, builtin_surface) = self
+            .builtin_cache
+            .get(session_id)
+            .map(|b| (b.next_seq, b.inherited_event_count, b.active_surface_count))
+            .ok_or_else(|| {
+                CoreError::Checkpoint(format!(
+                    "no cached builtin projection for session '{session_id}'"
+                ))
+            })?;
+        if builtin_inherited != inherited_event_count {
+            return Err(CoreError::Checkpoint(format!(
+                "cached inherited_event_count {builtin_inherited} != {inherited_event_count}"
+            )));
+        }
+        if builtin_surface.is_none() {
+            return Err(CoreError::Checkpoint(
+                "cached builtin projection lacks active_surface_count (legacy checkpoint)".into(),
+            ));
+        }
+
+        if let Some(first) = tail_events.first() {
+            if first.seq != floor_seq {
+                return Err(CoreError::Checkpoint(format!(
+                    "tail slice starts at seq {} instead of floor_seq {floor_seq}",
+                    first.seq
+                )));
+            }
+            let mut expected = floor_seq;
+            for ev in tail_events {
+                if ev.seq != expected {
+                    return Err(CoreError::Checkpoint(format!(
+                        "non-contiguous tail slice seq {} (expected {expected})",
+                        ev.seq
+                    )));
+                }
+                expected = expected
+                    .checked_add(1)
+                    .ok_or_else(|| CoreError::Checkpoint("tail slice sequence overflow".into()))?;
+            }
+        }
+
+        let session_len = tail_events.last().map_or(0, |e| e.seq + 1);
+        if builtin_next > 0 {
+            if tail_events.is_empty() {
+                return Err(CoreError::Checkpoint(format!(
+                    "anchor event missing at floor_seq {floor_seq} (possible truncation)"
+                )));
+            }
+            if floor_seq >= builtin_next {
+                return Err(CoreError::Checkpoint(format!(
+                    "floor_seq {floor_seq} is not below cached builtin next_seq {builtin_next}"
+                )));
+            }
+            if session_len < builtin_next {
+                return Err(CoreError::Checkpoint(format!(
+                    "tail end {session_len} precedes cached builtin next_seq {builtin_next}"
+                )));
+            }
+        } else if floor_seq != 0 {
+            return Err(CoreError::Checkpoint(format!(
+                "non-zero floor_seq {floor_seq} for empty cached session"
+            )));
+        }
+
+        if floor_seq > 0 {
+            let unit_cells = self.unit_cache.get(session_id);
+            for (key, unit) in &self.units {
+                let cell = unit_cells.and_then(|m| m.get(key)).ok_or_else(|| {
+                    CoreError::Checkpoint(format!(
+                        "missing cached unit '{key}' for floor_seq {floor_seq}"
+                    ))
+                })?;
+                if cell.state_version != unit.state_version()
+                    || cell.inherited_event_count != inherited_event_count
+                    || cell.next_seq <= floor_seq
+                    || cell.next_seq > session_len
+                {
+                    return Err(CoreError::Checkpoint(format!(
+                        "cached unit '{key}' incompatible with tail fold"
+                    )));
+                }
+            }
+        }
+
+        let state = self
+            .builtin_cache
+            .get_mut(session_id)
+            .ok_or_else(|| CoreError::Checkpoint("builtin cache vanished".into()))?;
+        state.advance_tail(tail_events)?;
+        let active_surface_count = state.active_surface_count.ok_or_else(|| {
+            CoreError::Checkpoint("missing active_surface_count after tail fold".into())
+        })?;
+
+        let mut custom_views = BTreeMap::new();
+        let unit_cells = self.unit_cache.entry(session_id.to_string()).or_default();
+        for (key, unit) in &self.units {
+            let cell = unit_cells.entry(key.clone()).or_insert_with(|| UnitCell {
+                state_version: unit.state_version(),
+                inherited_event_count,
+                next_seq: 0,
+                state: unit.init(session_id, inherited_event_count),
+            });
+            if cell.state_version != unit.state_version()
+                || cell.inherited_event_count != inherited_event_count
+                || cell.next_seq > session_len
+            {
+                if floor_seq > 0 {
+                    return Err(CoreError::Checkpoint(format!(
+                        "cached unit '{key}' state mismatch during tail fold"
+                    )));
+                }
+                *cell = UnitCell {
+                    state_version: unit.state_version(),
+                    inherited_event_count,
+                    next_seq: 0,
+                    state: unit.init(session_id, inherited_event_count),
+                };
+            }
+            for ev in tail_events {
+                if ev.seq < cell.next_seq {
+                    continue;
+                }
+                let prev = std::mem::replace(&mut cell.state, Value::Null);
+                cell.state = unit.apply_event(prev, ev);
+                cell.next_seq = ev.seq + 1;
+            }
+            custom_views.insert(key.clone(), unit.view(&cell.state));
+        }
+
+        let state = &self.builtin_cache[session_id];
+        Ok(SessionProjectionsSnapshot {
+            session_id: session_id.to_string(),
+            event_count: state.next_seq as usize,
+            active_surface_count,
+            current_turn: state.current_turn,
+            active_header: state.active_header.clone(),
+            active_context: state.active_context.clone(),
+            workspace_root: state.workspace_root.clone(),
+            total_usage: state.total_usage.clone(),
+            team_tasks: state.task_board.visible().cloned().collect(),
+            write_scope_warnings: state.task_board.write_scope_warnings(),
+            subagent_catalog: state.subagent_catalog.clone(),
+            tool_cards: state.cards.clone(),
+            pending_inbox_next_turn: state.inbox.next_turn.len(),
+            pending_inbox_next_step: state.inbox.next_step.len(),
+            interrupted_compaction: state.open_compaction.clone(),
+            last_turn_end_reason: state.last_turn_end_reason,
+            pending_hitl_calls: state.pending_hitl_calls.clone(),
+            custom_views,
+        })
+    }
+
+    /// Build a [`ProjectionCheckpoint`] directly from in-memory cached state
+    /// without requiring a full [`SessionLog`].
+    pub fn checkpoint_cached(&self, session_id: &str) -> Option<ProjectionCheckpoint> {
+        let builtin_state = self.builtin_cache.get(session_id)?;
+        let mut rows = BTreeMap::new();
+        if let Some(cells) = self.unit_cache.get(session_id) {
+            for (key, cell) in cells {
+                if cell.next_seq > 0 {
+                    rows.insert(
+                        key.clone(),
+                        ProjectionCheckpointRow {
+                            state_version: cell.state_version,
+                            as_of_seq: cell.next_seq - 1,
+                            state: cell.state.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        Some(ProjectionCheckpoint {
+            schema_version: PROJECTION_CHECKPOINT_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            inherited_event_count: builtin_state.inherited_event_count,
+            builtin: Some(builtin_state.to_checkpoint()),
+            rows,
         })
     }
 

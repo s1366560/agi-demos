@@ -62,6 +62,7 @@ impl SurfaceModelPort for YieldingEchoModel {
                 cache_write_tokens: 0,
             }),
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         })
     }
 }
@@ -147,7 +148,7 @@ impl TestRig {
         let harness =
             HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
                 .with_attachments(Arc::new(SqliteAttachmentAdapter(sqlite.attachments())))
-                .with_event_bus(kernel.events().clone(), true)
+                .with_event_bus(kernel.events().clone())
                 .into_arc();
 
         let pm = PluginManager::new(
@@ -522,6 +523,7 @@ async fn cancel_session_for_tenant_protects_reclaimed_other_tenant_active_turn()
                 stream: vec![],
                 usage: None,
                 stop_reason: Some(StopReason::EndTurn),
+                resolved_route: None,
             })
         }
     }

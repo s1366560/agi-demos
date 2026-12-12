@@ -7,6 +7,8 @@
 //! - Session rename, cascading delete, and live hot-reload of skills/workflows/rules
 //! - Live sandbox.allow_network Volatile<T> propagation into BuiltinToolsHost::bash
 
+#[path = "common/event_bus_helpers.rs"]
+mod event_bus_helpers;
 #[path = "common/phase4_bridge.rs"]
 mod phase4_bridge;
 
@@ -84,6 +86,7 @@ impl SurfaceModelPort for RecordingModel {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         })
     }
 }
@@ -296,6 +299,17 @@ async fn snapshot_23_full_sqlite_restart_durability_plans_todos_deliverables_goa
             )
             .unwrap();
 
+        let svcs = event_bus_helpers::HydratedStateServices::open(Arc::new(SqliteStateBridge(
+            state_store,
+        )));
+        let (plans, todos, deliverables, goals, workflows) = (
+            svcs.plans,
+            svcs.todos,
+            svcs.deliverables,
+            svcs.goals,
+            svcs.workflows,
+        );
+
         let model = Arc::new(RecordingModel::new());
         let harness = HarnessRuntime::new(
             HarnessConfig {
@@ -305,21 +319,19 @@ async fn snapshot_23_full_sqlite_restart_durability_plans_todos_deliverables_goa
             Arc::new(sqlite.sessions()),
             model,
         )
-        .with_state_persistence(Arc::new(SqliteStateBridge(state_store)))
-        .unwrap()
         .into_arc();
 
         harness
             .send_message(sid, "boot 1 turn", None)
             .await
             .unwrap();
-        harness.plans().set_mode(sid, ExecutionMode::Plan);
-        harness.plans().submit_plan(
+        plans.set_mode(sid, ExecutionMode::Plan);
+        plans.submit_plan(
             sid,
             "Stage 4 Rollout".into(),
             "1. Hydrate blobs\n2. Persist SQLite".into(),
         );
-        harness.todos().replace(
+        todos.replace(
             sid,
             vec![
                 TodoItem {
@@ -334,14 +346,14 @@ async fn snapshot_23_full_sqlite_restart_durability_plans_todos_deliverables_goa
                 },
             ],
         );
-        harness.deliverables().add(
+        deliverables.add(
             sid,
             "Release Summary".into(),
             "markdown".into(),
             "All 7 tables persisted cleanly.".into(),
             None,
         );
-        harness.goals().set_goal(
+        goals.set_goal(
             sid,
             SessionGoal {
                 title: "Ship v0.6".into(),
@@ -349,7 +361,7 @@ async fn snapshot_23_full_sqlite_restart_durability_plans_todos_deliverables_goa
                 updated_at_ms: 1_700_000_005,
             },
         );
-        harness.workflows().register(WorkflowDefinition {
+        workflows.register(WorkflowDefinition {
             id: "nightly-check".into(),
             name: "Nightly Check".into(),
             description: "Run sanity turn".into(),
@@ -359,11 +371,14 @@ async fn snapshot_23_full_sqlite_restart_durability_plans_todos_deliverables_goa
                 preset_id: None,
             }],
         });
-        let run = harness.run_workflow("nightly-check", sid).await.unwrap();
+        let run = workflows
+            .run("nightly-check", sid, harness.as_ref())
+            .await
+            .unwrap();
         assert_eq!(run.status, "completed");
     }
 
-    // Boot 2: reopen brand-new SqliteStore & HarnessRuntime on the exact same DB file!
+    // Boot 2: reopen brand-new SqliteStore & services on the exact same DB file!
     {
         let sqlite = SqliteStore::open(&db_path).unwrap();
         let state_store = sqlite.state();
@@ -382,43 +397,36 @@ async fn snapshot_23_full_sqlite_restart_durability_plans_todos_deliverables_goa
         let sb_val: Value = serde_json::from_str(&sb_row.value_json).unwrap();
         assert_eq!(sb_val["allow_network"], true);
 
-        let harness = HarnessRuntime::new(
-            HarnessConfig {
-                use_llm_compaction_summarizer: false,
-                ..HarnessConfig::default()
-            },
-            Arc::new(sqlite.sessions()),
-            Arc::new(RecordingModel::new()),
-        )
-        .with_state_persistence(Arc::new(SqliteStateBridge(state_store)))
-        .unwrap()
-        .into_arc();
+        let svcs = event_bus_helpers::HydratedStateServices::open(Arc::new(SqliteStateBridge(
+            state_store,
+        )));
+        let (plans, todos, deliverables, goals, workflows) = (
+            svcs.plans,
+            svcs.todos,
+            svcs.deliverables,
+            svcs.goals,
+            svcs.workflows,
+        );
 
-        assert_eq!(harness.plans().mode(sid), ExecutionMode::Plan);
-        let plan = harness
-            .plans()
-            .get_plan(sid)
-            .expect("plan must survive restart");
+        assert_eq!(plans.mode(sid), ExecutionMode::Plan);
+        let plan = plans.get_plan(sid).expect("plan must survive restart");
         assert_eq!(plan.title, "Stage 4 Rollout");
         assert_eq!(plan.status, PlanStatus::PendingApproval);
 
-        let todos = harness.todos().list(sid);
-        assert_eq!(todos.len(), 2);
-        assert_eq!(todos[0].status, TodoStatus::Completed);
+        let todo_list = todos.list(sid);
+        assert_eq!(todo_list.len(), 2);
+        assert_eq!(todo_list[0].status, TodoStatus::Completed);
 
-        let delivs = harness.deliverables().list(sid);
+        let delivs = deliverables.list(sid);
         assert_eq!(delivs.len(), 1);
         assert_eq!(delivs[0].title, "Release Summary");
 
-        let goal = harness
-            .goals()
-            .get_goal(sid)
-            .expect("goal must survive restart");
+        let goal = goals.get_goal(sid).expect("goal must survive restart");
         assert_eq!(goal.title, "Ship v0.6");
 
-        let wfs = harness.workflows().list();
+        let wfs = workflows.list();
         assert!(wfs.iter().any(|w| w.id == "nightly-check"));
-        let runs = harness.workflows().list_runs(10);
+        let runs = workflows.list_runs(10);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].workflow_id, "nightly-check");
     }
@@ -452,6 +460,14 @@ async fn snapshot_24_agents_md_project_rules_discovery_symlink_dedup_and_kv_stab
 
     let sqlite = SqliteStore::open(&dir.path().join("rules.db")).unwrap();
     let model = Arc::new(RecordingModel::new());
+    let bus = agistack_runtime::HostEventBus::new();
+    let effects = agistack_runtime::EffectStack::new();
+    event_bus_helpers::mount_prompt_provider(
+        &bus,
+        "static",
+        move || catalog.render_static_section(),
+        &effects,
+    );
     let harness = HarnessRuntime::new(
         HarnessConfig {
             use_llm_compaction_summarizer: false,
@@ -460,7 +476,7 @@ async fn snapshot_24_agents_md_project_rules_discovery_symlink_dedup_and_kv_stab
         Arc::new(sqlite.sessions()),
         Arc::clone(&model) as Arc<dyn SurfaceModelPort>,
     )
-    .with_project_rules(catalog)
+    .with_event_bus(bus)
     .into_arc();
 
     harness
@@ -500,6 +516,18 @@ async fn snapshot_25_session_rename_cascading_delete_and_live_skill_workflow_rel
 
     let sqlite = SqliteStore::open(&dir.path().join("crud.db")).unwrap();
     let state_store = sqlite.state();
+    let skills = SkillCatalog::discover(&ws, None);
+    let workflows = WorkflowService::discover(&ws);
+    let rules = ProjectRulesCatalog::discover(&ws);
+    let svcs = event_bus_helpers::HydratedStateServices::open(Arc::new(SqliteStateBridge(
+        state_store.clone(),
+    )));
+    let bus = agistack_runtime::HostEventBus::new();
+    let effects = agistack_runtime::EffectStack::new();
+    svcs.subscribe_session_deleted(&bus, &effects);
+    let (plans, todos, deliverables, goals) =
+        (svcs.plans, svcs.todos, svcs.deliverables, svcs.goals);
+
     let harness = HarnessRuntime::new(
         HarnessConfig {
             use_llm_compaction_summarizer: false,
@@ -508,11 +536,7 @@ async fn snapshot_25_session_rename_cascading_delete_and_live_skill_workflow_rel
         Arc::new(sqlite.sessions()),
         Arc::new(RecordingModel::new()),
     )
-    .with_skills(SkillCatalog::discover(&ws, None))
-    .with_workflows(WorkflowService::discover(&ws))
-    .with_project_rules(ProjectRulesCatalog::discover(&ws))
-    .with_state_persistence(Arc::new(SqliteStateBridge(state_store.clone())))
-    .unwrap()
+    .with_event_bus(bus)
     .into_arc();
 
     // Create and populate session
@@ -520,8 +544,8 @@ async fn snapshot_25_session_rename_cascading_delete_and_live_skill_workflow_rel
         .send_message("sess-alpha", "hello world", None)
         .await
         .unwrap();
-    harness.plans().set_mode("sess-alpha", ExecutionMode::Plan);
-    harness.todos().replace(
+    plans.set_mode("sess-alpha", ExecutionMode::Plan);
+    todos.replace(
         "sess-alpha",
         vec![TodoItem {
             id: "1".into(),
@@ -529,14 +553,14 @@ async fn snapshot_25_session_rename_cascading_delete_and_live_skill_workflow_rel
             status: TodoStatus::Pending,
         }],
     );
-    harness.deliverables().add(
+    deliverables.add(
         "sess-alpha",
         "Draft".into(),
         "markdown".into(),
         "body".into(),
         None,
     );
-    harness.goals().set_goal(
+    goals.set_goal(
         "sess-alpha",
         SessionGoal {
             title: "Goal A".into(),
@@ -572,18 +596,17 @@ async fn snapshot_25_session_rename_cascading_delete_and_live_skill_workflow_rel
     .unwrap();
     std::fs::write(ws.join("AGENTS.md"), "# Hot Rules\nAlways test.\n").unwrap();
 
-    let reload = harness.reload_workspace_extensions();
-    assert_eq!(reload.skills_count, 1);
-    assert_eq!(reload.workflows_count, 1);
-    assert_eq!(reload.rules_count, 1);
+    assert_eq!(skills.reload(), 1);
+    assert_eq!(workflows.reload(), 1);
+    assert_eq!(rules.reload(), 1);
 
-    // Delete session & verify cascading removal across SQLite & in-memory services
+    // Delete session & verify cascading removal via TOPIC_AGENT_SESSION_DELETED across SQLite & services
     assert!(harness.delete_session("sess-alpha").await.unwrap());
     let after_headers = harness.list_session_headers().await.unwrap();
     assert!(!after_headers.iter().any(|h| h.session_id == "sess-alpha"));
-    assert!(harness.todos().list("sess-alpha").is_empty());
-    assert!(harness.deliverables().list("sess-alpha").is_empty());
-    assert!(harness.goals().get_goal("sess-alpha").is_none());
+    assert!(todos.list("sess-alpha").is_empty());
+    assert!(deliverables.list("sess-alpha").is_empty());
+    assert!(goals.get_goal("sess-alpha").is_none());
     assert!(state_store.load_plans().unwrap().is_empty());
     assert!(state_store.load_todos().unwrap().is_empty());
     assert!(state_store.load_deliverables().unwrap().is_empty());

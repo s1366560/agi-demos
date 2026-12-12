@@ -181,7 +181,7 @@ impl CloudStack {
         };
         let harness =
             HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
-                .with_event_bus(kernel.events().clone(), true)
+                .with_event_bus(kernel.events().clone())
                 .with_audit_persistence(Arc::new(SqliteAuditAdapter(sqlite.state())))
                 .unwrap()
                 .into_arc();
@@ -263,6 +263,7 @@ async fn defect10_distill_delete_and_reclaim_race_never_leaks_to_default_or_tena
                     stream: vec![],
                     usage: None,
                     stop_reason: Some(StopReason::EndTurn),
+                    resolved_route: None,
                 });
             }
             let gate_pair = self.gate.lock().unwrap().take();
@@ -301,6 +302,7 @@ async fn defect10_distill_delete_and_reclaim_race_never_leaks_to_default_or_tena
                 stream: vec![],
                 usage: None,
                 stop_reason: Some(StopReason::ToolUse),
+                resolved_route: None,
             })
         }
     }
@@ -476,6 +478,7 @@ async fn defect10_and_11_delete_reclaim_wipes_audit_and_all_plugin_caches_includ
                     stream: vec![],
                     usage: None,
                     stop_reason: Some(StopReason::ToolUse),
+                    resolved_route: None,
                 });
             }
             if flat.contains("SEED_ALL_PLUGIN_STATE_A")
@@ -522,6 +525,7 @@ async fn defect10_and_11_delete_reclaim_wipes_audit_and_all_plugin_caches_includ
                     stream: vec![],
                     usage: None,
                     stop_reason: Some(StopReason::ToolUse),
+                    resolved_route: None,
                 });
             }
             Ok(ModelStepOutput {
@@ -532,6 +536,7 @@ async fn defect10_and_11_delete_reclaim_wipes_audit_and_all_plugin_caches_includ
                 stream: vec![],
                 usage: None,
                 stop_reason: Some(StopReason::EndTurn),
+                resolved_route: None,
             })
         }
     }

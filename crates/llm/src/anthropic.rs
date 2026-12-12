@@ -7,29 +7,33 @@
 //! and places ephemeral cache breakpoints on static system prefix, tool catalog,
 //! and the last user turn.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::{
-    LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
+    LoopCancellation, ModelStepOutput, ModelStepRequest, ResolvedModelRoute, SurfaceModelPort,
 };
 use agistack_core::agent::session::{
     CacheControlHint, CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole,
-    EpochHeader, StopReason, TokenUsage, ToolCallSpec,
+    EpochHeader,
 };
 use agistack_core::ports::{CoreError, CoreResult};
 use agistack_net_guard::{read_response_json_strict, validate_url_static, ValidatedHttpClient};
 use async_trait::async_trait;
-use futures::StreamExt;
 use serde_json::{json, Value};
 
 use crate::config::{ImageBlobResolver, LlmProviderConfig};
-use crate::error::{
-    aborted_error, classify_http_error, classify_stream_error, empty_response_error,
-    stream_idle_timeout_error,
+use crate::error::{aborted_error, classify_http_error};
+use crate::http_guard::{
+    bridge_cancellation, next_chunk_cancellable, probe_policy, race_cancel, read_error_snippet,
+    stream_policy, LLM_MODELS_MAX_BYTES,
 };
-use crate::http_guard::{probe_policy, read_error_snippet, stream_policy, LLM_MODELS_MAX_BYTES};
 use crate::sse::SseParser;
+
+#[path = "anthropic_sse.rs"]
+mod sse_acc;
+
+use sse_acc::dispatch_anthropic_sse;
+pub use sse_acc::AnthropicStreamAccumulator;
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
@@ -336,360 +340,6 @@ fn append_merged_message(messages: &mut Vec<Value>, role: &str, mut blocks: Vec<
     messages.push(json!({ "role": role, "content": blocks }));
 }
 
-#[derive(Default)]
-struct AnthropicToolAcc {
-    id: String,
-    name: String,
-    arguments: String,
-}
-
-enum AnthropicBlockAcc {
-    Text(String),
-    Thinking {
-        text: String,
-        signature: String,
-        redacted: bool,
-    },
-    ToolUse(AnthropicToolAcc),
-}
-
-#[derive(Default)]
-pub struct AnthropicStreamAccumulator {
-    blocks: BTreeMap<usize, AnthropicBlockAcc>,
-    frames: Vec<CompactStreamFrame>,
-    uncached_input_tokens: u64,
-    usage: TokenUsage,
-    saw_usage: bool,
-    stop_reason: Option<StopReason>,
-    terminal_error: Option<CoreError>,
-}
-
-impl AnthropicStreamAccumulator {
-    fn apply_usage_object(&mut self, u: &serde_json::Map<String, Value>) {
-        self.saw_usage = true;
-        if let Some(v) = u.get("input_tokens").and_then(Value::as_u64) {
-            self.uncached_input_tokens = self.uncached_input_tokens.max(v);
-        }
-        if let Some(v) = u.get("cache_read_input_tokens").and_then(Value::as_u64) {
-            self.usage.cached_tokens = self.usage.cached_tokens.max(v);
-        }
-        if let Some(v) = u.get("cache_creation_input_tokens").and_then(Value::as_u64) {
-            self.usage.cache_write_tokens = self.usage.cache_write_tokens.max(v);
-        }
-        if let Some(v) = u.get("output_tokens").and_then(Value::as_u64) {
-            self.usage.completion_tokens = self.usage.completion_tokens.max(v);
-        }
-        self.usage.prompt_tokens = self
-            .uncached_input_tokens
-            .saturating_add(self.usage.cached_tokens)
-            .saturating_add(self.usage.cache_write_tokens);
-    }
-
-    pub fn apply_event(
-        &mut self,
-        event_type: Option<&str>,
-        payload: &Value,
-        on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
-    ) -> CoreResult<()> {
-        let event_name = event_type.map(str::trim).filter(|s| !s.is_empty());
-        let payload_type = payload
-            .get("type")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty());
-        let kind = event_name.or(payload_type).unwrap_or("");
-        if event_name == Some("error") || payload_type == Some("error") {
-            let err_obj = payload.get("error").unwrap_or(payload);
-            let code = err_obj
-                .get("type")
-                .or_else(|| err_obj.get("code"))
-                .and_then(Value::as_str);
-            let message = err_obj
-                .get("message")
-                .and_then(Value::as_str)
-                .or_else(|| payload.get("message").and_then(Value::as_str))
-                .or_else(|| err_obj.as_str())
-                .unwrap_or("Anthropic stream error");
-            self.terminal_error = Some(classify_stream_error(code, message));
-            return Err(classify_stream_error(code, message));
-        }
-        match kind {
-            "message_start" => {
-                if let Some(u) = payload
-                    .get("message")
-                    .and_then(|m| m.get("usage"))
-                    .and_then(Value::as_object)
-                {
-                    self.apply_usage_object(u);
-                }
-            }
-            "content_block_start" => {
-                let idx = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let Some(cb) = payload.get("content_block") else {
-                    return Ok(());
-                };
-                match cb.get("type").and_then(Value::as_str) {
-                    Some("text") => {
-                        let initial = cb.get("text").and_then(Value::as_str).unwrap_or("");
-                        self.blocks
-                            .insert(idx, AnthropicBlockAcc::Text(initial.to_string()));
-                        if !initial.is_empty() {
-                            let f = CompactStreamFrame::TextDelta {
-                                text: initial.to_string(),
-                            };
-                            on_frame(f.clone());
-                            self.frames.push(f);
-                        }
-                    }
-                    Some("thinking") => {
-                        let initial = cb.get("thinking").and_then(Value::as_str).unwrap_or("");
-                        let initial_sig = cb.get("signature").and_then(Value::as_str).unwrap_or("");
-                        self.blocks.insert(
-                            idx,
-                            AnthropicBlockAcc::Thinking {
-                                text: initial.to_string(),
-                                signature: initial_sig.to_string(),
-                                redacted: false,
-                            },
-                        );
-                        if !initial.is_empty() {
-                            let f = CompactStreamFrame::ThinkingDelta {
-                                text: initial.to_string(),
-                            };
-                            on_frame(f.clone());
-                            self.frames.push(f);
-                        }
-                    }
-                    Some("redacted_thinking") => {
-                        let data = cb.get("data").and_then(Value::as_str).unwrap_or("");
-                        self.blocks.insert(
-                            idx,
-                            AnthropicBlockAcc::Thinking {
-                                text: data.to_string(),
-                                signature: String::new(),
-                                redacted: true,
-                            },
-                        );
-                    }
-                    Some("tool_use") => {
-                        let id = cb
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let name = cb
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        self.blocks.insert(
-                            idx,
-                            AnthropicBlockAcc::ToolUse(AnthropicToolAcc {
-                                id: id.clone(),
-                                name: name.clone(),
-                                arguments: String::new(),
-                            }),
-                        );
-                        if !id.is_empty() || !name.is_empty() {
-                            let call_id = if id.is_empty() {
-                                format!("tool_{idx}")
-                            } else {
-                                id
-                            };
-                            let f = CompactStreamFrame::ToolCallDelta {
-                                call_id,
-                                name: (!name.is_empty()).then_some(name),
-                                delta: String::new(),
-                            };
-                            on_frame(f.clone());
-                            self.frames.push(f);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            "content_block_delta" => {
-                let idx = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let Some(delta) = payload.get("delta") else {
-                    return Ok(());
-                };
-                match delta.get("type").and_then(Value::as_str).unwrap_or("") {
-                    "text_delta" => {
-                        if let Some(t) = delta.get("text").and_then(Value::as_str) {
-                            if !t.is_empty() {
-                                let entry = self
-                                    .blocks
-                                    .entry(idx)
-                                    .or_insert_with(|| AnthropicBlockAcc::Text(String::new()));
-                                if let AnthropicBlockAcc::Text(buf) = entry {
-                                    buf.push_str(t);
-                                }
-                                let f = CompactStreamFrame::TextDelta {
-                                    text: t.to_string(),
-                                };
-                                on_frame(f.clone());
-                                self.frames.push(f);
-                            }
-                        }
-                    }
-                    "thinking_delta" => {
-                        if let Some(t) = delta.get("thinking").and_then(Value::as_str) {
-                            if !t.is_empty() {
-                                let entry = self.blocks.entry(idx).or_insert_with(|| {
-                                    AnthropicBlockAcc::Thinking {
-                                        text: String::new(),
-                                        signature: String::new(),
-                                        redacted: false,
-                                    }
-                                });
-                                if let AnthropicBlockAcc::Thinking { text, .. } = entry {
-                                    text.push_str(t);
-                                }
-                                let f = CompactStreamFrame::ThinkingDelta {
-                                    text: t.to_string(),
-                                };
-                                on_frame(f.clone());
-                                self.frames.push(f);
-                            }
-                        }
-                    }
-                    "signature_delta" => {
-                        if let Some(sig) = delta.get("signature").and_then(Value::as_str) {
-                            if !sig.is_empty() {
-                                let entry = self.blocks.entry(idx).or_insert_with(|| {
-                                    AnthropicBlockAcc::Thinking {
-                                        text: String::new(),
-                                        signature: String::new(),
-                                        redacted: false,
-                                    }
-                                });
-                                if let AnthropicBlockAcc::Thinking { signature, .. } = entry {
-                                    signature.push_str(sig);
-                                }
-                            }
-                        }
-                    }
-                    "input_json_delta" => {
-                        if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
-                            if !partial.is_empty() {
-                                let entry = self.blocks.entry(idx).or_insert_with(|| {
-                                    AnthropicBlockAcc::ToolUse(AnthropicToolAcc::default())
-                                });
-                                if let AnthropicBlockAcc::ToolUse(acc) = entry {
-                                    acc.arguments.push_str(partial);
-                                    let call_id = if acc.id.is_empty() {
-                                        format!("tool_{idx}")
-                                    } else {
-                                        acc.id.clone()
-                                    };
-                                    let f = CompactStreamFrame::ToolCallDelta {
-                                        call_id,
-                                        name: (!acc.name.is_empty()).then(|| acc.name.clone()),
-                                        delta: partial.to_string(),
-                                    };
-                                    on_frame(f.clone());
-                                    self.frames.push(f);
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            "message_delta" => {
-                if let Some(reason) = payload
-                    .get("delta")
-                    .and_then(|d| d.get("stop_reason"))
-                    .and_then(Value::as_str)
-                {
-                    self.stop_reason = Some(match reason {
-                        "end_turn" | "stop_sequence" => StopReason::EndTurn,
-                        "tool_use" => StopReason::ToolUse,
-                        "max_tokens" => StopReason::MaxTokens,
-                        "refusal" => StopReason::Refusal,
-                        _ => StopReason::EndTurn,
-                    });
-                }
-                if let Some(u) = payload.get("usage").and_then(Value::as_object) {
-                    self.apply_usage_object(u);
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    pub fn finalize(self, provider: &str, model: &str) -> CoreResult<ModelStepOutput> {
-        if let Some(err) = self.terminal_error {
-            return Err(err);
-        }
-        let mut content = Vec::new();
-        let mut tool_calls = Vec::new();
-        for (idx, block) in self.blocks {
-            match block {
-                AnthropicBlockAcc::Text(text) => {
-                    if !text.is_empty() {
-                        content.push(ContentBlock::Text { text });
-                    }
-                }
-                AnthropicBlockAcc::Thinking {
-                    text,
-                    signature,
-                    redacted,
-                } => {
-                    if redacted {
-                        if !text.is_empty() {
-                            content.push(ContentBlock::Thinking {
-                                text,
-                                signature: None,
-                                redacted: true,
-                            });
-                        }
-                    } else if !text.is_empty() || !signature.is_empty() {
-                        content.push(ContentBlock::Thinking {
-                            text,
-                            signature: (!signature.is_empty()).then_some(signature),
-                            redacted: false,
-                        });
-                    }
-                }
-                AnthropicBlockAcc::ToolUse(acc) => {
-                    tool_calls.push(ToolCallSpec {
-                        call_id: if acc.id.is_empty() {
-                            format!("toolu_{idx}")
-                        } else {
-                            acc.id
-                        },
-                        name: acc.name,
-                        raw_arguments: if acc.arguments.trim().is_empty() {
-                            "{}".to_string()
-                        } else {
-                            acc.arguments
-                        },
-                    });
-                }
-            }
-        }
-
-        if content.is_empty() && tool_calls.is_empty() {
-            return Err(empty_response_error(provider, model));
-        }
-
-        let stop_reason = self.stop_reason.or(Some(if tool_calls.is_empty() {
-            StopReason::EndTurn
-        } else {
-            StopReason::ToolUse
-        }));
-
-        Ok(ModelStepOutput {
-            content,
-            tool_calls,
-            stream: self.frames,
-            usage: self.saw_usage.then_some(self.usage),
-            stop_reason,
-        })
-    }
-}
-
 #[async_trait]
 impl SurfaceModelPort for AnthropicClient {
     async fn generate_step(
@@ -714,17 +364,21 @@ impl SurfaceModelPort for AnthropicClient {
         on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
         cancel: Option<&LoopCancellation>,
     ) -> CoreResult<ModelStepOutput> {
-        if cancel.is_some_and(LoopCancellation::is_cancelled) {
+        let bridged = bridge_cancellation(cancel);
+        if bridged.token.is_cancelled() {
             return Err(aborted_error());
         }
 
         let url = self.messages_url();
         let body = self.build_messages_request_body(request);
 
-        let (http, parsed) = ValidatedHttpClient::new(stream_policy(self.config.allow_loopback))
-            .prepare_streaming_url(&url)
-            .await
-            .map_err(|e| CoreError::Llm(e.to_string()))?;
+        let (http, parsed) = race_cancel(
+            &bridged.token,
+            ValidatedHttpClient::new(stream_policy(self.config.allow_loopback))
+                .prepare_streaming_url(&url),
+        )
+        .await?
+        .map_err(|e| CoreError::Llm(e.to_string()))?;
 
         let mut req_builder = http
             .post(parsed)
@@ -736,14 +390,13 @@ impl SurfaceModelPort for AnthropicClient {
             req_builder = req_builder.header(k, v);
         }
 
-        let resp = req_builder
-            .send()
-            .await
+        let resp = race_cancel(&bridged.token, req_builder.send())
+            .await?
             .map_err(|e| CoreError::Llm(format!("HTTP request failed: {e}")))?;
 
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
-            let err_body = read_error_snippet(resp).await;
+            let err_body = race_cancel(&bridged.token, read_error_snippet(resp)).await?;
             return Err(classify_http_error(status, &err_body));
         }
 
@@ -752,45 +405,34 @@ impl SurfaceModelPort for AnthropicClient {
         let mut stream = resp.bytes_stream();
         let idle_timeout = self.config.idle_timeout();
 
-        loop {
-            if cancel.is_some_and(LoopCancellation::is_cancelled) {
-                return Err(aborted_error());
-            }
-
-            let next_chunk = tokio::time::timeout(idle_timeout, stream.next())
-                .await
-                .map_err(|_| stream_idle_timeout_error(idle_timeout.as_secs()))?;
-
-            let Some(chunk_res) = next_chunk else {
-                break;
-            };
-            let chunk = chunk_res.map_err(|e| CoreError::Llm(format!("stream read error: {e}")))?;
-
+        while let Some(chunk) =
+            next_chunk_cancellable(&mut stream, idle_timeout, &bridged.token).await?
+        {
             for ev in parser.push(&chunk) {
+                if bridged.token.is_cancelled() {
+                    return Err(aborted_error());
+                }
                 dispatch_anthropic_sse(&mut acc, ev, on_frame)?;
             }
+        }
+
+        if bridged.token.is_cancelled() {
+            return Err(aborted_error());
         }
 
         for ev in parser.finish() {
             dispatch_anthropic_sse(&mut acc, ev, on_frame)?;
         }
 
-        acc.finalize(&request.header.provider, &request.header.model)
-    }
-}
-
-fn dispatch_anthropic_sse(
-    acc: &mut AnthropicStreamAccumulator,
-    ev: crate::sse::SseEvent,
-    on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
-) -> CoreResult<()> {
-    let data = ev.data.trim();
-    match serde_json::from_str::<Value>(data) {
-        Ok(payload) => acc.apply_event(ev.event.as_deref(), &payload, on_frame),
-        Err(_) if ev.event.as_deref().map(str::trim) == Some("error") => {
-            Err(classify_stream_error(None, data))
+        let mut out = acc.finalize(&request.header.provider, &request.header.model)?;
+        if request.header.model.trim().is_empty() && !self.config.default_model.trim().is_empty() {
+            out.resolved_route = Some(ResolvedModelRoute {
+                provider: request.header.provider.clone(),
+                model: self.config.default_model.clone(),
+                context_window: None,
+            });
         }
-        Err(_) => Ok(()),
+        Ok(out)
     }
 }
 

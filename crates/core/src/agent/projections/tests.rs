@@ -201,6 +201,7 @@ fn projection_preserves_tool_cards_and_usage_across_compaction() {
         &mut s,
         &store,
         &FixedSummary,
+        &crate::agent::compaction_seam::CharEstimateTokenMeter,
         CompactionRequest {
             id: "cmp-1",
             start_seq: a_seq,

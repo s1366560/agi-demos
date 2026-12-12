@@ -267,6 +267,14 @@ macro_rules! session_payloads {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestContext {
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FutureSessionPayload(Value);
 
@@ -297,6 +305,12 @@ session_payloads! {
     reason: HeaderReason,
     #[serde(default)]
     starts_series: bool,
+},
+"request_context" => RequestContext {
+    provider: String,
+    model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_window: Option<u64>,
 },
 "system_message" => SystemMessage {
     turn: u32,

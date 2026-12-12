@@ -407,6 +407,21 @@ impl SessionLog {
         })
     }
 
+    pub fn fold_request_context(&self) -> Option<RequestContext> {
+        self.events.iter().rev().find_map(|e| match &e.payload {
+            SessionEventPayload::RequestContext {
+                provider,
+                model,
+                context_window,
+            } => Some(RequestContext {
+                provider: provider.clone(),
+                model: model.clone(),
+                context_window: *context_window,
+            }),
+            _ => None,
+        })
+    }
+
     /// Project the effective workspace root from the latest durable
     /// `WorkspaceRootChanged` event in this session log, falling back to
     /// `header_workspace_root` when no event has been recorded yet.

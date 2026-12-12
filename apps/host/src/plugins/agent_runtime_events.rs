@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use agistack_api::contracts::{format_turn_end_reason, ServerWireFrame, SessionSnapshotDto};
+use agistack_core::agent::subagent::SubagentMode;
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_AUDIT_RECORD, TOPIC_AGENT_CMD_APPROVAL,
     TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND,
     TOPIC_AGENT_CMD_SNAPSHOT, TOPIC_AGENT_CMD_STEER, TOPIC_AGENT_SESSION_DISTILL,
-    TOPIC_AGENT_SESSION_EVENTS, TOPIC_AGENT_SUBAGENT_SPAWN, TOPIC_AGENT_TELEMETRY_SUMMARY,
+    TOPIC_AGENT_SESSION_EVENTS, TOPIC_AGENT_SUBAGENT_CANCEL, TOPIC_AGENT_SUBAGENT_LIST,
+    TOPIC_AGENT_SUBAGENT_SPAWN, TOPIC_AGENT_SUBAGENT_WAIT, TOPIC_AGENT_TELEMETRY_SUMMARY,
 };
-use agistack_harness::AuditRecordInput;
+use agistack_harness::{AuditRecordInput, SubagentSpawnRequest};
 use agistack_runtime::{RuntimeError, RuntimeResult, ScopedHostApi};
 use serde_json::{json, Value};
 
@@ -24,12 +26,10 @@ impl AgentRuntimePlugin {
     pub(super) fn register_event_handlers(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.events_handle(
                 TOPIC_AGENT_CMD_AUTHORIZE,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
-                    let tmap = Arc::clone(&tenants);
                     Box::pin(async move {
                         let sid = env
                             .payload
@@ -44,7 +44,6 @@ impl AgentRuntimePlugin {
                         let owner = if create_if_missing {
                             ensure_or_authorize_session(
                                 &rt,
-                                &tmap,
                                 sid,
                                 &env.tenant_id,
                                 env.caller_superadmin,
@@ -54,7 +53,6 @@ impl AgentRuntimePlugin {
                         } else {
                             authorize_existing_session(
                                 &rt,
-                                &tmap,
                                 sid,
                                 &env.tenant_id,
                                 env.caller_superadmin,
@@ -69,27 +67,19 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.events_handle(
                 TOPIC_AGENT_CMD_SNAPSHOT,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
-                    let tmap = Arc::clone(&tenants);
                     Box::pin(async move {
                         let sid = env
                             .payload
                             .get("session_id")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        authorize_existing_session(
-                            &rt,
-                            &tmap,
-                            sid,
-                            &env.tenant_id,
-                            env.caller_superadmin,
-                        )
-                        .await
-                        .map_err(|e| e.into_runtime_error())?;
+                        authorize_existing_session(&rt, sid, &env.tenant_id, env.caller_superadmin)
+                            .await
+                            .map_err(|e| e.into_runtime_error())?;
                         let snap = rt
                             .snapshot(sid)
                             .await
@@ -105,12 +95,10 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.events_handle(
                 TOPIC_AGENT_CMD_SEND,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
-                    let tmap = Arc::clone(&tenants);
                     Box::pin(async move {
                         let sid = env
                             .payload
@@ -125,7 +113,6 @@ impl AgentRuntimePlugin {
                         let owner_tenant = if require_existing {
                             authorize_existing_session(
                                 &rt,
-                                &tmap,
                                 sid,
                                 &env.tenant_id,
                                 env.caller_superadmin,
@@ -135,7 +122,6 @@ impl AgentRuntimePlugin {
                         } else {
                             ensure_or_authorize_session(
                                 &rt,
-                                &tmap,
                                 sid,
                                 &env.tenant_id,
                                 env.caller_superadmin,
@@ -183,12 +169,10 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.events_handle(
                 TOPIC_AGENT_CMD_STEER,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
-                    let tmap = Arc::clone(&tenants);
                     Box::pin(async move {
                         let sid = env
                             .payload
@@ -197,7 +181,6 @@ impl AgentRuntimePlugin {
                             .unwrap_or("");
                         let owner_tenant = authorize_existing_session(
                             &rt,
-                            &tmap,
                             sid,
                             &env.tenant_id,
                             env.caller_superadmin,
@@ -219,12 +202,10 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.events_handle(
                 TOPIC_AGENT_CMD_CANCEL,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
-                    let tmap = Arc::clone(&tenants);
                     Box::pin(async move {
                         let sid = env
                             .payload
@@ -233,7 +214,6 @@ impl AgentRuntimePlugin {
                             .unwrap_or("");
                         let owner_tenant = authorize_existing_session(
                             &rt,
-                            &tmap,
                             sid,
                             &env.tenant_id,
                             env.caller_superadmin,
@@ -248,12 +228,10 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.events_handle(
                 TOPIC_AGENT_CMD_APPROVAL,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
-                    let tmap = Arc::clone(&tenants);
                     Box::pin(async move {
                         let sid = env
                             .payload
@@ -262,7 +240,6 @@ impl AgentRuntimePlugin {
                             .unwrap_or("");
                         let owner_tenant = authorize_existing_session(
                             &rt,
-                            &tmap,
                             sid,
                             &env.tenant_id,
                             env.caller_superadmin,
@@ -300,12 +277,10 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.events_handle(
                 TOPIC_AGENT_SUBAGENT_SPAWN,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
-                    let tmap = Arc::clone(&tenants);
                     Box::pin(async move {
                         let parent = env
                             .payload
@@ -314,7 +289,6 @@ impl AgentRuntimePlugin {
                             .unwrap_or("");
                         let parent_tenant = authorize_existing_session(
                             &rt,
-                            &tmap,
                             parent,
                             &env.tenant_id,
                             env.caller_superadmin,
@@ -326,22 +300,191 @@ impl AgentRuntimePlugin {
                             .get("prompt")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        let preset = env.payload.get("preset_id").and_then(Value::as_str);
+                        let preset = env
+                            .payload
+                            .get("preset_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let role = env
+                            .payload
+                            .get("role")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let external_backend = env
+                            .payload
+                            .get("external_backend")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let mode = match env.payload.get("mode").and_then(Value::as_str) {
+                            Some("spawn") => SubagentMode::Spawn,
+                            Some("external") => SubagentMode::External,
+                            _ if external_backend
+                                .as_deref()
+                                .is_some_and(|b| !b.trim().is_empty()) =>
+                            {
+                                SubagentMode::External
+                            }
+                            _ => SubagentMode::Fork,
+                        };
+                        let wait = env
+                            .payload
+                            .get("wait")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let allowed_tools: Vec<String> = env
+                            .payload
+                            .get("allowed_tools")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let max_steps = env
+                            .payload
+                            .get("max_steps")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as u32;
+                        let writable_scopes: Vec<String> = env
+                            .payload
+                            .get("writable_scopes")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let parent_depth =
+                            rt.subagent_depth_for_tenant(parent, Some(&parent_tenant));
+                        let parent_cancel = rt
+                            .active_cancel_token_for_tenant(parent, &parent_tenant)
+                            .await;
+                        let req = SubagentSpawnRequest {
+                            parent_session_id: parent.to_string(),
+                            prompt: prompt.to_string(),
+                            preset_id: preset,
+                            role,
+                            mode,
+                            external_backend,
+                            wait,
+                            allowed_tools,
+                            max_steps,
+                            writable_scopes,
+                            next_depth: parent_depth.saturating_add(1),
+                            parent_cancel,
+                        };
                         let outcome = rt
-                            .spawn_subagent_turn_for_tenant(
-                                parent,
-                                &parent_tenant,
-                                prompt,
-                                preset,
-                                1,
+                            .spawn_subagent_managed(req, Some(&parent_tenant))
+                            .await
+                            .map_err(|e| map_tenant_write_runtime_error(&e))?;
+                        serde_json::to_value(&outcome)
+                            .map_err(|e| RuntimeError::Other(e.to_string()))
+                    })
+                }),
+            )?;
+        }
+        {
+            let h = Arc::clone(&self.harness);
+            host.events_handle(
+                TOPIC_AGENT_SUBAGENT_LIST,
+                Arc::new(move |env| {
+                    let rt = Arc::clone(&h);
+                    Box::pin(async move {
+                        let sid = env
+                            .payload
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let owner_tenant = authorize_existing_session(
+                            &rt,
+                            sid,
+                            &env.tenant_id,
+                            env.caller_superadmin,
+                        )
+                        .await
+                        .map_err(|e| e.into_runtime_error())?;
+                        let subagents = rt.list_subagents_for_tenant(sid, Some(&owner_tenant));
+                        Ok(json!({ "subagents": subagents }))
+                    })
+                }),
+            )?;
+        }
+        {
+            let h = Arc::clone(&self.harness);
+            host.events_handle(
+                TOPIC_AGENT_SUBAGENT_WAIT,
+                Arc::new(move |env| {
+                    let rt = Arc::clone(&h);
+                    Box::pin(async move {
+                        let sid = env
+                            .payload
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let owner_tenant = authorize_existing_session(
+                            &rt,
+                            sid,
+                            &env.tenant_id,
+                            env.caller_superadmin,
+                        )
+                        .await
+                        .map_err(|e| e.into_runtime_error())?;
+                        let target = env
+                            .payload
+                            .get("target")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let active_cancel =
+                            rt.active_cancel_token_for_tenant(sid, &owner_tenant).await;
+                        let settled = rt
+                            .wait_subagent_for_tenant(
+                                sid,
+                                target,
+                                active_cancel.as_ref(),
+                                Some(&owner_tenant),
                             )
                             .await
                             .map_err(|e| map_tenant_write_runtime_error(&e))?;
-                        if let Ok(mut guard) = tmap.write() {
-                            guard.insert(outcome.child_session_id.clone(), parent_tenant);
-                        }
-                        serde_json::to_value(&outcome)
+                        serde_json::to_value(&settled)
                             .map_err(|e| RuntimeError::Other(e.to_string()))
+                    })
+                }),
+            )?;
+        }
+        {
+            let h = Arc::clone(&self.harness);
+            host.events_handle(
+                TOPIC_AGENT_SUBAGENT_CANCEL,
+                Arc::new(move |env| {
+                    let rt = Arc::clone(&h);
+                    Box::pin(async move {
+                        let sid = env
+                            .payload
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let owner_tenant = authorize_existing_session(
+                            &rt,
+                            sid,
+                            &env.tenant_id,
+                            env.caller_superadmin,
+                        )
+                        .await
+                        .map_err(|e| e.into_runtime_error())?;
+                        let target = env
+                            .payload
+                            .get("target")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let cancelled = rt
+                            .cancel_subagent_for_tenant(sid, target, Some(&owner_tenant))
+                            .await
+                            .map_err(|e| map_tenant_write_runtime_error(&e))?;
+                        Ok(json!({ "cancelled": cancelled }))
                     })
                 }),
             )?;
@@ -470,27 +613,19 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.events_handle(
                 TOPIC_AGENT_SESSION_EVENTS,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
-                    let tmap = Arc::clone(&tenants);
                     Box::pin(async move {
                         let sid = env
                             .payload
                             .get("session_id")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        authorize_existing_session(
-                            &rt,
-                            &tmap,
-                            sid,
-                            &env.tenant_id,
-                            env.caller_superadmin,
-                        )
-                        .await
-                        .map_err(|e| e.into_runtime_error())?;
+                        authorize_existing_session(&rt, sid, &env.tenant_id, env.caller_superadmin)
+                            .await
+                            .map_err(|e| e.into_runtime_error())?;
                         let log = rt
                             .load_session(sid)
                             .await
@@ -502,12 +637,10 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            let tenants = Arc::clone(&self.session_tenants);
             host.events_handle(
                 TOPIC_AGENT_SESSION_DISTILL,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
-                    let tmap = Arc::clone(&tenants);
                     Box::pin(async move {
                         let sid = env
                             .payload
@@ -516,7 +649,6 @@ impl AgentRuntimePlugin {
                             .unwrap_or("");
                         let owner_tenant = authorize_existing_session(
                             &rt,
-                            &tmap,
                             sid,
                             &env.tenant_id,
                             env.caller_superadmin,
@@ -536,3 +668,7 @@ impl AgentRuntimePlugin {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "subagent_event_fencing_tests.rs"]
+mod subagent_event_fencing_tests;

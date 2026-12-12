@@ -1,0 +1,780 @@
+//! Single-turn execution setup, compaction recovery, static prompt seeding,
+//! and flush + checkpoint persistence on `HarnessRuntime`.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use agistack_core::agent::compaction::{
+    close_interrupted_compaction, open_compaction, CompactionRequest, CompactionSummarizerPort,
+};
+use agistack_core::agent::compaction_seam::{
+    CompactionLoopHook, CompactionSeam, ExtractiveCompactionSummarizer, PrefixReusingLlmSummarizer,
+    SyncedSessionJournal,
+};
+use agistack_core::agent::doom_loop::CostBudget;
+use agistack_core::agent::loop_driver::{
+    AgentLoopDriver, LoopCancellation, LoopTurnResult, ToolStepProvider, TurnRunOptions,
+};
+use agistack_core::agent::projections::enqueue_session_input;
+use agistack_core::agent::session::{
+    ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionEventPayload,
+    SessionHeader, SessionLog, SessionMetaUpdate, SessionPersistencePort, SurfaceOp,
+};
+use agistack_core::ports::{CoreError, CoreResult};
+use agistack_runtime::PrincipalContext;
+use uuid::Uuid;
+
+use crate::attachments::LocalImageOffloadAuthority;
+use crate::composite_tools::CompositeToolHost;
+use crate::event_bridge::session_tool_principal;
+use crate::preset::AgentPreset;
+use crate::runtime::actor_registry::{ActiveSpawnPolicy, SessionSlot};
+use crate::runtime::durable_inbox::{
+    PendingDurableAcks, PendingLaneMarks, PendingRequeueItems, TurnInboxRequeueGuard,
+};
+use crate::runtime::prompt_assembler::SystemPromptAssembler;
+use crate::runtime::step_hooks::{
+    merge_pending_approvals, BroadcastLoopHook, DynamicCompositeToolHost,
+    DynamicEventBusToolStepProvider,
+};
+use crate::runtime::subagent_storage::WeakHarnessSubagentRunner;
+use crate::runtime::HarnessRuntime;
+use crate::runtime_types::{HarnessEvent, SystemClock};
+use crate::session_ops::{normalize_tenant_id, TenantScopedPersistence};
+use crate::subagent_tools::{CoordinationTools, SubagentRunnerPort};
+
+pub(crate) struct TurnInput<'a> {
+    pub session_id: &'a str,
+    pub expected_tenant: Option<&'a str>,
+    pub prompt: &'a str,
+    pub enqueue_user_prompt: bool,
+    pub preset_id: Option<&'a str>,
+    pub attachment_ids: &'a [String],
+    pub depth: u32,
+    pub source: MessageSource,
+    pub allowed_tools_override: Option<Vec<String>>,
+    pub max_steps_override: Option<u32>,
+}
+
+pub(crate) struct FlushBroadcast<'a> {
+    pub session_id: &'a str,
+    pub already_persisted: usize,
+    pub already_broadcasted: usize,
+    pub expected_tenant: Option<&'a str>,
+    pub broadcast_tenant: Option<&'a str>,
+}
+
+struct FirstSurfaceInit<'a> {
+    session_id: &'a str,
+    verified_tenant: Option<&'a str>,
+    tool_principal: &'a PrincipalContext,
+    preset: &'a AgentPreset,
+    prompt: &'a str,
+    source: &'a MessageSource,
+    header_workspace_root: Option<&'a str>,
+    now_ms: u64,
+}
+
+impl HarnessRuntime {
+    pub(crate) async fn run_locked_turn(
+        &self,
+        req: TurnInput<'_>,
+        slot: &SessionSlot,
+        cancel: &LoopCancellation,
+    ) -> CoreResult<(CoreResult<LoopTurnResult>, bool)> {
+        let TurnInput {
+            session_id,
+            expected_tenant,
+            prompt,
+            enqueue_user_prompt,
+            preset_id,
+            attachment_ids,
+            depth,
+            source,
+            allowed_tools_override,
+            max_steps_override,
+        } = req;
+        let (verified_tenant, broadcast_tenant, header_workspace_root) =
+            if let Some(expected) = expected_tenant {
+                let hdr = self.verify_session_tenant(session_id, expected).await?;
+                let norm = normalize_tenant_id(expected);
+                (Some(norm.clone()), Some(norm), hdr.workspace_root)
+            } else {
+                let hdr = self.persistence.read_header(session_id).await?;
+                let tenant = hdr
+                    .as_ref()
+                    .map(|h| normalize_tenant_id(&h.tenant_id))
+                    .unwrap_or_else(|| "default".to_string());
+                let ws = hdr.and_then(|h| h.workspace_root);
+                (None, Some(tenant), ws)
+            };
+        let session_tenant_id = broadcast_tenant
+            .clone()
+            .unwrap_or_else(|| "default".to_string());
+        let tool_principal = session_tool_principal(&session_tenant_id, session_id);
+        let turn_persistence: Arc<dyn SessionPersistencePort> = match verified_tenant.as_deref() {
+            Some(tenant) => Arc::new(TenantScopedPersistence::new(
+                Arc::clone(&self.persistence),
+                tenant,
+            )),
+            None => Arc::clone(&self.persistence),
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let preset = preset_id
+            .and_then(|id| self.presets().get(id))
+            .or_else(|| self.presets().get(&self.config.default_preset_id))
+            .cloned()
+            .unwrap_or_else(AgentPreset::fallback_default);
+        let effective_max_spawn_depth = preset.max_spawn_depth.min(self.config.max_subagent_depth);
+        if let Ok(mut policy) = slot.active_spawn_policy.lock() {
+            *policy = Some(ActiveSpawnPolicy {
+                can_spawn: preset.can_spawn,
+                current_depth: depth,
+                max_spawn_depth: effective_max_spawn_depth,
+            });
+        }
+
+        let mut session = self.load_session(session_id).await?;
+        let effective_workspace_root: Option<String> = session
+            .fold_workspace_root(header_workspace_root.as_deref())
+            .map(str::to_string)
+            .or_else(|| {
+                self.default_workspace_root()
+                    .map(|p| p.to_string_lossy().into_owned())
+            });
+        self.fs_observations
+            .set_session_superadmin(session_id, tool_principal.is_platform_superadmin());
+        if let Some(ref ws) = effective_workspace_root {
+            self.fs_observations
+                .set_session_workspace(session_id, std::path::PathBuf::from(ws));
+        }
+
+        self.close_stale_compaction_if_open(
+            &mut session,
+            turn_persistence.as_ref(),
+            session_id,
+            now_ms,
+        )
+        .await;
+
+        let mut persisted_len = session.events().len();
+
+        if session.surface().nodes().is_empty() {
+            self.initialize_first_surface_turn(
+                &mut session,
+                FirstSurfaceInit {
+                    session_id,
+                    verified_tenant: verified_tenant.as_deref(),
+                    tool_principal: &tool_principal,
+                    preset: &preset,
+                    prompt,
+                    source: &source,
+                    header_workspace_root: header_workspace_root.as_deref(),
+                    now_ms,
+                },
+            )
+            .await?;
+        }
+
+        let pending_durable_acks = Arc::new(PendingDurableAcks::new());
+        let pending_lane_marks = Arc::new(PendingLaneMarks::new());
+        let pending_requeue = Arc::new(PendingRequeueItems::new());
+        let mut requeue_guard =
+            TurnInboxRequeueGuard::new(Arc::clone(&slot.inbox), Arc::clone(&pending_requeue));
+        let mut pre_iter = slot
+            .inbox
+            .drain_all_for_tenant(broadcast_tenant.as_deref())
+            .into_iter();
+        while let Some(item) = pre_iter.next() {
+            let cloned = item.clone();
+            if let Err(err) = enqueue_session_input(&mut session, item.target, item.input, now_ms) {
+                pending_requeue.record(usize::MAX, cloned);
+                for rem in pre_iter {
+                    pending_requeue.record(usize::MAX, rem);
+                }
+                return Err(err);
+            }
+            let threshold = session.events().len();
+            pending_lane_marks.record(threshold, item.target, item.seq);
+            if let Some(key) = item.durable_key {
+                pending_durable_acks.record(threshold, key);
+            }
+            pending_requeue.record(threshold, cloned);
+        }
+
+        if enqueue_user_prompt {
+            let user_blocks = self.build_user_content_blocks(session_id, prompt, attachment_ids)?;
+            enqueue_session_input(
+                &mut session,
+                InboxTarget::NextTurn,
+                QueuedInput {
+                    message_id: format!("msg-{}", Uuid::new_v4()),
+                    content: user_blocks,
+                    source,
+                },
+                now_ms,
+            )?;
+        }
+
+        let turn = session
+            .iter_events()
+            .filter_map(|e| match e.payload {
+                SessionEventPayload::TurnStart { turn } => Some(turn),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+            + 1;
+
+        let spawner: Option<Arc<dyn SubagentRunnerPort>> = if self.event_bus.is_some() {
+            None
+        } else {
+            self.self_weak
+                .read()
+                .ok()
+                .filter(|w| w.strong_count() > 0)
+                .map(|w| {
+                    Arc::new(WeakHarnessSubagentRunner {
+                        runtime: w.clone(),
+                        expected_tenant: verified_tenant.clone(),
+                    }) as Arc<dyn SubagentRunnerPort>
+                })
+        };
+
+        let coordination = Arc::new(CoordinationTools::new(
+            session_id,
+            &session,
+            preset.can_spawn,
+            depth,
+            effective_max_spawn_depth,
+            spawner,
+        ));
+
+        let allowed_patterns = allowed_tools_override
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| preset.allowed_tools.clone());
+
+        let initial_composite = Arc::new(
+            CompositeToolHost::new(session_id, session.clone(), Arc::clone(&self.pipeline))
+                .with_allowed_patterns(allowed_patterns.clone()),
+        );
+        let host_slot = Arc::new(DynamicCompositeToolHost::new(initial_composite, None));
+        let tool_step_provider = DynamicEventBusToolStepProvider {
+            session_id: session_id.to_string(),
+            session_tenant_id,
+            tool_principal: tool_principal.clone(),
+            effective_workspace_root,
+            can_spawn_subagents: preset.can_spawn && depth < effective_max_spawn_depth,
+            allowed_patterns,
+            concurrency_safe_tools: self.config.concurrency_safe_tools.clone(),
+            event_bus: self.event_bus.clone(),
+            persistence: Arc::clone(&self.persistence),
+            pipeline: Arc::clone(&self.pipeline),
+            spill: self.spill.clone(),
+            ptc: self.ptc.clone(),
+            fs_observations: self.fs_observations.clone(),
+            coordination: Arc::clone(&coordination),
+            static_providers: self.tool_providers.clone(),
+            dynamic_providers: Arc::clone(&self.dynamic_tool_providers),
+            host_slot: Arc::clone(&host_slot),
+        };
+        let initial_step = tool_step_provider
+            .resolve_tool_step(&session, turn, 1)
+            .await?;
+
+        let current_model = self.active_model();
+        let (current_provider, current_default_model) = self.current_provider_model();
+        let current_supervisor = self.supervisor.get().as_ref().clone();
+        let current_use_llm_compaction = *self.use_llm_compaction.get();
+        let current_context_window = self.model_context_window();
+
+        let model_name = if preset.model == "inherit" || preset.model.trim().is_empty() {
+            current_default_model
+        } else {
+            preset.model.clone()
+        };
+
+        let header = EpochHeader {
+            provider: current_provider,
+            model: model_name,
+            reasoning_effort: None,
+            max_tokens: preset.max_tokens,
+            tool_names: initial_step.tool_names(),
+        };
+
+        let summarizer: Arc<dyn CompactionSummarizerPort> = if current_use_llm_compaction {
+            Arc::new(PrefixReusingLlmSummarizer {
+                model: Arc::clone(&current_model),
+                header: header.clone(),
+                tools: initial_step.definitions(),
+            })
+        } else {
+            Arc::new(ExtractiveCompactionSummarizer)
+        };
+
+        let image_authority = self.attachments.as_ref().map(|store| {
+            Arc::new(LocalImageOffloadAuthority::new(Arc::clone(store)))
+                as Arc<dyn agistack_core::agent::image_offload::ImageOffloadAuthority>
+        });
+
+        let compaction_seam = Arc::new(CompactionSeam {
+            policy: self.compaction_policy(),
+            meter: Arc::clone(&slot.token_meter)
+                as Arc<dyn agistack_core::agent::compaction_seam::TokenMeterPort>,
+            summarizer,
+            spills: self.spill.clone(),
+            image_authority,
+            provider: header.provider.clone(),
+            model: header.model.clone(),
+            generation_digest: "harness-v2".into(),
+        });
+
+        let journal = SyncedSessionJournal::new(Arc::clone(&turn_persistence), persisted_len);
+        requeue_guard.attach_journal(journal.clone());
+        let broadcasted_len = Arc::new(AtomicUsize::new(persisted_len));
+        let broadcast_hook = BroadcastLoopHook {
+            session_id: session_id.to_string(),
+            tenant_id: broadcast_tenant.clone(),
+            tool_principal,
+            tx: self.events_tx.clone(),
+            journal: journal.clone(),
+            broadcasted_len: Arc::clone(&broadcasted_len),
+            event_bus: self.event_bus.clone(),
+            inbox: Arc::clone(&slot.inbox),
+            inbox_state_tx: slot.inbox_state_tx.clone(),
+            pending_lane_marks: Arc::clone(&pending_lane_marks),
+            durable_inbox: self.durable_inbox.clone(),
+            pending_durable_acks: Arc::clone(&pending_durable_acks),
+            pending_requeue: Arc::clone(&pending_requeue),
+            projections: Arc::clone(&slot.projections),
+            projection_checkpoints: self.projection_checkpoints.clone(),
+            approvals: self.approvals.clone(),
+            host_slot: Arc::clone(&host_slot),
+            coordination: Arc::clone(&coordination),
+        };
+        let policy_cell = Arc::clone(&self.compaction_policy);
+        let hook = CompactionLoopHook::new(
+            broadcast_hook,
+            compaction_seam,
+            journal.clone(),
+            Arc::new(SystemClock),
+        )
+        .with_live_policy(Arc::new(move || policy_cell.get().as_ref().clone()));
+
+        let max_steps = max_steps_override
+            .filter(|&m| m > 0)
+            .map_or(preset.max_iterations, |m| preset.max_iterations.min(m))
+            .min(self.config.max_steps_per_turn);
+
+        let driver = AgentLoopDriver {
+            model: current_model.as_ref(),
+            tools: host_slot.as_ref(),
+            pipeline: self.pipeline.as_ref(),
+            spill: self.spill.as_deref(),
+            hooks: &hook,
+            clock: &SystemClock,
+            supervisor: current_supervisor.as_deref(),
+            max_steps_per_turn: max_steps,
+        };
+
+        let budget = CostBudget::rounds(max_steps as u64);
+        let turn_res = driver
+            .run_turn_with_options(
+                &mut session,
+                TurnRunOptions {
+                    turn,
+                    header: &header,
+                    tool_step_provider: &tool_step_provider,
+                    budget,
+                    cancel: Some(cancel),
+                    max_parallel_tool_calls: self.config.max_parallel_tool_calls,
+                    generation_digest: "harness-v2",
+                    context_window: current_context_window,
+                },
+            )
+            .await;
+
+        // CRITICAL DEKKER ORDERING: mark `turn_running = false` BEFORE draining `slot.inbox`
+        // while still holding `slot.lock`. Any steer observing `turn_running == true` pushed
+        // before this drain; any steer observing `turn_running == false` waits for its
+        // per-(tenant, target) lane watermark to commit or for lock release.
+        slot.set_turn_running(false);
+        std::sync::atomic::fence(Ordering::SeqCst);
+
+        let active_tenant = broadcast_tenant.as_deref().unwrap_or("default");
+        let mut post_turn_next_step = false;
+        let mut flushed_first = false;
+        loop {
+            let stragglers = slot.inbox.drain_all_for_tenant(broadcast_tenant.as_deref());
+            let mut straggler_next_step = false;
+            let mut straggler_keys: Vec<String> = Vec::new();
+            let mut straggler_lanes: Vec<(InboxTarget, u64)> = Vec::new();
+            if !stragglers.is_empty() {
+                let end_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                for item in &stragglers {
+                    if enqueue_session_input(&mut session, item.target, item.input.clone(), end_ms)
+                        .is_ok()
+                    {
+                        if item.target == InboxTarget::NextStep {
+                            straggler_next_step = true;
+                        }
+                        straggler_lanes.push((item.target, item.seq));
+                        if let Some(key) = &item.durable_key {
+                            straggler_keys.push(key.clone());
+                        }
+                    }
+                }
+            } else if flushed_first {
+                break;
+            }
+
+            let already_persisted = if !flushed_first {
+                journal.persisted_len()
+            } else {
+                persisted_len
+            };
+            let already_broadcasted = broadcasted_len.load(Ordering::SeqCst);
+            if let Err(err) = self
+                .flush_and_broadcast(
+                    slot,
+                    &session,
+                    FlushBroadcast {
+                        session_id,
+                        already_persisted,
+                        already_broadcasted,
+                        expected_tenant: verified_tenant.as_deref(),
+                        broadcast_tenant: broadcast_tenant.as_deref(),
+                    },
+                )
+                .await
+            {
+                if !flushed_first {
+                    let committed = journal.persisted_len();
+                    pending_requeue.discard_ready(committed);
+                    if !stragglers.is_empty() {
+                        slot.inbox.requeue_front(stragglers);
+                    }
+                    let ready_keys = pending_durable_acks.take_ready(committed);
+                    self.ack_durable_inbox_keys(&ready_keys).await;
+                    let ready_lanes = pending_lane_marks.take_ready(committed);
+                    slot.mark_lanes_flushed(active_tenant, &ready_lanes);
+                    return Err(err);
+                }
+                if !stragglers.is_empty() {
+                    slot.inbox.requeue_front(stragglers);
+                }
+                tracing::warn!(
+                    session_id = %session_id,
+                    error = %err,
+                    "post-turn straggler flush failed after turn commit; requeued stragglers"
+                );
+                break;
+            }
+            persisted_len = session.events().len();
+            broadcasted_len.store(persisted_len, Ordering::SeqCst);
+            pending_requeue.discard_ready(persisted_len);
+            post_turn_next_step |= straggler_next_step;
+            let mut ready_keys = pending_durable_acks.take_ready(persisted_len);
+            ready_keys.extend(straggler_keys);
+            self.ack_durable_inbox_keys(&ready_keys).await;
+            let mut ready_lanes = pending_lane_marks.take_ready(persisted_len);
+            ready_lanes.extend(straggler_lanes);
+            slot.mark_lanes_flushed(active_tenant, &ready_lanes);
+            flushed_first = true;
+            if !slot.inbox.has_items_for_tenant(broadcast_tenant.as_deref()) {
+                break;
+            }
+        }
+
+        requeue_guard.disarm();
+        Ok((turn_res, post_turn_next_step))
+    }
+
+    async fn close_stale_compaction_if_open(
+        &self,
+        session: &mut SessionLog,
+        persistence: &dyn SessionPersistencePort,
+        session_id: &str,
+        now_ms: u64,
+    ) {
+        let Some(open_id) = open_compaction(session).map(str::to_owned) else {
+            return;
+        };
+        let open_meta = session.iter_events().rev().find_map(|ev| {
+            if let SessionEventPayload::CompactionStart {
+                compaction_id,
+                turn,
+            } = &ev.payload
+            {
+                if compaction_id == &open_id {
+                    return Some((*turn, ev.generation_digest.clone()));
+                }
+            }
+            None
+        });
+        if let Some((start_turn, gen_digest)) = open_meta {
+            let (provider, model) = self.current_provider_model();
+            let req = CompactionRequest {
+                id: &open_id,
+                start_seq: 0,
+                end_seq: 0,
+                turn: start_turn,
+                timestamp_ms: now_ms,
+                provider: &provider,
+                model: &model,
+                generation_digest: &gen_digest,
+            };
+            if let Err(err) = close_interrupted_compaction(session, persistence, req).await {
+                tracing::warn!(
+                    session_id = %session_id,
+                    compaction_id = %open_id,
+                    error = %err,
+                    "failed to close interrupted compaction marker"
+                );
+            }
+        }
+    }
+
+    async fn initialize_first_surface_turn(
+        &self,
+        session: &mut SessionLog,
+        init: FirstSurfaceInit<'_>,
+    ) -> CoreResult<()> {
+        let FirstSurfaceInit {
+            session_id,
+            verified_tenant,
+            tool_principal,
+            preset,
+            prompt,
+            source,
+            header_workspace_root,
+            now_ms,
+        } = init;
+        let static_prompt = SystemPromptAssembler::assemble_static_prompt(
+            self.event_bus.as_ref(),
+            session_id,
+            tool_principal,
+            preset,
+        )
+        .await;
+        let auto_title = if matches!(source, MessageSource::User) && !prompt.trim().is_empty() {
+            Some(prompt.trim().chars().take(80).collect())
+        } else {
+            None
+        };
+        if let Some(expected) = verified_tenant {
+            let hdr = self.verify_session_tenant(session_id, expected).await?;
+            let title_to_set = if hdr
+                .title
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|t| !t.is_empty())
+            {
+                None
+            } else {
+                auto_title
+            };
+            let updated = self
+                .persistence
+                .update_session_meta_for_tenant(
+                    session_id,
+                    expected,
+                    &SessionMetaUpdate {
+                        title: title_to_set,
+                        workspace_root: None,
+                        pinned: None,
+                        archived: None,
+                    },
+                    now_ms,
+                )
+                .await?;
+            if !updated {
+                let _ = self.verify_session_tenant(session_id, expected).await?;
+                return Err(CoreError::Storage(format!(
+                    "session '{session_id}' was deleted"
+                )));
+            }
+        } else {
+            let existing = self
+                .persistence
+                .read_header(session_id)
+                .await
+                .ok()
+                .flatten();
+            let title = existing
+                .as_ref()
+                .and_then(|h| h.title.clone())
+                .filter(|t| !t.trim().is_empty())
+                .or(auto_title);
+            let existing_tenant = existing
+                .as_ref()
+                .map(|h| h.tenant_id.trim())
+                .filter(|t| !t.is_empty())
+                .unwrap_or("default")
+                .to_string();
+            let _ = self
+                .persistence
+                .write_header(&SessionHeader {
+                    session_id: session_id.to_string(),
+                    tenant_id: existing_tenant,
+                    format_version: 3,
+                    parent_session_id: existing.as_ref().and_then(|h| h.parent_session_id.clone()),
+                    inherited_event_count: existing.as_ref().map_or(0, |h| h.inherited_event_count),
+                    agent_preset: Some(preset.id.clone()),
+                    title,
+                    workspace_root: existing.as_ref().and_then(|h| h.workspace_root.clone()),
+                    pinned: existing.as_ref().is_some_and(|h| h.pinned),
+                    archived: existing.as_ref().is_some_and(|h| h.archived),
+                    created_at_ms: existing.as_ref().map_or(now_ms, |h| h.created_at_ms),
+                    updated_at_ms: now_ms,
+                })
+                .await;
+        }
+        if !static_prompt.trim().is_empty() {
+            session.append(
+                SessionEventPayload::SystemMessage {
+                    turn: 0,
+                    step: 0,
+                    content: vec![ContentBlock::Text {
+                        text: static_prompt,
+                    }],
+                    source_id: preset.id.clone(),
+                    reset: false,
+                },
+                now_ms,
+                Some(SurfaceOp::Append),
+                vec![],
+                "harness-v2",
+                false,
+            )?;
+        }
+        if let Some(ws) = header_workspace_root
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if session.fold_workspace_root(None).is_none() {
+                session.append(
+                    SessionEventPayload::WorkspaceRootChanged {
+                        workspace_root: ws.to_string(),
+                    },
+                    now_ms,
+                    None,
+                    vec![],
+                    "harness-v2",
+                    false,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn build_user_content_blocks(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        attachment_ids: &[String],
+    ) -> CoreResult<Vec<ContentBlock>> {
+        let mut user_blocks = Vec::new();
+        if !prompt.is_empty() || attachment_ids.is_empty() {
+            user_blocks.push(ContentBlock::Text {
+                text: prompt.to_string(),
+            });
+        }
+        if let Some(store) = &self.attachments {
+            for att_id in attachment_ids {
+                if let Some((meta, bytes)) = store.read_bytes(att_id)? {
+                    if meta.session_id != session_id {
+                        continue;
+                    }
+                    if meta.mime_type.starts_with("image/") {
+                        user_blocks.push(ContentBlock::ImageRef {
+                            media_id: meta.id,
+                            mime_type: meta.mime_type,
+                            offloaded: false,
+                        });
+                    } else if let Ok(text) = std::str::from_utf8(&bytes) {
+                        let preview: String = text.chars().take(16_384).collect();
+                        user_blocks.push(ContentBlock::Text {
+                            text: format!(
+                                "[Attachment {} ({}, {} bytes)]\n{}",
+                                meta.filename, meta.mime_type, meta.byte_size, preview
+                            ),
+                        });
+                    } else {
+                        user_blocks.push(ContentBlock::Text {
+                            text: format!(
+                                "[Binary Attachment {} ({}, {} bytes, id={})]",
+                                meta.filename, meta.mime_type, meta.byte_size, meta.id
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(user_blocks)
+    }
+
+    pub(crate) async fn flush_and_broadcast(
+        &self,
+        slot: &SessionSlot,
+        session: &SessionLog,
+        ctx: FlushBroadcast<'_>,
+    ) -> CoreResult<()> {
+        let events = session.events();
+        if ctx.already_persisted < events.len() {
+            let delta = &events[ctx.already_persisted..];
+            if let Some(expected) = ctx.expected_tenant {
+                self.persistence
+                    .append_events_for_tenant(ctx.session_id, expected, delta)
+                    .await?;
+            } else {
+                self.persistence
+                    .append_events(ctx.session_id, delta)
+                    .await?;
+            }
+        } else if let Some(expected) = ctx.expected_tenant {
+            let _ = self.verify_session_tenant(ctx.session_id, expected).await?;
+        }
+        let stamped_tenant = ctx
+            .expected_tenant
+            .map(normalize_tenant_id)
+            .or_else(|| ctx.broadcast_tenant.map(normalize_tenant_id));
+        if ctx.already_broadcasted < events.len() {
+            for ev in &events[ctx.already_broadcasted..] {
+                let _ = self.events_tx.send(HarnessEvent::SessionEvent {
+                    session_id: ctx.session_id.to_string(),
+                    tenant_id: stamped_tenant.clone(),
+                    event: ev.clone(),
+                });
+            }
+        }
+        let (snap_res, cp_opt) = {
+            let mut reg = slot.projections.lock().await;
+            let snap = reg.snapshot(session);
+            let cp = if self.projection_checkpoints.is_some() && !events.is_empty() {
+                reg.checkpoint_cached(ctx.session_id)
+            } else {
+                None
+            };
+            (snap, cp)
+        };
+        if let (Some(cp_store), Some(cp)) = (&self.projection_checkpoints, cp_opt) {
+            if let Err(err) = cp_store.save_projection_checkpoint(&cp).await {
+                tracing::warn!(
+                    session_id = %ctx.session_id,
+                    error = %err,
+                    "failed to persist projection checkpoint after turn"
+                );
+            }
+        }
+        if let Ok(mut snap) = snap_res {
+            merge_pending_approvals(&self.approvals, ctx.session_id, &mut snap);
+            let _ = self.events_tx.send(HarnessEvent::Projection {
+                session_id: ctx.session_id.to_string(),
+                tenant_id: stamped_tenant,
+                snapshot: snap,
+            });
+        }
+        Ok(())
+    }
+}

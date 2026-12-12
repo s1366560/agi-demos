@@ -27,9 +27,11 @@ use agistack_api::{build_router, ApiState};
 use agistack_core::agent::session::SessionPersistencePort;
 use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
-use agistack_core::ports::{GraphStore, MemoryRepository};
+use agistack_core::ports::{GraphStore, MemoryRepository, ProjectionCheckpointPort};
 use agistack_harness::acp::run_acp_stdio;
-use agistack_harness::{HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog};
+use agistack_harness::{
+    DurableInboxPort, HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog,
+};
 use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
 use agistack_plugins::{PluginBootstrapOptions, PluginManager};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
@@ -54,15 +56,17 @@ use crate::wiring::{
     build_local_embedder, build_model_from_settings_with_catalog, llm_allow_loopback_for_profile,
     load_runtime_profile, maybe_connect_neo4j, resolve_initial_model_with_catalog,
     InitialModelSelection, ModelBuildContext, SqliteAttachmentAdapter, SqliteAuditAdapter,
-    SqliteScheduleAdapter, SqliteStateAdapter,
+    SqliteDurableInboxAdapter, SqliteScheduleAdapter, SqliteStateAdapter,
 };
 
-type StorageBundle = (
-    Arc<dyn SessionPersistencePort>,
-    Arc<dyn MemoryRepository>,
-    Arc<dyn GraphStore>,
-    Arc<dyn SpillStorePort>,
-);
+struct StorageBundle {
+    sessions: Arc<dyn SessionPersistencePort>,
+    memories: Arc<dyn MemoryRepository>,
+    graph: Arc<dyn GraphStore>,
+    spills: Arc<dyn SpillStorePort>,
+    projection_checkpoints: Option<Arc<dyn ProjectionCheckpointPort>>,
+    durable_inbox: Option<Arc<dyn DurableInboxPort>>,
+}
 
 const BUILTIN_PRESETS_YAML: &str = include_str!("../../../profiles/presets/builtins.yaml");
 
@@ -93,7 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .map(Arc::new);
 
-    let (sessions, memories, graph, spills) = open_storage(&cli, &sqlite).await?;
+    let storage = open_storage(&cli, &sqlite).await?;
 
     // 2. Construct Pure Zero-Privilege HostKernel and attach scoped Host Ports.
     let kernel = HostKernel::new(cli.profile.as_str());
@@ -280,41 +284,68 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         concurrency_safe_tools: safe_tools,
         use_llm_compaction_summarizer: enable_llm_intel,
         default_workspace_root: Some(cli.workspace.clone()),
+        ..HarnessConfig::default()
     };
 
     let is_cloud_profile = cli.profile == HostProfile::Cloud;
-    let mut builder =
-        HarnessRuntime::new(harness_cfg, Arc::clone(&sessions), Arc::clone(&model_port))
-            .with_event_bus(kernel.events().clone(), true)
-            .with_fs_factory(Arc::new(|ws| {
-                Arc::new(agistack_tools_builtin::LocalFileSystemAdapter::new(ws))
-            }))
-            .with_workspace_validator(Arc::new(move |ws, default_ws, is_superadmin| {
-                crate::plugins::dev_workspace_auth::authorize_workspace_root_for_execution(
-                    ws,
-                    default_ws,
-                    is_cloud_profile,
-                    is_superadmin,
-                )
-            }))
-            .with_spill(spills)
-            .with_attachments(local_attachments)
-            .with_audit_persistence(Arc::new(SqliteAuditAdapter(state_store.clone())))?
-            .with_pipeline(Arc::new(pipeline))
-            .with_presets(presets);
+    let mut builder = HarnessRuntime::new(
+        harness_cfg,
+        Arc::clone(&storage.sessions),
+        Arc::clone(&model_port),
+    )
+    .with_event_bus(kernel.events().clone())
+    .with_fs_factory(Arc::new(|ws| {
+        Arc::new(agistack_tools_builtin::LocalFileSystemAdapter::new(ws))
+    }))
+    .with_workspace_validator(Arc::new(move |ws, default_ws, is_superadmin| {
+        crate::plugins::dev_workspace_auth::authorize_workspace_root_for_execution(
+            ws,
+            default_ws,
+            is_cloud_profile,
+            is_superadmin,
+        )
+    }))
+    .with_spill(storage.spills)
+    .with_attachments(local_attachments)
+    .with_audit_persistence(Arc::new(SqliteAuditAdapter(state_store.clone())))?
+    .with_pipeline(Arc::new(pipeline))
+    .with_presets(presets);
+    if let Some(checkpoints) = storage.projection_checkpoints {
+        builder = builder.with_projection_checkpoints(checkpoints);
+    }
+    if let Some(durable_inbox) = storage.durable_inbox {
+        builder = builder.with_durable_inbox(durable_inbox);
+    }
     if profile_cfg.harness.ptc_enabled {
         builder = builder.with_ptc(
             Arc::clone(&ptc_runtime) as Arc<dyn agistack_core::agent::ptc::PtcRuntimePort>
         );
     }
     let harness = builder.into_arc();
-    if enable_llm_intel {
-        harness.rebind_model(
+    let boot_context_limit = boot_catalog
+        .provider(&provider_name)
+        .and_then(|p| p.models.get(&model_name))
+        .map(|m| m.context_limit())
+        .filter(|&n| n > 0);
+    if enable_llm_intel || boot_context_limit.is_some() {
+        harness.rebind_model_with_context_limit(
             provider_name.clone(),
             model_name.clone(),
             Arc::clone(&model_port),
-            true,
+            enable_llm_intel,
+            boot_context_limit,
         );
+    }
+    match harness.recover_durable_inbox().await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(
+            recovered_steers = n,
+            "recovered pending durable steers into session logs on startup"
+        ),
+        Err(err) => tracing::warn!(
+            error = %err,
+            "failed to recover pending durable steers on startup"
+        ),
     }
 
     // 5. Initialize unified Zero-Privilege PluginManager and bootstrap profile plugin stack.
@@ -334,8 +365,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             model_slot,
             models_registry,
             builtin_tools,
-            memories,
-            graph,
+            memories: storage.memories,
+            graph: storage.graph,
             vectors: Some(Arc::new(sqlite.vectors())),
             embedder: Some(build_local_embedder(llm_allow_loopback)),
             vault,
@@ -479,6 +510,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn pg_database_url(profile: HostProfile, database_url_env: Option<&str>) -> Option<&str> {
+    (profile == HostProfile::Cloud)
+        .then_some(database_url_env)
+        .flatten()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+}
+
 async fn open_storage(
     cli: &HostCli,
     sqlite: &SqliteStore,
@@ -490,24 +529,27 @@ async fn open_storage(
     } else {
         Arc::new(sqlite.graph())
     };
-    if cli.profile == HostProfile::Cloud {
-        if let Ok(db_url) = std::env::var("DATABASE_URL") {
-            let pg = PgStore::connect(&db_url, 16).await?;
-            pg.migrate().await?;
-            return Ok((
-                Arc::new(pg.sessions("default", "default")),
-                Arc::new(pg.memories("default")),
-                graph_store,
-                Arc::new(sqlite.spills()),
-            ));
-        }
+    let db_url_env = std::env::var("DATABASE_URL").ok();
+    if let Some(db_url) = pg_database_url(cli.profile, db_url_env.as_deref()) {
+        let pg = PgStore::connect(db_url, 16).await?;
+        pg.migrate().await?;
+        return Ok(StorageBundle {
+            sessions: Arc::new(pg.sessions("default", "default")),
+            memories: Arc::new(pg.memories("default")),
+            graph: graph_store,
+            spills: Arc::new(sqlite.spills()),
+            projection_checkpoints: None,
+            durable_inbox: None,
+        });
     }
-    Ok((
-        Arc::new(sqlite.sessions()),
-        Arc::new(sqlite.memories()),
-        graph_store,
-        Arc::new(sqlite.spills()),
-    ))
+    Ok(StorageBundle {
+        sessions: Arc::new(sqlite.sessions()),
+        memories: Arc::new(sqlite.memories()),
+        graph: graph_store,
+        spills: Arc::new(sqlite.spills()),
+        projection_checkpoints: Some(Arc::new(sqlite.projection_checkpoints())),
+        durable_inbox: Some(Arc::new(SqliteDurableInboxAdapter(sqlite.state()))),
+    })
 }
 
 async fn shutdown_signal() {
@@ -655,95 +697,5 @@ fn resolve_cloud_auth_policy(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cloud_auth_policy_enforces_unconditional_auth_and_strong_secret() {
-        assert!(resolve_cloud_auth_policy(None, None).is_err());
-        assert!(resolve_cloud_auth_policy(None, Some("short-secret")).is_err());
-        assert!(
-            resolve_cloud_auth_policy(None, Some("agistack-dev-signing-secret-change-me")).is_err()
-        );
-        // Whitespace-only 32-space secret, internal-whitespace-padded secret, and
-        // whitespace-padded default dev secret MUST fail closed.
-        assert!(resolve_cloud_auth_policy(None, Some(&" ".repeat(32))).is_err());
-        let internal_spaces = format!("a{}b", " ".repeat(30));
-        assert!(resolve_cloud_auth_policy(None, Some(&internal_spaces)).is_err());
-        assert!(!is_strong_jwt_secret(&internal_spaces));
-        assert!(
-            resolve_cloud_auth_policy(None, Some(" agistack-dev-signing-secret-change-me "))
-                .is_err()
-        );
-        assert!(resolve_cloud_auth_policy(Some("0"), None).is_err());
-        assert!(resolve_cloud_auth_policy(Some("false"), None).is_err());
-
-        let strong = "0123456789abcdef0123456789abcdef";
-        let policy = resolve_cloud_auth_policy(None, Some(&format!("  {strong}  "))).unwrap();
-        assert!(policy.require_auth);
-        assert_eq!(policy.jwt_secret.as_deref(), Some(strong.as_bytes()));
-
-        let insecure_one = resolve_cloud_auth_policy(Some("1"), None).unwrap();
-        assert!(!insecure_one.require_auth);
-        assert_eq!(insecure_one.jwt_secret, None);
-
-        let insecure_spaces = resolve_cloud_auth_policy(Some("1"), Some(&" ".repeat(40))).unwrap();
-        assert!(!insecure_spaces.require_auth);
-        assert_eq!(insecure_spaces.jwt_secret, None);
-
-        let insecure_internal =
-            resolve_cloud_auth_policy(Some("1"), Some(&internal_spaces)).unwrap();
-        assert!(!insecure_internal.require_auth);
-        assert_eq!(insecure_internal.jwt_secret, None);
-
-        let insecure_true = resolve_cloud_auth_policy(Some("TRUE"), Some(strong)).unwrap();
-        assert!(!insecure_true.require_auth);
-        assert_eq!(insecure_true.jwt_secret.as_deref(), Some(strong.as_bytes()));
-    }
-
-    #[test]
-    fn bootstrap_admin_config_validates_role_and_password_fail_closed() {
-        // Invalid role fails closed EVEN when email and password are empty/absent.
-        assert!(resolve_bootstrap_admin_config(None, None, Some("bogus_role"), None).is_err());
-        assert!(resolve_bootstrap_admin_config(
-            Some("root@cloud.test"),
-            Some(""),
-            Some("bogus"),
-            None
-        )
-        .is_err());
-        // Email set with missing, empty, or pure-whitespace password fails closed.
-        assert!(resolve_bootstrap_admin_config(Some("root@cloud.test"), None, None, None).is_err());
-        assert!(
-            resolve_bootstrap_admin_config(Some("root@cloud.test"), Some(""), None, None).is_err()
-        );
-        assert!(
-            resolve_bootstrap_admin_config(Some("root@cloud.test"), Some("    "), None, None)
-                .is_err()
-        );
-        assert!(resolve_bootstrap_admin_config(
-            Some("root@cloud.test"),
-            Some("  ab  "),
-            None,
-            None
-        )
-        .is_err());
-        // Neither email nor invalid role -> None.
-        assert_eq!(
-            resolve_bootstrap_admin_config(None, None, None, None).unwrap(),
-            None
-        );
-        // Valid default role is Superadmin.
-        let cfg = resolve_bootstrap_admin_config(
-            Some("  root@cloud.test "),
-            Some("Str0ngPass!"),
-            None,
-            Some("  acme "),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(cfg.email, "root@cloud.test");
-        assert_eq!(cfg.tenant_id, "acme");
-        assert_eq!(cfg.role, TenantRole::Superadmin);
-    }
-}
+#[path = "main_tests.rs"]
+mod tests;

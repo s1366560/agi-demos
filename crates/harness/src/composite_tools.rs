@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use agistack_core::agent::loop_driver::LoopCancellation;
 use agistack_core::agent::ptc::{
     PtcQuota, PtcRequest, PtcRuntimePort, PtcToolCallRecord, ToolPtcDispatch,
 };
@@ -188,7 +189,12 @@ impl CompositeToolHost {
         tools.call(tool, input_json).await
     }
 
-    async fn call_run_code(&self, parent_call_id: &str, input_json: &str) -> CoreResult<String> {
+    async fn call_run_code(
+        &self,
+        parent_call_id: &str,
+        input_json: &str,
+        cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct RunCodeArgs {
@@ -273,7 +279,8 @@ impl CompositeToolHost {
             self.spill_store.as_deref(),
             &effective_allowed,
             quota.max_tool_calls,
-        );
+        )
+        .with_cancel(cancel);
 
         let outcome = ptc.execute(&req, &dispatch).await?;
         if !outcome.tool_records.is_empty() {
@@ -356,6 +363,21 @@ impl ToolHost for CompositeToolHost {
         tool: &str,
         input_json: &str,
     ) -> CoreResult<ToolResult> {
+        self.call_with_cancel(call_id, tool, input_json, None).await
+    }
+
+    async fn call_with_cancel(
+        &self,
+        call_id: &str,
+        tool: &str,
+        input_json: &str,
+        cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<ToolResult> {
+        if cancel.is_some_and(LoopCancellation::is_cancelled) {
+            return Err(CoreError::Cancelled(format!(
+                "TOOL_CANCELLED: '{tool}' cancelled before composite dispatch"
+            )));
+        }
         if !self.permits(tool) {
             return Err(CoreError::Tool(format!(
                 "tool not permitted by preset: {tool}"
@@ -363,7 +385,7 @@ impl ToolHost for CompositeToolHost {
         }
         if tool == RUN_CODE_TOOL {
             return self
-                .call_run_code(call_id, input_json)
+                .call_run_code(call_id, input_json, cancel)
                 .await
                 .map(ToolResult::text);
         }
@@ -375,7 +397,9 @@ impl ToolHost for CompositeToolHost {
         }
         for provider in &self.providers {
             if provider.can_dispatch(tool) {
-                return provider.call_with_context(call_id, tool, input_json).await;
+                return provider
+                    .call_with_cancel(call_id, tool, input_json, cancel)
+                    .await;
             }
         }
         Err(CoreError::Tool(format!("unknown tool: {tool}")))

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 
+use super::compaction_seam::TokenMeterPort;
 use super::session::{
     ContentBlock, DerivedModelMessage, MessageSource, SessionEventPayload, SessionLog,
     SessionPersistencePort, SessionSeq, SurfaceOp,
@@ -156,6 +157,7 @@ pub async fn compact_balanced_region(
     session: &mut SessionLog,
     store: &dyn SessionPersistencePort,
     summarizer: &dyn CompactionSummarizerPort,
+    meter: &dyn TokenMeterPort,
     request: CompactionRequest<'_>,
 ) -> CoreResult<CompactionOutcome> {
     if request.id.trim().is_empty() || request.generation_digest.trim().is_empty() {
@@ -225,33 +227,7 @@ pub async fn compact_balanced_region(
             return Err(error);
         }
     };
-    let shadowed_tokens = selected
-        .iter()
-        .flat_map(|message| &message.content)
-        .map(|block| match block {
-            ContentBlock::Text { text } => (text.len() as u64 / 4).max(1),
-            ContentBlock::SpillPreview { preview, .. } => (preview.len() as u64 / 4).max(1),
-            ContentBlock::ImageRef { offloaded, .. } => {
-                if *offloaded {
-                    super::compaction_seam::ESTIMATED_OFFLOADED_IMAGE_TOKENS
-                } else {
-                    super::compaction_seam::ESTIMATED_IMAGE_TOKENS
-                }
-            }
-            ContentBlock::Thinking {
-                text,
-                signature,
-                redacted,
-            } => {
-                let bytes = if *redacted && text.is_empty() {
-                    signature.as_deref().map_or(0, str::len)
-                } else {
-                    text.len()
-                };
-                (bytes as u64 / 4).max(1)
-            }
-        })
-        .sum();
+    let shadowed_tokens = meter.estimate_messages(&selected);
     let summary_seq = session.next_seq() + 1;
     persist_batch(session, store, |staged| {
         staged.append(

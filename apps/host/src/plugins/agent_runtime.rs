@@ -1,5 +1,5 @@
 //! Zero-privilege `agistack.agent-runtime` plugin:
-//! Owns `Arc<HarnessRuntime>` (running in pure `event_bus_only_tools = true` mode),
+//! Owns `Arc<HarnessRuntime>` (single-mode EventBus architecture),
 //! bridges `HarnessEvent` to `HostEventBus` canonical 3-frame `wire.*` topics,
 //! handles `agent.*` inter-plugin commands, subscribes to `llm.model.rebound` and
 //! `sandbox.config.updated`, and exposes isolated routes under
@@ -14,7 +14,8 @@ use agistack_harness::event_contracts::{
     TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_AUDIT_RECORD, TOPIC_AGENT_CMD_APPROVAL,
     TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND,
     TOPIC_AGENT_CMD_SNAPSHOT, TOPIC_AGENT_CMD_STEER, TOPIC_AGENT_SESSION_DELETED,
-    TOPIC_AGENT_SESSION_DISTILL, TOPIC_AGENT_SESSION_EVENTS, TOPIC_AGENT_SUBAGENT_SPAWN,
+    TOPIC_AGENT_SESSION_DISTILL, TOPIC_AGENT_SESSION_EVENTS, TOPIC_AGENT_SUBAGENT_CANCEL,
+    TOPIC_AGENT_SUBAGENT_LIST, TOPIC_AGENT_SUBAGENT_SPAWN, TOPIC_AGENT_SUBAGENT_WAIT,
     TOPIC_AGENT_TELEMETRY_SUMMARY, TOPIC_LLM_REBIND, TOPIC_SANDBOX_CONFIG_UPDATED,
     TOPIC_WIRE_PROJECTION, TOPIC_WIRE_SESSION_EVENT, TOPIC_WIRE_STREAM_FRAME,
     TOPIC_WORKSPACE_SWITCHED,
@@ -38,7 +39,6 @@ pub struct AgentRuntimePlugin {
     pub(super) harness: Arc<HarnessRuntime>,
     model_slot: SharedModelSlot,
     initial_permission_preset: String,
-    pub(super) session_tenants: Arc<std::sync::RwLock<std::collections::BTreeMap<String, String>>>,
 }
 
 impl AgentRuntimePlugin {
@@ -51,7 +51,6 @@ impl AgentRuntimePlugin {
             harness,
             model_slot,
             initial_permission_preset,
-            session_tenants: Arc::new(std::sync::RwLock::new(std::collections::BTreeMap::new())),
         }
     }
 
@@ -144,6 +143,9 @@ impl AgentRuntimePlugin {
             TOPIC_AGENT_CMD_CANCEL,
             TOPIC_AGENT_CMD_APPROVAL,
             TOPIC_AGENT_SUBAGENT_SPAWN,
+            TOPIC_AGENT_SUBAGENT_LIST,
+            TOPIC_AGENT_SUBAGENT_WAIT,
+            TOPIC_AGENT_SUBAGENT_CANCEL,
             TOPIC_AGENT_AUDIT_RECORD,
             TOPIC_AGENT_AUDIT_LIST,
             TOPIC_AGENT_TELEMETRY_SUMMARY,
@@ -473,8 +475,19 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                             return;
                         }
                         let current = s.inner.read().ok().map(|g| g.clone());
+                        let context_limit = env
+                            .payload
+                            .get("context_limit")
+                            .and_then(Value::as_u64)
+                            .filter(|&n| n > 0);
                         if let Some((provider, model, port, intel)) = current {
-                            h.rebind_model(provider, model, port, intel);
+                            h.rebind_model_with_context_limit(
+                                provider,
+                                model,
+                                port,
+                                intel,
+                                context_limit,
+                            );
                         }
                     })
                 }),

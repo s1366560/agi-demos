@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::agent::session::{
-    InboxTarget, QueuedInput, SessionEventEnvelope, SessionEventPayload, SessionLog,
+    InboxTarget, MessageSource, QueuedInput, SessionEventEnvelope, SessionEventPayload, SessionLog,
 };
 use crate::ports::{CoreError, CoreResult};
 
@@ -92,12 +92,20 @@ pub fn claim_session_step_batch(
     let snap = fold_session_inbox(session)?;
     let mut batch = Vec::new();
     if is_turn_start && !snap.next_turn.is_empty() {
-        batch.push(snap.next_turn[0].clone());
+        let mut claim_count = snap
+            .next_turn
+            .iter()
+            .take_while(|item| matches!(item.source, MessageSource::SubagentSettled { .. }))
+            .count();
+        if claim_count < snap.next_turn.len() {
+            claim_count += 1;
+        }
+        batch.extend(snap.next_turn.into_iter().take(claim_count));
         session.append(
             SessionEventPayload::InboxSpliced {
                 target: InboxTarget::NextTurn,
                 start: 0,
-                delete_count: 1,
+                delete_count: claim_count,
                 inserted: vec![],
             },
             timestamp_ms,

@@ -18,10 +18,14 @@ pub const TOPIC_AGENT_CMD_STEER: &str = "agent.command.steer";
 pub const TOPIC_AGENT_CMD_CANCEL: &str = "agent.command.cancel";
 pub const TOPIC_AGENT_CMD_APPROVAL: &str = "agent.command.resolve_approval";
 pub const TOPIC_AGENT_CMD_AUTHORIZE: &str = "agent.command.authorize";
+pub const TOPIC_AGENT_PRE_STEP: &str = "agent.pre_step";
 pub const TOPIC_AGENT_AUDIT_RECORD: &str = "agent.audit.record";
 pub const TOPIC_AGENT_AUDIT_LIST: &str = "agent.audit.list";
 pub const TOPIC_AGENT_TELEMETRY_SUMMARY: &str = "agent.telemetry.summary";
 pub const TOPIC_AGENT_SUBAGENT_SPAWN: &str = "agent.subagent.spawn";
+pub const TOPIC_AGENT_SUBAGENT_LIST: &str = "agent.subagent.list";
+pub const TOPIC_AGENT_SUBAGENT_WAIT: &str = "agent.subagent.wait";
+pub const TOPIC_AGENT_SUBAGENT_CANCEL: &str = "agent.subagent.cancel";
 pub const TOPIC_AGENT_SESSION_SEARCH: &str = "agent.session.search";
 pub const TOPIC_AGENT_SESSION_EVENTS: &str = "agent.session.events";
 pub const TOPIC_AGENT_SESSION_DISTILL: &str = "agent.session.distill";
@@ -46,6 +50,9 @@ pub const TOPIC_MCP_DISCONNECT: &str = "mcp.server.disconnect";
 pub const TOPIC_CAPABILITIES_PROBE: &str = "capabilities.probe";
 pub const TOPIC_PLAN_APPROVED: &str = "plan.approved";
 pub const TOPIC_PLAN_UPDATED: &str = "plan.updated";
+pub const TOPIC_PLAN_MODE_GET: &str = "plan.mode.get";
+pub const TOPIC_PLAN_MODE_SET: &str = "plan.mode.set";
+pub const TOPIC_PLAN_GET: &str = "plan.get";
 pub const TOPIC_SCHEDULE_FIRED: &str = "schedule.fired";
 
 pub fn tool_invoke_topic(tool_name: &str) -> String {

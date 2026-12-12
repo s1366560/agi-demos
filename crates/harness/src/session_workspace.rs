@@ -260,16 +260,13 @@ impl HarnessRuntime {
             }))
     }
 
-    /// Rebind workspace-scoped host-default extensions (`SkillCatalog`, `WorkflowService`,
-    /// `ProjectRulesCatalog`, default `FsObservationPolicy` workspace) to `new_root` live
-    /// and log an audit record. Per-session `WorkspaceRootChanged` roots remain isolated.
+    /// Rebind host-default workspace root (`default_workspace_root` + `FsObservationPolicy`)
+    /// to `new_root` live and log an audit record. Per-session `WorkspaceRootChanged` roots
+    /// remain isolated; plugin extensions react via `TOPIC_WORKSPACE_SWITCHED`.
     pub fn switch_workspace(&self, new_root: &Path) -> WorkspaceReloadSummary {
         if let Ok(mut guard) = self.default_workspace_root.write() {
             *guard = Some(new_root.to_path_buf());
         }
-        let skills_count = self.skills.set_workspace_root(new_root);
-        let workflows_count = self.workflows.set_workspace_root(new_root);
-        let rules_count = self.project_rules.set_workspace_root(new_root);
         self.fs_observations
             .set_default_workspace(Some(new_root.to_path_buf()));
         self.audit.record(crate::audit_log::AuditRecordInput {
@@ -278,21 +275,16 @@ impl HarnessRuntime {
             agent_id: "runtime".into(),
             tool_name: "workspace_switch".into(),
             verdict: new_root.to_string_lossy().into_owned(),
-            rationale: format!(
-                "Switched workspace root ({skills_count} skills, {workflows_count} workflows, {rules_count} project rules)."
-            ),
+            rationale: "Switched host default workspace root.".into(),
             latency_ms: 0,
             payload: serde_json::json!({
                 "path": new_root.to_string_lossy(),
-                "skills_count": skills_count,
-                "workflows_count": workflows_count,
-                "rules_count": rules_count,
             }),
         });
         WorkspaceReloadSummary {
-            skills_count,
-            workflows_count,
-            rules_count,
+            skills_count: 0,
+            workflows_count: 0,
+            rules_count: 0,
         }
     }
 }
@@ -327,6 +319,7 @@ mod tests {
                 stream: vec![],
                 usage: None,
                 stop_reason: Some(StopReason::EndTurn),
+                resolved_route: None,
             })
         }
     }

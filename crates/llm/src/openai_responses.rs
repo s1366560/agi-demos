@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::{
-    LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
+    LoopCancellation, ModelStepOutput, ModelStepRequest, ResolvedModelRoute, SurfaceModelPort,
 };
 use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader,
@@ -20,14 +20,13 @@ use agistack_core::ports::{CoreError, CoreResult};
 use agistack_core::tool_definition::ToolDefinition;
 use agistack_net_guard::{validate_url_static, ValidatedHttpClient};
 use async_trait::async_trait;
-use futures::StreamExt;
 use serde_json::{json, Value};
 
 use crate::config::{ImageBlobResolver, LlmProviderConfig};
-use crate::error::{
-    aborted_error, classify_http_error, classify_stream_error, stream_idle_timeout_error,
+use crate::error::{aborted_error, classify_http_error, classify_stream_error};
+use crate::http_guard::{
+    bridge_cancellation, next_chunk_cancellable, race_cancel, read_error_snippet, stream_policy,
 };
-use crate::http_guard::{read_error_snippet, stream_policy};
 use crate::openai::{list_openai_models, models_url_for_openai_base, resolve_openai_image_url};
 use crate::sse::SseParser;
 
@@ -298,17 +297,20 @@ pub(crate) async fn stream_responses_step(
     on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
     cancel: Option<&LoopCancellation>,
 ) -> CoreResult<ModelStepOutput> {
-    if cancel.is_some_and(LoopCancellation::is_cancelled) {
+    let bridged = bridge_cancellation(cancel);
+    if bridged.token.is_cancelled() {
         return Err(aborted_error());
     }
 
     let url = responses_endpoint_url(&config.base_url);
     let body = build_responses_request_body(config, image_resolver, request);
 
-    let (http, parsed) = ValidatedHttpClient::new(stream_policy(config.allow_loopback))
-        .prepare_streaming_url(&url)
-        .await
-        .map_err(|e| CoreError::Llm(e.to_string()))?;
+    let (http, parsed) = race_cancel(
+        &bridged.token,
+        ValidatedHttpClient::new(stream_policy(config.allow_loopback)).prepare_streaming_url(&url),
+    )
+    .await?
+    .map_err(|e| CoreError::Llm(e.to_string()))?;
 
     let mut req_builder = http.post(parsed).json(&body);
     if !config.api_key.trim().is_empty() {
@@ -318,14 +320,13 @@ pub(crate) async fn stream_responses_step(
         req_builder = req_builder.header(k, v);
     }
 
-    let resp = req_builder
-        .send()
-        .await
+    let resp = race_cancel(&bridged.token, req_builder.send())
+        .await?
         .map_err(|e| CoreError::Llm(format!("HTTP request failed: {e}")))?;
 
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
-        let err_body = read_error_snippet(resp).await;
+        let err_body = race_cancel(&bridged.token, read_error_snippet(resp)).await?;
         return Err(classify_http_error(status, &err_body));
     }
 
@@ -334,24 +335,28 @@ pub(crate) async fn stream_responses_step(
     let mut stream = resp.bytes_stream();
     let idle_timeout = config.idle_timeout();
 
-    loop {
-        if cancel.is_some_and(LoopCancellation::is_cancelled) {
-            return Err(aborted_error());
+    let finalize_with_route = |acc: OpenAiResponsesAccumulator| -> CoreResult<ModelStepOutput> {
+        let mut out = acc.finalize(&request.header.provider, &request.header.model)?;
+        if request.header.model.trim().is_empty() && !config.default_model.trim().is_empty() {
+            out.resolved_route = Some(ResolvedModelRoute {
+                provider: request.header.provider.clone(),
+                model: config.default_model.clone(),
+                context_window: None,
+            });
         }
+        Ok(out)
+    };
 
-        let next_chunk = tokio::time::timeout(idle_timeout, stream.next())
-            .await
-            .map_err(|_| stream_idle_timeout_error(idle_timeout.as_secs()))?;
-
-        let Some(chunk_res) = next_chunk else {
-            break;
-        };
-        let chunk = chunk_res.map_err(|e| CoreError::Llm(format!("stream read error: {e}")))?;
-
+    while let Some(chunk) =
+        next_chunk_cancellable(&mut stream, idle_timeout, &bridged.token).await?
+    {
         for ev in parser.push(&chunk) {
+            if bridged.token.is_cancelled() {
+                return Err(aborted_error());
+            }
             let data = ev.data.trim();
             if data == "[DONE]" {
-                return acc.finalize(&request.header.provider, &request.header.model);
+                return finalize_with_route(acc);
             }
             match serde_json::from_str::<Value>(data) {
                 Ok(payload) => acc.apply_event(ev.event.as_deref(), &payload, on_frame)?,
@@ -361,6 +366,10 @@ pub(crate) async fn stream_responses_step(
                 Err(_) => {}
             }
         }
+    }
+
+    if bridged.token.is_cancelled() {
+        return Err(aborted_error());
     }
 
     for ev in parser.finish() {
@@ -376,7 +385,7 @@ pub(crate) async fn stream_responses_step(
         }
     }
 
-    acc.finalize(&request.header.provider, &request.header.model)
+    finalize_with_route(acc)
 }
 
 #[async_trait]

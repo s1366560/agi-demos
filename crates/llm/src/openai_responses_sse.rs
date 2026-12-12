@@ -590,6 +590,7 @@ impl OpenAiResponsesAccumulator {
             stream: self.frames,
             usage: self.usage,
             stop_reason,
+            resolved_route: None,
         })
     }
 }

@@ -11,6 +11,7 @@ pub mod schedule_store;
 pub mod schema;
 mod schema_preflight;
 pub mod session_store;
+mod session_store_range;
 mod session_store_tenant;
 pub mod spill_store;
 mod sql_util;

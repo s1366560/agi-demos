@@ -12,6 +12,9 @@
 //! - Declarative Workflow (Parallel + QuickJS-NG PTC + ApprovalGate)
 //! - Multimodal attachment turn persistence & replay
 
+#[path = "common/event_bus_helpers.rs"]
+mod event_bus_helpers;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -67,15 +70,11 @@ impl SurfaceModelPort for ScriptedModel {
     ) -> CoreResult<ModelStepOutput> {
         self.seen_messages.lock().unwrap().push(messages.to_vec());
         let idx = self.cursor.fetch_add(1, Ordering::SeqCst);
-        Ok(self.steps.get(idx).cloned().unwrap_or(ModelStepOutput {
-            content: vec![ContentBlock::Text {
-                text: "done".into(),
-            }],
-            tool_calls: vec![],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::EndTurn),
-        }))
+        Ok(self
+            .steps
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| text_step("done")))
     }
 }
 
@@ -90,6 +89,7 @@ fn tool_step(call_id: &str, name: &str, args: serde_json::Value) -> ModelStepOut
         stream: vec![],
         usage: None,
         stop_reason: Some(StopReason::ToolUse),
+        resolved_route: None,
     }
 }
 
@@ -100,6 +100,7 @@ fn text_step(text: &str) -> ModelStepOutput {
         stream: vec![],
         usage: None,
         stop_reason: Some(StopReason::EndTurn),
+        resolved_route: None,
     }
 }
 
@@ -219,11 +220,37 @@ async fn snapshot_10_plan_mode_blocks_writes_until_plan_approved() {
         text_step("File written cleanly."),
     ]));
 
-    let harness = HarnessRuntime::new(harness_cfg(), Arc::new(sqlite.sessions()), model)
-        .with_tool_provider(Arc::new(BuiltinToolsHost::new(&ws, "default")))
-        .into_arc();
+    let bus = agistack_runtime::HostEventBus::new();
+    let effects = agistack_runtime::EffectStack::new();
+    let plans = agistack_harness::PlanService::new();
+    let todos = agistack_harness::TodoService::new();
+    agistack_harness::event_bridge::mount_tool_host_on_bus(
+        &bus,
+        "test.plan-todo",
+        Arc::new(agistack_harness::PlanTodoTools::new(
+            "s-plan",
+            plans.clone(),
+            todos,
+        )),
+        &effects,
+    );
+    agistack_harness::event_bridge::mount_tool_host_on_bus(
+        &bus,
+        "test.builtin",
+        Arc::new(BuiltinToolsHost::new(&ws, "default")),
+        &effects,
+    );
+    event_bus_helpers::mount_plan_mode_policy(&bus, plans.clone(), &effects);
 
-    harness.plans().set_mode("s-plan", ExecutionMode::Plan);
+    let harness = HarnessRuntime::new(harness_cfg(), Arc::new(sqlite.sessions()), model)
+        .with_event_bus(bus)
+        .into_arc();
+    harness
+        .create_session_header("s-plan", None, None, None)
+        .await
+        .unwrap();
+
+    plans.set_mode("s-plan", ExecutionMode::Plan);
     let t1 = harness
         .send_message("s-plan", "Draft a plan to create out.txt", None)
         .await
@@ -239,15 +266,20 @@ async fn snapshot_10_plan_mode_blocks_writes_until_plan_approved() {
         .tool_cards
         .iter()
         .any(|c| c.call_id == "c-write-1" && c.is_error));
-    let plan = harness.plans().get_plan("s-plan").expect("plan submitted");
+    let plan = plans.get_plan("s-plan").expect("plan submitted");
     assert_eq!(plan.status, PlanStatus::PendingApproval);
 
-    let (approved, t2) = harness
-        .approve_plan_and_resume("s-plan", true, Some("Looks good"))
+    let approved = plans.settle_plan("s-plan", true).expect("plan settled");
+    assert_eq!(approved.status, PlanStatus::Approved);
+    assert_eq!(plans.mode("s-plan"), ExecutionMode::Execute);
+    let t2 = harness
+        .send_message(
+            "s-plan",
+            "[Plan Approved] Looks good. Proceed with implementation now.",
+            None,
+        )
         .await
         .unwrap();
-    assert_eq!(approved.status, PlanStatus::Approved);
-    assert_eq!(harness.plans().mode("s-plan"), ExecutionMode::Execute);
     assert_eq!(t2.final_text.as_deref(), Some("File written cleanly."));
     assert_eq!(
         std::fs::read_to_string(ws.join("out.txt")).unwrap(),
@@ -275,14 +307,22 @@ async fn snapshot_11_todo_write_and_read_checklist_lifecycle() {
         text_step("Checklist synced."),
     ]));
 
-    let harness = HarnessRuntime::new(harness_cfg(), Arc::new(sqlite.sessions()), model).into_arc();
+    let plans = agistack_harness::PlanService::new();
+    let todos = agistack_harness::TodoService::new();
+    let harness = HarnessRuntime::new(harness_cfg(), Arc::new(sqlite.sessions()), model)
+        .with_tool_provider(Arc::new(agistack_harness::PlanTodoTools::new(
+            "s-todo",
+            plans,
+            todos.clone(),
+        )))
+        .into_arc();
     let res = harness
         .send_message("s-todo", "Track my tasks", None)
         .await
         .unwrap();
     assert_eq!(res.final_text.as_deref(), Some("Checklist synced."));
 
-    let items = harness.todos().list("s-todo");
+    let items = todos.list("s-todo");
     assert_eq!(items.len(), 2);
     assert_eq!(items[0].status, TodoStatus::Completed);
     assert_eq!(items[1].status, TodoStatus::InProgress);
@@ -323,13 +363,33 @@ async fn snapshot_12_progressive_skill_md_discovery_load_and_containment() {
         text_step("Skill loaded and traversal blocked."),
     ]));
 
+    let bus = agistack_runtime::HostEventBus::new();
+    let effects = agistack_runtime::EffectStack::new();
+    agistack_harness::event_bridge::mount_tool_host_on_bus(
+        &bus,
+        "test.skills",
+        Arc::new(agistack_harness::SkillTools::new(skills.clone())),
+        &effects,
+    );
+    let skills_prompt = skills.clone();
+    event_bus_helpers::mount_prompt_provider(
+        &bus,
+        "runtime_reminder",
+        move || skills_prompt.render_index_reminder(),
+        &effects,
+    );
+
     let harness = HarnessRuntime::new(
         harness_cfg(),
         Arc::new(sqlite.sessions()),
         Arc::clone(&model) as Arc<dyn SurfaceModelPort>,
     )
-    .with_skills(skills)
+    .with_event_bus(bus)
     .into_arc();
+    harness
+        .create_session_header("s-skill", None, None, None)
+        .await
+        .unwrap();
 
     let res = harness
         .send_message("s-skill", "Tune our database", None)
@@ -396,13 +456,19 @@ async fn snapshot_13_workspace_git_diff_revert_and_present_deliverable() {
         ),
         text_step("Deliverable published."),
     ]));
-    let harness = HarnessRuntime::new(harness_cfg(), Arc::new(sqlite.sessions()), model).into_arc();
+    let deliverables = agistack_harness::DeliverablesService::new();
+    let harness = HarnessRuntime::new(harness_cfg(), Arc::new(sqlite.sessions()), model)
+        .with_tool_provider(Arc::new(agistack_harness::DeliverablesTools::new(
+            "s-deliv",
+            deliverables.clone(),
+        )))
+        .into_arc();
     harness
         .send_message("s-deliv", "Publish report", None)
         .await
         .unwrap();
 
-    let items = harness.deliverables().list("s-deliv");
+    let items = deliverables.list("s-deliv");
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].title, "Benchmark Report");
     assert_eq!(items[0].kind, "markdown");
@@ -646,10 +712,12 @@ async fn snapshot_19_declarative_workflow_parallel_ptc_and_approval_gate() {
 
     let harness = HarnessRuntime::new(harness_cfg(), Arc::new(sqlite.sessions()), model)
         .with_ptc(Arc::new(WasmtimePtcRuntime::new()))
-        .with_workflows(workflows)
         .into_arc();
 
-    let run = harness.run_workflow("pre-release", "s-wf").await.unwrap();
+    let run = workflows
+        .run("pre-release", "s-wf", harness.as_ref())
+        .await
+        .unwrap();
     assert_eq!(run.status, "awaiting_approval");
     assert!(run
         .steps
