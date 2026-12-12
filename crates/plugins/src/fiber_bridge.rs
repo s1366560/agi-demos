@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
     route_handler, DeclaredPermission, FiberState, PluginManifestV2, PluginRouteSpec,
     PluginRuntimeKind, PluginUiCommandSpec, PluginUiSlotSpec, PluginUiViewSpec, PrincipalContext,
-    RuntimeError, RuntimeResult, ScopedHostApi, SettingsScope, ZeroPrivilegePlugin,
+    RuntimeError, RuntimeResult, ScopedHostApi, SettingsScope, WasmJsExecutorPort,
+    ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -141,6 +141,8 @@ pub struct UiAssemblyView {
     pub view: PluginUiViewSpec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +163,8 @@ pub struct UiAssemblySettingsSection {
     pub plugin_name: String,
     pub description: String,
     pub scope: SettingsScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<Value>,
     pub ui_schema: Value,
@@ -195,7 +199,7 @@ pub(crate) struct InstalledPackageState {
 pub(crate) struct PackageZeroPrivilegePlugin {
     pub(crate) package_dir: PathBuf,
     pub(crate) manifest: PluginManifestV2,
-    pub(crate) ptc: Arc<WasmtimePtcRuntime>,
+    pub(crate) ptc: Arc<dyn WasmJsExecutorPort>,
 }
 
 #[async_trait]

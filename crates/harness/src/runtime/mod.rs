@@ -504,6 +504,10 @@ impl HarnessRuntime {
         self.actors.cached_slot_count().await
     }
 
+    pub async fn active_session_ids(&self) -> Vec<String> {
+        self.actors.active_session_ids().await
+    }
+
     pub(crate) async fn slot_for(&self, session_id: &str) -> Arc<SessionSlot> {
         self.actors.slot_for(session_id).await
     }

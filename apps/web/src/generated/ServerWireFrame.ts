@@ -4,6 +4,6 @@ import type { SessionSnapshotDto } from "./SessionSnapshotDto";
 import type { StreamFrameDto } from "./StreamFrameDto";
 
 /**
- * The 3 canonical WebSocket server-to-client wire frames.
+ * The 3 canonical WebSocket server-to-client wire frames (plus terminal error).
  */
 export type ServerWireFrame = { "wire": "session_event", session_id: string, event: SessionEventDto, } | { "wire": "stream_frame", session_id: string, frame: StreamFrameDto, } | { "wire": "projection", session_id: string, snapshot: SessionSnapshotDto, } | { "wire": "error", message: string, };

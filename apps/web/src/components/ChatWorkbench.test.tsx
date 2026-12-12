@@ -38,7 +38,14 @@ describe('ChatWorkbench', () => {
           timestamp_ms: 1700000000000,
           event_type: 'user_message',
           text: 'Deploy release build',
-          payload: { type: 'user_message' },
+          payload: {
+            type: 'user_message',
+            data: {
+              message_id: 'm-deploy',
+              content: [{ kind: 'text', text: 'Deploy release build' }],
+              source: { kind: 'user' },
+            },
+          },
         },
       ],
       {
@@ -207,14 +214,14 @@ describe('ChatWorkbench', () => {
       'sess-hitl-click',
       [
         { seq: 1, timestamp_ms: 100, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
-        { seq: 2, timestamp_ms: 110, event_type: 'user_message', text: 'Run build', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Run build' }] } } },
+        { seq: 2, timestamp_ms: 110, event_type: 'user_message', text: 'Run build', payload: { type: 'user_message', data: { message_id: 'm-build', source: { kind: 'user' }, content: [{ kind: 'text', text: 'Run build' }] } } },
         { seq: 3, timestamp_ms: 120, event_type: 'tool_call', text: null, payload: { type: 'tool_call', data: { turn: 1, step: 1, call_id: 'c-bash-1', name: 'bash', raw_arguments: '{"command":"cargo build"}' } } },
         {
           seq: 4,
           timestamp_ms: 130,
           event_type: 'tool_result',
           text: 'Approval required',
-          payload: { type: 'tool_result', data: { call_id: 'c-bash-1', is_error: true, error: { code: 'APPROVAL_REQUIRED' }, content: [{ kind: 'text', text: 'Approval required' }] } },
+          payload: { type: 'tool_result', data: { turn: 1, step: 1, call_id: 'c-bash-1', is_error: true, error: { name: 'ApprovalRequired', code: 'APPROVAL_REQUIRED' }, content: [{ kind: 'text', text: 'Approval required' }] } },
         },
         { seq: 5, timestamp_ms: 140, event_type: 'turn_end', text: null, payload: { type: 'turn_end', data: { turn: 1, reason: 'awaiting_human' } } },
       ],
@@ -286,7 +293,7 @@ describe('ChatWorkbench', () => {
       'sess-tool-run',
       [
         { seq: 1, timestamp_ms: 100, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
-        { seq: 2, timestamp_ms: 110, event_type: 'user_message', text: 'Run checks', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Run checks' }] } } },
+        { seq: 2, timestamp_ms: 110, event_type: 'user_message', text: 'Run checks', payload: { type: 'user_message', data: { message_id: 'm-checks', source: { kind: 'user' }, content: [{ kind: 'text', text: 'Run checks' }] } } },
         { seq: 3, timestamp_ms: 120, event_type: 'tool_call', text: null, payload: { type: 'tool_call', data: { turn: 1, step: 1, call_id: 'c1', name: 'bash', raw_arguments: '{"command":"sleep 5"}' } } },
       ],
       {

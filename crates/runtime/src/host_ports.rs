@@ -287,3 +287,87 @@ impl ScopedStoragePort for InMemoryScopedStorage {
             .collect())
     }
 }
+
+const fn default_js_max_wall_ms() -> u64 {
+    15_000
+}
+
+/// Resource quota enforced by a [`WasmJsExecutorPort`] implementation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsExecQuota {
+    pub max_fuel: u64,
+    pub max_tool_calls: usize,
+    pub max_memory_bytes: usize,
+    pub max_output_bytes: usize,
+    #[serde(default = "default_js_max_wall_ms")]
+    pub max_wall_ms: u64,
+}
+
+impl Default for JsExecQuota {
+    fn default() -> Self {
+        Self {
+            max_fuel: 100_000_000,
+            max_tool_calls: 32,
+            max_memory_bytes: 16 * 1024 * 1024,
+            max_output_bytes: 64 * 1024,
+            max_wall_ms: default_js_max_wall_ms(),
+        }
+    }
+}
+
+/// Request envelope dispatched to a sandboxed JS/WASM executor (`wasm32-clean`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JsExecRequest {
+    pub program_id: String,
+    pub source: String,
+    #[serde(default)]
+    pub input: Value,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub quota: JsExecQuota,
+}
+
+/// Result returned by a host tool callback invoked from inside a sandboxed JS guest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JsToolCallOutcome {
+    pub call_id: String,
+    pub tool: String,
+    pub arguments: Value,
+    pub output: Value,
+    pub is_error: bool,
+    pub result_preview: String,
+}
+
+/// Result returned after executing a sandboxed JS guest program.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JsExecOutcome {
+    pub output: Value,
+    pub output_truncated: bool,
+    pub tool_calls_used: usize,
+    pub fuel_used: u64,
+}
+
+/// Host callback bridge allowing a sandboxed JS guest to invoke permitted tools.
+#[async_trait]
+pub trait JsToolInvoker: Send + Sync {
+    async fn invoke_tool(
+        &self,
+        call_id: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> RuntimeResult<JsToolCallOutcome>;
+}
+
+/// Host-injected sandboxed JS/WASM execution port decoupling `agistack-plugins`
+/// and `agistack-api` from concrete Wasmtime / `agistack-core` PTC dependencies.
+#[async_trait]
+pub trait WasmJsExecutorPort: Send + Sync {
+    async fn execute(
+        &self,
+        request: &JsExecRequest,
+        invoker: &dyn JsToolInvoker,
+    ) -> RuntimeResult<JsExecOutcome>;
+
+    fn validate_js_syntax(&self, source: &str) -> RuntimeResult<()>;
+}

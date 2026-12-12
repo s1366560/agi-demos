@@ -294,19 +294,18 @@ impl HostKernel {
         let fiber = self.context.mount(adapter).await?;
 
         let principal = PrincipalContext::system();
-        let _ = self
-            .events
-            .publish(EventEnvelope::new(
-                "host.plugin.activated",
-                "host",
-                &principal,
-                json!({
-                    "plugin_id": manifest.id,
-                    "version": manifest.version,
-                    "runtime_kind": manifest.runtime.kind.as_str(),
-                }),
-            ))
-            .await;
+        let mut activated_env = EventEnvelope::new(
+            "host.plugin.activated",
+            "host",
+            &principal,
+            json!({
+                "plugin_id": manifest.id,
+                "version": manifest.version,
+                "runtime_kind": manifest.runtime.kind.as_str(),
+            }),
+        );
+        activated_env.tenant_id = "*".to_string();
+        let _ = self.events.publish(activated_env).await;
 
         Ok(fiber)
     }
@@ -323,15 +322,14 @@ impl HostKernel {
             .await?;
         let principal = PrincipalContext::system();
         for id in &unloaded {
-            let _ = self
-                .events
-                .publish(EventEnvelope::new(
-                    "host.plugin.deactivated",
-                    "host",
-                    &principal,
-                    json!({ "plugin_id": id }),
-                ))
-                .await;
+            let mut deactivated_env = EventEnvelope::new(
+                "host.plugin.deactivated",
+                "host",
+                &principal,
+                json!({ "plugin_id": id }),
+            );
+            deactivated_env.tenant_id = "*".to_string();
+            let _ = self.events.publish(deactivated_env).await;
         }
         Ok(unloaded)
     }

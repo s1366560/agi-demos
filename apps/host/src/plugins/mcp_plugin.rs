@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agistack_contracts::{AddMcpServerRequest, ConnectExecdRequest, McpServerSummaryDto};
 use agistack_core::ports::ToolHost;
 use agistack_harness::event_contracts::{
     TOPIC_MCP_CONNECT, TOPIC_MCP_DISCONNECT, TOPIC_TOOLS_CATALOG,
@@ -14,10 +15,12 @@ use agistack_mcp::{McpError, McpManager, McpSecretStore, McpServerConfig, McpTra
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, EventHandleSpec, EventInterceptSpec, PluginHttpResponse, PluginManifestV2,
-    PluginRouteSpec, PluginRuntimeKind, PluginUiRenderer, PluginUiViewSpec, PrincipalContext,
-    RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginRouteSpec, PluginRuntimeKind, PluginUiRenderer, PluginUiViewChrome, PluginUiViewSpec,
+    PrincipalContext, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
+    ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub const MCP_PLUGIN_ID: &str = "agistack.mcp";
@@ -166,6 +169,7 @@ impl McpClientPlugin {
             icon: "plug".into(),
             nav_group: "workspace".into(),
             order: 65,
+            chrome: PluginUiViewChrome::Standard,
             renderer: PluginUiRenderer::ClientModule,
             entry: None,
             declarative_spec: None,
@@ -489,7 +493,7 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                 route_handler(move |_| {
                     let m = Arc::clone(&mgr);
                     async move {
-                        let list: Vec<agistack_api::contracts::McpServerSummaryDto> = m
+                        let list: Vec<McpServerSummaryDto> = m
                             .server_summaries()
                             .await
                             .into_iter()
@@ -500,7 +504,7 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                                     McpTransportConfig::WebSocket { .. } => "ws",
                                 }
                                 .to_string();
-                                agistack_api::contracts::McpServerSummaryDto {
+                                McpServerSummaryDto {
                                     name: cfg.name,
                                     transport,
                                     enabled: cfg.enabled,
@@ -525,10 +529,29 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                         if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
                             return resp;
                         }
-                        let body = match req.json_value() {
+                        #[derive(Deserialize)]
+                        struct AddMcpServerHttpPayload {
+                            #[serde(flatten)]
+                            base: AddMcpServerRequest,
+                            #[serde(default)]
+                            headers: std::collections::BTreeMap<String, String>,
+                            #[serde(default)]
+                            env: std::collections::BTreeMap<String, String>,
+                        }
+                        let payload: AddMcpServerHttpPayload = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
+                        let mut body =
+                            serde_json::to_value(&payload.base).unwrap_or_else(|_| json!({}));
+                        if let Some(obj) = body.as_object_mut() {
+                            if !payload.headers.is_empty() {
+                                obj.insert("headers".into(), json!(payload.headers));
+                            }
+                            if !payload.env.is_empty() {
+                                obj.insert("env".into(), json!(payload.env));
+                            }
+                        }
                         let cfg = match parse_mcp_config_from_json(&body, is_cloud) {
                             Ok(c) => c,
                             Err((status, msg)) => return PluginHttpResponse::error(status, msg),
@@ -597,15 +620,14 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                         if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
                             return resp;
                         }
-                        let body = match req.json_value() {
+                        let body: ConnectExecdRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let mode_raw = body.get("mode").and_then(Value::as_str).unwrap_or("local");
-                        let Some(mode) = ExecdTransportMode::parse(mode_raw) else {
+                        let Some(mode) = ExecdTransportMode::parse(&body.mode) else {
                             return PluginHttpResponse::error(
                                 400,
-                                format!("invalid mode '{mode_raw}'"),
+                                format!("invalid mode '{}'", body.mode),
                             );
                         };
                         if is_cloud && mode == ExecdTransportMode::Local {
@@ -615,29 +637,12 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                             );
                         }
                         let spec = ExecdMountSpec {
-                            name: body
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("execd")
-                                .to_string(),
+                            name: body.name,
                             mode,
-                            target: body
-                                .get("target")
-                                .and_then(Value::as_str)
-                                .map(str::to_string),
-                            workspace_root: body
-                                .get("workspace_root")
-                                .and_then(Value::as_str)
-                                .unwrap_or(".")
-                                .to_string(),
-                            binary_path: body
-                                .get("binary_path")
-                                .and_then(Value::as_str)
-                                .map(str::to_string),
-                            call_timeout_ms: body
-                                .get("call_timeout_ms")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(30_000),
+                            target: body.target,
+                            workspace_root: body.workspace_root,
+                            binary_path: body.binary_path,
+                            call_timeout_ms: body.call_timeout_ms.unwrap_or(30_000),
                         };
                         let cfg = match build_execd_mcp_config(&spec) {
                             Ok(c) => c,

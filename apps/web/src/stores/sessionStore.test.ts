@@ -55,7 +55,17 @@ describe('sessionStore', () => {
         timestamp_ms: 1700000000000,
         event_type: 'assistant_message',
         text: 'Hello AGI Stack',
-        payload: { type: 'assistant_message' },
+        payload: {
+          type: 'assistant_message',
+          data: {
+            turn: 1,
+            step: 1,
+            content: [{ kind: 'text', text: 'Hello AGI Stack' }],
+            tool_calls: [],
+            stream: [],
+            interrupted: false,
+          },
+        },
       },
     });
 
@@ -164,7 +174,7 @@ describe('sessionStore', () => {
         timestamp_ms: 1700000005000,
         event_type: 'turn_end',
         text: null,
-        payload: { type: 'turn_end', turn: 1, reason: 'completed' },
+        payload: { type: 'turn_end', data: { turn: 1, reason: 'completed' } },
       },
     });
     expect(useSessionStore.getState().streamingBySession['s2']).toBeUndefined();
@@ -192,8 +202,11 @@ describe('sessionStore', () => {
         text: 'system context',
         payload: {
           type: 'user_message',
-          source: { kind: 'injected', producer: 'memory' },
-          content: [{ kind: 'text', text: 'system context' }],
+          data: {
+            message_id: 'm-sys',
+            source: { kind: 'injected', producer: 'memory' },
+            content: [{ kind: 'text', text: 'system context' }],
+          },
         },
       },
     });
@@ -210,8 +223,11 @@ describe('sessionStore', () => {
         text: 'Fix session timeline',
         payload: {
           type: 'user_message',
-          source: { kind: 'user' },
-          content: [{ kind: 'text', text: 'Fix session timeline' }],
+          data: {
+            message_id: 'm-user',
+            source: { kind: 'user' },
+            content: [{ kind: 'text', text: 'Fix session timeline' }],
+          },
         },
       },
     });
@@ -293,7 +309,23 @@ describe('sessionStore', () => {
     store.ingestWireFrame({
       wire: 'session_event',
       session_id: 's-order',
-      event: { seq: 3, timestamp_ms: 300, event_type: 'assistant_message', text: 'Hi', payload: { type: 'assistant_message' } },
+      event: {
+        seq: 3,
+        timestamp_ms: 300,
+        event_type: 'assistant_message',
+        text: 'Hi',
+        payload: {
+          type: 'assistant_message',
+          data: {
+            turn: 1,
+            step: 1,
+            content: [{ kind: 'text', text: 'Hi' }],
+            tool_calls: [],
+            stream: [],
+            interrupted: false,
+          },
+        },
+      },
     });
     store.ingestWireFrame({
       wire: 'session_event',
@@ -303,12 +335,12 @@ describe('sessionStore', () => {
     store.ingestWireFrame({
       wire: 'session_event',
       session_id: 's-order',
-      event: { seq: 2, timestamp_ms: 200, event_type: 'user_message', text: 'Hello', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Hello' }] } } },
+      event: { seq: 2, timestamp_ms: 200, event_type: 'user_message', text: 'Hello', payload: { type: 'user_message', data: { message_id: 'm-hello', source: { kind: 'user' }, content: [{ kind: 'text', text: 'Hello' }] } } },
     });
     store.ingestWireFrame({
       wire: 'session_event',
       session_id: 's-order',
-      event: { seq: 2, timestamp_ms: 200, event_type: 'user_message', text: 'Hello', payload: { type: 'user_message' } },
+      event: { seq: 2, timestamp_ms: 200, event_type: 'user_message', text: 'Hello', payload: { type: 'user_message', data: { message_id: 'm-hello', source: { kind: 'user' }, content: [{ kind: 'text', text: 'Hello' }] } } },
     });
     expect(useSessionStore.getState().eventsBySession['s-order']?.map((e) => e.seq)).toEqual([1, 2, 3]);
 
@@ -324,7 +356,7 @@ describe('sessionStore', () => {
       's-order',
       [
         { seq: 1, timestamp_ms: 100, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
-        { seq: 2, timestamp_ms: 200, event_type: 'user_message', text: 'Hello', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Hello' }] } } },
+        { seq: 2, timestamp_ms: 200, event_type: 'user_message', text: 'Hello', payload: { type: 'user_message', data: { message_id: 'm-hello', source: { kind: 'user' }, content: [{ kind: 'text', text: 'Hello' }] } } },
       ],
       {
         session_id: 's-order',
@@ -387,6 +419,7 @@ describe('sessionStore', () => {
         payload: {
           type: 'user_message',
           data: {
+            message_id: 'm-hitl-99',
             source: { kind: 'injected', producer: 'hitl_resolution|approve_once|call-99|bash' },
             content: [{ kind: 'text', text: "[HITL Approved Once] User approved tool 'bash' (call_id=call-99)." }],
           },
@@ -403,7 +436,14 @@ describe('sessionStore', () => {
       timestamp_ms: 1000 + seq,
       event_type: 'user_message',
       text: `msg-${seq}`,
-      payload: { type: 'user_message' },
+      payload: {
+        type: 'user_message' as const,
+        data: {
+          message_id: `m-${seq}`,
+          source: { kind: 'user' as const },
+          content: [{ kind: 'text' as const, text: `msg-${seq}` }],
+        },
+      },
     }));
     const existingLive = [
       {
@@ -411,14 +451,24 @@ describe('sessionStore', () => {
         timestamp_ms: 1005,
         event_type: 'assistant_message',
         text: 'live-5',
-        payload: { type: 'assistant_message' },
+        payload: {
+          type: 'assistant_message' as const,
+          data: {
+            turn: 1,
+            step: 1,
+            content: [{ kind: 'text' as const, text: 'live-5' }],
+            tool_calls: [],
+            stream: [],
+            interrupted: false,
+          },
+        },
       },
       {
         seq: 6,
         timestamp_ms: 1006,
         event_type: 'turn_end',
         text: null,
-        payload: { type: 'turn_end' },
+        payload: { type: 'turn_end' as const, data: { turn: 1, reason: 'completed' as const } },
       },
     ];
 

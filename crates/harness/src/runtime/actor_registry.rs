@@ -744,6 +744,10 @@ impl SessionActorRegistry {
         self.slots.lock().await.len()
     }
 
+    pub async fn active_session_ids(&self) -> Vec<String> {
+        self.slots.lock().await.keys().cloned().collect()
+    }
+
     fn evict_locked(
         map: &mut BTreeMap<String, Arc<SessionSlot>>,
         target_cap: usize,

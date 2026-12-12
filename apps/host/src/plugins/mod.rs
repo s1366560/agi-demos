@@ -346,6 +346,8 @@ mod m3a_llm_secrets_tests;
 #[cfg(test)]
 mod m3a_zero_priv_tests;
 #[cfg(test)]
+mod m3b_iter2_tests;
+#[cfg(test)]
 mod mcp_vault_secrets_tests;
 #[cfg(test)]
 mod plan_todo_dynamic_tests;

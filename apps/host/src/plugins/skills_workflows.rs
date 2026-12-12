@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agistack_contracts::ToggleSkillRequest;
 use agistack_core::ports::ToolHost;
 use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_PROMPT_ASSEMBLE, TOPIC_RULES_MOUNT_DIR, TOPIC_RULES_UNMOUNT_DIR,
@@ -25,9 +26,16 @@ use agistack_runtime::{
     RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub const SKILLS_PLUGIN_ID: &str = "agistack.skills-rules";
+
+#[derive(Debug, Default, Deserialize)]
+struct ReloadWorkspaceRequest {
+    #[serde(default)]
+    root: Option<String>,
+}
 
 // ---------------------------------------------------------------------------
 // 1. agistack.skills-rules
@@ -371,11 +379,11 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                             );
                         }
                         let name = req.param("name").unwrap_or("");
-                        let body = match req.json_value() {
+                        let body: ToggleSkillRequest = match req.json_body_or_default() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                        let enabled = body.enabled;
                         if s.set_enabled(name, enabled).is_none() {
                             return PluginHttpResponse::error(
                                 404,
@@ -415,10 +423,16 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                                 "forbidden: host workspace skills/rules reload requires platform superadmin in cloud profile",
                             );
                         }
-                        if let Some(root) = req
-                            .json_value()
-                            .ok()
-                            .and_then(|v| v.get("root").and_then(Value::as_str).map(PathBuf::from))
+                        let body: ReloadWorkspaceRequest = match req.json_body_or_default() {
+                            Ok(v) => v,
+                            Err(e) => return PluginHttpResponse::error(400, e),
+                        };
+                        if let Some(root) = body
+                            .root
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(PathBuf::from)
                         {
                             s.set_workspace_root(&root);
                             r.set_workspace_root(&root);

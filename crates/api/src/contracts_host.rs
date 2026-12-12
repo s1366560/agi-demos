@@ -17,6 +17,53 @@ use ts_rs::TS;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct HealthResponse {
+    pub status: String,
+    pub profile: String,
+    pub version: String,
+    pub active_capabilities: Vec<String>,
+    pub active_plugins: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct AuthLoginRequest {
+    pub email: String,
+    pub password: String,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct AuthLoginResponse {
+    pub token: String,
+    pub user_id: String,
+    pub email: String,
+    pub tenant_id: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct MintApiKeyRequest {
+    pub label: String,
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct MintApiKeyResponse {
+    pub key_id: String,
+    pub prefix: String,
+    pub plaintext_key: String,
+    pub label: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct PrincipalDto {
     pub tenant_id: String,
     pub user_id: String,
@@ -288,6 +335,22 @@ impl From<EventAuditEntry> for EventAuditDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct EventStreamFrameDto {
+    #[ts(type = "number")]
+    pub seq: u64,
+    pub event_id: String,
+    pub topic: String,
+    pub source_plugin: String,
+    pub tenant_id: String,
+    pub trace_id: String,
+    #[ts(type = "number")]
+    pub timestamp_ms: i64,
+    #[ts(type = "Record<string, unknown>")]
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct PublishEventRequest {
     pub topic: String,
     #[ts(type = "Record<string, unknown>")]
@@ -351,6 +414,8 @@ pub struct PluginUiViewDto {
     pub icon: String,
     pub nav_group: String,
     pub order: i32,
+    #[ts(type = "\"standard\" | \"fullscreen\"")]
+    pub chrome: String,
     pub renderer: String,
     pub entry: Option<String>,
     #[ts(type = "Record<string, unknown> | null")]
@@ -366,6 +431,7 @@ impl From<PluginUiViewSpec> for PluginUiViewDto {
             icon: v.icon,
             nav_group: v.nav_group,
             order: v.order,
+            chrome: v.chrome.as_str().to_string(),
             renderer: format_renderer(v.renderer).to_string(),
             entry: v.entry,
             declarative_spec: v.declarative_spec,
@@ -403,6 +469,7 @@ pub struct UiAssemblyViewDto {
     pub full_view_id: String,
     pub view: PluginUiViewDto,
     pub asset_url: Option<String>,
+    pub module_url: Option<String>,
 }
 
 impl From<UiAssemblyView> for UiAssemblyViewDto {
@@ -413,6 +480,7 @@ impl From<UiAssemblyView> for UiAssemblyViewDto {
             full_view_id: v.full_view_id,
             view: v.view.into(),
             asset_url: v.asset_url,
+            module_url: v.module_url,
         }
     }
 }
@@ -472,6 +540,7 @@ pub struct UiAssemblySettingsSectionDto {
     pub plugin_name: String,
     pub description: String,
     pub scope: String,
+    pub category: Option<String>,
     #[ts(type = "Record<string, unknown> | null")]
     pub schema: Option<Value>,
     #[ts(type = "Record<string, unknown>")]
@@ -490,6 +559,7 @@ impl From<UiAssemblySettingsSection> for UiAssemblySettingsSectionDto {
             plugin_name: s.plugin_name,
             description: s.description,
             scope: format_settings_scope(s.scope).to_string(),
+            category: s.category,
             schema: s.schema,
             ui_schema: s.ui_schema,
             secret_fields: s.secret_fields,

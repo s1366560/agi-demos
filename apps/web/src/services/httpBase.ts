@@ -27,9 +27,25 @@ export const PLUGIN_IDS = {
 } as const;
 
 let authToken: string | null = null;
+const authTokenListeners = new Set<(token: string | null) => void>();
+
+export function onHostAuthTokenChange(listener: (token: string | null) => void): () => void {
+  authTokenListeners.add(listener);
+  return () => {
+    authTokenListeners.delete(listener);
+  };
+}
 
 export function setHostAuthToken(token: string | null): void {
+  if (authToken === token) return;
   authToken = token;
+  for (const listener of authTokenListeners) {
+    try {
+      listener(token);
+    } catch {
+      // Isolate token change listener errors
+    }
+  }
 }
 
 export function getHostAuthToken(): string | null {

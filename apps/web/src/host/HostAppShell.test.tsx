@@ -11,7 +11,7 @@ import {
 } from '@/host/PluginUiSdk';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { UnifiedSettingsAssembler } from '@/host/UnifiedSettingsAssembler';
-import { apiClient } from '@/services/apiClient';
+import { hostApiClient } from '@/services/hostApiClient';
 import { SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 
 import type { PrincipalDto } from '@/generated/PrincipalDto';
@@ -40,11 +40,13 @@ const baseAssembly: UiAssemblyDto = {
         icon: 'box',
         nav_group: 'workspace',
         order: 10,
+        chrome: 'standard',
         renderer: 'client_module',
         entry: null,
         declarative_spec: null,
       },
       asset_url: null,
+      module_url: null,
     },
     {
       plugin_id: 'demo.declarative',
@@ -57,6 +59,7 @@ const baseAssembly: UiAssemblyDto = {
         icon: 'file-text',
         nav_group: 'workspace',
         order: 20,
+        chrome: 'standard',
         renderer: 'declarative',
         entry: null,
         declarative_spec: {
@@ -72,6 +75,7 @@ const baseAssembly: UiAssemblyDto = {
         },
       },
       asset_url: null,
+      module_url: null,
     },
     {
       plugin_id: 'demo.sandbox',
@@ -84,11 +88,13 @@ const baseAssembly: UiAssemblyDto = {
         icon: 'braces',
         nav_group: 'workspace',
         order: 30,
+        chrome: 'standard',
         renderer: 'sandbox_iframe',
         entry: 'ui/index.html',
         declarative_spec: null,
       },
       asset_url: '/api/v1/plugins/demo.sandbox/assets/ui/index.html',
+      module_url: null,
     },
   ],
   slots: [],
@@ -110,6 +116,7 @@ const baseAssembly: UiAssemblyDto = {
       plugin_name: 'Alpha Plugin',
       description: 'Alpha plugin settings',
       scope: 'tenant',
+      category: 'extensions',
       schema: {
         type: 'object',
         properties: {
@@ -144,15 +151,15 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = StubWebSocket;
-    vi.spyOn(apiClient, 'getHealth').mockResolvedValue({
+    vi.spyOn(hostApiClient, 'getHealth').mockResolvedValue({
       status: 'ok',
       profile: 'desktop',
       version: '0.2.0',
       active_capabilities: [],
       active_plugins: ['demo.alpha', 'demo.declarative', 'demo.sandbox'],
     });
-    vi.spyOn(apiClient, 'getPrincipal').mockResolvedValue(samplePrincipal);
-    vi.spyOn(apiClient, 'getUiAssembly').mockResolvedValue(baseAssembly);
+    vi.spyOn(hostApiClient, 'getPrincipal').mockResolvedValue(samplePrincipal);
+    vi.spyOn(hostApiClient, 'getUiAssembly').mockResolvedValue(baseAssembly);
   });
 
   afterEach(() => {
@@ -351,7 +358,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       settings_sections: [],
     };
     const asmSpy = vi
-      .spyOn(apiClient, 'getUiAssembly')
+      .spyOn(hostApiClient, 'getUiAssembly')
       .mockResolvedValueOnce(baseAssembly)
       .mockResolvedValueOnce(reducedAssembly);
 
@@ -377,7 +384,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
   });
 
   it('saves plugin settings through UnifiedSettingsAssembler and refreshes assembly', async () => {
-    const updateSpy = vi.spyOn(apiClient, 'updatePluginConfig').mockResolvedValue({
+    const updateSpy = vi.spyOn(hostApiClient, 'updatePluginConfig').mockResolvedValue({
       plugin_id: 'demo.alpha',
       config: { endpoint: 'https://updated.example', api_token: '[REDACTED]' },
       revision: 2,
@@ -410,5 +417,103 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       );
       expect(refreshSpy).toHaveBeenCalled();
     });
+  });
+
+  it('suppresses host workspace header when view declares chrome=fullscreen without hardcoded plugin IDs', async () => {
+    disposers.push(
+      clientPluginRegistry.registerView('demo.alpha:main', () => (
+        <div data-testid="alpha-fullscreen-view">Fullscreen Studio</div>
+      )),
+    );
+    const fullscreenAssembly: UiAssemblyDto = {
+      ...baseAssembly,
+      views: [
+        {
+          ...baseAssembly.views[0],
+          view: {
+            ...baseAssembly.views[0].view,
+            chrome: 'fullscreen',
+          },
+        },
+        ...baseAssembly.views.slice(1),
+      ],
+    };
+    vi.spyOn(hostApiClient, 'getUiAssembly').mockResolvedValue(fullscreenAssembly);
+
+    render(
+      <SlotRegistryProvider registry={new SlotRegistry()}>
+        <HostAppShell />
+      </SlotRegistryProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('alpha-fullscreen-view')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('host-workspace-header')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('nav-view-demo.declarative:analyzer'));
+    await waitFor(() => {
+      expect(screen.getByTestId('host-workspace-header')).toBeInTheDocument();
+    });
+  });
+
+  it('gates Host SSE subscription on principal permissions so Cloud viewer never opens /api/v1/events/stream', async () => {
+    const openedUrls: string[] = [];
+    class SpyEventSource {
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        openedUrls.push(url);
+      }
+      close(): void {}
+    }
+    const origEs = globalThis.EventSource;
+    (globalThis as unknown as { EventSource: unknown }).EventSource = SpyEventSource;
+
+    try {
+      const viewerPrincipal: PrincipalDto = {
+        user_id: 'usr-viewer',
+        email: 'viewer@cloud.test',
+        tenant_id: 'acme',
+        role: 'viewer',
+        permissions: ['agistack.agent-runtime:read'],
+        auth_method: 'jwt',
+      };
+      vi.spyOn(hostApiClient, 'getPrincipal').mockResolvedValue(viewerPrincipal);
+
+      const { unmount } = render(
+        <SlotRegistryProvider registry={new SlotRegistry()}>
+          <HostAppShell />
+        </SlotRegistryProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('nav-view-demo.alpha:main')).toBeInTheDocument();
+      });
+      expect(openedUrls).toHaveLength(0);
+      unmount();
+
+      // Member with host:events:inspect DOES open the multiplexed SSE stream.
+      const memberPrincipal: PrincipalDto = {
+        ...viewerPrincipal,
+        role: 'member',
+        permissions: ['host:events:inspect'],
+      };
+      vi.spyOn(hostApiClient, 'getPrincipal').mockResolvedValue(memberPrincipal);
+
+      render(
+        <SlotRegistryProvider registry={new SlotRegistry()}>
+          <HostAppShell />
+        </SlotRegistryProvider>,
+      );
+
+      await waitFor(() => {
+        expect(openedUrls).toHaveLength(1);
+      });
+      expect(openedUrls[0]).toContain('/api/v1/events/stream?topics=');
+    } finally {
+      (globalThis as unknown as { EventSource: unknown }).EventSource = origEs;
+    }
   });
 });

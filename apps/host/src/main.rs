@@ -330,7 +330,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cli.profile.as_str(),
         &cli.data_dir,
         kernel.clone(),
-        Arc::clone(&ptc_runtime),
+        Arc::clone(&ptc_runtime) as Arc<dyn agistack_runtime::WasmJsExecutorPort>,
     );
     register_all_packaged_plugins(
         &plugin_manager,

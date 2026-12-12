@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agistack_contracts::RunWorkflowRequest;
 use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_SEND, TOPIC_WORKFLOWS_MOUNT_DIR,
     TOPIC_WORKFLOWS_UNMOUNT_DIR, TOPIC_WORKSPACE_RELOAD, TOPIC_WORKSPACE_SWITCHED,
@@ -338,17 +339,20 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                     let h = host_c.clone();
                     async move {
                         let id = req.param("id").unwrap_or("").to_string();
-                        let body = req.json_value().unwrap_or_else(|_| json!({}));
-                        let sid = match body.get("session_id") {
-                            Some(Value::String(raw)) => {
+                        let body: RunWorkflowRequest = match req.json_body_or_default() {
+                            Ok(v) => v,
+                            Err(e) => return PluginHttpResponse::error(400, e),
+                        };
+                        let sid = match body.session_id {
+                            Some(raw) => {
                                 if let Err(resp) =
-                                    authorize_session_via_bus(&h, &req.principal, raw).await
+                                    authorize_session_via_bus(&h, &req.principal, &raw).await
                                 {
                                     return resp;
                                 }
-                                raw.clone()
+                                raw
                             }
-                            Some(Value::Null) | None => {
+                            None => {
                                 let generated =
                                     format!("wf-{}-{}", id, uuid::Uuid::new_v4().simple());
                                 if let Err(err) = h
@@ -370,12 +374,6 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                                     };
                                 }
                                 generated
-                            }
-                            Some(_) => {
-                                return PluginHttpResponse::error(
-                                    400,
-                                    "session_id must be a string",
-                                );
                             }
                         };
                         let exec = EventBusWorkflowExecutor {

@@ -232,7 +232,7 @@ fn install_req(spec: &Path) -> PluginInstallRequest {
 async fn config_durability_retains_cleared_required_secret_defaults_and_validators_are_atomic() {
     let dir = make_temp_dir("m3a-i2-cfg");
     let secrets = Arc::new(InMemorySecretPort::default());
-    let ptc = Arc::new(WasmtimePtcRuntime::new());
+    let ptc: Arc<dyn agistack_runtime::WasmJsExecutorPort> = Arc::new(WasmtimePtcRuntime::new());
 
     // Boot #1: set both secrets, clear fieldB to "", verify pre-commit validator atomicity.
     {
@@ -328,7 +328,7 @@ async fn config_durability_retains_cleared_required_secret_defaults_and_validato
 #[tokio::test]
 async fn lifecycle_cascade_tracking_event_deps_disabled_rollback_and_permission_recovery() {
     let dir = make_temp_dir("m3a-i2-life");
-    let ptc = Arc::new(WasmtimePtcRuntime::new());
+    let ptc: Arc<dyn agistack_runtime::WasmJsExecutorPort> = Arc::new(WasmtimePtcRuntime::new());
     let kernel = HostKernel::new("desktop");
     let pm = PluginManager::new("desktop", &dir, kernel.clone(), Arc::clone(&ptc));
 
@@ -490,7 +490,7 @@ async fn lifecycle_cascade_tracking_event_deps_disabled_rollback_and_permission_
 #[tokio::test]
 async fn desktop_and_cloud_plugin_tools_block_wasm_session_spoofing_while_allowing_agent_runtime() {
     let dir = make_temp_dir("m3a-i2-auth");
-    let ptc = Arc::new(WasmtimePtcRuntime::new());
+    let ptc: Arc<dyn agistack_runtime::WasmJsExecutorPort> = Arc::new(WasmtimePtcRuntime::new());
     let kernel = HostKernel::new("desktop");
     let pm = PluginManager::new("desktop", &dir, kernel.clone(), Arc::clone(&ptc));
     pm.register_native_plugin(Arc::new(PluginToolsFactory::new()));
@@ -699,7 +699,7 @@ fn dir_entry_and_byte_totals(root: &Path) -> (usize, u64) {
 #[tokio::test]
 async fn failed_archive_extract_and_symlink_copy_leak_zero_staging_dirs_or_bytes() {
     let dir = make_temp_dir("m3a-i3-staging-raii");
-    let ptc = Arc::new(WasmtimePtcRuntime::new());
+    let ptc: Arc<dyn agistack_runtime::WasmJsExecutorPort> = Arc::new(WasmtimePtcRuntime::new());
     let kernel = HostKernel::new("desktop");
     let pm = PluginManager::new("desktop", &dir, kernel.clone(), ptc);
     let staging_root = dir.join("profiles").join("desktop").join("staging");

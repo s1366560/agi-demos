@@ -144,7 +144,7 @@ async fn executes_wasm_tool_route_and_event_with_live_config() {
         })
         .await;
     assert_eq!(route_resp.status, 200);
-    let parsed: Value = serde_json::from_slice(&route_resp.body).unwrap();
+    let parsed: Value = serde_json::from_slice(route_resp.body_bytes()).unwrap();
     assert_eq!(parsed["prefix"], "Welcome");
     assert_eq!(parsed["echoed"]["x"], 1);
     assert_eq!(parsed["headers"]["x-safe-header"], "safe-val");
@@ -260,14 +260,14 @@ async fn wasm_host_api_enforces_capabilities_tenant_isolation_and_blocks_bridge_
     ))
     .await;
     assert_eq!(resp.status, 200);
-    let body: Value = serde_json::from_slice(&resp.body).unwrap();
+    let body: Value = serde_json::from_slice(resp.body_bytes()).unwrap();
     assert_eq!(body["got"]["v"], 42);
     assert_eq!(body["keys"], json!(["k1"]));
 
     // Secret roundtrip succeeds.
     let resp_sec = (matched.handler)(make_req(json!({ "op": "secret" }), tenant_a.clone())).await;
     assert_eq!(resp_sec.status, 200);
-    let body_sec: Value = serde_json::from_slice(&resp_sec.body).unwrap();
+    let body_sec: Value = serde_json::from_slice(resp_sec.body_bytes()).unwrap();
     assert_eq!(body_sec["got"], "top-secret-val");
     assert_eq!(body_sec["deleted"], true);
 
@@ -275,7 +275,7 @@ async fn wasm_host_api_enforces_capabilities_tenant_isolation_and_blocks_bridge_
     let resp_bypass =
         (matched.handler)(make_req(json!({ "op": "bypass_bridge" }), tenant_a.clone())).await;
     assert_eq!(resp_bypass.status, 500);
-    assert!(String::from_utf8_lossy(&resp_bypass.body).contains("forbidden"));
+    assert!(String::from_utf8_lossy(resp_bypass.body_bytes()).contains("forbidden"));
 
     // Revoking storage:kv:self fails closed with HTTP 403!
     kernel
@@ -400,9 +400,9 @@ async fn wasm_prelude_isolates_globals_lexical_scope_and_resists_prototype_tampe
         resp.status,
         200,
         "body: {}",
-        String::from_utf8_lossy(&resp.body)
+        String::from_utf8_lossy(resp.body_bytes())
     );
-    let body: Value = serde_json::from_slice(&resp.body).unwrap();
+    let body: Value = serde_json::from_slice(resp.body_bytes()).unwrap();
     assert_eq!(body["rawToolsType"], "undefined");
     assert_eq!(body["hostCallType"], "undefined");
     assert_eq!(body["agistackInputType"], "undefined");

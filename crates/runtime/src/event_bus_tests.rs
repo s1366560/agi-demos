@@ -168,6 +168,35 @@ fn audit_log_recursively_redacts_sensitive_payload_keys() {
     assert!(!preview.contains("my-password"));
     assert!(preview.contains("[REDACTED]"));
     assert!(preview.contains("visible"));
+
+    let redacted = crate::event_bus::redact_event_payload(&json!({
+        "api_key": "sk-1",
+        "X-Api-Key": "sk-header-1",
+        "private_key": "-----BEGIN PRIVATE KEY-----",
+        "private-key": "pem-secret-2",
+        "access_token": "at-1",
+        "refresh_token": "rt-1",
+        "bearer_token": "bt-1",
+        "token": "tok-1",
+        "usage": {
+            "prompt_tokens": 1200,
+            "completion_tokens": 340,
+            "cached_tokens": 900,
+            "cache_write_tokens": 120
+        }
+    }));
+    assert_eq!(redacted["api_key"], "[REDACTED]");
+    assert_eq!(redacted["X-Api-Key"], "[REDACTED]");
+    assert_eq!(redacted["private_key"], "[REDACTED]");
+    assert_eq!(redacted["private-key"], "[REDACTED]");
+    assert_eq!(redacted["access_token"], "[REDACTED]");
+    assert_eq!(redacted["refresh_token"], "[REDACTED]");
+    assert_eq!(redacted["bearer_token"], "[REDACTED]");
+    assert_eq!(redacted["token"], "[REDACTED]");
+    assert_eq!(redacted["usage"]["prompt_tokens"], 1200);
+    assert_eq!(redacted["usage"]["completion_tokens"], 340);
+    assert_eq!(redacted["usage"]["cached_tokens"], 900);
+    assert_eq!(redacted["usage"]["cache_write_tokens"], 120);
 }
 
 #[test]

@@ -38,7 +38,8 @@ headless:
 	cargo run -p agistack-host -- --profile headless --prompt "Summarize workspace status"
 
 export-ts:
-	cargo test -p agistack-api --quiet
+	rm -f apps/web/src/generated/*.ts
+	cargo test -p agistack-contracts -p agistack-api --lib export_bindings --quiet
 
 test-rust:
 	cargo test --workspace --quiet

@@ -5,7 +5,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use agistack_api::contracts::{
+use agistack_contracts::{
     DirectoryEntryDto, DirectoryListResponse, FileContentResponse, WorkspaceMetadataDto,
 };
 

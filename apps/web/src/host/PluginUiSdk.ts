@@ -1,9 +1,20 @@
 import type React from 'react';
+import { useEffect, useState } from 'react';
 
-import { apiClient, pluginAssetUrl, pluginFetch, pluginRouteUrl } from '@/services/apiClient';
+import {
+  hostApiClient,
+  pluginAssetUrl,
+  pluginFetch,
+  pluginRouteUrl,
+  subscribeHostEvents,
+} from '@/services/hostApiClient';
 
+import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
+import type { HealthResponse } from '@/generated/HealthResponse';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
+import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
+import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
 
 /**
  * Strictly scoped Host SDK passed into every frontend plugin view (both
@@ -25,6 +36,7 @@ export interface PluginUiSdk {
   };
   readonly events: {
     publish: (topic: string, payload: Record<string, unknown>) => Promise<{ delivered: number }>;
+    subscribe: (topic: string, listener: (event: EventStreamFrameDto) => void) => () => void;
   };
   readonly settings: {
     get: () => Promise<Record<string, unknown>>;
@@ -36,6 +48,86 @@ export interface PluginUiSdk {
   };
   readonly auth: {
     getPrincipal: () => PrincipalDto | null;
+  };
+}
+
+export interface HostSessionBridgeArgs {
+  onNotify: (msg: string) => void;
+  onNavigateView: (viewId: string) => void;
+  onOpenCommandPalette: () => void;
+  onOpenSettings?: () => void;
+  onBootstrapHost: () => Promise<UiAssemblyDto | null>;
+}
+
+export interface HostSessionBridgeState {
+  health: HealthResponse | null;
+  wsConnected: boolean;
+  activeSessionId: string | null;
+  lastError: string | null;
+  clearError: () => void;
+  handleNewSession: (workspaceRoot?: string) => Promise<void>;
+  selectAndHydrate: (sessionId: string) => Promise<void>;
+  handleRenameSession: (sessionId: string, title: string) => Promise<void>;
+  handleUpdateSessionMeta: (
+    sessionId: string,
+    update: Partial<UpdateSessionMetaRequest>,
+  ) => Promise<void>;
+  handleDeleteSession: (sessionId: string) => Promise<void>;
+  handleSendMessage: (message: string, attachmentIds?: string[]) => Promise<void>;
+  handleSteer: (message: string) => Promise<void>;
+  handleCancel: () => Promise<void>;
+  handleFork: () => Promise<void>;
+  handleResolveApproval: (callId: string, decision: string, text?: string) => Promise<void>;
+  handleChangePermissionPreset: (preset: string) => Promise<void>;
+  handleChangeExecutionMode: (mode: 'execute' | 'plan') => Promise<void>;
+  handleApprovePlan: (approve: boolean, feedback?: string) => Promise<void>;
+  handleReloadWorkspace: () => Promise<void>;
+}
+
+export type SessionBridgeHook = (args: HostSessionBridgeArgs) => HostSessionBridgeState;
+
+const noopAsync = async (): Promise<void> => {};
+
+/**
+ * Default pure-Host session bridge used when no agent-runtime frontend plugin
+ * has registered a bridge hook. Bootstraps `/health`, `/auth/me`, and
+ * `/ui/assembly` via `hostApiClient` with zero business store coupling.
+ */
+export function useNoopSessionBridge({
+  onBootstrapHost,
+}: HostSessionBridgeArgs): HostSessionBridgeState {
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      const [h] = await Promise.all([
+        hostApiClient.getHealth().catch(() => null),
+        onBootstrapHost().catch(() => null),
+      ]);
+      if (h) setHealth(h);
+    })();
+  }, [onBootstrapHost]);
+
+  return {
+    health,
+    wsConnected: Boolean(health),
+    activeSessionId: null,
+    lastError: null,
+    clearError: () => {},
+    handleNewSession: noopAsync,
+    selectAndHydrate: noopAsync,
+    handleRenameSession: noopAsync,
+    handleUpdateSessionMeta: noopAsync,
+    handleDeleteSession: noopAsync,
+    handleSendMessage: noopAsync,
+    handleSteer: noopAsync,
+    handleCancel: noopAsync,
+    handleFork: noopAsync,
+    handleResolveApproval: noopAsync,
+    handleChangePermissionPreset: noopAsync,
+    handleChangeExecutionMode: noopAsync,
+    handleApprovePlan: noopAsync,
+    handleReloadWorkspace: noopAsync,
   };
 }
 
@@ -139,18 +231,19 @@ export function createPluginUiSdk(
     },
     events: {
       publish: async (topic, payload) => {
-        const res = await apiClient.publishEvent({ topic, payload });
+        const res = await hostApiClient.publishEvent({ topic, payload });
         return { delivered: res.delivered };
       },
+      subscribe: (topic, listener) => subscribeHostEvents([topic], listener),
     },
     settings: {
       get: async () => {
-        const assembly = await apiClient.getUiAssembly();
+        const assembly = await hostApiClient.getUiAssembly();
         const section = assembly.settings_sections.find((s) => s.plugin_id === pluginId);
         return (section?.value as Record<string, unknown> | undefined) ?? {};
       },
       update: async (config) => {
-        const res = await apiClient.updatePluginConfig(pluginId, { config });
+        const res = await hostApiClient.updatePluginConfig(pluginId, { config });
         opts.onSettingsUpdated?.();
         return res.config;
       },
@@ -166,13 +259,9 @@ export function createPluginUiSdk(
 }
 
 /**
- * Decoupled client-side view, sidebar widget, rightbar tab, settings view, and
- * settings action registry mapping Schema v2 plugin/view IDs to self-contained
- * React components.
- *
- * `HostAppShell` and `UnifiedSettingsAssembler` have ZERO static imports of
- * business feature panels or plugin IDs; they resolve active UI strictly from
- * `/api/v1/ui/assembly` + this registry.
+ * Decoupled client-side view, sidebar widget, rightbar tab, settings view,
+ * settings action, and optional session bridge registry mapping Schema v2
+ * plugin/view IDs to self-contained React components.
  */
 class ClientPluginRegistry {
   private readonly views = new Map<string, ClientPluginViewComponent>();
@@ -180,6 +269,20 @@ class ClientPluginRegistry {
   private readonly rightbarTabs = new Map<string, RightbarTabRegistration>();
   private readonly settingsActions = new Map<string, PluginSettingsActionComponent>();
   private readonly settingsViews = new Map<string, PluginSettingsViewComponent>();
+  private sessionBridge: SessionBridgeHook | null = null;
+
+  registerSessionBridge(hook: SessionBridgeHook): () => void {
+    this.sessionBridge = hook;
+    return () => {
+      if (this.sessionBridge === hook) {
+        this.sessionBridge = null;
+      }
+    };
+  }
+
+  getSessionBridge(): SessionBridgeHook | null {
+    return this.sessionBridge;
+  }
 
   registerView(fullViewId: string, component: ClientPluginViewComponent): () => void {
     this.views.set(fullViewId, component);

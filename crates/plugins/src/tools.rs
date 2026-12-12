@@ -7,33 +7,34 @@
 
 use std::sync::Arc;
 
-use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
-use agistack_core::ports::{CoreError, CoreResult, ToolHost};
-use agistack_core::tool_definition::ToolDefinition;
 use agistack_runtime::{
-    EventHandleSpec, EventInterceptSpec, PluginManifestV2, PluginRuntimeKind, RuntimeError,
-    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    EventHandleSpec, EventInterceptSpec, PluginManifestV2, PluginRuntimeKind, PluginToolSpec,
+    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+#[cfg(test)]
 use crate::host_plugin_events::{
-    handle_inspect_action, handle_manager_action, handle_market_action, TOPIC_HOST_PLUGINS_MANAGE,
-    TOPIC_HOST_PLUGINS_MARKET, TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,
+    handle_inspect_action, handle_manager_action, handle_market_action,
 };
+use crate::host_plugin_events::{
+    TOPIC_HOST_PLUGINS_MANAGE, TOPIC_HOST_PLUGINS_MARKET, TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,
+};
+#[cfg(test)]
 use crate::manager::PluginManager;
 
 pub const PLUGIN_MARKET_TOOL: &str = "plugin_market";
 pub const PLUGIN_MANAGER_TOOL: &str = "plugin_manager";
 pub const RUNTIME_INSPECT_TOOL: &str = "runtime_inspect";
 
-/// Canonical tool definitions for `plugin_market`, `plugin_manager`, and `runtime_inspect`.
-pub fn plugin_tool_definition(name: &str) -> Option<ToolDefinition> {
+/// Canonical tool specifications for `plugin_market`, `plugin_manager`, and `runtime_inspect`.
+pub fn plugin_tool_spec(name: &str) -> Option<PluginToolSpec> {
     match name {
-        PLUGIN_MARKET_TOOL => Some(ToolDefinition::new(
-            PLUGIN_MARKET_TOOL,
-            "Search configured plugin market indexes, list available versions, and inspect plugin manifests/READMEs (read-only).",
-            json!({
+        PLUGIN_MARKET_TOOL => Some(PluginToolSpec {
+            name: PLUGIN_MARKET_TOOL.to_string(),
+            description: "Search configured plugin market indexes, list available versions, and inspect plugin manifests/READMEs (read-only).".to_string(),
+            input_schema: json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
@@ -51,11 +52,14 @@ pub fn plugin_tool_definition(name: &str) -> Option<ToolDefinition> {
                     "page_size": { "type": "integer", "minimum": 1, "maximum": 50 }
                 }
             }),
-        )),
-        PLUGIN_MANAGER_TOOL => Some(ToolDefinition::new(
-            PLUGIN_MANAGER_TOOL,
-            "Manage AGI Stack plugins live: list, inspect, enable, disable, install, update, uninstall, check task status, and manage SemVer compatibility exemptions.",
-            json!({
+            read_only: true,
+            mutating: false,
+            elevated: false,
+        }),
+        PLUGIN_MANAGER_TOOL => Some(PluginToolSpec {
+            name: PLUGIN_MANAGER_TOOL.to_string(),
+            description: "Manage AGI Stack plugins live: list, inspect, enable, disable, install, update, uninstall, check task status, and manage SemVer compatibility exemptions.".to_string(),
+            input_schema: json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
@@ -86,11 +90,14 @@ pub fn plugin_tool_definition(name: &str) -> Option<ToolDefinition> {
                     "wait": { "type": "boolean", "description": "Wait briefly for install/update/uninstall task completion" }
                 }
             }),
-        )),
-        RUNTIME_INSPECT_TOOL => Some(ToolDefinition::new(
-            RUNTIME_INSPECT_TOOL,
-            "Inspect the live AGI Stack microkernel runtime: active capabilities, event topics, and routes (services), mounted plugin fibers & dependency graph (plugins), redacted settings schemas (configs), runtime summary (runtime), live tools (tools), and environment diagnostics (diagnostics).",
-            json!({
+            read_only: false,
+            mutating: true,
+            elevated: true,
+        }),
+        RUNTIME_INSPECT_TOOL => Some(PluginToolSpec {
+            name: RUNTIME_INSPECT_TOOL.to_string(),
+            description: "Inspect the live AGI Stack microkernel runtime: active capabilities, event topics, and routes (services), mounted plugin fibers & dependency graph (plugins), redacted settings schemas (configs), runtime summary (runtime), live tools (tools), and environment diagnostics (diagnostics).".to_string(),
+            input_schema: json!({
                 "type": "object",
                 "required": ["scope"],
                 "properties": {
@@ -100,24 +107,30 @@ pub fn plugin_tool_definition(name: &str) -> Option<ToolDefinition> {
                     }
                 }
             }),
-        )),
+            read_only: true,
+            mutating: false,
+            elevated: false,
+        }),
         _ => None,
     }
 }
 
 /// Standalone `ToolHost` adapter used strictly in direct host-side unit tests.
+#[cfg(test)]
 pub struct PluginToolsHost {
     manager: Arc<PluginManager>,
 }
 
+#[cfg(test)]
 impl PluginToolsHost {
     pub fn new(manager: Arc<PluginManager>) -> Self {
         Self { manager }
     }
 }
 
+#[cfg(test)]
 #[async_trait]
-impl ToolHost for PluginToolsHost {
+impl agistack_core::ports::ToolHost for PluginToolsHost {
     fn list_tools(&self) -> Vec<String> {
         vec![
             PLUGIN_MARKET_TOOL.to_string(),
@@ -126,24 +139,38 @@ impl ToolHost for PluginToolsHost {
         ]
     }
 
-    fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
-        plugin_tool_definition(name)
+    fn tool_definition(
+        &self,
+        name: &str,
+    ) -> Option<agistack_core::tool_definition::ToolDefinition> {
+        plugin_tool_spec(name).map(|spec| {
+            agistack_core::tool_definition::ToolDefinition::new(
+                spec.name,
+                spec.description,
+                spec.input_schema,
+            )
+        })
     }
 
-    fn tool_risk(&self, name: &str) -> ToolRiskMetadata {
+    fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
         match name {
-            PLUGIN_MARKET_TOOL | RUNTIME_INSPECT_TOOL => ToolRiskMetadata::read_only(),
-            PLUGIN_MANAGER_TOOL => ToolRiskMetadata::elevated(),
-            _ => ToolRiskMetadata::fail_closed(),
+            PLUGIN_MARKET_TOOL | RUNTIME_INSPECT_TOOL => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
+            }
+            PLUGIN_MANAGER_TOOL => {
+                agistack_core::agent::tool_pipeline::ToolRiskMetadata::elevated()
+            }
+            _ => agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed(),
         }
     }
 
-    async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
+    async fn call(&self, tool: &str, input_json: &str) -> agistack_core::ports::CoreResult<String> {
         let args: Value = if input_json.trim().is_empty() {
             json!({})
         } else {
-            serde_json::from_str(input_json)
-                .map_err(|e| CoreError::Tool(format!("invalid JSON for '{tool}': {e}")))?
+            serde_json::from_str(input_json).map_err(|e| {
+                agistack_core::ports::CoreError::Tool(format!("invalid JSON for '{tool}': {e}"))
+            })?
         };
         let out = match tool {
             PLUGIN_MARKET_TOOL => handle_market_action(&self.manager, &args).await,
@@ -151,10 +178,11 @@ impl ToolHost for PluginToolsHost {
             RUNTIME_INSPECT_TOOL => handle_inspect_action(&self.manager, &args).await,
             other => Err(format!("unknown plugin tool '{other}'")),
         }
-        .map_err(CoreError::Tool)?;
+        .map_err(agistack_core::ports::CoreError::Tool)?;
 
-        serde_json::to_string_pretty(&out)
-            .map_err(|e| CoreError::Tool(format!("serialize tool output: {e}")))
+        serde_json::to_string_pretty(&out).map_err(|e| {
+            agistack_core::ports::CoreError::Tool(format!("serialize tool output: {e}"))
+        })
     }
 }
 
@@ -225,16 +253,16 @@ impl ZeroPrivilegePlugin for PluginToolsPlugin {
             RUNTIME_INSPECT_TOOL,
         ]
         .into_iter()
-        .filter_map(plugin_tool_definition)
+        .filter_map(plugin_tool_spec)
         .map(|def| {
             json!({
                 "plugin_id": "agistack.plugin-tools",
                 "name": def.name,
                 "description": def.description,
                 "input_schema": def.input_schema,
-                "read_only": def.name != PLUGIN_MANAGER_TOOL,
-                "mutating": def.name == PLUGIN_MANAGER_TOOL,
-                "elevated": def.name == PLUGIN_MANAGER_TOOL,
+                "read_only": def.read_only,
+                "mutating": def.mutating,
+                "elevated": def.elevated,
             })
         })
         .collect();

@@ -1,6 +1,6 @@
 //! Read, probe, and catalog HTTP route handlers for `agistack.llm-router` powered by `models.dev`.
 
-use agistack_api::contracts_llm::{
+use agistack_contracts::{
     ModelsDevCanonicalModelDto, ModelsDevCatalogResponseDto, ModelsDevModelDto,
     ModelsDevModelProviderOfferingDto, ModelsDevProviderDetailDto, TestLlmRequest, TestLlmResponse,
 };
@@ -8,7 +8,8 @@ use agistack_llm::{probe_provider_models, ModelsDevCatalog, ModelsDevModel, Mode
 use agistack_runtime::{
     route_handler, PluginHttpResponse, PrincipalContext, RuntimeResult, ScopedHostApi,
 };
-use serde_json::{json, Value};
+use serde::Deserialize;
+use serde_json::json;
 
 use crate::plugins::llm_catalog_config_routes::register_llm_config_routes;
 use crate::plugins::llm_catalog_dto::{
@@ -506,14 +507,22 @@ pub fn register_llm_routes(
                     if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
                         return resp;
                     }
-                    let custom_url = req.json_value().ok().and_then(|body| {
-                        body.get("base_url")
-                            .or_else(|| body.get("catalog_url"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                    });
+                    #[derive(Default, Deserialize)]
+                    struct RefreshCatalogBody {
+                        #[serde(default)]
+                        base_url: Option<String>,
+                        #[serde(default)]
+                        catalog_url: Option<String>,
+                    }
+                    let custom_url = req
+                        .json_body_or_default::<RefreshCatalogBody>()
+                        .ok()
+                        .and_then(|body| {
+                            body.base_url
+                                .or(body.catalog_url)
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                        });
                     match d_c
                         .registry
                         .refresh_with_base_url(custom_url.as_deref())

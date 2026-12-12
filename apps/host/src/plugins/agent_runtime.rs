@@ -5,11 +5,10 @@
 //! `sandbox.config.updated`, and exposes isolated routes under
 //! `/api/v1/p/agistack.agent-runtime/*`.
 
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use agistack_api::contracts::{
-    ServerWireFrame, SessionEventDto, SessionSnapshotDto, StreamFrameDto,
-};
+use agistack_contracts::{ServerWireFrame, SessionEventDto, SessionSnapshotDto, StreamFrameDto};
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_AUDIT_RECORD, TOPIC_AGENT_CMD_APPROVAL,
     TOPIC_AGENT_CMD_APPROVALS_LIST, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_CANCEL,
@@ -25,8 +24,8 @@ use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     DeclaredPermission, EventHandleSpec, EventPublishSpec, EventSubscribeSpec,
     PluginDependencySpec, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind,
-    PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec, PrincipalContext, RouteAuthMode,
-    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginUiCommandSpec, PluginUiRenderer, PluginUiViewChrome, PluginUiViewSpec, PrincipalContext,
+    RouteAuthMode, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -35,6 +34,56 @@ use super::agent_runtime_auth::normalize_tenant_id;
 use crate::plugins::model_handle::BoundModelHandle;
 
 pub const AGENT_RUNTIME_PLUGIN_ID: &str = "agistack.agent-runtime";
+pub(super) const RECENT_WIRE_SESSIONS_CAP: usize = 64;
+
+pub(super) fn record_recent_wire_session(recent_sessions: &mut VecDeque<String>, session_id: &str) {
+    if let Some(pos) = recent_sessions.iter().position(|s| s == session_id) {
+        recent_sessions.remove(pos);
+    }
+    recent_sessions.push_back(session_id.to_string());
+    while recent_sessions.len() > RECENT_WIRE_SESSIONS_CAP {
+        recent_sessions.pop_front();
+    }
+}
+
+pub(super) async fn collect_lagged_wire_projections(
+    rt_bg: &HarnessRuntime,
+    recent_sessions: &VecDeque<String>,
+) -> Vec<(String, ServerWireFrame)> {
+    let mut candidates: BTreeSet<String> = recent_sessions.iter().cloned().collect();
+    for sid in rt_bg.active_session_ids().await {
+        candidates.insert(sid);
+    }
+    let mut out = Vec::new();
+    for sid in candidates {
+        let Ok(Some(hdr_before)) = rt_bg.read_session_header(&sid).await else {
+            continue;
+        };
+        let tenant_before = normalize_tenant_id(&hdr_before.tenant_id);
+        let Ok(snap) = rt_bg.snapshot(&sid).await else {
+            continue;
+        };
+        let Ok(Some(hdr_after)) = rt_bg.read_session_header(&sid).await else {
+            continue;
+        };
+        let tenant_after = normalize_tenant_id(&hdr_after.tenant_id);
+        if tenant_after != tenant_before {
+            tracing::warn!(
+                session_id = %sid,
+                "skipping lagged projection resync after session tenant changed mid-snapshot"
+            );
+            continue;
+        }
+        out.push((
+            tenant_after,
+            ServerWireFrame::Projection {
+                session_id: sid,
+                snapshot: SessionSnapshotDto::from(&snap),
+            },
+        ));
+    }
+    out
+}
 
 pub struct AgentRuntimePlugin {
     pub(super) harness: Arc<HarnessRuntime>,
@@ -305,6 +354,7 @@ impl AgentRuntimePlugin {
             ),
         ];
 
+        m.settings.category = Some("agent-loop".into());
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {
@@ -331,6 +381,7 @@ impl AgentRuntimePlugin {
             icon: "message-square".into(),
             nav_group: "workspace".into(),
             order: 10,
+            chrome: PluginUiViewChrome::Fullscreen,
             renderer: PluginUiRenderer::ClientModule,
             entry: None,
             declarative_spec: None,
@@ -394,6 +445,8 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
             let host_bg = host.clone();
             let rt_bg = Arc::clone(&self.harness);
             let handle = tokio::spawn(async move {
+                let mut recent_sessions: VecDeque<String> =
+                    VecDeque::with_capacity(RECENT_WIRE_SESSIONS_CAP);
                 loop {
                     match rx.recv().await {
                         Ok(ev) => {
@@ -438,6 +491,7 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                                     },
                                 ),
                             };
+                            record_recent_wire_session(&mut recent_sessions, &sid_for_tenant);
                             let tenant_id = match embedded_tenant
                                 .map(|t| t.trim().to_string())
                                 .filter(|t| !t.is_empty())
@@ -470,8 +524,23 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::warn!(
                                 skipped = skipped,
-                                "agent_runtime wire bridge lagged behind HarnessEvent broadcast"
+                                "agent_runtime wire bridge lagged behind HarnessEvent broadcast; resyncing active and recent session projections"
                             );
+                            for (tenant_id, frame) in
+                                collect_lagged_wire_projections(&rt_bg, &recent_sessions).await
+                            {
+                                let mut pub_principal = PrincipalContext::system();
+                                pub_principal.tenant_id = tenant_id;
+                                if let Ok(payload) = serde_json::to_value(&frame) {
+                                    let _ = host_bg
+                                        .events_publish(
+                                            &pub_principal,
+                                            TOPIC_WIRE_PROJECTION,
+                                            payload,
+                                        )
+                                        .await;
+                                }
+                            }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }

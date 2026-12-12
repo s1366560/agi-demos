@@ -5,7 +5,7 @@ import { clientPluginRegistry, createPluginUiSdk } from '@/host/PluginUiSdk';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
 import { useI18n } from '@/i18n/localeRuntime';
-import { apiClient } from '@/services/apiClient';
+import { hostApiClient } from '@/services/hostApiClient';
 import { SlotHost } from '@/slots/SlotRegistry';
 
 import type { PrincipalDto } from '@/generated/PrincipalDto';
@@ -55,7 +55,7 @@ export function UnifiedSettingsAssembler({
     pluginId: string,
     nextValue: Record<string, unknown>,
   ): Promise<void> => {
-    await apiClient.updatePluginConfig(pluginId, { config: nextValue });
+    await hostApiClient.updatePluginConfig(pluginId, { config: nextValue });
     onNotify(`Updated settings for ${pluginId}`);
     await onRefreshAssembly();
   };

@@ -26,13 +26,14 @@ pub mod ws_routes;
 pub use context::{Context, Fiber, Plugin, RuntimeError, RuntimeResult};
 pub use effect::{EffectHandle, EffectStack, EffectState};
 pub use event_bus::{
-    topic_matches, EventAuditEntry, EventEnvelope, EventInterceptor, EventRequestHandler,
-    EventSubscriber, HostEventBus, TopicCatalogEntry, TopicKind,
+    redact_event_payload, topic_matches, EventAuditEntry, EventEnvelope, EventInterceptor,
+    EventRequestHandler, EventSubscriber, HostEventBus, TopicCatalogEntry, TopicKind,
 };
 pub use host_api::{route_handler, HostKernel, ZeroPrivilegePlugin};
 pub use host_ports::{
-    HostModelBinding, HostModelMetadata, InMemoryScopedStorage, SandboxAvailability,
-    SandboxExecRequest, SandboxExecResult, ScopedSandboxPort, ScopedSecretPort, ScopedStoragePort,
+    HostModelBinding, HostModelMetadata, InMemoryScopedStorage, JsExecOutcome, JsExecQuota,
+    JsExecRequest, JsToolCallOutcome, JsToolInvoker, SandboxAvailability, SandboxExecRequest,
+    SandboxExecResult, ScopedSandboxPort, ScopedSecretPort, ScopedStoragePort, WasmJsExecutorPort,
 };
 pub use manifest::{
     collect_secret_field_names, is_valid_plugin_id, DeclaredPermission, EventHandleSpec,
@@ -40,13 +41,13 @@ pub use manifest::{
     PluginCompatibilitySpec, PluginDependencySpec, PluginEventsSpec, PluginManifestV2,
     PluginPermissionsSpec, PluginRouteSpec, PluginRuntimeKind, PluginRuntimeLimits,
     PluginRuntimeSpec, PluginSettingsSpec, PluginToolSpec, PluginUiCommandSpec, PluginUiRenderer,
-    PluginUiSlotSpec, PluginUiSpec, PluginUiViewSpec, RouteAuthMode, SettingsScope,
-    PLUGIN_SCHEMA_VERSION_V2,
+    PluginUiSlotSpec, PluginUiSpec, PluginUiViewChrome, PluginUiViewSpec, RouteAuthMode,
+    SettingsScope, PLUGIN_SCHEMA_VERSION_V2,
 };
 pub use plugin::{FiberInfo, FiberState, PluginMetadata, PluginRegistry};
 pub use routes::{
-    HostRouteRegistry, MatchedRoute, PluginHttpRequest, PluginHttpResponse, PluginRouteHandler,
-    RegisteredRouteInfo,
+    format_sse_frame, HostRouteRegistry, MatchedRoute, PluginBodyStream, PluginHttpBody,
+    PluginHttpRequest, PluginHttpResponse, PluginRouteHandler, RegisteredRouteInfo,
 };
 pub use scoped_api::ScopedHostApi;
 pub use security::{

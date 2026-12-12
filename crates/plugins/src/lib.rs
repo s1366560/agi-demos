@@ -13,6 +13,7 @@ mod manager_bootstrap;
 mod manager_config;
 mod manager_install;
 mod manager_ops;
+mod manager_ui;
 pub mod manifest;
 pub mod market;
 pub mod market_download;
@@ -38,6 +39,7 @@ pub use log_store::{
 };
 pub use manager::PluginManager;
 pub use manager_bootstrap::PluginBootstrapOptions;
+pub use manager_ui::{PluginAssetResponse, PERM_UI_CLIENT_MODULE};
 pub use manifest::{
     current_host_platform, load_package_manifest, parse_manifest_value, read_package_asset,
     semver_matches_range, verify_package_entries, CompatibilityExemption, CompatibilityReport,
@@ -53,8 +55,10 @@ pub use task_queue::{
     PluginTaskKind, PluginTaskQueue, PluginTaskSnapshot, PluginTaskStatus, TaskCompletion,
     TaskContext,
 };
+#[cfg(test)]
+pub use tools::PluginToolsHost;
 pub use tools::{
-    PluginToolsFactory, PluginToolsHost, PluginToolsPlugin, PLUGIN_MANAGER_TOOL,
-    PLUGIN_MARKET_TOOL, RUNTIME_INSPECT_TOOL,
+    PluginToolsFactory, PluginToolsPlugin, PLUGIN_MANAGER_TOOL, PLUGIN_MARKET_TOOL,
+    RUNTIME_INSPECT_TOOL,
 };
 pub use wasm_host::WasmPluginToolHost;

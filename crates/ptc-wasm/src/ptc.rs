@@ -440,5 +440,69 @@ impl PtcRuntimePort for WasmtimePtcRuntime {
     }
 }
 
+struct RuntimeToolInvokerAdapter<'a>(&'a dyn agistack_runtime::JsToolInvoker);
+
+#[async_trait]
+impl PtcToolInvoker for RuntimeToolInvokerAdapter<'_> {
+    async fn invoke_tool(
+        &self,
+        call_id: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> CoreResult<agistack_core::agent::PtcToolCallRecord> {
+        let outcome = self
+            .0
+            .invoke_tool(call_id, tool, arguments)
+            .await
+            .map_err(|e| CoreError::Tool(e.to_string()))?;
+        Ok(agistack_core::agent::PtcToolCallRecord {
+            call_id: outcome.call_id,
+            tool: outcome.tool,
+            arguments: outcome.arguments,
+            output: outcome.output,
+            is_error: outcome.is_error,
+            result_preview: outcome.result_preview,
+        })
+    }
+}
+
+#[async_trait]
+impl agistack_runtime::WasmJsExecutorPort for WasmtimePtcRuntime {
+    async fn execute(
+        &self,
+        request: &agistack_runtime::JsExecRequest,
+        invoker: &dyn agistack_runtime::JsToolInvoker,
+    ) -> agistack_runtime::RuntimeResult<agistack_runtime::JsExecOutcome> {
+        let ptc_req = PtcRequest {
+            program_id: request.program_id.clone(),
+            source: request.source.clone(),
+            input: request.input.clone(),
+            allowed_tools: request.allowed_tools.clone(),
+            quota: PtcQuota {
+                max_fuel: request.quota.max_fuel,
+                max_tool_calls: request.quota.max_tool_calls,
+                max_memory_bytes: request.quota.max_memory_bytes,
+                max_output_bytes: request.quota.max_output_bytes,
+                max_wall_ms: request.quota.max_wall_ms,
+            },
+        };
+        let adapter = RuntimeToolInvokerAdapter(invoker);
+        let outcome = PtcRuntimePort::execute(self, &ptc_req, &adapter)
+            .await
+            .map_err(|e| agistack_runtime::RuntimeError::Other(e.to_string()))?;
+        Ok(agistack_runtime::JsExecOutcome {
+            output: outcome.output,
+            output_truncated: outcome.output_truncated,
+            tool_calls_used: outcome.tool_calls_used,
+            fuel_used: outcome.fuel_used,
+        })
+    }
+
+    fn validate_js_syntax(&self, source: &str) -> agistack_runtime::RuntimeResult<()> {
+        WasmtimePtcRuntime::validate_js_syntax(self, source)
+            .map_err(|e| agistack_runtime::RuntimeError::Other(e.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests;

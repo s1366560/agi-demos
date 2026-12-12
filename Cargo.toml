@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/runtime",
+    "crates/contracts",
     "crates/net-guard",
     "crates/llm",
     "crates/harness",

@@ -21,8 +21,8 @@ use agistack_runtime::{
     route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, EventPublishSpec,
     EventSubscribeSpec, PluginDependencySpec, PluginHttpRequest, PluginHttpResponse,
     PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer,
-    PluginUiViewSpec, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
-    ZeroPrivilegePlugin,
+    PluginUiViewChrome, PluginUiViewSpec, RouteAuthMode, RuntimeError, RuntimeResult,
+    ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -178,6 +178,7 @@ impl OrchestrationPlugin {
                 "Read active goal for session",
             ),
         ];
+        m.settings.category = Some("extensions".into());
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {
@@ -192,6 +193,7 @@ impl OrchestrationPlugin {
             icon: "calendar-clock".into(),
             nav_group: "workspace".into(),
             order: 60,
+            chrome: PluginUiViewChrome::Standard,
             renderer: PluginUiRenderer::ClientModule,
             entry: None,
             declarative_spec: None,

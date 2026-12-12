@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agistack_api::contracts::{ClientWireCommand, ServerWireFrame};
 use agistack_api::{build_router, ApiState};
+use agistack_contracts::{ClientWireCommand, ServerWireFrame};
 use agistack_vault_auth::{TenantRole, TenantUserStore};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -221,6 +221,7 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
     for cmd in [
         ClientWireCommand::Subscribe {
             session_id: sess_a.into(),
+            after_seq: None,
         },
         ClientWireCommand::SendMessage {
             session_id: sess_a.into(),
@@ -272,6 +273,7 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
     let mut ws_a = RawWsClient::connect(addr, "/api/v1/ws", &key_a.plaintext_once).await;
     ws_a.send_cmd(&ClientWireCommand::Subscribe {
         session_id: sess_a.into(),
+        after_seq: None,
     })
     .await;
     let snap = ws_a.recv_frame(2000).await.unwrap();
@@ -312,6 +314,7 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
     ws_sa
         .send_cmd(&ClientWireCommand::Subscribe {
             session_id: sess_a.into(),
+            after_seq: None,
         })
         .await;
     let sa_snap = ws_sa.recv_frame(2000).await.unwrap();
@@ -332,6 +335,7 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
     ws_viewer_no_read
         .send_cmd(&ClientWireCommand::Subscribe {
             session_id: sess_a.into(),
+            after_seq: None,
         })
         .await;
     let no_read = ws_viewer_no_read.recv_frame(2000).await.unwrap();
@@ -396,6 +400,7 @@ async fn real_websocket_rejects_whitespace_padded_and_control_session_ids() {
         for cmd in [
             ClientWireCommand::Subscribe {
                 session_id: bad.into(),
+                after_seq: None,
             },
             ClientWireCommand::SendMessage {
                 session_id: bad.into(),

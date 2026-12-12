@@ -3,6 +3,7 @@
 
 pub mod acp;
 pub mod acp_bus;
+mod acp_frames;
 pub mod attachments;
 pub mod audit_log;
 pub mod composite_tools;

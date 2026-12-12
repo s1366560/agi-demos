@@ -49,7 +49,7 @@ async fn call_llm_route(
         trace_id: "test-trace".into(),
     };
     let resp = (matched.handler)(req).await;
-    let parsed = serde_json::from_slice::<Value>(&resp.body).unwrap_or(Value::Null);
+    let parsed = serde_json::from_slice::<Value>(resp.body_bytes()).unwrap_or(Value::Null);
     (resp.status, parsed)
 }
 

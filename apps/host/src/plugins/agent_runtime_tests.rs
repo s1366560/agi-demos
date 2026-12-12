@@ -79,7 +79,7 @@ async fn call_route(
         trace_id: "test-trace".to_string(),
     };
     let resp = (matched.handler)(req).await;
-    let val: Value = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+    let val: Value = serde_json::from_slice(resp.body_bytes()).unwrap_or(Value::Null);
     (resp.status, val)
 }
 

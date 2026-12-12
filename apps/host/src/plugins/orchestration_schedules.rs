@@ -567,17 +567,19 @@ pub(super) async fn handle_create_schedule(
     host: ScopedHostApi,
     req: PluginHttpRequest,
 ) -> PluginHttpResponse {
-    let body = match req.json_value() {
+    #[derive(Deserialize)]
+    struct ScheduleCreatePayload {
+        #[serde(default)]
+        scope_id: Option<String>,
+        #[serde(flatten)]
+        spec: Value,
+    }
+    let parsed: ScheduleCreatePayload = match req.json_body() {
         Ok(v) => v,
         Err(e) => return PluginHttpResponse::error(400, e),
     };
-    let requested = match body.get("scope_id") {
-        Some(Value::String(raw)) => Some(raw.as_str()),
-        Some(Value::Null) | None => None,
-        Some(_) => return PluginHttpResponse::error(400, "scope_id must be a string"),
-    };
     let (scope, owner_tenant, is_session_scoped) =
-        match resolve_create_scope(&host, &req.principal, requested).await {
+        match resolve_create_scope(&host, &req.principal, parsed.scope_id.as_deref()).await {
             Ok(tuple) => tuple,
             Err(resp) => return resp,
         };
@@ -588,7 +590,7 @@ pub(super) async fn handle_create_schedule(
         &scope,
         &owner_tenant,
         !is_session_scoped,
-        body,
+        parsed.spec,
     )
     .await
     {

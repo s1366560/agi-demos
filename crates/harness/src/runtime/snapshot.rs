@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use agistack_core::agent::projections::SessionProjectionsSnapshot;
-use agistack_core::agent::session::{SessionHeader, SessionLog, SessionPersistencePort};
+use agistack_core::agent::session::{
+    SessionEventEnvelope, SessionHeader, SessionLog, SessionPersistencePort,
+};
 use agistack_core::ports::{CoreError, CoreResult};
 use async_trait::async_trait;
 use tokio::sync::broadcast;
@@ -124,6 +126,17 @@ impl HarnessRuntime {
             .await?
             .map_or(0, |h| h.inherited_event_count);
         SessionLog::from_events(session_id, events, inherited)
+    }
+
+    pub async fn load_events_range(
+        &self,
+        session_id: &str,
+        start_seq: u64,
+        end_seq_exclusive: Option<u64>,
+    ) -> CoreResult<Vec<SessionEventEnvelope>> {
+        self.persistence
+            .load_events_range(session_id, start_seq, end_seq_exclusive)
+            .await
     }
 
     /// Compute session projections in O(tail) time using cached/persisted

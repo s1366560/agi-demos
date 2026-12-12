@@ -18,13 +18,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::contracts::{
-    AuthLoginRequest, AuthLoginResponse, MintApiKeyRequest, MintApiKeyResponse,
-};
 use crate::contracts_host::{
-    ApiKeySummaryDto, AssignMembershipRequest, CreateTenantRequest, CreateUserRequest,
-    EventAuditDto, EventCatalogDto, MembershipDto, PermissionCatalogDto, PrincipalDto,
-    PublishEventRequest, RegisteredRouteDto, SecurityAuditDto, TenantDto, UiAssemblyDto, UserDto,
+    ApiKeySummaryDto, AssignMembershipRequest, AuthLoginRequest, AuthLoginResponse,
+    CreateTenantRequest, CreateUserRequest, EventAuditDto, EventCatalogDto, MembershipDto,
+    MintApiKeyRequest, MintApiKeyResponse, PermissionCatalogDto, PrincipalDto, PublishEventRequest,
+    RegisteredRouteDto, SecurityAuditDto, TenantDto, UiAssemblyDto, UserDto,
 };
 use crate::state::ApiState;
 

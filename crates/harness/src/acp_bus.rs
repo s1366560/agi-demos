@@ -14,20 +14,20 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::acp::{
-    extract_prompt_text, extract_session_id, pending_approval_to_update,
-    session_event_to_acp_update,
+use crate::acp_frames::{
+    build_wire_projection_resync_update, extract_prompt_text, extract_session_id,
+    pending_approval_to_update, send_error, send_json, send_update, session_event_to_acp_update,
+    wire_stream_frame_to_acp_update, ACP_OUTBOUND_CHANNEL_CAPACITY,
 };
 use crate::event_contracts::{
     TOPIC_AGENT_CMD_APPROVAL, TOPIC_AGENT_CMD_APPROVALS_LIST, TOPIC_AGENT_CMD_AUTHORIZE,
-    TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND, TOPIC_AGENT_SESSION_EVENTS, TOPIC_PLAN_GET,
-    TOPIC_PLAN_MODE_GET, TOPIC_PLAN_MODE_SET, TOPIC_WIRE_PROJECTION, TOPIC_WIRE_SESSION_EVENT,
-    TOPIC_WIRE_STREAM_FRAME,
+    TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND, TOPIC_AGENT_CMD_SNAPSHOT,
+    TOPIC_AGENT_SESSION_EVENTS, TOPIC_PLAN_GET, TOPIC_PLAN_MODE_GET, TOPIC_PLAN_MODE_SET,
+    TOPIC_WIRE_PROJECTION, TOPIC_WIRE_SESSION_EVENT, TOPIC_WIRE_STREAM_FRAME,
 };
 use crate::guards::PendingApproval;
 use crate::plan_todo::{ExecutionMode, PlanDocument};
 
-const ACP_OUTBOUND_CHANNEL_CAPACITY: usize = 512;
 const AGENT_RUNTIME_PLUGIN_ID: &str = "agistack.agent-runtime";
 const ACP_SOURCE_ID: &str = "host.acp";
 
@@ -405,6 +405,7 @@ async fn run_prompt_via_bus(
 ) {
     let turn_effects = EffectStack::new();
     let emitted_approvals = Arc::new(Mutex::new(BTreeSet::<String>::new()));
+    let last_seen_seq = Arc::new(Mutex::new(Option::<u64>::None));
 
     {
         let sid_sub = sid.clone();
@@ -412,6 +413,7 @@ async fn run_prompt_via_bus(
         let bus_sub = bus.clone();
         let p_sub = principal.clone();
         let emitted_sub = Arc::clone(&emitted_approvals);
+        let seq_sub = Arc::clone(&last_seen_seq);
         bus.subscribe(
             ACP_SOURCE_ID,
             "wire.*",
@@ -422,6 +424,7 @@ async fn run_prompt_via_bus(
                 let bus_inner = bus_sub.clone();
                 let p_inner = p_sub.clone();
                 let emitted_inner = Arc::clone(&emitted_sub);
+                let seq_inner = Arc::clone(&seq_sub);
                 Box::pin(async move {
                     let frame_sid = env
                         .payload
@@ -438,6 +441,49 @@ async fn run_prompt_via_bus(
                             }
                         }
                         TOPIC_WIRE_SESSION_EVENT => {
+                            if let Some(curr_seq) = env
+                                .payload
+                                .get("event")
+                                .and_then(|e| e.get("seq"))
+                                .and_then(Value::as_u64)
+                            {
+                                let gap = {
+                                    let mut guard =
+                                        seq_inner.lock().unwrap_or_else(|e| e.into_inner());
+                                    let skipped = match *guard {
+                                        Some(prev) if curr_seq > prev.saturating_add(1) => {
+                                            Some(curr_seq - prev - 1)
+                                        }
+                                        _ => None,
+                                    };
+                                    if guard.is_none_or(|prev| curr_seq > prev) {
+                                        *guard = Some(curr_seq);
+                                    }
+                                    skipped
+                                };
+                                if let Some(skipped) = gap {
+                                    if bus_inner.has_handler(TOPIC_AGENT_CMD_SNAPSHOT) {
+                                        if let Ok(snap_val) = bus_inner
+                                            .request(EventEnvelope::new(
+                                                TOPIC_AGENT_CMD_SNAPSHOT,
+                                                ACP_SOURCE_ID,
+                                                &p_inner,
+                                                json!({ "session_id": target_sid }),
+                                            ))
+                                            .await
+                                        {
+                                            send_update(
+                                                &tx_inner,
+                                                &target_sid,
+                                                build_wire_projection_resync_update(
+                                                    &snap_val, skipped,
+                                                ),
+                                            )
+                                            .await;
+                                        }
+                                    }
+                                }
+                            }
                             if let Some(payload_val) =
                                 env.payload.get("event").and_then(|e| e.get("payload"))
                             {
@@ -578,28 +624,6 @@ async fn run_prompt_via_bus(
     }
 }
 
-fn wire_stream_frame_to_acp_update(payload: &Value) -> Option<Value> {
-    let frame = payload.get("frame")?;
-    let kind = frame.get("frame").and_then(Value::as_str)?;
-    match kind {
-        "text_delta" => Some(json!({
-            "sessionUpdate": "agent_message_chunk",
-            "content": { "type": "text", "text": frame.get("text").and_then(Value::as_str).unwrap_or("") }
-        })),
-        "thinking_delta" => Some(json!({
-            "sessionUpdate": "agent_thought_chunk",
-            "content": { "type": "text", "text": frame.get("text").and_then(Value::as_str).unwrap_or("") }
-        })),
-        "tool_call_delta" => Some(json!({
-            "sessionUpdate": "tool_call_delta",
-            "toolCallId": frame.get("call_id").and_then(Value::as_str).unwrap_or(""),
-            "name": frame.get("name").cloned().unwrap_or(Value::Null),
-            "delta": frame.get("delta").and_then(Value::as_str).unwrap_or(""),
-        })),
-        _ => None,
-    }
-}
-
 async fn bus_set_mode(
     bus: &HostEventBus,
     principal: &PrincipalContext,
@@ -690,39 +714,6 @@ async fn bus_list_pending_approvals(
     .and_then(|resp| resp.get("approvals").cloned())
     .and_then(|v| serde_json::from_value::<Vec<PendingApproval>>(v).ok())
     .unwrap_or_default()
-}
-
-async fn send_update(tx: &mpsc::Sender<String>, session_id: &str, update: Value) {
-    send_json(
-        tx,
-        json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": session_id,
-                "update": update
-            }
-        }),
-    )
-    .await;
-}
-
-async fn send_error(tx: &mpsc::Sender<String>, id: Value, code: i32, message: &str) {
-    send_json(
-        tx,
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": { "code": code, "message": message }
-        }),
-    )
-    .await;
-}
-
-async fn send_json(tx: &mpsc::Sender<String>, value: Value) {
-    if let Ok(raw) = serde_json::to_string(&value) {
-        let _ = tx.send(raw).await;
-    }
 }
 
 #[cfg(test)]

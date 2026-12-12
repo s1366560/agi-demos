@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use agistack_contracts::CreateMemoryRequest;
 use agistack_core::model::Memory;
 use agistack_core::ports::{
     CoreError, CoreResult, EmbeddingPort, GraphStore, MemoryRepository, ToolHost, VectorIndexPort,
@@ -14,8 +15,8 @@ use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, PluginDependencySpec,
     PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec,
-    PluginUiRenderer, PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeError,
-    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginUiRenderer, PluginUiViewChrome, PluginUiViewSpec, PrincipalContext, RouteAuthMode,
+    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use agistack_tools_builtin::memory_tools;
 use async_trait::async_trait;
@@ -340,6 +341,7 @@ impl MemoryGraphPlugin {
             icon: "brain".into(),
             nav_group: "workspace".into(),
             order: 50,
+            chrome: PluginUiViewChrome::Standard,
             renderer: PluginUiRenderer::ClientModule,
             entry: None,
             declarative_spec: None,
@@ -523,43 +525,25 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                     let vectors = vecs.clone();
                     let embedder = emb.clone();
                     async move {
-                        let body = match req.json_value() {
+                        let body: CreateMemoryRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let title = body
-                            .get("title")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim();
-                        let content = body
-                            .get("content")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim();
+                        let title = body.title.trim();
+                        let content = body.content.trim();
                         if title.is_empty() || content.is_empty() {
                             return PluginHttpResponse::error(
                                 400,
                                 "title and content are required",
                             );
                         }
-                        let project_id = match resolve_authorized_project_id(
-                            &req.principal,
-                            body.get("project_id").and_then(Value::as_str),
-                        ) {
-                            Ok(p) => p,
-                            Err(resp) => return resp,
-                        };
-                        let tags = body
-                            .get("tags")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_string)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
+                        let req_project = (!body.project_id.trim().is_empty())
+                            .then_some(body.project_id.as_str());
+                        let project_id =
+                            match resolve_authorized_project_id(&req.principal, req_project) {
+                                Ok(p) => p,
+                                Err(resp) => return resp,
+                            };
                         let memory = Memory {
                             id: format!("mem-{}", uuid::Uuid::new_v4()),
                             project_id: project_id.clone(),
@@ -567,7 +551,7 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                             content: content.to_string(),
                             author_id: req.principal.user_id.clone(),
                             content_type: "text".into(),
-                            tags,
+                            tags: body.tags,
                             entities: Vec::new(),
                             version: 1,
                             status: "active".into(),

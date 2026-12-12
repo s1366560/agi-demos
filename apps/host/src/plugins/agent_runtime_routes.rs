@@ -3,21 +3,23 @@
 
 use std::sync::Arc;
 
-use agistack_api::contracts::{
-    format_turn_end_reason, PendingApprovalDto, PresetSummaryDto, SendMessageResponse,
-    SessionSnapshotDto,
+use agistack_contracts::{
+    format_turn_end_reason, CreateSessionRequest, ForkSessionRequest, PendingApprovalDto,
+    PermissionPresetDto, PresetSummaryDto, RenameSessionRequest, ResolveApprovalRequest,
+    SendMessageRequest, SendMessageResponse, SessionSnapshotDto, SteerRequest,
+    UpdateSessionMetaRequest,
 };
 use agistack_core::agent::session::SessionMetaUpdate;
 use agistack_harness::PermissionPreset;
 use agistack_runtime::{route_handler, PluginHttpResponse, RuntimeResult, ScopedHostApi};
-use serde_json::{json, Value};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::agent_runtime::{parse_approval_decision, AgentRuntimePlugin};
 use super::agent_runtime_auth::{
     authorize_http_existing, ensure_or_authorize_http, map_tenant_write_http_error,
-    normalize_tenant_id, paginate_session_events_response, session_missing_or_reclaimed_http,
-    validate_http_workspace_root_field, validate_session_id,
+    normalize_tenant_id, paginate_session_events_range_response, session_missing_or_reclaimed_http,
+    validate_http_workspace_root_opt, validate_session_id,
 };
 
 impl AgentRuntimePlugin {
@@ -79,19 +81,20 @@ impl AgentRuntimePlugin {
                                 "forbidden: platform superadmin required to change global permission preset",
                             );
                         }
-                        let body = match req.json_value() {
+                        let body: PermissionPresetDto = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let raw = body.get("preset").and_then(Value::as_str).unwrap_or("");
-                        let Some(parsed) = PermissionPreset::parse(raw) else {
+                        let Some(parsed) = PermissionPreset::parse(&body.preset) else {
                             return PluginHttpResponse::error(
                                 400,
-                                format!("invalid preset '{raw}'"),
+                                format!("invalid preset '{}'", body.preset),
                             );
                         };
                         rt.set_permission_preset(parsed);
-                        PluginHttpResponse::ok_json(&json!({ "preset": parsed.as_str() }))
+                        PluginHttpResponse::ok_json(&PermissionPresetDto {
+                            preset: parsed.as_str().to_string(),
+                        })
                     }
                 }),
             )?;
@@ -134,21 +137,24 @@ impl AgentRuntimePlugin {
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
                     async move {
-                        let body = req.json_value().unwrap_or_else(|_| json!({}));
+                        let body: CreateSessionRequest = match req.json_body_or_default() {
+                            Ok(v) => v,
+                            Err(e) => return PluginHttpResponse::error(400, e),
+                        };
                         let title = body
-                            .get("title")
-                            .and_then(Value::as_str)
+                            .title
+                            .as_deref()
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_string);
                         let preset_id = body
-                            .get("preset_id")
-                            .and_then(Value::as_str)
+                            .preset_id
+                            .as_deref()
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_string);
-                        let workspace_root = match validate_http_workspace_root_field(
-                            &body,
+                        let workspace_root = match validate_http_workspace_root_opt(
+                            body.workspace_root.as_deref(),
                             &rt,
                             is_cloud,
                             &req.principal,
@@ -158,19 +164,13 @@ impl AgentRuntimePlugin {
                             Ok(valid) => valid,
                             Err(resp) => return resp,
                         };
-                        let session_id = match body.get("session_id") {
-                            Some(Value::String(raw)) => match validate_session_id(raw) {
+                        let session_id = match body.session_id.as_deref() {
+                            Some(raw) => match validate_session_id(raw) {
                                 Ok(valid) => valid.to_string(),
                                 Err(e) => return e.into_http_response(),
                             },
-                            Some(Value::Null) | None => {
+                            None => {
                                 format!("sess-{}", &Uuid::new_v4().simple().to_string()[..12])
-                            }
-                            Some(_) => {
-                                return PluginHttpResponse::error(
-                                    400,
-                                    "session_id must be a string",
-                                );
                             }
                         };
                         let owner_tenant = normalize_tenant_id(&req.principal.tenant_id);
@@ -303,13 +303,12 @@ impl AgentRuntimePlugin {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
-                        let body = match req.json_value() {
+                        let body: RenameSessionRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let title = body.get("title").and_then(Value::as_str).unwrap_or("");
                         match rt
-                            .rename_session_for_tenant(sid, &owner_tenant, title)
+                            .rename_session_for_tenant(sid, &owner_tenant, &body.title)
                             .await
                         {
                             Ok(true) => PluginHttpResponse::ok_json(&json!({ "updated": true })),
@@ -336,12 +335,12 @@ impl AgentRuntimePlugin {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
-                        let body = match req.json_value() {
+                        let body: UpdateSessionMetaRequest = match req.json_body_or_default() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let workspace_root = match validate_http_workspace_root_field(
-                            &body,
+                        let workspace_root = match validate_http_workspace_root_opt(
+                            body.workspace_root.as_deref(),
                             &rt,
                             is_cloud,
                             &req.principal,
@@ -353,14 +352,14 @@ impl AgentRuntimePlugin {
                         };
                         let update = SessionMetaUpdate {
                             title: body
-                                .get("title")
-                                .and_then(Value::as_str)
+                                .title
+                                .as_deref()
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string),
                             workspace_root,
-                            pinned: body.get("pinned").and_then(Value::as_bool),
-                            archived: body.get("archived").and_then(Value::as_bool),
+                            pinned: body.pinned,
+                            archived: body.archived,
                         };
                         match rt
                             .update_session_meta_for_tenant(sid, &owner_tenant, &update)
@@ -388,14 +387,13 @@ impl AgentRuntimePlugin {
                         if let Err(resp) = authorize_http_existing(&rt, sid, &req.principal).await {
                             return resp;
                         }
-                        match rt.load_session(sid).await {
-                            Ok(log) => paginate_session_events_response(
-                                log.events(),
-                                req.query_param("before_seq"),
-                                req.query_param("limit"),
-                            ),
-                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
-                        }
+                        paginate_session_events_range_response(
+                            &rt,
+                            sid,
+                            req.query_param("before_seq"),
+                            req.query_param("limit"),
+                        )
+                        .await
                     }
                 }),
             )?;
@@ -436,13 +434,9 @@ impl AgentRuntimePlugin {
                         }
                         let fmt = req.query_param("format").unwrap_or("md");
                         match rt.export_session(sid, fmt).await {
-                            Ok((ctype, content)) => PluginHttpResponse {
-                                status: 200,
-                                headers: [("content-type".to_string(), ctype)]
-                                    .into_iter()
-                                    .collect(),
-                                body: content.into_bytes(),
-                            },
+                            Ok((ctype, content)) => {
+                                PluginHttpResponse::bytes(200, ctype, content.into_bytes())
+                            }
                             Err(e) => PluginHttpResponse::error(500, e.to_string()),
                         }
                     }
@@ -463,29 +457,17 @@ impl AgentRuntimePlugin {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
-                        let body = match req.json_value() {
+                        let body: SendMessageRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let msg = body.get("message").and_then(Value::as_str).unwrap_or("");
-                        let preset = body.get("preset_id").and_then(Value::as_str);
-                        let attachments: Vec<String> = body
-                            .get("attachment_ids")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_string)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
                         match rt
                             .send_message_with_attachments_for_tenant(
                                 &sid,
                                 &owner_tenant,
-                                msg,
-                                preset,
-                                &attachments,
+                                &body.message,
+                                body.preset_id.as_deref(),
+                                &body.attachment_ids,
                             )
                             .await
                         {
@@ -516,12 +498,14 @@ impl AgentRuntimePlugin {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
-                        let body = match req.json_value() {
+                        let body: SteerRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let msg = body.get("message").and_then(Value::as_str).unwrap_or("");
-                        match rt.steer_message_for_tenant(sid, &owner_tenant, msg).await {
+                        match rt
+                            .steer_message_for_tenant(sid, &owner_tenant, &body.message)
+                            .await
+                        {
                             Ok(()) => PluginHttpResponse::ok_json(&json!({ "ok": true })),
                             Err(e) => map_tenant_write_http_error(&e, 500),
                         }
@@ -563,23 +547,18 @@ impl AgentRuntimePlugin {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
-                        let child = match req.json_value() {
-                            Ok(v) => match v.get("child_session_id") {
-                                Some(Value::String(s)) => match validate_session_id(s) {
-                                    Ok(valid) => valid.to_string(),
-                                    Err(e) => return e.into_http_response(),
-                                },
-                                Some(Value::Null) | None => {
-                                    format!("fork-{}", &Uuid::new_v4().simple().to_string()[..10])
-                                }
-                                Some(_) => {
-                                    return PluginHttpResponse::error(
-                                        400,
-                                        "child_session_id must be a string",
-                                    );
-                                }
-                            },
+                        let fork_req: ForkSessionRequest = match req.json_body_or_default() {
+                            Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
+                        };
+                        let child = match fork_req.child_session_id.as_deref() {
+                            Some(s) => match validate_session_id(s) {
+                                Ok(valid) => valid.to_string(),
+                                Err(e) => return e.into_http_response(),
+                            },
+                            None => {
+                                format!("fork-{}", &Uuid::new_v4().simple().to_string()[..10])
+                            }
                         };
                         match rt.read_session_header(&child).await {
                             Ok(Some(_)) => {
@@ -678,13 +657,13 @@ impl AgentRuntimePlugin {
                                 Err(resp) => return resp,
                             };
                         let call_id = req.param("call_id").unwrap_or("");
-                        let body = match req.json_value() {
+                        let body: ResolveApprovalRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let dec_raw = body.get("decision").and_then(Value::as_str).unwrap_or("");
-                        let text = body.get("text").and_then(Value::as_str);
-                        let Some(decision) = parse_approval_decision(dec_raw, text) else {
+                        let Some(decision) =
+                            parse_approval_decision(&body.decision, body.text.as_deref())
+                        else {
                             return PluginHttpResponse::error(400, "invalid approval decision");
                         };
                         match rt

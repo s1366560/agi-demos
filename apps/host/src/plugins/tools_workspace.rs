@@ -118,6 +118,7 @@ impl WorkspaceToolsPlugin {
             request_schema: None,
             response_schema: None,
         }];
+        m.settings.category = Some("workspace".into());
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {
@@ -504,7 +505,7 @@ mod tests {
             .update_checked(&key, cfg, None)
             .unwrap();
         let r1 = (matched.handler)(req(PrincipalContext::local_desktop())).await;
-        let b1: Value = serde_json::from_slice(&r1.body).unwrap();
+        let b1: Value = serde_json::from_slice(r1.body_bytes()).unwrap();
         assert_eq!(b1["sandbox_mode"], "read_only");
 
         kernel
@@ -513,7 +514,7 @@ mod tests {
             .update_checked(&key, json!({ "sandbox_mode": "workspace_write" }), None)
             .unwrap();
         let r2 = (matched.handler)(req(PrincipalContext::local_desktop())).await;
-        let b2: Value = serde_json::from_slice(&r2.body).unwrap();
+        let b2: Value = serde_json::from_slice(r2.body_bytes()).unwrap();
         assert_eq!(b2["sandbox_mode"], "workspace_write");
         assert_eq!(
             factory.manifest().settings.defaults["sandbox_mode"],

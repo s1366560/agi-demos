@@ -1,12 +1,11 @@
 //! `agistack-api`: thin Zero-Privilege Host Axum HTTP + multiplexed 3-frame
 //! WebSocket transport shell with automatic `ts-rs` TypeScript contract export.
 
-pub mod contracts;
 pub mod contracts_host;
-pub mod contracts_llm;
 pub mod contracts_plugins;
 pub mod dynamic_router;
 pub mod routes;
+pub mod routes_events_sse;
 pub mod routes_host_admin;
 pub mod routes_plugins;
 pub mod state;
@@ -22,20 +21,39 @@ mod tests {
     use std::sync::Arc;
 
     use agistack_plugins::{PluginFactory, PluginManager};
-    use agistack_ptc_wasm::WasmtimePtcRuntime;
     use agistack_runtime::{
-        route_handler, DeclaredPermission, HostKernel, PluginHttpResponse, PluginManifestV2,
-        PluginRouteSpec, PluginRuntimeKind, RouteAuthMode, RuntimeResult, ScopedHostApi,
+        route_handler, DeclaredPermission, HostKernel, JsExecOutcome, JsExecRequest, JsToolInvoker,
+        PluginBodyStream, PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind,
+        RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi, WasmJsExecutorPort,
         ZeroPrivilegePlugin,
     };
     use agistack_vault_auth::{TenantRole, TenantUserStore};
     use async_trait::async_trait;
     use axum::body::Body;
-    use axum::http::{Request, StatusCode};
+    use axum::http::{header, Request, StatusCode};
     use serde_json::{json, Value};
     use tower::ServiceExt;
 
     use super::*;
+
+    pub(crate) struct NoopWasmJsExecutor;
+
+    #[async_trait]
+    impl WasmJsExecutorPort for NoopWasmJsExecutor {
+        async fn execute(
+            &self,
+            _request: &JsExecRequest,
+            _invoker: &dyn JsToolInvoker,
+        ) -> RuntimeResult<JsExecOutcome> {
+            Err(RuntimeError::Other(
+                "noop executor in api unit tests".into(),
+            ))
+        }
+
+        fn validate_js_syntax(&self, _source: &str) -> RuntimeResult<()> {
+            Ok(())
+        }
+    }
 
     struct SamplePlugin;
 
@@ -47,7 +65,10 @@ mod tests {
                 "1.0.0",
                 PluginRuntimeKind::NativeModule,
             );
-            m.permissions.required = vec!["route:register:/greet".into()];
+            m.permissions.required = vec![
+                "route:register:/greet".into(),
+                "route:register:/stream".into(),
+            ];
             m.permissions.declares.push(DeclaredPermission {
                 id: "demo.hello:read".into(),
                 description: "Read demo greeting".into(),
@@ -59,6 +80,15 @@ mod tests {
                 auth: RouteAuthMode::Required,
                 permission: Some("demo.hello:read".into()),
                 description: "Returns greeting with tenant".into(),
+                request_schema: None,
+                response_schema: None,
+            });
+            m.routes.push(PluginRouteSpec {
+                method: "GET".into(),
+                path: "/stream".into(),
+                auth: RouteAuthMode::Required,
+                permission: Some("demo.hello:read".into()),
+                description: "Returns streaming SSE response".into(),
                 request_schema: None,
                 response_schema: None,
             });
@@ -83,6 +113,25 @@ mod tests {
                     }))
                 }),
             )?;
+            host.routes_register(
+                "GET",
+                "/stream",
+                route_handler(|_| async move {
+                    let s: PluginBodyStream = Box::pin(futures::stream::iter(vec![
+                        Ok(agistack_runtime::format_sse_frame(
+                            None,
+                            Some("1"),
+                            r#"{"chunk":1}"#,
+                        )),
+                        Ok(agistack_runtime::format_sse_frame(
+                            None,
+                            Some("2"),
+                            r#"{"chunk":2}"#,
+                        )),
+                    ]));
+                    PluginHttpResponse::sse(s).with_header("content-length", "99999")
+                }),
+            )?;
             Ok(())
         }
     }
@@ -98,14 +147,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn host_enforces_ipc_secret_dynamic_routes_and_rbac_permissions() {
+    async fn host_enforces_ipc_secret_dynamic_routes_streaming_and_rbac_permissions() {
         let dir = std::env::temp_dir().join(format!("agistack-api-host-{}", uuid::Uuid::new_v4()));
         let kernel = HostKernel::new("desktop");
         let pm = PluginManager::new(
             "desktop",
             &dir,
             kernel.clone(),
-            Arc::new(WasmtimePtcRuntime::new()),
+            Arc::new(NoopWasmJsExecutor),
         );
         pm.register_native_plugin(Arc::new(SampleFactory));
         pm.bootstrap_all(&["demo.hello".into()]).await;
@@ -147,6 +196,33 @@ mod tests {
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["tenant"], "default");
 
+        // Streaming SSE plugin route streams chunks and strips hop-by-hop content-length.
+        let streamed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/p/demo.hello/stream")
+                    .header("authorization", "Bearer one-shot-secret-xyz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(streamed.status(), StatusCode::OK);
+        assert!(streamed.headers().get(header::CONTENT_LENGTH).is_none());
+        let ct = streamed
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(ct.starts_with("text/event-stream"));
+        let stream_bytes = axum::body::to_bytes(streamed.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let stream_text = String::from_utf8(stream_bytes.to_vec()).unwrap();
+        assert!(stream_text.contains(r#"data: {"chunk":1}"#));
+        assert!(stream_text.contains(r#"data: {"chunk":2}"#));
+
         // Disabling plugin immediately unregisters its route -> 503 plugin_disabled!
         let toggle = app
             .clone()
@@ -183,12 +259,7 @@ mod tests {
     async fn cloud_mode_enforces_tenant_rbac_on_plugin_declared_permissions() {
         let dir = std::env::temp_dir().join(format!("agistack-api-rbac-{}", uuid::Uuid::new_v4()));
         let kernel = HostKernel::new("cloud");
-        let pm = PluginManager::new(
-            "cloud",
-            &dir,
-            kernel.clone(),
-            Arc::new(WasmtimePtcRuntime::new()),
-        );
+        let pm = PluginManager::new("cloud", &dir, kernel.clone(), Arc::new(NoopWasmJsExecutor));
         pm.register_native_plugin(Arc::new(SampleFactory));
         pm.bootstrap_all(&["demo.hello".into()]).await;
 
@@ -299,76 +370,5 @@ mod tests {
         assert_eq!(allowed_json["tenant"], "acme");
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn session_event_dto_text_excludes_thinking_and_redacted_blocks() {
-        use agistack_core::agent::session::{
-            ContentBlock, SessionEventEnvelope, SessionEventPayload,
-        };
-
-        use crate::contracts::SessionEventDto;
-
-        let thinking_only = SessionEventEnvelope {
-            seq: 1,
-            timestamp_ms: 1000,
-            ignorable: false,
-            surface_op: None,
-            source_event_seqs: vec![],
-            generation_digest: String::new(),
-            payload: SessionEventPayload::AssistantMessage {
-                turn: 1,
-                step: 1,
-                content: vec![
-                    ContentBlock::Thinking {
-                        text: "private chain".into(),
-                        signature: Some("sig_1".into()),
-                        redacted: false,
-                    },
-                    ContentBlock::Thinking {
-                        text: "OPAQUE_CIPHER".into(),
-                        signature: None,
-                        redacted: true,
-                    },
-                ],
-                tool_calls: vec![],
-                stream: vec![],
-                usage: None,
-                interrupted: false,
-            },
-        };
-        let dto_only = SessionEventDto::from(&thinking_only);
-        assert_eq!(dto_only.text, None);
-        assert_eq!(dto_only.payload["data"]["content"][0]["kind"], "thinking");
-        assert_eq!(dto_only.payload["data"]["content"][0]["signature"], "sig_1");
-
-        let mixed = SessionEventEnvelope {
-            seq: 2,
-            timestamp_ms: 1001,
-            ignorable: false,
-            surface_op: None,
-            source_event_seqs: vec![],
-            generation_digest: String::new(),
-            payload: SessionEventPayload::AssistantMessage {
-                turn: 1,
-                step: 2,
-                content: vec![
-                    ContentBlock::Thinking {
-                        text: "private chain".into(),
-                        signature: Some("sig_2".into()),
-                        redacted: false,
-                    },
-                    ContentBlock::Text {
-                        text: "visible text".into(),
-                    },
-                ],
-                tool_calls: vec![],
-                stream: vec![],
-                usage: None,
-                interrupted: false,
-            },
-        };
-        let dto_mixed = SessionEventDto::from(&mixed);
-        assert_eq!(dto_mixed.text.as_deref(), Some("visible text"));
     }
 }

@@ -6,7 +6,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use agistack_api::contracts_llm::{ConfigureLlmProviderRequest, ConfigureLlmProviderResponse};
+use agistack_contracts::{ConfigureLlmProviderRequest, ConfigureLlmProviderResponse};
 use agistack_harness::event_contracts::TOPIC_LLM_REBIND;
 use agistack_llm::ModelsDevCatalog;
 use agistack_runtime::{

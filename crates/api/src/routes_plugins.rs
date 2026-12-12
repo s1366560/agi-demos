@@ -230,11 +230,24 @@ async fn update_plugin_permissions(
     Ok(Json(res.into()))
 }
 
-/// Serve self-contained static UI assets for a plugin inside strict CSP sandbox headers.
+#[derive(Deserialize)]
+struct PluginAssetQuery {
+    #[serde(default)]
+    rev: Option<String>,
+}
+
+/// Serve self-contained static UI assets for a plugin.
+///
+/// External `client_module` `.js`/`.mjs` entrypoints whose plugin is explicitly
+/// granted `ui:client_module` are served as ES modules with immutable caching
+/// when `?rev=<sha256>` matches the actual content digest. All other plugin
+/// assets (including every `sandbox_iframe` asset) strictly receive fail-closed
+/// CSP `sandbox allow-scripts`, `nosniff`, and `Cache-Control: no-store`.
 async fn serve_plugin_asset(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
     Path((id, path)): Path<(String, String)>,
+    Query(query): Query<PluginAssetQuery>,
 ) -> Response {
     if principal.auth_method == "none" {
         return (
@@ -243,31 +256,51 @@ async fn serve_plugin_asset(
         )
             .into_response();
     }
-    match state.plugin_manager.read_plugin_asset(&id, &path) {
-        Ok((mime, bytes)) => {
-            let mut resp = Response::builder()
+    match state.plugin_manager.read_plugin_asset_with_meta(&id, &path) {
+        Ok(asset) if asset.is_granted_client_module_entry => {
+            let rev_matches = query
+                .rev
+                .as_deref()
+                .is_some_and(|r| r == asset.sha256_hex);
+            let cache_ctrl = if rev_matches {
+                HeaderValue::from_static("public, max-age=31536000, immutable")
+            } else {
+                HeaderValue::from_static("no-store")
+            };
+            Response::builder()
                 .status(StatusCode::OK)
                 .header(
                     header::CONTENT_TYPE,
-                    HeaderValue::from_str(&mime)
-                        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+                    HeaderValue::from_static("application/javascript; charset=utf-8"),
                 )
                 .header(
                     header::X_CONTENT_TYPE_OPTIONS,
                     HeaderValue::from_static("nosniff"),
                 )
-                .header(
-                    header::CONTENT_SECURITY_POLICY,
-                    HeaderValue::from_static(
-                        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline' 'self'; img-src 'self' data: blob:;",
-                    ),
-                )
-                .body(Body::from(bytes))
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp
+                .header(header::CACHE_CONTROL, cache_ctrl)
+                .body(Body::from(asset.bytes))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
+        Ok(asset) => Response::builder()
+            .status(StatusCode::OK)
+            .header(
+                header::CONTENT_TYPE,
+                HeaderValue::from_str(&asset.mime)
+                    .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+            )
+            .header(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            )
+            .header(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(
+                    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline' 'self'; img-src 'self' data: blob:;",
+                ),
+            )
+            .header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
+            .body(Body::from(asset.bytes))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
         Err(err) => (StatusCode::NOT_FOUND, Json(json!({ "error": err }))).into_response(),
     }
 }

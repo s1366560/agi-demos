@@ -244,7 +244,12 @@ async fn m3a_ptc_wasm_plugin_owns_run_code_over_event_bus_and_disappears_on_unlo
     .into_arc();
 
     let ptc = Arc::new(WasmtimePtcRuntime::new());
-    let pm = PluginManager::new("desktop", dir.path(), kernel.clone(), Arc::clone(&ptc));
+    let pm = PluginManager::new(
+        "desktop",
+        dir.path(),
+        kernel.clone(),
+        Arc::clone(&ptc) as Arc<dyn agistack_runtime::WasmJsExecutorPort>,
+    );
     pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
     pm.register_native_plugin(Arc::new(WorkspaceToolsFactory::new(
         ws.clone(),
@@ -533,7 +538,7 @@ async fn query_tools_workspace_status(kernel: &HostKernel) -> serde_json::Value 
     })
     .await;
     assert_eq!(resp.status, 200);
-    serde_json::from_slice(&resp.body).unwrap()
+    serde_json::from_slice(resp.body_bytes()).unwrap()
 }
 
 fn default_tools_factory(ws: &std::path::Path) -> WorkspaceToolsFactory {
@@ -568,7 +573,12 @@ async fn m3a_tools_workspace_hydrates_persisted_settings_across_reload_and_resta
         .into_arc();
 
         let factory: Arc<dyn PluginFactory> = Arc::new(default_tools_factory(&ws));
-        let pm = PluginManager::new("desktop", dir.path(), kernel.clone(), Arc::clone(&ptc));
+        let pm = PluginManager::new(
+            "desktop",
+            dir.path(),
+            kernel.clone(),
+            Arc::clone(&ptc) as Arc<dyn agistack_runtime::WasmJsExecutorPort>,
+        );
         pm.register_native_plugin(Arc::clone(&factory));
         pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
             Arc::clone(&harness),
@@ -732,7 +742,12 @@ async fn m3a_agent_runtime_hydrates_persisted_preset_across_reload_and_restart()
     {
         let kernel = HostKernel::new("desktop");
         let harness = mk_harness(&kernel);
-        let pm = PluginManager::new("desktop", dir.path(), kernel.clone(), Arc::clone(&ptc));
+        let pm = PluginManager::new(
+            "desktop",
+            dir.path(),
+            kernel.clone(),
+            Arc::clone(&ptc) as Arc<dyn agistack_runtime::WasmJsExecutorPort>,
+        );
         pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
             Arc::clone(&harness),
             "full_access".into(),

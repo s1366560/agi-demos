@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 agistack-core = { path = "../core" }
+agistack-runtime = { path = "../runtime" }
 async-trait.workspace = true
 futures.workspace = true
 serde.workspace = true

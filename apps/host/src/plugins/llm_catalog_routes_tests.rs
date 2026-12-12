@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use agistack_api::contracts_llm::{
+use agistack_contracts::{
     ConfigureLlmProviderResponse, LlmRouterStatusDto, ModelsDevCanonicalModelDto,
     ModelsDevCatalogResponseDto, ModelsDevCatalogStatusDto, ModelsDevProviderDetailDto,
 };
@@ -44,7 +44,7 @@ async fn call_plugin_route(
         trace_id: "test-trace".to_string(),
     };
     let resp = (matched.handler)(req).await;
-    let json_body: Value = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+    let json_body: Value = serde_json::from_slice(resp.body_bytes()).unwrap_or(Value::Null);
     (resp.status, json_body)
 }
 

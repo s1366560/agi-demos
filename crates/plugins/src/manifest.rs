@@ -23,10 +23,11 @@ pub use crate::compat::{
 };
 
 const MAX_PLUGIN_ASSET_BYTES: u64 = 2 * 1024 * 1024;
+const PLUGIN_MANIFEST_FILENAME: &str = "agistack-plugin.json";
 
 /// Parse a plugin package directory into canonical Schema v2 [`PluginManifestV2`].
 pub fn load_package_manifest(package_dir: &Path) -> Result<PluginManifestV2, String> {
-    let native_path = package_dir.join("agistack-plugin.json");
+    let native_path = package_dir.join(PLUGIN_MANIFEST_FILENAME);
     if native_path.is_file() {
         let raw = std::fs::read_to_string(&native_path)
             .map_err(|e| format!("read {}: {e}", native_path.display()))?;
@@ -299,6 +300,7 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
         routes: Vec::new(),
         settings: PluginSettingsSpec {
             scope: agistack_runtime::SettingsScope::Tenant,
+            category: None,
             schema: v1.config_schema,
             defaults: v1.default_config,
             secret_fields: v1.secret_fields,
@@ -608,6 +610,10 @@ pub fn verify_package_entries(
                 .as_deref()
                 .ok_or_else(|| format!("sandbox_iframe view '{}' requires entry path", view.id))?;
             check_file(entry, "ui.views[].entry")?;
+        } else if view.renderer == PluginUiRenderer::ClientModule {
+            if let Some(entry) = view.entry.as_deref() {
+                check_file(entry, "ui.views[].entry")?;
+            }
         }
     }
     if let Some(sv) = &manifest.ui.settings_view {
@@ -617,17 +623,45 @@ pub fn verify_package_entries(
                 .as_deref()
                 .ok_or_else(|| "sandbox_iframe settings_view requires entry path".to_string())?;
             check_file(entry, "ui.settings_view.entry")?;
+        } else if sv.renderer == PluginUiRenderer::ClientModule {
+            if let Some(entry) = sv.entry.as_deref() {
+                check_file(entry, "ui.settings_view.entry")?;
+            }
         }
     }
     Ok(())
 }
 
 /// Read a static UI asset file from a plugin package with strict containment & MIME detection.
+///
+/// Always blocks serving `agistack-plugin.json` and the plugin's backend server
+/// entrypoint (`runtime.entry`) unless explicitly declared as a UI view entry.
 pub fn read_package_asset(package_dir: &Path, rel_path: &str) -> Result<(String, Vec<u8>), String> {
     let canonical_root =
         std::fs::canonicalize(package_dir).map_err(|e| format!("canonicalize package dir: {e}"))?;
     let trimmed = rel_path.trim_start_matches('/');
     let resolved = safe_join(&canonical_root, trimmed, "plugin asset")?;
+    if resolved == canonical_root.join(PLUGIN_MANIFEST_FILENAME) {
+        return Err(format!(
+            "asset '{trimmed}' is a protected plugin manifest file"
+        ));
+    }
+    if let Ok(manifest) = load_package_manifest(&canonical_root) {
+        if let Some(server_entry) = manifest.runtime.entry.as_deref() {
+            let server_rel = server_entry.trim_start_matches('/');
+            if let Ok(canonical_server) =
+                safe_join(&canonical_root, server_rel, "plugin runtime entry")
+            {
+                if resolved == canonical_server
+                    && !is_declared_ui_entry(&canonical_root, &manifest, &resolved)
+                {
+                    return Err(format!(
+                        "asset '{trimmed}' is a protected plugin runtime entry"
+                    ));
+                }
+            }
+        }
+    }
     let meta = std::fs::metadata(&resolved).map_err(|e| format!("stat asset '{trimmed}': {e}"))?;
     if !meta.is_file() {
         return Err(format!("asset '{trimmed}' is not a file"));
@@ -638,6 +672,25 @@ pub fn read_package_asset(package_dir: &Path, rel_path: &str) -> Result<(String,
     let bytes = std::fs::read(&resolved).map_err(|e| format!("read asset '{trimmed}': {e}"))?;
     let mime = guess_mime(&resolved);
     Ok((mime.to_string(), bytes))
+}
+
+fn is_declared_ui_entry(canonical_root: &Path, manifest: &PluginManifestV2, target: &Path) -> bool {
+    let view_matches = |entry: Option<&str>| {
+        entry
+            .map(|e| e.trim_start_matches('/'))
+            .and_then(|rel| safe_join(canonical_root, rel, "ui entry").ok())
+            .is_some_and(|p| p == target)
+    };
+    manifest
+        .ui
+        .views
+        .iter()
+        .any(|v| view_matches(v.entry.as_deref()))
+        || manifest
+            .ui
+            .settings_view
+            .as_ref()
+            .is_some_and(|sv| view_matches(sv.entry.as_deref()))
 }
 
 fn guess_mime(path: &Path) -> &'static str {
@@ -687,35 +740,5 @@ fn dedup_strings(items: Vec<String>) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loads_dsh_v1_package_json_and_lifts_to_schema_v2() {
-        let dir = std::env::temp_dir().join(format!("agistack-dsh-lift-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("skills/hello")).unwrap();
-        std::fs::write(
-            dir.join("package.json"),
-            r#"{
-              "name": "@demo/dsh-pack",
-              "version": "1.2.3",
-              "description": "DSH compatible bundle",
-              "engines": { "dsh": "^0.2.0" },
-              "dsh": { "manifestVersion": 1, "bundle": { "platforms": ["linux", "macos"] } }
-            }"#,
-        )
-        .unwrap();
-
-        let manifest = load_package_manifest(&dir).unwrap();
-        assert_eq!(manifest.schema_version, "2.0");
-        assert_eq!(manifest.id, "demo-dsh-pack");
-        assert_eq!(manifest.assets.skills_dir.as_deref(), Some("skills"));
-        assert!(manifest
-            .permissions
-            .required
-            .contains(&"event:request:skills.*".to_string()));
-        assert!(verify_package_entries(&dir, &manifest).is_ok());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "manifest_tests.rs"]
+mod tests;

@@ -103,9 +103,8 @@ dependencies = [
 name = "agistack-api"
 version = "0.2.0"
 dependencies = [
- "agistack-core",
+ "agistack-contracts",
  "agistack-plugins",
- "agistack-ptc-wasm",
  "agistack-runtime",
  "agistack-vault-auth",
  "async-trait",
@@ -115,6 +114,7 @@ dependencies = [
  "serde_json",
  "thiserror 1.0.69",
  "tokio",
+ "tokio-tungstenite 0.24.0",
  "tower",
  "tower-http",
  "tracing",
@@ -142,6 +142,16 @@ dependencies = [
  "async-trait",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "agistack-contracts"
+version = "0.2.0"
+dependencies = [
+ "agistack-core",
+ "serde",
+ "serde_json",
+ "ts-rs",
 ]
 
 [[package]]
@@ -211,6 +221,7 @@ name = "agistack-host"
 version = "0.2.0"
 dependencies = [
  "agistack-api",
+ "agistack-contracts",
  "agistack-core",
  "agistack-harness",
  "agistack-llm",
@@ -330,6 +341,7 @@ name = "agistack-ptc-wasm"
 version = "0.2.0"
 dependencies = [
  "agistack-core",
+ "agistack-runtime",
  "async-trait",
  "futures",
  "serde",

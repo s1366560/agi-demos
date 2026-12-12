@@ -44,31 +44,18 @@ export interface SettingsModalProps {
   onRefreshAssembly: () => Promise<void>;
 }
 
+const PLUGIN_SETTINGS_CATEGORIES = new Set<SettingsCategoryId>([
+  'models',
+  'agent-loop',
+  'workspace',
+  'skills-mcp',
+  'extensions',
+]);
+
 function classifyPluginSection(section: UiAssemblySettingsSectionDto): SettingsCategoryId {
-  const hay = `${section.plugin_id} ${section.plugin_name} ${section.description}`.toLowerCase();
-  if (hay.includes('llm') || hay.includes('model') || hay.includes('router') || hay.includes('broker')) {
-    return 'models';
-  }
-  if (
-    hay.includes('agent') ||
-    hay.includes('harness') ||
-    hay.includes('plan') ||
-    hay.includes('subagent') ||
-    hay.includes('memory')
-  ) {
-    return 'agent-loop';
-  }
-  if (
-    hay.includes('workspace') ||
-    hay.includes('sandbox') ||
-    hay.includes('tools') ||
-    hay.includes('lsp') ||
-    hay.includes('deliverable')
-  ) {
-    return 'workspace';
-  }
-  if (hay.includes('mcp') || hay.includes('skill') || hay.includes('workflow')) {
-    return 'skills-mcp';
+  const declared = section.category?.trim().toLowerCase() as SettingsCategoryId | undefined;
+  if (declared && PLUGIN_SETTINGS_CATEGORIES.has(declared)) {
+    return declared;
   }
   return 'extensions';
 }

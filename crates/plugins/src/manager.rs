@@ -8,22 +8,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
-    Context, FiberState, HostKernel, PluginManifestV2, PluginUiRenderer, ZeroPrivilegePlugin,
+    Context, FiberState, HostKernel, PluginManifestV2, WasmJsExecutorPort, ZeroPrivilegePlugin,
 };
 use chrono::Utc;
 use serde_json::json;
 
 use crate::fiber_bridge::{
-    InstalledPackageState, PackageZeroPrivilegePlugin, PluginFactory,
-    PluginPermissionsUpdateResult, UiAssemblyCommand, UiAssemblySettingsSection, UiAssemblySlot,
-    UiAssemblySnapshot, UiAssemblyView,
+    InstalledPackageState, PackageZeroPrivilegePlugin, PluginFactory, PluginPermissionsUpdateResult,
 };
 use crate::log_store::{InstalledVersionsLedger, PendingRestartItem, PluginLogStore};
 use crate::manifest::{
-    read_package_asset, CompatibilityReport, CompatibilityState, CompatibilityStore,
-    ProfilePatchFile,
+    CompatibilityReport, CompatibilityState, CompatibilityStore, ProfilePatchFile,
 };
 use crate::market::PluginMarketService;
 use crate::task_queue::PluginTaskQueue;
@@ -45,7 +41,7 @@ pub struct PluginManager {
     pub(crate) compat_path: PathBuf,
     pub(crate) ledger_path: PathBuf,
     pub(crate) kernel: HostKernel,
-    pub(crate) ptc: Arc<WasmtimePtcRuntime>,
+    pub(crate) ptc: Arc<dyn WasmJsExecutorPort>,
     pub(crate) native_factories: RwLock<BTreeMap<String, Arc<dyn PluginFactory>>>,
     pub(crate) default_enabled: RwLock<BTreeSet<String>>,
     pub(crate) patch: RwLock<ProfilePatchFile>,
@@ -64,7 +60,7 @@ impl PluginManager {
         profile_name: impl Into<String>,
         data_dir: &Path,
         kernel: HostKernel,
-        ptc: Arc<WasmtimePtcRuntime>,
+        ptc: Arc<dyn WasmJsExecutorPort>,
     ) -> Arc<Self> {
         let profile_name = profile_name.into();
         let profile_dir = data_dir.join("profiles").join(&profile_name);
@@ -321,114 +317,6 @@ impl PluginManager {
             });
         }
         views
-    }
-
-    /// Aggregate live UI assembly metadata (views, slots, commands, settings sections)
-    /// strictly from active plugins.
-    pub async fn ui_assembly(&self) -> UiAssemblySnapshot {
-        let mut active_plugins = Vec::new();
-        let mut views = Vec::new();
-        let mut slots = Vec::new();
-        let mut commands = Vec::new();
-        let mut settings_sections = Vec::new();
-
-        for manifest in self.kernel.active_manifests() {
-            let pid = manifest.id.clone();
-            active_plugins.push(pid.clone());
-
-            for view in &manifest.ui.views {
-                let asset_url = if view.renderer == PluginUiRenderer::SandboxIframe {
-                    view.entry.as_ref().map(|entry| {
-                        format!(
-                            "/api/v1/plugins/{pid}/assets/{}",
-                            entry.trim_start_matches('/')
-                        )
-                    })
-                } else {
-                    None
-                };
-                views.push(UiAssemblyView {
-                    plugin_id: pid.clone(),
-                    plugin_name: manifest.name.clone(),
-                    full_view_id: format!("{pid}:{}", view.id),
-                    view: view.clone(),
-                    asset_url,
-                });
-            }
-
-            for slot in &manifest.ui.slots {
-                slots.push(UiAssemblySlot {
-                    plugin_id: pid.clone(),
-                    slot: slot.clone(),
-                });
-            }
-
-            for cmd in &manifest.ui.commands {
-                commands.push(UiAssemblyCommand {
-                    plugin_id: pid.clone(),
-                    command: cmd.clone(),
-                });
-            }
-
-            let has_settings =
-                manifest.settings.schema.is_some() || manifest.ui.settings_view.is_some();
-            if has_settings {
-                let ns = format!("plugin:{pid}");
-                let value = self
-                    .kernel
-                    .context()
-                    .settings()
-                    .get_redacted(&ns)
-                    .unwrap_or_else(|| manifest.settings.defaults.clone());
-                let settings_asset_url = manifest.ui.settings_view.as_ref().and_then(|sv| {
-                    if sv.renderer == PluginUiRenderer::SandboxIframe {
-                        sv.entry.as_ref().map(|e| {
-                            format!("/api/v1/plugins/{pid}/assets/{}", e.trim_start_matches('/'))
-                        })
-                    } else {
-                        None
-                    }
-                });
-                settings_sections.push(UiAssemblySettingsSection {
-                    plugin_id: pid.clone(),
-                    plugin_name: manifest.name.clone(),
-                    description: manifest.description.clone(),
-                    scope: manifest.settings.scope,
-                    schema: manifest.settings.schema.clone(),
-                    ui_schema: manifest.settings.ui_schema.clone(),
-                    secret_fields: manifest.settings.effective_secret_fields(),
-                    value,
-                    settings_view: manifest.ui.settings_view.clone(),
-                    settings_asset_url,
-                });
-            }
-        }
-
-        views.sort_by_key(|v| (v.view.order, v.full_view_id.clone()));
-        slots.sort_by_key(|s| (s.slot.order, s.slot.id.clone()));
-
-        UiAssemblySnapshot {
-            active_plugins,
-            views,
-            slots,
-            commands,
-            settings_sections,
-        }
-    }
-
-    /// Safely read a static UI asset file owned by an installed plugin.
-    pub fn read_plugin_asset(
-        &self,
-        plugin_id: &str,
-        rel_path: &str,
-    ) -> Result<(String, Vec<u8>), String> {
-        let pkg = self
-            .packages
-            .read()
-            .ok()
-            .and_then(|g| g.get(plugin_id).cloned())
-            .ok_or_else(|| format!("plugin '{plugin_id}' has no disk UI assets"))?;
-        read_package_asset(&pkg.dir, rel_path)
     }
 
     /// Enable or disable any plugin uniformly with zero-privilege dependency-graph safety.

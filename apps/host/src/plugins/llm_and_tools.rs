@@ -13,8 +13,8 @@ use agistack_llm::{
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     EventPublishSpec, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiRenderer,
-    PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeResult, ScopedHostApi,
-    ZeroPrivilegePlugin,
+    PluginUiViewChrome, PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeResult,
+    ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -195,10 +195,12 @@ impl LlmRouterPlugin {
             icon: "cpu".into(),
             nav_group: "settings".into(),
             order: 10,
+            chrome: PluginUiViewChrome::Standard,
             renderer: PluginUiRenderer::ClientModule,
             entry: None,
             declarative_spec: None,
         });
+        m.settings.category = Some("models".into());
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {

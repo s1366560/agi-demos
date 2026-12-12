@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+use agistack_contracts::RevertFileRequest;
 use agistack_core::ports::ToolHost;
 use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_SESSION_DELETED, TOPIC_TOOLS_CATALOG,
@@ -17,8 +18,8 @@ use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, EventSubscribeSpec,
     PluginDependencySpec, PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind,
-    PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec, RouteAuthMode, RuntimeError,
-    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginUiCommandSpec, PluginUiRenderer, PluginUiViewChrome, PluginUiViewSpec, RouteAuthMode,
+    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -162,6 +163,7 @@ impl DeliverablesPlugin {
             icon: "file-diff".into(),
             nav_group: "workspace".into(),
             order: 20,
+            chrome: PluginUiViewChrome::Standard,
             renderer: PluginUiRenderer::ClientModule,
             entry: None,
             declarative_spec: None,
@@ -404,11 +406,11 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
                                 "forbidden: host workspace git revert requires platform superadmin in cloud profile",
                             );
                         }
-                        let body = match req.json_value() {
+                        let body: RevertFileRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let path = body.get("path").and_then(Value::as_str).unwrap_or("");
+                        let path = body.path.as_str();
                         let svc = ch.read().ok().map(|g| g.clone());
                         let Some(svc) = svc else {
                             return PluginHttpResponse::error(500, "changes lock poisoned");

@@ -18,7 +18,7 @@ import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
 function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionSnapshotDto } {
   const longRead = Array.from({ length: 14 }, (_, idx) => `${idx + 1}\tline_${idx + 1}()`).join('\n');
   const events: SessionEventDto[] = [
-    { seq: 1, timestamp_ms: 1700000000000, event_type: 'turn_start', text: null, payload: { type: 'turn_start', turn: 1 } },
+    { seq: 1, timestamp_ms: 1700000000000, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
     {
       seq: 2,
       timestamp_ms: 1700000000100,
@@ -26,11 +26,14 @@ function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionS
       text: 'Refactor timeline\n[image:att-shot-1]',
       payload: {
         type: 'user_message',
-        source: { kind: 'user' },
-        content: [
-          { kind: 'text', text: 'Refactor timeline' },
-          { kind: 'image_ref', media_id: 'att-shot-1', mime_type: 'image/png', offloaded: false },
-        ],
+        data: {
+          message_id: 'm-refactor',
+          source: { kind: 'user' },
+          content: [
+            { kind: 'text', text: 'Refactor timeline' },
+            { kind: 'image_ref', media_id: 'att-shot-1', mime_type: 'image/png', offloaded: false },
+          ],
+        },
       },
     },
     {
@@ -40,12 +43,15 @@ function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionS
       text: 'First I will read the source file.',
       payload: {
         type: 'assistant_message',
-        turn: 1,
-        step: 1,
-        content: [{ kind: 'text', text: 'First I will read the source file.' }],
-        stream: [{ kind: 'thinking_delta', text: 'Check line 42 in assembler.' }],
-        tool_calls: [{ call_id: 'c-read', name: 'read', raw_arguments: '{"path":"src/app.ts","offset":10}' }],
-        usage: { prompt_tokens: 800, completion_tokens: 120, cached_tokens: 300, cache_write_tokens: 50 },
+        data: {
+          turn: 1,
+          step: 1,
+          content: [{ kind: 'text', text: 'First I will read the source file.' }],
+          stream: [{ kind: 'thinking_delta', text: 'Check line 42 in assembler.' }],
+          tool_calls: [{ call_id: 'c-read', name: 'read', raw_arguments: '{"path":"src/app.ts","offset":10}' }],
+          usage: { prompt_tokens: 800, completion_tokens: 120, cached_tokens: 300, cache_write_tokens: 50 },
+          interrupted: false,
+        },
       },
     },
     {
@@ -55,11 +61,13 @@ function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionS
       text: null,
       payload: {
         type: 'tool_call',
-        turn: 1,
-        step: 1,
-        call_id: 'c-read',
-        name: 'read',
-        raw_arguments: '{"path":"src/app.ts","offset":10}',
+        data: {
+          turn: 1,
+          step: 1,
+          call_id: 'c-read',
+          name: 'read',
+          raw_arguments: '{"path":"src/app.ts","offset":10}',
+        },
       },
     },
     {
@@ -67,7 +75,7 @@ function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionS
       timestamp_ms: 1700000001200,
       event_type: 'tool_result',
       text: longRead,
-      payload: { type: 'tool_result', call_id: 'c-read', is_error: false, content: [{ kind: 'text', text: longRead }] },
+      payload: { type: 'tool_result', data: { turn: 1, step: 1, call_id: 'c-read', is_error: false, content: [{ kind: 'text', text: longRead }] } },
     },
     {
       seq: 6,
@@ -76,11 +84,13 @@ function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionS
       text: null,
       payload: {
         type: 'tool_call',
-        turn: 1,
-        step: 2,
-        call_id: 'c-bash',
-        name: 'bash',
-        raw_arguments: '{"command":"cargo test","description":"Run unit tests"}',
+        data: {
+          turn: 1,
+          step: 2,
+          call_id: 'c-bash',
+          name: 'bash',
+          raw_arguments: '{"command":"cargo test","description":"Run unit tests"}',
+        },
       },
     },
     {
@@ -88,7 +98,7 @@ function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionS
       timestamp_ms: 1700000002300,
       event_type: 'tool_result',
       text: 'test failed',
-      payload: { type: 'tool_result', call_id: 'c-bash', is_error: true, content: [{ kind: 'text', text: 'test failed' }] },
+      payload: { type: 'tool_result', data: { turn: 1, step: 2, call_id: 'c-bash', is_error: true, content: [{ kind: 'text', text: 'test failed' }] } },
     },
     {
       seq: 8,
@@ -97,11 +107,13 @@ function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionS
       text: null,
       payload: {
         type: 'tool_call',
-        turn: 1,
-        step: 3,
-        call_id: 'c-ptc',
-        name: 'run_code',
-        raw_arguments: '{"code":"const x = read(\\"a.ts\\");"}',
+        data: {
+          turn: 1,
+          step: 3,
+          call_id: 'c-ptc',
+          name: 'run_code',
+          raw_arguments: '{"code":"const x = read(\\"a.ts\\");"}',
+        },
       },
     },
     {
@@ -111,11 +123,13 @@ function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionS
       text: 'ok',
       payload: {
         type: 'tool_ptc_dispatch',
-        parent_call_id: 'c-ptc',
-        sub_call_id: 'sub-1',
-        name: 'grep',
-        raw_arguments: '{"pattern":"Timeline"}',
-        is_error: false,
+        data: {
+          parent_call_id: 'c-ptc',
+          sub_call_id: 'sub-1',
+          name: 'grep',
+          is_error: false,
+          content: [{ kind: 'text', text: 'ok' }],
+        },
       },
     },
     {
@@ -123,7 +137,7 @@ function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionS
       timestamp_ms: 1700000003200,
       event_type: 'tool_result',
       text: 'done',
-      payload: { type: 'tool_result', call_id: 'c-ptc', is_error: false, content: [{ kind: 'text', text: 'done' }] },
+      payload: { type: 'tool_result', data: { turn: 1, step: 3, call_id: 'c-ptc', is_error: false, content: [{ kind: 'text', text: 'done' }] } },
     },
     {
       seq: 11,
@@ -132,14 +146,18 @@ function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionS
       text: 'Timeline refactor is complete.',
       payload: {
         type: 'assistant_message',
-        turn: 1,
-        step: 4,
-        content: [{ kind: 'text', text: 'Timeline refactor is complete.' }],
-        tool_calls: [],
-        usage: { prompt_tokens: 400, completion_tokens: 80, cached_tokens: 200, cache_write_tokens: 0 },
+        data: {
+          turn: 1,
+          step: 4,
+          content: [{ kind: 'text', text: 'Timeline refactor is complete.' }],
+          tool_calls: [],
+          stream: [],
+          usage: { prompt_tokens: 400, completion_tokens: 80, cached_tokens: 200, cache_write_tokens: 0 },
+          interrupted: false,
+        },
       },
     },
-    { seq: 12, timestamp_ms: 1700000004200, event_type: 'turn_end', text: null, payload: { type: 'turn_end', turn: 1, reason: 'completed' } },
+    { seq: 12, timestamp_ms: 1700000004200, event_type: 'turn_end', text: null, payload: { type: 'turn_end', data: { turn: 1, reason: 'completed' } } },
   ];
 
   const snapshot: SessionSnapshotDto = {
@@ -269,14 +287,14 @@ describe('Quiet Studio TimelineTurnView, ToolViews, PartialJson, TurnNavigator &
 
   it('TurnNavigator displays hover preview tooltip and triggers onJumpToTurn', () => {
     const events: SessionEventDto[] = [
-      { seq: 1, timestamp_ms: 100, event_type: 'turn_start', text: null, payload: { type: 'turn_start', turn: 1 } },
-      { seq: 2, timestamp_ms: 110, event_type: 'user_message', text: 'First prompt question', payload: { type: 'user_message' } },
-      { seq: 3, timestamp_ms: 120, event_type: 'assistant_message', text: 'First answer preview.', payload: { type: 'assistant_message', turn: 1 } },
-      { seq: 4, timestamp_ms: 130, event_type: 'turn_end', text: null, payload: { type: 'turn_end', turn: 1, reason: 'completed' } },
-      { seq: 5, timestamp_ms: 200, event_type: 'turn_start', text: null, payload: { type: 'turn_start', turn: 2 } },
-      { seq: 6, timestamp_ms: 210, event_type: 'user_message', text: 'Second prompt question', payload: { type: 'user_message' } },
-      { seq: 7, timestamp_ms: 220, event_type: 'assistant_message', text: 'Second answer preview.', payload: { type: 'assistant_message', turn: 2 } },
-      { seq: 8, timestamp_ms: 230, event_type: 'turn_end', text: null, payload: { type: 'turn_end', turn: 2, reason: 'completed' } },
+      { seq: 1, timestamp_ms: 100, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
+      { seq: 2, timestamp_ms: 110, event_type: 'user_message', text: 'First prompt question', payload: { type: 'user_message', data: { message_id: 'm1', source: { kind: 'user' }, content: [{ kind: 'text', text: 'First prompt question' }] } } },
+      { seq: 3, timestamp_ms: 120, event_type: 'assistant_message', text: 'First answer preview.', payload: { type: 'assistant_message', data: { turn: 1, step: 1, content: [{ kind: 'text', text: 'First answer preview.' }], tool_calls: [], stream: [], interrupted: false } } },
+      { seq: 4, timestamp_ms: 130, event_type: 'turn_end', text: null, payload: { type: 'turn_end', data: { turn: 1, reason: 'completed' } } },
+      { seq: 5, timestamp_ms: 200, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 2 } } },
+      { seq: 6, timestamp_ms: 210, event_type: 'user_message', text: 'Second prompt question', payload: { type: 'user_message', data: { message_id: 'm2', source: { kind: 'user' }, content: [{ kind: 'text', text: 'Second prompt question' }] } } },
+      { seq: 7, timestamp_ms: 220, event_type: 'assistant_message', text: 'Second answer preview.', payload: { type: 'assistant_message', data: { turn: 2, step: 1, content: [{ kind: 'text', text: 'Second answer preview.' }], tool_calls: [], stream: [], interrupted: false } } },
+      { seq: 8, timestamp_ms: 230, event_type: 'turn_end', text: null, payload: { type: 'turn_end', data: { turn: 2, reason: 'completed' } } },
     ];
     const turns = assembleTimeline(events);
     const onJump = vi.fn();
@@ -334,7 +352,7 @@ describe('Quiet Studio TimelineTurnView, ToolViews, PartialJson, TurnNavigator &
     const [streamingTurn] = assembleTimeline(
       [
         { seq: 1, timestamp_ms: 1000, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
-        { seq: 2, timestamp_ms: 1010, event_type: 'user_message', text: 'Explain Rust lifetimes', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Explain Rust lifetimes' }] } } },
+        { seq: 2, timestamp_ms: 1010, event_type: 'user_message', text: 'Explain Rust lifetimes', payload: { type: 'user_message', data: { message_id: 'm-lt-1', source: { kind: 'user' }, content: [{ kind: 'text', text: 'Explain Rust lifetimes' }] } } },
       ],
       {
         turn: 1,
@@ -364,7 +382,7 @@ describe('Quiet Studio TimelineTurnView, ToolViews, PartialJson, TurnNavigator &
     const [thinkingOnlyTurn] = assembleTimeline(
       [
         { seq: 1, timestamp_ms: 1000, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
-        { seq: 2, timestamp_ms: 1010, event_type: 'user_message', text: 'Explain Rust lifetimes', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Explain Rust lifetimes' }] } } },
+        { seq: 2, timestamp_ms: 1010, event_type: 'user_message', text: 'Explain Rust lifetimes', payload: { type: 'user_message', data: { message_id: 'm-lt-2', source: { kind: 'user' }, content: [{ kind: 'text', text: 'Explain Rust lifetimes' }] } } },
       ],
       {
         turn: 1,
@@ -391,14 +409,14 @@ describe('Quiet Studio TimelineTurnView, ToolViews, PartialJson, TurnNavigator &
     // 2. Paused HITL tool renders amber awaiting badge (never red .failed)
     const [hitlPausedTurn] = assembleTimeline([
       { seq: 1, timestamp_ms: 1000, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } },
-      { seq: 2, timestamp_ms: 1010, event_type: 'user_message', text: 'Run tests', payload: { type: 'user_message', data: { source: { kind: 'user' }, content: [{ kind: 'text', text: 'Run tests' }] } } },
+      { seq: 2, timestamp_ms: 1010, event_type: 'user_message', text: 'Run tests', payload: { type: 'user_message', data: { message_id: 'm-hitl-run', source: { kind: 'user' }, content: [{ kind: 'text', text: 'Run tests' }] } } },
       { seq: 3, timestamp_ms: 1020, event_type: 'tool_call', text: null, payload: { type: 'tool_call', data: { turn: 1, step: 1, call_id: 'c-hitl', name: 'bash', raw_arguments: '{"command":"cargo test"}' } } },
       {
         seq: 4,
         timestamp_ms: 1030,
         event_type: 'tool_result',
         text: 'Approval required',
-        payload: { type: 'tool_result', data: { call_id: 'c-hitl', is_error: true, error: { code: 'APPROVAL_REQUIRED' }, content: [{ kind: 'text', text: 'Approval required' }] } },
+        payload: { type: 'tool_result', data: { turn: 1, step: 1, call_id: 'c-hitl', is_error: true, error: { name: 'ApprovalRequired', code: 'APPROVAL_REQUIRED' }, content: [{ kind: 'text', text: 'Approval required' }] } },
       },
       { seq: 5, timestamp_ms: 1040, event_type: 'turn_end', text: null, payload: { type: 'turn_end', data: { turn: 1, reason: 'awaiting_human' } } },
     ]);

@@ -41,7 +41,7 @@ async fn call_plugin_raw(
         trace_id: "test-trace".to_string(),
     };
     let resp = (matched.handler)(req).await;
-    let val: Value = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+    let val: Value = serde_json::from_slice(resp.body_bytes()).unwrap_or(Value::Null);
     (resp.status, val)
 }
 
@@ -112,7 +112,12 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
     .into_arc();
 
     let ptc = Arc::new(WasmtimePtcRuntime::new());
-    let pm = PluginManager::new("cloud", &dir, kernel.clone(), Arc::clone(&ptc));
+    let pm = PluginManager::new(
+        "cloud",
+        &dir,
+        kernel.clone(),
+        Arc::clone(&ptc) as Arc<dyn agistack_runtime::WasmJsExecutorPort>,
+    );
     register_all_packaged_plugins(
         &pm,
         PackagedPluginsInput {

@@ -1,34 +1,25 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
+import type { HostSessionBridgeArgs, HostSessionBridgeState } from '@/host/PluginUiSdk';
 import { AgiStackWsClient, apiClient } from '@/services/apiClient';
 import { useSessionStore } from '@/stores/sessionStore';
 
 import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
-import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
 
-export interface HostSessionBridgeArgs {
-  onNotify: (msg: string) => void;
-  onNavigateView: (viewId: string) => void;
-  onOpenCommandPalette: () => void;
-  onOpenSettings?: () => void;
-  onBootstrapHost: () => Promise<UiAssemblyDto | null>;
-}
-
 /**
- * Host 3-frame multiplexed WebSocket client and optional session hydration
- * bridge. When `agistack.agent-runtime` is enabled in the assembled UI, it
- * hydrates sessions and routes WS frames; when disabled, every call degrades
- * gracefully without crashing the Host shell.
+ * Packaged `agistack.agent-runtime` frontend plugin bridge: manages the 3-frame
+ * multiplexed WebSocket client, reconnect delta catch-up (`Subscribe { after_seq }`),
+ * and session hydration. Degrades gracefully when `agistack.agent-runtime` is disabled.
  */
-export function useHostSessionBridge({
+export function useAgentRuntimeBridge({
   onNotify,
   onNavigateView,
   onOpenCommandPalette,
   onOpenSettings,
   onBootstrapHost,
-}: HostSessionBridgeArgs) {
+}: HostSessionBridgeArgs): HostSessionBridgeState {
   const wsRef = useRef<AgiStackWsClient | null>(null);
   const bootstrapRef = useRef(onBootstrapHost);
   bootstrapRef.current = onBootstrapHost;
@@ -194,11 +185,19 @@ export function useHostSessionBridge({
     prevWsConnectedRef.current = wsConnected;
     if (wsConnected && !prev) {
       if (hasConnectedOnceRef.current && activeSessionId) {
-        void selectAndHydrate(activeSessionId);
+        const currentEvents = useSessionStore.getState().eventsBySession[activeSessionId] ?? [];
+        const latestSeq =
+          currentEvents.length > 0 ? currentEvents[currentEvents.length - 1].seq : undefined;
+        wsRef.current?.send({
+          type: 'subscribe',
+          session_id: activeSessionId,
+          ...(latestSeq !== undefined ? { after_seq: latestSeq } : {}),
+        });
+        void hydrateAuxState(activeSessionId);
       }
       hasConnectedOnceRef.current = true;
     }
-  }, [activeSessionId, selectAndHydrate, wsConnected]);
+  }, [activeSessionId, hydrateAuxState, wsConnected]);
 
   useEffect(() => {
     const ws = new AgiStackWsClient(ingestWireFrame, setWsConnected);

@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use agistack_contracts::{ApprovePlanRequest, ExecutionModeDto};
 use agistack_core::ports::ToolHost;
 use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_SEND,
@@ -207,6 +208,7 @@ impl PlanTodoPlugin {
                 response_schema: None,
             },
         ];
+        m.settings.category = Some("agent-loop".into());
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {
@@ -532,15 +534,17 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
-                        let body = match req.json_value() {
+                        let body: ExecutionModeDto = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let mode_raw = body.get("mode").and_then(Value::as_str).unwrap_or("");
-                        let Some(parsed) = ExecutionMode::parse(mode_raw) else {
+                        let Some(parsed) = ExecutionMode::parse(&body.mode) else {
                             return PluginHttpResponse::error(
                                 400,
-                                format!("invalid mode '{mode_raw}', expected 'execute' or 'plan'"),
+                                format!(
+                                    "invalid mode '{}', expected 'execute' or 'plan'",
+                                    body.mode
+                                ),
                             );
                         };
                         match plans_c.set_mode_for_tenant(&sid, &owner_tenant, parsed) {
@@ -607,15 +611,12 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
                             Ok(owner) => owner,
                             Err(resp) => return resp,
                         };
-                        let body = match req.json_value() {
+                        let body: ApprovePlanRequest = match req.json_body_or_default() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let approve = body
-                            .get("approve")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true);
-                        let feedback = body.get("feedback").and_then(Value::as_str);
+                        let approve = body.approve;
+                        let feedback = body.feedback.as_deref();
                         let doc = match plans_c.settle_plan_for_tenant(&sid, &owner_tenant, approve)
                         {
                             Ok(SettlePlanOutcome::Settled(d)) => d,

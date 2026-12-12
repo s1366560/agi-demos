@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use agistack_api::contracts::{format_turn_end_reason, ServerWireFrame, SessionSnapshotDto};
+use agistack_contracts::{
+    format_turn_end_reason, ServerWireFrame, SessionEventDto, SessionSnapshotDto,
+};
 use agistack_core::agent::subagent::SubagentMode;
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_AUDIT_RECORD, TOPIC_AGENT_CMD_APPROVAL,
@@ -648,11 +650,34 @@ impl AgentRuntimePlugin {
                         authorize_existing_session(&rt, sid, &env.tenant_id, env.caller_superadmin)
                             .await
                             .map_err(|e| e.into_runtime_error())?;
-                        let log = rt
-                            .load_session(sid)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        Ok(json!({ "session_id": sid, "events": log.events() }))
+                        let after_seq = env.payload.get("after_seq").and_then(Value::as_u64);
+                        let wire_dtos = env
+                            .payload
+                            .get("wire_dtos")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let events = if let Some(after) = after_seq {
+                            match after.checked_add(1) {
+                                Some(start) => rt
+                                    .load_events_range(sid, start, None)
+                                    .await
+                                    .map_err(|e| RuntimeError::Other(e.to_string()))?,
+                                None => Vec::new(),
+                            }
+                        } else {
+                            rt.load_session(sid)
+                                .await
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?
+                                .events()
+                                .to_vec()
+                        };
+                        if wire_dtos {
+                            let dtos: Vec<SessionEventDto> =
+                                events.iter().map(SessionEventDto::from).collect();
+                            Ok(json!({ "session_id": sid, "events": dtos }))
+                        } else {
+                            Ok(json!({ "session_id": sid, "events": events }))
+                        }
                     })
                 }),
             )?;

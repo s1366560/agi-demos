@@ -44,7 +44,7 @@ pub(super) async fn call_plugin(
         trace_id: "ssrf-test".to_string(),
     };
     let resp = (matched.handler)(req).await;
-    let json_body: Value = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+    let json_body: Value = serde_json::from_slice(resp.body_bytes()).unwrap_or(Value::Null);
     (resp.status, json_body)
 }
 

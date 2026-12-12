@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use agistack_api::contracts::SessionEventDto;
+use agistack_contracts::{SessionEventDto, UploadAttachmentRequest};
 use agistack_core::agent::session::SessionEventEnvelope;
 use agistack_harness::HarnessRuntime;
 use agistack_runtime::{
@@ -23,11 +23,27 @@ pub(super) fn normalize_tenant_id(raw: &str) -> String {
     }
 }
 
+const MAX_SESSION_ID_LEN: usize = 128;
+
 pub(super) fn validate_session_id(raw: &str) -> Result<&str, SessionAuthError> {
-    if raw.is_empty() || raw != raw.trim() || raw.chars().any(char::is_control) {
+    if raw.is_empty() {
         return Err(SessionAuthError::BadRequest(
-            "session_id must not be empty, contain control characters, or have leading/trailing whitespace"
-                .to_string(),
+            "session_id must not be empty".to_string(),
+        ));
+    }
+    if raw.len() > MAX_SESSION_ID_LEN {
+        return Err(SessionAuthError::BadRequest(
+            "session_id must not exceed 128 bytes".to_string(),
+        ));
+    }
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(SessionAuthError::BadRequest(
+            "session_id must not contain control characters or whitespace".to_string(),
+        ));
+    }
+    if raw.contains('/') || raw.contains('\\') || raw.contains("..") {
+        return Err(SessionAuthError::BadRequest(
+            "session_id must not contain '/', '\\', or '..'".to_string(),
         ));
     }
     if raw
@@ -314,23 +330,13 @@ impl AgentRuntimePlugin {
                         let Some(store) = rt.attachments() else {
                             return PluginHttpResponse::error(503, "attachment store unavailable");
                         };
-                        let body = match req.json_value() {
+                        let body: UploadAttachmentRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let filename = body
-                            .get("filename")
-                            .and_then(Value::as_str)
-                            .unwrap_or("attachment.bin");
-                        let mime_type = body
-                            .get("mime_type")
-                            .and_then(Value::as_str)
-                            .unwrap_or("application/octet-stream");
-                        let b64 = body
-                            .get("data_base64")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let bytes = match base64::engine::general_purpose::STANDARD.decode(b64) {
+                        let bytes = match base64::engine::general_purpose::STANDARD
+                            .decode(&body.data_base64)
+                        {
                             Ok(b) => b,
                             Err(e) => {
                                 return PluginHttpResponse::error(
@@ -357,7 +363,7 @@ impl AgentRuntimePlugin {
                             }
                             Err(e) => return PluginHttpResponse::error(500, e.to_string()),
                         }
-                        match store.save_bytes(sid, filename, mime_type, &bytes) {
+                        match store.save_bytes(sid, &body.filename, &body.mime_type, &bytes) {
                             Ok(meta) => PluginHttpResponse::ok_json(&meta),
                             Err(e) => PluginHttpResponse::error(400, e.to_string()),
                         }
@@ -432,7 +438,7 @@ impl AgentRuntimePlugin {
                                     ]
                                     .into_iter()
                                     .collect(),
-                                    body: bytes,
+                                    body: agistack_runtime::PluginHttpBody::Bytes(bytes),
                                 }
                             }
                             Ok(None) => PluginHttpResponse::error(404, "attachment not found"),
@@ -446,18 +452,18 @@ impl AgentRuntimePlugin {
     }
 }
 
-/// Slice `events` using optional `?before_seq=<u64>&limit=<usize>` cursor pagination
-/// and attach `x-has-more` (`"true"`/`"false"`) and `x-oldest-seq` headers.
-pub(super) fn paginate_session_events_response(
-    events: &[SessionEventEnvelope],
+fn parse_pagination_params(
     before_seq_raw: Option<&str>,
     limit_raw: Option<&str>,
-) -> PluginHttpResponse {
+) -> Result<(Option<u64>, Option<usize>), PluginHttpResponse> {
     let before_seq = match before_seq_raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => match raw.parse::<u64>() {
             Ok(v) => Some(v),
             Err(_) => {
-                return PluginHttpResponse::error(400, "invalid before_seq query parameter");
+                return Err(PluginHttpResponse::error(
+                    400,
+                    "invalid before_seq query parameter",
+                ));
             }
         },
         None => None,
@@ -466,10 +472,78 @@ pub(super) fn paginate_session_events_response(
         Some(raw) => match raw.parse::<usize>() {
             Ok(v) if v > 0 => Some(v),
             _ => {
-                return PluginHttpResponse::error(400, "invalid limit query parameter");
+                return Err(PluginHttpResponse::error(
+                    400,
+                    "invalid limit query parameter",
+                ));
             }
         },
         None => None,
+    };
+    Ok((before_seq, limit))
+}
+
+fn build_paginated_events_response(
+    events: &[SessionEventEnvelope],
+    has_more: bool,
+) -> PluginHttpResponse {
+    let dtos: Vec<SessionEventDto> = events.iter().map(SessionEventDto::from).collect();
+    let mut resp = PluginHttpResponse::ok_json(&dtos)
+        .with_header("x-has-more", if has_more { "true" } else { "false" });
+    if let Some(oldest) = dtos.first() {
+        resp = resp.with_header("x-oldest-seq", oldest.seq.to_string());
+    }
+    resp
+}
+
+/// O(page) cursor pagination backed by `HarnessRuntime::snapshot()` +
+/// `HarnessRuntime::load_events_range(sid, start, Some(end))` — never loads full
+/// session history when `limit` is provided.
+pub(super) async fn paginate_session_events_range_response(
+    rt: &HarnessRuntime,
+    session_id: &str,
+    before_seq_raw: Option<&str>,
+    limit_raw: Option<&str>,
+) -> PluginHttpResponse {
+    let (before_seq, limit) = match parse_pagination_params(before_seq_raw, limit_raw) {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    let total_events = match rt.snapshot(session_id).await {
+        Ok(snap) => snap.event_count as u64,
+        Err(e) => return PluginHttpResponse::error(500, e.to_string()),
+    };
+    let end_excl = before_seq.map_or(total_events, |b| b.min(total_events));
+    if end_excl == 0 {
+        return build_paginated_events_response(&[], false);
+    }
+    let (start_seq, has_more) = match limit {
+        Some(lim) => {
+            let start = end_excl.saturating_sub(lim as u64);
+            (start, start > 0)
+        }
+        None => (0, false),
+    };
+    match rt
+        .load_events_range(session_id, start_seq, Some(end_excl))
+        .await
+    {
+        Ok(page) => build_paginated_events_response(&page, has_more),
+        Err(e) => PluginHttpResponse::error(500, e.to_string()),
+    }
+}
+
+/// Slice `events` using optional `?before_seq=<u64>&limit=<usize>` cursor pagination
+/// and attach `x-has-more` (`"true"`/`"false"`) and `x-oldest-seq` headers.
+#[cfg(test)]
+pub(super) fn paginate_session_events_response(
+    events: &[SessionEventEnvelope],
+    before_seq_raw: Option<&str>,
+    limit_raw: Option<&str>,
+) -> PluginHttpResponse {
+    let (before_seq, limit) = match parse_pagination_params(before_seq_raw, limit_raw) {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
     };
 
     let filtered: Vec<&SessionEventEnvelope> = match before_seq {
@@ -480,24 +554,17 @@ pub(super) fn paginate_session_events_response(
         Some(lim) if filtered.len() > lim => (&filtered[filtered.len() - lim..], true),
         _ => (filtered.as_slice(), false),
     };
-    let dtos: Vec<SessionEventDto> = page.iter().map(|e| SessionEventDto::from(*e)).collect();
-    let mut resp = PluginHttpResponse::ok_json(&dtos)
-        .with_header("x-has-more", if has_more { "true" } else { "false" });
-    if let Some(oldest) = dtos.first() {
-        resp = resp.with_header("x-oldest-seq", oldest.seq.to_string());
-    }
-    resp
+    let owned: Vec<SessionEventEnvelope> = page.iter().map(|e| (*e).clone()).collect();
+    build_paginated_events_response(&owned, has_more)
 }
 
-pub(super) async fn validate_http_workspace_root_field(
-    body: &Value,
+pub(super) async fn validate_http_workspace_root_opt(
+    raw_opt: Option<&str>,
     rt: &HarnessRuntime,
     is_cloud: bool,
     principal: &PrincipalContext,
 ) -> Result<Option<String>, PluginHttpResponse> {
-    let Some(raw) = body
-        .get("workspace_root")
-        .and_then(Value::as_str)
+    let Some(raw) = raw_opt
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)

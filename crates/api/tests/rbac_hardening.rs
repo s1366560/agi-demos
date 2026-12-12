@@ -10,7 +10,6 @@ use std::sync::Arc;
 use agistack_api::state::HostWsRegistry;
 use agistack_api::{build_router, ApiState};
 use agistack_plugins::PluginManager;
-use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
     HostKernel, RouteAuthMode, HOST_PERM_EVENTS_PUBLISH, HOST_PERM_PERMISSIONS_MANAGE,
     HOST_PERM_PLUGINS_INSPECT, HOST_PERM_PLUGINS_MANAGE, HOST_PERM_TENANTS_ADMIN,
@@ -21,6 +20,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
+
+mod common;
+use common::NoopWasmJsExecutor;
 
 #[tokio::test]
 async fn cloud_rbac_blocks_events_publish_member_demotion_owner_wildcard_and_ws_path_bypass() {
@@ -42,12 +44,7 @@ async fn cloud_rbac_blocks_events_publish_member_demotion_owner_wildcard_and_ws_
         &ws_effects,
     );
 
-    let pm = PluginManager::new(
-        "cloud",
-        &dir,
-        kernel.clone(),
-        Arc::new(WasmtimePtcRuntime::new()),
-    );
+    let pm = PluginManager::new("cloud", &dir, kernel.clone(), Arc::new(NoopWasmJsExecutor));
     let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
     identity
         .bootstrap_superadmin_if_empty("root@cloud.test", "Root", "Str0ngRootPass!", "default")
@@ -394,7 +391,7 @@ async fn cloud_rbac_blocks_events_publish_member_demotion_owner_wildcard_and_ws_
         "desktop",
         &desktop_dir,
         desktop_kernel.clone(),
-        Arc::new(WasmtimePtcRuntime::new()),
+        Arc::new(NoopWasmJsExecutor),
     );
     let desktop_identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
     let desktop_state = ApiState::new("desktop", desktop_kernel, desktop_pm, desktop_identity)

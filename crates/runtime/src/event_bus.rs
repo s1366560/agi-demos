@@ -542,7 +542,7 @@ impl HostEventBus {
         delivered_count: usize,
         error: Option<String>,
     ) {
-        let sanitized = redact_audit_value(&env.payload);
+        let sanitized = redact_event_payload(&env.payload);
         let raw = sanitized.to_string();
         let preview = if raw.chars().count() > 240 {
             let truncated: String = raw.chars().take(240).collect();
@@ -570,32 +570,52 @@ impl HostEventBus {
     }
 }
 
-fn is_sensitive_audit_key(key: &str) -> bool {
+fn is_sensitive_event_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     lower.contains("api_key")
+        || lower.contains("api-key")
         || lower.contains("apikey")
+        || lower.contains("private_key")
+        || lower.contains("private-key")
         || lower.contains("secret")
         || lower.contains("password")
-        || lower.contains("token")
         || lower.contains("authorization")
         || lower.contains("credential")
         || lower == "cookie"
+        || lower == "set-cookie"
+        || lower == "token"
+        || lower == "access_token"
+        || lower == "refresh_token"
+        || lower == "bearer_token"
+        || lower == "id_token"
+        || lower == "auth_token"
+        || lower == "session_token"
+        || lower == "api_token"
+        || lower.ends_with("_access_token")
+        || lower.ends_with("_refresh_token")
+        || lower.ends_with("_bearer_token")
+        || lower.ends_with("_auth_token")
+        || lower.ends_with("_session_token")
+        || lower.ends_with("_api_token")
 }
 
-fn redact_audit_value(val: &Value) -> Value {
+/// Recursively redact sensitive credential/secret keys in an event JSON payload
+/// while preserving non-secret telemetry counters such as `prompt_tokens`,
+/// `completion_tokens`, `cached_tokens`, and `cache_write_tokens`.
+pub fn redact_event_payload(val: &Value) -> Value {
     match val {
         Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
-                if is_sensitive_audit_key(k) {
+                if is_sensitive_event_key(k) {
                     out.insert(k.clone(), Value::String("[REDACTED]".into()));
                 } else {
-                    out.insert(k.clone(), redact_audit_value(v));
+                    out.insert(k.clone(), redact_event_payload(v));
                 }
             }
             Value::Object(out)
         }
-        Value::Array(items) => Value::Array(items.iter().map(redact_audit_value).collect()),
+        Value::Array(items) => Value::Array(items.iter().map(redact_event_payload).collect()),
         other => other.clone(),
     }
 }

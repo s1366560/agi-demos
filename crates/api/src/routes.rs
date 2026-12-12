@@ -18,8 +18,9 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
-use crate::contracts::HealthResponse;
+use crate::contracts_host::HealthResponse;
 use crate::dynamic_router::{dispatch_plugin_root, dispatch_plugin_subpath, dispatch_plugin_ws};
+use crate::routes_events_sse::stream_events;
 use crate::routes_host_admin::host_admin_routes;
 use crate::routes_plugins::plugin_api_routes;
 use crate::state::ApiState;
@@ -38,6 +39,7 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
     let mut router = Router::new()
         .route("/health", get(health))
         .route("/api/v1/ws", get(ws_handler))
+        .route("/api/v1/events/stream", get(stream_events))
         // Dynamic isolated plugin WebSocket upgrades (WS routes end with `/ws`) and HTTP dispatch.
         .route("/api/v1/p/{plugin_id}/ws/{*rest}", get(dispatch_plugin_ws))
         .route("/api/v1/p/{plugin_id}", any(dispatch_plugin_root))
@@ -60,7 +62,14 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
 }
 
 fn build_cors_layer(origins: &[String]) -> CorsLayer {
-    let base = CorsLayer::new().allow_methods(Any).allow_headers(Any);
+    let base = CorsLayer::new()
+        .allow_methods(Any)
+        .allow_headers(Any)
+        .expose_headers([
+            HeaderName::from_static("x-has-more"),
+            HeaderName::from_static("x-oldest-seq"),
+            HeaderName::from_static("x-trace-id"),
+        ]);
     if origins.iter().any(|o| o.trim() == "*") {
         return base.allow_origin(Any);
     }

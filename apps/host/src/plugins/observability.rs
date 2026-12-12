@@ -8,8 +8,8 @@ use agistack_harness::event_contracts::{TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_TELE
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, PluginDependencySpec, PluginHttpResponse, PluginManifestV2, PluginRouteSpec,
-    PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec, RouteAuthMode,
-    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer, PluginUiViewChrome, PluginUiViewSpec,
+    RouteAuthMode, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::json;
@@ -71,6 +71,7 @@ impl ObservabilityPlugin {
             icon: "activity".into(),
             nav_group: "workspace".into(),
             order: 70,
+            chrome: PluginUiViewChrome::Standard,
             renderer: PluginUiRenderer::ClientModule,
             entry: None,
             declarative_spec: None,

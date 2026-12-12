@@ -5,16 +5,19 @@
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+use agistack_contracts::{
+    CreateDirectoryRequest, CreateTerminalRequest, CreateWorktreeRequest, SwitchWorkspaceRequest,
+};
 use agistack_harness::event_contracts::{TOPIC_WORKSPACE_RELOAD, TOPIC_WORKSPACE_SWITCHED};
 use agistack_harness::{list_workspace_files, TerminalManager, WorktreeService};
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, EventPublishSpec, PluginHttpResponse, PluginManifestV2, PluginRouteSpec,
-    PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec, RouteAuthMode,
-    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer, PluginUiViewChrome, PluginUiViewSpec,
+    RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::json;
 
 pub const DEV_WORKSPACE_PLUGIN_ID: &str = "agistack.dev-workspace";
 
@@ -190,6 +193,7 @@ impl DevWorkspacePlugin {
             icon: "terminal".into(),
             nav_group: "workspace".into(),
             order: 30,
+            chrome: PluginUiViewChrome::Standard,
             renderer: PluginUiRenderer::ClientModule,
             entry: None,
             declarative_spec: None,
@@ -263,15 +267,11 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                     let terminals = tm.clone();
                     let host_c = h.clone();
                     async move {
-                        let body = match req.json_value() {
+                        let body: SwitchWorkspaceRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let raw = body
-                            .get("path")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim();
+                        let raw = body.path.trim();
                         let candidate = PathBuf::from(raw);
                         if !candidate.is_dir() {
                             return PluginHttpResponse::error(
@@ -483,13 +483,11 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                 "POST",
                 "/fs/mkdir",
                 route_handler(move |req| async move {
-                    let body = match req.json_value() {
+                    let body: CreateDirectoryRequest = match req.json_body() {
                         Ok(v) => v,
                         Err(e) => return PluginHttpResponse::error(400, e),
                     };
-                    let parent = body.get("parent").and_then(Value::as_str).unwrap_or("");
-                    let name = body.get("name").and_then(Value::as_str).unwrap_or("");
-                    match super::dev_workspace_fs::create_directory(parent, name) {
+                    match super::dev_workspace_fs::create_directory(&body.parent, &body.name) {
                         Ok(path) => PluginHttpResponse::ok_json(&json!({ "path": path })),
                         Err(msg) => PluginHttpResponse::error(400, msg),
                     }
@@ -523,21 +521,16 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                 route_handler(move |req| {
                     let svc = wt.clone();
                     async move {
-                        let body = match req.json_value() {
+                        let body: CreateWorktreeRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let branch = body
-                            .get("branch")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let dir_name = body
-                            .get("dir_name")
-                            .or_else(|| body.get("path"))
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                            .unwrap_or_else(|| branch.clone());
+                        let branch = body.branch;
+                        let dir_name = if body.dir_name.trim().is_empty() {
+                            branch.clone()
+                        } else {
+                            body.dir_name
+                        };
                         match tokio::task::spawn_blocking(move || svc.create(&branch, &dir_name))
                             .await
                         {
@@ -595,21 +588,15 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                 route_handler(move |req| {
                     let t = tm.clone();
                     async move {
-                        let body = match req.json_value() {
+                        let body: CreateTerminalRequest = match req.json_body_or_default() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
-                        };
-                        let cwd = match body.get("cwd") {
-                            None | Some(Value::Null) => None,
-                            Some(Value::String(s)) => Some(s.as_str()),
-                            Some(_) => {
-                                return PluginHttpResponse::error(400, "cwd must be a string");
-                            }
                         };
                         let ws = t.workspace_root();
                         let validated_cwd =
                             match super::dev_workspace_fs::resolve_and_validate_terminal_cwd(
-                                &ws, cwd,
+                                &ws,
+                                body.cwd.as_deref(),
                             ) {
                                 Ok(p) => p,
                                 Err((status, msg)) => {
@@ -617,8 +604,8 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                                 }
                             };
                         let cwd_str = validated_cwd.to_string_lossy().into_owned();
-                        let cols = body.get("cols").and_then(Value::as_u64).unwrap_or(100) as u16;
-                        let rows = body.get("rows").and_then(Value::as_u64).unwrap_or(28) as u16;
+                        let cols = body.cols.unwrap_or(100);
+                        let rows = body.rows.unwrap_or(28);
                         match t.spawn(Some(&cwd_str), cols, rows) {
                             Ok(info) => PluginHttpResponse::ok_json(&info),
                             Err(e) => PluginHttpResponse::error(400, e.to_string()),

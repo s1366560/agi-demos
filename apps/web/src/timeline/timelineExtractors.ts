@@ -1,3 +1,4 @@
+import type { SessionEventPayloadDto } from '@/generated/SessionEventPayloadDto';
 import type { TokenUsageDto } from '@/generated/TokenUsageDto';
 import type { ToolCardDto } from '@/generated/ToolCardDto';
 import type { ToolCardViewDto } from '@/generated/ToolCardViewDto';
@@ -221,8 +222,11 @@ export function classifyToolCategory(toolName: string): ProcessCategory {
  * Extract persisted thinking text from `AssistantMessage.stream` (`CompactStreamFrame::ThinkingDelta`)
  * with fallbacks for legacy `data.thinking` and thinking blocks inside `data.content`.
  */
-export function extractThinkingFromEvent(payload: Record<string, unknown>): string {
-  const data = ((payload.data as Record<string, unknown> | undefined) ?? payload) as Record<
+export function extractThinkingFromEvent(
+  payload: SessionEventPayloadDto | Record<string, unknown>,
+): string {
+  const raw = payload as unknown as Record<string, unknown>;
+  const data = ((raw.data as Record<string, unknown> | undefined) ?? raw) as Record<
     string,
     unknown
   >;

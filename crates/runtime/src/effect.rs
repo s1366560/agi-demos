@@ -302,6 +302,56 @@ impl EffectStack {
             let _ = tx.send(());
         }
     }
+
+    /// Synchronously unwind all registered disposers in strict LIFO order when the stack
+    /// contains exclusively synchronous disposers (e.g. `HostEventBus::subscribe` handles).
+    ///
+    /// Returns `true` if the stack is now `Disposed` (either synchronously unwound here or
+    /// already disposed). Returns `false` if async disposal is already in flight or if any
+    /// registered disposer is asynchronous (in which case the caller should fall back to
+    /// [`Self::dispose`], preserving strict LIFO ordering across sync and async disposers).
+    pub fn dispose_sync(&self) -> bool {
+        let items = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            match guard.state {
+                EffectState::Disposed => return true,
+                EffectState::Disposing => return false,
+                EffectState::Active => {
+                    if guard
+                        .entries
+                        .iter()
+                        .any(|e| matches!(e.disposer, Disposer::Async(_)))
+                    {
+                        return false;
+                    }
+                    guard.state = EffectState::Disposing;
+                    std::mem::take(&mut guard.entries)
+                }
+            }
+        };
+
+        for entry in items.into_iter().rev() {
+            if let Disposer::Sync(f) = entry.disposer {
+                f();
+            }
+        }
+
+        let waiters = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.state = EffectState::Disposed;
+            std::mem::take(&mut guard.waiters)
+        };
+        for tx in waiters {
+            let _ = tx.send(());
+        }
+        true
+    }
 }
 
 #[cfg(test)]
@@ -406,5 +456,35 @@ mod tests {
             futures::join!(first, second);
         });
         assert!(stack.is_disposed());
+    }
+
+    #[test]
+    fn dispose_sync_unwinds_sync_disposers_in_lifo_and_defers_async() {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let sync_stack = EffectStack::new();
+        {
+            let o = Arc::clone(&order);
+            sync_stack.push_sync(move || o.lock().unwrap().push("first"));
+        }
+        {
+            let o = Arc::clone(&order);
+            sync_stack.push_sync(move || o.lock().unwrap().push("second"));
+        }
+        assert!(sync_stack.dispose_sync());
+        assert!(sync_stack.is_disposed());
+        assert!(sync_stack.dispose_sync());
+        assert_eq!(*order.lock().unwrap(), vec!["second", "first"]);
+
+        let mixed = EffectStack::new();
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_c = Arc::clone(&ran);
+        mixed.push_sync(move || ran_c.store(true, Ordering::SeqCst));
+        mixed.push_async(|| async {});
+        assert!(!mixed.dispose_sync());
+        assert_eq!(mixed.state(), EffectState::Active);
+        assert!(!ran.load(Ordering::SeqCst));
+        futures::executor::block_on(mixed.dispose());
+        assert!(mixed.is_disposed());
+        assert!(ran.load(Ordering::SeqCst));
     }
 }

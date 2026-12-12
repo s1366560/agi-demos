@@ -9,7 +9,6 @@ use std::sync::{Arc, RwLock};
 
 use agistack_api::{build_router, ApiState};
 use agistack_plugins::{PluginFactory, PluginManager};
-use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
     HostKernel, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginWsSession,
     RouteAuthMode, RuntimeResult, ScopedHostApi, ScopedSecretPort, WsFrame, ZeroPrivilegePlugin,
@@ -22,6 +21,9 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
+
+mod common;
+use common::NoopWasmJsExecutor;
 
 #[derive(Default)]
 struct MemoryVaultPort {
@@ -256,12 +258,7 @@ async fn get_plugin_config_redacts_secrets_and_scoped_ws_bridges_axum_end_to_end
     let kernel = HostKernel::new("cloud");
     kernel.attach_secret_port(Arc::clone(&vault) as Arc<dyn ScopedSecretPort>);
 
-    let pm = PluginManager::new(
-        "cloud",
-        &dir,
-        kernel.clone(),
-        Arc::new(WasmtimePtcRuntime::new()),
-    );
+    let pm = PluginManager::new("cloud", &dir, kernel.clone(), Arc::new(NoopWasmJsExecutor));
     pm.register_native_plugin(Arc::new(DemoFactory));
     pm.bootstrap_all(&["ext.m3a.wsconfig".into()]).await;
 

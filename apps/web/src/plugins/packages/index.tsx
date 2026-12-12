@@ -21,6 +21,7 @@ import {
   type PluginSettingsActionProps,
 } from '@/host/PluginUiSdk';
 import { useRightbarStore } from '@/host/rightbar/dockStore';
+import { useAgentRuntimeBridge } from '@/plugins/useAgentRuntimeBridge';
 import { useSessionStore } from '@/stores/sessionStore';
 
 function AgentChatPluginView({ host }: ClientPluginViewProps): React.JSX.Element {
@@ -181,6 +182,7 @@ export function registerPackagedClientPlugins(): void {
   if (registered) return;
   registered = true;
 
+  clientPluginRegistry.registerSessionBridge(useAgentRuntimeBridge);
   clientPluginRegistry.registerView('agistack.agent-runtime:chat', AgentChatPluginView);
   clientPluginRegistry.registerView('agistack.deliverables:changes', DeliverablesChangesPluginView);
   clientPluginRegistry.registerView(

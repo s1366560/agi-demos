@@ -275,6 +275,10 @@
           "enum": ["global", "tenant", "user", "workspace"],
           "default": "tenant"
         },
+        "category": {
+          "type": ["string", "null"],
+          "description": "Optional settings UI section grouping category (e.g. 'models', 'agent-loop', 'workspace', 'skills-mcp', 'extensions')."
+        },
         "schema": { "type": ["object", "null"] },
         "defaults": { "type": "object", "default": {} },
         "secret_fields": {
@@ -303,6 +307,11 @@
               "icon": { "type": "string", "default": "box" },
               "nav_group": { "type": "string", "default": "workspace" },
               "order": { "type": "integer", "default": 100 },
+              "chrome": {
+                "type": "string",
+                "enum": ["standard", "fullscreen"],
+                "default": "standard"
+              },
               "renderer": {
                 "type": "string",
                 "enum": ["client_module", "sandbox_iframe", "declarative"]

@@ -13,16 +13,19 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use agistack_core::agent::projections::AssistantStreamFrame;
-use agistack_core::agent::session::{CompactStreamFrame, ContentBlock, SessionEventPayload};
 use agistack_runtime::{EventEnvelope, PrincipalContext};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::acp_frames::{
+    build_projection_resync_update, extract_prompt_text, extract_session_id,
+    harness_event_to_acp_update, pending_approval_to_update, send_error, send_json, send_update,
+    session_event_to_acp_update, ACP_OUTBOUND_CHANNEL_CAPACITY,
+};
 use crate::event_contracts::{TOPIC_PLAN_GET, TOPIC_PLAN_MODE_GET, TOPIC_PLAN_MODE_SET};
-use crate::guards::{ApprovalDecision, PendingApproval};
+use crate::guards::ApprovalDecision;
 use crate::plan_todo::{ExecutionMode, PlanDocument, PlanService};
 use crate::runtime_types::HarnessEvent;
 use crate::session_actor::HarnessRuntime;
@@ -45,7 +48,7 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(ACP_OUTBOUND_CHANNEL_CAPACITY);
     // Standalone fallback used strictly when no `HostEventBus` / `agistack.plan-todo`
     // handler is mounted on `HarnessRuntime` (e.g. minimal unit/snapshot harnesses).
     let fallback_plans = PlanService::new();
@@ -108,7 +111,8 @@ where
                                 }
                             }
                         }),
-                    );
+                    )
+                    .await;
                 }
             }
             "session/new" => {
@@ -144,7 +148,8 @@ where
                                 "availableModes": ["execute", "plan"]
                             }
                         }),
-                    );
+                    )
+                    .await;
                 }
             }
             "session/load" => {
@@ -153,7 +158,7 @@ where
                     Ok(log) => {
                         for ev in log.iter_events() {
                             if let Some(update) = session_event_to_acp_update(&ev.payload) {
-                                send_update(&out_tx, &sid, update);
+                                send_update(&out_tx, &sid, update).await;
                             }
                         }
                         let event_count = log.iter_events().count();
@@ -170,12 +175,13 @@ where
                                         "mode": mode.as_str(),
                                     }
                                 }),
-                            );
+                            )
+                            .await;
                         }
                     }
                     Err(err) => {
                         if let Some(id) = id {
-                            send_error(&out_tx, id, -32000, &err.to_string());
+                            send_error(&out_tx, id, -32000, &err.to_string()).await;
                         }
                     }
                 }
@@ -197,12 +203,13 @@ where
                                         "id": id,
                                         "result": { "sessionId": sid, "mode": resolved.as_str() }
                                     }),
-                                );
+                                )
+                                .await;
                             }
                         }
                         Err(err) => {
                             if let Some(id) = id {
-                                send_error(&out_tx, id, -32000, &err);
+                                send_error(&out_tx, id, -32000, &err).await;
                             }
                         }
                     }
@@ -212,7 +219,8 @@ where
                         id,
                         -32602,
                         "invalid mode (expected execute or plan)",
-                    );
+                    )
+                    .await;
                 }
             }
             "session/cancel" => {
@@ -226,7 +234,8 @@ where
                             "id": id,
                             "result": { "sessionId": sid, "cancelled": cancelled }
                         }),
-                    );
+                    )
+                    .await;
                 }
             }
             "session/resolve_approval" => {
@@ -272,12 +281,13 @@ where
                                             "text": res.final_text,
                                         }
                                     }),
-                                );
+                                )
+                                .await;
                             }
                         }
                         Err(err) => {
                             if let Some(id) = id {
-                                send_error(&tx, id, -32000, &err.to_string());
+                                send_error(&tx, id, -32000, &err.to_string()).await;
                             }
                         }
                     }
@@ -316,7 +326,8 @@ where
                                             &sid_stream,
                                             ev,
                                             &mut emitted_approvals,
-                                        );
+                                        )
+                                        .await;
                                     }
                                     break;
                                 }
@@ -329,20 +340,30 @@ where
                                                 &sid_stream,
                                                 ev,
                                                 &mut emitted_approvals,
-                                            );
+                                            )
+                                            .await;
                                         }
                                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                                             tracing::warn!(
                                                 session_id = %sid_stream,
                                                 skipped = skipped,
-                                                "ACP event stream lagged; syncing pending approvals"
+                                                "ACP event stream lagged; emitting projection_resync and syncing pending approvals"
                                             );
+                                            if let Ok(snap) = h_stream.snapshot(&sid_stream).await {
+                                                send_update(
+                                                    &tx_stream,
+                                                    &sid_stream,
+                                                    build_projection_resync_update(&snap, skipped),
+                                                )
+                                                .await;
+                                            }
                                             emit_unemitted_pending_approvals(
                                                 &h_stream,
                                                 &tx_stream,
                                                 &sid_stream,
                                                 &mut emitted_approvals,
-                                            );
+                                            )
+                                            .await;
                                         }
                                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                                     }
@@ -367,38 +388,42 @@ where
                                 "version": plan.version,
                                 "content": plan.content_markdown,
                             }),
-                        );
+                        )
+                        .await;
                     }
                     for pending in h.list_pending_approvals(&sid) {
                         if !emitted.contains(&pending.call_id) {
-                            send_update(&tx, &sid, pending_approval_to_update(&pending));
+                            send_update(&tx, &sid, pending_approval_to_update(&pending)).await;
                         }
                     }
 
                     if let Some(id) = id {
                         match result {
-                            Ok(res) => send_json(
-                                &tx,
-                                json!({
-                                    "jsonrpc": "2.0",
-                                    "id": id,
-                                    "result": {
-                                        "sessionId": sid,
-                                        "stopReason": format!("{:?}", res.reason).to_lowercase(),
-                                        "turn": res.turn,
-                                        "steps_executed": res.steps_executed,
-                                        "text": res.final_text,
-                                    }
-                                }),
-                            ),
-                            Err(err) => send_error(&tx, id, -32000, &err.to_string()),
+                            Ok(res) => {
+                                send_json(
+                                    &tx,
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "sessionId": sid,
+                                            "stopReason": format!("{:?}", res.reason).to_lowercase(),
+                                            "turn": res.turn,
+                                            "steps_executed": res.steps_executed,
+                                            "text": res.final_text,
+                                        }
+                                    }),
+                                )
+                                .await;
+                            }
+                            Err(err) => send_error(&tx, id, -32000, &err.to_string()).await,
                         }
                     }
                 });
             }
             other => {
                 if let Some(id) = id {
-                    send_error(&out_tx, id, -32601, &format!("unknown ACP method: {other}"));
+                    send_error(&out_tx, id, -32601, &format!("unknown ACP method: {other}")).await;
                 }
             }
         }
@@ -502,20 +527,9 @@ async fn acp_get_plan(
     fallback.get_plan(session_id)
 }
 
-pub(crate) fn pending_approval_to_update(pending: &PendingApproval) -> Value {
-    json!({
-        "sessionUpdate": "approval_required",
-        "callId": pending.call_id,
-        "toolName": pending.tool_name,
-        "kind": pending.kind,
-        "reason": pending.reason,
-        "options": pending.options,
-    })
-}
-
-fn emit_unemitted_pending_approvals(
+async fn emit_unemitted_pending_approvals(
     harness: &HarnessRuntime,
-    tx: &mpsc::UnboundedSender<String>,
+    tx: &mpsc::Sender<String>,
     target_session: &str,
     emitted_approvals: &mut BTreeSet<String>,
 ) {
@@ -523,14 +537,14 @@ fn emit_unemitted_pending_approvals(
     emitted_approvals.retain(|id| pending.iter().any(|p| p.call_id == *id));
     for item in pending {
         if emitted_approvals.insert(item.call_id.clone()) {
-            send_update(tx, target_session, pending_approval_to_update(&item));
+            send_update(tx, target_session, pending_approval_to_update(&item)).await;
         }
     }
 }
 
-fn emit_acp_event(
+async fn emit_acp_event(
     harness: &HarnessRuntime,
-    tx: &mpsc::UnboundedSender<String>,
+    tx: &mpsc::Sender<String>,
     target_session: &str,
     event: HarnessEvent,
     emitted_approvals: &mut BTreeSet<String>,
@@ -548,7 +562,7 @@ fn emit_acp_event(
                 for call_id in &snapshot.pending_hitl_calls {
                     if emitted_approvals.insert(call_id.clone()) {
                         if let Some(item) = pending_list.iter().find(|p| p.call_id == *call_id) {
-                            send_update(tx, target_session, pending_approval_to_update(item));
+                            send_update(tx, target_session, pending_approval_to_update(item)).await;
                         } else {
                             send_update(
                                 tx,
@@ -557,7 +571,8 @@ fn emit_acp_event(
                                     "sessionUpdate": "approval_required",
                                     "callId": call_id,
                                 }),
-                            );
+                            )
+                            .await;
                         }
                     }
                 }
@@ -567,139 +582,7 @@ fn emit_acp_event(
     }
 
     if let Some(update) = harness_event_to_acp_update(target_session, event) {
-        send_update(tx, target_session, update);
-    }
-}
-
-pub(crate) fn extract_session_id(params: &Value) -> String {
-    params
-        .get("sessionId")
-        .or_else(|| params.get("session_id"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("acp-default")
-        .to_string()
-}
-
-pub(crate) fn extract_prompt_text(params: &Value) -> String {
-    if let Some(s) = params.get("prompt").and_then(Value::as_str) {
-        return s.to_string();
-    }
-    if let Some(blocks) = params.get("prompt").and_then(Value::as_array) {
-        return blocks
-            .iter()
-            .filter_map(|b| b.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    String::new()
-}
-
-fn harness_event_to_acp_update(target_session: &str, event: HarnessEvent) -> Option<Value> {
-    match event {
-        HarnessEvent::StreamFrame {
-            session_id,
-            frame: AssistantStreamFrame::Chunk { delta, .. },
-            ..
-        } if session_id == target_session => match delta {
-            CompactStreamFrame::TextDelta { text } => Some(json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": { "type": "text", "text": text }
-            })),
-            CompactStreamFrame::ThinkingDelta { text } => Some(json!({
-                "sessionUpdate": "agent_thought_chunk",
-                "content": { "type": "text", "text": text }
-            })),
-            CompactStreamFrame::ToolCallDelta {
-                call_id,
-                name,
-                delta,
-            } => Some(json!({
-                "sessionUpdate": "tool_call_delta",
-                "toolCallId": call_id,
-                "name": name,
-                "delta": delta,
-            })),
-        },
-        HarnessEvent::SessionEvent {
-            session_id, event, ..
-        } if session_id == target_session => session_event_to_acp_update(&event.payload),
-        _ => None,
-    }
-}
-
-pub(crate) fn session_event_to_acp_update(payload: &SessionEventPayload) -> Option<Value> {
-    match payload {
-        SessionEventPayload::AssistantMessage { tool_calls, .. } if !tool_calls.is_empty() => {
-            let calls: Vec<Value> = tool_calls
-                .iter()
-                .map(|c| {
-                    json!({
-                        "toolCallId": c.call_id,
-                        "title": c.name,
-                        "status": "in_progress",
-                        "rawInput": c.raw_arguments,
-                    })
-                })
-                .collect();
-            Some(json!({
-                "sessionUpdate": "tool_call",
-                "calls": calls,
-            }))
-        }
-        SessionEventPayload::ToolResult {
-            call_id,
-            content,
-            is_error,
-            ..
-        } => {
-            let text = content
-                .iter()
-                .filter_map(|b| match b {
-                    ContentBlock::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            Some(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": call_id,
-                "status": if *is_error { "failed" } else { "completed" },
-                "output": text,
-            }))
-        }
-        _ => None,
-    }
-}
-
-fn send_update(tx: &mpsc::UnboundedSender<String>, session_id: &str, update: Value) {
-    send_json(
-        tx,
-        json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": session_id,
-                "update": update
-            }
-        }),
-    );
-}
-
-fn send_error(tx: &mpsc::UnboundedSender<String>, id: Value, code: i32, message: &str) {
-    send_json(
-        tx,
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": { "code": code, "message": message }
-        }),
-    );
-}
-
-fn send_json(tx: &mpsc::UnboundedSender<String>, value: Value) {
-    if let Ok(raw) = serde_json::to_string(&value) {
-        let _ = tx.send(raw);
+        send_update(tx, target_session, update).await;
     }
 }
 

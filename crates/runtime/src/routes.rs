@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use futures::future::BoxFuture;
+use futures::stream::{BoxStream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -36,6 +37,15 @@ impl PluginHttpRequest {
         serde_json::from_slice(&self.body).map_err(|e| format!("invalid JSON request body: {e}"))
     }
 
+    pub fn json_body_or_default<T: serde::de::DeserializeOwned + Default>(
+        &self,
+    ) -> Result<T, String> {
+        if self.body.is_empty() {
+            return Ok(T::default());
+        }
+        serde_json::from_slice(&self.body).map_err(|e| format!("invalid JSON request body: {e}"))
+    }
+
     pub fn json_value(&self) -> Result<Value, String> {
         if self.body.is_empty() {
             return Ok(json!({}));
@@ -52,12 +62,104 @@ impl PluginHttpRequest {
     }
 }
 
+/// Boxed byte-chunk stream returned by streaming plugin HTTP/SSE route handlers (`wasm32-clean`).
+pub type PluginBodyStream = BoxStream<'static, Result<Vec<u8>, String>>;
+
+/// Response body returned by a plugin route handler (buffered bytes or live stream).
+pub enum PluginHttpBody {
+    Bytes(Vec<u8>),
+    Stream(PluginBodyStream),
+}
+
+impl std::fmt::Debug for PluginHttpBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bytes(bytes) => f
+                .debug_struct("PluginHttpBody::Bytes")
+                .field("len", &bytes.len())
+                .finish(),
+            Self::Stream(_) => f.write_str("PluginHttpBody::Stream(..)"),
+        }
+    }
+}
+
+impl From<Vec<u8>> for PluginHttpBody {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Bytes(bytes)
+    }
+}
+
+impl PluginHttpBody {
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes.as_slice()),
+            Self::Stream(_) => None,
+        }
+    }
+
+    pub fn is_stream(&self) -> bool {
+        matches!(self, Self::Stream(_))
+    }
+
+    pub async fn into_bytes(self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Bytes(bytes) => Ok(bytes),
+            Self::Stream(mut stream) => {
+                let mut out = Vec::new();
+                while let Some(chunk) = stream.next().await {
+                    out.extend_from_slice(&chunk?);
+                }
+                Ok(out)
+            }
+        }
+    }
+}
+
+/// Format a single Server-Sent Events (SSE) frame with header-injection sanitization.
+pub fn format_sse_frame(event: Option<&str>, id: Option<&str>, data: &str) -> Vec<u8> {
+    let mut out = String::new();
+    if let Some(id_val) = id {
+        let clean: String = id_val
+            .chars()
+            .filter(|c| *c != '\r' && *c != '\n')
+            .collect();
+        if !clean.is_empty() {
+            out.push_str("id: ");
+            out.push_str(&clean);
+            out.push('\n');
+        }
+    }
+    if let Some(ev_val) = event {
+        let clean: String = ev_val
+            .chars()
+            .filter(|c| *c != '\r' && *c != '\n')
+            .collect();
+        if !clean.is_empty() {
+            out.push_str("event: ");
+            out.push_str(&clean);
+            out.push('\n');
+        }
+    }
+    if data.is_empty() {
+        out.push_str("data: \n");
+    } else {
+        let normalized = data.replace("\r\n", "\n").replace('\r', "\n");
+        for line in normalized.split('\n') {
+            out.push_str("data: ");
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push('\n');
+    out.into_bytes()
+}
+
 /// Normalized HTTP response returned by a plugin route handler to the Host transport layer.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PluginHttpResponse {
     pub status: u16,
     pub headers: BTreeMap<String, String>,
-    pub body: Vec<u8>,
+    pub body: PluginHttpBody,
 }
 
 impl PluginHttpResponse {
@@ -68,7 +170,7 @@ impl PluginHttpResponse {
         Self {
             status,
             headers,
-            body,
+            body: PluginHttpBody::Bytes(body),
         }
     }
 
@@ -86,8 +188,32 @@ impl PluginHttpResponse {
         Self {
             status,
             headers,
-            body,
+            body: PluginHttpBody::Bytes(body),
         }
+    }
+
+    pub fn stream(status: u16, content_type: impl Into<String>, stream: PluginBodyStream) -> Self {
+        let mut headers = BTreeMap::new();
+        headers.insert("content-type".to_string(), content_type.into());
+        Self {
+            status,
+            headers,
+            body: PluginHttpBody::Stream(stream),
+        }
+    }
+
+    pub fn sse(stream: PluginBodyStream) -> Self {
+        Self::stream(200, "text/event-stream; charset=utf-8", stream)
+            .with_header("cache-control", "no-cache")
+            .with_header("x-accel-buffering", "no")
+    }
+
+    pub fn body_bytes(&self) -> &[u8] {
+        self.body.as_bytes().unwrap_or(&[])
+    }
+
+    pub async fn into_body_bytes(self) -> Result<Vec<u8>, String> {
+        self.body.into_bytes().await
     }
 
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
@@ -410,5 +536,96 @@ mod tests {
 
         futures::executor::block_on(fx.dispose());
         assert!(reg.match_route("demo", "GET", "/sessions/search").is_none());
+    }
+
+    #[derive(Debug, Default, PartialEq, Deserialize)]
+    struct SampleOptionalBody {
+        #[serde(default)]
+        name: Option<String>,
+    }
+
+    #[test]
+    fn json_body_or_default_handles_empty_valid_and_invalid_json() {
+        let mk = |body: &[u8]| PluginHttpRequest {
+            method: "POST".into(),
+            plugin_id: "demo".into(),
+            relative_path: "/run".into(),
+            full_path: "/api/v1/p/demo/run".into(),
+            path_params: BTreeMap::new(),
+            query: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            body: body.to_vec(),
+            principal: PrincipalContext::system(),
+            trace_id: "t-1".into(),
+        };
+        assert_eq!(
+            mk(b"")
+                .json_body_or_default::<SampleOptionalBody>()
+                .unwrap(),
+            SampleOptionalBody { name: None }
+        );
+        assert_eq!(
+            mk(br#"{"name":"ok"}"#)
+                .json_body_or_default::<SampleOptionalBody>()
+                .unwrap(),
+            SampleOptionalBody {
+                name: Some("ok".into())
+            }
+        );
+        assert!(mk(b"{not-json")
+            .json_body_or_default::<SampleOptionalBody>()
+            .is_err());
+    }
+
+    #[test]
+    fn plugin_http_body_stream_and_format_sse_frame() {
+        let frame = format_sse_frame(Some("msg\r\ninjected"), Some("42\n99"), "line1\nline2");
+        let text = String::from_utf8(frame).unwrap();
+        assert_eq!(
+            text,
+            "id: 4299\nevent: msginjected\ndata: line1\ndata: line2\n\n"
+        );
+
+        let chunks: PluginBodyStream = Box::pin(futures::stream::iter(vec![
+            Ok(b"hello ".to_vec()),
+            Ok(b"stream".to_vec()),
+        ]));
+        let resp = PluginHttpResponse::sse(chunks);
+        assert_eq!(resp.status, 200);
+        assert!(resp.body.is_stream());
+        assert_eq!(resp.body_bytes(), b"");
+        assert_eq!(
+            resp.headers.get("content-type").map(String::as_str),
+            Some("text/event-stream; charset=utf-8")
+        );
+        assert_eq!(
+            resp.headers.get("x-accel-buffering").map(String::as_str),
+            Some("no")
+        );
+        let collected = futures::executor::block_on(resp.into_body_bytes()).unwrap();
+        assert_eq!(collected, b"hello stream");
+    }
+
+    #[test]
+    fn format_sse_frame_normalizes_bare_cr_to_prevent_frame_injection() {
+        let injected = format_sse_frame(None, None, "ok\r\revent: evil\rdata: pwned");
+        let injected_text = String::from_utf8(injected).unwrap();
+        assert!(
+            !injected_text.contains('\r'),
+            "SSE frame must never contain raw CR bytes: {injected_text:?}"
+        );
+        assert_eq!(
+            injected_text,
+            "data: ok\ndata: \ndata: event: evil\ndata: data: pwned\n\n"
+        );
+        assert!(
+            !injected_text.contains("\nevent: evil"),
+            "bare CR must not inject a top-level event field"
+        );
+
+        let mixed = format_sse_frame(None, None, "a\rb\r\nc");
+        let mixed_text = String::from_utf8(mixed).unwrap();
+        assert!(!mixed_text.contains('\r'));
+        assert_eq!(mixed_text, "data: a\ndata: b\ndata: c\n\n");
     }
 }

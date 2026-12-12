@@ -104,7 +104,7 @@ pub(super) async fn send_http(
     let resp = (matched.handler)(req).await;
     (
         resp.status,
-        serde_json::from_slice(&resp.body).unwrap_or(Value::Null),
+        serde_json::from_slice(resp.body_bytes()).unwrap_or(Value::Null),
     )
 }
 

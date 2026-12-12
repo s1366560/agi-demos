@@ -7,7 +7,6 @@ use std::time::Duration;
 use agistack_api::state::HostWsRegistry;
 use agistack_api::{build_router, ApiState, WsTicketStore};
 use agistack_plugins::{PluginFactory, PluginManager};
-use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EffectStack, HostKernel, PluginHttpResponse,
     PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext, RouteAuthMode,
@@ -22,6 +21,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tower::ServiceExt;
+
+mod common;
+use common::NoopWasmJsExecutor;
 
 struct DemoWsPlugin;
 
@@ -198,12 +200,7 @@ async fn ws_ticket_auth_matrix_single_use_expiry_rbac_http_isolation_and_concurr
         &ws_effects,
     );
 
-    let pm = PluginManager::new(
-        "cloud",
-        &dir,
-        kernel.clone(),
-        Arc::new(WasmtimePtcRuntime::new()),
-    );
+    let pm = PluginManager::new("cloud", &dir, kernel.clone(), Arc::new(NoopWasmJsExecutor));
     pm.register_native_plugin(Arc::new(DemoWsFactory));
     pm.bootstrap_all(&["demo.ws".to_string()]).await;
 
@@ -559,7 +556,7 @@ async fn ws_ticket_expiry_desktop_ipc_and_local_fail_closed_when_ticket_invalid(
         "desktop",
         &dir,
         desktop_kernel.clone(),
-        Arc::new(WasmtimePtcRuntime::new()),
+        Arc::new(NoopWasmJsExecutor),
     );
     let desktop_id = Arc::new(TenantUserStore::open_in_memory().unwrap());
     let short_store = WsTicketStore::with_limits(Duration::from_millis(40), 64);
@@ -627,7 +624,7 @@ async fn ws_ticket_expiry_desktop_ipc_and_local_fail_closed_when_ticket_invalid(
         "desktop",
         &dir,
         local_kernel.clone(),
-        Arc::new(WasmtimePtcRuntime::new()),
+        Arc::new(NoopWasmJsExecutor),
     );
     let local_id = Arc::new(TenantUserStore::open_in_memory().unwrap());
     let local_state = ApiState::new("desktop", local_kernel.clone(), local_pm, local_id)

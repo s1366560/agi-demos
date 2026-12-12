@@ -4,7 +4,7 @@
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 
-use agistack_api::contracts_llm::{
+use agistack_contracts::{
     LlmRouterStatusDto, ModelsDevCatalogStatusDto, ModelsDevModelDto, ModelsDevProviderSummaryDto,
 };
 use agistack_llm::{

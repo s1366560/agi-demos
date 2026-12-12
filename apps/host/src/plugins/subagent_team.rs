@@ -17,8 +17,8 @@ use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, EventHandleSpec, EventInterceptSpec, PluginDependencySpec, PluginHttpResponse,
     PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer,
-    PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeResult, ScopedHostApi,
-    ZeroPrivilegePlugin,
+    PluginUiViewChrome, PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeResult,
+    ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -116,6 +116,7 @@ impl SubagentTeamPlugin {
             icon: "git-branch".into(),
             nav_group: "workspace".into(),
             order: 40,
+            chrome: PluginUiViewChrome::Standard,
             renderer: PluginUiRenderer::ClientModule,
             entry: None,
             declarative_spec: None,

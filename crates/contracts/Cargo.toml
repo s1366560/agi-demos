@@ -1,0 +1,17 @@
+[package]
+name = "agistack-contracts"
+description = "Decoupled domain HTTP/WS DTOs and ts-rs TypeScript bindings for AGI Stack."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+core-conversions = ["dep:agistack-core"]
+
+[dependencies]
+agistack-core = { path = "../core", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }

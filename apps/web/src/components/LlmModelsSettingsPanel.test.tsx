@@ -180,6 +180,7 @@ const llmSettingsSection: UiAssemblySettingsSectionDto = {
   plugin_name: 'LLM Providers & Models.dev Catalog',
   description: 'Configure any models.dev provider with just an API key.',
   scope: 'tenant',
+  category: 'models',
   schema: { type: 'object', properties: {} },
   ui_schema: {},
   secret_fields: ['api_key'],
@@ -191,6 +192,7 @@ const llmSettingsSection: UiAssemblySettingsSectionDto = {
     icon: 'cpu',
     nav_group: 'settings',
     order: 10,
+    chrome: 'standard',
     renderer: 'client_module',
     entry: null,
     declarative_spec: null,
@@ -206,7 +208,10 @@ function createMockSdk(fetchImpl: (path: string, init?: RequestInit) => Promise<
       fetch: <T,>(p: string, init?: RequestInit) => fetchImpl(p, init) as Promise<T>,
     },
     assets: { url: (p) => p },
-    events: { publish: vi.fn().mockResolvedValue({ delivered: 1 }) },
+    events: {
+      publish: vi.fn().mockResolvedValue({ delivered: 1 }),
+      subscribe: vi.fn(() => () => {}),
+    },
     settings: {
       get: vi.fn().mockResolvedValue({}),
       update: vi.fn().mockResolvedValue({}),

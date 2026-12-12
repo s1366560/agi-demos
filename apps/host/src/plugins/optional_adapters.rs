@@ -97,6 +97,7 @@ impl LspPlugin {
             request_schema: None,
             response_schema: None,
         }];
+        m.settings.category = Some("workspace".into());
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {
@@ -405,6 +406,7 @@ impl BrowserAdapterPlugin {
             request_schema: None,
             response_schema: None,
         }];
+        m.settings.category = Some("skills-mcp".into());
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {
@@ -559,6 +561,7 @@ impl CuaAdapterPlugin {
             request_schema: None,
             response_schema: None,
         }];
+        m.settings.category = Some("skills-mcp".into());
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {

@@ -1,4 +1,15 @@
-import { API_BASE, requestJson, requestWsTicket } from '@/services/httpBase';
+import { subscribeHostEvents } from '@/services/hostEventStream';
+import {
+  API_BASE,
+  getHostAuthToken,
+  pluginAssetUrl,
+  pluginFetch,
+  pluginRouteUrl,
+  requestJson,
+  requestWsTicket,
+} from '@/services/httpBase';
+
+export { getHostAuthToken, pluginAssetUrl, pluginFetch, pluginRouteUrl, subscribeHostEvents };
 
 import type { ApiKeySummaryDto } from '@/generated/ApiKeySummaryDto';
 import type { AssignMembershipRequest } from '@/generated/AssignMembershipRequest';

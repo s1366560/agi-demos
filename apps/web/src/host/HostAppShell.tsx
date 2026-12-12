@@ -1,31 +1,17 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
-  Box,
   Boxes,
-  Braces,
-  Brain,
-  CalendarClock,
   ChevronDown,
   ChevronRight,
   Command,
-  FileDiff,
-  FileText,
-  GitBranch,
-  MessageSquare,
   PanelLeft,
   PanelRight,
-  Plug,
   Settings,
-  Terminal,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { CommandPalette, type CommandAction } from '@/components/CommandPalette';
-import { PluginsPanel } from '@/components/PluginsPanel';
-import { DeclarativeViewRenderer } from '@/host/DeclarativeViewRenderer';
-import { HostEventRouteInspector } from '@/host/HostEventRouteInspector';
-import { HostSecurityAdminPanel } from '@/host/HostSecurityAdminPanel';
+import { HostCanvasRenderer, ResizeHandle, ViewIcon } from '@/host/HostCanvasRenderer';
 import {
   clampLeftWidth,
   clampRightWidth,
@@ -35,40 +21,20 @@ import {
 import {
   clientPluginRegistry,
   createPluginUiSdk,
+  useNoopSessionBridge,
   type HostViewContext,
 } from '@/host/PluginUiSdk';
 import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { RightSidebarHost } from '@/host/rightbar/RightSidebarHost';
-import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { SettingsModal, type SettingsCategoryId } from '@/host/SettingsModal';
-import { UnifiedSettingsAssembler } from '@/host/UnifiedSettingsAssembler';
-import { useHostSessionBridge } from '@/host/useHostSessionBridge';
 import { useI18n } from '@/i18n/localeRuntime';
 import { syncPluginUiSlots } from '@/plugins/clientPluginHost';
-import { apiClient } from '@/services/apiClient';
+import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
 import { SlotEntryBoundary, SlotHost, useSlotRegistry } from '@/slots/SlotRegistry';
 
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiAssemblyViewDto } from '@/generated/UiAssemblyViewDto';
-
-const ICON_MAP: Record<string, React.ComponentType<{ size?: number }>> = {
-  'message-square': MessageSquare,
-  'file-diff': FileDiff,
-  terminal: Terminal,
-  'git-branch': GitBranch,
-  brain: Brain,
-  'calendar-clock': CalendarClock,
-  plug: Plug,
-  activity: Activity,
-  braces: Braces,
-  'file-text': FileText,
-};
-
-function ViewIcon({ name }: { name: string }): React.JSX.Element {
-  const Icon = ICON_MAP[name] ?? Box;
-  return <Icon size={15} />;
-}
 
 function readStoredNumber(key: string, fallback: number): number {
   try {
@@ -79,51 +45,6 @@ function readStoredNumber(key: string, fallback: number): number {
   } catch {
     return fallback;
   }
-}
-
-interface ResizeHandleProps {
-  side: 'left' | 'right';
-  label: string;
-  onDragDelta: (deltaX: number) => void;
-}
-
-function ResizeHandle({ side, label, onDragDelta }: ResizeHandleProps): React.JSX.Element {
-  const startXRef = useRef<number | null>(null);
-
-  return (
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={label}
-      tabIndex={0}
-      className={`layout-drag-handle handle-${side}`}
-      onPointerDown={(e) => {
-        startXRef.current = e.clientX;
-        e.currentTarget.setPointerCapture(e.pointerId);
-      }}
-      onPointerMove={(e) => {
-        if (startXRef.current === null) return;
-        const delta = e.clientX - startXRef.current;
-        startXRef.current = e.clientX;
-        onDragDelta(side === 'left' ? delta : -delta);
-      }}
-      onPointerUp={(e) => {
-        startXRef.current = null;
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-          e.currentTarget.releasePointerCapture(e.pointerId);
-        }
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          onDragDelta(side === 'left' ? -16 : 16);
-        } else if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          onDragDelta(side === 'left' ? 16 : -16);
-        }
-      }}
-    />
-  );
 }
 
 /**
@@ -229,7 +150,7 @@ export function HostAppShell(): React.JSX.Element {
 
   const refreshAssembly = useCallback(async (): Promise<void> => {
     try {
-      const next = await apiClient.getUiAssembly();
+      const next = await hostApiClient.getUiAssembly();
       applyAssembly(next, false);
     } catch {
       // Host starting or offline
@@ -238,15 +159,32 @@ export function HostAppShell(): React.JSX.Element {
 
   const bootstrapHost = useCallback(async (): Promise<UiAssemblyDto | null> => {
     const [me, asm] = await Promise.all([
-      apiClient.getPrincipal().catch(() => null),
-      apiClient.getUiAssembly().catch(() => null),
+      hostApiClient.getPrincipal().catch(() => null),
+      hostApiClient.getUiAssembly().catch(() => null),
     ]);
     if (me) setPrincipal(me);
     if (asm) applyAssembly(asm, true);
     return asm;
   }, [applyAssembly]);
 
-  const bridge = useHostSessionBridge({
+  const canInspectHostEvents = Boolean(
+    principal &&
+      (principal.permissions.includes('*') ||
+        principal.permissions.includes('host:events:inspect')),
+  );
+
+  // Live plugin hot-mount/toggle/uninstall sync via multiplexed Host SSE stream.
+  useEffect(() => {
+    if (!canInspectHostEvents) return;
+    return subscribeHostEvents(['host.plugin.activated', 'host.plugin.deactivated'], () => {
+      void refreshAssembly();
+    });
+  }, [canInspectHostEvents, refreshAssembly]);
+
+  const [useSessionBridge] = useState(
+    () => clientPluginRegistry.getSessionBridge() ?? useNoopSessionBridge,
+  );
+  const bridge = useSessionBridge({
     onNotify: showNotice,
     onNavigateView: setActiveViewId,
     onOpenCommandPalette: useCallback(() => setPaletteOpen(true), []),
@@ -389,7 +327,7 @@ export function HostAppShell(): React.JSX.Element {
           setActiveViewId(target);
         }
         if (c.command.event_topic) {
-          void apiClient
+          void hostApiClient
             .publishEvent({ topic: c.command.event_topic, payload: {} })
             .catch((err) => showNotice(String(err)));
         }
@@ -480,127 +418,7 @@ export function HostAppShell(): React.JSX.Element {
   const primaryViews = hasManyViews ? assembly.views.slice(0, 1) : assembly.views;
   const secondaryViews = hasManyViews ? assembly.views.slice(1) : [];
 
-  const renderActiveCanvas = (): React.ReactNode => {
-    if (activeViewId === 'host:plugins') {
-      return (
-        <div className="workspace-body">
-          <PluginsPanel
-            onOpenPlugins={(targetView) => setActiveViewId(targetView ?? 'host:plugins')}
-            onAssemblyChanged={refreshAssembly}
-          />
-        </div>
-      );
-    }
-    if (activeViewId === 'host:settings') {
-      return (
-        <div className="workspace-body">
-          <UnifiedSettingsAssembler
-            sections={assembly.settings_sections}
-            principal={principal}
-            onNavigateView={setActiveViewId}
-            onNotify={showNotice}
-            onRefreshAssembly={refreshAssembly}
-          />
-        </div>
-      );
-    }
-    if (activeViewId === 'host:security') {
-      return (
-        <div className="workspace-body">
-          <HostSecurityAdminPanel />
-        </div>
-      );
-    }
-    if (activeViewId === 'host:inspector') {
-      return (
-        <div className="workspace-body">
-          <HostEventRouteInspector />
-        </div>
-      );
-    }
-
-    if (!activePluginView) {
-      return (
-        <div className="workspace-body">
-          <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-            {t('shell.noActiveView')}
-          </div>
-        </div>
-      );
-    }
-
-    const sdk = makeSdk(activePluginView.plugin_id);
-
-    const content = (() => {
-      if (activePluginView.view.renderer === 'sandbox_iframe' && activePluginView.asset_url) {
-        return (
-          <div className="workspace-body">
-            <SandboxIframeHost
-              pluginId={activePluginView.plugin_id}
-              title={activePluginView.view.title}
-              assetUrl={activePluginView.asset_url}
-              sdk={sdk}
-            />
-          </div>
-        );
-      }
-      if (activePluginView.view.renderer === 'declarative') {
-        return (
-          <div className="workspace-body">
-            <DeclarativeViewRenderer
-              pluginId={activePluginView.plugin_id}
-              title={activePluginView.view.title}
-              description={activePluginView.view.description}
-              spec={activePluginView.view.declarative_spec}
-              sdk={sdk}
-            />
-          </div>
-        );
-      }
-      const ClientComp = clientPluginRegistry.getView(activePluginView.full_view_id);
-      if (ClientComp) {
-        return <ClientComp sdk={sdk} host={hostContext} />;
-      }
-      return (
-        <div className="workspace-body">
-          <div className="card">
-            <div className="card-title">{activePluginView.view.title}</div>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              Client view module <code>{activePluginView.full_view_id}</code> is not registered in
-              this browser bundle.
-            </div>
-          </div>
-        </div>
-      );
-    })();
-
-    return (
-      <SlotEntryBoundary
-        key={activePluginView.full_view_id}
-        entryId={activePluginView.full_view_id}
-        onAbdicate={() =>
-          showNotice(`Plugin view '${activePluginView.full_view_id}' crashed and was isolated.`)
-        }
-        fallback={
-          <div className="workspace-body">
-            <div className="card" data-testid="plugin-view-crashed">
-              <div className="card-title">{t('shell.viewIsolated')}</div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                View <code>{activePluginView.full_view_id}</code> threw an error and was isolated by
-                the Host error boundary.
-              </div>
-            </div>
-          </div>
-        }
-      >
-        {content}
-      </SlotEntryBoundary>
-    );
-  };
-
-  const isFullscreenPluginView =
-    activePluginView?.full_view_id === 'agistack.agent-runtime:chat' &&
-    activePluginView.view.renderer === 'client_module';
+  const isFullscreenPluginView = activePluginView?.view.chrome === 'fullscreen';
 
   const rightIsFullscreen =
     rightbarDock.expanded && (rightbarDock.fullscreen || columns.rightAutoFullscreen);
@@ -742,18 +560,14 @@ export function HostAppShell(): React.JSX.Element {
             </div>
           </div>
 
-          <ResizeHandle
-            side="left"
-            label="Resize left sidebar"
-            onDragDelta={handleDragLeft}
-          />
+          <ResizeHandle side="left" label="Resize left sidebar" onDragDelta={handleDragLeft} />
         </aside>
       )}
 
       {showCenterColumn && (
         <main className="main-workspace">
           {!isFullscreenPluginView && (
-            <header className="workspace-header">
+            <header className="workspace-header" data-testid="host-workspace-header">
               <div className="workspace-header-left">
                 {!sidebarOpen && (
                   <button
@@ -817,7 +631,17 @@ export function HostAppShell(): React.JSX.Element {
             </div>
           )}
 
-          {renderActiveCanvas()}
+          <HostCanvasRenderer
+            activeViewId={activeViewId}
+            activePluginView={activePluginView}
+            assembly={assembly}
+            principal={principal}
+            hostContext={hostContext}
+            makeSdk={makeSdk}
+            onNavigateView={setActiveViewId}
+            onNotify={showNotice}
+            onRefreshAssembly={refreshAssembly}
+          />
         </main>
       )}
 

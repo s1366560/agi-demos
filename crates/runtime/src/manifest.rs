@@ -242,6 +242,8 @@ pub enum SettingsScope {
 pub struct PluginSettingsSpec {
     #[serde(default)]
     pub scope: SettingsScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     #[serde(default)]
     pub schema: Option<Value>,
     #[serde(default = "default_empty_obj")]
@@ -256,6 +258,7 @@ impl Default for PluginSettingsSpec {
     fn default() -> Self {
         Self {
             scope: SettingsScope::Tenant,
+            category: None,
             schema: None,
             defaults: default_empty_obj(),
             secret_fields: Vec::new(),
@@ -383,6 +386,23 @@ pub enum PluginUiRenderer {
     Declarative,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginUiViewChrome {
+    #[default]
+    Standard,
+    Fullscreen,
+}
+
+impl PluginUiViewChrome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginUiViewSpec {
     pub id: String,
@@ -395,6 +415,8 @@ pub struct PluginUiViewSpec {
     pub nav_group: String,
     #[serde(default = "default_order")]
     pub order: i32,
+    #[serde(default)]
+    pub chrome: PluginUiViewChrome,
     #[serde(default)]
     pub renderer: PluginUiRenderer,
     #[serde(default)]

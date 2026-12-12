@@ -10,19 +10,16 @@
 //! - Frozen async `host.{events,storage,secret}` routed strictly through `ScopedHostApi`
 //!   with Fail-Closed `PermissionGrantTable` checks and real caller `PrincipalContext`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use agistack_core::agent::ptc::{
-    PtcQuota, PtcRequest, PtcRuntimePort, PtcToolCallRecord, PtcToolInvoker,
-};
-use agistack_core::ports::{CoreError, CoreResult, ToolHost};
-use agistack_core::tool_definition::ToolDefinition;
-use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
-    EventEnvelope, PluginHttpRequest, PluginHttpResponse, PluginManifestV2, PluginRuntimeSpec,
-    PrincipalContext, RuntimeError, ScopedHostApi, Volatile,
+    EventEnvelope, JsExecQuota, JsExecRequest, JsToolCallOutcome, JsToolInvoker, PluginHttpRequest,
+    PluginHttpResponse, PluginManifestV2, PluginRuntimeSpec, PluginToolSpec, PrincipalContext,
+    RuntimeError, RuntimeResult, ScopedHostApi, Volatile, WasmJsExecutorPort,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -40,16 +37,16 @@ impl EventBusPtcInvoker {
         &self,
         call_id: &str,
         arguments: Value,
-    ) -> CoreResult<PtcToolCallRecord> {
+    ) -> RuntimeResult<JsToolCallOutcome> {
         let Some(host) = &self.host else {
-            return Err(CoreError::Tool(
+            return Err(RuntimeError::Other(
                 "PLUGIN_HOST_UNAVAILABLE: host.* API requires an active ScopedHostApi".into(),
             ));
         };
         let op = arguments
             .get("op")
             .and_then(Value::as_str)
-            .ok_or_else(|| CoreError::Tool("host bridge missing 'op'".into()))?;
+            .ok_or_else(|| RuntimeError::Other("host bridge missing 'op'".into()))?;
         let tenant = if self.principal.tenant_id.trim().is_empty() {
             "default"
         } else {
@@ -147,7 +144,7 @@ impl EventBusPtcInvoker {
                 Value::Bool(deleted)
             }
             other => {
-                return Err(CoreError::Tool(format!(
+                return Err(RuntimeError::Other(format!(
                     "unsupported host bridge operation '{other}'"
                 )));
             }
@@ -159,7 +156,7 @@ impl EventBusPtcInvoker {
             result_val.to_string().chars().take(160).collect()
         };
 
-        Ok(PtcToolCallRecord {
+        Ok(JsToolCallOutcome {
             call_id: call_id.to_string(),
             tool: HOST_BRIDGE_TOOL.to_string(),
             arguments: audit_args,
@@ -171,13 +168,13 @@ impl EventBusPtcInvoker {
 }
 
 #[async_trait]
-impl PtcToolInvoker for EventBusPtcInvoker {
+impl JsToolInvoker for EventBusPtcInvoker {
     async fn invoke_tool(
         &self,
         call_id: &str,
         tool: &str,
         arguments: Value,
-    ) -> CoreResult<PtcToolCallRecord> {
+    ) -> RuntimeResult<JsToolCallOutcome> {
         if tool == HOST_BRIDGE_TOOL {
             return self.invoke_host_bridge(call_id, arguments).await;
         }
@@ -186,12 +183,12 @@ impl PtcToolInvoker for EventBusPtcInvoker {
             .iter()
             .any(|t| t == "*" || t == tool);
         if !allowed {
-            return Err(CoreError::Tool(format!(
+            return Err(RuntimeError::Other(format!(
                 "PLUGIN_TOOL_NOT_ALLOWED: host tool '{tool}' is not permitted for this plugin"
             )));
         }
         let Some(host) = &self.host else {
-            return Err(CoreError::Tool(format!(
+            return Err(RuntimeError::Other(format!(
                 "PLUGIN_TOOL_NOT_ALLOWED: host tool '{tool}' requires an active ScopedHostApi"
             )));
         };
@@ -214,7 +211,7 @@ impl PtcToolInvoker for EventBusPtcInvoker {
             .map(str::to_string)
             .unwrap_or_else(|| reply.to_string());
         let preview: String = output.chars().take(160).collect();
-        Ok(PtcToolCallRecord {
+        Ok(JsToolCallOutcome {
             call_id: call_id.to_string(),
             tool: tool.to_string(),
             arguments,
@@ -225,19 +222,21 @@ impl PtcToolInvoker for EventBusPtcInvoker {
     }
 }
 
-fn required_arg_str<'a>(args: &'a Value, field: &str) -> CoreResult<&'a str> {
+fn required_arg_str<'a>(args: &'a Value, field: &str) -> RuntimeResult<&'a str> {
     args.get(field)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| CoreError::Tool(format!("host bridge missing required string '{field}'")))
+        .ok_or_else(|| {
+            RuntimeError::Other(format!("host bridge missing required string '{field}'"))
+        })
 }
 
-fn map_runtime_err(err: RuntimeError) -> CoreError {
+fn map_runtime_err(err: RuntimeError) -> RuntimeError {
     match err {
         RuntimeError::PermissionDenied { .. } => {
-            CoreError::Tool(format!("PLUGIN_CAPABILITY_DENIED: {err}"))
+            RuntimeError::Other(format!("PLUGIN_CAPABILITY_DENIED: {err}"))
         }
-        other => CoreError::Tool(format!("PLUGIN_HOST_ERROR: {other}")),
+        other => RuntimeError::Other(format!("PLUGIN_HOST_ERROR: {other}")),
     }
 }
 
@@ -247,6 +246,7 @@ fn is_capability_denied_error(msg: &str) -> bool {
         || msg.contains("PermissionDenied")
 }
 
+#[cfg(test)]
 fn non_superadmin_tool_principal() -> PrincipalContext {
     PrincipalContext {
         tenant_id: "default".to_string(),
@@ -282,10 +282,10 @@ fn scrub_route_headers(headers: &BTreeMap<String, String>) -> BTreeMap<String, S
 pub struct WasmPluginToolHost {
     plugin_id: String,
     source_code: String,
-    definitions: BTreeMap<String, ToolDefinition>,
+    definitions: BTreeMap<String, PluginToolSpec>,
     allowed_host_tools: Vec<String>,
-    quota: PtcQuota,
-    ptc: Arc<WasmtimePtcRuntime>,
+    quota: JsExecQuota,
+    ptc: Arc<dyn WasmJsExecutorPort>,
     config_cell: Arc<Volatile<Value>>,
     host: Option<ScopedHostApi>,
 }
@@ -294,7 +294,7 @@ impl WasmPluginToolHost {
     pub fn from_manifest(
         manifest: &PluginManifestV2,
         package_dir: &Path,
-        ptc: Arc<WasmtimePtcRuntime>,
+        ptc: Arc<dyn WasmJsExecutorPort>,
         config_cell: Arc<Volatile<Value>>,
     ) -> Result<Self, String> {
         Self::from_runtime_spec(
@@ -315,7 +315,7 @@ impl WasmPluginToolHost {
         plugin_id: impl Into<String>,
         package_dir: &Path,
         spec: &PluginRuntimeSpec,
-        ptc: Arc<WasmtimePtcRuntime>,
+        ptc: Arc<dyn WasmJsExecutorPort>,
         config_cell: Arc<Volatile<Value>>,
     ) -> Result<Self, String> {
         let plugin_id = plugin_id.into();
@@ -329,17 +329,12 @@ impl WasmPluginToolHost {
 
         let mut definitions = BTreeMap::new();
         for tool in &spec.tools {
-            definitions.insert(
-                tool.name.clone(),
-                ToolDefinition::new(
-                    tool.name.clone(),
-                    format!("[plugin:{plugin_id}] {}", tool.description),
-                    tool.input_schema.clone(),
-                ),
-            );
+            let mut spec_copy = tool.clone();
+            spec_copy.description = format!("[plugin:{plugin_id}] {}", tool.description);
+            definitions.insert(tool.name.clone(), spec_copy);
         }
 
-        let mut quota = PtcQuota::default();
+        let mut quota = JsExecQuota::default();
         if let Some(fuel) = spec.limits.max_fuel {
             quota.max_fuel = fuel.clamp(100_000, 500_000_000);
         }
@@ -363,7 +358,7 @@ impl WasmPluginToolHost {
         &self.plugin_id
     }
 
-    pub fn tool_definitions_list(&self) -> Vec<ToolDefinition> {
+    pub fn tool_definitions_list(&self) -> Vec<PluginToolSpec> {
         self.definitions.values().cloned().collect()
     }
 
@@ -528,9 +523,9 @@ return null;"#,
         tool: &str,
         input_json: &str,
         principal: PrincipalContext,
-    ) -> CoreResult<String> {
+    ) -> RuntimeResult<String> {
         if !self.definitions.contains_key(tool) {
-            return Err(CoreError::Tool(format!(
+            return Err(RuntimeError::Other(format!(
                 "plugin '{}' does not provide tool '{tool}'",
                 self.plugin_id
             )));
@@ -538,12 +533,13 @@ return null;"#,
         let arguments: Value = if input_json.trim().is_empty() {
             json!({})
         } else {
-            serde_json::from_str(input_json)
-                .map_err(|e| CoreError::Tool(format!("invalid JSON arguments for '{tool}': {e}")))?
+            serde_json::from_str(input_json).map_err(|e| {
+                RuntimeError::Other(format!("invalid JSON arguments for '{tool}': {e}"))
+            })?
         };
 
         let cfg = (*self.config_cell.get()).clone();
-        let request = PtcRequest {
+        let request = JsExecRequest {
             program_id: format!("plugin:{}:{tool}", self.plugin_id),
             source: self.build_tool_harness(),
             input: json!({
@@ -569,7 +565,7 @@ return null;"#,
         match outcome.output {
             Value::String(s) => Ok(s),
             other => serde_json::to_string_pretty(&other)
-                .map_err(|e| CoreError::Tool(format!("serialize plugin output: {e}"))),
+                .map_err(|e| RuntimeError::Other(format!("serialize plugin output: {e}"))),
         }
     }
 
@@ -583,7 +579,7 @@ return null;"#,
         };
         let cfg = (*self.config_cell.get()).clone();
         let safe_headers = scrub_route_headers(&req.headers);
-        let request = PtcRequest {
+        let request = JsExecRequest {
             program_id: format!("plugin:{}:route:{}", self.plugin_id, req.relative_path),
             source: self.build_route_harness(),
             input: json!({
@@ -659,7 +655,7 @@ return null;"#,
     ) -> Result<Value, String> {
         let cfg = (*self.config_cell.get()).clone();
         let principal = env.to_principal();
-        let request = PtcRequest {
+        let request = JsExecRequest {
             program_id: format!("plugin:{}:{kind}:{}", self.plugin_id, env.topic),
             source,
             input: json!({
@@ -683,19 +679,30 @@ return null;"#,
     }
 }
 
+#[cfg(test)]
 #[async_trait]
-impl ToolHost for WasmPluginToolHost {
+impl agistack_core::ports::ToolHost for WasmPluginToolHost {
     fn list_tools(&self) -> Vec<String> {
         self.definitions.keys().cloned().collect()
     }
 
-    fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
-        self.definitions.get(name).cloned()
+    fn tool_definition(
+        &self,
+        name: &str,
+    ) -> Option<agistack_core::tool_definition::ToolDefinition> {
+        self.definitions.get(name).map(|spec| {
+            agistack_core::tool_definition::ToolDefinition::new(
+                spec.name.clone(),
+                spec.description.clone(),
+                spec.input_schema.clone(),
+            )
+        })
     }
 
-    async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
+    async fn call(&self, tool: &str, input_json: &str) -> agistack_core::ports::CoreResult<String> {
         self.call_tool_with_principal(tool, input_json, non_superadmin_tool_principal())
             .await
+            .map_err(|e| agistack_core::ports::CoreError::Tool(e.to_string()))
     }
 }
 

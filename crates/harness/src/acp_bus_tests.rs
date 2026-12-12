@@ -10,8 +10,9 @@ use serde_json::{json, Value};
 use crate::acp_bus::{ensure_agent_runtime_active, run_acp_io_via_kernel};
 use crate::event_contracts::{
     TOPIC_AGENT_CMD_APPROVAL, TOPIC_AGENT_CMD_APPROVALS_LIST, TOPIC_AGENT_CMD_AUTHORIZE,
-    TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND, TOPIC_AGENT_SESSION_EVENTS, TOPIC_PLAN_MODE_GET,
-    TOPIC_PLAN_MODE_SET, TOPIC_WIRE_PROJECTION, TOPIC_WIRE_STREAM_FRAME,
+    TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND, TOPIC_AGENT_CMD_SNAPSHOT,
+    TOPIC_AGENT_SESSION_EVENTS, TOPIC_PLAN_MODE_GET, TOPIC_PLAN_MODE_SET, TOPIC_WIRE_PROJECTION,
+    TOPIC_WIRE_SESSION_EVENT, TOPIC_WIRE_STREAM_FRAME,
 };
 
 struct MockAgentRuntimePlugin;
@@ -233,4 +234,149 @@ async fn acp_via_kernel_routes_all_seven_methods_and_wire_updates_over_event_bus
             && v["params"]["update"]["sessionUpdate"] == "approval_required"
             && v["params"]["update"]["callId"] == "call-hitl-1"
     }));
+}
+
+#[tokio::test]
+async fn acp_via_kernel_emits_projection_resync_when_session_event_seq_gaps() {
+    struct GapAgentPlugin;
+
+    #[async_trait]
+    impl ZeroPrivilegePlugin for GapAgentPlugin {
+        fn manifest(&self) -> PluginManifestV2 {
+            let mut m = PluginManifestV2::new(
+                "agistack.agent-runtime",
+                "Gap Mock Agent Runtime",
+                "1.0.0",
+                PluginRuntimeKind::NativeModule,
+            );
+            m.permissions.required = vec![
+                format!("event:handle:{TOPIC_AGENT_CMD_SEND}"),
+                format!("event:handle:{TOPIC_AGENT_CMD_SNAPSHOT}"),
+                "event:publish:wire.*".into(),
+            ];
+            m
+        }
+
+        async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+            host.events_handle(
+                TOPIC_AGENT_CMD_SNAPSHOT,
+                Arc::new(|_| {
+                    Box::pin(async {
+                        Ok(json!({
+                            "wire": "projection",
+                            "session_id": "s-gap",
+                            "snapshot": {
+                                "session_id": "s-gap",
+                                "event_count": 6,
+                                "current_turn": 1,
+                                "pending_hitl_calls": [],
+                                "tool_cards": []
+                            }
+                        }))
+                    })
+                }),
+            )?;
+            let host_send = host.clone();
+            host.events_handle(
+                TOPIC_AGENT_CMD_SEND,
+                Arc::new(move |_| {
+                    let h = host_send.clone();
+                    Box::pin(async move {
+                        let p = PrincipalContext::local_desktop();
+                        let _ = h
+                            .events_publish(
+                                &p,
+                                TOPIC_WIRE_SESSION_EVENT,
+                                json!({
+                                    "wire": "session_event",
+                                    "session_id": "s-gap",
+                                    "event": {
+                                        "seq": 1,
+                                        "event_type": "turn_start",
+                                        "payload": { "type": "turn_start", "data": { "turn": 1 } }
+                                    }
+                                }),
+                            )
+                            .await;
+                        // Deliberate seq gap (seqs 2, 3, 4 skipped -> jumped to seq 5).
+                        let _ = h
+                            .events_publish(
+                                &p,
+                                TOPIC_WIRE_SESSION_EVENT,
+                                json!({
+                                    "wire": "session_event",
+                                    "session_id": "s-gap",
+                                    "event": {
+                                        "seq": 5,
+                                        "event_type": "turn_end",
+                                        "payload": { "type": "turn_end", "data": { "turn": 1, "reason": "completed" } }
+                                    }
+                                }),
+                            )
+                            .await;
+                        Ok(json!({
+                            "reason": "completed",
+                            "turn": 1,
+                            "steps_executed": 1,
+                            "final_text": "done"
+                        }))
+                    })
+                }),
+            )?;
+            Ok(())
+        }
+    }
+
+    let kernel = HostKernel::new("desktop");
+    kernel
+        .mount_plugin(Arc::new(GapAgentPlugin), None, None)
+        .await
+        .unwrap();
+
+    let (client_tx, server_rx) = tokio::io::duplex(4096);
+    let (server_tx, client_rx) = tokio::io::duplex(4096);
+    let k_clone = kernel.clone();
+    let server = tokio::spawn(async move {
+        run_acp_io_via_kernel(&k_clone, tokio::io::BufReader::new(server_rx), server_tx).await
+    });
+
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut w = client_tx;
+    let mut r = tokio::io::BufReader::new(client_rx);
+    w.write_all(
+        format!(
+            "{}\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/prompt",
+                "params": { "sessionId": "s-gap", "prompt": "go" }
+            })
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    w.flush().await.unwrap();
+    drop(w);
+
+    let mut lines = Vec::new();
+    let mut buf = String::new();
+    while r.read_line(&mut buf).await.unwrap() > 0 {
+        if let Ok(val) = serde_json::from_str::<Value>(buf.trim()) {
+            lines.push(val);
+        }
+        buf.clear();
+    }
+    server.await.unwrap().unwrap();
+
+    assert!(
+        lines.iter().any(|v| {
+            v.get("method") == Some(&json!("session/update"))
+                && v["params"]["update"]["sessionUpdate"] == "projection_resync"
+                && v["params"]["update"]["skipped"] == 3
+                && v["params"]["update"]["eventCount"] == 6
+        }),
+        "expected projection_resync update with skipped=3, got: {lines:?}"
+    );
 }

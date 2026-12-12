@@ -376,8 +376,17 @@ async fn dispatch_plugin_route_inner(
 
     let resp = (matched.handler)(req).await;
     let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let is_stream = resp.body.is_stream();
     let mut builder = Response::builder().status(status);
     for (k, v) in resp.headers {
+        if is_stream
+            && matches!(
+                k.to_ascii_lowercase().as_str(),
+                "content-length" | "transfer-encoding" | "connection"
+            )
+        {
+            continue;
+        }
         if let (Ok(name), Ok(val)) = (
             HeaderName::from_bytes(k.as_bytes()),
             HeaderValue::from_str(&v),
@@ -385,8 +394,15 @@ async fn dispatch_plugin_route_inner(
             builder = builder.header(name, val);
         }
     }
+    let body = match resp.body {
+        agistack_runtime::PluginHttpBody::Bytes(bytes) => Body::from(bytes),
+        agistack_runtime::PluginHttpBody::Stream(stream) => Body::from_stream(stream.map(|r| {
+            r.map(axum::body::Bytes::from)
+                .map_err(std::io::Error::other)
+        })),
+    };
     builder
-        .body(Body::from(resp.body))
+        .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 

@@ -15,41 +15,18 @@ import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
 import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 
-export interface ActiveStreamToolCall {
-  callId: string;
-  name?: string;
-  rawArguments: string;
-}
+import {
+  applyStreamFrame,
+  extractUserEventTexts,
+  isHumanUserMessage,
+  unwrapEventData,
+  type ActiveStreamState,
+  type ActiveStreamToolCall,
+  type PendingUserInput,
+  type ResolvingApproval,
+} from '@/stores/sessionStreamHelpers';
 
-export interface ActiveStreamState {
-  turn: number;
-  step: number;
-  text: string;
-  thinking: string;
-  toolCallDeltas: Record<string, string>;
-  toolCalls?: Record<string, ActiveStreamToolCall>;
-  active: boolean;
-  interrupted?: boolean;
-  startedAtMs?: number;
-  thinkingStartedAtMs?: number;
-  thinkingEndedAtMs?: number;
-}
-
-export interface PendingUserInput {
-  id: string;
-  text: string;
-  placement: 'turn' | 'steering';
-  attachmentIds: string[];
-  createdAtMs: number;
-}
-
-export interface ResolvingApproval {
-  callId: string;
-  toolName: string;
-  decision: string;
-  text?: string;
-  startedAtMs: number;
-}
+export type { ActiveStreamState, ActiveStreamToolCall, PendingUserInput, ResolvingApproval };
 
 interface PendingStreamBatch {
   sessionId: string;
@@ -58,171 +35,6 @@ interface PendingStreamBatch {
 
 let pendingStreamQueue: PendingStreamBatch[] = [];
 let rafHandle: number | null = null;
-
-function applyStreamFrame(
-  prev: ActiveStreamState | undefined,
-  frame: StreamFrameDto,
-): ActiveStreamState {
-  const now = Date.now();
-  const sameTurn = Boolean(prev && prev.turn === frame.turn);
-  const sameStep = Boolean(sameTurn && prev && prev.step === frame.step && prev.active);
-  const preservedStart = sameTurn && prev?.startedAtMs ? prev.startedAtMs : now;
-
-  switch (frame.frame) {
-    case 'start':
-      return {
-        turn: frame.turn,
-        step: frame.step,
-        text: '',
-        thinking: '',
-        toolCallDeltas: {},
-        toolCalls: {},
-        active: true,
-        interrupted: false,
-        startedAtMs: preservedStart,
-      };
-    case 'text_delta': {
-      const base = sameStep ? prev : undefined;
-      return {
-        turn: frame.turn,
-        step: frame.step,
-        text: (base?.text ?? '') + frame.text,
-        thinking: base?.thinking ?? '',
-        toolCallDeltas: base?.toolCallDeltas ?? {},
-        toolCalls: base?.toolCalls ?? {},
-        active: true,
-        interrupted: false,
-        startedAtMs: preservedStart,
-        thinkingStartedAtMs: base?.thinkingStartedAtMs,
-        thinkingEndedAtMs:
-          base?.thinkingStartedAtMs && !base.thinkingEndedAtMs ? now : base?.thinkingEndedAtMs,
-      };
-    }
-    case 'thinking_delta': {
-      const base = sameStep ? prev : undefined;
-      return {
-        turn: frame.turn,
-        step: frame.step,
-        text: base?.text ?? '',
-        thinking: (base?.thinking ?? '') + frame.text,
-        toolCallDeltas: base?.toolCallDeltas ?? {},
-        toolCalls: base?.toolCalls ?? {},
-        active: true,
-        interrupted: false,
-        startedAtMs: preservedStart,
-        thinkingStartedAtMs: base?.thinkingStartedAtMs ?? now,
-        thinkingEndedAtMs: undefined,
-      };
-    }
-    case 'tool_call_delta': {
-      const base = sameStep ? prev : undefined;
-      const nextDeltas = { ...(base?.toolCallDeltas ?? {}) };
-      nextDeltas[frame.call_id] = (nextDeltas[frame.call_id] ?? '') + frame.delta;
-
-      const prevToolCalls = base?.toolCalls ?? {};
-      const existingCall = prevToolCalls[frame.call_id];
-      const nextName =
-        typeof frame.name === 'string' && frame.name.trim()
-          ? frame.name.trim()
-          : existingCall?.name;
-      const nextCalls: Record<string, ActiveStreamToolCall> = {
-        ...prevToolCalls,
-        [frame.call_id]: {
-          callId: frame.call_id,
-          name: nextName,
-          rawArguments: (existingCall?.rawArguments ?? '') + frame.delta,
-        },
-      };
-
-      return {
-        turn: frame.turn,
-        step: frame.step,
-        text: base?.text ?? '',
-        thinking: base?.thinking ?? '',
-        toolCallDeltas: nextDeltas,
-        toolCalls: nextCalls,
-        active: true,
-        interrupted: false,
-        startedAtMs: preservedStart,
-        thinkingStartedAtMs: base?.thinkingStartedAtMs,
-        thinkingEndedAtMs:
-          base?.thinkingStartedAtMs && !base.thinkingEndedAtMs ? now : base?.thinkingEndedAtMs,
-      };
-    }
-    case 'end': {
-      const matchEnd = Boolean(sameTurn && prev && prev.step === frame.step);
-      const base = matchEnd ? prev : undefined;
-      return {
-        turn: frame.turn,
-        step: frame.step,
-        text: base?.text ?? '',
-        thinking: base?.thinking ?? '',
-        toolCallDeltas: base?.toolCallDeltas ?? {},
-        toolCalls: base?.toolCalls ?? {},
-        active: false,
-        interrupted: Boolean(frame.interrupted),
-        startedAtMs: preservedStart,
-        thinkingStartedAtMs: base?.thinkingStartedAtMs,
-        thinkingEndedAtMs:
-          base?.thinkingStartedAtMs && !base.thinkingEndedAtMs ? now : base?.thinkingEndedAtMs,
-      };
-    }
-  }
-}
-
-function unwrapEventData(event: SessionEventDto): Record<string, unknown> {
-  return ((event.payload?.data as Record<string, unknown> | undefined) ??
-    event.payload ??
-    {}) as Record<string, unknown>;
-}
-
-function extractUserEventTexts(event: SessionEventDto): {
-  fullText: string;
-  firstText: string;
-  hasImages: boolean;
-} {
-  const data = unwrapEventData(event);
-  if (Array.isArray(data.content)) {
-    const parts: string[] = [];
-    let hasImages = false;
-    for (const block of data.content) {
-      if (block && typeof block === 'object') {
-        const b = block as Record<string, unknown>;
-        const kind = b.kind ?? b.type;
-        if (kind === 'image_ref') {
-          hasImages = true;
-        } else if ((kind === 'text' || !kind) && typeof b.text === 'string') {
-          parts.push(b.text);
-        }
-      }
-    }
-    const firstText = (parts[0] ?? '').trim();
-    const fullText = parts.join('\n').trim();
-    return { fullText, firstText, hasImages };
-  }
-  const fallback = (event.text ?? '').trim();
-  return { fullText: fallback, firstText: fallback, hasImages: false };
-}
-
-const INTERNAL_HITL_PREFIXES = [
-  '[HITL Approved Once]',
-  '[HITL Approved Session]',
-  '[HITL Denied]',
-  "[Human Answer to '",
-];
-
-function isHumanUserMessage(event: SessionEventDto): boolean {
-  if (event.event_type !== 'user_message') return false;
-  const data = unwrapEventData(event);
-  const source = data.source as Record<string, unknown> | undefined;
-  const kind = typeof source?.kind === 'string' ? source.kind : 'user';
-  if (kind !== 'user') return false;
-  const { firstText } = extractUserEventTexts(event);
-  if (INTERNAL_HITL_PREFIXES.some((prefix) => firstText.startsWith(prefix))) {
-    return false;
-  }
-  return true;
-}
 
 function insertEventOrdered(
   existing: readonly SessionEventDto[],
