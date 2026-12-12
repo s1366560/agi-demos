@@ -19,9 +19,10 @@ use agistack_harness::{
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, EventPublishSpec,
-    EventSubscribeSpec, PluginHttpRequest, PluginHttpResponse, PluginManifestV2, PluginRouteSpec,
-    PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec, RouteAuthMode,
-    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    EventSubscribeSpec, PluginDependencySpec, PluginHttpRequest, PluginHttpResponse,
+    PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer,
+    PluginUiViewSpec, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
+    ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -89,6 +90,11 @@ impl OrchestrationPlugin {
         m.provides = std::iter::once("capability:orchestration".to_string())
             .chain(ORCHESTRATION_TOOLS.iter().map(|t| format!("tool:{t}")))
             .collect();
+        m.dependencies = vec![PluginDependencySpec {
+            target: "capability:agent-runtime".into(),
+            version_range: None,
+            optional: false,
+        }];
         m.permissions.required = vec![
             format!("event:intercept:{TOPIC_PROMPT_ASSEMBLE}"),
             format!("event:intercept:{TOPIC_TOOLS_CATALOG}"),

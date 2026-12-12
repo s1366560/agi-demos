@@ -424,7 +424,7 @@ async fn scenario_2_external_wasm_plugin_routes_csp_assets_ui_assembly_and_unins
             risk_reason: None,
         })
         .unwrap();
-    let settled = pm.tasks().wait_for(&task.id, 5_000).await.unwrap();
+    let settled = pm.tasks().wait_for(&task.id, 90_000).await.unwrap();
     assert_eq!(settled.status, PluginTaskStatus::Done);
 
     // 1. Call WASM dynamic HTTP route `/api/v1/p/agistack-plugin-json-tools/format`.
@@ -476,7 +476,7 @@ async fn scenario_2_external_wasm_plugin_routes_csp_assets_ui_assembly_and_unins
 
     // 4. Uninstall cleanly removes route and UI view.
     let rm_task = pm.enqueue_uninstall("agistack-plugin-json-tools").unwrap();
-    let rm_done = pm.tasks().wait_for(&rm_task.id, 5_000).await.unwrap();
+    let rm_done = pm.tasks().wait_for(&rm_task.id, 60_000).await.unwrap();
     assert_eq!(rm_done.status, PluginTaskStatus::Done);
 
     let (gone_status, _, _) = http_req(

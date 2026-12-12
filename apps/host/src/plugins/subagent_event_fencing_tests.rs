@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use agistack_core::agent::loop_driver::{
@@ -30,7 +30,8 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, watch, Notify};
 
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID};
-use crate::plugins::llm_and_tools::SharedModelSlot;
+use crate::plugins::llm_and_tools::LLM_PLUGIN_ID;
+use crate::plugins::test_support::TestLlmCapabilityFactory;
 
 struct SqliteReadBarrier {
     inner: Arc<dyn SessionPersistencePort>,
@@ -234,27 +235,22 @@ async fn topic_agent_subagent_list_wait_cancel_fenced_across_reclaim_toctou() {
     .with_event_bus(kernel.events().clone())
     .into_arc();
 
-    let model_slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "mock".into(),
-            "mock-v1".into(),
-            Arc::clone(&model) as Arc<dyn SurfaceModelPort>,
-            false,
-        ))),
-    };
     let mgr = PluginManager::new(
         "cloud",
         tmp.path(),
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
+    mgr.register_native_plugin(TestLlmCapabilityFactory::passthrough());
     mgr.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
         Arc::clone(&harness),
-        model_slot,
         "workspace_write".into(),
     )));
-    mgr.bootstrap_all(&[AGENT_RUNTIME_PLUGIN_ID.to_string()])
-        .await;
+    mgr.bootstrap_all(&[
+        LLM_PLUGIN_ID.to_string(),
+        AGENT_RUNTIME_PLUGIN_ID.to_string(),
+    ])
+    .await;
 
     // Seed sid for tenant-a, then park 3 concurrent tenant-a EventBus handlers
     // (LIST, WAIT, CANCEL) right AFTER authorize_existing_session reads tenant-a's header!

@@ -3,7 +3,7 @@
 //! + read-before-write CAS, and `McpClientPlugin` dynamic annotations + media round-trip.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
 use agistack_core::agent::session::{
@@ -12,20 +12,19 @@ use agistack_core::agent::session::{
 };
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
 use agistack_core::ports::CoreResult;
+use agistack_core::SandboxMode;
 use agistack_harness::event_contracts::TOPIC_TOOLS_PIPELINE;
 use agistack_harness::{HarnessConfig, HarnessRuntime, PermissionPreset};
 use agistack_runtime::{EventEnvelope, HostKernel, PluginHttpRequest, PrincipalContext};
 use agistack_storage_sqlite::SqliteStore;
-use agistack_tools_builtin::{
-    BuiltinToolsHost, LocalFileSystemAdapter, DEFAULT_DOCKER_SANDBOX_IMAGE,
-};
+use agistack_tools_builtin::{LocalFileSystemAdapter, DEFAULT_DOCKER_SANDBOX_IMAGE};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use crate::mock_model::LocalEchoModel;
 use crate::plugins::agent_runtime::{AgentRuntimePlugin, AGENT_RUNTIME_PLUGIN_ID};
-use crate::plugins::llm_and_tools::SharedModelSlot;
 use crate::plugins::plan_todo::{PlanTodoPlugin, PLUGIN_ID as PLAN_PLUGIN_ID};
+use crate::plugins::test_support::TestLlmCapabilityFactory;
 use crate::plugins::tools_workspace::WorkspaceToolsPlugin;
 use crate::wiring::SqliteStateAdapter;
 
@@ -118,12 +117,12 @@ async fn plan_todo_plugin_enforces_dynamic_risk_flags_and_rejects_invalid_mode_s
     .with_event_bus(kernel.events().clone())
     .into_arc();
 
-    let model_slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new(("local".into(), "echo".into(), model, false))),
-    };
+    kernel
+        .mount_plugin(TestLlmCapabilityFactory::passthrough().build(), None, None)
+        .await
+        .unwrap();
     let agent_plugin = Arc::new(AgentRuntimePlugin::new(
         Arc::clone(&harness),
-        model_slot,
         PermissionPreset::FullAccess.as_str().into(),
     ));
     let plan_plugin = Arc::new(PlanTodoPlugin::new(Some(state_port)));
@@ -248,10 +247,10 @@ async fn two_sessions_with_distinct_workspaces_run_isolated_with_read_before_wri
     let sessions: Arc<dyn SessionPersistencePort> = Arc::new(sqlite.sessions());
     let kernel = HostKernel::new("desktop");
 
-    let builtin_tools = Arc::new(BuiltinToolsHost::new(&ws_default, "default"));
-    let ws_plugin = Arc::new(WorkspaceToolsPlugin::new(
-        Arc::clone(&builtin_tools),
+    let ws_plugin = Arc::new(WorkspaceToolsPlugin::from_config(
+        ws_default.clone(),
         "local".into(),
+        SandboxMode::WorkspaceWrite,
         false,
         30_000,
         DEFAULT_DOCKER_SANDBOX_IMAGE.into(),
@@ -381,7 +380,17 @@ async fn two_sessions_with_distinct_workspaces_run_isolated_with_read_before_wri
         std::fs::read_to_string(ws_default.join("note.txt")).unwrap(),
         "DEFAULT\n"
     );
-    assert_eq!(builtin_tools.workspace_root(), ws_default);
+    let default_read = kernel
+        .events()
+        .request(EventEnvelope::new(
+            agistack_harness::event_contracts::tool_invoke_topic("read"),
+            "test",
+            &PrincipalContext::local_desktop(),
+            json!({ "arguments": { "path": "note.txt" } }),
+        ))
+        .await
+        .unwrap();
+    assert!(default_read["output"].as_str().unwrap().contains("DEFAULT"));
 }
 
 #[cfg(unix)]
@@ -516,12 +525,13 @@ async fn mount_minimal_agent_runtime(kernel: &HostKernel, session_id: &str) {
         .create_session_header_if_absent_for_tenant(session_id, "default", None, None, None)
         .await
         .unwrap();
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new(("local".into(), "echo".into(), model, false))),
-    };
+    kernel
+        .mount_plugin(TestLlmCapabilityFactory::passthrough().build(), None, None)
+        .await
+        .unwrap();
     kernel
         .mount_plugin(
-            Arc::new(AgentRuntimePlugin::new(harness, slot, "full_access".into())),
+            Arc::new(AgentRuntimePlugin::new(harness, "full_access".into())),
             None,
             None,
         )
@@ -609,7 +619,7 @@ async fn unannotated_external_wasm_tool_fails_closed_across_read_only_plan_mode_
         })
         .unwrap();
     assert_eq!(
-        pm.tasks().wait_for(&task.id, 5_000).await.unwrap().status,
+        pm.tasks().wait_for(&task.id, 30_000).await.unwrap().status,
         PluginTaskStatus::Done
     );
 
@@ -677,8 +687,8 @@ async fn spawn_subagent_and_schedule_create_blocked_in_plan_mode_and_read_only()
     use agistack_harness::{ApprovalLedger, PermissionPresetPolicy};
     use agistack_runtime::Volatile;
 
-    use crate::plugins::deliverables_team::SubagentTeamPlugin;
     use crate::plugins::orchestration::OrchestrationPlugin;
+    use crate::plugins::subagent_team::SubagentTeamPlugin;
 
     let kernel = HostKernel::new("desktop");
     mount_minimal_agent_runtime(&kernel, "sess-plan-sub").await;

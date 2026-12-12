@@ -4,7 +4,7 @@
 //! - Strict HTTP 404/405 detection in `POST /test` (rejecting 302 redirects with spoofed bodies)
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_core::agent::session::{ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader};
 use agistack_llm::ModelsDevRegistry;
@@ -16,12 +16,12 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::mock_model::LocalEchoModel;
 use crate::plugins::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID};
+use crate::plugins::model_handle::BoundModelHandle;
 use crate::plugins::ssrf_guard_tests::{
     boot_llm_router, call_plugin, cloud_superadmin, TestTempDir,
 };
-use crate::SharedModelSlot;
+use crate::plugins::{migrate_legacy_provider_keys_to_plugin_secrets, VaultScopedSecretAdapter};
 
 #[tokio::test]
 async fn headless_bootstrap_preserves_custom_loopback_base_url_for_anthropic_and_ollama() {
@@ -113,27 +113,11 @@ async fn headless_bootstrap_preserves_custom_loopback_base_url_for_anthropic_and
         vault
             .put("provider:anthropic:api_key", "sk-ant-hl")
             .unwrap();
+        migrate_legacy_provider_keys_to_plugin_secrets(Some(&vault));
         let registry = Arc::new(ModelsDevRegistry::builtin_only());
-        let catalog = registry.snapshot();
         let base_url = format!("http://{ant_addr}");
-        let (p, m, port, intel) = crate::wiring::build_model_from_settings_with_catalog(
-            "anthropic",
-            "claude-sonnet-4-5",
-            Some(&base_url),
-            None,
-            crate::wiring::ModelBuildContext {
-                vault: Some(vault.as_ref()),
-                image_resolver: None,
-                audit_log: None,
-                catalog: &catalog,
-                allow_loopback: true,
-            },
-        )
-        .unwrap();
-        let slot = SharedModelSlot {
-            inner: Arc::new(RwLock::new((p.clone(), m.clone(), port, intel))),
-        };
         let kernel = HostKernel::new("headless");
+        kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(vault)));
         let pm = PluginManager::new(
             "headless",
             dir.path(),
@@ -141,12 +125,10 @@ async fn headless_bootstrap_preserves_custom_loopback_base_url_for_anthropic_and
             Arc::new(WasmtimePtcRuntime::new()),
         );
         pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
-            slot.clone(),
             registry,
-            Some(vault),
             None,
-            p,
-            m,
+            "anthropic".into(),
+            "claude-sonnet-4-5".into(),
             base_url.clone(),
         )));
         pm.bootstrap_all(&[LLM_PLUGIN_ID.to_string()]).await;
@@ -157,7 +139,13 @@ async fn headless_bootstrap_preserves_custom_loopback_base_url_for_anthropic_and
         assert_eq!(status_json["provider"], "anthropic");
         assert_eq!(status_json["base_url"], base_url);
 
-        let active_port = Arc::clone(&slot.inner.read().unwrap().2);
+        let active_port = Arc::clone(
+            &kernel
+                .active_model_handle::<BoundModelHandle>()
+                .unwrap()
+                .1
+                 .0,
+        );
         let header = EpochHeader {
             provider: "anthropic".into(),
             model: "claude-sonnet-4-5".into(),
@@ -187,16 +175,8 @@ async fn headless_bootstrap_preserves_custom_loopback_base_url_for_anthropic_and
         let vault = Arc::new(ApplicationCredentialVault::open(dir.path()).unwrap());
         let registry = Arc::new(ModelsDevRegistry::builtin_only());
         let base_url = format!("http://{ol_addr}/v1");
-        let slot = SharedModelSlot {
-            inner: Arc::new(RwLock::new((
-                "local".to_string(),
-                "echo".to_string(),
-                Arc::new(LocalEchoModel)
-                    as Arc<dyn agistack_core::agent::loop_driver::SurfaceModelPort>,
-                false,
-            ))),
-        };
         let kernel = HostKernel::new("headless");
+        kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(vault)));
         let pm = PluginManager::new(
             "headless",
             dir.path(),
@@ -204,9 +184,7 @@ async fn headless_bootstrap_preserves_custom_loopback_base_url_for_anthropic_and
             Arc::new(WasmtimePtcRuntime::new()),
         );
         pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
-            slot.clone(),
             registry,
-            Some(vault),
             None,
             "ollama".into(),
             "llama3.2".into(),
@@ -220,7 +198,13 @@ async fn headless_bootstrap_preserves_custom_loopback_base_url_for_anthropic_and
         assert_eq!(status_json["provider"], "ollama");
         assert_eq!(status_json["base_url"], base_url);
 
-        let active_port = Arc::clone(&slot.inner.read().unwrap().2);
+        let active_port = Arc::clone(
+            &kernel
+                .active_model_handle::<BoundModelHandle>()
+                .unwrap()
+                .1
+                 .0,
+        );
         let header = EpochHeader {
             provider: "ollama".into(),
             model: "llama3.2".into(),
@@ -293,17 +277,19 @@ async fn catalog_refresh_and_settings_update_never_poison_base_url_or_logo_urls_
             );
 
             // Also attempt poisoning via plugin config update (`catalog_url`).
-            let _ = pm.update_plugin_config(
-                LLM_PLUGIN_ID,
-                json!({
-                    "provider": "local",
-                    "base_url": "",
-                    "model": "echo",
-                    "api_key": "",
-                    "catalog_url": bad_url,
-                    "auto_sync_catalog": false
-                }),
-            );
+            let _ = pm
+                .update_plugin_config(
+                    LLM_PLUGIN_ID,
+                    json!({
+                        "provider": "local",
+                        "base_url": "",
+                        "model": "echo",
+                        "api_key": "",
+                        "catalog_url": bad_url,
+                        "auto_sync_catalog": false
+                    }),
+                )
+                .await;
 
             let (cat_st, cat_body) = call_plugin(
                 &kernel,

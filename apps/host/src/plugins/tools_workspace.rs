@@ -1,4 +1,8 @@
-//! Zero-privilege `agistack.tools-workspace` and `agistack.ptc-wasm` plugins.
+//! Zero-privilege `agistack.tools-workspace` plugin.
+//!
+//! Instantiates its own `BuiltinToolsHost` internally and routes all subprocess
+//! execution (`bash`, `worktree`) and backend availability queries strictly
+//! through `ScopedHostApi::sandbox_exec` / `sandbox_availability` (`"sandbox:exec"`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,22 +15,19 @@ use agistack_harness::event_contracts::{
 };
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
-    route_handler, EventHandleSpec, EventInterceptSpec, EventSubscribeSpec, PluginHttpResponse,
-    PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext, RouteAuthMode,
-    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    route_handler, EventHandleSpec, EventInterceptSpec, EventSubscribeSpec, PluginDependencySpec,
+    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext,
+    RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use agistack_tools_builtin::{
-    os_confinement_available, BuiltinToolCallOptions, BuiltinToolsHost, SandboxBackendMode,
+    BuiltinToolCallOptions, BuiltinToolsHost, SandboxBackendMode, DEFAULT_DOCKER_SANDBOX_IMAGE,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-pub const TOOLS_PLUGIN_ID: &str = "agistack.tools-workspace";
-pub const PTC_PLUGIN_ID: &str = "agistack.ptc-wasm";
+use crate::plugins::scoped_subprocess::ScopedHostSubprocessAdapter;
 
-// ---------------------------------------------------------------------------
-// 1. agistack.tools-workspace
-// ---------------------------------------------------------------------------
+pub const TOOLS_PLUGIN_ID: &str = "agistack.tools-workspace";
 
 pub struct WorkspaceToolsPlugin {
     tools: Arc<BuiltinToolsHost>,
@@ -38,14 +39,21 @@ pub struct WorkspaceToolsPlugin {
 }
 
 impl WorkspaceToolsPlugin {
-    pub fn new(
-        tools: Arc<BuiltinToolsHost>,
+    pub fn from_config(
+        workspace_root: PathBuf,
         initial_backend: String,
+        initial_sandbox_mode: SandboxMode,
         initial_allow_network: bool,
         initial_timeout_ms: u64,
         initial_docker_image: String,
     ) -> Self {
-        let initial_sandbox_mode = tools.sandbox_mode();
+        let tools = Arc::new(BuiltinToolsHost::new(&workspace_root, "default"));
+        tools.set_allow_network(initial_allow_network);
+        tools.set_sandbox_backend(
+            SandboxBackendMode::parse(&initial_backend).unwrap_or(SandboxBackendMode::Local),
+        );
+        tools.set_sandbox_mode(initial_sandbox_mode);
+        tools.set_docker_image(&initial_docker_image);
         Self {
             tools,
             initial_backend,
@@ -54,11 +62,6 @@ impl WorkspaceToolsPlugin {
             initial_timeout_ms,
             initial_docker_image,
         }
-    }
-
-    pub fn with_initial_sandbox_mode(mut self, mode: SandboxMode) -> Self {
-        self.initial_sandbox_mode = mode;
-        self
     }
 
     pub fn build_manifest(
@@ -78,6 +81,11 @@ impl WorkspaceToolsPlugin {
             "Confined read/write/edit/list/glob/grep/patch/bash/worktree/web_fetch tools.".into();
         m.category = "developer-tools".into();
         m.provides = vec!["capability:workspace-tools".into()];
+        m.dependencies = vec![PluginDependencySpec {
+            target: "capability:dev-workspace".into(),
+            version_range: None,
+            optional: true,
+        }];
         m.permissions.required = vec![
             format!("event:intercept:{TOPIC_TOOLS_CATALOG}"),
             "event:handle:tools.invoke.*".into(),
@@ -131,6 +139,25 @@ impl WorkspaceToolsPlugin {
     }
 }
 
+fn apply_workspace_tools_settings(tools: &BuiltinToolsHost, val: &Value) {
+    if let Some(allow) = val.get("allow_network").and_then(Value::as_bool) {
+        tools.set_allow_network(allow);
+    }
+    if let Some(backend) = val.get("backend").and_then(Value::as_str) {
+        if let Some(mode) = SandboxBackendMode::parse(backend) {
+            tools.set_sandbox_backend(mode);
+        }
+    }
+    if let Some(s_mode) = val.get("sandbox_mode").and_then(Value::as_str) {
+        if let Some(parsed) = SandboxMode::parse(s_mode) {
+            tools.set_sandbox_mode(parsed);
+        }
+    }
+    if let Some(img) = val.get("docker_image").and_then(Value::as_str) {
+        tools.set_docker_image(img);
+    }
+}
+
 #[async_trait]
 impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
     fn manifest(&self) -> PluginManifestV2 {
@@ -144,6 +171,13 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        let initial_settings = host.settings_get();
+        apply_workspace_tools_settings(&self.tools, &initial_settings);
+        let initial_timeout_ms = initial_settings
+            .get("timeout_ms")
+            .and_then(Value::as_u64)
+            .filter(|&ms| ms != self.initial_timeout_ms);
+
         let defs = self.tools.tool_definitions().unwrap_or_default();
         let catalog_items: Vec<Value> = defs
             .iter()
@@ -184,10 +218,12 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
         for def in defs {
             let tname = def.name.clone();
             let bt = Arc::clone(&self.tools);
+            let host_c = host.clone();
             host.events_handle(
                 tool_invoke_topic(&tname),
                 Arc::new(move |env| {
                     let tools_c = Arc::clone(&bt);
+                    let host_inner = host_c.clone();
                     let name = tname.clone();
                     Box::pin(async move {
                         let args = env
@@ -246,6 +282,13 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                             _ => None,
                         };
 
+                        let scoped_subproc = ScopedHostSubprocessAdapter::new(
+                            host_inner,
+                            env.to_principal(),
+                            tools_c.sandbox_backend().as_str(),
+                            tools_c.docker_image(),
+                        );
+
                         let output = tools_c
                             .call_with_options(
                                 &name,
@@ -253,6 +296,7 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                                 BuiltinToolCallOptions {
                                     workspace_root: ws_override.as_deref(),
                                     fs_intent,
+                                    subprocess: Some(&scoped_subproc),
                                 },
                             )
                             .await
@@ -267,22 +311,7 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
             let bt = Arc::clone(&self.tools);
             let h = host.clone();
             host.on_settings_change(move |val| {
-                if let Some(allow) = val.get("allow_network").and_then(Value::as_bool) {
-                    bt.set_allow_network(allow);
-                }
-                if let Some(backend) = val.get("backend").and_then(Value::as_str) {
-                    if let Some(mode) = SandboxBackendMode::parse(backend) {
-                        bt.set_sandbox_backend(mode);
-                    }
-                }
-                if let Some(s_mode) = val.get("sandbox_mode").and_then(Value::as_str) {
-                    if let Some(parsed) = SandboxMode::parse(s_mode) {
-                        bt.set_sandbox_mode(parsed);
-                    }
-                }
-                if let Some(img) = val.get("docker_image").and_then(Value::as_str) {
-                    bt.set_docker_image(img);
-                }
+                apply_workspace_tools_settings(&bt, val);
                 let timeout = val.get("timeout_ms").and_then(Value::as_u64);
                 let h_bg = h.clone();
                 let payload = json!({ "timeout_ms": timeout });
@@ -319,26 +348,38 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
 
         {
             let bt = Arc::clone(&self.tools);
+            let h = host.clone();
             host.routes_register(
                 "GET",
                 "/status",
-                route_handler(move |_| {
+                route_handler(move |req| {
                     let tools_c = Arc::clone(&bt);
+                    let host_c = h.clone();
                     async move {
-                        let docker_available =
-                            agistack_sandbox_docker::DockerContainerRuntime::connect()
-                                .await
-                                .is_ok();
+                        let avail = host_c
+                            .sandbox_availability(&req.principal)
+                            .await
+                            .unwrap_or_default();
                         PluginHttpResponse::ok_json(&json!({
                             "tools": tools_c.list_tools(),
                             "sandbox_backend": tools_c.sandbox_backend().as_str(),
                             "sandbox_mode": tools_c.sandbox_mode().as_str(),
-                            "os_confinement_available": os_confinement_available(),
-                            "docker_available": docker_available,
+                            "os_confinement_available": avail.os_confinement_available,
+                            "docker_available": avail.docker_available,
                         }))
                     }
                 }),
             )?;
+        }
+
+        if let Some(timeout) = initial_timeout_ms {
+            let _ = host
+                .events_publish(
+                    &PrincipalContext::system(),
+                    TOPIC_SANDBOX_CONFIG_UPDATED,
+                    json!({ "timeout_ms": timeout }),
+                )
+                .await;
         }
 
         Ok(())
@@ -346,7 +387,7 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
 }
 
 pub struct WorkspaceToolsFactory {
-    tools: Arc<BuiltinToolsHost>,
+    workspace_root: PathBuf,
     initial_backend: String,
     initial_sandbox_mode: SandboxMode,
     initial_allow_network: bool,
@@ -356,20 +397,25 @@ pub struct WorkspaceToolsFactory {
 
 impl WorkspaceToolsFactory {
     pub fn new(
-        tools: Arc<BuiltinToolsHost>,
+        workspace_root: PathBuf,
         initial_backend: String,
+        initial_sandbox_mode: SandboxMode,
         initial_allow_network: bool,
         initial_timeout_ms: u64,
+        initial_docker_image: String,
     ) -> Self {
-        let initial_sandbox_mode = tools.sandbox_mode();
-        let initial_docker_image = tools.docker_image();
+        let docker_image = if initial_docker_image.trim().is_empty() {
+            DEFAULT_DOCKER_SANDBOX_IMAGE.to_string()
+        } else {
+            initial_docker_image
+        };
         Self {
-            tools,
+            workspace_root,
             initial_backend,
             initial_sandbox_mode,
             initial_allow_network,
             initial_timeout_ms,
-            initial_docker_image,
+            initial_docker_image: docker_image,
         }
     }
 }
@@ -384,80 +430,16 @@ impl PluginFactory for WorkspaceToolsFactory {
             &self.initial_docker_image,
         )
     }
+
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(
-            WorkspaceToolsPlugin::new(
-                Arc::clone(&self.tools),
-                self.initial_backend.clone(),
-                self.initial_allow_network,
-                self.initial_timeout_ms,
-                self.initial_docker_image.clone(),
-            )
-            .with_initial_sandbox_mode(self.initial_sandbox_mode),
-        )
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 2. agistack.ptc-wasm
-// ---------------------------------------------------------------------------
-
-pub struct PtcWasmPlugin;
-
-impl PtcWasmPlugin {
-    pub fn build_manifest() -> PluginManifestV2 {
-        let mut m = PluginManifestV2::new(
-            PTC_PLUGIN_ID,
-            "QuickJS-NG WASM PTC Runtime",
-            env!("CARGO_PKG_VERSION"),
-            PluginRuntimeKind::NativeModule,
-        );
-        m.description =
-            "Zero-ambient-authority Wasmtime + QuickJS-NG engine powering run_code programmatic tool calling."
-                .into();
-        m.category = "runtime".into();
-        m.provides = vec!["capability:ptc-wasm".into(), "tool:run_code".into()];
-        m.permissions.required = vec!["route:register:/status".into()];
-        m.routes = vec![PluginRouteSpec {
-            method: "GET".into(),
-            path: "/status".into(),
-            auth: RouteAuthMode::Required,
-            permission: None,
-            description: "Inspect WASM PTC runtime readiness".into(),
-            request_schema: None,
-            response_schema: None,
-        }];
-        m
-    }
-}
-
-#[async_trait]
-impl ZeroPrivilegePlugin for PtcWasmPlugin {
-    fn manifest(&self) -> PluginManifestV2 {
-        Self::build_manifest()
-    }
-    async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        host.routes_register(
-            "GET",
-            "/status",
-            route_handler(|_| async {
-                PluginHttpResponse::ok_json(
-                    &json!({ "ready": true, "engine": "wasmtime+quickjs-ng" }),
-                )
-            }),
-        )?;
-        Ok(())
-    }
-}
-
-pub struct PtcWasmFactory;
-
-impl PluginFactory for PtcWasmFactory {
-    fn manifest(&self) -> PluginManifestV2 {
-        PtcWasmPlugin::build_manifest()
-    }
-    fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(PtcWasmPlugin)
+        Arc::new(WorkspaceToolsPlugin::from_config(
+            self.workspace_root.clone(),
+            self.initial_backend.clone(),
+            self.initial_sandbox_mode,
+            self.initial_allow_network,
+            self.initial_timeout_ms,
+            self.initial_docker_image.clone(),
+        ))
     }
 }
 
@@ -470,10 +452,14 @@ mod tests {
     async fn workspace_tools_manifest_defaults_match_boot_sandbox_mode_and_resist_unrelated_updates(
     ) {
         let ws = tempfile::tempdir().unwrap();
-        let tools = Arc::new(
-            BuiltinToolsHost::new(ws.path(), "default").with_sandbox_mode(SandboxMode::ReadOnly),
+        let factory = WorkspaceToolsFactory::new(
+            ws.path().to_path_buf(),
+            "local".into(),
+            SandboxMode::ReadOnly,
+            false,
+            30_000,
+            DEFAULT_DOCKER_SANDBOX_IMAGE.into(),
         );
-        let factory = WorkspaceToolsFactory::new(Arc::clone(&tools), "local".into(), false, 30_000);
 
         assert_eq!(
             factory.manifest().settings.defaults["sandbox_mode"],
@@ -494,38 +480,74 @@ mod tests {
         let mut cfg = kernel.context().settings().get_raw(&key).unwrap();
         assert_eq!(cfg["sandbox_mode"], "read_only");
 
-        // Updating an unrelated field preserves read_only.
+        let matched = kernel
+            .routes()
+            .match_route(TOOLS_PLUGIN_ID, "GET", "/status")
+            .unwrap();
+        let req = |p| agistack_runtime::PluginHttpRequest {
+            method: "GET".into(),
+            plugin_id: TOOLS_PLUGIN_ID.into(),
+            relative_path: "/status".into(),
+            full_path: format!("/api/v1/p/{TOOLS_PLUGIN_ID}/status"),
+            path_params: Default::default(),
+            query: Default::default(),
+            headers: Default::default(),
+            body: Vec::new(),
+            principal: p,
+            trace_id: String::new(),
+        };
+
         cfg["timeout_ms"] = json!(45_000);
         kernel
             .context()
             .settings()
             .update_checked(&key, cfg, None)
             .unwrap();
-        assert_eq!(tools.sandbox_mode(), SandboxMode::ReadOnly);
+        let r1 = (matched.handler)(req(PrincipalContext::local_desktop())).await;
+        let b1: Value = serde_json::from_slice(&r1.body).unwrap();
+        assert_eq!(b1["sandbox_mode"], "read_only");
 
-        // Partial update omitting sandbox_mode also preserves read_only.
-        kernel
-            .context()
-            .settings()
-            .update_checked(&key, json!({ "timeout_ms": 60_000 }), None)
-            .unwrap();
-        assert_eq!(tools.sandbox_mode(), SandboxMode::ReadOnly);
-
-        // Explicit sandbox_mode update changes runtime mode while boot defaults stay immutable
-        // so ProfilePatch diffing remains accurate.
         kernel
             .context()
             .settings()
             .update_checked(&key, json!({ "sandbox_mode": "workspace_write" }), None)
             .unwrap();
-        assert_eq!(tools.sandbox_mode(), SandboxMode::WorkspaceWrite);
+        let r2 = (matched.handler)(req(PrincipalContext::local_desktop())).await;
+        let b2: Value = serde_json::from_slice(&r2.body).unwrap();
+        assert_eq!(b2["sandbox_mode"], "workspace_write");
         assert_eq!(
             factory.manifest().settings.defaults["sandbox_mode"],
             "read_only"
         );
-        assert_eq!(
-            factory.build().manifest().settings.defaults["sandbox_mode"],
-            "read_only"
-        );
+    }
+
+    #[tokio::test]
+    async fn workspace_tools_activate_hydrates_all_persisted_settings_immediately() {
+        let ws = tempfile::tempdir().unwrap();
+        let plugin = Arc::new(WorkspaceToolsPlugin::from_config(
+            ws.path().to_path_buf(),
+            "local".into(),
+            SandboxMode::WorkspaceWrite,
+            false,
+            30_000,
+            DEFAULT_DOCKER_SANDBOX_IMAGE.into(),
+        ));
+        let kernel = HostKernel::new("desktop");
+        let persisted = json!({
+            "backend": "docker",
+            "sandbox_mode": "read_only",
+            "allow_network": true,
+            "timeout_ms": 45_000,
+            "docker_image": "custom-hardened:1.0"
+        });
+        kernel
+            .mount_plugin(Arc::clone(&plugin) as _, Some(persisted), None)
+            .await
+            .unwrap();
+
+        assert_eq!(plugin.tools.sandbox_backend(), SandboxBackendMode::Docker);
+        assert_eq!(plugin.tools.sandbox_mode(), SandboxMode::ReadOnly);
+        assert!(plugin.tools.allow_network());
+        assert_eq!(plugin.tools.docker_image(), "custom-hardened:1.0");
     }
 }

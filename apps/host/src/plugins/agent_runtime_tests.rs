@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_core::agent::session::SessionPersistencePort;
@@ -25,8 +25,9 @@ use serde_json::{json, Value};
 
 use crate::mock_model::LocalEchoModel;
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID};
-use crate::plugins::llm_and_tools::SharedModelSlot;
+use crate::plugins::llm_and_tools::LLM_PLUGIN_ID;
 use crate::plugins::memory_observability::{MemoryGraphFactory, MEMORY_PLUGIN_ID};
+use crate::plugins::test_support::TestLlmCapabilityFactory;
 use crate::wiring::SqliteAttachmentAdapter;
 
 fn make_principal(tenant: &str, role: &str) -> PrincipalContext {
@@ -94,14 +95,6 @@ pub(super) async fn boot_cloud_agent_stack(
     let sqlite = SqliteStore::open(db_path).unwrap();
     let sessions: Arc<dyn SessionPersistencePort> = Arc::new(sqlite.sessions());
     let model: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".to_string(),
-            "echo".to_string(),
-            Arc::clone(&model),
-            false,
-        ))),
-    };
     let kernel = HostKernel::new("cloud");
     let harness = HarnessRuntime::new(
         HarnessConfig {
@@ -121,9 +114,9 @@ pub(super) async fn boot_cloud_agent_stack(
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
+    pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
     pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
         Arc::clone(&harness),
-        slot,
         "full_access".to_string(),
     )));
     pm.register_native_plugin(Arc::new(MemoryGraphFactory::new(
@@ -133,6 +126,7 @@ pub(super) async fn boot_cloud_agent_stack(
         None,
     )));
     pm.bootstrap_all(&[
+        LLM_PLUGIN_ID.to_string(),
         AGENT_RUNTIME_PLUGIN_ID.to_string(),
         MEMORY_PLUGIN_ID.to_string(),
     ])

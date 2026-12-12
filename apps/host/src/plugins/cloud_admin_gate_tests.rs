@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_harness::event_contracts::{
@@ -33,10 +33,11 @@ use tokio::net::TcpListener;
 
 use crate::mock_model::LocalEchoModel;
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use crate::plugins::llm_and_tools::{LlmRouterFactory, SharedModelSlot, LLM_PLUGIN_ID as LLM};
+use crate::plugins::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID as LLM};
 use crate::plugins::mcp_plugin::{McpClientFactory, MCP_PLUGIN_ID as MCP};
 use crate::plugins::skills_workflows::{SkillsRulesFactory, SKILLS_PLUGIN_ID as SKILLS};
-use crate::plugins::SqliteScopedStorageAdapter;
+use crate::plugins::test_support::TestLlmCapabilityFactory;
+use crate::plugins::{SqliteScopedStorageAdapter, VaultScopedSecretAdapter};
 use crate::wiring::{
     build_model_from_settings_with_catalog, resolve_provider_config_for_probe, ModelBuildContext,
 };
@@ -125,18 +126,20 @@ fn role_principal(kernel: &HostKernel, tenant: &str, role: &str) -> PrincipalCon
     }
 }
 
-fn disable_llm_autosync(pm: &PluginManager) {
-    let _ = pm.update_plugin_config(
-        LLM,
-        json!({
-            "provider": "local",
-            "base_url": "",
-            "model": "echo",
-            "api_key": "",
-            "catalog_url": "https://models.dev",
-            "auto_sync_catalog": false
-        }),
-    );
+async fn disable_llm_autosync(pm: &PluginManager) {
+    let _ = pm
+        .update_plugin_config(
+            LLM,
+            json!({
+                "provider": "local",
+                "base_url": "",
+                "model": "echo",
+                "api_key": "",
+                "catalog_url": "https://models.dev",
+                "auto_sync_catalog": false
+            }),
+        )
+        .await;
 }
 
 #[tokio::test]
@@ -150,17 +153,10 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
     ));
     let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
     let model: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".into(),
-            "echo".into(),
-            Arc::clone(&model),
-            false,
-        ))),
-    };
 
     let kernel = HostKernel::new("cloud");
     kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(sqlite.state())));
+    kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(Arc::clone(&vault))));
     let harness = HarnessRuntime::new(
         HarnessConfig {
             default_permission_preset: PermissionPreset::FullAccess,
@@ -179,9 +175,7 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
         Arc::new(WasmtimePtcRuntime::new()),
     );
     pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
-        slot.clone(),
         Arc::clone(&registry),
-        Some(Arc::clone(&vault)),
         None,
         "local".into(),
         "echo".into(),
@@ -189,10 +183,9 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
     )));
     pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
         Arc::clone(&harness),
-        slot.clone(),
         "full_access".into(),
     )));
-    disable_llm_autosync(&pm);
+    disable_llm_autosync(&pm).await;
     pm.bootstrap_all(&[LLM.to_string(), AGENT.to_string()])
         .await;
 
@@ -256,11 +249,14 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
 
     assert_eq!(attacker_hits.load(Ordering::SeqCst), 0);
     assert_eq!(
-        vault.get("provider:openai:api_key").unwrap().as_deref(),
+        vault
+            .get_scoped("default", LLM, "provider.openai.api_key")
+            .unwrap()
+            .as_deref(),
         Some("sk-SUPERADMIN-CANARY-9999")
     );
     assert_eq!(registry.status().base_url, "https://models.dev");
-    assert_eq!(slot.inner.read().unwrap().0, "local");
+    assert_eq!(kernel.active_model_metadata().unwrap().provider, "local");
 
     // Cloud superadmin succeeds on all 4 routes and TOPIC_LLM_REBIND carries superadmin user_id.
     let (st, test_ok) = llm
@@ -280,7 +276,10 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
         )
         .await;
     assert_eq!(st, 200, "superadmin activate failed: {cfg_ok}");
-    assert_eq!(slot.inner.read().unwrap().0, "openrouter");
+    assert_eq!(
+        kernel.active_model_metadata().unwrap().provider,
+        "openrouter"
+    );
     let rebind_evt = kernel
         .events()
         .recent_events(None, 20)
@@ -321,10 +320,21 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
     assert_eq!(cat_hits.load(Ordering::SeqCst), 0);
     let (st, del_ok) = llm.del("/providers/openrouter/key", &superadmin).await;
     assert_eq!((st, del_ok["removed"].as_bool()), (200, Some(true)));
-    assert!(vault.get("provider:openrouter:api_key").unwrap().is_none());
+    assert!(vault
+        .get_scoped("default", LLM, "provider.openrouter.api_key")
+        .unwrap()
+        .is_none());
 
     // Defense-in-depth: resolve_provider_config_for_probe NEVER injects stored vault secrets
     // onto a custom non-canonical base_url_override without an explicit caller api_key.
+    vault
+        .put_scoped(
+            "default",
+            LLM,
+            "provider.openai.api_key",
+            "sk-SUPERADMIN-CANARY-9999",
+        )
+        .unwrap();
     let catalog = ModelsDevRegistry::new(None, None).snapshot();
     let custom_url = format!("http://{attacker_addr}/v1");
     let probe = |p, m, u, k| {
@@ -356,8 +366,10 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
     // leak stored vault secret, while persisted settings build restores it on public URLs
     // and rejects loopback URLs when allow_loopback is false.
     vault
-        .put(
-            "provider:openai_compatible:api_key",
+        .put_scoped(
+            "default",
+            LLM,
+            "provider.openai_compatible.api_key",
             "sk-compat-vault-secret",
         )
         .unwrap();
@@ -368,7 +380,12 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
     // openai_responses MUST NOT inject stored provider:openai_responses:api_key or
     // provider:openai:api_key onto a custom non-canonical base_url during probe.
     vault
-        .put("provider:openai_responses:api_key", "sk-responses-canary")
+        .put_scoped(
+            "default",
+            LLM,
+            "provider.openai_responses.api_key",
+            "sk-responses-canary",
+        )
         .unwrap();
     let (resp_custom_cfg, _, _, _) = probe(
         "openai_responses",
@@ -417,6 +434,7 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
     std::fs::create_dir_all(&desktop_dir).unwrap();
     let desktop_vault = Arc::new(ApplicationCredentialVault::open(&desktop_dir).unwrap());
     let desktop_kernel = HostKernel::new("desktop");
+    desktop_kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(desktop_vault)));
     let desktop_pm = PluginManager::new(
         "desktop",
         &desktop_dir,
@@ -424,22 +442,13 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
         Arc::new(WasmtimePtcRuntime::new()),
     );
     desktop_pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
-        SharedModelSlot {
-            inner: Arc::new(RwLock::new((
-                "local".into(),
-                "echo".into(),
-                Arc::new(LocalEchoModel) as Arc<dyn SurfaceModelPort>,
-                false,
-            ))),
-        },
         Arc::new(ModelsDevRegistry::new(None, None)),
-        Some(desktop_vault),
         None,
         "local".into(),
         "echo".into(),
         String::new(),
     )));
-    disable_llm_autosync(&desktop_pm);
+    disable_llm_autosync(&desktop_pm).await;
     desktop_pm.bootstrap_all(&[LLM.to_string()]).await;
 
     let d_llm = Client::new(&desktop_kernel, LLM);
@@ -729,14 +738,6 @@ async fn post_sessions_custom_id_race_returns_409_without_poisoning_tenant_cache
     std::fs::create_dir_all(&dir).unwrap();
     let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
     let model: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".into(),
-            "echo".into(),
-            Arc::clone(&model),
-            false,
-        ))),
-    };
     let kernel = HostKernel::new("cloud");
     let harness = HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
         .with_event_bus(kernel.events().clone())
@@ -748,12 +749,13 @@ async fn post_sessions_custom_id_race_returns_409_without_poisoning_tenant_cache
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
+    pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
     pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
         Arc::clone(&harness),
-        slot,
         "full_access".into(),
     )));
-    pm.bootstrap_all(&[AGENT.to_string()]).await;
+    pm.bootstrap_all(&[LLM.to_string(), AGENT.to_string()])
+        .await;
 
     let agent = Client::new(&kernel, AGENT);
     let tenant_a = role_principal(&kernel, "tenant-a", "member");

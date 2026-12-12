@@ -62,6 +62,11 @@ impl LspPlugin {
                 .into();
         m.category = "developer-tools".into();
         m.provides = vec!["capability:lsp".into(), "tool:lsp".into()];
+        m.dependencies = vec![PluginDependencySpec {
+            target: "capability:dev-workspace".into(),
+            version_range: None,
+            optional: true,
+        }];
         m.permissions.required = vec![
             format!("event:intercept:{TOPIC_TOOLS_CATALOG}"),
             format!("event:handle:{}", tool_invoke_topic("lsp")),

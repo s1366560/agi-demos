@@ -41,11 +41,23 @@ pub const CONCURRENCY_SAFE_BUILTIN_TOOLS: &[&str] = &[
 ];
 
 /// Per-call execution overrides allowing concurrent sessions to operate on
-/// distinct workspaces and CAS write intents without mutating global host state.
-#[derive(Debug, Default)]
+/// distinct workspaces, CAS write intents, and scoped subprocess ports without
+/// mutating global host state.
+#[derive(Default)]
 pub struct BuiltinToolCallOptions<'a> {
     pub workspace_root: Option<&'a Path>,
     pub fs_intent: Option<FsWriteIntent>,
+    pub subprocess: Option<&'a dyn SubprocessPort>,
+}
+
+impl std::fmt::Debug for BuiltinToolCallOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BuiltinToolCallOptions")
+            .field("workspace_root", &self.workspace_root)
+            .field("fs_intent", &self.fs_intent)
+            .field("has_subprocess", &self.subprocess.is_some())
+            .finish()
+    }
 }
 
 /// First-party `ToolHost` rooted at `workspace_root` with optional Memory/Vector/Graph stores.
@@ -242,6 +254,7 @@ impl BuiltinToolsHost {
             "bash" => {
                 let backend = self.sandbox_backend();
                 let image = self.docker_image();
+                let subprocess = opts.subprocess.or(self.subprocess.as_deref());
                 exec_tools::tool_bash_with_options(
                     &ws,
                     input_json,
@@ -250,18 +263,19 @@ impl BuiltinToolsHost {
                         backend,
                         sandbox_mode: self.sandbox_mode(),
                         docker_image: &image,
-                        subprocess: self.subprocess.as_deref(),
+                        subprocess,
                         cancel: None,
                     },
                 )
                 .await
             }
             "worktree" => {
+                let subprocess = opts.subprocess.or(self.subprocess.as_deref());
                 exec_tools::tool_worktree_with_options(
                     &ws,
                     input_json,
                     self.sandbox_mode(),
-                    self.subprocess.as_deref(),
+                    subprocess,
                 )
                 .await
             }
@@ -578,6 +592,7 @@ mod tests {
                 BuiltinToolCallOptions {
                     workspace_root: Some(ws_a.path()),
                     fs_intent: None,
+                    subprocess: None,
                 },
             ),
             host.call_with_options(
@@ -586,6 +601,7 @@ mod tests {
                 BuiltinToolCallOptions {
                     workspace_root: Some(ws_b.path()),
                     fs_intent: None,
+                    subprocess: None,
                 },
             ),
         );

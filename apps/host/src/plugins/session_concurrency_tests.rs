@@ -7,7 +7,7 @@
 //!   across host restart while keeping caller principal in `TOPIC_LLM_REBIND` audit.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_core::agent::session::{
@@ -27,8 +27,10 @@ use tokio::sync::Barrier;
 
 use crate::mock_model::LocalEchoModel;
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use crate::plugins::llm_and_tools::{LlmRouterFactory, SharedModelSlot, LLM_PLUGIN_ID as LLM};
-use crate::plugins::SqliteScopedStorageAdapter;
+use crate::plugins::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID as LLM};
+use crate::plugins::model_handle::BoundModelHandle;
+use crate::plugins::test_support::TestLlmCapabilityFactory;
+use crate::plugins::{SqliteScopedStorageAdapter, VaultScopedSecretAdapter};
 
 async fn send_plugin_http(
     kernel: &HostKernel,
@@ -82,18 +84,20 @@ fn role_principal(kernel: &HostKernel, tenant: &str, role: &str) -> PrincipalCon
     }
 }
 
-fn disable_llm_autosync(pm: &PluginManager) {
-    let _ = pm.update_plugin_config(
-        LLM,
-        json!({
-            "provider": "local",
-            "base_url": "",
-            "model": "echo",
-            "api_key": "",
-            "catalog_url": "https://models.dev",
-            "auto_sync_catalog": false
-        }),
-    );
+async fn disable_llm_autosync(pm: &PluginManager) {
+    let _ = pm
+        .update_plugin_config(
+            LLM,
+            json!({
+                "provider": "local",
+                "base_url": "",
+                "model": "echo",
+                "api_key": "",
+                "catalog_url": "https://models.dev",
+                "auto_sync_catalog": false
+            }),
+        )
+        .await;
 }
 
 async fn seed_forkable_session(
@@ -168,14 +172,6 @@ async fn post_sessions_20_way_race_is_atomic_with_zero_metadata_clobber() {
     std::fs::create_dir_all(&dir).unwrap();
     let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
     let model: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".into(),
-            "echo".into(),
-            Arc::clone(&model),
-            false,
-        ))),
-    };
     let kernel = HostKernel::new("cloud");
     let harness = HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
         .with_event_bus(kernel.events().clone())
@@ -187,12 +183,13 @@ async fn post_sessions_20_way_race_is_atomic_with_zero_metadata_clobber() {
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
+    pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
     pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
         Arc::clone(&harness),
-        slot,
         "full_access".into(),
     )));
-    pm.bootstrap_all(&[AGENT.to_string()]).await;
+    pm.bootstrap_all(&[LLM.to_string(), AGENT.to_string()])
+        .await;
 
     let tenant_a = role_principal(&kernel, "tenant-a", "member");
     let tenant_b = role_principal(&kernel, "tenant-b", "member");
@@ -325,14 +322,6 @@ async fn fork_10_way_race_and_create_vs_fork_race_return_409_with_zero_500_or_cl
     std::fs::create_dir_all(&dir).unwrap();
     let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
     let model: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".into(),
-            "echo".into(),
-            Arc::clone(&model),
-            false,
-        ))),
-    };
     let kernel = HostKernel::new("cloud");
     let harness = HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
         .with_event_bus(kernel.events().clone())
@@ -344,12 +333,13 @@ async fn fork_10_way_race_and_create_vs_fork_race_return_409_with_zero_500_or_cl
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
+    pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
     pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
         Arc::clone(&harness),
-        slot,
         "full_access".into(),
     )));
-    pm.bootstrap_all(&[AGENT.to_string()]).await;
+    pm.bootstrap_all(&[LLM.to_string(), AGENT.to_string()])
+        .await;
 
     let tenant_a = role_principal(&kernel, "tenant-a", "member");
     let tenant_b = role_principal(&kernel, "tenant-b", "member");
@@ -563,17 +553,9 @@ async fn non_default_tenant_superadmin_llm_rebind_persists_across_restart() {
     let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
 
     // Boot 1: seed "default" active binding, then rebind as non-"default" tenant superadmin.
-    let model_1: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
-    let slot_1 = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".into(),
-            "echo".into(),
-            Arc::clone(&model_1),
-            false,
-        ))),
-    };
     let kernel_1 = HostKernel::new("cloud");
     kernel_1.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(sqlite.state())));
+    kernel_1.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(Arc::clone(&vault))));
     let pm_1 = PluginManager::new(
         "cloud",
         &pm_dir_1,
@@ -581,15 +563,13 @@ async fn non_default_tenant_superadmin_llm_rebind_persists_across_restart() {
         Arc::new(WasmtimePtcRuntime::new()),
     );
     pm_1.register_native_plugin(Arc::new(LlmRouterFactory::new(
-        slot_1.clone(),
         Arc::clone(&registry),
-        Some(Arc::clone(&vault)),
         None,
         "local".into(),
         "echo".into(),
         String::new(),
     )));
-    disable_llm_autosync(&pm_1);
+    disable_llm_autosync(&pm_1).await;
     pm_1.bootstrap_all(&[LLM.to_string()]).await;
 
     let default_sa = role_principal(&kernel_1, "default", "superadmin");
@@ -611,7 +591,14 @@ async fn non_default_tenant_superadmin_llm_rebind_persists_across_restart() {
     )
     .await;
     assert_eq!(st, 200, "default superadmin configure failed: {body}");
-    assert_eq!(slot_1.inner.read().unwrap().1, "old-default-model");
+    assert_eq!(
+        kernel_1
+            .active_model_handle::<BoundModelHandle>()
+            .unwrap()
+            .0
+            .model,
+        "old-default-model"
+    );
 
     let (st, body) = send_plugin_http(
         &kernel_1,
@@ -628,7 +615,14 @@ async fn non_default_tenant_superadmin_llm_rebind_persists_across_restart() {
     )
     .await;
     assert_eq!(st, 200, "tenant-ops superadmin configure failed: {body}");
-    assert_eq!(slot_1.inner.read().unwrap().1, "new-ops-model");
+    assert_eq!(
+        kernel_1
+            .active_model_handle::<BoundModelHandle>()
+            .unwrap()
+            .0
+            .model,
+        "new-ops-model"
+    );
 
     // Verify TOPIC_LLM_REBIND audit preserves the tenant-ops superadmin identity.
     let rebind_evt = kernel_1
@@ -643,19 +637,11 @@ async fn non_default_tenant_superadmin_llm_rebind_persists_across_restart() {
 
     kernel_1.dispose().await;
 
-    // Boot 2 (simulated restart): fresh SharedModelSlot, HostKernel, PluginManager, and LlmRouterPlugin
+    // Boot 2 (simulated restart): fresh HostKernel, PluginManager, and LlmRouterPlugin
     // attached to the SAME SQLite KV storage and vault (with clean pm_dir_2 settings = local/echo).
-    let model_2: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
-    let slot_2 = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".into(),
-            "echo".into(),
-            Arc::clone(&model_2),
-            false,
-        ))),
-    };
     let kernel_2 = HostKernel::new("cloud");
     kernel_2.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(sqlite.state())));
+    kernel_2.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(Arc::clone(&vault))));
     let pm_2 = PluginManager::new(
         "cloud",
         &pm_dir_2,
@@ -663,24 +649,22 @@ async fn non_default_tenant_superadmin_llm_rebind_persists_across_restart() {
         Arc::new(WasmtimePtcRuntime::new()),
     );
     pm_2.register_native_plugin(Arc::new(LlmRouterFactory::new(
-        slot_2.clone(),
         Arc::clone(&registry),
-        Some(Arc::clone(&vault)),
         None,
         "local".into(),
         "echo".into(),
         String::new(),
     )));
-    disable_llm_autosync(&pm_2);
+    disable_llm_autosync(&pm_2).await;
     pm_2.bootstrap_all(&[LLM.to_string()]).await;
 
-    let (restored_provider, restored_model) = {
-        let g = slot_2.inner.read().unwrap();
-        (g.0.clone(), g.1.clone())
-    };
-    assert_eq!(restored_provider, "openai_compatible");
+    let restored_meta = kernel_2
+        .active_model_handle::<BoundModelHandle>()
+        .unwrap()
+        .0;
+    assert_eq!(restored_meta.provider, "openai_compatible");
     assert_eq!(
-        restored_model, "new-ops-model",
+        restored_meta.model, "new-ops-model",
         "restart must restore tenant-ops superadmin's rebound model rather than rolling back to old-default-model"
     );
 

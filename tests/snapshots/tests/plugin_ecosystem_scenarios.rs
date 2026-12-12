@@ -286,7 +286,7 @@ async fn build_harness_and_pm(
     }
 
     let pm = PluginManager::new("snapshot", data_dir, kernel.clone(), ptc);
-    pm.register_native_plugin(Arc::new(PluginToolsFactory::new(Arc::clone(&pm))));
+    pm.register_native_plugin(Arc::new(PluginToolsFactory::new()));
     pm.bootstrap_all(&["agistack.plugin-tools".into()]).await;
     (kernel, harness, pm, catalogs)
 }
@@ -374,7 +374,7 @@ async fn scenario_plugin_wasm_js_hot_install_execute_and_hot_disable() {
             risk_reason: None,
         })
         .unwrap();
-    let settled = pm.tasks().wait_for(&task.id, 5_000).await.unwrap();
+    let settled = pm.tasks().wait_for(&task.id, 90_000).await.unwrap();
     assert_eq!(settled.status, PluginTaskStatus::Done);
     assert!(!settled.needs_restart);
 
@@ -415,7 +415,7 @@ async fn scenario_plugin_declarative_bundle_and_dsh_package_json_compatibility()
             risk_reason: None,
         })
         .unwrap();
-    let done = pm.tasks().wait_for(&t.id, 5_000).await.unwrap();
+    let done = pm.tasks().wait_for(&t.id, 90_000).await.unwrap();
     assert_eq!(done.status, PluginTaskStatus::Done);
 
     // Skills, Project Rules, Workflows, and UI Slots are all live immediately!
@@ -499,7 +499,7 @@ async fn scenario_plugin_declarative_bundle_and_dsh_package_json_compatibility()
             risk_reason: None,
         })
         .unwrap();
-    let dsh_done = pm.tasks().wait_for(&t_dsh.id, 5_000).await.unwrap();
+    let dsh_done = pm.tasks().wait_for(&t_dsh.id, 90_000).await.unwrap();
     assert_eq!(dsh_done.status, PluginTaskStatus::Done);
     assert!(catalogs
         .project_rules

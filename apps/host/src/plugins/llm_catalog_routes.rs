@@ -1,27 +1,28 @@
-//! HTTP route handlers for `agistack.llm-router` powered by `models.dev`.
+//! Read, probe, and catalog HTTP route handlers for `agistack.llm-router` powered by `models.dev`.
 
 use agistack_api::contracts_llm::{
-    ConfigureLlmProviderRequest, ConfigureLlmProviderResponse, ModelsDevCanonicalModelDto,
-    ModelsDevCatalogResponseDto, ModelsDevModelDto, ModelsDevModelProviderOfferingDto,
-    ModelsDevProviderDetailDto, TestLlmRequest, TestLlmResponse,
+    ModelsDevCanonicalModelDto, ModelsDevCatalogResponseDto, ModelsDevModelDto,
+    ModelsDevModelProviderOfferingDto, ModelsDevProviderDetailDto, TestLlmRequest, TestLlmResponse,
 };
-use agistack_harness::event_contracts::TOPIC_LLM_REBIND;
 use agistack_llm::{probe_provider_models, ModelsDevCatalog, ModelsDevModel, ModelsDevProvider};
 use agistack_runtime::{
     route_handler, PluginHttpResponse, PrincipalContext, RuntimeResult, ScopedHostApi,
 };
 use serde_json::{json, Value};
 
+use crate::plugins::llm_catalog_config_routes::register_llm_config_routes;
 use crate::plugins::llm_catalog_dto::{
-    build_model_dto, build_provider_summary, build_status_dto, model_sort_key, sync_status_dto,
+    build_model_dto, build_provider_summary_via_host, build_status_dto_via_host, model_sort_key,
+    sync_status_dto,
 };
 pub use crate::plugins::llm_catalog_dto::{LlmRouteDeps, ACTIVE_BINDING_STORAGE_KEY};
-use crate::wiring::{
-    build_model_from_settings_with_catalog, ordered_catalog_provider_ids, resolve_provider_api_key,
-    resolve_provider_config_for_probe, vault_key_for_provider, ModelBuildContext,
+use crate::plugins::llm_secrets::{
+    build_model_from_settings_via_host, resolve_provider_api_key_via_host,
+    resolve_provider_config_for_probe_via_host, HostModelBuildContext,
 };
+use crate::wiring::ordered_catalog_provider_ids;
 
-fn require_cloud_superadmin(
+pub(crate) fn require_cloud_superadmin(
     is_cloud: bool,
     principal: &PrincipalContext,
 ) -> Option<PluginHttpResponse> {
@@ -55,12 +56,14 @@ pub fn register_llm_routes(
     // 1. GET /status
     {
         let d = deps.clone();
+        let host_c = host.clone();
         host.routes_register(
             "GET",
             "/status",
             route_handler(move |_| {
                 let d_c = d.clone();
-                async move { PluginHttpResponse::ok_json(&build_status_dto(&d_c)) }
+                let h = host_c.clone();
+                async move { PluginHttpResponse::ok_json(&build_status_dto_via_host(&d_c, &h).await) }
             }),
         )?;
     }
@@ -68,11 +71,13 @@ pub fn register_llm_routes(
     // 2. POST /test
     {
         let d = deps.clone();
+        let host_c = host.clone();
         host.routes_register(
             "POST",
             "/test",
             route_handler(move |req| {
                 let d_c = d.clone();
+                let h = host_c.clone();
                 async move {
                     if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
                         return resp;
@@ -87,19 +92,19 @@ pub fn register_llm_routes(
                     let catalog = d_c.registry.snapshot();
 
                     if matches!(provider_norm.as_str(), "local" | "auto") {
-                        let res = build_model_from_settings_with_catalog(
+                        let res = build_model_from_settings_via_host(
                             &provider_norm,
                             model_str,
                             body.base_url.as_deref(),
                             body.api_key.as_deref(),
-                            ModelBuildContext {
-                                vault: d_c.vault.as_deref(),
+                            HostModelBuildContext {
+                                host: &h,
                                 image_resolver: d_c.image_resolver.clone(),
-                                audit_log: None,
                                 catalog: &catalog,
                                 allow_loopback: d_c.allow_loopback,
                             },
-                        );
+                        )
+                        .await;
                         return match res {
                             Ok((p, m, _, _)) => PluginHttpResponse::ok_json(&TestLlmResponse {
                                 ok: true,
@@ -120,15 +125,17 @@ pub fn register_llm_routes(
                         };
                     }
 
-                    let (cfg, prov_id, model_id, _) = match resolve_provider_config_for_probe(
+                    let (cfg, prov_id, model_id, _) = match resolve_provider_config_for_probe_via_host(
+                        &h,
                         &provider_norm,
                         model_str,
                         body.base_url.as_deref(),
                         body.api_key.as_deref(),
-                        d_c.vault.as_deref(),
                         &catalog,
                         d_c.allow_loopback,
-                    ) {
+                    )
+                    .await
+                    {
                         Ok(v) => v,
                         Err(e) => {
                             return PluginHttpResponse::ok_json(&TestLlmResponse {
@@ -214,19 +221,20 @@ pub fn register_llm_routes(
     // 3. GET /catalog
     {
         let d = deps.clone();
+        let host_c = host.clone();
         host.routes_register(
             "GET",
             "/catalog",
             route_handler(move |req| {
                 let d_c = d.clone();
+                let h = host_c.clone();
                 async move {
                     let catalog = d_c.registry.snapshot();
                     let sync = d_c.registry.status();
                     let (active_provider, active_model, intel) = d_c
-                        .slot
-                        .inner
+                        .active_meta
                         .read()
-                        .map(|g| (g.0.clone(), g.1.clone(), g.3))
+                        .map(|g| g.clone())
                         .unwrap_or_else(|_| ("local".into(), "echo".into(), false));
                     let active_base_url = d_c
                         .active_base_url
@@ -247,13 +255,14 @@ pub fn register_llm_routes(
                         let Some(prov) = catalog.provider(&pid) else {
                             continue;
                         };
-                        let summary = build_provider_summary(
+                        let summary = build_provider_summary_via_host(
                             prov,
                             &sync.base_url,
                             &active_provider,
                             &catalog,
-                            d_c.vault.as_deref(),
-                        );
+                            &h,
+                        )
+                        .await;
                         if configured_only && !summary.configured {
                             continue;
                         }
@@ -278,7 +287,6 @@ pub fn register_llm_routes(
                         providers.push(summary);
                     }
 
-                    // Keep active and configured providers at the top while preserving priority order.
                     providers.sort_by_key(|p| {
                         (
                             u8::from(!p.active),
@@ -303,11 +311,13 @@ pub fn register_llm_routes(
     // 4. GET /catalog/providers/{provider_id}
     {
         let d = deps.clone();
+        let host_c = host.clone();
         host.routes_register(
             "GET",
             "/catalog/providers/{provider_id}",
             route_handler(move |req| {
                 let d_c = d.clone();
+                let h = host_c.clone();
                 async move {
                     let Some(raw_id) = req.param("provider_id") else {
                         return PluginHttpResponse::error(400, "missing provider_id path param");
@@ -321,8 +331,7 @@ pub fn register_llm_routes(
                         );
                     };
                     let active_provider = d_c
-                        .slot
-                        .inner
+                        .active_meta
                         .read()
                         .map(|g| g.0.clone())
                         .unwrap_or_else(|_| "local".into());
@@ -376,13 +385,14 @@ pub fn register_llm_routes(
                             .then_with(|| a.id.cmp(&b.id))
                     });
 
-                    let provider_dto = build_provider_summary(
+                    let provider_dto = build_provider_summary_via_host(
                         provider,
                         &sync.base_url,
                         &active_provider,
                         &catalog,
-                        d_c.vault.as_deref(),
-                    );
+                        &h,
+                    )
+                    .await;
                     let model_dtos: Vec<ModelsDevModelDto> = models
                         .into_iter()
                         .map(|m| build_model_dto(&provider.id, m, &sync.base_url))
@@ -400,11 +410,13 @@ pub fn register_llm_routes(
     // 5. GET /catalog/models
     {
         let d = deps.clone();
+        let host_c = host.clone();
         host.routes_register(
             "GET",
             "/catalog/models",
             route_handler(move |req| {
                 let d_c = d.clone();
+                let h = host_c.clone();
                 async move {
                     let catalog = d_c.registry.snapshot();
                     let sync = d_c.registry.status();
@@ -426,62 +438,55 @@ pub fn register_llm_routes(
                         limit,
                     );
 
-                    let out: Vec<ModelsDevCanonicalModelDto> = entries
-                        .into_iter()
-                        .map(|entry| {
-                            let lab_logo_url = entry
-                                .lab
-                                .as_deref()
-                                .map(|l| ModelsDevCatalog::lab_logo_url(&sync.base_url, l));
-                            let providers = entry
-                                .offerings
-                                .into_iter()
-                                .map(|off| {
-                                    let prov_meta = catalog.provider(&off.provider_id);
-                                    let supported = prov_meta
-                                        .map(ModelsDevProvider::is_runtime_supported)
-                                        .unwrap_or(false);
-                                    let configured = resolve_provider_api_key(
-                                        &off.provider_id,
-                                        &catalog,
-                                        d_c.vault.as_deref(),
-                                    )
+                    let mut out = Vec::with_capacity(entries.len());
+                    for entry in entries {
+                        let lab_logo_url = entry
+                            .lab
+                            .as_deref()
+                            .map(|l| ModelsDevCatalog::lab_logo_url(&sync.base_url, l));
+                        let mut providers = Vec::with_capacity(entry.offerings.len());
+                        for off in entry.offerings {
+                            let prov_meta = catalog.provider(&off.provider_id);
+                            let supported = prov_meta
+                                .map(ModelsDevProvider::is_runtime_supported)
+                                .unwrap_or(false);
+                            let configured =
+                                resolve_provider_api_key_via_host(&h, &off.provider_id, &catalog)
+                                    .await
                                     .is_some();
-                                    ModelsDevModelProviderOfferingDto {
-                                        provider_logo_url: ModelsDevCatalog::logo_url(
-                                            &sync.base_url,
-                                            &off.provider_id,
-                                        ),
-                                        provider_id: off.provider_id,
-                                        provider_name: off.provider_name,
-                                        model_id: off.model_id,
-                                        configured,
-                                        supported,
-                                        cost_input: off.model.cost.as_ref().and_then(|c| c.input),
-                                        cost_output: off.model.cost.as_ref().and_then(|c| c.output),
-                                        context_limit: off.model.context_limit(),
-                                        output_limit: off.model.output_limit(),
-                                    }
-                                })
-                                .collect();
+                            providers.push(ModelsDevModelProviderOfferingDto {
+                                provider_logo_url: ModelsDevCatalog::logo_url(
+                                    &sync.base_url,
+                                    &off.provider_id,
+                                ),
+                                provider_id: off.provider_id,
+                                provider_name: off.provider_name,
+                                model_id: off.model_id,
+                                configured,
+                                supported,
+                                cost_input: off.model.cost.as_ref().and_then(|c| c.input),
+                                cost_output: off.model.cost.as_ref().and_then(|c| c.output),
+                                context_limit: off.model.context_limit(),
+                                output_limit: off.model.output_limit(),
+                            });
+                        }
 
-                            ModelsDevCanonicalModelDto {
-                                id: entry.id,
-                                name: entry.name,
-                                description: entry.description,
-                                lab: entry.lab,
-                                lab_logo_url,
-                                family: entry.family,
-                                reasoning: entry.reasoning,
-                                tool_call: entry.tool_call,
-                                attachment: entry.attachment,
-                                open_weights: entry.open_weights,
-                                context_limit: entry.context_limit,
-                                output_limit: entry.output_limit,
-                                providers,
-                            }
-                        })
-                        .collect();
+                        out.push(ModelsDevCanonicalModelDto {
+                            id: entry.id,
+                            name: entry.name,
+                            description: entry.description,
+                            lab: entry.lab,
+                            lab_logo_url,
+                            family: entry.family,
+                            reasoning: entry.reasoning,
+                            tool_call: entry.tool_call,
+                            attachment: entry.attachment,
+                            open_weights: entry.open_weights,
+                            context_limit: entry.context_limit,
+                            output_limit: entry.output_limit,
+                            providers,
+                        });
+                    }
 
                     PluginHttpResponse::ok_json(&out)
                 }
@@ -528,242 +533,7 @@ pub fn register_llm_routes(
         )?;
     }
 
-    // 7. POST /configure — zero-friction API-key-only provider/model configuration
-    {
-        let d = deps.clone();
-        let host_c = host.clone();
-        host.routes_register(
-            "POST",
-            "/configure",
-            route_handler(move |req| {
-                let d_c = d.clone();
-                let h = host_c.clone();
-                async move {
-                    if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
-                        return resp;
-                    }
-                    let body: ConfigureLlmProviderRequest = match req.json_body() {
-                        Ok(v) => v,
-                        Err(e) => return PluginHttpResponse::error(400, e),
-                    };
-                    let provider_raw = body.provider_id.trim();
-                    if provider_raw.is_empty() {
-                        return PluginHttpResponse::error(400, "provider_id must not be empty");
-                    }
-                    let canonical = ModelsDevCatalog::canonical_provider_id(provider_raw);
-                    let catalog = d_c.registry.snapshot();
-
-                    let fresh_key = body
-                        .api_key
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|k| !k.is_empty() && *k != "[REDACTED]");
-
-                    let needs_vault_save = fresh_key.is_some()
-                        && !matches!(canonical.as_str(), "local" | "ollama" | "auto");
-                    if needs_vault_save && d_c.vault.is_none() {
-                        return PluginHttpResponse::error(
-                            500,
-                            "encrypted credential vault is unavailable",
-                        );
-                    }
-
-                    let model_override = body.model.as_deref().unwrap_or("").trim();
-                    let base_override = body
-                        .base_url
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-
-                    let (resolved_provider, resolved_model, port, intel) =
-                        match build_model_from_settings_with_catalog(
-                            &canonical,
-                            model_override,
-                            base_override,
-                            fresh_key,
-                            ModelBuildContext {
-                                vault: d_c.vault.as_deref(),
-                                image_resolver: d_c.image_resolver.clone(),
-                                audit_log: None,
-                                catalog: &catalog,
-                                allow_loopback: d_c.allow_loopback,
-                            },
-                        ) {
-                            Ok(sel) => sel,
-                            Err(err) => return PluginHttpResponse::error(400, err),
-                        };
-
-                    let mut key_saved = false;
-                    if let (true, Some(key), Some(vault)) =
-                        (needs_vault_save, fresh_key, d_c.vault.as_deref())
-                    {
-                        if let Err(err) = vault.put(&vault_key_for_provider(&canonical), key) {
-                            return PluginHttpResponse::error(
-                                500,
-                                format!("failed to persist API key to vault: {err}"),
-                            );
-                        }
-                        key_saved = true;
-                    }
-
-                    let is_responses = resolved_provider == "openai_responses";
-                    let prov_meta = catalog.provider(if is_responses {
-                        "openai"
-                    } else {
-                        resolved_provider.as_str()
-                    });
-                    let model_meta = prov_meta.and_then(|p| p.models.get(&resolved_model));
-                    let provider_name = if is_responses {
-                        "OpenAI Responses".to_string()
-                    } else {
-                        prov_meta
-                            .map(|p| p.display_name().to_string())
-                            .unwrap_or_else(|| resolved_provider.clone())
-                    };
-                    let model_name = model_meta
-                        .map(|m| m.display_name().to_string())
-                        .unwrap_or_else(|| resolved_model.clone());
-                    let effective_base_url = base_override
-                        .map(str::to_string)
-                        .or_else(|| {
-                            if is_responses {
-                                Some("https://api.openai.com/v1".to_string())
-                            } else {
-                                prov_meta
-                                    .and_then(|p| p.resolve_endpoint(model_meta, None).ok())
-                                    .map(|ep| ep.base_url)
-                            }
-                        })
-                        .unwrap_or_default();
-
-                    if body.activate {
-                        if let Ok(mut g) = d_c.slot.inner.write() {
-                            *g = (
-                                resolved_provider.clone(),
-                                resolved_model.clone(),
-                                port,
-                                intel,
-                            );
-                        }
-                        if let Ok(mut g) = d_c.active_base_url.write() {
-                            *g = base_override.unwrap_or("").to_string();
-                        }
-
-                        // Persist host-global active non-secret binding under "default" so
-                        // LlmRouterPlugin::activate restores it across restarts regardless of
-                        // which tenant the superadmin authenticated from.
-                        let _ = h
-                            .storage_set(
-                                "default",
-                                ACTIVE_BINDING_STORAGE_KEY,
-                                json!({
-                                    "provider": resolved_provider,
-                                    "model": resolved_model,
-                                    "base_url": base_override.unwrap_or(""),
-                                }),
-                            )
-                            .await;
-
-                        // Keep plugin Volatile settings in sync without ever writing plaintext API keys.
-                        let mut next_settings = h.settings_get();
-                        if let Some(obj) = next_settings.as_object_mut() {
-                            obj.insert("provider".into(), json!(resolved_provider));
-                            obj.insert("model".into(), json!(resolved_model));
-                            obj.insert("base_url".into(), json!(base_override.unwrap_or("")));
-                            obj.insert("api_key".into(), json!(""));
-                        }
-                        let _ = h.settings_update(next_settings);
-
-                        let context_limit = catalog
-                            .provider(&resolved_provider)
-                            .and_then(|prov| prov.models.get(&resolved_model))
-                            .map(|model_meta| model_meta.context_limit())
-                            .filter(|&n| n > 0);
-                        let _ = h
-                            .events_publish(
-                                &req.principal,
-                                TOPIC_LLM_REBIND,
-                                json!({
-                                    "provider": resolved_provider,
-                                    "model": resolved_model,
-                                    "llm_intelligence": intel,
-                                    "context_limit": context_limit,
-                                }),
-                            )
-                            .await;
-                    }
-
-                    let key_source = match resolve_provider_api_key(
-                        &resolved_provider,
-                        &catalog,
-                        d_c.vault.as_deref(),
-                    ) {
-                        Some((_, src, _)) => src.to_string(),
-                        None => "none".to_string(),
-                    };
-
-                    PluginHttpResponse::ok_json(&ConfigureLlmProviderResponse {
-                        ok: true,
-                        provider_id: resolved_provider.clone(),
-                        provider_name: provider_name.clone(),
-                        model_id: resolved_model.clone(),
-                        model_name,
-                        base_url: effective_base_url,
-                        llm_intelligence: intel,
-                        key_saved,
-                        key_source,
-                        message: if body.activate {
-                            format!("Active model switched to {provider_name} ({resolved_model}).")
-                        } else {
-                            format!("Saved credentials for {provider_name}.")
-                        },
-                    })
-                }
-            }),
-        )?;
-    }
-
-    // 8. DELETE /providers/{provider_id}/key
-    {
-        let d = deps;
-        host.routes_register(
-            "DELETE",
-            "/providers/{provider_id}/key",
-            route_handler(move |req| {
-                let d_c = d.clone();
-                async move {
-                    if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
-                        return resp;
-                    }
-                    let Some(raw_id) = req.param("provider_id") else {
-                        return PluginHttpResponse::error(400, "missing provider_id path param");
-                    };
-                    let canonical = ModelsDevCatalog::canonical_provider_id(raw_id);
-                    if let Some(vault) = d_c.vault.as_deref() {
-                        let _ = vault.clear(&vault_key_for_provider(&canonical));
-                        if canonical == "google" {
-                            let _ = vault.clear("provider:gemini:api_key");
-                        }
-                    }
-                    let catalog = d_c.registry.snapshot();
-                    let key_source = match resolve_provider_api_key(
-                        &canonical,
-                        &catalog,
-                        d_c.vault.as_deref(),
-                    ) {
-                        Some((_, src, _)) => src,
-                        None => "none",
-                    };
-                    PluginHttpResponse::ok_json(&json!({
-                        "provider_id": canonical,
-                        "removed": true,
-                        "key_source": key_source,
-                    }))
-                }
-            }),
-        )?;
-    }
-
+    register_llm_config_routes(host, deps, is_cloud)?;
     Ok(())
 }
 

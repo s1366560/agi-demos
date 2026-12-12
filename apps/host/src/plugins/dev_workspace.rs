@@ -1,11 +1,10 @@
 //! Zero-privilege `agistack.dev-workspace` plugin:
 //! Multi-workspace switcher, file browser, Git worktrees, and live PTY terminals
-//! (HTTP + WebSocket via `HostWsRegistry`).
+//! (HTTP + WebSocket via `ScopedHostApi::ws_register`).
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use agistack_api::state::HostWsRegistry;
 use agistack_harness::event_contracts::{TOPIC_WORKSPACE_RELOAD, TOPIC_WORKSPACE_SWITCHED};
 use agistack_harness::{list_workspace_files, TerminalManager, WorktreeService};
 use agistack_plugins::PluginFactory;
@@ -15,8 +14,6 @@ use agistack_runtime::{
     RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
-use axum::extract::ws::Message as WsMessage;
-use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 
 pub const DEV_WORKSPACE_PLUGIN_ID: &str = "agistack.dev-workspace";
@@ -26,15 +23,10 @@ pub struct DevWorkspacePlugin {
     recent: Arc<RwLock<Vec<String>>>,
     worktrees: WorktreeService,
     terminals: TerminalManager,
-    ws_registry: HostWsRegistry,
 }
 
 impl DevWorkspacePlugin {
-    pub fn new(
-        workspace_root: PathBuf,
-        initial_recent: Vec<String>,
-        ws_registry: HostWsRegistry,
-    ) -> Self {
+    pub fn new(workspace_root: PathBuf, initial_recent: Vec<String>) -> Self {
         let canon = workspace_root
             .canonicalize()
             .unwrap_or_else(|_| workspace_root.clone());
@@ -48,7 +40,6 @@ impl DevWorkspacePlugin {
             recent: Arc::new(RwLock::new(rec)),
             worktrees: WorktreeService::new(canon.clone()),
             terminals: TerminalManager::new(canon),
-            ws_registry,
         }
     }
 
@@ -184,6 +175,12 @@ impl DevWorkspacePlugin {
                 "/terminals/{id}",
                 &perm_exec,
                 "Close a PTY terminal",
+            ),
+            route(
+                "WS",
+                "/terminals/{id}",
+                &perm_exec,
+                "Stream interactive PTY terminal over WebSocket",
             ),
         ];
         m.ui.views.push(PluginUiViewSpec {
@@ -361,13 +358,20 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                         } else {
                             Vec::new()
                         };
-                        let _ = host_c
+                        if let Err(err) = host_c
                             .storage_set(
                                 &req.principal.tenant_id,
                                 "workspaces",
                                 json!({ "current_root": cur, "recent": recent_list }),
                             )
-                            .await;
+                            .await
+                        {
+                            tracing::warn!(
+                                tenant = %req.principal.tenant_id,
+                                error = %err,
+                                "failed to persist updated recent workspaces list"
+                            );
+                        }
                         PluginHttpResponse::ok_json(&json!({
                             "current_root": cur,
                             "recent_workspaces": recent_list,
@@ -639,80 +643,8 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
             )?;
         }
 
-        // Register dynamic WebSocket PTY bridge at `/api/v1/p/agistack.dev-workspace/ws/terminals/{id}`
-        {
-            let tm = self.terminals.clone();
-            self.ws_registry.register(
-                DEV_WORKSPACE_PLUGIN_ID,
-                "/terminals/{id}",
-                RouteAuthMode::Required,
-                Some(format!("{DEV_WORKSPACE_PLUGIN_ID}:exec")),
-                Arc::new(move |socket, params, _principal| {
-                    let terminals = tm.clone();
-                    Box::pin(async move {
-                        let tid = params.get("id").cloned().unwrap_or_default();
-                        let Some((scrollback, mut rx)) = terminals.subscribe(&tid) else {
-                            return;
-                        };
-                        let (mut ws_tx, mut ws_rx) = socket.split();
-                        if !scrollback.is_empty() {
-                            let text = String::from_utf8_lossy(&scrollback).into_owned();
-                            let _ = ws_tx
-                                .send(WsMessage::Text(
-                                    json!({ "type": "output", "data": text }).to_string().into(),
-                                ))
-                                .await;
-                        }
-                        let writer = tokio::spawn(async move {
-                            while let Ok(chunk) = rx.recv().await {
-                                let text = String::from_utf8_lossy(&chunk).into_owned();
-                                if ws_tx
-                                    .send(WsMessage::Text(
-                                        json!({ "type": "output", "data": text })
-                                            .to_string()
-                                            .into(),
-                                    ))
-                                    .await
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                        });
-                        while let Some(Ok(msg)) = ws_rx.next().await {
-                            if let WsMessage::Text(raw) = msg {
-                                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                                    match v.get("type").and_then(Value::as_str) {
-                                        Some("input") => {
-                                            if let Some(data) =
-                                                v.get("data").and_then(Value::as_str)
-                                            {
-                                                let _ =
-                                                    terminals.write_input(&tid, data.as_bytes());
-                                            }
-                                        }
-                                        Some("resize") => {
-                                            let c = v
-                                                .get("cols")
-                                                .and_then(Value::as_u64)
-                                                .unwrap_or(100)
-                                                as u16;
-                                            let r =
-                                                v.get("rows").and_then(Value::as_u64).unwrap_or(28)
-                                                    as u16;
-                                            let _ = terminals.resize(&tid, c, r);
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                        }
-                        writer.abort();
-                    })
-                }),
-                host.effects(),
-            );
-        }
+        // Register transport-agnostic WebSocket PTY bridge via `ScopedHostApi::ws_register`.
+        super::dev_workspace_ws::register_terminal_ws_route(host, self.terminals.clone())?;
 
         // Clean up all PTYs when plugin unloads.
         {
@@ -730,19 +662,13 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
 pub struct DevWorkspaceFactory {
     workspace_root: PathBuf,
     initial_recent: Vec<String>,
-    ws_registry: HostWsRegistry,
 }
 
 impl DevWorkspaceFactory {
-    pub fn new(
-        workspace_root: PathBuf,
-        initial_recent: Vec<String>,
-        ws_registry: HostWsRegistry,
-    ) -> Self {
+    pub fn new(workspace_root: PathBuf, initial_recent: Vec<String>) -> Self {
         Self {
             workspace_root,
             initial_recent,
-            ws_registry,
         }
     }
 }
@@ -755,7 +681,6 @@ impl PluginFactory for DevWorkspaceFactory {
         Arc::new(DevWorkspacePlugin::new(
             self.workspace_root.clone(),
             self.initial_recent.clone(),
-            self.ws_registry.clone(),
         ))
     }
 }

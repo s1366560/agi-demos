@@ -1,6 +1,8 @@
-//! DTO builders and shared route dependencies for `agistack.llm-router`.
+//! DTO builders and shared route dependencies for `agistack.llm-router`
+//! using `ScopedHostApi` secret storage (zero direct vault or `SharedModelSlot` handles).
 
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, RwLock};
 
 use agistack_api::contracts_llm::{
     LlmRouterStatusDto, ModelsDevCatalogStatusDto, ModelsDevModelDto, ModelsDevProviderSummaryDto,
@@ -9,19 +11,26 @@ use agistack_llm::{
     ImageBlobResolver, ModelsDevCatalog, ModelsDevModel, ModelsDevProvider, ModelsDevRegistry,
     ModelsDevSyncStatus,
 };
-use agistack_vault_auth::ApplicationCredentialVault;
+use agistack_runtime::ScopedHostApi;
 
-use crate::plugins::llm_and_tools::SharedModelSlot;
-use crate::wiring::{list_configured_providers, resolve_provider_api_key};
+use crate::plugins::llm_secrets::{
+    list_configured_providers_via_host, resolve_provider_api_key_via_host,
+};
 
 pub const ACTIVE_BINDING_STORAGE_KEY: &str = "active_binding";
 
 #[derive(Clone)]
 pub struct LlmRouteDeps {
-    pub slot: SharedModelSlot,
+    /// Local display metadata `(provider, model, llm_intelligence)` owned by `llm-router`.
+    pub active_meta: Arc<RwLock<(String, String, bool)>>,
     pub active_base_url: Arc<RwLock<String>>,
+    /// Monotonic generation counter shared between `on_settings_change`, `POST /configure`,
+    /// and `on_dispose_sync` so slower earlier rebinds never overwrite newer active state.
+    pub rebind_gen: Arc<AtomicU64>,
+    pub committed_gen: Arc<AtomicU64>,
+    /// Short-lived synchronous lock serializing `model_bind` + metadata commit (NEVER held across `.await`).
+    pub rebind_commit_lock: Arc<Mutex<()>>,
     pub registry: Arc<ModelsDevRegistry>,
-    pub vault: Option<Arc<ApplicationCredentialVault>>,
     pub image_resolver: Option<Arc<dyn ImageBlobResolver>>,
     pub allow_loopback: bool,
 }
@@ -38,12 +47,12 @@ pub fn sync_status_dto(status: ModelsDevSyncStatus) -> ModelsDevCatalogStatusDto
     }
 }
 
-pub fn build_provider_summary(
+pub async fn build_provider_summary_via_host(
     provider: &ModelsDevProvider,
     base_url: &str,
     active_provider: &str,
     catalog: &ModelsDevCatalog,
-    vault: Option<&ApplicationCredentialVault>,
+    host: &ScopedHostApi,
 ) -> ModelsDevProviderSummaryDto {
     let endpoint = provider.resolve_endpoint(None, None);
     let (protocol, supported, needs_api_key, needs_base_url, resolved_api) = match endpoint {
@@ -64,7 +73,7 @@ pub fn build_provider_summary(
     };
 
     let (configured, key_source, env_var_matched) =
-        match resolve_provider_api_key(&provider.id, catalog, vault) {
+        match resolve_provider_api_key_via_host(host, &provider.id, catalog).await {
             Some((_, src, env_var)) => (true, src.to_string(), env_var),
             None => (!needs_api_key, "none".to_string(), None),
         };
@@ -154,12 +163,14 @@ pub fn build_model_dto(
     }
 }
 
-pub fn build_status_dto(deps: &LlmRouteDeps) -> LlmRouterStatusDto {
+pub async fn build_status_dto_via_host(
+    deps: &LlmRouteDeps,
+    host: &ScopedHostApi,
+) -> LlmRouterStatusDto {
     let (provider, model, intel) = deps
-        .slot
-        .inner
+        .active_meta
         .read()
-        .map(|g| (g.0.clone(), g.1.clone(), g.3))
+        .map(|g| g.clone())
         .unwrap_or_else(|_| ("local".into(), "echo".into(), false));
     let base_url = deps
         .active_base_url
@@ -168,7 +179,7 @@ pub fn build_status_dto(deps: &LlmRouteDeps) -> LlmRouterStatusDto {
         .unwrap_or_default();
     let catalog = deps.registry.snapshot();
     let sync = deps.registry.status();
-    let configured_providers = list_configured_providers(&catalog, deps.vault.as_deref());
+    let configured_providers = list_configured_providers_via_host(host, &catalog).await;
 
     let is_responses = provider == "openai_responses";
     let catalog_provider = catalog.provider(if is_responses {

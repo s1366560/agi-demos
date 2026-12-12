@@ -313,6 +313,7 @@ dependencies = [
  "agistack-runtime",
  "async-trait",
  "chrono",
+ "flate2",
  "futures",
  "serde",
  "serde_json",

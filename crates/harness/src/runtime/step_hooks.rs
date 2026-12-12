@@ -187,7 +187,9 @@ impl DynamicEventBusToolStepProvider {
                 }
             }
             let arc = Arc::new(eb);
-            composite = composite.with_provider(Arc::clone(&arc) as Arc<dyn ToolHost>);
+            composite = composite
+                .with_event_bus(bus.clone(), self.tool_principal.clone())
+                .with_provider(Arc::clone(&arc) as Arc<dyn ToolHost>);
             event_host_arc = Some(arc);
         }
 

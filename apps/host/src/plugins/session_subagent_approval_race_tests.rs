@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
@@ -26,10 +26,11 @@ use serde_json::{json, Value};
 use tokio::sync::Barrier;
 
 use super::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use super::llm_and_tools::SharedModelSlot;
+use super::llm_and_tools::LLM_PLUGIN_ID as LLM;
 use super::memory_observability::{MemoryGraphFactory, MEMORY_PLUGIN_ID};
 use super::plan_todo::{PlanTodoFactory, PLUGIN_ID as PLAN_TODO_PLUGIN_ID};
 use super::session_wire_fork_race_tests::{send_http, TestRig};
+use super::test_support::TestLlmCapabilityFactory;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn finding2_subagent_spawn_vs_delete_and_reclaim_plus_in_turn_spawn_no_deadlock() {
@@ -549,23 +550,15 @@ async fn defect8_tool_calls_prompt_assemble_and_distill_never_leak_to_default_ev
     std::fs::create_dir_all(&dir).unwrap();
     let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
     let model: Arc<dyn SurfaceModelPort> = Arc::new(ToolAndDistillModel(AtomicUsize::new(0)));
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".into(),
-            "mock".into(),
-            Arc::clone(&model),
-            false,
-        ))),
-    };
     let kernel = HostKernel::new("cloud");
     let harness = HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
         .with_event_bus(kernel.events().clone())
         .into_arc();
     let ptc = Arc::new(WasmtimePtcRuntime::new());
     let pm = PluginManager::new("cloud", &dir, kernel.clone(), ptc);
+    pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
     pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
         Arc::clone(&harness),
-        slot,
         "full_access".into(),
     )));
     pm.register_native_plugin(Arc::new(PlanTodoFactory::new(None)));
@@ -576,6 +569,7 @@ async fn defect8_tool_calls_prompt_assemble_and_distill_never_leak_to_default_ev
         None,
     )));
     let ids = [
+        LLM.into(),
         AGENT.into(),
         PLAN_TODO_PLUGIN_ID.into(),
         MEMORY_PLUGIN_ID.into(),

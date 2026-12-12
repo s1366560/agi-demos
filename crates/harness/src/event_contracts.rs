@@ -17,6 +17,7 @@ pub const TOPIC_AGENT_CMD_SEND: &str = "agent.command.send_message";
 pub const TOPIC_AGENT_CMD_STEER: &str = "agent.command.steer";
 pub const TOPIC_AGENT_CMD_CANCEL: &str = "agent.command.cancel";
 pub const TOPIC_AGENT_CMD_APPROVAL: &str = "agent.command.resolve_approval";
+pub const TOPIC_AGENT_CMD_APPROVALS_LIST: &str = "agent.command.approvals.list";
 pub const TOPIC_AGENT_CMD_AUTHORIZE: &str = "agent.command.authorize";
 pub const TOPIC_AGENT_PRE_STEP: &str = "agent.pre_step";
 pub const TOPIC_AGENT_AUDIT_RECORD: &str = "agent.audit.record";
@@ -55,6 +56,12 @@ pub const TOPIC_PLAN_MODE_SET: &str = "plan.mode.set";
 pub const TOPIC_PLAN_GET: &str = "plan.get";
 pub const TOPIC_SCHEDULE_FIRED: &str = "schedule.fired";
 
+pub const TOPIC_PTC_CALLBACK_PREFIX: &str = "ptc.callback.";
+
 pub fn tool_invoke_topic(tool_name: &str) -> String {
     format!("{TOPIC_TOOLS_INVOKE_PREFIX}{tool_name}")
+}
+
+pub fn ptc_callback_topic(id: &str) -> String {
+    format!("{TOPIC_PTC_CALLBACK_PREFIX}{id}")
 }

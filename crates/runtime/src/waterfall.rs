@@ -1,4 +1,4 @@
-//! True async `next()` Waterfall middleware pipeline and ordered SerialEvent bus.
+//! True async `next()` Waterfall middleware pipeline.
 //!
 //! Unlike flat pre/post hook lists, each middleware in a `Waterfall` owns the
 //! `next(input)` continuation: it can inspect or mutate input, short-circuit,

@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
 use agistack_core::agent::session::{
@@ -30,12 +30,13 @@ use serde_json::{json, Value};
 use tokio::sync::Barrier;
 
 use super::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use super::deliverables_team::{DeliverablesFactory, DELIVERABLES_PLUGIN_ID as DELIV};
-use super::llm_and_tools::SharedModelSlot;
+use super::deliverables::{DeliverablesFactory, DELIVERABLES_PLUGIN_ID as DELIV};
+use super::llm_and_tools::LLM_PLUGIN_ID as LLM;
 use super::memory_observability::{MemoryGraphFactory, MEMORY_PLUGIN_ID as MEMORY};
 use super::observability::{ObservabilityFactory, OBSERVABILITY_PLUGIN_ID as OBS};
 use super::orchestration::{OrchestrationFactory, PLUGIN_ID as ORCH};
 use super::plan_todo::{PlanTodoFactory, PLUGIN_ID as PLAN};
+use super::test_support::TestLlmCapabilityFactory;
 use super::SqliteScopedStorageAdapter;
 use crate::wiring::{SqliteAuditAdapter, SqliteScheduleAdapter, SqliteStateAdapter};
 
@@ -51,14 +52,6 @@ impl TestStack {
         let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
         let kernel = HostKernel::new("cloud");
         kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(sqlite.state())));
-        let slot = SharedModelSlot {
-            inner: Arc::new(RwLock::new((
-                "local".into(),
-                "mock".into(),
-                Arc::clone(&model),
-                false,
-            ))),
-        };
         let harness =
             HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
                 .with_event_bus(kernel.events().clone())
@@ -80,9 +73,9 @@ impl TestStack {
         let orch_jobs = orch.jobs();
 
         // Production registration order: PlanTodo -> Orchestration -> Deliverables.
+        pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
         pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
             Arc::clone(&harness),
-            slot,
             "full_access".into(),
         )));
         pm.register_native_plugin(Arc::new(PlanTodoFactory::new(Some(Arc::clone(&st) as _))));
@@ -99,7 +92,7 @@ impl TestStack {
         )));
         pm.register_native_plugin(Arc::new(ObservabilityFactory));
 
-        pm.bootstrap_all(&[AGENT, PLAN, ORCH, DELIV, MEMORY, OBS].map(str::to_string))
+        pm.bootstrap_all(&[LLM, AGENT, PLAN, ORCH, DELIV, MEMORY, OBS].map(str::to_string))
             .await;
         Self {
             kernel,

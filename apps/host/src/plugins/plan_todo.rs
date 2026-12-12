@@ -21,9 +21,9 @@ use agistack_harness::{
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, EventPublishSpec,
-    EventSubscribeSpec, PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind,
-    PluginUiRenderer, PluginUiSlotSpec, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
-    ZeroPrivilegePlugin,
+    EventSubscribeSpec, PluginDependencySpec, PluginHttpResponse, PluginManifestV2,
+    PluginRouteSpec, PluginRuntimeKind, PluginUiRenderer, PluginUiSlotSpec, RouteAuthMode,
+    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -66,6 +66,11 @@ impl PlanTodoPlugin {
             format!("tool:{TODO_READ_TOOL}"),
             format!("tool:{TODO_WRITE_TOOL}"),
         ];
+        m.dependencies = vec![PluginDependencySpec {
+            target: "capability:agent-runtime".into(),
+            version_range: None,
+            optional: false,
+        }];
         m.permissions.required = vec![
             format!("event:intercept:{TOPIC_PROMPT_ASSEMBLE}"),
             format!("event:intercept:{TOPIC_TOOLS_CATALOG}"),

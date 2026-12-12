@@ -13,6 +13,7 @@ agistack-ptc-wasm = { path = "../ptc-wasm" }
 agistack-runtime = { path = "../runtime" }
 async-trait.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true

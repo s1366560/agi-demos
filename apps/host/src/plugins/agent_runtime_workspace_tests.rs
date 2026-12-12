@@ -6,20 +6,19 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
 use agistack_core::agent::session::{
     ContentBlock, DerivedModelMessage, EpochHeader, SessionEventPayload, StopReason, ToolCallSpec,
 };
 use agistack_core::ports::CoreResult;
+use agistack_core::SandboxMode;
 use agistack_harness::event_contracts::TOPIC_WORKSPACE_SWITCHED;
 use agistack_harness::{HarnessConfig, HarnessRuntime, PermissionPreset};
 use agistack_runtime::{EventEnvelope, HostKernel, PluginHttpRequest, PrincipalContext};
 use agistack_storage_sqlite::SqliteStore;
-use agistack_tools_builtin::{
-    BuiltinToolsHost, LocalFileSystemAdapter, DEFAULT_DOCKER_SANDBOX_IMAGE,
-};
+use agistack_tools_builtin::{LocalFileSystemAdapter, DEFAULT_DOCKER_SANDBOX_IMAGE};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
@@ -28,7 +27,7 @@ use crate::plugins::agent_runtime::{AgentRuntimePlugin, AGENT_RUNTIME_PLUGIN_ID}
 use crate::plugins::dev_workspace_auth::{
     authorize_workspace_root_for_execution_with_env, validate_session_workspace_root_http_with_env,
 };
-use crate::plugins::llm_and_tools::SharedModelSlot;
+use crate::plugins::test_support::TestLlmCapabilityFactory;
 use crate::plugins::tools_workspace::WorkspaceToolsPlugin;
 
 struct ScriptedModel {
@@ -207,14 +206,14 @@ async fn http_workspace_root_hardening_rejects_symlinks_allowlist_and_cloud_esca
     let harness = HarnessRuntime::new(cfg, sessions, Arc::clone(&model))
         .with_event_bus(kernel.events().clone())
         .into_arc();
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new(("local".into(), "echo".into(), model, false))),
-    };
+    kernel
+        .mount_plugin(TestLlmCapabilityFactory::passthrough().build(), None, None)
+        .await
+        .unwrap();
     kernel
         .mount_plugin(
             Arc::new(AgentRuntimePlugin::new(
                 Arc::clone(&harness),
-                slot,
                 "full_access".into(),
             )),
             None,
@@ -350,12 +349,12 @@ async fn fs_observation_policy_closes_file_existence_oracle_even_on_preseeded_un
             let sessions: Arc<dyn agistack_core::agent::session::SessionPersistencePort> =
                 Arc::new(sqlite.sessions());
             let kernel = HostKernel::new(if is_cloud { "cloud" } else { "desktop" });
-            let tools = Arc::new(BuiltinToolsHost::new(&ws_default, "default"));
             kernel
                 .mount_plugin(
-                    Arc::new(WorkspaceToolsPlugin::new(
-                        Arc::clone(&tools),
+                    Arc::new(WorkspaceToolsPlugin::from_config(
+                        ws_default.clone(),
                         "local".into(),
+                        SandboxMode::WorkspaceWrite,
                         false,
                         30_000,
                         DEFAULT_DOCKER_SANDBOX_IMAGE.into(),
@@ -508,12 +507,12 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
     let sessions: Arc<dyn agistack_core::agent::session::SessionPersistencePort> =
         Arc::new(sqlite.sessions());
     let kernel = HostKernel::new("desktop");
-    let tools = Arc::new(BuiltinToolsHost::new(&ws1, "default"));
     kernel
         .mount_plugin(
-            Arc::new(WorkspaceToolsPlugin::new(
-                Arc::clone(&tools),
+            Arc::new(WorkspaceToolsPlugin::from_config(
+                ws1.clone(),
                 "local".into(),
+                SandboxMode::WorkspaceWrite,
                 false,
                 30_000,
                 DEFAULT_DOCKER_SANDBOX_IMAGE.into(),
@@ -581,19 +580,14 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
         .with_fs_factory(Arc::new(|ws| Arc::new(LocalFileSystemAdapter::new(ws))))
         .into_arc();
 
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".into(),
-            "scripted".into(),
-            model,
-            false,
-        ))),
-    };
+    kernel
+        .mount_plugin(TestLlmCapabilityFactory::passthrough().build(), None, None)
+        .await
+        .unwrap();
     kernel
         .mount_plugin(
             Arc::new(AgentRuntimePlugin::new(
                 Arc::clone(&harness),
-                slot,
                 "full_access".into(),
             )),
             None,

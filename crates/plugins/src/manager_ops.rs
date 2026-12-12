@@ -7,12 +7,15 @@ use agistack_runtime::{FiberState, PluginManifestV2};
 use chrono::Utc;
 use serde_json::json;
 
+use crate::archive::extract_archive_safe;
 use crate::builtin_catalog::find_curated_plugin;
 use crate::diagnostics::{check_dir_writable, IndexHealthCheck, PluginDiagnosticsReport};
 use crate::fiber_bridge::PluginInspectResult;
 use crate::log_store::{PluginLogEntry, PluginLogQuery};
 use crate::manager::PluginManager;
-use crate::manager_install::resolve_local_path;
+use crate::manager_install::{
+    read_local_archive_bounded, resolve_local_source, LocalPluginSource, TempDirCleanup,
+};
 use crate::manifest::{
     current_host_platform, load_package_manifest, parse_manifest_value, verify_package_entries,
     CompatibilityExemption, AGISTACK_PLUGIN_API_VERSION,
@@ -36,7 +39,12 @@ impl PluginManager {
             .ok()
             .and_then(|g| g.get(trimmed).cloned())
         {
-            let entry_check = verify_package_entries(&pkg.dir, &pkg.manifest);
+            let mut entry_check = verify_package_entries(&pkg.dir, &pkg.manifest);
+            if entry_check.is_ok() {
+                entry_check = self
+                    .validate_package_js_syntax(&pkg.dir, &pkg.manifest)
+                    .await;
+            }
             return Ok(self.inspect_from_manifest(
                 &pkg.manifest,
                 pkg.readme,
@@ -63,19 +71,59 @@ impl PluginManager {
             ));
         }
 
-        // 3. Check local filesystem path (`file:/path` or existing directory).
-        if let Some(local_path) = resolve_local_path(trimmed) {
-            let manifest = load_package_manifest(&local_path)?;
-            let entry_check = verify_package_entries(&local_path, &manifest);
-            let readme = read_package_readme(&local_path);
-            let inst_v = self.manifest_for(&manifest.id).map(|m| m.version);
-            return Ok(self.inspect_from_manifest(
-                &manifest,
-                readme,
-                entry_check,
-                inst_v.is_some(),
-                inst_v,
-            ));
+        // 3. Check local filesystem path (`file:/path`, existing directory, or local archive).
+        if let Some(local_src) = resolve_local_source(trimmed)? {
+            match local_src {
+                LocalPluginSource::Directory(local_path) => {
+                    let manifest = load_package_manifest(&local_path)?;
+                    let mut entry_check = verify_package_entries(&local_path, &manifest);
+                    if entry_check.is_ok() {
+                        entry_check = self
+                            .validate_package_js_syntax(&local_path, &manifest)
+                            .await;
+                    }
+                    let readme = read_package_readme(&local_path);
+                    let inst_v = self.manifest_for(&manifest.id).map(|m| m.version);
+                    return Ok(self.inspect_from_manifest(
+                        &manifest,
+                        readme,
+                        entry_check,
+                        inst_v.is_some(),
+                        inst_v,
+                    ));
+                }
+                LocalPluginSource::Archive(archive_path) => {
+                    let inspect_dir = self
+                        .profile_dir
+                        .join("staging")
+                        .join(format!("inspect-{}", uuid::Uuid::new_v4().simple()));
+                    let _inspect_guard = TempDirCleanup::new(inspect_dir.clone());
+                    let path_for_read = archive_path.clone();
+                    let target_for_extract = inspect_dir.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let bytes = read_local_archive_bounded(&path_for_read)?;
+                        extract_archive_safe(&bytes, &target_for_extract)
+                    })
+                    .await
+                    .map_err(|e| format!("local archive inspect task failed: {e}"))??;
+                    let manifest = load_package_manifest(&inspect_dir)?;
+                    let mut entry_check = verify_package_entries(&inspect_dir, &manifest);
+                    if entry_check.is_ok() {
+                        entry_check = self
+                            .validate_package_js_syntax(&inspect_dir, &manifest)
+                            .await;
+                    }
+                    let readme = read_package_readme(&inspect_dir);
+                    let inst_v = self.manifest_for(&manifest.id).map(|m| m.version);
+                    return Ok(self.inspect_from_manifest(
+                        &manifest,
+                        readme,
+                        entry_check,
+                        inst_v.is_some(),
+                        inst_v,
+                    ));
+                }
+            }
         }
 
         // 4. Check official curated catalog.

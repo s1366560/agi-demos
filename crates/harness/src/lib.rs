@@ -2,6 +2,7 @@
 //! `--profile cloud`, `--profile desktop`, `--profile headless`, and `--profile acp`.
 
 pub mod acp;
+pub mod acp_bus;
 pub mod attachments;
 pub mod audit_log;
 pub mod composite_tools;

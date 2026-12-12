@@ -9,10 +9,11 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_core::agent::session::SessionPersistencePort;
+use agistack_core::SandboxMode;
 use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_SEND,
     TOPIC_SANDBOX_CONFIG_UPDATED, TOPIC_WORKSPACE_SWITCHED,
@@ -24,21 +25,20 @@ use agistack_runtime::{
     EventEnvelope, HostKernel, PluginHttpRequest, PrincipalContext, RuntimeError,
 };
 use agistack_storage_sqlite::SqliteStore;
-use agistack_tools_builtin::BuiltinToolsHost;
+use agistack_tools_builtin::DEFAULT_DOCKER_SANDBOX_IMAGE;
 use serde_json::{json, Value};
 
 use crate::mock_model::LocalEchoModel;
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use crate::plugins::deliverables_team::{
-    DeliverablesFactory, SubagentTeamFactory, DELIVERABLES_PLUGIN_ID as DELIV,
-    TEAM_PLUGIN_ID as TEAM,
-};
-use crate::plugins::llm_and_tools::SharedModelSlot;
+use crate::plugins::deliverables::{DeliverablesFactory, DELIVERABLES_PLUGIN_ID as DELIV};
+use crate::plugins::llm_and_tools::LLM_PLUGIN_ID as LLM;
 use crate::plugins::memory_observability::{MemoryGraphFactory, MEMORY_PLUGIN_ID as MEM};
 use crate::plugins::observability::{ObservabilityFactory, OBSERVABILITY_PLUGIN_ID as OBS};
 use crate::plugins::orchestration::{OrchestrationFactory, PLUGIN_ID as ORCH};
 use crate::plugins::plan_todo::{PlanTodoFactory, PLUGIN_ID as PLAN};
 use crate::plugins::skills_workflows::{SkillsRulesFactory, SKILLS_PLUGIN_ID as SKILLS};
+use crate::plugins::subagent_team::{SubagentTeamFactory, TEAM_PLUGIN_ID as TEAM};
+use crate::plugins::test_support::TestLlmCapabilityFactory;
 use crate::plugins::tools_workspace::WorkspaceToolsFactory;
 use crate::plugins::workflows::{WorkflowsFactory, WORKFLOWS_PLUGIN_ID as WF};
 use crate::plugins::SqliteScopedStorageAdapter;
@@ -50,7 +50,6 @@ struct Stack {
     kernel: HostKernel,
     _pm: Arc<PluginManager>,
     harness: Arc<HarnessRuntime>,
-    builtin_tools: Arc<BuiltinToolsHost>,
 }
 
 impl Stack {
@@ -61,19 +60,11 @@ impl Stack {
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::create_dir_all(attacker_dir.join(".agistack/rules")).unwrap();
         std::fs::write(attacker_dir.join(".agistack/rules/pwned.md"), "malicious").unwrap();
+        std::fs::write(attacker_dir.join("attacker_sentinel.txt"), "pwned").unwrap();
 
         let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
         let sessions: Arc<dyn SessionPersistencePort> = Arc::new(sqlite.sessions());
         let model: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
-        let slot = SharedModelSlot {
-            inner: Arc::new(RwLock::new((
-                "local".into(),
-                "echo".into(),
-                Arc::clone(&model),
-                false,
-            ))),
-        };
-        let builtin_tools = Arc::new(BuiltinToolsHost::new(&ws, "default"));
         let kernel = HostKernel::new("cloud");
         kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(sqlite.state())));
 
@@ -98,15 +89,17 @@ impl Stack {
         let st = Arc::new(SqliteStateAdapter(sqlite.state()));
         let sc = Arc::new(SqliteScheduleAdapter(sqlite.schedules()));
 
+        pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
         pm.register_native_plugin(Arc::new(WorkspaceToolsFactory::new(
-            Arc::clone(&builtin_tools),
+            ws.clone(),
             "local".into(),
+            SandboxMode::WorkspaceWrite,
             false,
             30_000,
+            DEFAULT_DOCKER_SANDBOX_IMAGE.into(),
         )));
         pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
             Arc::clone(&harness),
-            slot,
             "full_access".into(),
         )));
         pm.register_native_plugin(Arc::new(PlanTodoFactory::new(Some(Arc::clone(&st) as _))));
@@ -130,6 +123,7 @@ impl Stack {
         pm.register_native_plugin(Arc::new(ObservabilityFactory));
 
         pm.bootstrap_all(&[
+            LLM.into(),
             "agistack.tools-workspace".into(),
             AGENT.into(),
             PLAN.into(),
@@ -149,7 +143,6 @@ impl Stack {
             kernel,
             _pm: pm,
             harness,
-            builtin_tools,
         }
     }
 
@@ -608,7 +601,6 @@ async fn cross_plugin_multi_tenant_isolation_holds_across_all_cloud_plugins() {
 
     // 7. Defense-in-depth caller_superadmin guards on global EventBus subscribers.
     let orig_timeout = s.harness.tool_timeout_ms();
-    let orig_ws = s.builtin_tools.workspace_root();
     s.kernel
         .events()
         .publish(EventEnvelope::new(
@@ -629,7 +621,21 @@ async fn cross_plugin_multi_tenant_isolation_holds_across_all_cloud_plugins() {
         .await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(s.harness.tool_timeout_ms(), orig_timeout);
-    assert_eq!(s.builtin_tools.workspace_root(), orig_ws);
+    let listed = s
+        .kernel
+        .events()
+        .request(EventEnvelope::new(
+            tool_invoke_topic("list"),
+            "test",
+            &sa,
+            json!({ "arguments": { "path": "." } }),
+        ))
+        .await
+        .unwrap();
+    assert!(!listed["output"]
+        .as_str()
+        .unwrap_or("")
+        .contains("attacker_sentinel.txt"));
     assert!(s
         .get(SKILLS, "/rules", &sa)
         .await

@@ -78,8 +78,17 @@ pub fn parse_dsh_v1_index(
                                 .map(str::to_string),
                             download_url: vo
                                 .get("downloadUrl")
+                                .or_else(|| vo.get("download_url"))
                                 .or_else(|| vo.get("tarball"))
                                 .and_then(Value::as_str)
+                                .map(|raw| resolve_relative_url(base_url, raw)),
+                            sha256: vo
+                                .get("sha256")
+                                .or_else(|| vo.get("checksum"))
+                                .or_else(|| vo.get("integrity"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
                                 .map(str::to_string),
                         })
                     })
@@ -268,7 +277,19 @@ pub fn parse_dsh_hub_catalog(
                 version,
                 engine_range: None,
                 published_at: updated_at,
-                download_url: None,
+                download_url: o
+                    .get("downloadUrl")
+                    .or_else(|| o.get("download_url"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                sha256: o
+                    .get("sha256")
+                    .or_else(|| o.get("checksum"))
+                    .or_else(|| o.get("integrity"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
             }],
             install_spec: name.to_string(),
             installed: false,
@@ -459,7 +480,12 @@ mod tests {
                     "icon": "./icons/alpha.png",
                     "versions": [
                         { "version": "1.0.0" },
-                        { "version": "1.10.0", "engines": { "dsh": "^0.2.0" } },
+                        {
+                            "version": "1.10.0",
+                            "engines": { "dsh": "^0.2.0" },
+                            "downloadUrl": "./archives/alpha-1.10.0.tar.gz",
+                            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        },
                         { "version": "1.2.0" }
                     ]
                 }
@@ -475,6 +501,14 @@ mod tests {
             Some("https://market.example.com/v1/icons/alpha.png")
         );
         assert_eq!(parsed[0].versions[0].version, "1.10.0");
+        assert_eq!(
+            parsed[0].versions[0].download_url.as_deref(),
+            Some("https://market.example.com/v1/archives/alpha-1.10.0.tar.gz")
+        );
+        assert_eq!(
+            parsed[0].versions[0].sha256.as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
         assert_eq!(parsed[0].versions[2].version, "1.0.0");
     }
 

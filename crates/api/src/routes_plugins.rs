@@ -48,7 +48,10 @@ pub fn plugin_api_routes() -> Router<ApiState> {
         .route("/plugins/logs", get(query_logs).delete(clear_logs))
         .route("/plugins/diagnostics", get(get_diagnostics))
         .route("/plugins/{id}/toggle", post(toggle_plugin))
-        .route("/plugins/{id}/config", put(update_plugin_config))
+        .route(
+            "/plugins/{id}/config",
+            get(get_plugin_config).put(update_plugin_config),
+        )
         .route("/plugins/{id}/permissions", put(update_plugin_permissions))
         .route("/plugins/{id}/assets/{*path}", get(serve_plugin_asset))
         .route("/plugins/{id}/update", post(update_plugin))
@@ -177,6 +180,26 @@ async fn toggle_plugin(
     Ok(Json(res.into()))
 }
 
+async fn get_plugin_config(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    let cfg = state
+        .plugin_manager
+        .get_plugin_config(&id)
+        .await
+        .map_err(|msg| {
+            if msg.contains("not found") {
+                (StatusCode::NOT_FOUND, Json(json!({ "error": msg })))
+            } else {
+                bad_request(msg)
+            }
+        })?;
+    Ok(Json(cfg))
+}
+
 async fn update_plugin_config(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
@@ -187,6 +210,7 @@ async fn update_plugin_config(
     let res = state
         .plugin_manager
         .update_plugin_config(&id, req.config)
+        .await
         .map_err(bad_request)?;
     Ok(Json(res.into()))
 }

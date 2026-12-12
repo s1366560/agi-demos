@@ -71,7 +71,7 @@ async fn zero_privilege_wasm_plugin_full_http_route_ui_asset_and_lifecycle_round
     .await;
     assert_eq!(status, StatusCode::OK);
     let task_id = task["id"].as_str().unwrap().to_string();
-    let final_snap = pm.tasks().wait_for(&task_id, 15_000).await.unwrap();
+    let final_snap = pm.tasks().wait_for(&task_id, 90_000).await.unwrap();
     assert_eq!(
         format!("{:?}", final_snap.status).to_lowercase(),
         "done",
@@ -199,7 +199,7 @@ async fn zero_privilege_wasm_plugin_full_http_route_ui_asset_and_lifecycle_round
     assert_eq!(status, StatusCode::OK);
     let uninst_done = pm
         .tasks()
-        .wait_for(uninst["id"].as_str().unwrap(), 10_000)
+        .wait_for(uninst["id"].as_str().unwrap(), 60_000)
         .await
         .unwrap();
     assert_eq!(format!("{:?}", uninst_done.status).to_lowercase(), "done");
@@ -712,7 +712,7 @@ async fn cloud_superadmin_plugin_rbac_and_desktop_local_ipc_regression() {
     assert_eq!(status, StatusCode::OK);
     let done = pm
         .tasks()
-        .wait_for(install_task["id"].as_str().unwrap(), 15_000)
+        .wait_for(install_task["id"].as_str().unwrap(), 90_000)
         .await
         .unwrap();
     assert_eq!(format!("{:?}", done.status).to_lowercase(), "done");

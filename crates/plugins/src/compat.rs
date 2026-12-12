@@ -377,10 +377,15 @@ impl ProfilePatchFile {
     }
 
     pub fn config_for(&self, plugin_id: &str, default_config: &Value) -> Value {
-        self.plugins
-            .get(plugin_id)
-            .and_then(|o| o.config.clone())
-            .unwrap_or_else(|| default_config.clone())
+        match self.plugins.get(plugin_id).and_then(|o| o.config.as_ref()) {
+            Some(saved) if default_config.is_object() && saved.is_object() => {
+                let mut merged = default_config.clone();
+                agistack_runtime::merge_json_overlay(&mut merged, saved);
+                merged
+            }
+            Some(saved) => saved.clone(),
+            None => default_config.clone(),
+        }
     }
 
     pub fn set_granted_permissions(

@@ -7,10 +7,11 @@ use agistack_api::contracts::{format_turn_end_reason, ServerWireFrame, SessionSn
 use agistack_core::agent::subagent::SubagentMode;
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_AUDIT_RECORD, TOPIC_AGENT_CMD_APPROVAL,
-    TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND,
-    TOPIC_AGENT_CMD_SNAPSHOT, TOPIC_AGENT_CMD_STEER, TOPIC_AGENT_SESSION_DISTILL,
-    TOPIC_AGENT_SESSION_EVENTS, TOPIC_AGENT_SUBAGENT_CANCEL, TOPIC_AGENT_SUBAGENT_LIST,
-    TOPIC_AGENT_SUBAGENT_SPAWN, TOPIC_AGENT_SUBAGENT_WAIT, TOPIC_AGENT_TELEMETRY_SUMMARY,
+    TOPIC_AGENT_CMD_APPROVALS_LIST, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_CANCEL,
+    TOPIC_AGENT_CMD_SEND, TOPIC_AGENT_CMD_SNAPSHOT, TOPIC_AGENT_CMD_STEER,
+    TOPIC_AGENT_SESSION_DISTILL, TOPIC_AGENT_SESSION_EVENTS, TOPIC_AGENT_SUBAGENT_CANCEL,
+    TOPIC_AGENT_SUBAGENT_LIST, TOPIC_AGENT_SUBAGENT_SPAWN, TOPIC_AGENT_SUBAGENT_WAIT,
+    TOPIC_AGENT_TELEMETRY_SUMMARY,
 };
 use agistack_harness::{AuditRecordInput, SubagentSpawnRequest};
 use agistack_runtime::{RuntimeError, RuntimeResult, ScopedHostApi};
@@ -271,6 +272,27 @@ impl AgentRuntimePlugin {
                             "reason": format_turn_end_reason(res.reason),
                             "final_text": res.final_text,
                         }))
+                    })
+                }),
+            )?;
+        }
+        {
+            let h = Arc::clone(&self.harness);
+            host.events_handle(
+                TOPIC_AGENT_CMD_APPROVALS_LIST,
+                Arc::new(move |env| {
+                    let rt = Arc::clone(&h);
+                    Box::pin(async move {
+                        let sid = env
+                            .payload
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        authorize_existing_session(&rt, sid, &env.tenant_id, env.caller_superadmin)
+                            .await
+                            .map_err(|e| e.into_runtime_error())?;
+                        let approvals = rt.list_pending_approvals(sid);
+                        Ok(json!({ "session_id": sid, "approvals": approvals }))
                     })
                 }),
             )?;

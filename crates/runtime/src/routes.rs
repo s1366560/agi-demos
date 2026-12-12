@@ -113,7 +113,7 @@ pub struct RegisteredRouteInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Segment {
+pub(crate) enum Segment {
     Static(String),
     Param(String),
     Wildcard(String),
@@ -269,7 +269,7 @@ impl HostRouteRegistry {
     }
 }
 
-fn normalize_relative_path(raw: &str) -> RuntimeResult<String> {
+pub(crate) fn normalize_relative_path(raw: &str) -> RuntimeResult<String> {
     let trimmed = raw.trim();
     if !trimmed.starts_with('/') || trimmed.contains("..") {
         return Err(RuntimeError::Other(format!(
@@ -283,7 +283,7 @@ fn normalize_relative_path(raw: &str) -> RuntimeResult<String> {
     }
 }
 
-fn parse_template(path: &str) -> RuntimeResult<Vec<Segment>> {
+pub(crate) fn parse_template(path: &str) -> RuntimeResult<Vec<Segment>> {
     let mut out = Vec::new();
     for part in path.split('/').filter(|s| !s.is_empty()) {
         if let Some(inner) = part.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
@@ -299,11 +299,11 @@ fn parse_template(path: &str) -> RuntimeResult<Vec<Segment>> {
     Ok(out)
 }
 
-fn split_request_path(path: &str) -> Vec<&str> {
+pub(crate) fn split_request_path(path: &str) -> Vec<&str> {
     path.split('/').filter(|s| !s.is_empty()).collect()
 }
 
-fn route_specificity_key(segments: &[Segment]) -> (u8, usize) {
+pub(crate) fn route_specificity_key(segments: &[Segment]) -> (u8, usize) {
     let mut wildcard_rank = 0u8;
     let mut param_count = 0usize;
     for seg in segments {
@@ -319,7 +319,10 @@ fn route_specificity_key(segments: &[Segment]) -> (u8, usize) {
     (wildcard_rank, param_count)
 }
 
-fn match_segments(template: &[Segment], req: &[&str]) -> Option<BTreeMap<String, String>> {
+pub(crate) fn match_segments(
+    template: &[Segment],
+    req: &[&str],
+) -> Option<BTreeMap<String, String>> {
     let mut params = BTreeMap::new();
     let mut i = 0;
     while i < template.len() {

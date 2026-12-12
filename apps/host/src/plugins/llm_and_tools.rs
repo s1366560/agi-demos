@@ -1,8 +1,11 @@
 //! Zero-privilege `agistack.llm-router` plugin.
+//!
+//! Uses strictly `ScopedHostApi::secret_{get,set,delete}` and `ScopedHostApi::model_bind`
+//! (zero direct `ApplicationCredentialVault` or `SharedModelSlot` backdoors).
 
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
-use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_harness::event_contracts::TOPIC_LLM_REBIND;
 use agistack_llm::{
     models_dev::current_time_ms, ImageBlobResolver, ModelsDevRegistry, DEFAULT_MODELS_DEV_BASE_URL,
@@ -13,36 +16,24 @@ use agistack_runtime::{
     PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeResult, ScopedHostApi,
     ZeroPrivilegePlugin,
 };
-use agistack_vault_auth::ApplicationCredentialVault;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use crate::mock_model::LocalEchoModel;
 use crate::plugins::llm_catalog_routes::{
     register_llm_routes, LlmRouteDeps, ACTIVE_BINDING_STORAGE_KEY,
 };
-use crate::wiring::{
-    build_model_from_settings_with_catalog, llm_allow_loopback_for_profile, ModelBuildContext,
+use crate::plugins::llm_secrets::{
+    build_model_from_settings_via_host, provider_secret_key, HostModelBuildContext,
+    LLM_SECRET_TENANT,
 };
+use crate::plugins::model_handle::BoundModelHandle;
+use crate::wiring::llm_allow_loopback_for_profile;
 
 pub const LLM_PLUGIN_ID: &str = "agistack.llm-router";
 
-pub type ModelBinding = (String, String, Arc<dyn SurfaceModelPort>, bool);
-
-/// Shared hot-swappable model cell written by `agistack.llm-router` and read via
-/// `llm.model.rebound` notifications.
-#[derive(Clone)]
-pub struct SharedModelSlot {
-    pub inner: Arc<RwLock<ModelBinding>>,
-}
-
-// ---------------------------------------------------------------------------
-// 1. agistack.llm-router
-// ---------------------------------------------------------------------------
-
 pub struct LlmRouterPlugin {
-    model_slot: SharedModelSlot,
     models_registry: Arc<ModelsDevRegistry>,
-    vault: Option<Arc<ApplicationCredentialVault>>,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
     default_provider: String,
     default_model: String,
@@ -51,18 +42,14 @@ pub struct LlmRouterPlugin {
 
 impl LlmRouterPlugin {
     pub fn new(
-        model_slot: SharedModelSlot,
         models_registry: Arc<ModelsDevRegistry>,
-        vault: Option<Arc<ApplicationCredentialVault>>,
         image_resolver: Option<Arc<dyn ImageBlobResolver>>,
         default_provider: String,
         default_model: String,
         default_base_url: String,
     ) -> Self {
         Self {
-            model_slot,
             models_registry,
-            vault,
             image_resolver,
             default_provider,
             default_model,
@@ -84,6 +71,7 @@ impl LlmRouterPlugin {
         m.provides = vec!["capability:llm".into()];
         m.permissions.required = vec![
             format!("event:publish:{TOPIC_LLM_REBIND}"),
+            "llm:bind".into(),
             "route:register:/status".into(),
             "route:register:/test".into(),
             "route:register:/catalog".into(),
@@ -259,9 +247,16 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         let allow_loopback = llm_allow_loopback_for_profile(host.runtime_profile());
+        let active_meta = Arc::new(RwLock::new((
+            self.default_provider.clone(),
+            self.default_model.clone(),
+            self.default_provider != "local",
+        )));
         let active_base_url = Arc::new(RwLock::new(self.default_base_url.clone()));
+        let rebind_gen = Arc::new(AtomicU64::new(1));
+        let committed_gen = Arc::new(AtomicU64::new(1));
+        let rebind_commit_lock = Arc::new(Mutex::new(()));
 
-        // Apply custom catalog_url if stored in settings (validated against NetGuard policy).
         let initial_settings = host.settings_get();
         if let Some(url) = initial_settings.get("catalog_url").and_then(Value::as_str) {
             if !url.trim().is_empty() {
@@ -275,62 +270,87 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             }
         }
 
-        // Restore persisted active binding (from KV storage or plugin settings) on startup.
+        // Restore active binding from KV storage or settings and bind via `host.model_bind`.
         let stored_binding = host
             .storage_get("default", ACTIVE_BINDING_STORAGE_KEY)
             .await
             .ok()
             .flatten();
         let boot_cfg = stored_binding.as_ref().unwrap_or(&initial_settings);
-        if let Some(prov) = boot_cfg
+        let boot_provider = boot_cfg
             .get("provider")
             .and_then(Value::as_str)
-            .filter(|p| !p.trim().is_empty() && *p != "local")
-        {
-            let mdl = boot_cfg.get("model").and_then(Value::as_str).unwrap_or("");
-            let base = boot_cfg
-                .get("base_url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let already_bound = stored_binding.is_none()
-                && self
-                    .model_slot
-                    .inner
-                    .read()
-                    .is_ok_and(|g| g.0 == prov && g.1 == mdl)
-                && self.default_base_url.trim() == base;
-            if !already_bound {
-                let catalog = self.models_registry.snapshot();
-                if let Ok((p, m, port, intel)) = build_model_from_settings_with_catalog(
-                    prov,
-                    mdl,
-                    Some(base),
-                    None,
-                    ModelBuildContext {
-                        vault: self.vault.as_deref(),
-                        image_resolver: self.image_resolver.clone(),
-                        audit_log: None,
-                        catalog: &catalog,
-                        allow_loopback,
-                    },
-                ) {
-                    if let Ok(mut g) = self.model_slot.inner.write() {
-                        *g = (p.clone(), m.clone(), port, intel);
-                    }
-                    if let Ok(mut g) = active_base_url.write() {
-                        *g = base.to_string();
-                    }
-                    let _ = host
-                        .events_publish(
-                            &PrincipalContext::system(),
-                            TOPIC_LLM_REBIND,
-                            json!({ "provider": p, "model": m, "llm_intelligence": intel }),
-                        )
-                        .await;
-                }
-            }
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.default_provider);
+        let boot_model = boot_cfg
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or(&self.default_model);
+        let boot_base = boot_cfg
+            .get("base_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or(&self.default_base_url);
+        let boot_api_key = boot_cfg.get("api_key").and_then(Value::as_str);
+
+        let catalog = self.models_registry.snapshot();
+        let (p, m, port, intel) = build_model_from_settings_via_host(
+            boot_provider,
+            boot_model,
+            Some(boot_base),
+            boot_api_key,
+            HostModelBuildContext {
+                host,
+                image_resolver: self.image_resolver.clone(),
+                catalog: &catalog,
+                allow_loopback,
+            },
+        )
+        .await
+        .unwrap_or_else(|_| {
+            (
+                "local".into(),
+                "echo".into(),
+                Arc::new(LocalEchoModel),
+                false,
+            )
+        });
+
+        let context_limit = catalog
+            .provider(&p)
+            .and_then(|prov| prov.models.get(&m))
+            .map(|meta| meta.context_limit())
+            .filter(|&n| n > 0);
+        host.model_bind(
+            p.clone(),
+            m.clone(),
+            intel,
+            context_limit.map(|n| n as usize),
+            Arc::new(BoundModelHandle(port)),
+        )?;
+        if let Ok(mut g) = active_meta.write() {
+            *g = (p.clone(), m.clone(), intel);
         }
+        if let Ok(mut g) = active_base_url.write() {
+            *g = if matches!(p.as_str(), "local" | "auto") {
+                String::new()
+            } else {
+                boot_base.to_string()
+            };
+        }
+        let _ = host
+            .events_publish(
+                &PrincipalContext::system(),
+                TOPIC_LLM_REBIND,
+                json!({
+                    "provider": p,
+                    "model": m,
+                    "llm_intelligence": intel,
+                    "context_limit": context_limit,
+                }),
+            )
+            .await;
 
         // Background non-blocking refresh from models.dev when stale and online.
         let auto_sync = initial_settings
@@ -362,10 +382,19 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             host.on_dispose_sync(move || handle.abort());
         }
 
-        let slot = self.model_slot.clone();
+        let dispose_gen = Arc::clone(&rebind_gen);
+        let dispose_lock = Arc::clone(&rebind_commit_lock);
+        host.on_dispose_sync(move || {
+            let _guard = dispose_lock.lock().unwrap_or_else(|e| e.into_inner());
+            dispose_gen.fetch_add(1, Ordering::AcqRel);
+        });
+
+        let meta_cb = Arc::clone(&active_meta);
         let active_base_cb = Arc::clone(&active_base_url);
+        let rebind_gen_cb = Arc::clone(&rebind_gen);
+        let committed_gen_cb = Arc::clone(&committed_gen);
+        let commit_lock_cb = Arc::clone(&rebind_commit_lock);
         let registry_cb = Arc::clone(&self.models_registry);
-        let vault = self.vault.clone();
         let resolver = self.image_resolver.clone();
         let host_for_cb = host.clone();
 
@@ -384,54 +413,126 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             let provider = val
                 .get("provider")
                 .and_then(Value::as_str)
-                .unwrap_or("local");
-            let base_url = val.get("base_url").and_then(Value::as_str);
-            let model = val.get("model").and_then(Value::as_str).unwrap_or("");
-            let api_key = val.get("api_key").and_then(Value::as_str);
-            let has_fresh_key = api_key
+                .unwrap_or("local")
+                .to_string();
+            let base_url = val
+                .get("base_url")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let model = val
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let api_key = val
+                .get("api_key")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let fresh_key = api_key
+                .as_deref()
                 .map(str::trim)
-                .is_some_and(|k| !k.is_empty() && k != "[REDACTED]");
+                .filter(|k| !k.is_empty() && *k != "[REDACTED]")
+                .map(str::to_string);
+            let has_fresh_key = fresh_key.is_some();
 
-            // Skip redundant rebind if triggered internally after POST /configure already bound it.
-            let unchanged = !has_fresh_key
-                && slot
-                    .inner
+            let in_flight =
+                rebind_gen_cb.load(Ordering::Acquire) != committed_gen_cb.load(Ordering::Acquire);
+            let unchanged = !in_flight
+                && !has_fresh_key
+                && meta_cb
                     .read()
                     .is_ok_and(|g| g.0 == provider && g.1 == model)
                 && active_base_cb
                     .read()
-                    .is_ok_and(|b| b.as_str() == base_url.unwrap_or(""));
+                    .is_ok_and(|b| b.as_str() == base_url.as_deref().unwrap_or(""));
             if unchanged {
                 return;
             }
 
-            let catalog = registry_cb.snapshot();
-            if let Ok((p, m, port, intel)) = build_model_from_settings_with_catalog(
-                provider,
-                model,
-                base_url,
-                api_key,
-                ModelBuildContext {
-                    vault: vault.as_deref(),
-                    image_resolver: resolver.clone(),
-                    audit_log: None,
-                    catalog: &catalog,
-                    allow_loopback,
-                },
-            ) {
-                if let Ok(mut g) = slot.inner.write() {
-                    *g = (p.clone(), m.clone(), port, intel);
+            let my_gen = rebind_gen_cb.fetch_add(1, Ordering::AcqRel) + 1;
+            let reg = Arc::clone(&registry_cb);
+            let res = resolver.clone();
+            let h = host_for_cb.clone();
+            let meta_async = Arc::clone(&meta_cb);
+            let base_async = Arc::clone(&active_base_cb);
+            let rebind_gen_async = Arc::clone(&rebind_gen_cb);
+            let committed_gen_async = Arc::clone(&committed_gen_cb);
+            let commit_lock_async = Arc::clone(&commit_lock_cb);
+            tokio::spawn(async move {
+                if rebind_gen_async.load(Ordering::Acquire) != my_gen {
+                    return;
                 }
-                if let Ok(mut g) = active_base_cb.write() {
-                    *g = base_url.unwrap_or("").to_string();
+                let catalog = reg.snapshot();
+                let Ok((p, m, port, intel)) = build_model_from_settings_via_host(
+                    &provider,
+                    &model,
+                    base_url.as_deref(),
+                    fresh_key.as_deref(),
+                    HostModelBuildContext {
+                        host: &h,
+                        image_resolver: res,
+                        catalog: &catalog,
+                        allow_loopback,
+                    },
+                )
+                .await
+                else {
+                    return;
+                };
+                if rebind_gen_async.load(Ordering::Acquire) != my_gen {
+                    return;
+                }
+                let provider_norm = provider.trim().to_ascii_lowercase();
+                if let Some(key) = fresh_key.as_deref() {
+                    if !matches!(provider_norm.as_str(), "" | "local" | "ollama" | "auto") {
+                        if let Err(err) = h
+                            .secret_set(
+                                LLM_SECRET_TENANT,
+                                &provider_secret_key(&provider_norm),
+                                key,
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                provider = %provider_norm,
+                                error = %err,
+                                "failed to persist provider API key from llm-router settings update"
+                            );
+                        }
+                    }
                 }
                 let context_limit = catalog
                     .provider(&p)
                     .and_then(|prov| prov.models.get(&m))
                     .map(|model_meta| model_meta.context_limit())
                     .filter(|&n| n > 0);
-                let h = host_for_cb.clone();
-                tokio::spawn(async move {
+                let committed = {
+                    let _guard = commit_lock_async.lock().unwrap_or_else(|e| e.into_inner());
+                    if rebind_gen_async.load(Ordering::Acquire) != my_gen {
+                        false
+                    } else if h
+                        .model_bind(
+                            p.clone(),
+                            m.clone(),
+                            intel,
+                            context_limit.map(|n| n as usize),
+                            Arc::new(BoundModelHandle(port)),
+                        )
+                        .is_ok()
+                    {
+                        if let Ok(mut g) = meta_async.write() {
+                            *g = (p.clone(), m.clone(), intel);
+                        }
+                        if let Ok(mut g) = base_async.write() {
+                            *g = base_url.unwrap_or_default();
+                        }
+                        committed_gen_async.store(my_gen, Ordering::Release);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if committed && rebind_gen_async.load(Ordering::Acquire) == my_gen {
                     let _ = h
                         .events_publish(
                             &PrincipalContext::system(),
@@ -444,18 +545,20 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                             }),
                         )
                         .await;
-                });
-            }
+                }
+            });
         });
 
         let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
         register_llm_routes(
             host,
             LlmRouteDeps {
-                slot: self.model_slot.clone(),
+                active_meta,
                 active_base_url,
+                rebind_gen,
+                committed_gen,
+                rebind_commit_lock,
                 registry: Arc::clone(&self.models_registry),
-                vault: self.vault.clone(),
                 image_resolver: self.image_resolver.clone(),
                 allow_loopback,
             },
@@ -467,9 +570,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
 }
 
 pub struct LlmRouterFactory {
-    model_slot: SharedModelSlot,
     models_registry: Arc<ModelsDevRegistry>,
-    vault: Option<Arc<ApplicationCredentialVault>>,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
     default_provider: String,
     default_model: String,
@@ -478,18 +579,14 @@ pub struct LlmRouterFactory {
 
 impl LlmRouterFactory {
     pub fn new(
-        model_slot: SharedModelSlot,
         models_registry: Arc<ModelsDevRegistry>,
-        vault: Option<Arc<ApplicationCredentialVault>>,
         image_resolver: Option<Arc<dyn ImageBlobResolver>>,
         default_provider: String,
         default_model: String,
         default_base_url: String,
     ) -> Self {
         Self {
-            model_slot,
             models_registry,
-            vault,
             image_resolver,
             default_provider,
             default_model,
@@ -506,11 +603,10 @@ impl PluginFactory for LlmRouterFactory {
             &self.default_base_url,
         )
     }
+
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         Arc::new(LlmRouterPlugin::new(
-            self.model_slot.clone(),
             Arc::clone(&self.models_registry),
-            self.vault.clone(),
             self.image_resolver.clone(),
             self.default_provider.clone(),
             self.default_model.clone(),

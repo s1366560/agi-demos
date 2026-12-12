@@ -15,9 +15,9 @@ use agistack_harness::{
 };
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
-    route_handler, DeclaredPermission, EventHandleSpec, EventSubscribeSpec, PluginHttpResponse,
-    PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext, RouteAuthMode,
-    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    route_handler, DeclaredPermission, EventHandleSpec, EventSubscribeSpec, PluginDependencySpec,
+    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext,
+    RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -124,6 +124,23 @@ impl WorkflowsPlugin {
             "Discover, register, and run multi-step YAML workflows over the Host Event Bus.".into();
         m.category = "automation".into();
         m.provides = vec!["capability:workflows".into()];
+        m.dependencies = vec![
+            PluginDependencySpec {
+                target: "capability:agent-runtime".into(),
+                version_range: None,
+                optional: false,
+            },
+            PluginDependencySpec {
+                target: "capability:ptc-wasm".into(),
+                version_range: None,
+                optional: true,
+            },
+            PluginDependencySpec {
+                target: "capability:dev-workspace".into(),
+                version_range: None,
+                optional: true,
+            },
+        ];
         m.permissions.required = vec![
             format!("event:handle:{TOPIC_WORKFLOWS_MOUNT_DIR}"),
             format!("event:handle:{TOPIC_WORKFLOWS_UNMOUNT_DIR}"),

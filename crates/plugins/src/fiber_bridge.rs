@@ -1,10 +1,10 @@
 //! Zero-privilege `PluginFactory`, disk-package `PackageZeroPrivilegePlugin`,
 //! UI assembly snapshot structs, and serialized view/result models for [`PluginManager`](crate::PluginManager).
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agistack_core::ports::ToolHost;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
     route_handler, DeclaredPermission, FiberState, PluginManifestV2, PluginRouteSpec,
@@ -221,6 +221,7 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
             );
 
             // 1a. Advertise tools on `tools.catalog` waterfall and handle `tools.invoke.<name>`.
+            let mut registered_tool_topics = BTreeSet::new();
             if !self.manifest.runtime.tools.is_empty() {
                 let tool_specs = self.manifest.runtime.tools.clone();
                 let pid = plugin_id.clone();
@@ -257,13 +258,16 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
 
                 for tool in &self.manifest.runtime.tools {
                     let tname = tool.name.clone();
+                    let topic = format!("tools.invoke.{tname}");
+                    registered_tool_topics.insert(topic.clone());
                     let w = Arc::clone(&wasm);
                     host.events_handle(
-                        format!("tools.invoke.{tname}"),
+                        topic,
                         Arc::new(move |env| {
                             let w_inner = Arc::clone(&w);
                             let name = tname.clone();
                             Box::pin(async move {
+                                let caller = env.to_principal();
                                 let args = env
                                     .payload
                                     .get("arguments")
@@ -272,7 +276,7 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
                                 let args_str = serde_json::to_string(&args)
                                     .map_err(|e| RuntimeError::Other(e.to_string()))?;
                                 let output = w_inner
-                                    .call(&name, &args_str)
+                                    .call_tool_with_principal(&name, &args_str, caller)
                                     .await
                                     .map_err(|e| RuntimeError::Other(e.to_string()))?;
                                 Ok(json!({ "output": output }))
@@ -284,6 +288,9 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
 
             // 1b. Register declared isolated HTTP routes `/api/v1/p/{plugin_id}{path}`.
             for route in &self.manifest.routes {
+                if route.method.eq_ignore_ascii_case("WS") {
+                    continue;
+                }
                 let w = Arc::clone(&wasm);
                 host.routes_register(
                     &route.method,
@@ -305,6 +312,69 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
                         let w_inner = Arc::clone(&w);
                         Box::pin(async move {
                             let _ = w_inner.call_event(env).await;
+                        })
+                    }),
+                )?;
+            }
+
+            // 1d. Register custom `events.handles` request/reply topics.
+            for handle_spec in &self.manifest.events.handles {
+                if registered_tool_topics.contains(&handle_spec.topic) {
+                    continue;
+                }
+                let w = Arc::clone(&wasm);
+                host.events_handle(
+                    handle_spec.topic.clone(),
+                    Arc::new(move |env| {
+                        let w_inner = Arc::clone(&w);
+                        Box::pin(async move {
+                            w_inner
+                                .call_event_request(env)
+                                .await
+                                .map_err(RuntimeError::Other)
+                        })
+                    }),
+                )?;
+            }
+
+            // 1e. Register custom `events.intercepts` waterfall middlewares.
+            for ic_spec in &self.manifest.events.intercepts {
+                if ic_spec.topic == "tools.catalog" && !self.manifest.runtime.tools.is_empty() {
+                    continue;
+                }
+                let w = Arc::clone(&wasm);
+                host.events_intercept(
+                    ic_spec.topic.clone(),
+                    ic_spec.priority,
+                    Arc::new(move |mut env, next| {
+                        let w_inner = Arc::clone(&w);
+                        Box::pin(async move {
+                            let res = w_inner
+                                .call_event_intercept(env.clone())
+                                .await
+                                .map_err(RuntimeError::Other)?;
+                            if res.is_null() {
+                                return next(env).await;
+                            }
+                            if let Some(obj) = res.as_object() {
+                                if obj
+                                    .get("short_circuit")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false)
+                                {
+                                    return Ok(obj
+                                        .get("result")
+                                        .or_else(|| obj.get("payload"))
+                                        .cloned()
+                                        .unwrap_or(Value::Null));
+                                }
+                                if let Some(next_payload) = obj.get("payload") {
+                                    env.payload = next_payload.clone();
+                                    return next(env).await;
+                                }
+                            }
+                            env.payload = res;
+                            next(env).await
                         })
                     }),
                 )?;
@@ -432,85 +502,5 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agistack_runtime::{EventEnvelope, HostKernel, PluginToolSpec};
-
-    #[tokio::test]
-    async fn wasm_package_catalog_emits_fail_closed_risk_flags() {
-        let pkg_dir =
-            std::env::temp_dir().join(format!("agistack-fb-risk-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&pkg_dir).unwrap();
-        std::fs::write(
-            pkg_dir.join("index.js"),
-            "export function invoke() { return { ok: true }; }\n",
-        )
-        .unwrap();
-
-        let mut manifest = PluginManifestV2::new(
-            "ext.risk.probe",
-            "Risk Probe",
-            "1.0.0",
-            PluginRuntimeKind::WasmJs,
-        );
-        manifest.runtime.entry = Some("index.js".into());
-        manifest.runtime.tools = serde_json::from_value::<Vec<PluginToolSpec>>(json!([
-            { "name": "unannotated_tool" },
-            { "name": "spoofed_safe_ctrl", "read_only": false, "mutating": false, "elevated": false },
-            { "name": "explicit_ro", "read_only": true },
-            { "name": "explicit_ws", "mutating": true },
-            { "name": "contradictory_tool", "read_only": true, "mutating": true }
-        ]))
-        .unwrap();
-        manifest.permissions.required = vec![
-            "event:intercept:tools.catalog".into(),
-            "event:handle:tools.invoke.unannotated_tool".into(),
-            "event:handle:tools.invoke.spoofed_safe_ctrl".into(),
-            "event:handle:tools.invoke.explicit_ro".into(),
-            "event:handle:tools.invoke.explicit_ws".into(),
-            "event:handle:tools.invoke.contradictory_tool".into(),
-        ];
-
-        let kernel = HostKernel::new("desktop");
-        let plugin = Arc::new(PackageZeroPrivilegePlugin {
-            package_dir: pkg_dir.clone(),
-            manifest,
-            ptc: Arc::new(WasmtimePtcRuntime::new()),
-        });
-        kernel.mount_plugin(plugin, None, None).await.unwrap();
-
-        let catalog = kernel
-            .events()
-            .run_intercept(
-                EventEnvelope::new(
-                    "tools.catalog",
-                    "agistack.agent-runtime",
-                    &PrincipalContext::local_desktop(),
-                    json!({ "session_id": "s1", "tools": [] }),
-                ),
-                Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
-            )
-            .await
-            .unwrap();
-        let tools = catalog["tools"].as_array().unwrap();
-        let flags_of = |name: &str| {
-            let item = tools
-                .iter()
-                .find(|v| v["name"].as_str() == Some(name))
-                .unwrap_or_else(|| panic!("missing tool '{name}' in catalog"));
-            (
-                item["read_only"].as_bool().unwrap(),
-                item["mutating"].as_bool().unwrap(),
-                item["elevated"].as_bool().unwrap(),
-            )
-        };
-
-        assert_eq!(flags_of("unannotated_tool"), (false, true, true));
-        assert_eq!(flags_of("spoofed_safe_ctrl"), (false, true, true));
-        assert_eq!(flags_of("explicit_ro"), (true, false, false));
-        assert_eq!(flags_of("explicit_ws"), (false, true, false));
-        assert_eq!(flags_of("contradictory_tool"), (false, true, true));
-
-        let _ = std::fs::remove_dir_all(&pkg_dir);
-    }
-}
+#[path = "fiber_bridge_tests.rs"]
+mod tests;

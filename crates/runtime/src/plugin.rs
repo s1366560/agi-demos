@@ -233,6 +233,20 @@ impl PluginRegistry {
         }
     }
 
+    /// Reset a `Failed` fiber cleanly back to `Disposed` (clearing `last_error`),
+    /// leaving `Active` or other states untouched.
+    pub fn mark_disposed_if_failed(&self, plugin_id: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            if let Some(entry) = guard.fibers.get_mut(plugin_id) {
+                if entry.state == FiberState::Failed {
+                    entry.state = FiberState::Disposed;
+                    entry.effects = None;
+                    entry.last_error = None;
+                }
+            }
+        }
+    }
+
     pub fn is_active(&self, plugin_id: &str) -> bool {
         self.inner
             .read()

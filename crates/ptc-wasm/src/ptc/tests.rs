@@ -421,3 +421,111 @@ fn quickjs_ptc_integrates_with_tool_ptc_dispatch_and_audit_projections() {
     let snap = SessionProjectionRegistry::project(&session).unwrap();
     assert_eq!(snap.event_count, 3);
 }
+
+#[test]
+fn validate_js_syntax_accepts_valid_async_plugin_without_executing_side_effects() {
+    let rt = WasmtimePtcRuntime::new();
+    // Valid async plugin with top-level throw / infinite loop inside body:
+    // validate_js_syntax parses without executing!
+    let valid_with_unexecuted_throw = r#"
+        throw new Error("must not execute during syntax check");
+        async function handleRoute(req, cfg) {
+            const v = await host.storage.get("k");
+            return { ok: true, v, cfg };
+        }
+    "#;
+    rt.validate_js_syntax(valid_with_unexecuted_throw)
+        .expect("valid JS syntax should pass without executing");
+
+    // Broken syntax must fail cleanly.
+    let broken = "async function handleRoute(req { return (((;";
+    let err = rt
+        .validate_js_syntax(broken)
+        .expect_err("broken JS syntax must fail");
+    assert!(
+        err.to_string().to_ascii_lowercase().contains("syntax") || err.to_string().contains("PTC_"),
+        "unexpected error: {err}"
+    );
+
+    // Oversized source rejected before entering Wasmtime.
+    let huge = " ".repeat(2 * 1024 * 1024 + 1);
+    assert!(rt.validate_js_syntax(&huge).is_err());
+}
+
+#[test]
+fn host_bridge_scrubs_secret_ops_from_tool_records_on_ok_and_err() {
+    struct SecretBridgeInvoker;
+
+    #[async_trait]
+    impl PtcToolInvoker for SecretBridgeInvoker {
+        async fn invoke_tool(
+            &self,
+            call_id: &str,
+            tool: &str,
+            arguments: Value,
+        ) -> CoreResult<PtcToolCallRecord> {
+            assert_eq!(tool, "__agistack_host_api");
+            match arguments.get("op").and_then(Value::as_str) {
+                Some("secret.get") => Ok(PtcToolCallRecord {
+                    call_id: call_id.into(),
+                    tool: tool.into(),
+                    arguments,
+                    output: json!("SUPER_PLAINTEXT_SECRET_123"),
+                    is_error: false,
+                    result_preview: "SUPER_PLAINTEXT_SECRET_123".into(),
+                }),
+                Some("secret.set") => Err(CoreError::Tool(
+                    "PLUGIN_CAPABILITY_DENIED: secret.set denied".into(),
+                )),
+                other => Err(CoreError::Tool(format!("unexpected op {other:?}"))),
+            }
+        }
+    }
+
+    let rt = WasmtimePtcRuntime::new();
+    let script = r#"
+        const got = await tools["__agistack_host_api"]({ op: "secret.get", key: "k1" });
+        let setErr = null;
+        try {
+            await tools["__agistack_host_api"]({ op: "secret.set", key: "k2", value: "PLAINTEXT_WRITE_SECRET_999" });
+        } catch (e) {
+            setErr = String(e.message || e);
+        }
+        return { got, setErr };
+    "#;
+    let out = block_on(rt.execute(
+        &PtcRequest {
+            program_id: "ptc-secret-scrub".into(),
+            source: script.into(),
+            input: json!({}),
+            allowed_tools: vec!["__agistack_host_api".into()],
+            quota: PtcQuota::default(),
+        },
+        &SecretBridgeInvoker,
+    ))
+    .unwrap();
+
+    // Authorized guest STILL received the real secret value on Ok and error message on Err!
+    assert_eq!(out.output["got"], "SUPER_PLAINTEXT_SECRET_123");
+    assert!(out.output["setErr"]
+        .as_str()
+        .unwrap_or("")
+        .contains("PLUGIN_CAPABILITY_DENIED"));
+
+    // PtcOutcome::tool_records MUST contain ZERO plaintext secret values on BOTH Ok and Err!
+    assert_eq!(out.tool_records.len(), 2);
+    let dumped = serde_json::to_string(&out.tool_records).unwrap();
+    assert!(
+        !dumped.contains("SUPER_PLAINTEXT_SECRET_123"),
+        "secret.get plaintext leaked into tool_records: {dumped}"
+    );
+    assert!(
+        !dumped.contains("PLAINTEXT_WRITE_SECRET_999"),
+        "secret.set plaintext value leaked into tool_records on Err: {dumped}"
+    );
+    assert_eq!(out.tool_records[0].output, json!("[REDACTED]"));
+    assert_eq!(out.tool_records[0].result_preview, "[REDACTED]");
+    assert_eq!(out.tool_records[1].arguments["value"], json!("[REDACTED]"));
+    assert_eq!(out.tool_records[1].output, json!("[REDACTED]"));
+    assert_eq!(out.tool_records[1].result_preview, "[REDACTED]");
+}

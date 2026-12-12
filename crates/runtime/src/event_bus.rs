@@ -39,6 +39,10 @@ pub struct EventEnvelope {
     pub user_id: String,
     #[serde(default)]
     pub caller_superadmin: bool,
+    #[serde(default)]
+    pub caller_role: String,
+    #[serde(default)]
+    pub caller_auth_method: String,
     pub trace_id: String,
     pub timestamp_ms: i64,
     pub payload: Value,
@@ -59,9 +63,54 @@ impl EventEnvelope {
             tenant_id: principal.tenant_id.clone(),
             user_id: principal.user_id.clone(),
             caller_superadmin: principal.is_platform_superadmin(),
+            caller_role: principal.role.clone(),
+            caller_auth_method: principal.auth_method.clone(),
             trace_id: String::new(),
             timestamp_ms: 0,
             payload,
+        }
+    }
+
+    /// Reconstruct a caller [`PrincipalContext`] from this event envelope while
+    /// preserving the strict anti-escalation invariant:
+    /// `env.to_principal().is_platform_superadmin() == env.caller_superadmin`.
+    pub fn to_principal(&self) -> PrincipalContext {
+        let mut permissions = std::collections::BTreeSet::new();
+        if self.caller_superadmin {
+            permissions.insert("*".to_string());
+            let role = if self.caller_role.trim().is_empty() {
+                "superadmin".to_string()
+            } else {
+                self.caller_role.clone()
+            };
+            let auth_method = if role == "superadmin" {
+                "event_bus_superadmin".to_string()
+            } else {
+                "system".to_string()
+            };
+            PrincipalContext {
+                tenant_id: self.tenant_id.clone(),
+                user_id: self.user_id.clone(),
+                email: String::new(),
+                role,
+                permissions,
+                auth_method,
+            }
+        } else {
+            let safe_role =
+                if self.caller_role.trim().is_empty() || self.caller_role == "superadmin" {
+                    "member".to_string()
+                } else {
+                    self.caller_role.clone()
+                };
+            PrincipalContext {
+                tenant_id: self.tenant_id.clone(),
+                user_id: self.user_id.clone(),
+                email: String::new(),
+                role: safe_role,
+                permissions,
+                auth_method: "event_bus".to_string(),
+            }
         }
     }
 }
@@ -316,6 +365,23 @@ impl HostEventBus {
         Ok(())
     }
 
+    /// Synchronously unregister a request/reply handler for `topic` if owned by `owner_plugin`.
+    /// Returns `true` when a matching handler was removed.
+    pub fn unregister_handler(&self, owner_plugin: &str, topic: &str) -> bool {
+        let Ok(mut guard) = self.inner.write() else {
+            return false;
+        };
+        if guard
+            .handlers
+            .get(topic)
+            .is_some_and(|e| e.owner_plugin == owner_plugin)
+        {
+            guard.handlers.remove(topic).is_some()
+        } else {
+            false
+        }
+    }
+
     /// Dispatch a decoupled event-driven request to the plugin handling `envelope.topic`.
     pub async fn request(&self, envelope: EventEnvelope) -> RuntimeResult<Value> {
         let env = self.stamp_envelope(envelope);
@@ -535,173 +601,5 @@ fn redact_audit_value(val: &Value) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn pubsub_enforces_tenant_isolation_and_effect_cleanup() {
-        let bus = HostEventBus::new();
-        let fx = EffectStack::new();
-        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-
-        let seen_clone = Arc::clone(&seen);
-        bus.subscribe(
-            "plugin-b",
-            "plan.*",
-            "tenant-a",
-            Arc::new(move |env| {
-                let s = Arc::clone(&seen_clone);
-                Box::pin(async move {
-                    s.lock()
-                        .unwrap()
-                        .push(format!("{}:{}", env.tenant_id, env.topic));
-                })
-            }),
-            &fx,
-        );
-
-        let mut p_a = PrincipalContext::system();
-        p_a.tenant_id = "tenant-a".into();
-        let mut p_b = PrincipalContext::system();
-        p_b.tenant_id = "tenant-b".into();
-
-        futures::executor::block_on(async {
-            bus.publish(EventEnvelope::new(
-                "plan.updated",
-                "plugin-a",
-                &p_a,
-                json!({}),
-            ))
-            .await;
-            bus.publish(EventEnvelope::new(
-                "plan.updated",
-                "plugin-a",
-                &p_b,
-                json!({}),
-            ))
-            .await;
-            assert_eq!(*seen.lock().unwrap(), vec!["tenant-a:plan.updated"]);
-
-            fx.dispose().await;
-            bus.publish(EventEnvelope::new(
-                "plan.updated",
-                "plugin-a",
-                &p_a,
-                json!({}),
-            ))
-            .await;
-            assert_eq!(seen.lock().unwrap().len(), 1);
-        });
-    }
-
-    #[test]
-    fn request_reply_and_waterfall_intercept_unwind_cleanly() {
-        let bus = HostEventBus::new();
-        let fx = EffectStack::new();
-        bus.handle(
-            "math-plugin",
-            "math.double",
-            Arc::new(|env| {
-                Box::pin(async move {
-                    let n = env.payload.get("n").and_then(Value::as_i64).unwrap_or(0);
-                    Ok(json!({ "result": n * 2 }))
-                })
-            }),
-            &fx,
-        )
-        .unwrap();
-
-        bus.intercept(
-            "prompt.assemble",
-            10,
-            Arc::new(|mut env, next| {
-                Box::pin(async move {
-                    let mut arr = env
-                        .payload
-                        .get("sections")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    arr.push(json!("from-plugin"));
-                    env.payload["sections"] = Value::Array(arr);
-                    next(env).await
-                })
-            }),
-            &fx,
-        );
-
-        let principal = PrincipalContext::system();
-        futures::executor::block_on(async {
-            let out = bus
-                .request(EventEnvelope::new(
-                    "math.double",
-                    "caller",
-                    &principal,
-                    json!({ "n": 21 }),
-                ))
-                .await
-                .unwrap();
-            assert_eq!(out["result"], 42);
-
-            let assembled = bus
-                .run_intercept(
-                    EventEnvelope::new(
-                        "prompt.assemble",
-                        "agent",
-                        &principal,
-                        json!({ "sections": ["base"] }),
-                    ),
-                    Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
-                )
-                .await
-                .unwrap();
-            assert_eq!(assembled["sections"], json!(["base", "from-plugin"]));
-
-            fx.dispose().await;
-            assert!(bus
-                .request(EventEnvelope::new(
-                    "math.double",
-                    "caller",
-                    &principal,
-                    json!({ "n": 21 }),
-                ))
-                .await
-                .is_err());
-        });
-    }
-
-    #[test]
-    fn audit_log_recursively_redacts_sensitive_payload_keys() {
-        let bus = HostEventBus::new();
-        let principal = PrincipalContext::system();
-        futures::executor::block_on(async {
-            bus.publish(EventEnvelope::new(
-                "llm.configure",
-                "caller",
-                &principal,
-                json!({
-                    "provider": "openai",
-                    "api_key": "sk-live-super-secret",
-                    "nested": {
-                        "authorization": "Bearer jwt-secret",
-                        "password": "my-password",
-                        "safe": "visible"
-                    }
-                }),
-            ))
-            .await;
-        });
-        let recent = bus.recent_events(None, 5);
-        assert_eq!(recent.len(), 1);
-        let preview = &recent[0].payload_preview;
-        assert!(!preview.contains("sk-live-super-secret"));
-        assert!(!preview.contains("jwt-secret"));
-        assert!(!preview.contains("my-password"));
-        assert!(preview.contains("[REDACTED]"));
-        assert!(preview.contains("visible"));
-    }
-}
+#[path = "event_bus_tests.rs"]
+mod tests;

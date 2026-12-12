@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agistack_core::agent::loop_driver::{
@@ -31,9 +31,10 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use super::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID};
-use super::deliverables_team::{SubagentTeamFactory, TEAM_PLUGIN_ID};
-use super::llm_and_tools::SharedModelSlot;
+use super::llm_and_tools::LLM_PLUGIN_ID;
 use super::plan_todo::{PlanTodoFactory, PLUGIN_ID as PLAN_TODO_PLUGIN_ID};
+use super::subagent_team::{SubagentTeamFactory, TEAM_PLUGIN_ID};
+use super::test_support::TestLlmCapabilityFactory;
 
 fn make_member_principal(tenant: &str) -> PrincipalContext {
     PrincipalContext {
@@ -237,27 +238,20 @@ async fn subagent_team_plugin_enforces_can_spawn_max_depth_catalog_event_cancel_
     .with_presets(Arc::new(presets))
     .into_arc();
 
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".into(),
-            "test".into(),
-            Arc::clone(&model),
-            false,
-        ))),
-    };
     let pm = PluginManager::new(
         "desktop",
         &dir,
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
+    pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
     pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
         Arc::clone(&harness),
-        slot,
         "full_access".into(),
     )));
     pm.register_native_plugin(Arc::new(SubagentTeamFactory));
     pm.bootstrap_all(&[
+        LLM_PLUGIN_ID.to_string(),
         AGENT_RUNTIME_PLUGIN_ID.to_string(),
         TEAM_PLUGIN_ID.to_string(),
     ])
@@ -511,27 +505,20 @@ async fn plan_todo_event_bus_handlers_enforce_tenant_isolation_and_bridge_acp() 
     .with_event_bus(kernel.events().clone())
     .into_arc();
 
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".into(),
-            "test".into(),
-            Arc::clone(&model),
-            false,
-        ))),
-    };
     let pm = PluginManager::new(
         "desktop",
         &dir,
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
+    pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
     pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
         Arc::clone(&harness),
-        slot,
         "full_access".into(),
     )));
     pm.register_native_plugin(Arc::new(PlanTodoFactory::new(None)));
     pm.bootstrap_all(&[
+        LLM_PLUGIN_ID.to_string(),
         AGENT_RUNTIME_PLUGIN_ID.to_string(),
         PLAN_TODO_PLUGIN_ID.to_string(),
     ])

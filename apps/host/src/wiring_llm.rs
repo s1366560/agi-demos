@@ -15,6 +15,8 @@ use agistack_llm::{
 use agistack_vault_auth::ApplicationCredentialVault;
 
 use crate::mock_model::LocalEchoModel;
+use crate::plugins::llm_and_tools::LLM_PLUGIN_ID;
+use crate::plugins::llm_secrets::{provider_secret_key, LLM_SECRET_TENANT};
 
 pub type ModelSelection = (String, String, Arc<dyn SurfaceModelPort>, bool);
 
@@ -61,14 +63,9 @@ pub fn llm_allow_loopback_for_profile(profile: &str) -> bool {
     )
 }
 
-pub fn vault_key_for_provider(provider_id: &str) -> String {
-    let canonical = ModelsDevCatalog::canonical_provider_id(provider_id);
-    format!("provider:{canonical}:api_key")
-}
-
-/// Resolve a provider's API key from encrypted `ApplicationCredentialVault` first,
-/// falling back to any environment variable declared in the provider's `models.dev` `env` list.
-/// Returns `(api_key, key_source, matched_env_var)` where `key_source` is `"vault"` or `"env"`.
+/// Resolve a provider's API key from `agistack.llm-router`'s scoped `ApplicationCredentialVault`
+/// namespace first, falling back to any environment variable declared in the provider's
+/// `models.dev` `env` list. Returns `(api_key, key_source, matched_env_var)`.
 pub fn resolve_provider_api_key(
     provider_id: &str,
     catalog: &ModelsDevCatalog,
@@ -76,21 +73,29 @@ pub fn resolve_provider_api_key(
 ) -> Option<(String, &'static str, Option<String>)> {
     let canonical = ModelsDevCatalog::canonical_provider_id(provider_id);
     if let Some(v) = vault {
-        if let Ok(Some(key)) = v.get(&format!("provider:{canonical}:api_key")) {
+        if let Ok(Some(key)) = v.get_scoped(
+            LLM_SECRET_TENANT,
+            LLM_PLUGIN_ID,
+            &provider_secret_key(&canonical),
+        ) {
             if !key.trim().is_empty() {
                 return Some((key, "vault", None));
             }
         }
-        // Backwards compatibility with pre-models.dev `provider:gemini:api_key` vault entries.
+        // Backwards compatibility with pre-models.dev `provider.gemini.api_key` scoped entries.
         if canonical == "google" {
-            if let Ok(Some(key)) = v.get("provider:gemini:api_key") {
+            if let Ok(Some(key)) =
+                v.get_scoped(LLM_SECRET_TENANT, LLM_PLUGIN_ID, "provider.gemini.api_key")
+            {
                 if !key.trim().is_empty() {
                     return Some((key, "vault", None));
                 }
             }
         }
         if canonical == "openai_responses" {
-            if let Ok(Some(key)) = v.get("provider:openai:api_key") {
+            if let Ok(Some(key)) =
+                v.get_scoped(LLM_SECRET_TENANT, LLM_PLUGIN_ID, "provider.openai.api_key")
+            {
                 if !key.trim().is_empty() {
                     return Some((key, "vault", None));
                 }
@@ -121,25 +126,6 @@ pub fn resolve_provider_api_key(
     }
 
     None
-}
-
-/// List every runtime-supported `models.dev` provider that currently has a valid API key
-/// in either `ApplicationCredentialVault` or process environment variables.
-pub fn list_configured_providers(
-    catalog: &ModelsDevCatalog,
-    vault: Option<&ApplicationCredentialVault>,
-) -> Vec<String> {
-    let mut configured = Vec::new();
-    for id in ordered_catalog_provider_ids(catalog) {
-        if let Some(prov) = catalog.provider(&id) {
-            if prov.is_runtime_supported()
-                && resolve_provider_api_key(&prov.id, catalog, vault).is_some()
-            {
-                configured.push(prov.id.clone());
-            }
-        }
-    }
-    configured
 }
 
 pub fn ordered_catalog_provider_ids(catalog: &ModelsDevCatalog) -> Vec<String> {
@@ -247,6 +233,7 @@ struct ProviderResolveFlags {
 /// Defense-in-depth: when a caller supplies a custom `base_url_override` that differs
 /// from the provider's canonical default endpoint without explicitly supplying an
 /// `api_key`, stored host vault/env secrets are NEVER auto-injected onto the custom URL.
+#[cfg(test)]
 pub fn resolve_provider_config_for_probe(
     provider: &str,
     model_override: &str,
@@ -456,7 +443,12 @@ pub fn build_model_from_settings_with_catalog(
                 .map_err(|e| e.to_string())?;
             if let (Some(v), Some(key)) = (ctx.vault, fresh_key) {
                 if !matches!(provider_norm.as_str(), "" | "local" | "ollama" | "auto") {
-                    let _ = v.put(&vault_key_for_provider(&provider_norm), key);
+                    let _ = v.put_scoped(
+                        LLM_SECRET_TENANT,
+                        LLM_PLUGIN_ID,
+                        &provider_secret_key(&provider_norm),
+                        key,
+                    );
                 }
             }
             Ok((prov_id, model_id, port, true))

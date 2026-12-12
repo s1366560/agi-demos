@@ -455,12 +455,14 @@ async fn list_registered_routes(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
 ) -> Result<Json<Vec<RegisteredRouteDto>>, (StatusCode, Json<Value>)> {
+    use agistack_runtime::ScopedWsPort;
     require_perm(&state, &principal, HOST_PERM_ROUTES_INSPECT)?;
     let items = state
         .kernel
         .routes()
         .list()
         .into_iter()
+        .chain(state.kernel.ws_routes().list_ws())
         .map(Into::into)
         .collect();
     Ok(Json(items))

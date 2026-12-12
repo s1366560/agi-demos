@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_api::contracts_llm::{
     ConfigureLlmProviderResponse, LlmRouterStatusDto, ModelsDevCanonicalModelDto,
     ModelsDevCatalogResponseDto, ModelsDevCatalogStatusDto, ModelsDevProviderDetailDto,
 };
-use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_llm::ModelsDevRegistry;
 use agistack_plugins::PluginManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
@@ -15,8 +14,8 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::mock_model::LocalEchoModel;
-use crate::plugins::llm_and_tools::{LlmRouterFactory, SharedModelSlot, LLM_PLUGIN_ID};
+use crate::plugins::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID};
+use crate::plugins::VaultScopedSecretAdapter;
 
 async fn call_plugin_route(
     kernel: &HostKernel,
@@ -62,17 +61,8 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
         .with_allow_loopback(true),
     );
 
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".to_string(),
-            "echo".to_string(),
-            Arc::new(LocalEchoModel)
-                as Arc<dyn agistack_core::agent::loop_driver::SurfaceModelPort>,
-            false,
-        ))),
-    };
-
     let kernel = HostKernel::new("desktop");
+    kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(Arc::clone(&vault))));
     let pm = PluginManager::new(
         "desktop",
         &dir,
@@ -80,9 +70,7 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
         Arc::new(WasmtimePtcRuntime::new()),
     );
     pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
-        slot.clone(),
         Arc::clone(&registry),
-        Some(Arc::clone(&vault)),
         None,
         "local".into(),
         "echo".into(),
@@ -90,17 +78,19 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
     )));
 
     // Disable auto-sync in test environment to keep boot deterministic.
-    let _ = pm.update_plugin_config(
-        LLM_PLUGIN_ID,
-        json!({
-            "provider": "local",
-            "base_url": "",
-            "model": "echo",
-            "api_key": "",
-            "catalog_url": "https://models.dev",
-            "auto_sync_catalog": false
-        }),
-    );
+    let _ = pm
+        .update_plugin_config(
+            LLM_PLUGIN_ID,
+            json!({
+                "provider": "local",
+                "base_url": "",
+                "model": "echo",
+                "api_key": "",
+                "catalog_url": "https://models.dev",
+                "auto_sync_catalog": false
+            }),
+        )
+        .await;
     pm.bootstrap_all(&[LLM_PLUGIN_ID.to_string()]).await;
 
     // 1. Browse catalog providers.
@@ -171,9 +161,12 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
         "response must never echo raw API key"
     );
 
-    // Verify encrypted vault persisted the key and status reflects live active model.
+    // Verify encrypted vault persisted the key in llm-router's isolated plugin namespace.
     assert_eq!(
-        vault.get("provider:openrouter:api_key").unwrap().as_deref(),
+        vault
+            .get_scoped("default", LLM_PLUGIN_ID, "provider.openrouter.api_key")
+            .unwrap()
+            .as_deref(),
         Some("sk-or-secret-demo-key")
     );
     let (st, raw_status) =
@@ -270,7 +263,10 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
     )
     .await;
     assert_eq!(st, 200);
-    assert!(vault.get("provider:nova-cloud:api_key").unwrap().is_none());
+    assert!(vault
+        .get_scoped("default", LLM_PLUGIN_ID, "provider.nova-cloud.api_key")
+        .unwrap()
+        .is_none());
 
     mock_server.abort();
     let _ = std::fs::remove_dir_all(&dir);
@@ -286,16 +282,8 @@ async fn openai_responses_configure_status_and_test_roundtrip_on_desktop() {
 
     let registry = Arc::new(ModelsDevRegistry::new(Some(dir.clone()), None));
     let vault = Arc::new(ApplicationCredentialVault::open(&dir).unwrap());
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".into(),
-            "echo".into(),
-            Arc::new(LocalEchoModel) as Arc<dyn SurfaceModelPort>,
-            false,
-        ))),
-    };
-
     let kernel = HostKernel::new("desktop");
+    kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(vault)));
     let pm = PluginManager::new(
         "desktop",
         &dir,
@@ -303,9 +291,7 @@ async fn openai_responses_configure_status_and_test_roundtrip_on_desktop() {
         Arc::new(WasmtimePtcRuntime::new()),
     );
     pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
-        slot,
         registry,
-        Some(vault),
         None,
         "local".into(),
         "echo".into(),

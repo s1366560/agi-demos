@@ -1,4 +1,4 @@
-//! Zero-privilege Host Kernel and `ScopedHostApi` (`wasm32-clean`).
+//! Zero-privilege Host Kernel and `ZeroPrivilegePlugin` lifecycle (`wasm32-clean`).
 //!
 //! Every plugin in AGI Stack -- whether pre-installed `native_module` or external
 //! `wasm_js` / `mcp` / `declarative` -- activates through [`ZeroPrivilegePlugin`]
@@ -10,206 +10,27 @@ use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::context::{Context, Fiber, Plugin, RuntimeError, RuntimeResult};
-use crate::effect::EffectStack;
-use crate::event_bus::{
-    EventEnvelope, EventInterceptor, EventRequestHandler, EventSubscriber, HostEventBus,
-    TopicCatalogEntry, TopicKind,
-};
+use crate::event_bus::{EventEnvelope, HostEventBus, TopicCatalogEntry, TopicKind};
 use crate::manifest::PluginManifestV2;
 use crate::plugin::PluginMetadata;
-use crate::routes::{HostRouteRegistry, PluginRouteHandler, RegisteredRouteInfo};
+use crate::routes::{HostRouteRegistry, PluginRouteHandler};
 use crate::security::{PermissionGrantTable, PrincipalContext};
-use crate::volatile::{SettingsNamespaceSpec, Volatile};
-use crate::waterfall::WaterfallTerminal;
+use crate::volatile::SettingsNamespaceSpec;
+use crate::ws_routes::{HostWsRouteRegistry, ScopedWsPort};
 
-/// Host-provided tenant-and-plugin-isolated encrypted secret store port.
-#[async_trait]
-pub trait ScopedSecretPort: Send + Sync {
-    async fn get_secret(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-    ) -> RuntimeResult<Option<String>>;
-    async fn set_secret(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-        value: &str,
-    ) -> RuntimeResult<()>;
-    async fn delete_secret(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-    ) -> RuntimeResult<bool>;
-}
-
-/// Host-provided tenant-and-plugin-isolated KV storage port.
-#[async_trait]
-pub trait ScopedStoragePort: Send + Sync {
-    async fn get_value(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-    ) -> RuntimeResult<Option<Value>>;
-    async fn set_value(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-        value: Value,
-    ) -> RuntimeResult<()>;
-    async fn delete_value(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-    ) -> RuntimeResult<bool>;
-    async fn list_keys(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        prefix: &str,
-    ) -> RuntimeResult<Vec<String>>;
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SandboxExecRequest {
-    pub command: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub timeout_ms: Option<u64>,
-    #[serde(default)]
-    pub allow_network: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SandboxExecResult {
-    pub exit_code: i32,
-    pub stdout: String,
-    pub stderr: String,
-    pub timed_out: bool,
-}
-
-/// Host-owned execution confinement port (OS bwrap/Landlock/Seatbelt or Docker).
-#[async_trait]
-pub trait ScopedSandboxPort: Send + Sync {
-    async fn exec(
-        &self,
-        principal: &PrincipalContext,
-        plugin_id: &str,
-        request: SandboxExecRequest,
-    ) -> RuntimeResult<SandboxExecResult>;
-}
-
-type ScopedKvMap = BTreeMap<(String, String, String), Value>;
-
-/// Pure in-memory default [`ScopedStoragePort`] (wasm32-clean).
-#[derive(Clone, Default)]
-pub struct InMemoryScopedStorage {
-    data: Arc<RwLock<ScopedKvMap>>,
-}
-
-impl InMemoryScopedStorage {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-#[async_trait]
-impl ScopedStoragePort for InMemoryScopedStorage {
-    async fn get_value(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-    ) -> RuntimeResult<Option<Value>> {
-        let guard = self
-            .data
-            .read()
-            .map_err(|_| RuntimeError::Other("kv store lock poisoned".into()))?;
-        Ok(guard
-            .get(&(
-                tenant_id.to_string(),
-                plugin_id.to_string(),
-                key.to_string(),
-            ))
-            .cloned())
-    }
-
-    async fn set_value(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-        value: Value,
-    ) -> RuntimeResult<()> {
-        let mut guard = self
-            .data
-            .write()
-            .map_err(|_| RuntimeError::Other("kv store lock poisoned".into()))?;
-        guard.insert(
-            (
-                tenant_id.to_string(),
-                plugin_id.to_string(),
-                key.to_string(),
-            ),
-            value,
-        );
-        Ok(())
-    }
-
-    async fn delete_value(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-    ) -> RuntimeResult<bool> {
-        let mut guard = self
-            .data
-            .write()
-            .map_err(|_| RuntimeError::Other("kv store lock poisoned".into()))?;
-        Ok(guard
-            .remove(&(
-                tenant_id.to_string(),
-                plugin_id.to_string(),
-                key.to_string(),
-            ))
-            .is_some())
-    }
-
-    async fn list_keys(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        prefix: &str,
-    ) -> RuntimeResult<Vec<String>> {
-        let guard = self
-            .data
-            .read()
-            .map_err(|_| RuntimeError::Other("kv store lock poisoned".into()))?;
-        Ok(guard
-            .keys()
-            .filter(|(t, p, k)| t == tenant_id && p == plugin_id && k.starts_with(prefix))
-            .map(|(_, _, k)| k.clone())
-            .collect())
-    }
-}
+pub use crate::host_ports::{
+    HostModelBinding, HostModelMetadata, InMemoryScopedStorage, SandboxAvailability,
+    SandboxExecRequest, SandboxExecResult, ScopedSandboxPort, ScopedSecretPort, ScopedStoragePort,
+};
+pub use crate::scoped_api::ScopedHostApi;
 
 /// Unified Host Microkernel owning strictly the 5 Host responsibilities:
 /// 1. Plugin lifecycle (`Context` fibers + `EffectStack` + active manifests)
 /// 2. Event-driven IPC & event management (`HostEventBus`)
-/// 3. Dynamic route registration & management (`HostRouteRegistry`)
+/// 3. Dynamic route & WebSocket registration (`HostRouteRegistry` + `HostWsRouteRegistry`)
 /// 4. Security, permissions, scoped secrets & sandbox primitives (`PermissionGrantTable`)
 /// 5. UI & settings assembly metadata (`active_manifests` + `SettingsRegistry`)
 #[derive(Clone)]
@@ -217,11 +38,13 @@ pub struct HostKernel {
     context: Context,
     events: HostEventBus,
     routes: HostRouteRegistry,
+    ws_routes: HostWsRouteRegistry,
     permissions: PermissionGrantTable,
     active_manifests: Arc<RwLock<BTreeMap<String, PluginManifestV2>>>,
     secrets: Arc<RwLock<Option<Arc<dyn ScopedSecretPort>>>>,
     storage: Arc<RwLock<Arc<dyn ScopedStoragePort>>>,
     sandbox: Arc<RwLock<Option<Arc<dyn ScopedSandboxPort>>>>,
+    active_model: Arc<RwLock<Option<HostModelBinding>>>,
 }
 
 impl std::fmt::Debug for HostKernel {
@@ -230,6 +53,7 @@ impl std::fmt::Debug for HostKernel {
             .field("label", &self.context.label())
             .field("events", &self.events)
             .field("routes", &self.routes)
+            .field("ws_routes", &self.ws_routes)
             .field("permissions", &self.permissions)
             .finish()
     }
@@ -245,11 +69,13 @@ impl HostKernel {
             context,
             events: HostEventBus::new(),
             routes: HostRouteRegistry::new(),
+            ws_routes: HostWsRouteRegistry::new(),
             permissions: PermissionGrantTable::new(),
             active_manifests: Arc::new(RwLock::new(BTreeMap::new())),
             secrets: Arc::new(RwLock::new(None)),
             storage: Arc::new(RwLock::new(Arc::new(InMemoryScopedStorage::new()))),
             sandbox: Arc::new(RwLock::new(None)),
+            active_model: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -265,6 +91,14 @@ impl HostKernel {
         &self.routes
     }
 
+    pub fn ws_routes(&self) -> &HostWsRouteRegistry {
+        &self.ws_routes
+    }
+
+    pub fn ws_port(&self) -> &dyn ScopedWsPort {
+        &self.ws_routes
+    }
+
     pub fn permissions(&self) -> &PermissionGrantTable {
         &self.permissions
     }
@@ -275,15 +109,119 @@ impl HostKernel {
         }
     }
 
+    pub fn secret_port(&self) -> Option<Arc<dyn ScopedSecretPort>> {
+        self.secrets.read().ok().and_then(|g| g.clone())
+    }
+
+    pub async fn get_plugin_secret(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+    ) -> RuntimeResult<Option<String>> {
+        let port = self
+            .secret_port()
+            .ok_or_else(|| RuntimeError::Other("host secret vault is not attached".into()))?;
+        port.get_secret(tenant_id, plugin_id, key).await
+    }
+
+    pub async fn set_plugin_secret(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+        value: &str,
+    ) -> RuntimeResult<()> {
+        let port = self
+            .secret_port()
+            .ok_or_else(|| RuntimeError::Other("host secret vault is not attached".into()))?;
+        port.set_secret(tenant_id, plugin_id, key, value).await
+    }
+
+    pub async fn delete_plugin_secret(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+    ) -> RuntimeResult<bool> {
+        let port = self
+            .secret_port()
+            .ok_or_else(|| RuntimeError::Other("host secret vault is not attached".into()))?;
+        port.delete_secret(tenant_id, plugin_id, key).await
+    }
+
     pub fn attach_storage_port(&self, port: Arc<dyn ScopedStoragePort>) {
         if let Ok(mut guard) = self.storage.write() {
             *guard = port;
         }
     }
 
+    pub(crate) fn storage_port(&self) -> RuntimeResult<Arc<dyn ScopedStoragePort>> {
+        self.storage
+            .read()
+            .map(|g| Arc::clone(&g))
+            .map_err(|_| RuntimeError::Other("storage lock poisoned".into()))
+    }
+
     pub fn attach_sandbox_port(&self, port: Arc<dyn ScopedSandboxPort>) {
         if let Ok(mut guard) = self.sandbox.write() {
             *guard = Some(port);
+        }
+    }
+
+    pub(crate) fn sandbox_port(&self) -> Option<Arc<dyn ScopedSandboxPort>> {
+        self.sandbox.read().ok().and_then(|g| g.clone())
+    }
+
+    pub(crate) fn set_active_model(
+        &self,
+        effects: &crate::effect::EffectStack,
+        binding: HostModelBinding,
+    ) -> RuntimeResult<()> {
+        let mut guard = self
+            .active_model
+            .write()
+            .map_err(|_| RuntimeError::Other("active model lock poisoned".into()))?;
+        if effects.state() != crate::effect::EffectState::Active {
+            return Err(RuntimeError::Other(format!(
+                "plugin '{}' is disposing or disposed; cannot bind active model",
+                binding.metadata.owner_plugin
+            )));
+        }
+        *guard = Some(binding);
+        Ok(())
+    }
+
+    pub(crate) fn active_model_binding(&self) -> Option<HostModelBinding> {
+        self.active_model.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Return metadata for the currently bound active model (without exposing handle internals).
+    pub fn active_model_metadata(&self) -> Option<HostModelMetadata> {
+        self.active_model
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|b| b.metadata.clone()))
+    }
+
+    /// Return both metadata and downcast handle for the currently bound active model.
+    pub fn active_model_handle<T: Send + Sync + 'static>(
+        &self,
+    ) -> Option<(HostModelMetadata, Arc<T>)> {
+        let binding = self.active_model_binding()?;
+        let typed = binding.downcast::<T>()?;
+        Some((binding.metadata, typed))
+    }
+
+    /// Clear the active model binding if it is owned by `plugin_id`.
+    pub fn clear_active_model_if_owner(&self, plugin_id: &str) {
+        if let Ok(mut guard) = self.active_model.write() {
+            if guard
+                .as_ref()
+                .is_some_and(|binding| binding.metadata.owner_plugin == plugin_id)
+            {
+                *guard = None;
+            }
         }
     }
 
@@ -319,7 +257,7 @@ impl HostKernel {
 
     /// Activate any [`ZeroPrivilegePlugin`] using the exact same lifecycle, schema
     /// validation, dependency check, Fail-Closed permission grant table, and
-    /// reversible [`EffectStack`] teardown.
+    /// reversible [`crate::EffectStack`] teardown.
     pub async fn mount_plugin(
         &self,
         plugin: Arc<dyn ZeroPrivilegePlugin>,
@@ -403,333 +341,6 @@ impl HostKernel {
     }
 }
 
-/// The ONLY Host handle exposed to plugins during `activate(&self, host)`.
-///
-/// Every method enforces Fail-Closed capability checks against
-/// [`PermissionGrantTable`] and strict `(tenant_id, plugin_id)` isolation.
-#[derive(Clone)]
-pub struct ScopedHostApi {
-    plugin_id: String,
-    manifest: PluginManifestV2,
-    effects: EffectStack,
-    config_cell: Arc<Volatile<Value>>,
-    kernel: HostKernel,
-}
-
-impl ScopedHostApi {
-    pub fn plugin_id(&self) -> &str {
-        &self.plugin_id
-    }
-
-    pub fn runtime_profile(&self) -> &str {
-        self.kernel.context().label()
-    }
-
-    pub fn manifest(&self) -> &PluginManifestV2 {
-        &self.manifest
-    }
-
-    pub fn effects(&self) -> &EffectStack {
-        &self.effects
-    }
-
-    fn require_capability(&self, tenant_id: &str, capability: &str) -> RuntimeResult<()> {
-        self.kernel
-            .permissions
-            .check_plugin_capability(&self.plugin_id, tenant_id, capability)
-            .map_err(|reason| RuntimeError::PermissionDenied {
-                plugin: self.plugin_id.clone(),
-                capability: capability.to_string(),
-                reason,
-            })
-    }
-
-    // ---- Events API ----
-
-    pub async fn events_publish(
-        &self,
-        principal: &PrincipalContext,
-        topic: impl Into<String>,
-        payload: Value,
-    ) -> RuntimeResult<usize> {
-        let topic = topic.into();
-        self.require_capability(&principal.tenant_id, &format!("event:publish:{topic}"))?;
-        let env = EventEnvelope::new(topic, self.plugin_id.clone(), principal, payload);
-        Ok(self.kernel.events.publish(env).await)
-    }
-
-    pub fn events_subscribe(
-        &self,
-        pattern: impl Into<String>,
-        tenant_scope: impl Into<String>,
-        handler: EventSubscriber,
-    ) -> RuntimeResult<()> {
-        let pattern = pattern.into();
-        let tenant_scope = tenant_scope.into();
-        self.require_capability(&tenant_scope, &format!("event:subscribe:{pattern}"))?;
-        self.kernel.events.subscribe(
-            self.plugin_id.clone(),
-            pattern,
-            tenant_scope,
-            handler,
-            &self.effects,
-        );
-        Ok(())
-    }
-
-    pub fn events_handle(
-        &self,
-        topic: impl Into<String>,
-        handler: EventRequestHandler,
-    ) -> RuntimeResult<()> {
-        let topic = topic.into();
-        self.require_capability("default", &format!("event:handle:{topic}"))?;
-        self.kernel
-            .events
-            .handle(self.plugin_id.clone(), topic, handler, &self.effects)
-    }
-
-    pub async fn events_request(
-        &self,
-        principal: &PrincipalContext,
-        topic: impl Into<String>,
-        payload: Value,
-    ) -> RuntimeResult<Value> {
-        let topic = topic.into();
-        self.require_capability(&principal.tenant_id, &format!("event:request:{topic}"))?;
-        let env = EventEnvelope::new(topic, self.plugin_id.clone(), principal, payload);
-        self.kernel.events.request(env).await
-    }
-
-    pub fn events_intercept(
-        &self,
-        topic: impl Into<String>,
-        priority: i32,
-        middleware: EventInterceptor,
-    ) -> RuntimeResult<()> {
-        let topic = topic.into();
-        self.require_capability("default", &format!("event:intercept:{topic}"))?;
-        self.kernel
-            .events
-            .intercept(topic, priority, middleware, &self.effects);
-        Ok(())
-    }
-
-    pub async fn events_run_intercept(
-        &self,
-        principal: &PrincipalContext,
-        topic: impl Into<String>,
-        payload: Value,
-        terminal: WaterfallTerminal<EventEnvelope, Value, RuntimeError>,
-    ) -> RuntimeResult<Value> {
-        let topic = topic.into();
-        self.require_capability(&principal.tenant_id, &format!("event:request:{topic}"))?;
-        let env = EventEnvelope::new(topic, self.plugin_id.clone(), principal, payload);
-        self.kernel.events.run_intercept(env, terminal).await
-    }
-
-    // ---- Routes API ----
-
-    /// Register an HTTP/WS handler for a route declared in `manifest.routes`.
-    /// Mounted strictly at `/api/v1/p/{plugin_id}{path}` and auto-unregistered on dispose.
-    pub fn routes_register(
-        &self,
-        method: &str,
-        relative_path: &str,
-        handler: PluginRouteHandler,
-    ) -> RuntimeResult<RegisteredRouteInfo> {
-        let method_upper = method.trim().to_ascii_uppercase();
-        let spec = self
-            .manifest
-            .routes
-            .iter()
-            .find(|r| {
-                r.method.eq_ignore_ascii_case(&method_upper) && r.path == relative_path
-            })
-            .ok_or_else(|| {
-                let cap = format!("route:register:{relative_path}");
-                let reason = format!(
-                    "route '{method_upper} {relative_path}' is not declared in plugin '{}' manifest",
-                    self.plugin_id
-                );
-                self.kernel
-                    .permissions
-                    .record_audit(&self.plugin_id, "default", &cap, false, &reason);
-                RuntimeError::PermissionDenied {
-                    plugin: self.plugin_id.clone(),
-                    capability: cap,
-                    reason,
-                }
-            })?;
-
-        self.require_capability("default", &format!("route:register:{relative_path}"))?;
-        self.kernel
-            .routes
-            .register(&self.plugin_id, spec, handler, &self.effects)
-    }
-
-    // ---- Isolated Settings API ----
-
-    pub fn settings_cell(&self) -> Arc<Volatile<Value>> {
-        Arc::clone(&self.config_cell)
-    }
-
-    pub fn settings_get(&self) -> Value {
-        (*self.config_cell.get()).clone()
-    }
-
-    pub fn settings_update(&self, value: Value) -> RuntimeResult<u64> {
-        let ns = format!("plugin:{}", self.plugin_id);
-        self.kernel
-            .context
-            .settings()
-            .update_checked(&ns, value, None)
-            .map_err(RuntimeError::Other)
-    }
-
-    pub fn on_settings_change<F>(&self, cb: F)
-    where
-        F: Fn(&Value) + Send + Sync + 'static,
-    {
-        self.config_cell.subscribe(&self.effects, cb);
-    }
-
-    // ---- Isolated Secrets API ----
-
-    pub async fn secret_get(&self, tenant_id: &str, key: &str) -> RuntimeResult<Option<String>> {
-        self.require_capability(tenant_id, "secret:self")?;
-        let port = self
-            .kernel
-            .secrets
-            .read()
-            .ok()
-            .and_then(|g| g.clone())
-            .ok_or_else(|| RuntimeError::Other("host secret vault is not attached".into()))?;
-        port.get_secret(tenant_id, &self.plugin_id, key).await
-    }
-
-    pub async fn secret_set(&self, tenant_id: &str, key: &str, value: &str) -> RuntimeResult<()> {
-        self.require_capability(tenant_id, "secret:self")?;
-        let port = self
-            .kernel
-            .secrets
-            .read()
-            .ok()
-            .and_then(|g| g.clone())
-            .ok_or_else(|| RuntimeError::Other("host secret vault is not attached".into()))?;
-        port.set_secret(tenant_id, &self.plugin_id, key, value)
-            .await
-    }
-
-    pub async fn secret_delete(&self, tenant_id: &str, key: &str) -> RuntimeResult<bool> {
-        self.require_capability(tenant_id, "secret:self")?;
-        let port = self
-            .kernel
-            .secrets
-            .read()
-            .ok()
-            .and_then(|g| g.clone())
-            .ok_or_else(|| RuntimeError::Other("host secret vault is not attached".into()))?;
-        port.delete_secret(tenant_id, &self.plugin_id, key).await
-    }
-
-    // ---- Isolated KV Storage API ----
-
-    pub async fn storage_get(&self, tenant_id: &str, key: &str) -> RuntimeResult<Option<Value>> {
-        self.require_capability(tenant_id, "storage:kv:self")?;
-        let port = self
-            .kernel
-            .storage
-            .read()
-            .map(|g| Arc::clone(&g))
-            .map_err(|_| RuntimeError::Other("storage lock poisoned".into()))?;
-        port.get_value(tenant_id, &self.plugin_id, key).await
-    }
-
-    pub async fn storage_set(&self, tenant_id: &str, key: &str, value: Value) -> RuntimeResult<()> {
-        self.require_capability(tenant_id, "storage:kv:self")?;
-        let port = self
-            .kernel
-            .storage
-            .read()
-            .map(|g| Arc::clone(&g))
-            .map_err(|_| RuntimeError::Other("storage lock poisoned".into()))?;
-        port.set_value(tenant_id, &self.plugin_id, key, value).await
-    }
-
-    pub async fn storage_delete(&self, tenant_id: &str, key: &str) -> RuntimeResult<bool> {
-        self.require_capability(tenant_id, "storage:kv:self")?;
-        let port = self
-            .kernel
-            .storage
-            .read()
-            .map(|g| Arc::clone(&g))
-            .map_err(|_| RuntimeError::Other("storage lock poisoned".into()))?;
-        port.delete_value(tenant_id, &self.plugin_id, key).await
-    }
-
-    pub async fn storage_list(&self, tenant_id: &str, prefix: &str) -> RuntimeResult<Vec<String>> {
-        self.require_capability(tenant_id, "storage:kv:self")?;
-        let port = self
-            .kernel
-            .storage
-            .read()
-            .map(|g| Arc::clone(&g))
-            .map_err(|_| RuntimeError::Other("storage lock poisoned".into()))?;
-        port.list_keys(tenant_id, &self.plugin_id, prefix).await
-    }
-
-    // ---- Host Security & Sandbox Primitives ----
-
-    pub fn check_principal_permission(
-        &self,
-        principal: &PrincipalContext,
-        required_permission: &str,
-    ) -> RuntimeResult<()> {
-        self.kernel
-            .permissions
-            .check_principal_permission(principal, required_permission)
-            .map_err(|reason| RuntimeError::PermissionDenied {
-                plugin: self.plugin_id.clone(),
-                capability: required_permission.to_string(),
-                reason,
-            })
-    }
-
-    pub async fn sandbox_exec(
-        &self,
-        principal: &PrincipalContext,
-        request: SandboxExecRequest,
-    ) -> RuntimeResult<SandboxExecResult> {
-        self.require_capability(&principal.tenant_id, "sandbox:exec")?;
-        let port = self
-            .kernel
-            .sandbox
-            .read()
-            .ok()
-            .and_then(|g| g.clone())
-            .ok_or_else(|| RuntimeError::Other("host sandbox engine is not attached".into()))?;
-        port.exec(principal, &self.plugin_id, request).await
-    }
-
-    // ---- Lifecycle Cleanup ----
-
-    pub fn on_dispose_sync<F>(&self, f: F)
-    where
-        F: FnOnce() + Send + 'static,
-    {
-        self.effects.push_sync(f);
-    }
-
-    pub fn on_dispose_async<F, Fut>(&self, f: F)
-    where
-        F: FnOnce() -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = ()> + Send + 'static,
-    {
-        self.effects.push_async(f);
-    }
-}
-
 /// The single uniform trait implemented by every plugin in AGI Stack (zero privilege).
 #[async_trait]
 pub trait ZeroPrivilegePlugin: Send + Sync {
@@ -786,7 +397,7 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             description: self.manifest.description.clone(),
             json_schema: schema,
             default_value: self.manifest.settings.defaults.clone(),
-            secret_fields: self.manifest.settings.secret_fields.clone(),
+            secret_fields: self.manifest.settings.effective_secret_fields(),
         });
         if let Some(init_cfg) = &self.initial_config {
             if init_cfg != &self.manifest.settings.defaults {
@@ -851,6 +462,13 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             );
         }
 
+        // O(1) automatic teardown of any active model binding owned by this plugin.
+        let model_cleanup_kernel = self.kernel.clone();
+        let model_owner_id = plugin_id.clone();
+        ctx.effects().push_sync(move || {
+            model_cleanup_kernel.clear_active_model_if_owner(&model_owner_id);
+        });
+
         let scoped_api = ScopedHostApi {
             plugin_id: plugin_id.clone(),
             manifest: self.manifest.clone(),
@@ -885,103 +503,5 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::manifest::{PluginRouteSpec, PluginRuntimeKind, RouteAuthMode};
-    use crate::routes::PluginHttpResponse;
-
-    struct UnauthorizedPlugin;
-
-    #[async_trait]
-    impl ZeroPrivilegePlugin for UnauthorizedPlugin {
-        fn manifest(&self) -> PluginManifestV2 {
-            // Declares NO permissions!
-            PluginManifestV2::new("unauth", "Unauth", "1.0.0", PluginRuntimeKind::NativeModule)
-        }
-
-        async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-            let p = PrincipalContext::system();
-            host.events_publish(&p, "forbidden.topic", json!({}))
-                .await?;
-            Ok(())
-        }
-    }
-
-    struct EchoPlugin;
-
-    #[async_trait]
-    impl ZeroPrivilegePlugin for EchoPlugin {
-        fn manifest(&self) -> PluginManifestV2 {
-            let mut m = PluginManifestV2::new(
-                "demo.echo",
-                "Echo",
-                "1.0.0",
-                PluginRuntimeKind::NativeModule,
-            );
-            m.provides = vec!["capability:echo".into()];
-            m.permissions.required = vec![
-                "event:handle:echo.ping".into(),
-                "route:register:/ping".into(),
-                "storage:kv:self".into(),
-            ];
-            m.routes.push(PluginRouteSpec {
-                method: "GET".into(),
-                path: "/ping".into(),
-                auth: RouteAuthMode::Required,
-                permission: None,
-                description: "Echo ping".into(),
-                request_schema: None,
-                response_schema: None,
-            });
-            m
-        }
-
-        async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-            host.events_handle(
-                "echo.ping",
-                Arc::new(|env| Box::pin(async move { Ok(json!({ "pong": env.payload })) })),
-            )?;
-            host.routes_register(
-                "GET",
-                "/ping",
-                route_handler(|_| async { PluginHttpResponse::ok_json(&json!({ "ok": true })) }),
-            )?;
-            host.storage_set("default", "status", json!("ready"))
-                .await?;
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn zero_privilege_plugin_enforces_permissions_and_clean_teardown() {
-        futures::executor::block_on(async {
-            let kernel = HostKernel::new("test");
-            // Plugin lacking permissions MUST fail closed even if NativeModule!
-            assert!(kernel
-                .mount_plugin(Arc::new(UnauthorizedPlugin), None, None)
-                .await
-                .is_err());
-
-            // Properly declared plugin activates cleanly.
-            kernel
-                .mount_plugin(Arc::new(EchoPlugin), None, None)
-                .await
-                .unwrap();
-            assert!(kernel
-                .routes()
-                .match_route("demo.echo", "GET", "/ping")
-                .is_some());
-            assert!(kernel.events().has_handler("echo.ping"));
-
-            // Unloading tears down routes, event handlers, and active manifest cleanly.
-            let unloaded = kernel.unload_plugin("demo.echo", false).await.unwrap();
-            assert_eq!(unloaded, vec!["demo.echo"]);
-            assert!(kernel
-                .routes()
-                .match_route("demo.echo", "GET", "/ping")
-                .is_none());
-            assert!(!kernel.events().has_handler("echo.ping"));
-            assert!(kernel.active_manifest("demo.echo").is_none());
-        });
-    }
-}
+#[path = "host_api_tests.rs"]
+mod tests;

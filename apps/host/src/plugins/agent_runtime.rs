@@ -12,44 +12,39 @@ use agistack_api::contracts::{
 };
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_AUDIT_RECORD, TOPIC_AGENT_CMD_APPROVAL,
-    TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND,
-    TOPIC_AGENT_CMD_SNAPSHOT, TOPIC_AGENT_CMD_STEER, TOPIC_AGENT_SESSION_DELETED,
-    TOPIC_AGENT_SESSION_DISTILL, TOPIC_AGENT_SESSION_EVENTS, TOPIC_AGENT_SUBAGENT_CANCEL,
-    TOPIC_AGENT_SUBAGENT_LIST, TOPIC_AGENT_SUBAGENT_SPAWN, TOPIC_AGENT_SUBAGENT_WAIT,
-    TOPIC_AGENT_TELEMETRY_SUMMARY, TOPIC_LLM_REBIND, TOPIC_SANDBOX_CONFIG_UPDATED,
-    TOPIC_WIRE_PROJECTION, TOPIC_WIRE_SESSION_EVENT, TOPIC_WIRE_STREAM_FRAME,
-    TOPIC_WORKSPACE_SWITCHED,
+    TOPIC_AGENT_CMD_APPROVALS_LIST, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_CANCEL,
+    TOPIC_AGENT_CMD_SEND, TOPIC_AGENT_CMD_SNAPSHOT, TOPIC_AGENT_CMD_STEER,
+    TOPIC_AGENT_SESSION_DELETED, TOPIC_AGENT_SESSION_DISTILL, TOPIC_AGENT_SESSION_EVENTS,
+    TOPIC_AGENT_SUBAGENT_CANCEL, TOPIC_AGENT_SUBAGENT_LIST, TOPIC_AGENT_SUBAGENT_SPAWN,
+    TOPIC_AGENT_SUBAGENT_WAIT, TOPIC_AGENT_TELEMETRY_SUMMARY, TOPIC_LLM_REBIND,
+    TOPIC_SANDBOX_CONFIG_UPDATED, TOPIC_WIRE_PROJECTION, TOPIC_WIRE_SESSION_EVENT,
+    TOPIC_WIRE_STREAM_FRAME, TOPIC_WORKSPACE_SWITCHED,
 };
 use agistack_harness::{ApprovalDecision, HarnessEvent, HarnessRuntime, PermissionPreset};
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
-    DeclaredPermission, EventHandleSpec, EventPublishSpec, EventSubscribeSpec, PluginManifestV2,
-    PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec,
-    PrincipalContext, RouteAuthMode, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    DeclaredPermission, EventHandleSpec, EventPublishSpec, EventSubscribeSpec,
+    PluginDependencySpec, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind,
+    PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec, PrincipalContext, RouteAuthMode,
+    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use super::agent_runtime_auth::normalize_tenant_id;
-use crate::plugins::llm_and_tools::SharedModelSlot;
+use crate::plugins::model_handle::BoundModelHandle;
 
 pub const AGENT_RUNTIME_PLUGIN_ID: &str = "agistack.agent-runtime";
 
 pub struct AgentRuntimePlugin {
     pub(super) harness: Arc<HarnessRuntime>,
-    model_slot: SharedModelSlot,
     initial_permission_preset: String,
 }
 
 impl AgentRuntimePlugin {
-    pub fn new(
-        harness: Arc<HarnessRuntime>,
-        model_slot: SharedModelSlot,
-        initial_permission_preset: String,
-    ) -> Self {
+    pub fn new(harness: Arc<HarnessRuntime>, initial_permission_preset: String) -> Self {
         Self {
             harness,
-            model_slot,
             initial_permission_preset,
         }
     }
@@ -66,6 +61,23 @@ impl AgentRuntimePlugin {
                 .into();
         m.category = "runtime".into();
         m.provides = vec!["capability:agent-runtime".into()];
+        m.dependencies = vec![
+            PluginDependencySpec {
+                target: "capability:llm".into(),
+                version_range: None,
+                optional: true,
+            },
+            PluginDependencySpec {
+                target: "capability:workspace-tools".into(),
+                version_range: None,
+                optional: true,
+            },
+            PluginDependencySpec {
+                target: "capability:dev-workspace".into(),
+                version_range: None,
+                optional: true,
+            },
+        ];
         m.permissions.required = vec![
             format!("event:publish:{TOPIC_WIRE_SESSION_EVENT}"),
             format!("event:publish:{TOPIC_WIRE_STREAM_FRAME}"),
@@ -75,6 +87,7 @@ impl AgentRuntimePlugin {
             format!("event:subscribe:{TOPIC_LLM_REBIND}"),
             format!("event:subscribe:{TOPIC_SANDBOX_CONFIG_UPDATED}"),
             format!("event:subscribe:{TOPIC_WORKSPACE_SWITCHED}"),
+            "llm:use".into(),
             "route:register:/presets".into(),
             "route:register:/permissions".into(),
             "route:register:/sessions*".into(),
@@ -142,6 +155,7 @@ impl AgentRuntimePlugin {
             TOPIC_AGENT_CMD_STEER,
             TOPIC_AGENT_CMD_CANCEL,
             TOPIC_AGENT_CMD_APPROVAL,
+            TOPIC_AGENT_CMD_APPROVALS_LIST,
             TOPIC_AGENT_SUBAGENT_SPAWN,
             TOPIC_AGENT_SUBAGENT_LIST,
             TOPIC_AGENT_SUBAGENT_WAIT,
@@ -356,8 +370,14 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        // 1. Live settings listener for permission preset.
+        // 1. Hydrate persisted permission preset and register live settings listener.
         {
+            let initial_settings = host.settings_get();
+            if let Some(raw) = initial_settings.get("preset").and_then(Value::as_str) {
+                if let Some(parsed) = PermissionPreset::parse(raw) {
+                    self.harness.set_permission_preset(parsed);
+                }
+            }
             let h = Arc::clone(&self.harness);
             host.on_settings_change(move |val| {
                 if let Some(raw) = val.get("preset").and_then(Value::as_str) {
@@ -460,32 +480,43 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
             host.on_dispose_sync(move || handle.abort());
         }
 
-        // 3. Subscribe to `llm.model.rebound` and `sandbox.config.updated` (superadmin-only).
+        // 3. Bind active zero-copy model from Host kernel (`llm:use`) and subscribe to updates.
+        if let Some((meta, bound)) = host.model_current::<BoundModelHandle>()? {
+            self.harness.rebind_model_with_context_limit(
+                meta.provider,
+                meta.model,
+                Arc::clone(&bound.0),
+                meta.llm_intelligence,
+                meta.context_limit.map(|n| n as u64),
+            );
+        }
         {
             let harness = Arc::clone(&self.harness);
-            let slot = self.model_slot.clone();
+            let host_c = host.clone();
             host.events_subscribe(
                 TOPIC_LLM_REBIND,
                 "*",
                 Arc::new(move |env| {
                     let h = Arc::clone(&harness);
-                    let s = slot.clone();
+                    let host_inner = host_c.clone();
                     Box::pin(async move {
                         if !env.caller_superadmin {
                             return;
                         }
-                        let current = s.inner.read().ok().map(|g| g.clone());
-                        let context_limit = env
-                            .payload
-                            .get("context_limit")
-                            .and_then(Value::as_u64)
-                            .filter(|&n| n > 0);
-                        if let Some((provider, model, port, intel)) = current {
+                        if let Ok(Some((meta, bound))) =
+                            host_inner.model_current::<BoundModelHandle>()
+                        {
+                            let context_limit = env
+                                .payload
+                                .get("context_limit")
+                                .and_then(Value::as_u64)
+                                .filter(|&n| n > 0)
+                                .or_else(|| meta.context_limit.map(|n| n as u64));
                             h.rebind_model_with_context_limit(
-                                provider,
-                                model,
-                                port,
-                                intel,
+                                meta.provider,
+                                meta.model,
+                                Arc::clone(&bound.0),
+                                meta.llm_intelligence,
                                 context_limit,
                             );
                         }
@@ -552,19 +583,13 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
 
 pub struct AgentRuntimeFactory {
     harness: Arc<HarnessRuntime>,
-    model_slot: SharedModelSlot,
     initial_permission_preset: String,
 }
 
 impl AgentRuntimeFactory {
-    pub fn new(
-        harness: Arc<HarnessRuntime>,
-        model_slot: SharedModelSlot,
-        initial_permission_preset: String,
-    ) -> Self {
+    pub fn new(harness: Arc<HarnessRuntime>, initial_permission_preset: String) -> Self {
         Self {
             harness,
-            model_slot,
             initial_permission_preset,
         }
     }
@@ -577,7 +602,6 @@ impl PluginFactory for AgentRuntimeFactory {
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         Arc::new(AgentRuntimePlugin::new(
             Arc::clone(&self.harness),
-            self.model_slot.clone(),
             self.initial_permission_preset.clone(),
         ))
     }

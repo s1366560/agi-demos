@@ -502,7 +502,7 @@ async fn acp_get_plan(
     fallback.get_plan(session_id)
 }
 
-fn pending_approval_to_update(pending: &PendingApproval) -> Value {
+pub(crate) fn pending_approval_to_update(pending: &PendingApproval) -> Value {
     json!({
         "sessionUpdate": "approval_required",
         "callId": pending.call_id,
@@ -571,7 +571,7 @@ fn emit_acp_event(
     }
 }
 
-fn extract_session_id(params: &Value) -> String {
+pub(crate) fn extract_session_id(params: &Value) -> String {
     params
         .get("sessionId")
         .or_else(|| params.get("session_id"))
@@ -581,7 +581,7 @@ fn extract_session_id(params: &Value) -> String {
         .to_string()
 }
 
-fn extract_prompt_text(params: &Value) -> String {
+pub(crate) fn extract_prompt_text(params: &Value) -> String {
     if let Some(s) = params.get("prompt").and_then(Value::as_str) {
         return s.to_string();
     }
@@ -628,7 +628,7 @@ fn harness_event_to_acp_update(target_session: &str, event: HarnessEvent) -> Opt
     }
 }
 
-fn session_event_to_acp_update(payload: &SessionEventPayload) -> Option<Value> {
+pub(crate) fn session_event_to_acp_update(payload: &SessionEventPayload) -> Option<Value> {
     match payload {
         SessionEventPayload::AssistantMessage { tool_calls, .. } if !tool_calls.is_empty() => {
             let calls: Vec<Value> = tool_calls

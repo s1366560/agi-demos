@@ -12,10 +12,10 @@ use agistack_harness::event_contracts::{
 };
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
-    route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, PluginHttpResponse,
-    PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer,
-    PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
-    ZeroPrivilegePlugin,
+    route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, PluginDependencySpec,
+    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginUiCommandSpec,
+    PluginUiRenderer, PluginUiViewSpec, PrincipalContext, RouteAuthMode, RuntimeError,
+    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use agistack_tools_builtin::memory_tools;
 use async_trait::async_trait;
@@ -235,6 +235,11 @@ impl MemoryGraphPlugin {
             "tool:graph_query".into(),
             "tool:graph_upsert".into(),
         ];
+        m.dependencies = vec![PluginDependencySpec {
+            target: "capability:agent-runtime".into(),
+            version_range: None,
+            optional: true,
+        }];
         m.permissions.required = vec![
             format!("event:intercept:{TOPIC_TOOLS_CATALOG}"),
             "event:handle:tools.invoke.*".into(),

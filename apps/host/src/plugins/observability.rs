@@ -7,9 +7,9 @@ use std::sync::Arc;
 use agistack_harness::event_contracts::{TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_TELEMETRY_SUMMARY};
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
-    route_handler, PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind,
-    PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec, RouteAuthMode, RuntimeResult,
-    ScopedHostApi, ZeroPrivilegePlugin,
+    route_handler, PluginDependencySpec, PluginHttpResponse, PluginManifestV2, PluginRouteSpec,
+    PluginRuntimeKind, PluginUiCommandSpec, PluginUiRenderer, PluginUiViewSpec, RouteAuthMode,
+    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::json;
@@ -31,6 +31,11 @@ impl ObservabilityPlugin {
                 .into();
         m.category = "observability".into();
         m.provides = vec!["capability:observability".into()];
+        m.dependencies = vec![PluginDependencySpec {
+            target: "capability:agent-runtime".into(),
+            version_range: None,
+            optional: false,
+        }];
         m.permissions.required = vec![
             format!("event:request:{TOPIC_AGENT_TELEMETRY_SUMMARY}"),
             format!("event:request:{TOPIC_AGENT_AUDIT_LIST}"),

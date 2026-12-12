@@ -20,37 +20,36 @@ mod wiring_llm;
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use agistack_api::state::HostWsRegistry;
 use agistack_api::{build_router, ApiState};
 use agistack_core::agent::session::SessionPersistencePort;
 use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
 use agistack_core::ports::{GraphStore, MemoryRepository, ProjectionCheckpointPort};
-use agistack_harness::acp::run_acp_stdio;
+use agistack_harness::acp_bus::{ensure_agent_runtime_active, run_acp_stdio_via_kernel};
+use agistack_harness::event_contracts::TOPIC_AGENT_CMD_SEND;
 use agistack_harness::{
     DurableInboxPort, HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog,
 };
 use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
 use agistack_plugins::{PluginBootstrapOptions, PluginManager};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
-use agistack_runtime::HostKernel;
+use agistack_runtime::{EventEnvelope, HostKernel, PrincipalContext};
 use agistack_storage_pg::PgStore;
 use agistack_storage_sqlite::SqliteStore;
 use agistack_tools_builtin::{
-    BuiltinToolsHost, SandboxBackendMode, CONCURRENCY_SAFE_BUILTIN_TOOLS,
-    DEFAULT_DOCKER_SANDBOX_IMAGE,
+    BuiltinToolsHost, CONCURRENCY_SAFE_BUILTIN_TOOLS, DEFAULT_DOCKER_SANDBOX_IMAGE,
 };
 use agistack_vault_auth::{ApplicationCredentialVault, TenantRole, TenantUserStore};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::cli::{HostCli, HostProfile};
-use crate::plugins::llm_and_tools::SharedModelSlot;
 use crate::plugins::{
-    load_legacy_settings_map, register_all_packaged_plugins, LocalScopedSandboxAdapter,
-    PackagedPluginsInput, SqliteScopedStorageAdapter, VaultScopedSecretAdapter,
+    load_legacy_settings_map, migrate_legacy_provider_keys_to_plugin_secrets,
+    register_all_packaged_plugins, HostScopedSandboxAdapter, PackagedPluginsInput,
+    SqliteScopedStorageAdapter, VaultScopedSecretAdapter,
 };
 use crate::wiring::{
     build_local_embedder, build_model_from_settings_with_catalog, llm_allow_loopback_for_profile,
@@ -96,6 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vault = ApplicationCredentialVault::open(&cli.data_dir)
         .ok()
         .map(Arc::new);
+    migrate_legacy_provider_keys_to_plugin_secrets(vault.as_deref());
 
     let storage = open_storage(&cli, &sqlite).await?;
 
@@ -104,13 +104,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(
         state_store.clone(),
     )));
-    kernel.attach_sandbox_port(Arc::new(LocalScopedSandboxAdapter::new(
+    kernel.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::new(
         cli.workspace.clone(),
     )));
     if let Some(v) = vault.clone() {
         kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(v)));
     }
-    let ws_registry = HostWsRegistry::new();
 
     // 3. Hydrate initial plugin defaults (lossless migration from legacy SQLite rows if present).
     let legacy = load_legacy_settings_map(&state_store);
@@ -181,15 +180,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     };
 
-    let model_slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            provider_name.clone(),
-            model_name.clone(),
-            Arc::clone(&model_port),
-            enable_llm_intel,
-        ))),
-    };
-
     let initial_allow_network = legacy
         .get("sandbox")
         .and_then(|v| v.get("allow_network"))
@@ -212,6 +202,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(Value::as_str)
         .unwrap_or(DEFAULT_DOCKER_SANDBOX_IMAGE)
         .to_string();
+    let initial_sandbox_mode = std::env::var("AGISTACK_SANDBOX_MODE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            legacy
+                .get("sandbox")
+                .and_then(|v| v.get("mode"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .and_then(|raw| agistack_core::SandboxMode::parse(&raw))
+        .unwrap_or(agistack_core::SandboxMode::WorkspaceWrite);
     let initial_perm_preset = legacy
         .get("permissions")
         .and_then(|v| v.get("preset"))
@@ -229,28 +231,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .unwrap_or_default();
 
-    // 4. Prepare plugin-owned runtime engines (Harness in pure Event-Bus-Only mode!).
+    // 4. Prepare plugin-owned runtime engines (Harness in pure Event-Bus-Only mode, zero direct PTC!).
     let ptc_runtime = Arc::new(WasmtimePtcRuntime::new());
-    let builtin_tools = Arc::new(BuiltinToolsHost::new(&cli.workspace, "default"));
-    let initial_sandbox_mode = std::env::var("AGISTACK_SANDBOX_MODE")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            legacy
-                .get("sandbox")
-                .and_then(|v| v.get("mode"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .and_then(|raw| agistack_core::SandboxMode::parse(&raw))
-        .unwrap_or(agistack_core::SandboxMode::WorkspaceWrite);
-    builtin_tools.set_allow_network(initial_allow_network);
-    builtin_tools.set_sandbox_backend(
-        SandboxBackendMode::parse(&initial_sandbox_backend).unwrap_or(SandboxBackendMode::Local),
-    );
-    builtin_tools.set_sandbox_mode(initial_sandbox_mode);
-    builtin_tools.set_docker_image(&initial_docker_image);
-
     let presets = Arc::new(
         PresetCatalog::from_yaml_str(BUILTIN_PRESETS_YAML)
             .unwrap_or_else(|_| PresetCatalog::builtin_default()),
@@ -316,11 +298,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(durable_inbox) = storage.durable_inbox {
         builder = builder.with_durable_inbox(durable_inbox);
     }
-    if profile_cfg.harness.ptc_enabled {
-        builder = builder.with_ptc(
-            Arc::clone(&ptc_runtime) as Arc<dyn agistack_core::agent::ptc::PtcRuntimePort>
-        );
-    }
     let harness = builder.into_arc();
     let boot_context_limit = boot_catalog
         .provider(&provider_name)
@@ -361,26 +338,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             runtime_profile: cli.profile.as_str().to_string(),
             workspace_root: cli.workspace.clone(),
             data_dir: cli.data_dir.clone(),
-            harness: Arc::clone(&harness),
-            model_slot,
+            harness,
             models_registry,
-            builtin_tools,
+            ptc_runtime,
             memories: storage.memories,
             graph: storage.graph,
             vectors: Some(Arc::new(sqlite.vectors())),
             embedder: Some(build_local_embedder(llm_allow_loopback)),
-            vault,
             image_resolver: Some(image_resolver),
             state_persistence: Arc::new(SqliteStateAdapter(state_store)),
             schedule_persistence: Arc::new(SqliteScheduleAdapter(sqlite.schedules())),
-            ws_registry: ws_registry.clone(),
             default_provider: provider_name,
             default_model: model_name,
             default_base_url: initial_base_url,
             default_permission_preset: initial_perm_preset.as_str().to_string(),
             default_sandbox_backend: initial_sandbox_backend,
+            default_sandbox_mode: initial_sandbox_mode,
             default_allow_network: initial_allow_network,
             default_timeout_ms: initial_timeout_ms,
+            default_docker_image: initial_docker_image,
             initial_recent_workspaces,
         },
     );
@@ -398,10 +374,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await;
 
-    // 6. Serve selected runtime profile.
+    // 6. Serve selected runtime profile purely over HostKernel / HostEventBus.
     match cli.profile {
-        HostProfile::Headless => run_headless(&cli, &harness).await?,
-        HostProfile::Acp => run_acp_stdio(&harness).await?,
+        HostProfile::Headless => run_headless(&cli, &kernel).await?,
+        HostProfile::Acp => run_acp_stdio_via_kernel(&kernel).await?,
         HostProfile::Desktop | HostProfile::Cloud => {
             let bind_addr: SocketAddr = cli
                 .bind
@@ -447,7 +423,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Arc::clone(&plugin_manager),
                 identity,
             )
-            .with_ws_registry(ws_registry)
             .with_cors_origins(profile_cfg.host.cors_origins.clone());
 
             if cli.profile == HostProfile::Desktop {
@@ -578,22 +553,28 @@ async fn shutdown_signal() {
 
 async fn run_headless(
     cli: &HostCli,
-    harness: &Arc<HarnessRuntime>,
+    kernel: &HostKernel,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    ensure_agent_runtime_active(kernel).map_err(std::io::Error::other)?;
+    let principal = PrincipalContext::local_desktop();
+
     if let Some(prompt) = &cli.prompt {
-        let res = harness
-            .send_message(&cli.session_id, prompt, cli.preset.as_deref())
-            .await?;
-        println!(
-            "{}",
-            json!({
-                "session_id": cli.session_id,
-                "turn": res.turn,
-                "steps_executed": res.steps_executed,
-                "reason": format!("{:?}", res.reason).to_lowercase(),
-                "final_text": res.final_text,
-            })
-        );
+        let resp = kernel
+            .events()
+            .request(EventEnvelope::new(
+                TOPIC_AGENT_CMD_SEND,
+                "host.headless",
+                &principal,
+                json!({
+                    "session_id": cli.session_id,
+                    "message": prompt,
+                    "preset_id": cli.preset,
+                    "attachment_ids": [],
+                }),
+            ))
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        println!("{}", resp);
         return Ok(());
     }
 
@@ -603,10 +584,22 @@ async fn run_headless(
         if trimmed.is_empty() || trimmed == "/exit" {
             break;
         }
-        let res = harness
-            .send_message(&cli.session_id, trimmed, cli.preset.as_deref())
-            .await?;
-        if let Some(text) = res.final_text {
+        let resp = kernel
+            .events()
+            .request(EventEnvelope::new(
+                TOPIC_AGENT_CMD_SEND,
+                "host.headless",
+                &principal,
+                json!({
+                    "session_id": cli.session_id,
+                    "message": trimmed,
+                    "preset_id": cli.preset,
+                    "attachment_ids": [],
+                }),
+            ))
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        if let Some(text) = resp.get("final_text").and_then(Value::as_str) {
             println!("{text}");
         }
     }

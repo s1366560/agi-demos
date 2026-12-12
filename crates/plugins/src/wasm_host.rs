@@ -5,11 +5,12 @@
 //! - `handleTool(tool, args, config)` -> invoked via Host Event `tools.invoke.<tool>`
 //! - `handleRoute(req, config)` -> invoked via Host Route `/api/v1/p/{plugin_id}{path}`
 //! - `handleEvent(envelope, config)` -> invoked via Host Event Bus subscriptions
-//!
-//! Every execution runs in a fresh Wasmtime `Store` with bounded fuel, memory,
-//! wall-clock timeout, live `Volatile<Value>` config, and Fail-Closed host permissions.
+//! - `handleEventRequest(envelope, config)` -> custom `events.handles` request/reply
+//! - `interceptEvent(envelope, config)` -> custom `events.intercepts` waterfall middleware
+//! - Frozen async `host.{events,storage,secret}` routed strictly through `ScopedHostApi`
+//!   with Fail-Closed `PermissionGrantTable` checks and real caller `PrincipalContext`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -21,15 +22,152 @@ use agistack_core::tool_definition::ToolDefinition;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
     EventEnvelope, PluginHttpRequest, PluginHttpResponse, PluginManifestV2, PluginRuntimeSpec,
-    PrincipalContext, ScopedHostApi, Volatile,
+    PrincipalContext, RuntimeError, ScopedHostApi, Volatile,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
+
+const HOST_BRIDGE_TOOL: &str = "__agistack_host_api";
 
 struct EventBusPtcInvoker {
     allowed_host_tools: Vec<String>,
     host: Option<ScopedHostApi>,
     principal: PrincipalContext,
+}
+
+impl EventBusPtcInvoker {
+    async fn invoke_host_bridge(
+        &self,
+        call_id: &str,
+        arguments: Value,
+    ) -> CoreResult<PtcToolCallRecord> {
+        let Some(host) = &self.host else {
+            return Err(CoreError::Tool(
+                "PLUGIN_HOST_UNAVAILABLE: host.* API requires an active ScopedHostApi".into(),
+            ));
+        };
+        let op = arguments
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CoreError::Tool("host bridge missing 'op'".into()))?;
+        let tenant = if self.principal.tenant_id.trim().is_empty() {
+            "default"
+        } else {
+            self.principal.tenant_id.as_str()
+        };
+
+        let mut audit_args = arguments.clone();
+        let mut is_secret_op = false;
+
+        let result_val: Value = match op {
+            "events.publish" => {
+                let topic = required_arg_str(&arguments, "topic")?;
+                let payload = arguments
+                    .get("payload")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let delivered = host
+                    .events_publish(&self.principal, topic, payload)
+                    .await
+                    .map_err(map_runtime_err)?;
+                json!({ "delivered": delivered })
+            }
+            "events.request" => {
+                let topic = required_arg_str(&arguments, "topic")?;
+                let payload = arguments
+                    .get("payload")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                host.events_request(&self.principal, topic, payload)
+                    .await
+                    .map_err(map_runtime_err)?
+            }
+            "storage.get" => {
+                let key = required_arg_str(&arguments, "key")?;
+                host.storage_get(tenant, key)
+                    .await
+                    .map_err(map_runtime_err)?
+                    .unwrap_or(Value::Null)
+            }
+            "storage.set" => {
+                let key = required_arg_str(&arguments, "key")?;
+                let value = arguments.get("value").cloned().unwrap_or(Value::Null);
+                host.storage_set(tenant, key, value)
+                    .await
+                    .map_err(map_runtime_err)?;
+                json!({ "ok": true })
+            }
+            "storage.delete" => {
+                let key = required_arg_str(&arguments, "key")?;
+                let deleted = host
+                    .storage_delete(tenant, key)
+                    .await
+                    .map_err(map_runtime_err)?;
+                Value::Bool(deleted)
+            }
+            "storage.list" => {
+                let prefix = arguments
+                    .get("prefix")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let keys = host
+                    .storage_list(tenant, prefix)
+                    .await
+                    .map_err(map_runtime_err)?;
+                json!(keys)
+            }
+            "secret.get" => {
+                is_secret_op = true;
+                let key = required_arg_str(&arguments, "key")?;
+                host.secret_get(tenant, key)
+                    .await
+                    .map_err(map_runtime_err)?
+                    .map(Value::String)
+                    .unwrap_or(Value::Null)
+            }
+            "secret.set" => {
+                is_secret_op = true;
+                let key = required_arg_str(&arguments, "key")?;
+                let value = required_arg_str(&arguments, "value")?;
+                if let Some(obj) = audit_args.as_object_mut() {
+                    obj.insert("value".into(), Value::String("[REDACTED]".into()));
+                }
+                host.secret_set(tenant, key, value)
+                    .await
+                    .map_err(map_runtime_err)?;
+                json!({ "ok": true })
+            }
+            "secret.delete" => {
+                is_secret_op = true;
+                let key = required_arg_str(&arguments, "key")?;
+                let deleted = host
+                    .secret_delete(tenant, key)
+                    .await
+                    .map_err(map_runtime_err)?;
+                Value::Bool(deleted)
+            }
+            other => {
+                return Err(CoreError::Tool(format!(
+                    "unsupported host bridge operation '{other}'"
+                )));
+            }
+        };
+
+        let preview = if is_secret_op {
+            "[REDACTED]".to_string()
+        } else {
+            result_val.to_string().chars().take(160).collect()
+        };
+
+        Ok(PtcToolCallRecord {
+            call_id: call_id.to_string(),
+            tool: HOST_BRIDGE_TOOL.to_string(),
+            arguments: audit_args,
+            output: result_val,
+            is_error: false,
+            result_preview: preview,
+        })
+    }
 }
 
 #[async_trait]
@@ -40,6 +178,9 @@ impl PtcToolInvoker for EventBusPtcInvoker {
         tool: &str,
         arguments: Value,
     ) -> CoreResult<PtcToolCallRecord> {
+        if tool == HOST_BRIDGE_TOOL {
+            return self.invoke_host_bridge(call_id, arguments).await;
+        }
         let allowed = self
             .allowed_host_tools
             .iter()
@@ -66,7 +207,7 @@ impl PtcToolInvoker for EventBusPtcInvoker {
                 }),
             )
             .await
-            .map_err(|e| CoreError::Tool(format!("PLUGIN_HOST_TOOL_ERROR: {e}")))?;
+            .map_err(map_runtime_err)?;
         let output = reply
             .get("output")
             .and_then(Value::as_str)
@@ -82,6 +223,58 @@ impl PtcToolInvoker for EventBusPtcInvoker {
             result_preview: preview,
         })
     }
+}
+
+fn required_arg_str<'a>(args: &'a Value, field: &str) -> CoreResult<&'a str> {
+    args.get(field)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::Tool(format!("host bridge missing required string '{field}'")))
+}
+
+fn map_runtime_err(err: RuntimeError) -> CoreError {
+    match err {
+        RuntimeError::PermissionDenied { .. } => {
+            CoreError::Tool(format!("PLUGIN_CAPABILITY_DENIED: {err}"))
+        }
+        other => CoreError::Tool(format!("PLUGIN_HOST_ERROR: {other}")),
+    }
+}
+
+fn is_capability_denied_error(msg: &str) -> bool {
+    msg.contains("PLUGIN_CAPABILITY_DENIED")
+        || msg.contains("lacks granted host capability")
+        || msg.contains("PermissionDenied")
+}
+
+fn non_superadmin_tool_principal() -> PrincipalContext {
+    PrincipalContext {
+        tenant_id: "default".to_string(),
+        user_id: "tool-host".to_string(),
+        email: String::new(),
+        role: "member".to_string(),
+        permissions: BTreeSet::new(),
+        auth_method: "tool_host".to_string(),
+    }
+}
+
+fn scrub_route_headers(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    headers
+        .iter()
+        .filter(|(k, _)| {
+            let lower = k.to_ascii_lowercase();
+            !matches!(
+                lower.as_str(),
+                "authorization"
+                    | "proxy-authorization"
+                    | "x-agistack-ipc-secret"
+                    | "x-api-key"
+                    | "cookie"
+                    | "set-cookie"
+            )
+        })
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+        .collect()
 }
 
 /// Live QuickJS-NG WASM plugin runtime supporting Tools, HTTP Routes, and Events.
@@ -174,47 +367,210 @@ impl WasmPluginToolHost {
         self.definitions.values().cloned().collect()
     }
 
-    fn build_tool_harness(&self) -> String {
+    fn effective_ptc_allowed_tools(&self) -> Vec<String> {
+        let mut allowed = self.allowed_host_tools.clone();
+        if !allowed.iter().any(|t| t == HOST_BRIDGE_TOOL) {
+            allowed.push(HOST_BRIDGE_TOOL.to_string());
+        }
+        allowed
+    }
+
+    fn wrap_with_host_prelude(&self, footer: &str) -> String {
+        let combined_body = format!("{}\n\n{footer}", self.source_code);
+        let body_literal = serde_json::to_string(&combined_body)
+            .unwrap_or_else(|_| "\"\"".to_string())
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
         format!(
-            "{}\n\n\
-            const __plugin_tool = input.tool;\n\
-            const __plugin_args = input.args || {{}};\n\
-            const __plugin_cfg = input.config || {{}};\n\
-            if (globalThis.agistackPlugin && typeof globalThis.agistackPlugin.execute === 'function') {{\n\
-                return await globalThis.agistackPlugin.execute(__plugin_tool, __plugin_args, __plugin_cfg);\n\
-            }}\n\
-            if (typeof handleTool === 'function') {{\n\
-                return await handleTool(__plugin_tool, __plugin_args, __plugin_cfg);\n\
-            }}\n\
-            throw new Error('Plugin entry must define handleTool(tool, args, config)');\n",
-            self.source_code
+            r#"return await (async (_rawInput, _rawTools) => {{
+    const _Object = Object;
+    const _create = _Object.create;
+    const _freeze = _Object.freeze;
+    const _defineProperty = _Object.defineProperty;
+    const _AsyncFunction = _Object.getPrototypeOf(async function () {{}}).constructor;
+    const _rawBridge = _rawTools["{HOST_BRIDGE_TOOL}"];
+    const _call1 = (op, k1, v1) => {{
+        const arg = _create(null);
+        arg.op = op;
+        arg[k1] = v1;
+        return _rawBridge(arg);
+    }};
+    const _call2 = (op, k1, v1, k2, v2) => {{
+        const arg = _create(null);
+        arg.op = op;
+        arg[k1] = v1;
+        arg[k2] = v2;
+        return _rawBridge(arg);
+    }};
+    const _frozenHost = _freeze({{
+        events: _freeze({{
+            publish: (topic, payload) => _call2("events.publish", "topic", topic, "payload", payload === undefined ? _create(null) : payload),
+            request: (topic, payload) => _call2("events.request", "topic", topic, "payload", payload === undefined ? _create(null) : payload),
+        }}),
+        storage: _freeze({{
+            get: (key) => _call1("storage.get", "key", key),
+            set: (key, value) => _call2("storage.set", "key", key, "value", value),
+            delete: (key) => _call1("storage.delete", "key", key),
+            list: (prefix) => _call1("storage.list", "prefix", prefix || ""),
+        }}),
+        secret: _freeze({{
+            get: (key) => _call1("secret.get", "key", key),
+            set: (key, value) => _call2("secret.set", "key", key, "value", value),
+            delete: (key) => _call1("secret.delete", "key", key),
+        }}),
+    }});
+    const _safeTools = _freeze(new Proxy(_create(null), {{
+        get(_target, prop) {{
+            if (prop === "{HOST_BRIDGE_TOOL}" || typeof prop !== "string") {{
+                throw new Error("access to reserved host bridge tool is forbidden");
+            }}
+            return _rawTools[prop];
+        }},
+    }}));
+    _defineProperty(globalThis, "host", {{
+        value: _frozenHost,
+        writable: false,
+        configurable: false,
+        enumerable: true,
+    }});
+    _defineProperty(globalThis, "tools", {{
+        value: _safeTools,
+        writable: false,
+        configurable: false,
+        enumerable: true,
+    }});
+    _defineProperty(globalThis, "__ptc_setup_tools", {{
+        value: undefined,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+    }});
+    const _fn = new _AsyncFunction("tools", "host", "input", {body_literal});
+    return await _fn(_safeTools, _frozenHost, _rawInput);
+}})(input, tools);"#
+        )
+    }
+
+    fn build_tool_harness(&self) -> String {
+        self.wrap_with_host_prelude(
+            r#"const __plugin_tool = input.tool;
+const __plugin_args = input.args || {};
+const __plugin_cfg = input.config || {};
+if (globalThis.agistackPlugin && typeof globalThis.agistackPlugin.execute === 'function') {
+    return await globalThis.agistackPlugin.execute(__plugin_tool, __plugin_args, __plugin_cfg);
+}
+if (typeof handleTool === 'function') {
+    return await handleTool(__plugin_tool, __plugin_args, __plugin_cfg);
+}
+throw new Error('Plugin entry must define handleTool(tool, args, config)');"#,
         )
     }
 
     fn build_route_harness(&self) -> String {
-        format!(
-            "{}\n\n\
-            const __req = input.request || {{}};\n\
-            const __cfg = input.config || {{}};\n\
-            if (typeof handleRoute === 'function') {{\n\
-                return await handleRoute(__req, __cfg);\n\
-            }}\n\
-            throw new Error('Plugin entry does not define handleRoute(req, config)');\n",
-            self.source_code
+        self.wrap_with_host_prelude(
+            r#"const __req = input.request || {};
+const __cfg = input.config || {};
+if (typeof handleRoute === 'function') {
+    return await handleRoute(__req, __cfg);
+}
+throw new Error('Plugin entry does not define handleRoute(req, config)');"#,
         )
     }
 
     fn build_event_harness(&self) -> String {
-        format!(
-            "{}\n\n\
-            const __env = input.envelope || {{}};\n\
-            const __cfg = input.config || {{}};\n\
-            if (typeof handleEvent === 'function') {{\n\
-                return await handleEvent(__env, __cfg);\n\
-            }}\n\
-            return null;\n",
-            self.source_code
+        self.wrap_with_host_prelude(
+            r#"const __env = input.envelope || {};
+const __cfg = input.config || {};
+if (typeof handleEvent === 'function') {
+    return await handleEvent(__env, __cfg);
+}
+return null;"#,
         )
+    }
+
+    fn build_event_request_harness(&self) -> String {
+        self.wrap_with_host_prelude(
+            r#"const __env = input.envelope || {};
+const __cfg = input.config || {};
+if (typeof handleEventRequest === 'function') {
+    return await handleEventRequest(__env, __cfg);
+}
+if (typeof handleRequest === 'function') {
+    return await handleRequest(__env, __cfg);
+}
+if (typeof handleEvent === 'function') {
+    return await handleEvent(__env, __cfg);
+}
+throw new Error('Plugin entry does not define handleEventRequest/handleRequest/handleEvent');"#,
+        )
+    }
+
+    fn build_event_intercept_harness(&self) -> String {
+        self.wrap_with_host_prelude(
+            r#"const __env = input.envelope || {};
+const __cfg = input.config || {};
+if (typeof interceptEvent === 'function') {
+    return await interceptEvent(__env, __cfg);
+}
+if (typeof handleIntercept === 'function') {
+    return await handleIntercept(__env, __cfg);
+}
+if (typeof handleEvent === 'function') {
+    return await handleEvent(__env, __cfg);
+}
+return null;"#,
+        )
+    }
+
+    /// Invoke JS `handleTool(tool, args, config)` with an explicit caller `PrincipalContext`.
+    pub async fn call_tool_with_principal(
+        &self,
+        tool: &str,
+        input_json: &str,
+        principal: PrincipalContext,
+    ) -> CoreResult<String> {
+        if !self.definitions.contains_key(tool) {
+            return Err(CoreError::Tool(format!(
+                "plugin '{}' does not provide tool '{tool}'",
+                self.plugin_id
+            )));
+        }
+        let arguments: Value = if input_json.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(input_json)
+                .map_err(|e| CoreError::Tool(format!("invalid JSON arguments for '{tool}': {e}")))?
+        };
+
+        let cfg = (*self.config_cell.get()).clone();
+        let request = PtcRequest {
+            program_id: format!("plugin:{}:{tool}", self.plugin_id),
+            source: self.build_tool_harness(),
+            input: json!({
+                "tool": tool,
+                "args": arguments,
+                "config": cfg,
+                "principal": {
+                    "tenant_id": principal.tenant_id,
+                    "user_id": principal.user_id,
+                    "role": principal.role,
+                },
+            }),
+            allowed_tools: self.effective_ptc_allowed_tools(),
+            quota: self.quota.clone(),
+        };
+
+        let invoker = EventBusPtcInvoker {
+            allowed_host_tools: self.allowed_host_tools.clone(),
+            host: self.host.clone(),
+            principal,
+        };
+        let outcome = self.ptc.execute(&request, &invoker).await?;
+        match outcome.output {
+            Value::String(s) => Ok(s),
+            other => serde_json::to_string_pretty(&other)
+                .map_err(|e| CoreError::Tool(format!("serialize plugin output: {e}"))),
+        }
     }
 
     /// Invoke JS `handleRoute(req, config)` inside QuickJS-NG WASM sandbox.
@@ -226,6 +582,7 @@ impl WasmPluginToolHost {
                 .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&req.body).into_owned()))
         };
         let cfg = (*self.config_cell.get()).clone();
+        let safe_headers = scrub_route_headers(&req.headers);
         let request = PtcRequest {
             program_id: format!("plugin:{}:route:{}", self.plugin_id, req.relative_path),
             source: self.build_route_harness(),
@@ -235,6 +592,7 @@ impl WasmPluginToolHost {
                     "path": req.relative_path,
                     "params": req.path_params,
                     "query": req.query,
+                    "headers": safe_headers,
                     "body": body_json,
                     "principal": {
                         "tenant_id": req.principal.tenant_id,
@@ -244,7 +602,7 @@ impl WasmPluginToolHost {
                 },
                 "config": cfg,
             }),
-            allowed_tools: self.allowed_host_tools.clone(),
+            allowed_tools: self.effective_ptc_allowed_tools(),
             quota: self.quota.clone(),
         };
 
@@ -263,28 +621,52 @@ impl WasmPluginToolHost {
                 }
                 PluginHttpResponse::ok_json(&outcome.output)
             }
-            Err(err) => PluginHttpResponse::error(500, format!("wasm route error: {err}")),
+            Err(err) => {
+                let msg = err.to_string();
+                let status = if is_capability_denied_error(&msg) {
+                    403
+                } else {
+                    500
+                };
+                PluginHttpResponse::error(status, format!("wasm route error: {msg}"))
+            }
         }
     }
 
-    /// Invoke JS `handleEvent(envelope, config)` inside QuickJS-NG WASM sandbox.
+    /// Invoke JS `handleEvent(envelope, config)` using real caller principal (`env.to_principal()`).
     pub async fn call_event(&self, env: EventEnvelope) -> Result<Value, String> {
+        self.execute_event_harness("event", self.build_event_harness(), env)
+            .await
+    }
+
+    /// Invoke JS `handleEventRequest`/`handleRequest`/`handleEvent` for custom `events.handles`.
+    pub async fn call_event_request(&self, env: EventEnvelope) -> Result<Value, String> {
+        self.execute_event_harness("event-req", self.build_event_request_harness(), env)
+            .await
+    }
+
+    /// Invoke JS `interceptEvent`/`handleIntercept`/`handleEvent` for custom `events.intercepts`.
+    pub async fn call_event_intercept(&self, env: EventEnvelope) -> Result<Value, String> {
+        self.execute_event_harness("event-ic", self.build_event_intercept_harness(), env)
+            .await
+    }
+
+    async fn execute_event_harness(
+        &self,
+        kind: &str,
+        source: String,
+        env: EventEnvelope,
+    ) -> Result<Value, String> {
         let cfg = (*self.config_cell.get()).clone();
-        let mut principal = PrincipalContext::system();
-        if !env.tenant_id.is_empty() {
-            principal.tenant_id = env.tenant_id.clone();
-        }
-        if !env.user_id.is_empty() {
-            principal.user_id = env.user_id.clone();
-        }
+        let principal = env.to_principal();
         let request = PtcRequest {
-            program_id: format!("plugin:{}:event:{}", self.plugin_id, env.topic),
-            source: self.build_event_harness(),
+            program_id: format!("plugin:{}:{kind}:{}", self.plugin_id, env.topic),
+            source,
             input: json!({
                 "envelope": env,
                 "config": cfg,
             }),
-            allowed_tools: self.allowed_host_tools.clone(),
+            allowed_tools: self.effective_ptc_allowed_tools(),
             quota: self.quota.clone(),
         };
         let invoker = EventBusPtcInvoker {
@@ -312,136 +694,11 @@ impl ToolHost for WasmPluginToolHost {
     }
 
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
-        if !self.definitions.contains_key(tool) {
-            return Err(CoreError::Tool(format!(
-                "plugin '{}' does not provide tool '{tool}'",
-                self.plugin_id
-            )));
-        }
-        let arguments: Value = if input_json.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str(input_json)
-                .map_err(|e| CoreError::Tool(format!("invalid JSON arguments for '{tool}': {e}")))?
-        };
-
-        let cfg = (*self.config_cell.get()).clone();
-        let request = PtcRequest {
-            program_id: format!("plugin:{}:{tool}", self.plugin_id),
-            source: self.build_tool_harness(),
-            input: json!({
-                "tool": tool,
-                "args": arguments,
-                "config": cfg,
-            }),
-            allowed_tools: self.allowed_host_tools.clone(),
-            quota: self.quota.clone(),
-        };
-
-        let invoker = EventBusPtcInvoker {
-            allowed_host_tools: self.allowed_host_tools.clone(),
-            host: self.host.clone(),
-            principal: PrincipalContext::system(),
-        };
-        let outcome = self.ptc.execute(&request, &invoker).await?;
-        match outcome.output {
-            Value::String(s) => Ok(s),
-            other => serde_json::to_string_pretty(&other)
-                .map_err(|e| CoreError::Tool(format!("serialize plugin output: {e}"))),
-        }
+        self.call_tool_with_principal(tool, input_json, non_superadmin_tool_principal())
+            .await
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agistack_runtime::{
-        PluginRuntimeKind, PluginRuntimeLimits, PluginToolSpec, PrincipalContext,
-    };
-
-    #[tokio::test]
-    async fn executes_wasm_tool_route_and_event_with_live_config() {
-        let dir = std::env::temp_dir().join(format!("agistack-wasm-full-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("index.js"),
-            r#"
-            async function handleTool(tool, args, config) {
-                return { message: `${config.prefix || "Hi"}, ${args.who}!` };
-            }
-            async function handleRoute(req, config) {
-                return { status: 200, body: { echoed: req.body, prefix: config.prefix } };
-            }
-            async function handleEvent(env, config) {
-                return { handled: env.topic, prefix: config.prefix };
-            }
-            "#,
-        )
-        .unwrap();
-
-        let spec = PluginRuntimeSpec {
-            kind: PluginRuntimeKind::WasmJs,
-            entry: Some("index.js".into()),
-            tools: vec![PluginToolSpec {
-                name: "greet_wasm".into(),
-                description: "Greets target".into(),
-                input_schema: json!({ "type": "object" }),
-                read_only: true,
-                mutating: false,
-                elevated: false,
-            }],
-            allowed_host_tools: Vec::new(),
-            mcp_servers: Vec::new(),
-            limits: PluginRuntimeLimits {
-                max_fuel: Some(50_000_000),
-                max_wall_ms: Some(5_000),
-            },
-        };
-
-        let cfg = Arc::new(Volatile::new(json!({ "prefix": "Welcome" })));
-        let host = WasmPluginToolHost::from_runtime_spec(
-            "demo-wasm",
-            &dir,
-            &spec,
-            Arc::new(WasmtimePtcRuntime::new()),
-            Arc::clone(&cfg),
-        )
-        .unwrap();
-
-        let out = host.call("greet_wasm", r#"{"who":"World"}"#).await.unwrap();
-        assert!(out.contains("Welcome, World!"));
-
-        let route_resp = host
-            .call_route(PluginHttpRequest {
-                method: "POST".into(),
-                plugin_id: "demo-wasm".into(),
-                relative_path: "/echo".into(),
-                full_path: "/api/v1/p/demo-wasm/echo".into(),
-                path_params: BTreeMap::new(),
-                query: BTreeMap::new(),
-                headers: BTreeMap::new(),
-                body: br#"{"x":1}"#.to_vec(),
-                principal: PrincipalContext::local_desktop(),
-                trace_id: "t1".into(),
-            })
-            .await;
-        assert_eq!(route_resp.status, 200);
-        let parsed: Value = serde_json::from_slice(&route_resp.body).unwrap();
-        assert_eq!(parsed["prefix"], "Welcome");
-        assert_eq!(parsed["echoed"]["x"], 1);
-
-        cfg.set(json!({ "prefix": "Hola" }));
-        let ev_out = host
-            .call_event(EventEnvelope::new(
-                "demo.ping",
-                "caller",
-                &PrincipalContext::local_desktop(),
-                json!({}),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(ev_out["prefix"], "Hola");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "wasm_host_tests.rs"]
+mod tests;

@@ -3,13 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use agistack_api::state::HostWsRegistry;
 use agistack_harness::event_contracts::TOPIC_MCP_CONNECT;
 use agistack_mcp::{McpServerConfig, McpTransportConfig};
 use agistack_plugins::PluginManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
-    EventEnvelope, HostKernel, PluginHttpRequest, PrincipalContext, RuntimeError,
+    EventEnvelope, HostKernel, PluginHttpRequest, PrincipalContext, RuntimeError, ScopedWsPort,
 };
 use serde_json::{json, Value};
 
@@ -78,14 +77,13 @@ fn cloud_profile_yaml_excludes_dev_workspace_and_includes_mcp() {
 #[tokio::test]
 async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
     use agistack_core::agent::loop_driver::SurfaceModelPort;
+    use agistack_core::SandboxMode;
     use agistack_harness::{HarnessConfig, HarnessRuntime};
     use agistack_llm::ModelsDevRegistry;
     use agistack_storage_sqlite::SqliteStore;
-    use agistack_tools_builtin::BuiltinToolsHost;
-    use std::sync::RwLock;
+    use agistack_tools_builtin::DEFAULT_DOCKER_SANDBOX_IMAGE;
 
     use crate::mock_model::LocalEchoModel;
-    use crate::plugins::llm_and_tools::SharedModelSlot;
     use crate::plugins::{register_all_packaged_plugins, PackagedPluginsInput};
     use crate::wiring::{SqliteScheduleAdapter, SqliteStateAdapter};
 
@@ -113,12 +111,8 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
     .with_event_bus(kernel.events().clone())
     .into_arc();
 
-    let pm = PluginManager::new(
-        "cloud",
-        &dir,
-        kernel.clone(),
-        Arc::new(WasmtimePtcRuntime::new()),
-    );
+    let ptc = Arc::new(WasmtimePtcRuntime::new());
+    let pm = PluginManager::new("cloud", &dir, kernel.clone(), Arc::clone(&ptc));
     register_all_packaged_plugins(
         &pm,
         PackagedPluginsInput {
@@ -126,32 +120,24 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
             workspace_root: ws.clone(),
             data_dir: dir.clone(),
             harness,
-            model_slot: SharedModelSlot {
-                inner: Arc::new(RwLock::new((
-                    "local".to_string(),
-                    "echo".to_string(),
-                    model,
-                    false,
-                ))),
-            },
             models_registry: Arc::new(ModelsDevRegistry::new(None, None)),
-            builtin_tools: Arc::new(BuiltinToolsHost::new(&ws, "default")),
+            ptc_runtime: ptc,
             memories: Arc::new(sqlite.memories()),
             graph: Arc::new(sqlite.graph()),
             vectors: None,
             embedder: None,
-            vault: None,
             image_resolver: None,
             state_persistence: Arc::new(SqliteStateAdapter(sqlite.state())),
             schedule_persistence: Arc::new(SqliteScheduleAdapter(sqlite.schedules())),
-            ws_registry: HostWsRegistry::new(),
             default_provider: "local".to_string(),
             default_model: "echo".to_string(),
             default_base_url: String::new(),
             default_permission_preset: "full_access".to_string(),
             default_sandbox_backend: "local".to_string(),
+            default_sandbox_mode: SandboxMode::WorkspaceWrite,
             default_allow_network: false,
             default_timeout_ms: 30_000,
+            default_docker_image: DEFAULT_DOCKER_SANDBOX_IMAGE.to_string(),
             initial_recent_workspaces: vec![],
         },
     );
@@ -197,18 +183,13 @@ async fn cloud_profile_blocks_dev_workspace_bootstrap_patch_and_runtime_toggle()
     .unwrap();
 
     let kernel = HostKernel::new("cloud");
-    let ws_registry = HostWsRegistry::new();
     let pm = PluginManager::new(
         "cloud",
         &dir,
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
-    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(
-        ws.clone(),
-        vec![],
-        ws_registry.clone(),
-    )));
+    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(ws.clone(), vec![])));
 
     let cloud_cfg = load_runtime_profile(HostProfile::Cloud);
     pm.bootstrap_all(&cloud_cfg.plugins).await;
@@ -218,7 +199,8 @@ async fn cloud_profile_blocks_dev_workspace_bootstrap_patch_and_runtime_toggle()
         "dev-workspace must register zero HTTP routes in cloud profile"
     );
     assert!(
-        ws_registry
+        kernel
+            .ws_routes()
             .match_ws(DEV_WORKSPACE_PLUGIN_ID, "/terminals/t1")
             .is_none(),
         "dev-workspace must register zero WS routes in cloud profile"
@@ -410,18 +392,13 @@ async fn desktop_post_terminals_validates_cwd_before_spawning_pty() {
     }
 
     let kernel = HostKernel::new("desktop");
-    let ws_registry = HostWsRegistry::new();
     let pm = PluginManager::new(
         "desktop",
         &dir,
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
-    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(
-        ws.clone(),
-        vec![],
-        ws_registry,
-    )));
+    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(ws.clone(), vec![])));
     pm.bootstrap_all(&[DEV_WORKSPACE_PLUGIN_ID.to_string()])
         .await;
 

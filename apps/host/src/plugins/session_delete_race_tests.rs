@@ -3,7 +3,7 @@
 //! transcript and attachment injection into a reclaimed `session_id`).
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
 use agistack_core::agent::session::{
@@ -25,7 +25,8 @@ use serde_json::{json, Value};
 use tokio::sync::Barrier;
 
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use crate::plugins::llm_and_tools::SharedModelSlot;
+use crate::plugins::llm_and_tools::LLM_PLUGIN_ID as LLM;
+use crate::plugins::test_support::TestLlmCapabilityFactory;
 use crate::wiring::SqliteAttachmentAdapter;
 
 /// Echo model that yields across tokio worker threads before returning so
@@ -149,14 +150,6 @@ impl TestRig {
         std::fs::create_dir_all(&dir).unwrap();
         let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
         let model: Arc<dyn SurfaceModelPort> = Arc::new(YieldingEchoModel);
-        let slot = SharedModelSlot {
-            inner: Arc::new(RwLock::new((
-                "local".into(),
-                "echo".into(),
-                Arc::clone(&model),
-                false,
-            ))),
-        };
         let kernel = HostKernel::new("cloud");
         let harness =
             HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
@@ -170,12 +163,13 @@ impl TestRig {
             kernel.clone(),
             Arc::new(WasmtimePtcRuntime::new()),
         );
+        pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
         pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
             Arc::clone(&harness),
-            slot,
             "full_access".into(),
         )));
-        pm.bootstrap_all(&[AGENT.to_string()]).await;
+        pm.bootstrap_all(&[LLM.to_string(), AGENT.to_string()])
+            .await;
 
         let tenant_a = role_principal(&kernel, "tenant-a", "member");
         let tenant_b = role_principal(&kernel, "tenant-b", "member");

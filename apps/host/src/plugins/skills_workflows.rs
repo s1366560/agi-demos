@@ -21,8 +21,8 @@ use agistack_harness::{
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventHandleSpec, EventInterceptSpec, EventSubscribeSpec,
-    PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, RouteAuthMode,
-    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginDependencySpec, PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind,
+    RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -65,6 +65,11 @@ impl SkillsRulesPlugin {
             format!("tool:{LOAD_SKILL_TOOL}"),
             format!("tool:{READ_SKILL_RESOURCE_TOOL}"),
         ];
+        m.dependencies = vec![PluginDependencySpec {
+            target: "capability:dev-workspace".into(),
+            version_range: None,
+            optional: true,
+        }];
         m.permissions.required = vec![
             format!("event:intercept:{TOPIC_PROMPT_ASSEMBLE}"),
             format!("event:intercept:{TOPIC_TOOLS_CATALOG}"),

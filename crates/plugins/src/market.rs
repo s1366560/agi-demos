@@ -58,6 +58,8 @@ pub struct MarketVersionEntry {
     pub published_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// Normalized market plugin record across built-in, DSH v1, and `dsh-plugin.org` sources.
@@ -325,6 +327,7 @@ impl PluginMarketService {
                 engine_range: Some(curated.engine_range),
                 published_at: Some(curated.updated_at),
                 download_url: None,
+                sha256: None,
             }]);
         }
         let resp = self
@@ -352,6 +355,7 @@ impl PluginMarketService {
                 engine_range: found.engine_range,
                 published_at: found.updated_at,
                 download_url: None,
+                sha256: None,
             }]);
         }
         Err(format!(
@@ -389,6 +393,7 @@ impl PluginMarketService {
                         engine_range: Some(c.engine_range),
                         published_at: Some(c.updated_at),
                         download_url: None,
+                        sha256: None,
                     }],
                     install_spec: c.id,
                     installed: false,

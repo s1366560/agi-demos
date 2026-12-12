@@ -3,7 +3,7 @@
 //! `cancel_session_for_tenant` isolation.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
@@ -24,8 +24,9 @@ use serde_json::{json, Value};
 use tokio::sync::{Barrier, Notify};
 
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use crate::plugins::deliverables_team::SubagentTeamFactory;
-use crate::plugins::llm_and_tools::SharedModelSlot;
+use crate::plugins::llm_and_tools::LLM_PLUGIN_ID as LLM;
+use crate::plugins::subagent_team::SubagentTeamFactory;
+use crate::plugins::test_support::TestLlmCapabilityFactory;
 use crate::wiring::SqliteAttachmentAdapter;
 
 pub(super) struct YieldingEchoModel;
@@ -136,14 +137,6 @@ impl TestRig {
         let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
-        let slot = SharedModelSlot {
-            inner: Arc::new(RwLock::new((
-                "local".into(),
-                "echo".into(),
-                Arc::clone(&model),
-                false,
-            ))),
-        };
         let kernel = HostKernel::new("cloud");
         let harness =
             HarnessRuntime::new(HarnessConfig::default(), Arc::new(sqlite.sessions()), model)
@@ -157,12 +150,12 @@ impl TestRig {
             kernel.clone(),
             Arc::new(WasmtimePtcRuntime::new()),
         );
+        pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
         pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
             Arc::clone(&harness),
-            slot,
             "full_access".into(),
         )));
-        let mut boot = vec![AGENT.to_string()];
+        let mut boot = vec![LLM.to_string(), AGENT.to_string()];
         if with_team {
             pm.register_native_plugin(Arc::new(SubagentTeamFactory));
             boot.push("agistack.subagent-team".to_string());

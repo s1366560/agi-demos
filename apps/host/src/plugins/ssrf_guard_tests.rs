@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_llm::ModelsDevRegistry;
 use agistack_plugins::PluginManager;
@@ -15,10 +15,9 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::mock_model::LocalEchoModel;
 use crate::plugins::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID};
 use crate::plugins::mcp_plugin::{McpClientFactory, MCP_PLUGIN_ID};
-use crate::SharedModelSlot;
+use crate::plugins::VaultScopedSecretAdapter;
 
 pub(super) async fn call_plugin(
     kernel: &HostKernel,
@@ -100,16 +99,8 @@ pub(super) async fn boot_llm_router(
     let dir = TestTempDir::new("agistack-ssrf-llm");
     let vault = Arc::new(ApplicationCredentialVault::open(dir.path()).unwrap());
     let registry = Arc::new(ModelsDevRegistry::builtin_only());
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".to_string(),
-            "echo".to_string(),
-            Arc::new(LocalEchoModel)
-                as Arc<dyn agistack_core::agent::loop_driver::SurfaceModelPort>,
-            false,
-        ))),
-    };
     let kernel = HostKernel::new(profile);
+    kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(vault)));
     let pm = PluginManager::new(
         profile,
         dir.path(),
@@ -117,9 +108,7 @@ pub(super) async fn boot_llm_router(
         Arc::new(WasmtimePtcRuntime::new()),
     );
     pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
-        slot,
         registry,
-        Some(vault),
         None,
         "local".into(),
         "echo".into(),

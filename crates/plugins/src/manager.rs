@@ -10,11 +10,10 @@ use std::sync::{Arc, RwLock};
 
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
-    validate_json_schema, Context, FiberState, HostKernel, PluginManifestV2, PluginUiRenderer,
-    ZeroPrivilegePlugin,
+    Context, FiberState, HostKernel, PluginManifestV2, PluginUiRenderer, ZeroPrivilegePlugin,
 };
 use chrono::Utc;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::fiber_bridge::{
     InstalledPackageState, PackageZeroPrivilegePlugin, PluginFactory,
@@ -46,7 +45,7 @@ pub struct PluginManager {
     pub(crate) compat_path: PathBuf,
     pub(crate) ledger_path: PathBuf,
     pub(crate) kernel: HostKernel,
-    ptc: Arc<WasmtimePtcRuntime>,
+    pub(crate) ptc: Arc<WasmtimePtcRuntime>,
     pub(crate) native_factories: RwLock<BTreeMap<String, Arc<dyn PluginFactory>>>,
     pub(crate) default_enabled: RwLock<BTreeSet<String>>,
     pub(crate) patch: RwLock<ProfilePatchFile>,
@@ -54,6 +53,7 @@ pub struct PluginManager {
     pub(crate) ledger: RwLock<InstalledVersionsLedger>,
     pub(crate) packages: RwLock<BTreeMap<String, InstalledPackageState>>,
     pub(crate) pending_restarts: RwLock<Vec<PendingRestartItem>>,
+    pub(crate) cascade_disabled_dependents: RwLock<BTreeMap<String, Vec<String>>>,
     pub(crate) market: Arc<PluginMarketService>,
     pub(crate) tasks: Arc<PluginTaskQueue>,
     pub(crate) logs: Arc<PluginLogStore>,
@@ -82,7 +82,7 @@ impl PluginManager {
         let tasks = Arc::new(PluginTaskQueue::new());
         let logs = Arc::new(PluginLogStore::open(log_path));
 
-        Arc::new(Self {
+        let mgr = Arc::new(Self {
             profile_name,
             profile_dir,
             installed_dir,
@@ -98,10 +98,13 @@ impl PluginManager {
             ledger: RwLock::new(ledger),
             packages: RwLock::new(BTreeMap::new()),
             pending_restarts: RwLock::new(Vec::new()),
+            cascade_disabled_dependents: RwLock::new(BTreeMap::new()),
             market,
             tasks,
             logs,
-        })
+        });
+        mgr.register_host_event_handlers();
+        mgr
     }
 
     pub fn kernel(&self) -> &HostKernel {
@@ -187,16 +190,22 @@ impl PluginManager {
         manifest: &PluginManifestV2,
         plugin: Arc<dyn ZeroPrivilegePlugin>,
     ) -> Result<(), String> {
-        let initial_config = self
-            .patch
-            .read()
-            .map(|p| p.config_for(&manifest.id, &manifest.settings.defaults))
-            .unwrap_or_else(|_| manifest.settings.defaults.clone());
-        let grants = self
-            .patch
-            .read()
-            .map(|p| p.granted_permissions_for(&manifest.id, &manifest.permissions.required))
-            .unwrap_or_else(|_| manifest.permissions.required.clone());
+        // Drop RwLock guards strictly before awaiting secret hydration and plugin mount.
+        let (mut initial_config, grants) = {
+            let patch_guard = self.patch.read();
+            let cfg = patch_guard
+                .as_ref()
+                .map(|p| p.config_for(&manifest.id, &manifest.settings.defaults))
+                .unwrap_or_else(|_| manifest.settings.defaults.clone());
+            let grants = patch_guard
+                .as_ref()
+                .map(|p| p.granted_permissions_for(&manifest.id, &manifest.permissions.required))
+                .unwrap_or_else(|_| manifest.permissions.required.clone());
+            (cfg, grants)
+        };
+
+        self.hydrate_config_secrets(&manifest.id, manifest, &mut initial_config)
+            .await;
 
         self.kernel
             .mount_plugin(plugin, Some(initial_config), Some(grants))
@@ -244,18 +253,10 @@ impl PluginManager {
                 .unwrap_or(FiberState::Disposed);
             let last_error = fiber.and_then(|f| f.last_error);
             let enabled = state == FiberState::Active;
-            let ns = format!("plugin:{id}");
             let config = self
-                .kernel
-                .context()
-                .settings()
-                .get_redacted(&ns)
-                .unwrap_or_else(|| {
-                    self.patch
-                        .read()
-                        .map(|p| p.config_for(&id, &manifest.settings.defaults))
-                        .unwrap_or_else(|_| manifest.settings.defaults.clone())
-                });
+                .get_plugin_config(&id)
+                .await
+                .unwrap_or_else(|_| manifest.settings.defaults.clone());
             let grants = if enabled {
                 self.kernel.permissions().plugin_grants(&id)
             } else {
@@ -312,7 +313,7 @@ impl PluginManager {
                 settings_scope: manifest.settings.scope,
                 config_schema: manifest.settings.schema.clone(),
                 ui_schema: manifest.settings.ui_schema.clone(),
-                secret_fields: manifest.settings.secret_fields.clone(),
+                secret_fields: manifest.settings.effective_secret_fields(),
                 config,
                 compatibility: self.evaluate_manifest_compat(&manifest),
                 can_uninstall: is_disk,
@@ -395,7 +396,7 @@ impl PluginManager {
                     scope: manifest.settings.scope,
                     schema: manifest.settings.schema.clone(),
                     ui_schema: manifest.settings.ui_schema.clone(),
-                    secret_fields: manifest.settings.secret_fields.clone(),
+                    secret_fields: manifest.settings.effective_secret_fields(),
                     value,
                     settings_view: manifest.ui.settings_view.clone(),
                     settings_asset_url,
@@ -455,31 +456,53 @@ impl PluginManager {
             if !self.kernel.context().plugin_registry().is_active(plugin_id) {
                 self.activate_known_plugin(plugin_id).await?;
             }
-            vec![plugin_id.to_string()]
+            let mut enabled_ids = vec![plugin_id.to_string()];
+            if cascade {
+                let tracked = self
+                    .cascade_disabled_dependents
+                    .write()
+                    .ok()
+                    .and_then(|mut m| m.remove(plugin_id))
+                    .unwrap_or_default();
+                let candidates = if !tracked.is_empty() {
+                    tracked
+                } else {
+                    self.discover_default_enabled_dependents(plugin_id, &manifest)
+                };
+                self.reactivate_dependents_topologically(&candidates, &mut enabled_ids)
+                    .await;
+            }
+            enabled_ids
         } else if self.kernel.context().plugin_registry().is_active(plugin_id) {
-            self.kernel
+            let unloaded = self
+                .kernel
                 .unload_plugin(plugin_id, cascade)
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            if cascade {
+                let deps: Vec<String> = unloaded
+                    .iter()
+                    .rev()
+                    .filter(|id| id.as_str() != plugin_id)
+                    .cloned()
+                    .collect();
+                if let Ok(mut map) = self.cascade_disabled_dependents.write() {
+                    if deps.is_empty() {
+                        map.remove(plugin_id);
+                    } else {
+                        map.insert(plugin_id.to_string(), deps);
+                    }
+                }
+            }
+            unloaded
         } else {
-            Vec::new()
+            // Even when already inactive/failed, persist the disabled intent in profile.patch.yaml.
+            vec![plugin_id.to_string()]
         };
 
         if let Ok(mut patch) = self.patch.write() {
             for id in &affected {
-                let id_is_disk = self
-                    .packages
-                    .read()
-                    .ok()
-                    .is_some_and(|g| g.contains_key(id));
-                let id_def_enabled = if id_is_disk {
-                    true
-                } else {
-                    self.default_enabled
-                        .read()
-                        .ok()
-                        .is_some_and(|g| g.is_empty() || g.contains(id))
-                };
+                let id_def_enabled = self.is_default_enabled(id);
                 patch.set_enabled(id, enabled, id_def_enabled);
             }
             let _ = patch.save(&self.patch_path);
@@ -518,88 +541,122 @@ impl PluginManager {
         })
     }
 
-    /// Update a plugin's isolated configuration live with JSON Schema validation and patch persistence.
-    pub fn update_plugin_config(
-        &self,
-        plugin_id: &str,
-        mut next_config: Value,
-    ) -> Result<PluginConfigUpdateResult, String> {
-        let manifest = self
-            .manifest_for(plugin_id)
-            .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
-        if let Some(schema) = &manifest.settings.schema {
-            validate_json_schema(schema, &next_config, "$")?;
+    fn is_default_enabled(&self, plugin_id: &str) -> bool {
+        let is_disk = self
+            .packages
+            .read()
+            .ok()
+            .is_some_and(|g| g.contains_key(plugin_id));
+        if is_disk {
+            true
+        } else {
+            self.default_enabled
+                .read()
+                .ok()
+                .is_some_and(|g| g.is_empty() || g.contains(plugin_id))
         }
+    }
 
-        let ns = format!("plugin:{plugin_id}");
-        // Preserve live secret values when caller echoes back "[REDACTED]" placeholder.
-        if let (Some(next_obj), Some(curr_val)) = (
-            next_config.as_object_mut(),
-            self.kernel.context().settings().get_raw(&ns),
-        ) {
-            if let Some(curr_obj) = curr_val.as_object() {
-                for key in &manifest.settings.secret_fields {
-                    if next_obj.get(key).and_then(Value::as_str) == Some("[REDACTED]") {
-                        if let Some(existing) = curr_obj.get(key) {
-                            next_obj.insert(key.clone(), existing.clone());
+    fn discover_default_enabled_dependents(
+        &self,
+        root_id: &str,
+        root_manifest: &PluginManifestV2,
+    ) -> Vec<String> {
+        let mut root_targets: BTreeSet<String> = BTreeSet::new();
+        root_targets.insert(root_id.to_string());
+        for p in &root_manifest.provides {
+            root_targets.insert(p.clone());
+        }
+        for h in &root_manifest.events.handles {
+            root_targets.insert(format!("event:{}", h.topic));
+        }
+        let all = self.all_known_manifests();
+        let registry = self.kernel.context().plugin_registry();
+        let mut selected = Vec::new();
+        let mut selected_set = BTreeSet::new();
+        loop {
+            let mut added = false;
+            for (id, manifest, _) in &all {
+                if id == root_id || selected_set.contains(id) || registry.is_active(id) {
+                    continue;
+                }
+                if !self.is_default_enabled(id) {
+                    continue;
+                }
+                let depends_on_wave = manifest
+                    .required_dependency_targets()
+                    .iter()
+                    .any(|dep| root_targets.contains(dep));
+                if depends_on_wave {
+                    selected_set.insert(id.clone());
+                    selected.push(id.clone());
+                    root_targets.insert(id.clone());
+                    for p in &manifest.provides {
+                        root_targets.insert(p.clone());
+                    }
+                    for h in &manifest.events.handles {
+                        root_targets.insert(format!("event:{}", h.topic));
+                    }
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        selected
+    }
+
+    async fn reactivate_dependents_topologically(
+        &self,
+        candidates: &[String],
+        enabled_ids: &mut Vec<String>,
+    ) {
+        let mut pending: Vec<String> = candidates
+            .iter()
+            .filter(|id| !self.kernel.context().plugin_registry().is_active(id))
+            .cloned()
+            .collect();
+        while !pending.is_empty() {
+            let mut progressed = false;
+            let mut next_pending = Vec::new();
+            for dep_id in pending {
+                let Some(dep_manifest) = self.manifest_for(&dep_id) else {
+                    continue;
+                };
+                let deps_ready = dep_manifest
+                    .required_dependency_targets()
+                    .iter()
+                    .all(|target| self.kernel.is_dependency_satisfied(target));
+                if !deps_ready {
+                    next_pending.push(dep_id);
+                    continue;
+                }
+                let compat = self.evaluate_manifest_compat(&dep_manifest);
+                if compat.state == CompatibilityState::Incompatible {
+                    continue;
+                }
+                match self.activate_known_plugin(&dep_id).await {
+                    Ok(()) => {
+                        if !enabled_ids.contains(&dep_id) {
+                            enabled_ids.push(dep_id);
                         }
+                        progressed = true;
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            plugin = %dep_id,
+                            error = %err,
+                            "failed to cascade re-enable dependent plugin"
+                        );
                     }
                 }
             }
-        }
-
-        let revision = if self.kernel.context().settings().get_redacted(&ns).is_some() {
-            self.kernel
-                .context()
-                .settings()
-                .update_checked(&ns, next_config.clone(), None)?
-        } else {
-            1
-        };
-
-        let redacted = self
-            .kernel
-            .context()
-            .settings()
-            .get_redacted(&ns)
-            .unwrap_or_else(|| {
-                redact_secret_fields(&next_config, &manifest.settings.secret_fields)
-            });
-
-        // Strip secret fields before persisting to profile.patch.yaml so plaintext secrets
-        // are never written to YAML and literal "[REDACTED]" never corrupts saved config.
-        let mut persist_cfg = next_config.clone();
-        if let Some(obj) = persist_cfg.as_object_mut() {
-            for key in &manifest.settings.secret_fields {
-                obj.remove(key);
+            if !progressed {
+                break;
             }
+            pending = next_pending;
         }
-        let mut persist_defaults = manifest.settings.defaults.clone();
-        if let Some(obj) = persist_defaults.as_object_mut() {
-            for key in &manifest.settings.secret_fields {
-                obj.remove(key);
-            }
-        }
-
-        if let Ok(mut patch) = self.patch.write() {
-            patch.set_config(plugin_id, persist_cfg, &persist_defaults);
-            patch.save(&self.patch_path)?;
-        }
-
-        self.logs.record(
-            "info",
-            "config",
-            Some(plugin_id),
-            None,
-            format!("Updated config for '{plugin_id}' (rev {revision})"),
-            json!({ "revision": revision }),
-        );
-
-        Ok(PluginConfigUpdateResult {
-            plugin_id: plugin_id.to_string(),
-            config: redacted,
-            revision,
-        })
     }
 
     /// Update a plugin's granted Host capabilities (enforced Fail-Closed) and hot-reload if active.
@@ -623,7 +680,15 @@ impl PluginManager {
             .permissions()
             .set_plugin_grants(plugin_id.to_string(), grants.clone());
 
-        let was_active = self.kernel.context().plugin_registry().is_active(plugin_id);
+        let prev_state = self.kernel.context().fiber_info(plugin_id).map(|f| f.state);
+        let was_active = prev_state == Some(FiberState::Active);
+        let was_failed = prev_state == Some(FiberState::Failed);
+        let is_enabled_in_profile = self
+            .patch
+            .read()
+            .ok()
+            .map(|p| p.is_enabled(plugin_id, self.is_default_enabled(plugin_id)))
+            .unwrap_or_else(|| self.is_default_enabled(plugin_id));
         let mut reloaded = false;
         if was_active {
             let unloaded = self
@@ -631,25 +696,49 @@ impl PluginManager {
                 .unload_plugin(plugin_id, true)
                 .await
                 .unwrap_or_else(|_| vec![plugin_id.to_string()]);
+            let cascaded_deps: Vec<String> = unloaded
+                .iter()
+                .rev()
+                .filter(|id| id.as_str() != plugin_id)
+                .cloned()
+                .collect();
             if let Err(err) = self.activate_known_plugin(plugin_id).await {
+                if !cascaded_deps.is_empty() {
+                    if let Ok(mut map) = self.cascade_disabled_dependents.write() {
+                        map.insert(plugin_id.to_string(), cascaded_deps);
+                    }
+                }
                 return Err(format!(
                     "permissions saved, but plugin '{plugin_id}' failed to re-activate under new grants: {err}"
                 ));
             }
-            for dep_id in unloaded.into_iter().rev() {
-                if dep_id == plugin_id {
-                    continue;
-                }
-                if let Err(err) = self.activate_known_plugin(&dep_id).await {
-                    tracing::warn!(
-                        plugin = %dep_id,
-                        parent = %plugin_id,
-                        error = %err,
-                        "failed to re-activate cascaded dependent after permission update"
-                    );
-                }
-            }
+            let mut restored = vec![plugin_id.to_string()];
+            self.reactivate_dependents_topologically(&cascaded_deps, &mut restored)
+                .await;
             reloaded = true;
+        } else if was_failed && is_enabled_in_profile {
+            let compat = self.evaluate_manifest_compat(&manifest);
+            let deps_ready = manifest
+                .required_dependency_targets()
+                .iter()
+                .all(|target| self.kernel.is_dependency_satisfied(target));
+            if compat.state != CompatibilityState::Incompatible
+                && deps_ready
+                && self.activate_known_plugin(plugin_id).await.is_ok()
+            {
+                let tracked = self
+                    .cascade_disabled_dependents
+                    .write()
+                    .ok()
+                    .and_then(|mut m| m.remove(plugin_id))
+                    .unwrap_or_default();
+                if !tracked.is_empty() {
+                    let mut restored = vec![plugin_id.to_string()];
+                    self.reactivate_dependents_topologically(&tracked, &mut restored)
+                        .await;
+                }
+                reloaded = true;
+            }
         }
 
         self.logs.record(
@@ -686,36 +775,5 @@ impl PluginManager {
                 recorded_at_ms: Utc::now().timestamp_millis(),
             });
         }
-    }
-}
-
-fn redact_secret_fields(value: &Value, secret_fields: &[String]) -> Value {
-    if secret_fields.is_empty() {
-        return value.clone();
-    }
-    match value {
-        Value::Object(map) => {
-            let mut out = serde_json::Map::with_capacity(map.len());
-            for (k, v) in map {
-                if secret_fields.iter().any(|s| s == k) {
-                    let is_empty_str = v.as_str().is_some_and(|s| s.trim().is_empty());
-                    if is_empty_str || v.is_null() {
-                        out.insert(k.clone(), v.clone());
-                    } else {
-                        out.insert(k.clone(), Value::String("[REDACTED]".to_string()));
-                    }
-                } else {
-                    out.insert(k.clone(), redact_secret_fields(v, secret_fields));
-                }
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|i| redact_secret_fields(i, secret_fields))
-                .collect(),
-        ),
-        other => other.clone(),
     }
 }

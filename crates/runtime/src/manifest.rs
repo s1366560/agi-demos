@@ -4,7 +4,7 @@
 //! whether packaged as `native_module`, `wasm_js`, `mcp`, or `declarative` --
 //! is described exclusively by [`PluginManifestV2`] with zero privileged tiers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -226,7 +226,9 @@ pub struct PluginRouteSpec {
     pub response_schema: Option<Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsScope {
     Global,
@@ -259,6 +261,112 @@ impl Default for PluginSettingsSpec {
             secret_fields: Vec::new(),
             ui_schema: default_empty_obj(),
         }
+    }
+}
+
+impl PluginSettingsSpec {
+    /// Collect every secret field name/dot-path from explicit `secret_fields`,
+    /// JSON Schema markers (`"format": "password"`, `"secret": true`, `"writeOnly": true`),
+    /// and `ui_schema` password widgets (`"widget": "password"`, `"ui:widget": "password"`).
+    pub fn effective_secret_fields(&self) -> Vec<String> {
+        collect_secret_fields_from_settings(self)
+            .into_iter()
+            .collect()
+    }
+}
+
+/// Collect the unified sorted set of secret field paths for a plugin manifest.
+pub fn collect_secret_field_names(manifest: &PluginManifestV2) -> BTreeSet<String> {
+    collect_secret_fields_from_settings(&manifest.settings)
+}
+
+fn collect_secret_fields_from_settings(settings: &PluginSettingsSpec) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for field in &settings.secret_fields {
+        let trimmed = field.trim();
+        if !trimmed.is_empty() {
+            out.insert(trimmed.to_string());
+        }
+    }
+    if let Some(schema) = &settings.schema {
+        collect_secret_fields_from_schema(schema, "", &mut out);
+    }
+    collect_secret_fields_from_ui_schema(&settings.ui_schema, "", &mut out);
+    out
+}
+
+fn collect_secret_fields_from_schema(schema: &Value, prefix: &str, out: &mut BTreeSet<String>) {
+    let Some(obj) = schema.as_object() else {
+        return;
+    };
+    if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+        for (name, prop_schema) in props {
+            let path = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}.{name}")
+            };
+            if let Some(prop_obj) = prop_schema.as_object() {
+                let is_password_fmt = prop_obj
+                    .get("format")
+                    .and_then(Value::as_str)
+                    .is_some_and(|f| f.eq_ignore_ascii_case("password"));
+                let is_secret_flag = prop_obj
+                    .get("secret")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let is_write_only = prop_obj
+                    .get("writeOnly")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if is_password_fmt || is_secret_flag || is_write_only {
+                    out.insert(path.clone());
+                }
+            }
+            collect_secret_fields_from_schema(prop_schema, &path, out);
+        }
+    }
+    for combiner in ["allOf", "anyOf", "oneOf"] {
+        if let Some(branches) = obj.get(combiner).and_then(Value::as_array) {
+            for branch in branches {
+                collect_secret_fields_from_schema(branch, prefix, out);
+            }
+        }
+    }
+}
+
+fn collect_secret_fields_from_ui_schema(
+    ui_schema: &Value,
+    prefix: &str,
+    out: &mut BTreeSet<String>,
+) {
+    let Some(obj) = ui_schema.as_object() else {
+        return;
+    };
+    for (key, value) in obj {
+        if key.starts_with("ui:") || key == "widget" {
+            continue;
+        }
+        let Some(child) = value.as_object() else {
+            continue;
+        };
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        let is_password_widget = child
+            .get("widget")
+            .and_then(Value::as_str)
+            .is_some_and(|w| w.eq_ignore_ascii_case("password"))
+            || child
+                .get("ui:widget")
+                .and_then(Value::as_str)
+                .is_some_and(|w| w.eq_ignore_ascii_case("password"));
+        if is_password_widget {
+            out.insert(path.clone());
+        }
+        collect_secret_fields_from_ui_schema(value, &path, out);
     }
 }
 
@@ -599,5 +707,58 @@ mod tests {
         let ws: PluginToolSpec =
             serde_json::from_value(json!({ "name": "ws", "mutating": true })).unwrap();
         assert_eq!(ws.effective_risk_flags(), (false, true, false));
+    }
+
+    #[test]
+    fn settings_scope_ordering_and_secret_field_detection() {
+        assert!(SettingsScope::Global < SettingsScope::Tenant);
+        assert!(SettingsScope::Tenant < SettingsScope::User);
+        assert!(SettingsScope::User < SettingsScope::Workspace);
+
+        let mut manifest = PluginManifestV2::new(
+            "demo.secrets",
+            "Secrets",
+            "1.0.0",
+            PluginRuntimeKind::WasmJs,
+        );
+        manifest.settings.secret_fields = vec!["explicit_secret".into(), "  ".into()];
+        manifest.settings.schema = Some(json!({
+            "type": "object",
+            "properties": {
+                "api_token": { "type": "string", "format": "password" },
+                "webhook_key": { "type": "string", "secret": true },
+                "signing_key": { "type": "string", "writeOnly": true },
+                "prefix": { "type": "string" },
+                "auth": {
+                    "type": "object",
+                    "properties": {
+                        "client_secret": { "type": "string", "format": "password" },
+                        "client_id": { "type": "string" }
+                    }
+                }
+            }
+        }));
+        manifest.settings.ui_schema = json!({
+            "ui:order": ["prefix", "ui_pw"],
+            "ui_pw": { "widget": "password" },
+            "nested": {
+                "pin": { "ui:widget": "password" }
+            }
+        });
+
+        let detected = collect_secret_field_names(&manifest);
+        assert!(detected.contains("explicit_secret"));
+        assert!(detected.contains("api_token"));
+        assert!(detected.contains("webhook_key"));
+        assert!(detected.contains("signing_key"));
+        assert!(detected.contains("auth.client_secret"));
+        assert!(detected.contains("ui_pw"));
+        assert!(detected.contains("nested.pin"));
+        assert!(!detected.contains("prefix"));
+        assert!(!detected.contains("auth.client_id"));
+        assert_eq!(
+            manifest.settings.effective_secret_fields().len(),
+            detected.len()
+        );
     }
 }

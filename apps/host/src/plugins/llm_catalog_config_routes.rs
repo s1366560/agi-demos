@@ -1,0 +1,310 @@
+//! Configuration and key-management HTTP routes (`POST /configure`,
+//! `DELETE /providers/{provider_id}/key`) for `agistack.llm-router`.
+//!
+//! Uses exclusively `ScopedHostApi::secret_{get,set,delete}` and `ScopedHostApi::model_bind`.
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use agistack_api::contracts_llm::{ConfigureLlmProviderRequest, ConfigureLlmProviderResponse};
+use agistack_harness::event_contracts::TOPIC_LLM_REBIND;
+use agistack_llm::ModelsDevCatalog;
+use agistack_runtime::{
+    route_handler, EffectState, PluginHttpResponse, RuntimeError, RuntimeResult, ScopedHostApi,
+};
+use serde_json::json;
+
+use crate::plugins::llm_catalog_dto::{LlmRouteDeps, ACTIVE_BINDING_STORAGE_KEY};
+use crate::plugins::llm_catalog_routes::require_cloud_superadmin;
+use crate::plugins::llm_secrets::{
+    build_model_from_settings_via_host, provider_secret_key, resolve_provider_api_key_via_host,
+    HostModelBuildContext, LLM_SECRET_TENANT,
+};
+use crate::plugins::model_handle::BoundModelHandle;
+
+fn map_runtime_error(context: &str, err: RuntimeError) -> PluginHttpResponse {
+    let status = match &err {
+        RuntimeError::PermissionDenied { .. } => 403,
+        RuntimeError::Other(msg) if msg.contains("is disposing or disposed") => 503,
+        _ => 500,
+    };
+    PluginHttpResponse::error(status, format!("{context}: {err}"))
+}
+
+pub fn register_llm_config_routes(
+    host: &ScopedHostApi,
+    deps: LlmRouteDeps,
+    is_cloud: bool,
+) -> RuntimeResult<()> {
+    // 7. POST /configure — zero-friction API-key-only provider/model configuration
+    {
+        let d = deps.clone();
+        let host_c = host.clone();
+        host.routes_register(
+            "POST",
+            "/configure",
+            route_handler(move |req| {
+                let d_c = d.clone();
+                let h = host_c.clone();
+                async move {
+                    if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
+                        return resp;
+                    }
+                    let body: ConfigureLlmProviderRequest = match req.json_body() {
+                        Ok(v) => v,
+                        Err(e) => return PluginHttpResponse::error(400, e),
+                    };
+                    let provider_raw = body.provider_id.trim();
+                    if provider_raw.is_empty() {
+                        return PluginHttpResponse::error(400, "provider_id must not be empty");
+                    }
+                    let canonical = ModelsDevCatalog::canonical_provider_id(provider_raw);
+                    let catalog = d_c.registry.snapshot();
+
+                    let fresh_key = body
+                        .api_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|k| !k.is_empty() && *k != "[REDACTED]");
+
+                    let needs_vault_save = fresh_key.is_some()
+                        && !matches!(canonical.as_str(), "local" | "ollama" | "auto");
+
+                    let model_override = body.model.as_deref().unwrap_or("").trim();
+                    let base_override = body
+                        .base_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+
+                    let (resolved_provider, resolved_model, port, intel) =
+                        match build_model_from_settings_via_host(
+                            &canonical,
+                            model_override,
+                            base_override,
+                            fresh_key,
+                            HostModelBuildContext {
+                                host: &h,
+                                image_resolver: d_c.image_resolver.clone(),
+                                catalog: &catalog,
+                                allow_loopback: d_c.allow_loopback,
+                            },
+                        )
+                        .await
+                        {
+                            Ok(sel) => sel,
+                            Err(err) => return PluginHttpResponse::error(400, err),
+                        };
+
+                    let mut key_saved = false;
+                    if let (true, Some(key)) = (needs_vault_save, fresh_key) {
+                        if let Err(err) = h
+                            .secret_set(LLM_SECRET_TENANT, &provider_secret_key(&canonical), key)
+                            .await
+                        {
+                            return map_runtime_error("failed to persist API key to vault", err);
+                        }
+                        key_saved = true;
+                    }
+
+                    let is_responses = resolved_provider == "openai_responses";
+                    let prov_meta = catalog.provider(if is_responses {
+                        "openai"
+                    } else {
+                        resolved_provider.as_str()
+                    });
+                    let model_meta = prov_meta.and_then(|p| p.models.get(&resolved_model));
+                    let provider_name = if is_responses {
+                        "OpenAI Responses".to_string()
+                    } else {
+                        prov_meta
+                            .map(|p| p.display_name().to_string())
+                            .unwrap_or_else(|| resolved_provider.clone())
+                    };
+                    let model_name = model_meta
+                        .map(|m| m.display_name().to_string())
+                        .unwrap_or_else(|| resolved_model.clone());
+                    let effective_base_url = base_override
+                        .map(str::to_string)
+                        .or_else(|| {
+                            if is_responses {
+                                Some("https://api.openai.com/v1".to_string())
+                            } else {
+                                prov_meta
+                                    .and_then(|p| p.resolve_endpoint(model_meta, None).ok())
+                                    .map(|ep| ep.base_url)
+                            }
+                        })
+                        .unwrap_or_default();
+
+                    if body.activate {
+                        let context_limit = catalog
+                            .provider(&resolved_provider)
+                            .and_then(|prov| prov.models.get(&resolved_model))
+                            .map(|m| m.context_limit())
+                            .filter(|&n| n > 0);
+                        let my_gen = {
+                            let _guard = d_c
+                                .rebind_commit_lock
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            if h.effects().state() != EffectState::Active {
+                                return PluginHttpResponse::error(
+                                    503,
+                                    "agistack.llm-router is disposing or disposed; cannot bind active model",
+                                );
+                            }
+                            if let Err(err) = h.model_bind(
+                                resolved_provider.clone(),
+                                resolved_model.clone(),
+                                intel,
+                                context_limit.map(|n| n as usize),
+                                Arc::new(BoundModelHandle(port)),
+                            ) {
+                                return map_runtime_error("failed to bind active model", err);
+                            }
+                            let next_gen = d_c.rebind_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                            if let Ok(mut g) = d_c.active_meta.write() {
+                                *g = (resolved_provider.clone(), resolved_model.clone(), intel);
+                            }
+                            if let Ok(mut g) = d_c.active_base_url.write() {
+                                *g = base_override.unwrap_or("").to_string();
+                            }
+                            d_c.committed_gen.store(next_gen, Ordering::Release);
+                            next_gen
+                        };
+
+                        if d_c.rebind_gen.load(Ordering::Acquire) == my_gen {
+                            if let Err(err) = h
+                                .storage_set(
+                                    "default",
+                                    ACTIVE_BINDING_STORAGE_KEY,
+                                    json!({
+                                        "provider": resolved_provider,
+                                        "model": resolved_model,
+                                        "base_url": base_override.unwrap_or(""),
+                                    }),
+                                )
+                                .await
+                            {
+                                tracing::warn!(
+                                    provider = %resolved_provider,
+                                    model = %resolved_model,
+                                    error = %err,
+                                    "failed to persist active LLM binding to plugin storage"
+                                );
+                            }
+                        }
+
+                        if d_c.rebind_gen.load(Ordering::Acquire) == my_gen {
+                            let mut next_settings = h.settings_get();
+                            if let Some(obj) = next_settings.as_object_mut() {
+                                obj.insert("provider".into(), json!(resolved_provider));
+                                obj.insert("model".into(), json!(resolved_model));
+                                obj.insert("base_url".into(), json!(base_override.unwrap_or("")));
+                                obj.insert("api_key".into(), json!(""));
+                            }
+                            let _ = h.settings_update(next_settings);
+                        }
+
+                        if d_c.rebind_gen.load(Ordering::Acquire) == my_gen {
+                            let _ = h
+                                .events_publish(
+                                    &req.principal,
+                                    TOPIC_LLM_REBIND,
+                                    json!({
+                                        "provider": resolved_provider,
+                                        "model": resolved_model,
+                                        "llm_intelligence": intel,
+                                        "context_limit": context_limit,
+                                    }),
+                                )
+                                .await;
+                        }
+                    }
+
+                    let key_source =
+                        match resolve_provider_api_key_via_host(&h, &resolved_provider, &catalog)
+                            .await
+                        {
+                            Some((_, src, _)) => src.to_string(),
+                            None => "none".to_string(),
+                        };
+
+                    PluginHttpResponse::ok_json(&ConfigureLlmProviderResponse {
+                        ok: true,
+                        provider_id: resolved_provider.clone(),
+                        provider_name: provider_name.clone(),
+                        model_id: resolved_model.clone(),
+                        model_name,
+                        base_url: effective_base_url,
+                        llm_intelligence: intel,
+                        key_saved,
+                        key_source,
+                        message: if body.activate {
+                            format!("Active model switched to {provider_name} ({resolved_model}).")
+                        } else {
+                            format!("Saved credentials for {provider_name}.")
+                        },
+                    })
+                }
+            }),
+        )?;
+    }
+
+    // 8. DELETE /providers/{provider_id}/key
+    {
+        let d = deps;
+        let host_c = host.clone();
+        host.routes_register(
+            "DELETE",
+            "/providers/{provider_id}/key",
+            route_handler(move |req| {
+                let d_c = d.clone();
+                let h = host_c.clone();
+                async move {
+                    if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
+                        return resp;
+                    }
+                    let Some(raw_id) = req.param("provider_id") else {
+                        return PluginHttpResponse::error(400, "missing provider_id path param");
+                    };
+                    let canonical = ModelsDevCatalog::canonical_provider_id(raw_id);
+                    if let Err(err) = h
+                        .secret_delete(LLM_SECRET_TENANT, &provider_secret_key(&canonical))
+                        .await
+                    {
+                        return map_runtime_error(
+                            "failed to remove provider API key from vault",
+                            err,
+                        );
+                    }
+                    if canonical == "google" {
+                        if let Err(err) = h
+                            .secret_delete(LLM_SECRET_TENANT, "provider.gemini.api_key")
+                            .await
+                        {
+                            return map_runtime_error(
+                                "failed to remove legacy gemini API key from vault",
+                                err,
+                            );
+                        }
+                    }
+                    let catalog = d_c.registry.snapshot();
+                    let key_source =
+                        match resolve_provider_api_key_via_host(&h, &canonical, &catalog).await {
+                            Some((_, src, _)) => src,
+                            None => "none",
+                        };
+                    PluginHttpResponse::ok_json(&json!({
+                        "provider_id": canonical,
+                        "removed": true,
+                        "key_source": key_source,
+                    }))
+                }
+            }),
+        )?;
+    }
+
+    Ok(())
+}
