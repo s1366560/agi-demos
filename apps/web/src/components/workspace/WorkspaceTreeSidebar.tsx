@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -16,17 +16,27 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { MillerDirectoryModal } from '@/components/workspace/MillerDirectoryModal';
-import type { HostViewContext } from '@/host/PluginUiSdk';
+import type { HostViewContext, PluginUiSdk } from '@/host/PluginUiSdk';
 import { useI18n } from '@/i18n/localeRuntime';
-import { apiClient } from '@/services/apiClient';
-import { useSessionStore } from '@/stores/sessionStore';
+import { useAgentRuntime } from '@/plugins/agent-runtime/AgentRuntimeContext';
+import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
+import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 
 import type { SessionSearchHitDto } from '@/generated/SessionSearchHitDto';
 import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
+import type { SwitchWorkspaceRequest } from '@/generated/SwitchWorkspaceRequest';
 import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
+import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
+
+const LazyMillerDirectoryModal = React.lazy(() =>
+  import('@/components/workspace/MillerDirectoryModal').then((mod) => ({
+    default: mod.MillerDirectoryModal,
+  })),
+);
 
 export interface WorkspaceTreeSidebarProps {
+  sdk?: PluginUiSdk;
   host: HostViewContext;
 }
 
@@ -38,8 +48,33 @@ function basename(path: string): string {
   return parts[parts.length - 1] || clean || '/';
 }
 
-export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React.JSX.Element {
+async function switchDevWorkspace(path: string): Promise<SwitchWorkspaceResponse> {
+  const raw = await pluginFetch<{ current_root: string; recent_workspaces: string[] }>(
+    PLUGIN_IDS.DEV_WORKSPACE,
+    '/workspace/switch',
+    {
+      method: 'POST',
+      body: JSON.stringify({ path } satisfies SwitchWorkspaceRequest),
+    },
+  );
+  return {
+    current_root: raw.current_root,
+    recent_workspaces: raw.recent_workspaces,
+    skills_count: 0,
+    workflows_count: 0,
+    rules_count: 0,
+    lsp_active: false,
+    lsp_language: null,
+  };
+}
+
+export function WorkspaceTreeSidebar({
+  sdk,
+  host,
+}: WorkspaceTreeSidebarProps): React.JSX.Element {
   const { t, formatRelativeTime } = useI18n();
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.AGENT_RUNTIME, sdk), [sdk]);
+  const agentRuntime = useAgentRuntime();
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<SessionSearchHitDto[]>([]);
   const [groupMode, setGroupMode] = useState<'workspace' | 'flat'>('workspace');
@@ -63,8 +98,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
 
   useEffect(() => {
     if (!workspaceInfo) {
-      void apiClient
-        .getWorkspaceInfo()
+      void pluginFetch<WorkspaceInfoDto>(PLUGIN_IDS.DEV_WORKSPACE, '/workspace')
         .then(setWorkspaceInfo)
         .catch(() => {});
     }
@@ -77,13 +111,14 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
       return;
     }
     const timer = setTimeout(() => {
-      void apiClient
-        .searchSessions(q, 16)
+      const params = new URLSearchParams({ q, limit: '16' });
+      void routes
+        .fetch<SessionSearchHitDto[]>(`/sessions/search?${params.toString()}`)
         .then(setSearchHits)
         .catch(() => setSearchHits([]));
     }, 180);
     return () => clearTimeout(timer);
-  }, [searchQuery]);
+  }, [routes, searchQuery]);
 
   const hitBySession = useMemo(() => {
     const map = new Map<string, SessionSearchHitDto>();
@@ -175,7 +210,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
       const picked = await window.agistackDesktop.pickWorkspace();
       if (picked) {
         try {
-          const res = await apiClient.switchWorkspace({ path: picked });
+          const res = await switchDevWorkspace(picked);
           handleWorkspaceSwitched(res);
         } catch (err) {
           host.onNotify(String(err));
@@ -189,7 +224,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
   const handleSelectWorkspace = async (root: string): Promise<void> => {
     if (!root || root === '__ungrouped__' || root === workspaceInfo?.current_root) return;
     try {
-      const res = await apiClient.switchWorkspace({ path: root });
+      const res = await switchDevWorkspace(root);
       handleWorkspaceSwitched(res);
     } catch (err) {
       host.onNotify(String(err));
@@ -199,8 +234,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
   useEffect(() => {
     const unsub = window.agistackDesktop?.onWorkspacePicked?.((picked) => {
       if (!picked) return;
-      void apiClient
-        .switchWorkspace({ path: picked })
+      void switchDevWorkspace(picked)
         .then((res) => {
           setWorkspaceInfo({
             current_root: res.current_root,
@@ -223,7 +257,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
     const trimmed = draftTitle.trim();
     setEditingId(null);
     if (trimmed) {
-      await host.onRenameSession(sessionId, trimmed);
+      await agentRuntime.handleRenameSession(sessionId, trimmed);
     }
   };
 
@@ -262,7 +296,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
           type="button"
           className="ws-session-main"
           onClick={() => {
-            void host.onSelectSession(s.session_id);
+            void agentRuntime.selectAndHydrate(s.session_id);
             host.onNavigateView('agistack.agent-runtime:chat');
           }}
         >
@@ -286,7 +320,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
             title={s.pinned ? t('workspace.unpin') : t('workspace.pin')}
             aria-label={s.pinned ? t('workspace.unpin') : t('workspace.pin')}
             onClick={() =>
-              void host.onUpdateSessionMeta(s.session_id, { pinned: !s.pinned })
+              void agentRuntime.handleUpdateSessionMeta(s.session_id, { pinned: !s.pinned })
             }
           >
             {s.pinned ? <PinOff size={11} /> : <Pin size={11} />}
@@ -309,7 +343,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
             title={s.archived ? t('workspace.unarchive') : t('workspace.archive')}
             aria-label={s.archived ? t('workspace.unarchive') : t('workspace.archive')}
             onClick={() =>
-              void host.onUpdateSessionMeta(s.session_id, { archived: !s.archived })
+              void agentRuntime.handleUpdateSessionMeta(s.session_id, { archived: !s.archived })
             }
           >
             {s.archived ? <ArchiveRestore size={11} /> : <Archive size={11} />}
@@ -319,7 +353,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
             className="btn ghost icon-only"
             title={t('common.delete')}
             aria-label={`Delete ${s.session_id}`}
-            onClick={() => void host.onDeleteSession(s.session_id)}
+            onClick={() => void agentRuntime.handleDeleteSession(s.session_id)}
           >
             <Trash2 size={11} />
           </button>
@@ -338,7 +372,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
             className="btn ghost icon-only"
             aria-label={t('shell.newSession')}
             title={t('shell.newSession')}
-            onClick={() => void host.onNewSession(workspaceInfo?.current_root)}
+            onClick={() => void agentRuntime.handleNewSession(workspaceInfo?.current_root)}
           >
             <SquarePen size={13} />
           </button>
@@ -433,7 +467,7 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
                       className="btn ghost icon-only ws-group-plus"
                       aria-label={t('workspace.newSessionIn', { name: group.label })}
                       title={t('workspace.newSessionIn', { name: group.label })}
-                      onClick={() => void host.onNewSession(group.key)}
+                      onClick={() => void agentRuntime.handleNewSession(group.key)}
                     >
                       <Plus size={12} />
                     </button>
@@ -496,14 +530,18 @@ export function WorkspaceTreeSidebar({ host }: WorkspaceTreeSidebarProps): React
         )}
       </div>
 
-      <MillerDirectoryModal
-        open={modalOpen}
-        initialPath={workspaceInfo?.current_root}
-        recentWorkspaces={workspaceInfo?.recent_workspaces ?? []}
-        onClose={() => setModalOpen(false)}
-        onSwitched={handleWorkspaceSwitched}
-        onNotify={host.onNotify}
-      />
+      {modalOpen && (
+        <Suspense fallback={null}>
+          <LazyMillerDirectoryModal
+            open={modalOpen}
+            initialPath={workspaceInfo?.current_root}
+            recentWorkspaces={workspaceInfo?.recent_workspaces ?? []}
+            onClose={() => setModalOpen(false)}
+            onSwitched={handleWorkspaceSwitched}
+            onNotify={host.onNotify}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

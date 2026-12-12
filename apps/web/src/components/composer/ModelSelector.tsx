@@ -14,20 +14,24 @@ import { useShallow } from 'zustand/react/shallow';
 import { formatTokens } from '@/components/llm/formatters';
 import { ProviderLogo } from '@/components/llm/ProviderLogo';
 import { useI18n } from '@/i18n/localeRuntime';
-import { apiClient } from '@/services/apiClient';
+import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
+import { PLUGIN_IDS } from '@/services/httpBase';
 import { useLlmStore } from '@/stores/llmStore';
 
 import type { ConfigureLlmProviderRequest } from '@/generated/ConfigureLlmProviderRequest';
+import type { ConfigureLlmProviderResponse } from '@/generated/ConfigureLlmProviderResponse';
 import type { LlmRouterStatusDto } from '@/generated/LlmRouterStatusDto';
 import type { ModelsDevCatalogResponseDto } from '@/generated/ModelsDevCatalogResponseDto';
 import type { ModelsDevModelDto } from '@/generated/ModelsDevModelDto';
 import type { ModelsDevProviderDetailDto } from '@/generated/ModelsDevProviderDetailDto';
 import type { ModelsDevProviderSummaryDto } from '@/generated/ModelsDevProviderSummaryDto';
+import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 const INITIAL_MODELS_PER_PROVIDER = 6;
 const FEATURED_PROVIDER_IDS = ['deepseek', 'anthropic', 'openai', 'openrouter', 'google'];
 
 export interface ModelSelectorProps {
+  llmSdk?: PluginUiSdk;
   onOpenModelsSettings?: () => void;
 }
 
@@ -68,8 +72,12 @@ function formatTriggerTitle(status: LlmRouterStatusDto | null, localEchoLabel: s
   return parts.join(' · ');
 }
 
-export function ModelSelector({ onOpenModelsSettings }: ModelSelectorProps): React.JSX.Element {
+export function ModelSelector({
+  llmSdk,
+  onOpenModelsSettings,
+}: ModelSelectorProps): React.JSX.Element {
   const { t } = useI18n();
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.LLM_ROUTER, llmSdk), [llmSdk]);
   const { status, revision, fetchStatus, applyConfigureResult, notifyChanged } = useLlmStore(
     useShallow((s) => ({
       status: s.status,
@@ -106,7 +114,7 @@ export function ModelSelector({ onOpenModelsSettings }: ModelSelectorProps): Rea
     setErrorMsg(null);
     try {
       const [cat] = await Promise.all([
-        apiClient.getLlmCatalog({ supportedOnly: true }),
+        routes.fetch<ModelsDevCatalogResponseDto>('/catalog?supported_only=true'),
         fetchStatus(),
       ]);
       setCatalog(cat);
@@ -123,8 +131,8 @@ export function ModelSelector({ onOpenModelsSettings }: ModelSelectorProps): Rea
 
       const settled = await Promise.all(
         configuredIds.map((pid) =>
-          apiClient
-            .getLlmCatalogProvider(pid)
+          routes
+            .fetch<ModelsDevProviderDetailDto>(`/catalog/providers/${encodeURIComponent(pid)}`)
             .then((detail) => [pid, detail] as const)
             .catch(() => null),
         ),
@@ -141,7 +149,7 @@ export function ModelSelector({ onOpenModelsSettings }: ModelSelectorProps): Rea
     } finally {
       setLoadingMenu(false);
     }
-  }, [fetchStatus]);
+  }, [fetchStatus, routes]);
 
   useEffect(() => {
     if (!open) return;
@@ -200,7 +208,10 @@ export function ModelSelector({ onOpenModelsSettings }: ModelSelectorProps): Rea
     setSwitchingKey(key);
     setErrorMsg(null);
     try {
-      const res = await apiClient.configureLlmProvider(req);
+      const res = await routes.fetch<ConfigureLlmProviderResponse>('/configure', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      });
       applyConfigureResult(res);
       setOpen(false);
       void notifyChanged();

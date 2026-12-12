@@ -13,11 +13,27 @@ import {
 } from 'lucide-react';
 
 import { useI18n } from '@/i18n/localeRuntime';
-import { apiClient } from '@/services/apiClient';
+import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 
+import type { ConnectExecdRequest } from '@/generated/ConnectExecdRequest';
+import type { CreateDirectoryRequest } from '@/generated/CreateDirectoryRequest';
+import type { CreateWorktreeRequest } from '@/generated/CreateWorktreeRequest';
 import type { DirectoryListResponse } from '@/generated/DirectoryListResponse';
+import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
+import type { SwitchWorkspaceRequest } from '@/generated/SwitchWorkspaceRequest';
 import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
 import type { WorktreeDto } from '@/generated/WorktreeDto';
+
+function listDir(path?: string, showHidden = false): Promise<DirectoryListResponse> {
+  const params = new URLSearchParams();
+  if (path) params.set('path', path);
+  if (showHidden) params.set('show_hidden', 'true');
+  const qs = params.toString();
+  return pluginFetch<DirectoryListResponse>(
+    PLUGIN_IDS.DEV_WORKSPACE,
+    `/fs/list${qs ? `?${qs}` : ''}`,
+  );
+}
 
 export interface MillerDirectoryModalProps {
   open: boolean;
@@ -108,14 +124,12 @@ export function MillerDirectoryModal({
     async (targetPath?: string) => {
       setError(null);
       try {
-        const current = await apiClient.listDirectory(targetPath, showHidden);
+        const current = await listDir(targetPath, showHidden);
         setRightCol(current);
         setSelectedPath(current.path);
         setPathDraft(current.path);
         if (current.parent_path) {
-          const parent = await apiClient
-            .listDirectory(current.parent_path, showHidden)
-            .catch(() => current);
+          const parent = await listDir(current.parent_path, showHidden).catch(() => current);
           setLeftCol(parent);
         } else {
           setLeftCol(current);
@@ -132,8 +146,7 @@ export function MillerDirectoryModal({
     if (tab === 'local') {
       void loadDirectoryPair(initialPath || undefined);
     } else if (tab === 'worktree') {
-      void apiClient
-        .listWorktrees()
+      void pluginFetch<WorktreeDto[]>(PLUGIN_IDS.DEV_WORKSPACE, '/worktrees')
         .then(setWorktrees)
         .catch(() => setWorktrees([]));
     }
@@ -158,7 +171,7 @@ export function MillerDirectoryModal({
     setSelectedPath(dirPath);
     setPathDraft(dirPath);
     try {
-      const listed = await apiClient.listDirectory(dirPath, showHidden);
+      const listed = await listDir(dirPath, showHidden);
       setRightCol(listed);
     } catch (err) {
       setError(String(err));
@@ -175,7 +188,17 @@ export function MillerDirectoryModal({
     if (!trimmed || !rightCol?.path) return;
     setError(null);
     try {
-      const res = await apiClient.createDirectory({ parent: rightCol.path, name: trimmed });
+      const res = await pluginFetch<{ path: string; created: boolean }>(
+        PLUGIN_IDS.DEV_WORKSPACE,
+        '/fs/mkdir',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            parent: rightCol.path,
+            name: trimmed,
+          } satisfies CreateDirectoryRequest),
+        },
+      );
       setNewDirName('');
       setCreatingDir(false);
       await loadDirectoryPair(res.path);
@@ -190,8 +213,23 @@ export function MillerDirectoryModal({
     setBusy(true);
     setError(null);
     try {
-      const res = await apiClient.switchWorkspace({ path: clean });
-      onSwitched(res);
+      const raw = await pluginFetch<{ current_root: string; recent_workspaces: string[] }>(
+        PLUGIN_IDS.DEV_WORKSPACE,
+        '/workspace/switch',
+        {
+          method: 'POST',
+          body: JSON.stringify({ path: clean } satisfies SwitchWorkspaceRequest),
+        },
+      );
+      onSwitched({
+        current_root: raw.current_root,
+        recent_workspaces: raw.recent_workspaces,
+        skills_count: 0,
+        workflows_count: 0,
+        rules_count: 0,
+        lsp_active: false,
+        lsp_language: null,
+      });
       onClose();
     } catch (err) {
       setError(String(err));
@@ -202,7 +240,12 @@ export function MillerDirectoryModal({
 
   const handleRemoveRecent = async (path: string): Promise<void> => {
     try {
-      const res = await apiClient.removeRecentWorkspace(path);
+      const params = new URLSearchParams({ path });
+      const res = await pluginFetch<{ recent_workspaces: string[] }>(
+        PLUGIN_IDS.DEV_WORKSPACE,
+        `/workspace/recent?${params.toString()}`,
+        { method: 'DELETE' },
+      );
       setRecentList(res.recent_workspaces);
     } catch (err) {
       setError(String(err));
@@ -215,9 +258,12 @@ export function MillerDirectoryModal({
     setBusy(true);
     setError(null);
     try {
-      const created = await apiClient.createWorktree({
-        branch: wtBranch.trim(),
-        dir_name: wtDir.trim(),
+      const created = await pluginFetch<WorktreeDto>(PLUGIN_IDS.DEV_WORKSPACE, '/worktrees', {
+        method: 'POST',
+        body: JSON.stringify({
+          branch: wtBranch.trim(),
+          dir_name: wtDir.trim(),
+        } satisfies CreateWorktreeRequest),
       });
       setWtBranch('');
       setWtDir('');
@@ -235,13 +281,17 @@ export function MillerDirectoryModal({
     setBusy(true);
     setError(null);
     try {
-      const mounted = await apiClient.connectExecdWorkspace({
+      const req: ConnectExecdRequest = {
         name: execdName.trim(),
         mode: execdMode,
         target: execdTarget.trim() || null,
         workspace_root: execdWorkspace.trim(),
         binary_path: null,
         call_timeout_ms: null,
+      };
+      const mounted = await pluginFetch<McpServerSummaryDto>(PLUGIN_IDS.MCP, '/execd/mount', {
+        method: 'POST',
+        body: JSON.stringify(req),
       });
       onNotify(`Mounted remote execd workspace "${mounted.name}" (${mounted.tool_count} tools).`);
       onClose();

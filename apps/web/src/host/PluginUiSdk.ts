@@ -1,20 +1,18 @@
 import type React from 'react';
-import { useEffect, useState } from 'react';
 
 import {
   hostApiClient,
   pluginAssetUrl,
   pluginFetch,
   pluginRouteUrl,
+  pluginWsUrl,
   subscribeHostEvents,
 } from '@/services/hostApiClient';
+import { validateEventTopicPattern } from '@/services/hostEventStream';
 
 import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
-import type { HealthResponse } from '@/generated/HealthResponse';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
-import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
-import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
 
 /**
  * Strictly scoped Host SDK passed into every frontend plugin view (both
@@ -29,6 +27,7 @@ export interface PluginUiSdk {
   readonly pluginId: string;
   readonly routes: {
     url: (relativePath: string) => string;
+    wsUrl?: (relativePath: string) => string;
     fetch: <T = unknown>(relativePath: string, init?: RequestInit) => Promise<T>;
   };
   readonly assets: {
@@ -51,88 +50,36 @@ export interface PluginUiSdk {
   };
 }
 
-export interface HostSessionBridgeArgs {
-  onNotify: (msg: string) => void;
-  onNavigateView: (viewId: string) => void;
-  onOpenCommandPalette: () => void;
-  onOpenSettings?: () => void;
-  onBootstrapHost: () => Promise<UiAssemblyDto | null>;
+/**
+ * Generic low-frequency runtime status bridge passed by the Host shell to active
+ * `ClientPluginProvider` components. Contains zero business-domain concepts.
+ */
+export interface HostRuntimeBridgeApi {
+  readonly setConnectionStatus: (connected: boolean) => void;
+  readonly setRuntimeError: (error: string | null) => void;
+  readonly setActiveScopeKey: (scopeKey: string | null) => void;
+  readonly notify: (message: string) => void;
+  readonly navigate: (viewId: string) => void;
 }
 
-export interface HostSessionBridgeState {
-  health: HealthResponse | null;
-  wsConnected: boolean;
-  activeSessionId: string | null;
-  lastError: string | null;
-  clearError: () => void;
-  handleNewSession: (workspaceRoot?: string) => Promise<void>;
-  selectAndHydrate: (sessionId: string) => Promise<void>;
-  handleRenameSession: (sessionId: string, title: string) => Promise<void>;
-  handleUpdateSessionMeta: (
-    sessionId: string,
-    update: Partial<UpdateSessionMetaRequest>,
-  ) => Promise<void>;
-  handleDeleteSession: (sessionId: string) => Promise<void>;
-  handleSendMessage: (message: string, attachmentIds?: string[]) => Promise<void>;
-  handleSteer: (message: string) => Promise<void>;
-  handleCancel: () => Promise<void>;
-  handleFork: () => Promise<void>;
-  handleResolveApproval: (callId: string, decision: string, text?: string) => Promise<void>;
-  handleChangePermissionPreset: (preset: string) => Promise<void>;
-  handleChangeExecutionMode: (mode: 'execute' | 'plan') => Promise<void>;
-  handleApprovePlan: (approve: boolean, feedback?: string) => Promise<void>;
-  handleReloadWorkspace: () => Promise<void>;
+export interface ClientPluginProviderProps {
+  readonly sdk: PluginUiSdk;
+  readonly hostRuntime: HostRuntimeBridgeApi;
+  readonly children: React.ReactNode;
 }
 
-export type SessionBridgeHook = (args: HostSessionBridgeArgs) => HostSessionBridgeState;
-
-const noopAsync = async (): Promise<void> => {};
+export interface ClientPluginProviderEntry {
+  readonly pluginId: string;
+  readonly order: number;
+  readonly provider: React.ComponentType<ClientPluginProviderProps>;
+}
 
 /**
- * Default pure-Host session bridge used when no agent-runtime frontend plugin
- * has registered a bridge hook. Bootstraps `/health`, `/auth/me`, and
- * `/ui/assembly` via `hostApiClient` with zero business store coupling.
+ * Pure Host UI chrome context passed into assembled plugin views, sidebar
+ * widgets, and rightbar tabs. Contains strictly Host platform actions and
+ * zero business-plugin domain callbacks.
  */
-export function useNoopSessionBridge({
-  onBootstrapHost,
-}: HostSessionBridgeArgs): HostSessionBridgeState {
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-
-  useEffect(() => {
-    void (async () => {
-      const [h] = await Promise.all([
-        hostApiClient.getHealth().catch(() => null),
-        onBootstrapHost().catch(() => null),
-      ]);
-      if (h) setHealth(h);
-    })();
-  }, [onBootstrapHost]);
-
-  return {
-    health,
-    wsConnected: Boolean(health),
-    activeSessionId: null,
-    lastError: null,
-    clearError: () => {},
-    handleNewSession: noopAsync,
-    selectAndHydrate: noopAsync,
-    handleRenameSession: noopAsync,
-    handleUpdateSessionMeta: noopAsync,
-    handleDeleteSession: noopAsync,
-    handleSendMessage: noopAsync,
-    handleSteer: noopAsync,
-    handleCancel: noopAsync,
-    handleFork: noopAsync,
-    handleResolveApproval: noopAsync,
-    handleChangePermissionPreset: noopAsync,
-    handleChangeExecutionMode: noopAsync,
-    handleApprovePlan: noopAsync,
-    handleReloadWorkspace: noopAsync,
-  };
-}
-
 export interface HostViewContext {
-  activeSessionId: string | null;
   principal: PrincipalDto | null;
   sidebarOpen: boolean;
   rightbarOpen: boolean;
@@ -144,23 +91,6 @@ export interface HostViewContext {
   onOpenCommandPalette: () => void;
   onNavigateView: (viewId: string) => void;
   onNotify: (message: string) => void;
-  onNewSession: (workspaceRoot?: string) => Promise<void>;
-  onSelectSession: (sessionId: string) => Promise<void>;
-  onRenameSession: (sessionId: string, title: string) => Promise<void>;
-  onUpdateSessionMeta: (
-    sessionId: string,
-    update: { title?: string; workspace_root?: string; pinned?: boolean; archived?: boolean },
-  ) => Promise<void>;
-  onDeleteSession: (sessionId: string) => Promise<void>;
-  onSendMessage: (message: string, attachmentIds?: string[]) => Promise<void>;
-  onSteer: (message: string) => Promise<void>;
-  onCancel: () => Promise<void>;
-  onFork: () => Promise<void>;
-  onResolveApproval: (callId: string, decision: string, text?: string) => Promise<void>;
-  onChangePermissionPreset: (preset: string) => Promise<void>;
-  onChangeExecutionMode: (mode: 'execute' | 'plan') => Promise<void>;
-  onApprovePlan: (approve: boolean, feedback?: string) => Promise<void>;
-  onReloadWorkspace: () => Promise<void>;
   onAssemblyChanged: () => Promise<void>;
 }
 
@@ -223,6 +153,7 @@ export function createPluginUiSdk(
     pluginId,
     routes: {
       url: (relativePath) => pluginRouteUrl(pluginId, relativePath),
+      wsUrl: (relativePath) => pluginWsUrl(pluginId, relativePath),
       fetch: <T = unknown>(relativePath: string, init?: RequestInit) =>
         pluginFetch<T>(pluginId, relativePath, init),
     },
@@ -231,16 +162,36 @@ export function createPluginUiSdk(
     },
     events: {
       publish: async (topic, payload) => {
-        const res = await hostApiClient.publishEvent({ topic, payload });
+        const validTopic = validateEventTopicPattern(topic);
+        if (validTopic.includes('*')) {
+          throw new Error(`Wildcard topic is not allowed for events.publish: '${topic}'`);
+        }
+        const res = await hostApiClient.publishEvent({ topic: validTopic, payload });
         return { delivered: res.delivered };
       },
-      subscribe: (topic, listener) => subscribeHostEvents([topic], listener),
+      subscribe: (topic, listener) => {
+        const validTopic = validateEventTopicPattern(topic);
+        const principal = opts.getPrincipal();
+        if (
+          principal !== null &&
+          !principal.permissions.includes('*') &&
+          !principal.permissions.includes('host:events:inspect')
+        ) {
+          return () => {};
+        }
+        return subscribeHostEvents([validTopic], listener);
+      },
     },
     settings: {
       get: async () => {
-        const assembly = await hostApiClient.getUiAssembly();
-        const section = assembly.settings_sections.find((s) => s.plugin_id === pluginId);
-        return (section?.value as Record<string, unknown> | undefined) ?? {};
+        const cfg = await hostApiClient.getPluginConfig(pluginId);
+        if (cfg == null) {
+          return {};
+        }
+        if (typeof cfg !== 'object' || Array.isArray(cfg)) {
+          throw new Error(`Invalid plugin config payload for '${pluginId}'`);
+        }
+        return cfg;
       },
       update: async (config) => {
         const res = await hostApiClient.updatePluginConfig(pluginId, { config });
@@ -260,8 +211,8 @@ export function createPluginUiSdk(
 
 /**
  * Decoupled client-side view, sidebar widget, rightbar tab, settings view,
- * settings action, and optional session bridge registry mapping Schema v2
- * plugin/view IDs to self-contained React components.
+ * settings action, and plugin provider registry mapping Schema v2 plugin/view
+ * IDs to self-contained React components.
  */
 class ClientPluginRegistry {
   private readonly views = new Map<string, ClientPluginViewComponent>();
@@ -269,19 +220,22 @@ class ClientPluginRegistry {
   private readonly rightbarTabs = new Map<string, RightbarTabRegistration>();
   private readonly settingsActions = new Map<string, PluginSettingsActionComponent>();
   private readonly settingsViews = new Map<string, PluginSettingsViewComponent>();
-  private sessionBridge: SessionBridgeHook | null = null;
+  private readonly providers = new Map<string, ClientPluginProviderEntry>();
 
-  registerSessionBridge(hook: SessionBridgeHook): () => void {
-    this.sessionBridge = hook;
+  registerProvider(entry: ClientPluginProviderEntry): () => void {
+    this.providers.set(entry.pluginId, entry);
     return () => {
-      if (this.sessionBridge === hook) {
-        this.sessionBridge = null;
+      if (this.providers.get(entry.pluginId) === entry) {
+        this.providers.delete(entry.pluginId);
       }
     };
   }
 
-  getSessionBridge(): SessionBridgeHook | null {
-    return this.sessionBridge;
+  getActiveProviders(activePlugins: string[]): ClientPluginProviderEntry[] {
+    const activeSet = new Set(activePlugins);
+    return Array.from(this.providers.values())
+      .filter((entry) => activeSet.has(entry.pluginId))
+      .sort((a, b) => a.order - b.order || a.pluginId.localeCompare(b.pluginId));
   }
 
   registerView(fullViewId: string, component: ClientPluginViewComponent): () => void {

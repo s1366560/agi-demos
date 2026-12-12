@@ -11,7 +11,6 @@ import { setHostAuthToken } from '@/services/httpBase';
 const noopAsync = async (): Promise<void> => {};
 
 const dummyHost: HostViewContext = {
-  activeSessionId: null,
   principal: null,
   sidebarOpen: true,
   rightbarOpen: false,
@@ -23,20 +22,6 @@ const dummyHost: HostViewContext = {
   onOpenCommandPalette: vi.fn(),
   onNavigateView: vi.fn(),
   onNotify: vi.fn(),
-  onNewSession: noopAsync,
-  onSelectSession: noopAsync,
-  onRenameSession: noopAsync,
-  onUpdateSessionMeta: noopAsync,
-  onDeleteSession: noopAsync,
-  onSendMessage: noopAsync,
-  onSteer: noopAsync,
-  onCancel: noopAsync,
-  onFork: noopAsync,
-  onResolveApproval: noopAsync,
-  onChangePermissionPreset: noopAsync,
-  onChangeExecutionMode: noopAsync,
-  onApprovePlan: noopAsync,
-  onReloadWorkspace: noopAsync,
   onAssemblyChanged: noopAsync,
 };
 

@@ -1,12 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, FileCode2, FileDiff, PackageCheck, RefreshCw, RotateCcw } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { apiClient } from '@/services/apiClient';
-import { useSessionStore } from '@/stores/sessionStore';
+import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
+import { PLUGIN_IDS } from '@/services/httpBase';
 
 import type { DeliverableDto } from '@/generated/DeliverableDto';
+import type { RevertFileRequest } from '@/generated/RevertFileRequest';
 import type { WorkspaceChangeDto } from '@/generated/WorkspaceChangeDto';
+import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 const EMPTY_DELIVERABLES: DeliverableDto[] = [];
 
@@ -29,7 +32,12 @@ function statusPillClass(status: string): string {
   return 'pill warn';
 }
 
-export function ChangesDeliverablesPanel(): React.JSX.Element {
+export function ChangesDeliverablesPanel({
+  sdk,
+}: {
+  sdk?: PluginUiSdk;
+} = {}): React.JSX.Element {
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.DELIVERABLES, sdk), [sdk]);
   const [changes, setChanges] = useState<WorkspaceChangeDto[]>([]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [busyPath, setBusyPath] = useState<string | null>(null);
@@ -48,7 +56,7 @@ export function ChangesDeliverablesPanel(): React.JSX.Element {
 
   const load = useCallback(async () => {
     try {
-      const nextChanges = await apiClient.listWorkspaceChanges();
+      const nextChanges = await routes.fetch<WorkspaceChangeDto[]>('/changes');
       setChanges(nextChanges);
       setSelectedPath((prev) =>
         prev && nextChanges.some((c) => c.path === prev)
@@ -56,13 +64,15 @@ export function ChangesDeliverablesPanel(): React.JSX.Element {
           : (nextChanges[0]?.path ?? null),
       );
       if (activeSessionId) {
-        const items = await apiClient.listSessionDeliverables(activeSessionId);
+        const items = await routes.fetch<DeliverableDto[]>(
+          `/sessions/${encodeURIComponent(activeSessionId)}/deliverables`,
+        );
         setSessionDeliverables(activeSessionId, items);
       }
     } catch (err) {
       setStatusMsg(`Failed to inspect workspace changes: ${String(err)}`);
     }
-  }, [activeSessionId, setSessionDeliverables]);
+  }, [activeSessionId, routes, setSessionDeliverables]);
 
   useEffect(() => {
     void load();
@@ -71,7 +81,10 @@ export function ChangesDeliverablesPanel(): React.JSX.Element {
   const handleRevert = async (path: string): Promise<void> => {
     setBusyPath(path);
     try {
-      const res = await apiClient.revertWorkspaceFile({ path });
+      const res = await routes.fetch<{ path: string; reverted: boolean }>('/revert', {
+        method: 'POST',
+        body: JSON.stringify({ path } satisfies RevertFileRequest),
+      });
       setStatusMsg(
         res.reverted ? `Reverted "${path}" to HEAD.` : `No revert needed for "${path}".`,
       );

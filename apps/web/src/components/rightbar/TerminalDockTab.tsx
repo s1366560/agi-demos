@@ -1,10 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Terminal, Trash2 } from 'lucide-react';
 
 import { useI18n } from '@/i18n/localeRuntime';
-import { AgiStackTerminalWsClient, apiClient } from '@/services/apiClient';
+import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
+import { AgiStackTerminalWsClient, PLUGIN_IDS } from '@/services/httpBase';
 
+import type { CreateTerminalRequest } from '@/generated/CreateTerminalRequest';
 import type { TerminalSessionDto } from '@/generated/TerminalSessionDto';
+import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 function stripAnsi(raw: string): string {
   return raw
@@ -12,8 +15,9 @@ function stripAnsi(raw: string): string {
     .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '');
 }
 
-export function TerminalDockTab(): React.JSX.Element {
+export function TerminalDockTab({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.Element {
   const { t } = useI18n();
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.DEV_WORKSPACE, sdk), [sdk]);
   const [terminals, setTerminals] = useState<TerminalSessionDto[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [output, setOutput] = useState('');
@@ -24,7 +28,7 @@ export function TerminalDockTab(): React.JSX.Element {
 
   const loadTerminals = useCallback(async () => {
     try {
-      const list = await apiClient.listTerminals();
+      const list = await routes.fetch<TerminalSessionDto[]>('/terminals');
       setTerminals(list);
       setActiveId((prev) =>
         prev && list.some((item) => item.terminal_id === prev)
@@ -34,7 +38,7 @@ export function TerminalDockTab(): React.JSX.Element {
     } catch {
       // Optional when dev-workspace plugin disabled
     }
-  }, []);
+  }, [routes]);
 
   useEffect(() => {
     void loadTerminals();
@@ -75,7 +79,10 @@ export function TerminalDockTab(): React.JSX.Element {
 
   const handleCreate = async (): Promise<void> => {
     try {
-      const created = await apiClient.createTerminal({ cwd: null, cols: 100, rows: 24 });
+      const created = await routes.fetch<TerminalSessionDto>('/terminals', {
+        method: 'POST',
+        body: JSON.stringify({ cwd: null, cols: 100, rows: 24 } satisfies CreateTerminalRequest),
+      });
       setTerminals((prev) => [...prev, created]);
       setActiveId(created.terminal_id);
     } catch {
@@ -85,7 +92,10 @@ export function TerminalDockTab(): React.JSX.Element {
 
   const handleClose = async (id: string): Promise<void> => {
     try {
-      await apiClient.closeTerminal(id);
+      await routes.fetch<{ terminal_id: string; closed: boolean }>(
+        `/terminals/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+      );
       await loadTerminals();
     } catch {
       // Ignore close error

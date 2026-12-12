@@ -16,13 +16,14 @@ import { ChatStatusCards } from '@/components/ChatStatusCards';
 import { ComposerDock } from '@/components/composer/ComposerDock';
 import { MarkdownBody } from '@/components/MarkdownBody';
 import { useI18n } from '@/i18n/localeRuntime';
-import { apiClient } from '@/services/apiClient';
-import { SlotHost } from '@/slots/SlotRegistry';
 import {
   useSessionStore,
   type PendingUserInput,
   type ResolvingApproval,
-} from '@/stores/sessionStore';
+} from '@/plugins/agent-runtime/sessionStore';
+import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
+import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
+import { SlotHost } from '@/slots/SlotRegistry';
 import { RunningStatus, UserAttachments } from '@/timeline/MessagePrimitives';
 import { assembleTimeline } from '@/timeline/timelineAssembler';
 import { TimelineTurnView } from '@/timeline/TimelineTurnView';
@@ -34,8 +35,11 @@ import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
 import type { SessionLineageDto } from '@/generated/SessionLineageDto';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
+import type { UploadAttachmentRequest } from '@/generated/UploadAttachmentRequest';
+import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 export interface ChatWorkbenchProps {
+  sdk?: PluginUiSdk;
   onSend: (message: string, attachmentIds?: string[]) => void;
   onSteer: (message: string) => void;
   onCancel: () => void;
@@ -78,6 +82,7 @@ const EMPTY_ATTACHMENTS: AttachmentMetaDto[] = [];
 const EMPTY_PENDING_INPUTS: PendingUserInput[] = [];
 
 export function ChatWorkbench({
+  sdk,
   onSend,
   onSteer,
   onCancel,
@@ -99,6 +104,7 @@ export function ChatWorkbench({
   onToggleRightbar,
 }: ChatWorkbenchProps): React.JSX.Element {
   const { t } = useI18n();
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.AGENT_RUNTIME, sdk), [sdk]);
   const [draft, setDraft] = useState('');
   const [stagedAttachments, setStagedAttachments] = useState<AttachmentMetaDto[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -278,7 +284,9 @@ export function ChatWorkbench({
     }
     setLineageOpen(true);
     try {
-      const data = await apiClient.getSessionLineage(activeSessionId);
+      const data = await routes.fetch<SessionLineageDto>(
+        `/sessions/${encodeURIComponent(activeSessionId)}/lineage`,
+      );
       setLineage(data);
     } catch {
       setLineage(null);
@@ -303,19 +311,29 @@ export function ChatWorkbench({
         if (onReloadWorkspace) {
           onReloadWorkspace();
         } else {
-          void apiClient.reloadWorkspaceExtensions().catch(() => {});
+          void pluginFetch<{ root: string; notified: number }>(
+            PLUGIN_IDS.DEV_WORKSPACE,
+            '/workspace/reload',
+            { method: 'POST' },
+          ).catch(() => {});
         }
         setDraft('');
         return true;
       case '/export-md':
         if (activeSessionId && typeof window !== 'undefined') {
-          window.open(apiClient.exportSessionUrl(activeSessionId, 'md'), '_blank');
+          window.open(
+            routes.url(`/sessions/${encodeURIComponent(activeSessionId)}/export?format=md`),
+            '_blank',
+          );
         }
         setDraft('');
         return true;
       case '/export-jsonl':
         if (activeSessionId && typeof window !== 'undefined') {
-          window.open(apiClient.exportSessionUrl(activeSessionId, 'jsonl'), '_blank');
+          window.open(
+            routes.url(`/sessions/${encodeURIComponent(activeSessionId)}/export?format=jsonl`),
+            '_blank',
+          );
         }
         setDraft('');
         return true;
@@ -335,12 +353,16 @@ export function ChatWorkbench({
       const uploaded: AttachmentMetaDto[] = [];
       for (const file of Array.from(files)) {
         const b64 = await readFileAsBase64(file);
-        const meta = await apiClient.uploadAttachment({
+        const payload: UploadAttachmentRequest = {
           session_id: activeSessionId,
           filename: file.name,
           mime_type: file.type || 'application/octet-stream',
           data_base64: b64,
-        });
+        };
+        const meta = await routes.fetch<AttachmentMetaDto>(
+          `/sessions/${encodeURIComponent(activeSessionId)}/attachments`,
+          { method: 'POST', body: JSON.stringify(payload) },
+        );
         uploaded.push(meta);
       }
       setStagedAttachments((prev) => [...prev, ...uploaded]);
@@ -568,7 +590,7 @@ export function ChatWorkbench({
           {activeSessionId && (
             <a
               className="btn ghost icon-only"
-              href={apiClient.exportSessionUrl(activeSessionId, 'md')}
+              href={routes.url(`/sessions/${encodeURIComponent(activeSessionId)}/export?format=md`)}
               target="_blank"
               rel="noreferrer"
               aria-label={t('timeline.exportMd')}

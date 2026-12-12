@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { Suspense, useRef } from 'react';
 import {
   Activity,
   Box,
@@ -13,11 +13,8 @@ import {
   Terminal,
 } from 'lucide-react';
 
-import { PluginsPanel } from '@/components/PluginsPanel';
 import { DeclarativeViewRenderer } from '@/host/DeclarativeViewRenderer';
 import { ExternalClientModuleHost } from '@/host/ExternalClientModuleHost';
-import { HostEventRouteInspector } from '@/host/HostEventRouteInspector';
-import { HostSecurityAdminPanel } from '@/host/HostSecurityAdminPanel';
 import {
   clientPluginRegistry,
   type HostViewContext,
@@ -27,6 +24,20 @@ import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { UnifiedSettingsAssembler } from '@/host/UnifiedSettingsAssembler';
 import { useI18n } from '@/i18n/localeRuntime';
 import { SlotEntryBoundary } from '@/slots/SlotRegistry';
+
+const LazyPluginsPanel = React.lazy(() =>
+  import('@/components/PluginsPanel').then((mod) => ({ default: mod.PluginsPanel })),
+);
+const LazyHostSecurityAdminPanel = React.lazy(() =>
+  import('@/host/HostSecurityAdminPanel').then((mod) => ({
+    default: mod.HostSecurityAdminPanel,
+  })),
+);
+const LazyHostEventRouteInspector = React.lazy(() =>
+  import('@/host/HostEventRouteInspector').then((mod) => ({
+    default: mod.HostEventRouteInspector,
+  })),
+);
 
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
@@ -120,14 +131,30 @@ export function HostCanvasRenderer({
 }: HostCanvasRendererProps): React.JSX.Element {
   const { t } = useI18n();
 
+  const loadingFallback = (
+    <div className="workspace-body">
+      <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+        {t('common.loading')}
+      </div>
+    </div>
+  );
+
   if (activeViewId === 'host:plugins') {
     return (
-      <div className="workspace-body">
-        <PluginsPanel
-          onOpenPlugins={(targetView) => onNavigateView(targetView ?? 'host:plugins')}
-          onAssemblyChanged={onRefreshAssembly}
-        />
-      </div>
+      <SlotEntryBoundary
+        key="host:plugins"
+        entryId="host:plugins"
+        onAbdicate={() => onNotify('Plugin Hub view encountered an error.')}
+      >
+        <Suspense fallback={loadingFallback}>
+          <div className="workspace-body">
+            <LazyPluginsPanel
+              onOpenPlugins={(targetView) => onNavigateView(targetView ?? 'host:plugins')}
+              onAssemblyChanged={onRefreshAssembly}
+            />
+          </div>
+        </Suspense>
+      </SlotEntryBoundary>
     );
   }
   if (activeViewId === 'host:settings') {
@@ -145,16 +172,32 @@ export function HostCanvasRenderer({
   }
   if (activeViewId === 'host:security') {
     return (
-      <div className="workspace-body">
-        <HostSecurityAdminPanel />
-      </div>
+      <SlotEntryBoundary
+        key="host:security"
+        entryId="host:security"
+        onAbdicate={() => onNotify('Security admin view encountered an error.')}
+      >
+        <Suspense fallback={loadingFallback}>
+          <div className="workspace-body">
+            <LazyHostSecurityAdminPanel />
+          </div>
+        </Suspense>
+      </SlotEntryBoundary>
     );
   }
   if (activeViewId === 'host:inspector') {
     return (
-      <div className="workspace-body">
-        <HostEventRouteInspector />
-      </div>
+      <SlotEntryBoundary
+        key="host:inspector"
+        entryId="host:inspector"
+        onAbdicate={() => onNotify('Event & route inspector view encountered an error.')}
+      >
+        <Suspense fallback={loadingFallback}>
+          <div className="workspace-body">
+            <LazyHostEventRouteInspector />
+          </div>
+        </Suspense>
+      </SlotEntryBoundary>
     );
   }
 
@@ -243,7 +286,7 @@ export function HostCanvasRenderer({
         </div>
       }
     >
-      {content}
+      <Suspense fallback={loadingFallback}>{content}</Suspense>
     </SlotEntryBoundary>
   );
 }

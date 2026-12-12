@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginsPanel } from '@/components/PluginsPanel';
-import { apiClient } from '@/services/apiClient';
+import { hostApiClient } from '@/services/hostApiClient';
 import { SlotHost, SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
@@ -242,9 +242,9 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    vi.spyOn(apiClient, 'getPluginsOverview').mockResolvedValue(sampleOverview);
-    vi.spyOn(apiClient, 'searchPluginMarket').mockResolvedValue(sampleMarket);
-    vi.spyOn(apiClient, 'listMarketIndexes').mockResolvedValue([
+    vi.spyOn(hostApiClient, 'getPluginsOverview').mockResolvedValue(sampleOverview);
+    vi.spyOn(hostApiClient, 'searchPluginMarket').mockResolvedValue(sampleMarket);
+    vi.spyOn(hostApiClient, 'listMarketIndexes').mockResolvedValue([
       {
         id: 'agistack-official',
         name: 'AGI Stack Official Curated',
@@ -254,8 +254,8 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
         priority: 0,
       },
     ]);
-    vi.spyOn(apiClient, 'listPluginExemptions').mockResolvedValue([]);
-    vi.spyOn(apiClient, 'listPluginLogs').mockResolvedValue([
+    vi.spyOn(hostApiClient, 'listPluginExemptions').mockResolvedValue([]);
+    vi.spyOn(hostApiClient, 'listPluginLogs').mockResolvedValue([
       {
         timestamp_ms: 1000,
         level: 'info',
@@ -266,13 +266,13 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
         details: {},
       },
     ]);
-    vi.spyOn(apiClient, 'getPluginDiagnostics').mockResolvedValue(sampleDiag);
+    vi.spyOn(hostApiClient, 'getPluginDiagnostics').mockResolvedValue(sampleDiag);
   });
 
   it('renders Market, syncs server UI slots into SlotRegistry, and handles incompatible risk prompt', async () => {
     const reg = new SlotRegistry();
     reg.defineSlot('settings.section', 'list');
-    const installSpy = vi.spyOn(apiClient, 'installPlugin').mockResolvedValue({
+    const installSpy = vi.spyOn(hostApiClient, 'installPlugin').mockResolvedValue({
       id: 'ptask-999',
       kind: 'install',
       plugin_id: 'agistack-plugin-nextgen-preview',
@@ -319,7 +319,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
 
   it('supports zero-privilege toggle, cascade disable, permission grants editing, preflight inspect, and diagnostics', async () => {
     const onAssemblyChanged = vi.fn().mockResolvedValue(undefined);
-    const toggleSpy = vi.spyOn(apiClient, 'togglePlugin').mockResolvedValue({
+    const toggleSpy = vi.spyOn(hostApiClient, 'togglePlugin').mockResolvedValue({
       plugin_id: 'agistack.llm-router',
       enabled: false,
       state: 'disposed',
@@ -327,12 +327,12 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
       needs_reload: true,
       affected_plugins: ['agistack.agent-runtime', 'agistack.llm-router'],
     });
-    const permsSpy = vi.spyOn(apiClient, 'updatePluginPermissions').mockResolvedValue({
+    const permsSpy = vi.spyOn(hostApiClient, 'updatePluginPermissions').mockResolvedValue({
       plugin_id: 'agistack-plugin-json-tools',
       granted_permissions: ['tools.register'],
       reloaded: true,
     });
-    const inspectSpy = vi.spyOn(apiClient, 'inspectPlugin').mockResolvedValue({
+    const inspectSpy = vi.spyOn(hostApiClient, 'inspectPlugin').mockResolvedValue({
       id: 'local-demo',
       name: 'Local Demo',
       version: '0.1.0',

@@ -2,14 +2,24 @@ import { subscribeHostEvents } from '@/services/hostEventStream';
 import {
   API_BASE,
   getHostAuthToken,
+  isAllowedPluginAssetUrl,
   pluginAssetUrl,
   pluginFetch,
   pluginRouteUrl,
+  pluginWsUrl,
   requestJson,
   requestWsTicket,
 } from '@/services/httpBase';
 
-export { getHostAuthToken, pluginAssetUrl, pluginFetch, pluginRouteUrl, subscribeHostEvents };
+export {
+  getHostAuthToken,
+  isAllowedPluginAssetUrl,
+  pluginAssetUrl,
+  pluginFetch,
+  pluginRouteUrl,
+  pluginWsUrl,
+  subscribeHostEvents,
+};
 
 import type { ApiKeySummaryDto } from '@/generated/ApiKeySummaryDto';
 import type { AssignMembershipRequest } from '@/generated/AssignMembershipRequest';
@@ -165,6 +175,11 @@ export const hostApiClient = {
           cascade: req.cascade ?? false,
         } satisfies PluginToggleRequest),
       },
+    ),
+
+  getPluginConfig: (pluginId: string): Promise<Record<string, unknown>> =>
+    requestJson<Record<string, unknown>>(
+      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/config`,
     ),
 
   updatePluginConfig: (

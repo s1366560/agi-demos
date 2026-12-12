@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { mergeHydratedEvents, useSessionStore } from '@/stores/sessionStore';
+import { mergeHydratedEvents, useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 
 import type { ServerWireFrame } from '@/generated/ServerWireFrame';
 

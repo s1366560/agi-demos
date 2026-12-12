@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   Copy,
@@ -13,26 +13,32 @@ import {
 } from 'lucide-react';
 
 import { MarkdownBody } from '@/components/MarkdownBody';
-import type { HostViewContext } from '@/host/PluginUiSdk';
+import type { HostViewContext, PluginUiSdk } from '@/host/PluginUiSdk';
 import { useI18n } from '@/i18n/localeRuntime';
-import { apiClient } from '@/services/apiClient';
+import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
+import { PLUGIN_IDS } from '@/services/httpBase';
 
 import type { DirectoryEntryDto } from '@/generated/DirectoryEntryDto';
+import type { DirectoryListResponse } from '@/generated/DirectoryListResponse';
 import type { FileContentResponse } from '@/generated/FileContentResponse';
 import type { WorkspaceFileEntryDto } from '@/generated/WorkspaceFileEntryDto';
+import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 
 export interface FilesExplorerTabProps {
+  sdk?: PluginUiSdk;
   host: HostViewContext;
   params?: Record<string, unknown>;
   revision: number;
 }
 
 export function FilesExplorerTab({
+  sdk,
   host,
   params,
   revision,
 }: FilesExplorerTabProps): React.JSX.Element {
   const { t } = useI18n();
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.DEV_WORKSPACE, sdk), [sdk]);
   const [treeOpen, setTreeOpen] = useState(true);
   const [filter, setFilter] = useState('');
   const [rootPath, setRootPath] = useState<string>('');
@@ -53,34 +59,43 @@ export function FilesExplorerTab({
 
   const loadRoot = useCallback(async () => {
     try {
-      const ws = await apiClient.getWorkspaceInfo();
+      const ws = await routes.fetch<WorkspaceInfoDto>('/workspace');
       setRootPath(ws.current_root);
-      const listed = await apiClient.listDirectory(ws.current_root, false);
+      const listParams = new URLSearchParams({ path: ws.current_root });
+      const listed = await routes.fetch<DirectoryListResponse>(
+        `/fs/list?${listParams.toString()}`,
+      );
       setEntries(listed.entries);
     } catch {
       // Optional when workspace plugin unavailable
     }
-  }, []);
+  }, [routes]);
 
   useEffect(() => {
     void loadRoot();
   }, [loadRoot]);
 
-  const openFile = useCallback(async (relOrAbsPath: string, line?: number | null) => {
-    setSelectedPath(relOrAbsPath);
-    setHighlightLine(line ?? null);
-    setLoadingFile(true);
-    setFileError(null);
-    try {
-      const res = await apiClient.readWorkspaceFileContent(relOrAbsPath);
-      setFileData(res);
-    } catch (err) {
-      setFileData(null);
-      setFileError(String(err));
-    } finally {
-      setLoadingFile(false);
-    }
-  }, []);
+  const openFile = useCallback(
+    async (relOrAbsPath: string, line?: number | null) => {
+      setSelectedPath(relOrAbsPath);
+      setHighlightLine(line ?? null);
+      setLoadingFile(true);
+      setFileError(null);
+      try {
+        const fileParams = new URLSearchParams({ path: relOrAbsPath });
+        const res = await routes.fetch<FileContentResponse>(
+          `/files/content?${fileParams.toString()}`,
+        );
+        setFileData(res);
+      } catch (err) {
+        setFileData(null);
+        setFileError(String(err));
+      } finally {
+        setLoadingFile(false);
+      }
+    },
+    [routes],
+  );
 
   // Respond to timeline / diff deep-links
   useEffect(() => {
@@ -104,13 +119,14 @@ export function FilesExplorerTab({
       return;
     }
     const timer = setTimeout(() => {
-      void apiClient
-        .searchWorkspaceFiles(q, 40)
+      const searchParams = new URLSearchParams({ q, limit: '40' });
+      void routes
+        .fetch<WorkspaceFileEntryDto[]>(`/files?${searchParams.toString()}`)
         .then(setSearchResults)
         .catch(() => setSearchResults([]));
     }, 150);
     return () => clearTimeout(timer);
-  }, [filter]);
+  }, [filter, routes]);
 
   const toRelativePath = (absPath: string): string => {
     if (rootPath && absPath.startsWith(rootPath)) {
@@ -130,7 +146,8 @@ export function FilesExplorerTab({
       return;
     }
     try {
-      const listed = await apiClient.listDirectory(dirPath, false);
+      const dirParams = new URLSearchParams({ path: dirPath });
+      const listed = await routes.fetch<DirectoryListResponse>(`/fs/list?${dirParams.toString()}`);
       setExpandedDirs((prev) => ({ ...prev, [dirPath]: listed.entries }));
     } catch {
       // Ignore unreadable dir

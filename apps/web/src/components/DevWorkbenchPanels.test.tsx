@@ -3,11 +3,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChangesDeliverablesPanel } from '@/components/ChangesDeliverablesPanel';
 import { TerminalWorkspacesPanel } from '@/components/TerminalWorkspacesPanel';
-import { apiClient } from '@/services/apiClient';
-import { useSessionStore } from '@/stores/sessionStore';
+import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+
+function jsonRes(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: 'OK',
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
 
 describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
+  const origFetch = globalThis.fetch;
+
   afterEach(() => {
+    globalThis.fetch = origFetch;
     vi.restoreAllMocks();
     act(() => {
       useSessionStore.getState().reset();
@@ -18,29 +30,40 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     const store = useSessionStore.getState();
     store.setActiveSession('s-dev');
 
-    vi.spyOn(apiClient, 'listWorkspaceChanges').mockResolvedValue([
-      {
-        path: 'src/lib.rs',
-        status: 'modified',
-        added_lines: 3,
-        removed_lines: 1,
-        diff: '@@ -1,2 +1,4 @@\n-old\n+new line',
-      },
-    ]);
-    vi.spyOn(apiClient, 'listSessionDeliverables').mockResolvedValue([
-      {
-        id: 'deliv-1',
-        session_id: 's-dev',
-        title: 'Latency Benchmark',
-        kind: 'markdown',
-        content: '# p95 = 3ms',
-        path: null,
-        created_at_ms: 1700000000000,
-      },
-    ]);
-    const revertSpy = vi
-      .spyOn(apiClient, 'revertWorkspaceFile')
-      .mockResolvedValue({ path: 'src/lib.rs', reverted: true });
+    const revertBodies: unknown[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/v1/p/agistack.deliverables/changes' && method === 'GET') {
+        return jsonRes([
+          {
+            path: 'src/lib.rs',
+            status: 'modified',
+            added_lines: 3,
+            removed_lines: 1,
+            diff: '@@ -1,2 +1,4 @@\n-old\n+new line',
+          },
+        ]);
+      }
+      if (url === '/api/v1/p/agistack.deliverables/sessions/s-dev/deliverables' && method === 'GET') {
+        return jsonRes([
+          {
+            id: 'deliv-1',
+            session_id: 's-dev',
+            title: 'Latency Benchmark',
+            kind: 'markdown',
+            content: '# p95 = 3ms',
+            path: null,
+            created_at_ms: 1700000000000,
+          },
+        ]);
+      }
+      if (url === '/api/v1/p/agistack.deliverables/revert' && method === 'POST') {
+        revertBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return jsonRes({ path: 'src/lib.rs', reverted: true });
+      }
+      return jsonRes({}, 404);
+    }) as unknown as typeof fetch;
 
     render(<ChangesDeliverablesPanel />);
 
@@ -49,32 +72,50 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     expect(screen.getByText('+new line')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Revert/i }));
-    await waitFor(() => expect(revertSpy).toHaveBeenCalledWith({ path: 'src/lib.rs' }));
+    await waitFor(() => expect(revertBodies).toEqual([{ path: 'src/lib.rs' }]));
   });
 
   it('spawns worktrees and mounts unified agistack-execd workspace', async () => {
-    vi.spyOn(apiClient, 'listTerminals').mockResolvedValue([]);
-    vi.spyOn(apiClient, 'listWorktrees').mockResolvedValue([
-      {
-        path: '/repo',
-        head: 'abc123',
-        branch: 'main',
-        bare: false,
-      },
-    ]);
-    const createWt = vi.spyOn(apiClient, 'createWorktree').mockResolvedValue({
-      path: '/repo-wt',
-      head: 'abc123',
-      branch: 'feat/wt',
-      bare: false,
-    });
-    const mountExecd = vi.spyOn(apiClient, 'connectExecdWorkspace').mockResolvedValue({
-      name: 'local-execd',
-      transport: 'execd:local',
-      enabled: true,
-      tool_count: 14,
-      call_timeout_ms: 30000,
-    });
+    const createWtBodies: unknown[] = [];
+    const mountExecdBodies: unknown[] = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/v1/p/agistack.dev-workspace/terminals' && method === 'GET') {
+        return jsonRes([]);
+      }
+      if (url === '/api/v1/p/agistack.dev-workspace/worktrees' && method === 'GET') {
+        return jsonRes([
+          {
+            path: '/repo',
+            head: 'abc123',
+            branch: 'main',
+            bare: false,
+          },
+        ]);
+      }
+      if (url === '/api/v1/p/agistack.dev-workspace/worktrees' && method === 'POST') {
+        createWtBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return jsonRes({
+          path: '/repo-wt',
+          head: 'abc123',
+          branch: 'feat/wt',
+          bare: false,
+        });
+      }
+      if (url === '/api/v1/p/agistack.mcp/execd/mount' && method === 'POST') {
+        mountExecdBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return jsonRes({
+          name: 'local-execd',
+          transport: 'execd:local',
+          enabled: true,
+          tool_count: 14,
+          call_timeout_ms: 30000,
+        });
+      }
+      return jsonRes({}, 404);
+    }) as unknown as typeof fetch;
 
     render(<TerminalWorkspacesPanel />);
 
@@ -88,7 +129,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /Create/i }));
     await waitFor(() =>
-      expect(createWt).toHaveBeenCalledWith({ branch: 'feat/wt', dir_name: 'wt-dir' }),
+      expect(createWtBodies).toEqual([{ branch: 'feat/wt', dir_name: 'wt-dir' }]),
     );
 
     fireEvent.change(screen.getByLabelText('Mount name'), {
@@ -99,14 +140,16 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /Mount/i }));
     await waitFor(() =>
-      expect(mountExecd).toHaveBeenCalledWith({
-        name: 'local-execd',
-        mode: 'local',
-        target: null,
-        workspace_root: '/workspace',
-        binary_path: null,
-        call_timeout_ms: 30000,
-      }),
+      expect(mountExecdBodies).toEqual([
+        {
+          name: 'local-execd',
+          mode: 'local',
+          target: null,
+          workspace_root: '/workspace',
+          binary_path: null,
+          call_timeout_ms: 30000,
+        },
+      ]),
     );
   });
 });

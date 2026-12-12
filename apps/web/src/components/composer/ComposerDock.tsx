@@ -30,7 +30,7 @@ import {
 } from '@/components/composer/inputTrigger';
 import { ModelSelector } from '@/components/composer/ModelSelector';
 import { useI18n } from '@/i18n/localeRuntime';
-import { apiClient } from '@/services/apiClient';
+import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 import { SlotHost } from '@/slots/SlotRegistry';
 
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
@@ -153,8 +153,11 @@ export function ComposerDock({
     }
     const query = detected?.query ?? '';
     const timer = setTimeout(() => {
-      void apiClient
-        .searchWorkspaceFiles(query, 12)
+      const params = new URLSearchParams({ q: query, limit: '12' });
+      void pluginFetch<WorkspaceFileEntryDto[]>(
+        PLUGIN_IDS.DEV_WORKSPACE,
+        `/files?${params.toString()}`,
+      )
         .then(setAtFiles)
         .catch(() => setAtFiles([]));
     }, 90);
@@ -164,8 +167,7 @@ export function ComposerDock({
   useEffect(() => {
     if (activeMode !== 'slash' && activeMode !== 'plus') return;
     let cancelled = false;
-    void apiClient
-      .listSkills()
+    void pluginFetch<SkillSummaryDto[]>(PLUGIN_IDS.SKILLS_RULES, '/skills')
       .then((list) => {
         if (!cancelled) setSkills(list.filter((s) => s.enabled));
       })

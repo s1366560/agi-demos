@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Cpu,
@@ -12,15 +12,25 @@ import {
   Zap,
 } from 'lucide-react';
 
-import { apiClient } from '@/services/apiClient';
+import {
+  fetchCapabilitiesStatus,
+  resolvePluginRoutes,
+} from '@/plugins/pluginRoutesFallback';
+import { hostApiClient } from '@/services/hostApiClient';
+import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 import { SlotHost } from '@/slots/SlotRegistry';
 
+import type { AddMcpServerRequest } from '@/generated/AddMcpServerRequest';
 import type { CapabilitiesStatusDto } from '@/generated/CapabilitiesStatusDto';
 import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
 import type { ProjectRuleDto } from '@/generated/ProjectRuleDto';
 import type { SettingsNamespaceDto } from '@/generated/SettingsNamespaceDto';
 import type { SkillSummaryDto } from '@/generated/SkillSummaryDto';
+import type { TestLlmRequest } from '@/generated/TestLlmRequest';
 import type { TestLlmResponse } from '@/generated/TestLlmResponse';
+import type { ToggleSkillRequest } from '@/generated/ToggleSkillRequest';
+import type { WorkflowSummaryDto } from '@/generated/WorkflowSummaryDto';
+import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 interface JsonSchemaProperty {
   type?: string;
@@ -29,7 +39,8 @@ interface JsonSchemaProperty {
   maximum?: number;
 }
 
-export function McpSettingsPanel(): React.JSX.Element {
+export function McpSettingsPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.Element {
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.MCP, sdk), [sdk]);
   const [servers, setServers] = useState<McpServerSummaryDto[]>([]);
   const [namespaces, setNamespaces] = useState<SettingsNamespaceDto[]>([]);
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
@@ -51,13 +62,24 @@ export function McpSettingsPanel(): React.JSX.Element {
 
   const load = useCallback(async () => {
     try {
-      const [srv, cfg, sk, rl, cap] = await Promise.all([
-        apiClient.listMcpServers(),
-        apiClient.listSettings(),
-        apiClient.listSkills().catch(() => [] as SkillSummaryDto[]),
-        apiClient.listProjectRules().catch(() => [] as ProjectRuleDto[]),
-        apiClient.getCapabilities().catch(() => null),
+      const [srv, asm, sk, rl, cap] = await Promise.all([
+        routes.fetch<McpServerSummaryDto[]>('/servers'),
+        hostApiClient.getUiAssembly(),
+        pluginFetch<SkillSummaryDto[]>(PLUGIN_IDS.SKILLS_RULES, '/skills').catch(
+          () => [] as SkillSummaryDto[],
+        ),
+        pluginFetch<ProjectRuleDto[]>(PLUGIN_IDS.SKILLS_RULES, '/rules').catch(
+          () => [] as ProjectRuleDto[],
+        ),
+        fetchCapabilitiesStatus().catch(() => null),
       ]);
+      const cfg: SettingsNamespaceDto[] = asm.settings_sections.map((s) => ({
+        namespace: s.plugin_id,
+        title: s.plugin_name,
+        description: s.description,
+        json_schema: s.schema ?? {},
+        current_value: s.value,
+      }));
       setServers(srv);
       setNamespaces(cfg);
       setSkills(sk);
@@ -71,7 +93,7 @@ export function McpSettingsPanel(): React.JSX.Element {
     } catch (err) {
       setStatus(`Failed to load settings: ${String(err)}`);
     }
-  }, []);
+  }, [routes]);
 
   useEffect(() => {
     void load();
@@ -89,10 +111,12 @@ export function McpSettingsPanel(): React.JSX.Element {
 
   const handleSave = async (namespace: string): Promise<void> => {
     try {
-      const updated = await apiClient.updateSettings(namespace, drafts[namespace] ?? {});
-      setDrafts((prev) => ({ ...prev, [namespace]: updated }));
+      const res = await hostApiClient.updatePluginConfig(namespace, {
+        config: drafts[namespace] ?? {},
+      });
+      setDrafts((prev) => ({ ...prev, [namespace]: res.config }));
       setStatus(`Updated "${namespace}" live without restart.`);
-      apiClient.getCapabilities().then(setCapabilities).catch(() => null);
+      fetchCapabilitiesStatus().then(setCapabilities).catch(() => null);
     } catch (err) {
       setStatus(`Update failed: ${String(err)}`);
     }
@@ -101,9 +125,18 @@ export function McpSettingsPanel(): React.JSX.Element {
   const handleRescanWorkspace = async (): Promise<void> => {
     setRescanBusy(true);
     try {
-      const res = await apiClient.reloadWorkspaceExtensions();
+      await pluginFetch<{ root: string; notified: number }>(
+        PLUGIN_IDS.DEV_WORKSPACE,
+        '/workspace/reload',
+        { method: 'POST' },
+      );
+      const [sk, rl, wf] = await Promise.all([
+        pluginFetch<SkillSummaryDto[]>(PLUGIN_IDS.SKILLS_RULES, '/skills').catch(() => []),
+        pluginFetch<ProjectRuleDto[]>(PLUGIN_IDS.SKILLS_RULES, '/rules').catch(() => []),
+        pluginFetch<WorkflowSummaryDto[]>(PLUGIN_IDS.WORKFLOWS, '/workflows').catch(() => []),
+      ]);
       setStatus(
-        `Workspace rescanned: ${res.skills_count} skills, ${res.workflows_count} workflows, ${res.rules_count} project rules.`,
+        `Workspace rescanned: ${sk.length} skills, ${wf.length} workflows, ${rl.length} project rules.`,
       );
       await load();
     } catch (err) {
@@ -117,11 +150,15 @@ export function McpSettingsPanel(): React.JSX.Element {
     const llm = drafts.llm ?? {};
     setLlmTesting(true);
     try {
-      const res = await apiClient.testLlmConnection({
+      const req: TestLlmRequest = {
         provider: String(llm.provider ?? 'local'),
         base_url: llm.base_url ? String(llm.base_url) : null,
         model: llm.model ? String(llm.model) : null,
         api_key: llm.api_key ? String(llm.api_key) : null,
+      };
+      const res = await pluginFetch<TestLlmResponse>(PLUGIN_IDS.LLM_ROUTER, '/test', {
+        method: 'POST',
+        body: JSON.stringify(req),
       });
       setLlmProbe(res);
       setStatus(
@@ -138,7 +175,14 @@ export function McpSettingsPanel(): React.JSX.Element {
 
   const handleToggleSkill = async (name: string, enabled: boolean): Promise<void> => {
     try {
-      const updated = await apiClient.toggleSkill(name, { enabled });
+      const updated = await pluginFetch<SkillSummaryDto>(
+        PLUGIN_IDS.SKILLS_RULES,
+        `/skills/${encodeURIComponent(name)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ enabled } satisfies ToggleSkillRequest),
+        },
+      );
       setSkills((prev) => prev.map((s) => (s.name === name ? updated : s)));
       setStatus(`Skill "${name}" ${updated.enabled ? 'enabled' : 'disabled'}.`);
     } catch (err) {
@@ -151,17 +195,18 @@ export function McpSettingsPanel(): React.JSX.Element {
     if (!mcpName.trim()) return;
     setMcpBusy(true);
     try {
-      const added = await apiClient.addMcpServer({
+      const req: AddMcpServerRequest = {
         name: mcpName.trim(),
         transport: mcpTransport,
         command: mcpTransport === 'stdio' ? mcpCommand.trim() : null,
-        args:
-          mcpTransport === 'stdio' && mcpArgs.trim()
-            ? mcpArgs.trim().split(/\s+/)
-            : [],
+        args: mcpTransport === 'stdio' && mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [],
         url: mcpTransport !== 'stdio' ? mcpUrl.trim() : null,
         bearer_token: mcpToken.trim() ? mcpToken.trim() : null,
         call_timeout_ms: 30000,
+      };
+      const added = await routes.fetch<McpServerSummaryDto>('/servers', {
+        method: 'POST',
+        body: JSON.stringify(req),
       });
       setStatus(`Connected MCP server "${added.name}" (${added.tool_count} tools).`);
       setMcpName('');
@@ -179,7 +224,10 @@ export function McpSettingsPanel(): React.JSX.Element {
 
   const handleReloadMcp = async (name: string): Promise<void> => {
     try {
-      const res = await apiClient.reloadMcpServer(name);
+      const res = await routes.fetch<{ name: string; tool_count: number }>(
+        `/servers/${encodeURIComponent(name)}/reload`,
+        { method: 'POST' },
+      );
       setStatus(`Reloaded "${res.name}" (${res.tool_count} tools).`);
       await load();
     } catch (err) {
@@ -189,7 +237,10 @@ export function McpSettingsPanel(): React.JSX.Element {
 
   const handleDeleteMcp = async (name: string): Promise<void> => {
     try {
-      await apiClient.deleteMcpServer(name);
+      await routes.fetch<{ removed: boolean; name: string }>(
+        `/servers/${encodeURIComponent(name)}`,
+        { method: 'DELETE' },
+      );
       setStatus(`Disconnected MCP server "${name}".`);
       await load();
     } catch (err) {
@@ -303,14 +354,17 @@ export function McpSettingsPanel(): React.JSX.Element {
                       {sk.source_scope}
                     </span>
                   </div>
-                  <label className="toggle-switch">
-                    <span>{sk.enabled ? 'Enabled' : 'Disabled'}</span>
+                  <label className="toggle-switch toggle-switch-labeled">
                     <input
                       type="checkbox"
                       aria-label={`Enable skill ${sk.name}`}
                       checked={sk.enabled}
                       onChange={(e) => void handleToggleSkill(sk.name, e.target.checked)}
                     />
+                    <span className="toggle-track" aria-hidden="true">
+                      <span className="toggle-thumb" />
+                    </span>
+                    <span>{sk.enabled ? 'Enabled' : 'Disabled'}</span>
                   </label>
                 </div>
                 <div className="card-subtitle">{sk.description}</div>
@@ -517,13 +571,16 @@ export function McpSettingsPanel(): React.JSX.Element {
                         ))}
                       </select>
                     ) : schema.type === 'boolean' ? (
-                      <label className="toggle-switch">
+                      <label className="toggle-switch toggle-switch-labeled">
                         <input
                           id={`${ns.namespace}-${key}`}
                           type="checkbox"
                           checked={Boolean(rawVal)}
                           onChange={(e) => updateField(ns.namespace, key, e.target.checked)}
                         />
+                        <span className="toggle-track" aria-hidden="true">
+                          <span className="toggle-thumb" />
+                        </span>
                         <span>{Boolean(rawVal) ? 'Enabled' : 'Disabled'}</span>
                       </label>
                     ) : schema.type === 'integer' || schema.type === 'number' ? (

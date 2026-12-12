@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 
 import {
   type ClientPluginViewComponent,
@@ -223,5 +223,17 @@ export function ExternalClientModuleHost({
     );
   }
 
-  return <Component sdk={sdk} host={host} />;
+  return (
+    <Suspense
+      fallback={
+        <div className="workspace-body">
+          <div className="card" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            Loading plugin view <code>{fullViewId}</code>...
+          </div>
+        </div>
+      }
+    >
+      <Component sdk={sdk} host={host} />
+    </Suspense>
+  );
 }

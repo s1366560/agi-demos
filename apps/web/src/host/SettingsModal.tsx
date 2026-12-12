@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Boxes,
@@ -13,11 +13,21 @@ import {
   X,
 } from 'lucide-react';
 
-import { HostEventRouteInspector } from '@/host/HostEventRouteInspector';
-import { HostSecurityAdminPanel } from '@/host/HostSecurityAdminPanel';
 import { GeneralSettingsPane } from '@/host/settings/GeneralSettingsPane';
 import { UnifiedSettingsAssembler } from '@/host/UnifiedSettingsAssembler';
 import { useI18n, type I18nKey } from '@/i18n/localeRuntime';
+import { SlotEntryBoundary } from '@/slots/SlotRegistry';
+
+const LazyHostSecurityAdminPanel = React.lazy(() =>
+  import('@/host/HostSecurityAdminPanel').then((mod) => ({
+    default: mod.HostSecurityAdminPanel,
+  })),
+);
+const LazyHostEventRouteInspector = React.lazy(() =>
+  import('@/host/HostEventRouteInspector').then((mod) => ({
+    default: mod.HostEventRouteInspector,
+  })),
+);
 
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
@@ -274,8 +284,48 @@ export function SettingsModal({
               />
             )}
 
-            {category === 'security' && <HostSecurityAdminPanel />}
-            {category === 'inspector' && <HostEventRouteInspector />}
+            {category === 'security' && (
+              <SlotEntryBoundary
+                entryId="settings:security"
+                onAbdicate={() => onNotify('Security settings panel encountered an error.')}
+                fallback={
+                  <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                    {t('shell.viewIsolated')}
+                  </div>
+                }
+              >
+                <Suspense
+                  fallback={
+                    <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                      {t('common.loading')}
+                    </div>
+                  }
+                >
+                  <LazyHostSecurityAdminPanel />
+                </Suspense>
+              </SlotEntryBoundary>
+            )}
+            {category === 'inspector' && (
+              <SlotEntryBoundary
+                entryId="settings:inspector"
+                onAbdicate={() => onNotify('Event & route inspector encountered an error.')}
+                fallback={
+                  <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                    {t('shell.viewIsolated')}
+                  </div>
+                }
+              >
+                <Suspense
+                  fallback={
+                    <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                      {t('common.loading')}
+                    </div>
+                  }
+                >
+                  <LazyHostEventRouteInspector />
+                </Suspense>
+              </SlotEntryBoundary>
+            )}
           </div>
         </section>
       </div>

@@ -8,15 +8,18 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
-import type { HostViewContext } from '@/host/PluginUiSdk';
+import type { HostViewContext, PluginUiSdk } from '@/host/PluginUiSdk';
 import { useI18n } from '@/i18n/localeRuntime';
-import { apiClient } from '@/services/apiClient';
-import { useSessionStore } from '@/stores/sessionStore';
+import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
+import { PLUGIN_IDS } from '@/services/httpBase';
 
 import type { DeliverableDto } from '@/generated/DeliverableDto';
+import type { RevertFileRequest } from '@/generated/RevertFileRequest';
 import type { WorkspaceChangeDto } from '@/generated/WorkspaceChangeDto';
 
 export interface ChangesReviewTabProps {
+  sdk?: PluginUiSdk;
   host: HostViewContext;
   params?: Record<string, unknown>;
   revision: number;
@@ -85,11 +88,13 @@ function buildSplitRows(diff: string): SplitRow[] {
 }
 
 export function ChangesReviewTab({
+  sdk,
   host,
   params,
   revision,
 }: ChangesReviewTabProps): React.JSX.Element {
   const { t } = useI18n();
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.DELIVERABLES, sdk), [sdk]);
   const [changes, setChanges] = useState<WorkspaceChangeDto[]>([]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified');
@@ -109,19 +114,21 @@ export function ChangesReviewTab({
 
   const load = useCallback(async () => {
     try {
-      const next = await apiClient.listWorkspaceChanges();
+      const next = await routes.fetch<WorkspaceChangeDto[]>('/changes');
       setChanges(next);
       setSelectedPath((prev) =>
         prev && next.some((c) => c.path === prev) ? prev : (next[0]?.path ?? null),
       );
       if (activeSessionId) {
-        const items = await apiClient.listSessionDeliverables(activeSessionId);
+        const items = await routes.fetch<DeliverableDto[]>(
+          `/sessions/${encodeURIComponent(activeSessionId)}/deliverables`,
+        );
         setSessionDeliverables(activeSessionId, items);
       }
     } catch {
       // Deliverables plugin optional
     }
-  }, [activeSessionId, setSessionDeliverables]);
+  }, [activeSessionId, routes, setSessionDeliverables]);
 
   useEffect(() => {
     void load();
@@ -143,7 +150,10 @@ export function ChangesReviewTab({
   const handleRevert = async (path: string): Promise<void> => {
     setBusyPath(path);
     try {
-      await apiClient.revertWorkspaceFile({ path });
+      await routes.fetch<{ path: string; reverted: boolean }>('/revert', {
+        method: 'POST',
+        body: JSON.stringify({ path } satisfies RevertFileRequest),
+      });
       host.onNotify(`Reverted ${path}`);
       await load();
     } catch (err) {

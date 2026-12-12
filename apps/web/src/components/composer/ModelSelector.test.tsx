@@ -3,13 +3,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ModelSelector } from '@/components/composer/ModelSelector';
 import { localeRuntime } from '@/i18n/localeRuntime';
-import { apiClient } from '@/services/apiClient';
 import { useLlmStore } from '@/stores/llmStore';
 
 import type { ConfigureLlmProviderResponse } from '@/generated/ConfigureLlmProviderResponse';
 import type { LlmRouterStatusDto } from '@/generated/LlmRouterStatusDto';
 import type { ModelsDevCatalogResponseDto } from '@/generated/ModelsDevCatalogResponseDto';
 import type { ModelsDevProviderDetailDto } from '@/generated/ModelsDevProviderDetailDto';
+
+function jsonRes(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 200 ? 'OK' : 'Error',
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
 
 const activeDeepSeekStatus: LlmRouterStatusDto = {
   provider: 'deepseek',
@@ -172,6 +181,8 @@ const deepSeekDetail: ModelsDevProviderDetailDto = {
 };
 
 describe('ModelSelector', () => {
+  const origFetch = globalThis.fetch;
+
   beforeEach(() => {
     localeRuntime.setLocale('en');
     act(() => {
@@ -180,6 +191,7 @@ describe('ModelSelector', () => {
   });
 
   afterEach(() => {
+    globalThis.fetch = origFetch;
     vi.restoreAllMocks();
     act(() => {
       useLlmStore.getState().reset();
@@ -195,27 +207,39 @@ describe('ModelSelector', () => {
     };
 
     let switched = false;
-    vi.spyOn(apiClient, 'getLlmStatus').mockImplementation(async () =>
-      switched ? updatedStatus : activeDeepSeekStatus,
-    );
-    vi.spyOn(apiClient, 'getLlmCatalog').mockResolvedValue(configuredCatalog);
-    vi.spyOn(apiClient, 'getLlmCatalogProvider').mockResolvedValue(deepSeekDetail);
-    const configureSpy = vi.spyOn(apiClient, 'configureLlmProvider').mockImplementation(async () => {
-      switched = true;
-      const res: ConfigureLlmProviderResponse = {
-        ok: true,
-        provider_id: 'deepseek',
-        provider_name: 'DeepSeek',
-        model_id: 'deepseek-reasoner',
-        model_name: 'DeepSeek Reasoner',
-        base_url: 'https://api.deepseek.com',
-        llm_intelligence: true,
-        key_saved: false,
-        key_source: 'vault',
-        message: 'Active model switched to DeepSeek (deepseek-reasoner).',
-      };
-      return res;
-    });
+    const configureBodies: unknown[] = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/v1/p/agistack.llm-router/status' && method === 'GET') {
+        return jsonRes(switched ? updatedStatus : activeDeepSeekStatus);
+      }
+      if (url === '/api/v1/p/agistack.llm-router/catalog?supported_only=true' && method === 'GET') {
+        return jsonRes(configuredCatalog);
+      }
+      if (url === '/api/v1/p/agistack.llm-router/catalog/providers/deepseek' && method === 'GET') {
+        return jsonRes(deepSeekDetail);
+      }
+      if (url === '/api/v1/p/agistack.llm-router/configure' && method === 'POST') {
+        configureBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        switched = true;
+        const res: ConfigureLlmProviderResponse = {
+          ok: true,
+          provider_id: 'deepseek',
+          provider_name: 'DeepSeek',
+          model_id: 'deepseek-reasoner',
+          model_name: 'DeepSeek Reasoner',
+          base_url: 'https://api.deepseek.com',
+          llm_intelligence: true,
+          key_saved: false,
+          key_source: 'vault',
+          message: 'Active model switched to DeepSeek (deepseek-reasoner).',
+        };
+        return jsonRes(res);
+      }
+      return jsonRes({}, 404);
+    }) as unknown as typeof fetch;
 
     render(<ModelSelector onOpenModelsSettings={vi.fn()} />);
 
@@ -238,13 +262,15 @@ describe('ModelSelector', () => {
     fireEvent.click(screen.getByTestId('model-option-deepseek-deepseek-reasoner'));
 
     await waitFor(() => {
-      expect(configureSpy).toHaveBeenCalledWith({
-        provider_id: 'deepseek',
-        api_key: null,
-        model: 'deepseek-reasoner',
-        base_url: null,
-        activate: true,
-      });
+      expect(configureBodies).toEqual([
+        {
+          provider_id: 'deepseek',
+          api_key: null,
+          model: 'deepseek-reasoner',
+          base_url: null,
+          activate: true,
+        },
+      ]);
     });
 
     await waitFor(() => {
@@ -255,19 +281,27 @@ describe('ModelSelector', () => {
 
   it('shows suggested providers and disables AutoBroker when no cloud keys are configured', async () => {
     const onOpenModelsSettings = vi.fn();
-    vi.spyOn(apiClient, 'getLlmStatus').mockResolvedValue(localEchoStatus);
-    vi.spyOn(apiClient, 'getLlmCatalog').mockResolvedValue({
-      ...configuredCatalog,
-      active_provider: 'local',
-      active_model: 'echo',
-      llm_intelligence: false,
-      providers: configuredCatalog.providers.map((p) => ({
-        ...p,
-        configured: false,
-        key_source: 'none',
-        active: false,
-      })),
-    });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/v1/p/agistack.llm-router/status') {
+        return jsonRes(localEchoStatus);
+      }
+      if (url === '/api/v1/p/agistack.llm-router/catalog?supported_only=true') {
+        return jsonRes({
+          ...configuredCatalog,
+          active_provider: 'local',
+          active_model: 'echo',
+          llm_intelligence: false,
+          providers: configuredCatalog.providers.map((p) => ({
+            ...p,
+            configured: false,
+            key_source: 'none',
+            active: false,
+          })),
+        });
+      }
+      return jsonRes({}, 404);
+    }) as unknown as typeof fetch;
 
     render(<ModelSelector onOpenModelsSettings={onOpenModelsSettings} />);
 
@@ -289,8 +323,7 @@ describe('ModelSelector', () => {
   });
 
   it('degrades gracefully when llm-router status endpoint is unavailable and closes on Escape', async () => {
-    vi.spyOn(apiClient, 'getLlmStatus').mockRejectedValue(new Error('plugin disabled'));
-    vi.spyOn(apiClient, 'getLlmCatalog').mockRejectedValue(new Error('plugin disabled'));
+    globalThis.fetch = vi.fn(async () => jsonRes('plugin disabled', 503)) as unknown as typeof fetch;
 
     render(<ModelSelector />);
 

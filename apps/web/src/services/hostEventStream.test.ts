@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { hostEventStream, HostEventStreamClient } from '@/services/hostEventStream';
+import {
+  hostEventStream,
+  HostEventStreamClient,
+  validateEventTopicPattern,
+} from '@/services/hostEventStream';
 import { setHostAuthToken } from '@/services/httpBase';
 
 class MockEventSource {
@@ -529,5 +533,38 @@ describe('HostEventStreamClient', () => {
     expect(MockEventSource.instances[2].url).toBe('/api/v1/events/stream?topics=host.plugin.*');
 
     unsubDesktop();
+  });
+
+  it('strictly validates event topic patterns and refuses to widen empty topic lists to wildcard', () => {
+    expect(validateEventTopicPattern('*')).toBe('*');
+    expect(validateEventTopicPattern('plan.updated')).toBe('plan.updated');
+    expect(validateEventTopicPattern('host.plugin.*')).toBe('host.plugin.*');
+    expect(validateEventTopicPattern('demo:v1_a-b*')).toBe('demo:v1_a-b*');
+    expect(validateEventTopicPattern('a'.repeat(128))).toBe('a'.repeat(128));
+
+    const invalidTopics = [
+      '',
+      '   ',
+      'a'.repeat(129),
+      'a,b',
+      'plan updated',
+      ' plan.updated',
+      'plan.updated ',
+      'plan\nupdated',
+      'plan\u0000updated',
+      '.leading.dot',
+      'mid*wild',
+      'double.**',
+    ];
+    for (const bad of invalidTopics) {
+      expect(() => validateEventTopicPattern(bad)).toThrow();
+    }
+
+    const client = new HostEventStreamClient();
+    expect(() => client.subscribe([], () => {})).toThrow(/At least one event topic/i);
+    expect(() => client.subscribe([''], () => {})).toThrow();
+    expect(() => client.subscribe(['   '], () => {})).toThrow();
+    expect(() => client.subscribe(['demo.ok', 'bad,topic'], () => {})).toThrow();
+    expect(MockEventSource.instances).toHaveLength(0);
   });
 });

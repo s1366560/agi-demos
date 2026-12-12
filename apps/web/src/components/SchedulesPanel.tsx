@@ -1,14 +1,19 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarClock, Play, Plus, Trash2, Workflow } from 'lucide-react';
 
-import { apiClient } from '@/services/apiClient';
-import { useSessionStore } from '@/stores/sessionStore';
+import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
+import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 
+import type { RegisterWorkflowRequest } from '@/generated/RegisterWorkflowRequest';
+import type { RunWorkflowRequest } from '@/generated/RunWorkflowRequest';
 import type { ScheduleDto } from '@/generated/ScheduleDto';
 import type { WorkflowRunDto } from '@/generated/WorkflowRunDto';
 import type { WorkflowSummaryDto } from '@/generated/WorkflowSummaryDto';
+import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
-export function SchedulesPanel(): React.JSX.Element {
+export function SchedulesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.Element {
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.ORCHESTRATION, sdk), [sdk]);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
 
   const [schedules, setSchedules] = useState<ScheduleDto[]>([]);
@@ -29,18 +34,18 @@ export function SchedulesPanel(): React.JSX.Element {
   const load = useCallback(async () => {
     try {
       setError(null);
-      const [scheds, wfs, runs] = await Promise.all([
-        apiClient.listSchedules('default'),
-        apiClient.listWorkflows().catch(() => [] as WorkflowSummaryDto[]),
-        apiClient.listWorkflowRuns().catch(() => [] as WorkflowRunDto[]),
+      const [scheds, wfs] = await Promise.all([
+        routes.fetch<ScheduleDto[]>('/schedules?scope=default'),
+        pluginFetch<WorkflowSummaryDto[]>(PLUGIN_IDS.WORKFLOWS, '/workflows').catch(
+          () => [] as WorkflowSummaryDto[],
+        ),
       ]);
       setSchedules(scheds);
       setWorkflows(wfs);
-      setRecentRuns(runs);
     } catch (err) {
       setError(String(err));
     }
-  }, []);
+  }, [routes]);
 
   useEffect(() => {
     void load();
@@ -61,7 +66,10 @@ export function SchedulesPanel(): React.JSX.Element {
       } else {
         payload.expression = specValue || '0 9 * * 1-5';
       }
-      await apiClient.createSchedule(payload, 'default');
+      await routes.fetch<ScheduleDto>('/schedules', {
+        method: 'POST',
+        body: JSON.stringify({ scope_id: 'default', ...payload }),
+      });
       setTitle('');
       await load();
     } catch (err) {
@@ -71,7 +79,9 @@ export function SchedulesPanel(): React.JSX.Element {
 
   const handleCancel = async (id: string): Promise<void> => {
     try {
-      await apiClient.cancelSchedule(id, 'default');
+      await routes.fetch<{ cancelled: boolean }>(`/schedules/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
       await load();
     } catch (err) {
       setError(String(err));
@@ -97,11 +107,15 @@ export function SchedulesPanel(): React.JSX.Element {
           prompt: `Approve workflow "${wfName.trim()}" continuation?`,
         });
       }
-      await apiClient.registerWorkflow({
+      const req: RegisterWorkflowRequest = {
         id: wfId.trim(),
         name: wfName.trim(),
         description: wfPrompt.trim().slice(0, 120),
         steps,
+      };
+      await pluginFetch<WorkflowSummaryDto>(PLUGIN_IDS.WORKFLOWS, '/workflows', {
+        method: 'POST',
+        body: JSON.stringify(req),
       });
       setWfId('');
       setWfName('');
@@ -118,7 +132,14 @@ export function SchedulesPanel(): React.JSX.Element {
     setRunningWfId(id);
     try {
       setError(null);
-      const res = await apiClient.runWorkflow(id, { session_id: sid });
+      const res = await pluginFetch<WorkflowRunDto>(
+        PLUGIN_IDS.WORKFLOWS,
+        `/workflows/${encodeURIComponent(id)}/run`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ session_id: sid } satisfies RunWorkflowRequest),
+        },
+      );
       setLastRun(res);
       setRecentRuns((prev) => [res, ...prev.filter((r) => r.run_id !== res.run_id)].slice(0, 20));
     } catch (err) {
@@ -262,12 +283,18 @@ export function SchedulesPanel(): React.JSX.Element {
             onChange={(e) => setWfPrompt(e.target.value)}
             required
           />
-          <label className="toggle-switch" style={{ height: 32, justifyContent: 'flex-start' }}>
+          <label
+            className="toggle-switch toggle-switch-labeled"
+            style={{ height: 32, justifyContent: 'flex-start' }}
+          >
             <input
               type="checkbox"
               checked={wfGate}
               onChange={(e) => setWfGate(e.target.checked)}
             />
+            <span className="toggle-track" aria-hidden="true">
+              <span className="toggle-thumb" />
+            </span>
             <span>Add HITL Approval Gate</span>
           </label>
           <button type="submit" className="btn primary">

@@ -17,6 +17,29 @@ interface SubscriptionEntry {
 }
 
 const MAX_PRE_OPEN_FAILURES = 2;
+const EVENT_TOPIC_PATTERN_RE = /^(?:\*|[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}(?:\.\*|\*)?)$/;
+
+export function validateEventTopicPattern(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new Error('Event topic pattern must be a string');
+  }
+  if (raw.length < 1 || raw.length > 128) {
+    throw new Error(`Invalid event topic pattern length (${raw.length}): must be 1..=128`);
+  }
+  if (/[\s,]/.test(raw)) {
+    throw new Error(`Event topic pattern contains forbidden whitespace or comma: '${raw}'`);
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      throw new Error('Event topic pattern contains control characters');
+    }
+  }
+  if (!EVENT_TOPIC_PATTERN_RE.test(raw)) {
+    throw new Error(`Invalid event topic pattern: '${raw}'`);
+  }
+  return raw;
+}
 
 function topicMatches(pattern: string, topic: string): boolean {
   if (pattern === '*' || pattern === topic) return true;
@@ -74,12 +97,12 @@ export class HostEventStreamClient {
   private readonly statusListeners = new Set<HostEventStatusListener>();
 
   subscribe(topics: readonly string[], listener: HostEventListener): () => void {
-    const normalized = Array.from(
-      new Set(topics.map((t) => t.trim()).filter((t) => t.length > 0)),
-    );
-    const effective = normalized.length > 0 ? normalized : ['*'];
+    if (!Array.isArray(topics) || topics.length === 0) {
+      throw new Error('At least one event topic pattern is required');
+    }
+    const normalized = Array.from(new Set(topics.map((t) => validateEventTopicPattern(t))));
     const id = this.nextId++;
-    this.entries.set(id, { id, topics: effective, listener });
+    this.entries.set(id, { id, topics: normalized, listener });
     this.loggedOut = false;
     this.reconcileConnection();
 

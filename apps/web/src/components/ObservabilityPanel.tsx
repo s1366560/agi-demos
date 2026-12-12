@@ -1,14 +1,19 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, Cpu, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { apiClient } from '@/services/apiClient';
-import { useSessionStore } from '@/stores/sessionStore';
+import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import {
+  fetchCapabilitiesStatus,
+  resolvePluginRoutes,
+} from '@/plugins/pluginRoutesFallback';
+import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 
 import type { AuditEntryDto } from '@/generated/AuditEntryDto';
 import type { CapabilitiesStatusDto } from '@/generated/CapabilitiesStatusDto';
 import type { DistillSessionResponse } from '@/generated/DistillSessionResponse';
 import type { TelemetrySummaryDto } from '@/generated/TelemetrySummaryDto';
+import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 const AUDIT_KINDS = [
   { id: 'all', label: 'All' },
@@ -19,7 +24,8 @@ const AUDIT_KINDS = [
   { id: 'capability', label: 'Capabilities' },
 ] as const;
 
-export function ObservabilityPanel(): React.JSX.Element {
+export function ObservabilityPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.Element {
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.OBSERVABILITY, sdk), [sdk]);
   const { activeSessionId } = useSessionStore(
     useShallow((s) => ({
       activeSessionId: s.activeSessionId,
@@ -35,27 +41,29 @@ export function ObservabilityPanel(): React.JSX.Element {
   const [distillResult, setDistillResult] = useState<DistillSessionResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async (selectedKind: string) => {
-    setLoading(true);
-    try {
-      setError(null);
-      const [tel, cap, audits] = await Promise.all([
-        apiClient.getTelemetrySummary(),
-        apiClient.getCapabilities().catch(() => null),
-        apiClient.listAuditEntries({
-          kind: selectedKind === 'all' ? undefined : selectedKind,
-          limit: 100,
-        }),
-      ]);
-      setTelemetry(tel);
-      setCapabilities(cap);
-      setAuditEntries(audits);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const load = useCallback(
+    async (selectedKind: string) => {
+      setLoading(true);
+      try {
+        setError(null);
+        const auditParams = new URLSearchParams({ limit: '100' });
+        if (selectedKind !== 'all') auditParams.set('kind', selectedKind);
+        const [tel, cap, audits] = await Promise.all([
+          routes.fetch<TelemetrySummaryDto>('/summary'),
+          fetchCapabilitiesStatus().catch(() => null),
+          routes.fetch<AuditEntryDto[]>(`/audit?${auditParams.toString()}`),
+        ]);
+        setTelemetry(tel);
+        setCapabilities(cap);
+        setAuditEntries(audits);
+      } catch (err) {
+        setError(String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [routes],
+  );
 
   useEffect(() => {
     void load(kindFilter);
@@ -66,7 +74,11 @@ export function ObservabilityPanel(): React.JSX.Element {
     setDistilling(true);
     try {
       setError(null);
-      const res = await apiClient.distillSession(activeSessionId);
+      const res = await pluginFetch<DistillSessionResponse>(
+        PLUGIN_IDS.MEMORY_GRAPH,
+        `/distill/${encodeURIComponent(activeSessionId)}`,
+        { method: 'POST' },
+      );
       setDistillResult(res);
       await load(kindFilter);
     } catch (err) {

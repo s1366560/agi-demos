@@ -1,11 +1,10 @@
 import type { SessionEventDto } from '@/generated/SessionEventDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
-import type { ToolCardDto } from '@/generated/ToolCardDto';
 import type {
   ActiveStreamState,
   PendingUserInput,
   ResolvingApproval,
-} from '@/stores/sessionStore';
+} from '@/plugins/agent-runtime/sessionStreamHelpers';
 
 import {
   classifyToolCategory,
@@ -17,13 +16,9 @@ import {
   extractToolErrorInfo,
   extractUserContent,
   mergeUsage,
-  normalizeHitlDecision,
   parseHitlResolution,
   parseTokenUsage,
-  stripMarkdownPreview,
-  summarizeCategories,
   type HitlDecisionKind,
-  type ParsedHitlResolution,
   type ProcessCategory,
   type TimelineBodyItem,
   type TimelineContextItem,
@@ -37,6 +32,20 @@ import {
   type TimelineTurnTrigger,
   type TimelineUserMessage,
 } from '@/timeline/timelineExtractors';
+import {
+  appendSnapshotFallbackCards,
+  applyHitlResolutionToTools,
+  createTimelineBuilderState,
+  ensureProcessGroup,
+  ensureTurn,
+  finalizeTimelineTurns,
+  mergeActiveStreamState,
+  mergePendingInputs,
+  mergeResolvingApprovals,
+  peekTurnOpensWithHitlResolution,
+  settleToolsInTurn,
+  unwrapPayloadData,
+} from '@/timeline/timelineTurnBuilder';
 
 export {
   classifyToolCategory,
@@ -55,92 +64,6 @@ export {
   type TimelineUserMessage,
 };
 
-function unwrapPayloadData(ev: SessionEventDto): Record<string, unknown> {
-  return ((ev.payload?.data as Record<string, unknown> | undefined) ??
-    ev.payload ??
-    {}) as Record<string, unknown>;
-}
-
-function peekTurnOpensWithHitlResolution(
-  events: readonly SessionEventDto[],
-  turnStartIdx: number,
-  hasPendingResolving: boolean,
-): boolean {
-  for (let j = turnStartIdx + 1; j < events.length; j += 1) {
-    const next = events[j];
-    if (
-      next.event_type === 'turn_start' ||
-      next.event_type === 'turn_end' ||
-      next.event_type === 'turn_ended' ||
-      next.event_type === 'assistant_message'
-    ) {
-      return false;
-    }
-    if (next.event_type === 'user_message') {
-      const data = unwrapPayloadData(next);
-      const source = data.source as Record<string, unknown> | undefined;
-      const { text } = extractUserContent(data, next.text);
-      const parsed = parseHitlResolution(source, text);
-      if (parsed) return true;
-      const sourceKind = typeof source?.kind === 'string' ? source.kind : 'user';
-      if (sourceKind === 'user') return false;
-    }
-  }
-  return hasPendingResolving;
-}
-
-function settleToolsInTurn(
-  turn: TimelineTurn,
-  fromStatuses: readonly TimelineToolStatus[],
-  toStatus: TimelineToolStatus,
-  opts?: { markAborted?: boolean; markError?: boolean },
-): void {
-  for (const item of turn.items) {
-    if (item.kind !== 'process_group') continue;
-    item.tools = item.tools.filter((t) => t.status !== 'preparing');
-    item.entries = item.entries.filter(
-      (e) => !(e.kind === 'tool' && e.item.status === 'preparing'),
-    );
-    for (const tool of item.tools) {
-      if (fromStatuses.includes(tool.status)) {
-        tool.status = toStatus;
-        if (opts?.markAborted) tool.isAborted = true;
-        if (opts?.markError) tool.isError = true;
-      }
-    }
-  }
-}
-
-function applyHitlResolutionToTools(
-  turn: TimelineTurn,
-  toolByCallId: ReadonlyMap<string, TimelineToolItem>,
-  resolution: ParsedHitlResolution,
-): void {
-  let target: TimelineToolItem | undefined = resolution.callId
-    ? toolByCallId.get(resolution.callId)
-    : undefined;
-  if (!target) {
-    for (let i = turn.items.length - 1; i >= 0; i -= 1) {
-      const item = turn.items[i];
-      if (item.kind !== 'process_group') continue;
-      for (let j = item.tools.length - 1; j >= 0; j -= 1) {
-        if (item.tools[j].status === 'awaiting_human') {
-          target = item.tools[j];
-          break;
-        }
-      }
-      if (target) break;
-    }
-  }
-  if (!target) return;
-  target.hitlDecision = resolution.decision;
-  target.isError = false;
-  target.status = resolution.decision === 'deny' ? 'stopped' : 'succeeded';
-  if (resolution.decision === 'deny') {
-    target.isAborted = true;
-  }
-}
-
 /**
  * Pure chronological event-sourced Timeline assembler aligned 1:1 with
  * `deepseek-harness` (`ui-chat/process-groups.ts` + `ui-conversation/message.ts`)
@@ -158,119 +81,21 @@ export function assembleTimeline(
   pendingInputs?: readonly PendingUserInput[],
   resolvingApprovals?: Readonly<Record<string, ResolvingApproval>>,
 ): TimelineTurn[] {
-  const cardByCallId = new Map<string, ToolCardDto>();
-  if (snapshot) {
-    for (const card of snapshot.tool_cards) {
-      cardByCallId.set(card.call_id, card);
-    }
-  }
-
-  const turns: TimelineTurn[] = [];
-  const toolByCallId = new Map<string, TimelineToolItem>();
-  const toolOwnerTurnByCallId = new Map<string, TimelineTurn>();
-  const attachedCardIds = new Set<string>();
-  const absorbedTurnMap = new Map<number, TimelineTurn>();
-  const stepStartTsByKey = new Map<string, number>();
-  const resolvedCallIds = new Set<string>();
-  const turnHasExplicitLifecycle = new WeakSet<TimelineTurn>();
-  const cursor: { activeTurn: TimelineTurn | null } = { activeTurn: null };
-  let inferredTurnNum = 0;
-
-  // Track committed user_message ids & texts so LoopDriver's audit `inbox_spliced`
-  // events (both pre-turn `next_turn` and mid-turn `next_step`) never duplicate durable messages.
-  const userMessageTextsBySeq = new Map<number, string>();
-  const committedMessageIds = new Set<string>();
-  for (let i = 0; i < events.length; i += 1) {
-    const ev = events[i];
-    if (ev.event_type === 'user_message') {
-      const data = unwrapPayloadData(ev);
-      if (typeof data.message_id === 'string' && data.message_id) {
-        committedMessageIds.add(data.message_id);
-      }
-      const source = data.source as Record<string, unknown> | undefined;
-      const sourceKind = typeof source?.kind === 'string' ? source.kind : 'user';
-      if (sourceKind === 'user') {
-        const extracted = extractUserContent(data, ev.text).text;
-        if (!parseHitlResolution(source, extracted)) {
-          userMessageTextsBySeq.set(i, extracted);
-        }
-      }
-    }
-  }
-
-  const nextUniqueTurnNum = (requested: number): number => {
-    let candidate = requested > 0 ? requested : inferredTurnNum + 1;
-    while (turns.some((t) => t.turn === candidate)) {
-      candidate += 1;
-    }
-    inferredTurnNum = Math.max(inferredTurnNum, candidate);
-    return candidate;
-  };
-
-  const ensureTurn = (
-    turnNum: number,
-    seq: number,
-    ts: number,
-    explicitLifecycle = false,
-  ): TimelineTurn => {
-    if (turnNum > 0) {
-      const absorbed = absorbedTurnMap.get(turnNum);
-      if (absorbed) {
-        if (explicitLifecycle) turnHasExplicitLifecycle.add(absorbed);
-        cursor.activeTurn = absorbed;
-        return absorbed;
-      }
-    }
-    if (cursor.activeTurn && (turnNum === 0 || cursor.activeTurn.turn === turnNum)) {
-      if (explicitLifecycle) turnHasExplicitLifecycle.add(cursor.activeTurn);
-      return cursor.activeTurn;
-    }
-    if (cursor.activeTurn && cursor.activeTurn.status === 'running') {
-      cursor.activeTurn.status = 'completed';
-      settleToolsInTurn(cursor.activeTurn, ['running', 'preparing'], 'stopped');
-    }
-    const effectiveNum = nextUniqueTurnNum(turnNum);
-    const created: TimelineTurn = {
-      turn: effectiveNum,
-      anchorSeq: seq,
-      status: 'running',
-      endReason: null,
-      hasHumanInterruption: false,
-      startedAtMs: ts,
-      endedAtMs: null,
-      durationMs: null,
-      userMessages: [],
-      items: [],
-      modifiedFiles: [],
-      summaryCategories: [],
-      usage: null,
-      previewPrompt: '',
-      previewResponse: '',
-    };
-    if (explicitLifecycle) turnHasExplicitLifecycle.add(created);
-    turns.push(created);
-    cursor.activeTurn = created;
-    return created;
-  };
-
-  const ensureProcessGroup = (turn: TimelineTurn, seq: number): TimelineProcessGroup => {
-    const last = turn.items[turn.items.length - 1];
-    if (last && last.kind === 'process_group') {
-      return last;
-    }
-    const group: TimelineProcessGroup = {
-      id: `pg-${turn.turn}-${seq}`,
-      kind: 'process_group',
-      running: false,
-      categories: [],
-      reasoning: [],
-      tools: [],
-      contexts: [],
-      entries: [],
-    };
-    turn.items.push(group);
-    return group;
-  };
+  const state = createTimelineBuilderState(events, snapshot);
+  const {
+    cardByCallId,
+    turns,
+    toolByCallId,
+    toolOwnerTurnByCallId,
+    attachedCardIds,
+    absorbedTurnMap,
+    stepStartTsByKey,
+    resolvedCallIds,
+    turnHasExplicitLifecycle,
+    userMessageTextsBySeq,
+    committedMessageIds,
+    cursor,
+  } = state;
 
   for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
     const ev = events[evIdx];
@@ -293,7 +118,7 @@ export function assembleTimeline(
           if (hitlContinuation) {
             if (evTurn > 0) {
               absorbedTurnMap.set(evTurn, lastTurn);
-              inferredTurnNum = Math.max(inferredTurnNum, evTurn);
+              state.inferredTurnNum = Math.max(state.inferredTurnNum, evTurn);
             }
             lastTurn.status = 'running';
             lastTurn.endedAtMs = null;
@@ -309,7 +134,7 @@ export function assembleTimeline(
             markAborted: true,
           });
         }
-        ensureTurn(evTurn || inferredTurnNum + 1, ev.seq, ev.timestamp_ms, true);
+        ensureTurn(state, evTurn || state.inferredTurnNum + 1, ev.seq, ev.timestamp_ms, true);
         break;
       }
       case 'step_start': {
@@ -322,7 +147,7 @@ export function assembleTimeline(
       case 'turn_ended': {
         const turn =
           (evTurn > 0 ? absorbedTurnMap.get(evTurn) : undefined) ??
-          ensureTurn(evTurn, ev.seq, ev.timestamp_ms);
+          ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms);
         turn.endedAtMs = ev.timestamp_ms;
         if (turn.startedAtMs > 0 && ev.timestamp_ms >= turn.startedAtMs) {
           turn.durationMs = ev.timestamp_ms - turn.startedAtMs;
@@ -386,7 +211,7 @@ export function assembleTimeline(
             cursor.activeTurn ??
             (lastTurn && lastTurn.status === 'awaiting_human'
               ? lastTurn
-              : ensureTurn(evTurn, ev.seq, ev.timestamp_ms));
+              : ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms));
           cursor.activeTurn = targetTurn;
           if (targetTurn.status === 'awaiting_human') {
             targetTurn.status = 'running';
@@ -411,7 +236,7 @@ export function assembleTimeline(
         }
 
         if (sourceKind === 'injected') {
-          const turn = ensureTurn(evTurn, ev.seq, ev.timestamp_ms);
+          const turn = ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms);
           if (text) {
             const group = ensureProcessGroup(turn, ev.seq);
             const ctxItem: TimelineContextItem = {
@@ -436,7 +261,7 @@ export function assembleTimeline(
             const turn =
               current && current.status === 'running'
                 ? current
-                : ensureTurn(evTurn || inferredTurnNum + 1, ev.seq, ev.timestamp_ms);
+                : ensureTurn(state, evTurn || state.inferredTurnNum + 1, ev.seq, ev.timestamp_ms);
             turn.trigger = {
               seq: ev.seq,
               kind: sourceKind,
@@ -487,7 +312,12 @@ export function assembleTimeline(
           } else {
             currentTurn.status = 'completed';
             cursor.activeTurn = null;
-            const nextTurn = ensureTurn(inferredTurnNum + 1, ev.seq, ev.timestamp_ms);
+            const nextTurn = ensureTurn(
+              state,
+              state.inferredTurnNum + 1,
+              ev.seq,
+              ev.timestamp_ms,
+            );
             nextTurn.userMessages.push({
               seq: ev.seq,
               text,
@@ -496,7 +326,12 @@ export function assembleTimeline(
             });
           }
         } else {
-          const nextTurn = ensureTurn(inferredTurnNum + 1, ev.seq, ev.timestamp_ms);
+          const nextTurn = ensureTurn(
+            state,
+            state.inferredTurnNum + 1,
+            ev.seq,
+            ev.timestamp_ms,
+          );
           nextTurn.userMessages.push({
             seq: ev.seq,
             text,
@@ -508,7 +343,7 @@ export function assembleTimeline(
       }
       case 'system_message': {
         if (ev.seq === 0) break;
-        const turn = ensureTurn(evTurn, ev.seq, ev.timestamp_ms);
+        const turn = ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms);
         if (ev.text && ev.text.trim()) {
           turn.items.push({ id: `sys-${ev.seq}`, kind: 'system', seq: ev.seq, text: ev.text });
         }
@@ -538,7 +373,7 @@ export function assembleTimeline(
           }
         }
         if (!matchedByUpcomingUserMessage) {
-          const turn = ensureTurn(evTurn, ev.seq, ev.timestamp_ms);
+          const turn = ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms);
           turn.hasHumanInterruption = true;
           turn.items.push({
             id: `steer-${ev.seq}`,
@@ -552,7 +387,7 @@ export function assembleTimeline(
         break;
       }
       case 'compaction_summary': {
-        const turn = ensureTurn(evTurn, ev.seq, ev.timestamp_ms);
+        const turn = ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms);
         const shadowed = typeof data.shadowed_tokens === 'number' ? data.shadowed_tokens : 0;
         const summary = typeof data.summary === 'string' ? data.summary : undefined;
         turn.items.push({
@@ -565,7 +400,7 @@ export function assembleTimeline(
         break;
       }
       case 'tool_call': {
-        const turn = ensureTurn(evTurn, ev.seq, ev.timestamp_ms);
+        const turn = ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms);
         const callId = String(data.call_id ?? `call-${ev.seq}`);
         const name = String(data.name ?? 'tool');
         const rawArguments =
@@ -671,7 +506,7 @@ export function assembleTimeline(
         break;
       }
       case 'assistant_message': {
-        const turn = ensureTurn(evTurn, ev.seq, ev.timestamp_ms);
+        const turn = ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms);
         const thinking = extractThinkingFromEvent(ev.payload);
         if (thinking) {
           const group = ensureProcessGroup(turn, ev.seq);
@@ -730,342 +565,11 @@ export function assembleTimeline(
     }
   }
 
-  // Attach any projection tool_cards whose raw tool_call events were compacted or absent
-  if (snapshot) {
-    for (const card of snapshot.tool_cards) {
-      if (attachedCardIds.has(card.call_id)) continue;
-      let targetTurn =
-        absorbedTurnMap.get(card.turn) ??
-        turns.find((t) => t.turn === card.turn) ??
-        turns[turns.length - 1];
-      if (!targetTurn) {
-        targetTurn = ensureTurn(card.turn || 1, 0, 0);
-      }
-      const isPendingHitl = snapshot.pending_hitl_calls.includes(card.call_id);
-      const group = ensureProcessGroup(targetTurn, card.step);
-      const toolItem: TimelineToolItem = {
-        callId: card.call_id,
-        name: card.name,
-        category: classifyToolCategory(card.name),
-        turn: targetTurn.turn,
-        step: card.step,
-        status: isPendingHitl
-          ? 'awaiting_human'
-          : card.status === 'succeeded'
-            ? 'succeeded'
-            : card.status === 'failed' || card.is_error
-              ? 'failed'
-              : 'running',
-        isError: !isPendingHitl && card.is_error,
-        card,
-        subCalls: [],
-      };
-      toolByCallId.set(card.call_id, toolItem);
-      toolOwnerTurnByCallId.set(card.call_id, targetTurn);
-      group.tools.push(toolItem);
-      group.entries.push({ kind: 'tool', item: toolItem });
-    }
-  }
-
-  // Merge optimistic resolving HITL approvals BEFORE streaming so clicking Approve/Deny/Answer
-  // immediately transitions the paused turn to running without flashing stale cards or jumping turns.
-  const resolvingList = resolvingApprovals ? Object.values(resolvingApprovals) : [];
-  for (const rec of resolvingList) {
-    if (resolvedCallIds.has(rec.callId)) continue;
-    const decision = normalizeHitlDecision(rec.decision);
-    if (!decision) continue;
-    const targetTurn =
-      toolOwnerTurnByCallId.get(rec.callId) ??
-      [...turns].reverse().find((t) => t.status === 'awaiting_human') ??
-      turns[turns.length - 1];
-    if (!targetTurn) continue;
-    const parsed: ParsedHitlResolution = {
-      decision,
-      callId: rec.callId,
-      toolName: rec.toolName,
-      detail: rec.text?.trim() || undefined,
-    };
-    applyHitlResolutionToTools(targetTurn, toolByCallId, parsed);
-    targetTurn.status = 'running';
-    targetTurn.endedAtMs = null;
-    targetTurn.endReason = null;
-    targetTurn.items.push({
-      id: `hitl-res-opt-${rec.callId}`,
-      kind: 'hitl_resolution',
-      seq: Number.MAX_SAFE_INTEGER - 2,
-      callId: rec.callId,
-      toolName: rec.toolName,
-      decision,
-      detail: decision === 'answer' ? rec.text?.trim() || undefined : undefined,
-      timestampMs: rec.startedAtMs,
-      pending: true,
-    });
-  }
-
-  // Merge optimistic pending user inputs BEFORE streaming so a new turn's user bubble
-  // is ALWAYS anchored before its incoming stream frames (never flipped below the reply).
-  if (pendingInputs && pendingInputs.length > 0) {
-    for (const pending of pendingInputs) {
-      if (pending.placement === 'turn') {
-        const lastTurn = turns[turns.length - 1];
-        if (
-          lastTurn &&
-          lastTurn.status === 'running' &&
-          lastTurn.userMessages.length === 0 &&
-          !lastTurn.trigger
-        ) {
-          lastTurn.userMessages.push({
-            seq: Number.MAX_SAFE_INTEGER - 1,
-            text: pending.text,
-            images: pending.attachmentIds,
-            timestampMs: pending.createdAtMs,
-            pending: true,
-            pendingId: pending.id,
-          });
-        } else {
-          if (lastTurn && lastTurn.status === 'awaiting_human') {
-            lastTurn.status = 'stopped';
-            settleToolsInTurn(lastTurn, ['awaiting_human', 'running', 'preparing'], 'stopped', {
-              markAborted: true,
-            });
-          }
-          const pendingTurnNum = nextUniqueTurnNum((turns[turns.length - 1]?.turn ?? 0) + 1);
-          const pendingTurn: TimelineTurn = {
-            turn: pendingTurnNum,
-            anchorSeq: Number.MAX_SAFE_INTEGER - 1,
-            status: 'running',
-            endReason: null,
-            hasHumanInterruption: false,
-            startedAtMs: pending.createdAtMs,
-            endedAtMs: null,
-            durationMs: null,
-            userMessages: [
-              {
-                seq: Number.MAX_SAFE_INTEGER - 1,
-                text: pending.text,
-                images: pending.attachmentIds,
-                timestampMs: pending.createdAtMs,
-                pending: true,
-                pendingId: pending.id,
-              },
-            ],
-            items: [],
-            modifiedFiles: [],
-            summaryCategories: [],
-            usage: null,
-            previewPrompt: stripMarkdownPreview(pending.text, 120),
-            previewResponse: '',
-          };
-          turns.push(pendingTurn);
-        }
-      }
-    }
-  }
-
-  // Merge active streaming state into its exact owning turn without ever resurrecting finished turns
-  if (streaming && streaming.active) {
-    const absorbed = streaming.turn > 0 ? absorbedTurnMap.get(streaming.turn) : undefined;
-    const exactRunning =
-      absorbed && (absorbed.status === 'running' || absorbed.status === 'awaiting_human')
-        ? absorbed
-        : turns.find((t) => t.turn === streaming.turn && t.status === 'running');
-    const lastTurn = turns[turns.length - 1];
-    const canAttachLastRunning =
-      lastTurn &&
-      lastTurn.status === 'running' &&
-      (streaming.turn === 0 ||
-        lastTurn.turn === streaming.turn ||
-        lastTurn.userMessages.some((u) => Boolean(u.pending)) ||
-        resolvingList.length > 0);
-
-    const turn =
-      exactRunning ??
-      (canAttachLastRunning
-        ? lastTurn
-        : ensureTurn(streaming.turn || inferredTurnNum + 1, 0, streaming.startedAtMs ?? Date.now()));
-    turn.status = 'running';
-
-    if (streaming.thinking.trim()) {
-      const group = ensureProcessGroup(turn, 999_999);
-      const thinkingStillActive = !streaming.thinkingEndedAtMs && !streaming.text;
-      if (thinkingStillActive) group.running = true;
-      const thinkingDurationMs =
-        streaming.thinkingStartedAtMs && streaming.thinkingEndedAtMs
-          ? Math.max(0, streaming.thinkingEndedAtMs - streaming.thinkingStartedAtMs)
-          : undefined;
-      const reasoningItem: TimelineReasoningItem = {
-        id: `think-stream-${streaming.turn}-${streaming.step}`,
-        text: streaming.thinking,
-        streaming: thinkingStillActive,
-        startedAtMs: streaming.thinkingStartedAtMs,
-        durationMs: thinkingDurationMs,
-      };
-      group.reasoning.push(reasoningItem);
-      group.entries.push({ kind: 'reasoning', item: reasoningItem });
-    }
-
-    const activeCalls = streaming.toolCalls
-      ? Object.values(streaming.toolCalls)
-      : Object.entries(streaming.toolCallDeltas).map(([callId, rawArguments]) => ({
-          callId,
-          name: undefined,
-          rawArguments,
-        }));
-
-    for (const tc of activeCalls) {
-      if (toolByCallId.has(tc.callId)) continue;
-      const group = ensureProcessGroup(turn, 999_998);
-      group.running = true;
-      const toolName = tc.name?.trim() || 'tool';
-      const toolItem: TimelineToolItem = {
-        callId: tc.callId,
-        name: toolName,
-        category: classifyToolCategory(toolName),
-        turn: turn.turn,
-        step: streaming.step,
-        status: 'preparing',
-        isError: false,
-        rawArguments: tc.rawArguments,
-        subCalls: [],
-      };
-      group.tools.push(toolItem);
-      group.entries.push({ kind: 'tool', item: toolItem });
-    }
-
-    if (streaming.text) {
-      turn.items.push({
-        id: `stream-${streaming.turn}-${streaming.step}`,
-        kind: 'assistant_reply',
-        seq: Number.MAX_SAFE_INTEGER,
-        text: streaming.text,
-        streaming: true,
-        hasToolCalls: activeCalls.length > 0,
-        isFinalAnswer: false,
-        interrupted: false,
-      });
-    }
-  } else if (streaming && !streaming.active && streaming.interrupted && streaming.text.trim()) {
-    const turn =
-      (streaming.turn > 0 ? absorbedTurnMap.get(streaming.turn) : undefined) ??
-      turns.find((t) => t.turn === streaming.turn) ??
-      turns[turns.length - 1];
-    if (turn) {
-      const hasSettledText = turn.items.some(
-        (it) => it.kind === 'assistant_reply' && it.text.trim() === streaming.text.trim(),
-      );
-      if (!hasSettledText) {
-        turn.items.push({
-          id: `stream-aborted-${streaming.turn}-${streaming.step}`,
-          kind: 'assistant_reply',
-          seq: Number.MAX_SAFE_INTEGER,
-          text: streaming.text,
-          streaming: false,
-          hasToolCalls: false,
-          isFinalAnswer: true,
-          interrupted: true,
-        });
-      }
-    }
-  }
-
-  // Finalize process group summaries, final-answer flags, turn statuses, previews, and modified file rollups
-  const hasOptimisticResolving = resolvingList.length > 0;
-  for (let i = 0; i < turns.length; i += 1) {
-    const turn = turns[i];
-    const isLastTurn = i === turns.length - 1;
-    const isPendingOnly =
-      turn.items.length === 0 && turn.userMessages.some((u) => Boolean(u.pending));
-
-    // Strictly earlier turns can never remain `running` or `awaiting_human` once a newer turn exists.
-    if (!isLastTurn) {
-      if (turn.status === 'awaiting_human') {
-        turn.status = 'stopped';
-        settleToolsInTurn(turn, ['awaiting_human', 'running', 'preparing'], 'stopped', {
-          markAborted: true,
-        });
-      } else if (turn.status === 'running') {
-        turn.status = 'completed';
-        settleToolsInTurn(turn, ['running', 'preparing', 'awaiting_human'], 'stopped');
-      }
-    } else if (
-      turn.status === 'running' &&
-      !turnHasExplicitLifecycle.has(turn) &&
-      !isPendingOnly &&
-      !hasOptimisticResolving &&
-      !streaming?.active
-    ) {
-      const hasAnyReply = turn.items.some((it) => it.kind === 'assistant_reply' && !it.streaming);
-      const hasActiveTools = turn.items.some(
-        (it) =>
-          it.kind === 'process_group' &&
-          it.tools.some(
-            (t) => t.status === 'running' || t.status === 'preparing' || t.status === 'awaiting_human',
-          ),
-      );
-      if (hasAnyReply && !hasActiveTools && !snapshot?.pending_hitl_calls.length) {
-        turn.status = 'completed';
-      }
-    }
-
-    let finalReplyIdx = -1;
-    let lastReplyIdx = -1;
-    for (let idx = 0; idx < turn.items.length; idx += 1) {
-      const item = turn.items[idx];
-      if (item.kind === 'assistant_reply') {
-        lastReplyIdx = idx;
-        if (!item.hasToolCalls) {
-          finalReplyIdx = idx;
-        }
-      }
-    }
-    const chosenFinalIdx =
-      finalReplyIdx >= 0
-        ? finalReplyIdx
-        : turn.status !== 'running' && turn.status !== 'awaiting_human'
-          ? lastReplyIdx
-          : -1;
-    if (chosenFinalIdx >= 0) {
-      const chosen = turn.items[chosenFinalIdx];
-      if (chosen.kind === 'assistant_reply') {
-        chosen.isFinalAnswer = true;
-      }
-    }
-
-    const allTools: TimelineToolItem[] = [];
-    const diffMap = new Map<string, TimelineModifiedFile>();
-
-    for (const item of turn.items) {
-      if (item.kind !== 'process_group') continue;
-      item.categories = summarizeCategories(item.tools);
-      item.running =
-        turn.status === 'running' &&
-        (item.tools.some((t) => t.status === 'running' || t.status === 'preparing') ||
-          item.reasoning.some((r) => r.streaming));
-      for (const tool of item.tools) {
-        allTools.push(tool);
-        if (tool.card?.view?.card === 'diff') {
-          const prev = diffMap.get(tool.card.view.path);
-          diffMap.set(tool.card.view.path, {
-            path: tool.card.view.path,
-            addedLines: (prev?.addedLines ?? 0) + tool.card.view.added_lines,
-            removedLines: (prev?.removedLines ?? 0) + tool.card.view.removed_lines,
-          });
-        }
-      }
-    }
-
-    turn.summaryCategories = summarizeCategories(allTools);
-    turn.modifiedFiles = Array.from(diffMap.values());
-
-    const firstPrompt = turn.userMessages[0]?.text || turn.trigger?.summary || '';
-    turn.previewPrompt = stripMarkdownPreview(firstPrompt, 120);
-    if (lastReplyIdx >= 0) {
-      const lastReply = turn.items[lastReplyIdx];
-      if (lastReply.kind === 'assistant_reply') {
-        turn.previewResponse = stripMarkdownPreview(lastReply.text, 220);
-      }
-    }
-  }
+  appendSnapshotFallbackCards(state, snapshot);
+  const resolvingList = mergeResolvingApprovals(state, resolvingApprovals);
+  mergePendingInputs(state, pendingInputs);
+  mergeActiveStreamState(state, streaming, resolvingList);
+  finalizeTimelineTurns(state, streaming, snapshot, resolvingList.length > 0);
 
   return turns;
 }

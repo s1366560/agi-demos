@@ -4,11 +4,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { McpSettingsPanel } from '@/components/McpSettingsPanel';
 import { ObservabilityPanel } from '@/components/ObservabilityPanel';
 import { WorkspaceSwitcher } from '@/components/WorkspaceSwitcher';
-import { apiClient } from '@/services/apiClient';
-import { useSessionStore } from '@/stores/sessionStore';
+import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+
+function jsonRes(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: 'OK',
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
 
 describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
+  const origFetch = globalThis.fetch;
+
   afterEach(() => {
+    globalThis.fetch = origFetch;
     vi.restoreAllMocks();
     delete window.agistackDesktop;
     act(() => {
@@ -21,51 +33,72 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
       useSessionStore.getState().setActiveSession('sess-obs-1');
     });
 
-    vi.spyOn(apiClient, 'getTelemetrySummary').mockResolvedValue({
-      total_sessions: 3,
-      total_turns: 11,
-      prompt_tokens: 4000,
-      completion_tokens: 900,
-      cached_tokens: 3000,
-      cache_write_tokens: 500,
-      kv_cache_hit_rate: 0.75,
-      audit_events_count: 2,
-      dynamic_providers: ['lsp'],
-    });
-    vi.spyOn(apiClient, 'getCapabilities').mockResolvedValue({
-      lsp_active: true,
-      lsp_language: 'rust',
-      lsp_command: 'rust-analyzer',
-      detected_languages: ['rust (rust-analyzer)'],
-      docker_available: true,
-      sandbox_backend: 'local',
-      browser_mounted: false,
-      cua_mounted: false,
-      vector_index_enabled: true,
-      dynamic_providers: ['lsp'],
-    });
-    const listAuditSpy = vi.spyOn(apiClient, 'listAuditEntries').mockResolvedValue([
-      {
-        id: 'aud-1',
-        kind: 'model_route',
-        session_id: null,
-        agent_id: 'auto-broker',
-        tool_name: 'route_request',
-        verdict: 'anthropic:claude-sonnet-4-20250514',
-        rationale: 'Selected vision-capable target for screenshot analysis',
-        latency_ms: 42,
-        payload: {},
-        created_at_ms: 1700000000000,
-      },
-    ]);
-    const distillSpy = vi.spyOn(apiClient, 'distillSession').mockResolvedValue({
-      session_id: 'sess-obs-1',
-      memories_saved: 2,
-      graph_edges_upserted: 1,
-      skipped: false,
-      rationale: 'Distilled architecture decisions via structured tool calls',
-      latency_ms: 180,
-    });
+    const auditUrls: string[] = [];
+    const distillUrls: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/v1/p/agistack.observability/summary') {
+        return jsonRes({
+          total_sessions: 3,
+          total_turns: 11,
+          prompt_tokens: 4000,
+          completion_tokens: 900,
+          cached_tokens: 3000,
+          cache_write_tokens: 500,
+          kv_cache_hit_rate: 0.75,
+          audit_events_count: 2,
+          dynamic_providers: ['lsp'],
+        });
+      }
+      if (url === '/api/v1/p/agistack.lsp/status') {
+        return jsonRes({
+          active: true,
+          language: 'rust',
+          command: 'rust-analyzer',
+          detected_languages: ['rust (rust-analyzer)'],
+        });
+      }
+      if (url === '/api/v1/p/agistack.tools-workspace/status') {
+        return jsonRes({ sandbox_backend: 'local', docker_available: true });
+      }
+      if (url === '/api/v1/p/agistack.browser/status') {
+        return jsonRes({ connected: false });
+      }
+      if (url === '/api/v1/p/agistack.cua/status') {
+        return jsonRes({ mounted: false });
+      }
+      if (url.startsWith('/api/v1/p/agistack.observability/audit')) {
+        auditUrls.push(url);
+        return jsonRes([
+          {
+            id: 'aud-1',
+            kind: 'model_route',
+            session_id: null,
+            agent_id: 'auto-broker',
+            tool_name: 'route_request',
+            verdict: 'anthropic:claude-sonnet-4-20250514',
+            rationale: 'Selected vision-capable target for screenshot analysis',
+            latency_ms: 42,
+            payload: {},
+            created_at_ms: 1700000000000,
+          },
+        ]);
+      }
+      if (url === '/api/v1/p/agistack.memory-graph/distill/sess-obs-1' && method === 'POST') {
+        distillUrls.push(url);
+        return jsonRes({
+          session_id: 'sess-obs-1',
+          memories_saved: 2,
+          graph_edges_upserted: 1,
+          skipped: false,
+          rationale: 'Distilled architecture decisions via structured tool calls',
+          latency_ms: 180,
+        });
+      }
+      return jsonRes({}, 404);
+    }) as unknown as typeof fetch;
 
     render(<ObservabilityPanel />);
 
@@ -79,12 +112,12 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Model Route' }));
     await waitFor(() => {
-      expect(listAuditSpy).toHaveBeenCalledWith({ kind: 'model_route', limit: 100 });
+      expect(auditUrls).toContain('/api/v1/p/agistack.observability/audit?limit=100&kind=model_route');
     });
 
     fireEvent.click(screen.getByRole('button', { name: /Distill Active Session/i }));
     await waitFor(() => {
-      expect(distillSpy).toHaveBeenCalledWith('sess-obs-1');
+      expect(distillUrls).toEqual(['/api/v1/p/agistack.memory-graph/distill/sess-obs-1']);
       expect(screen.getByTestId('distill-outcome')).toHaveTextContent(
         'Saved 2 memories, upserted 1 graph facts (180ms)',
       );
@@ -92,19 +125,28 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
   });
 
   it('WorkspaceSwitcher uses inline browser switcher and native Electron dialog when available', async () => {
-    vi.spyOn(apiClient, 'getWorkspaceInfo').mockResolvedValue({
-      current_root: '/repos/alpha',
-      recent_workspaces: ['/repos/alpha', '/repos/beta'],
-    });
-    const switchSpy = vi.spyOn(apiClient, 'switchWorkspace').mockResolvedValue({
-      current_root: '/repos/beta',
-      recent_workspaces: ['/repos/beta', '/repos/alpha'],
-      skills_count: 2,
-      workflows_count: 1,
-      rules_count: 1,
-      lsp_active: true,
-      lsp_language: 'typescript',
-    });
+    const switchPayloads: unknown[] = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/v1/p/agistack.dev-workspace/workspace' && method === 'GET') {
+        return jsonRes({
+          current_root: '/repos/alpha',
+          recent_workspaces: ['/repos/alpha', '/repos/beta'],
+        });
+      }
+      if (url === '/api/v1/p/agistack.dev-workspace/workspace/switch' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { path: string };
+        switchPayloads.push(body);
+        return jsonRes({
+          current_root: body.path,
+          recent_workspaces: [body.path, '/repos/alpha'],
+        });
+      }
+      return jsonRes({}, 404);
+    }) as unknown as typeof fetch;
+
     const onSwitched = vi.fn();
     const onError = vi.fn();
 
@@ -118,7 +160,7 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
     fireEvent.click(screen.getByRole('button', { name: /Open/i }));
     fireEvent.click(screen.getByRole('button', { name: 'beta' }));
     await waitFor(() => {
-      expect(switchSpy).toHaveBeenCalledWith({ path: '/repos/beta' });
+      expect(switchPayloads).toContainEqual({ path: '/repos/beta' });
       expect(onSwitched).toHaveBeenCalledTimes(1);
     });
 
@@ -132,28 +174,34 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
     fireEvent.click(screen.getByRole('button', { name: /Open/i }));
     await waitFor(() => {
       expect(pickWorkspace).toHaveBeenCalledTimes(1);
-      expect(switchSpy).toHaveBeenCalledWith({ path: '/repos/gamma' });
+      expect(switchPayloads).toContainEqual({ path: '/repos/gamma' });
     });
     expect(onError).not.toHaveBeenCalled();
   });
 
   it('McpSettingsPanel renders Runtime Capabilities & Sandbox Status badges', async () => {
-    vi.spyOn(apiClient, 'listMcpServers').mockResolvedValue([]);
-    vi.spyOn(apiClient, 'listSettings').mockResolvedValue([]);
-    vi.spyOn(apiClient, 'listSkills').mockResolvedValue([]);
-    vi.spyOn(apiClient, 'listProjectRules').mockResolvedValue([]);
-    vi.spyOn(apiClient, 'getCapabilities').mockResolvedValue({
-      lsp_active: false,
-      lsp_language: null,
-      lsp_command: null,
-      detected_languages: [],
-      docker_available: false,
-      sandbox_backend: 'local',
-      browser_mounted: true,
-      cua_mounted: false,
-      vector_index_enabled: true,
-      dynamic_providers: ['browser'],
-    });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/v1/p/agistack.mcp/servers') return jsonRes([]);
+      if (url === '/api/v1/ui/assembly') {
+        return jsonRes({
+          active_plugins: [],
+          views: [],
+          slots: [],
+          commands: [],
+          settings_sections: [],
+        });
+      }
+      if (url === '/api/v1/p/agistack.skills-rules/skills') return jsonRes([]);
+      if (url === '/api/v1/p/agistack.skills-rules/rules') return jsonRes([]);
+      if (url === '/api/v1/p/agistack.lsp/status') return jsonRes({ active: false });
+      if (url === '/api/v1/p/agistack.tools-workspace/status') {
+        return jsonRes({ sandbox_backend: 'local', docker_available: false });
+      }
+      if (url === '/api/v1/p/agistack.browser/status') return jsonRes({ connected: true });
+      if (url === '/api/v1/p/agistack.cua/status') return jsonRes({ mounted: false });
+      return jsonRes({}, 404);
+    }) as unknown as typeof fetch;
 
     render(<McpSettingsPanel />);
 

@@ -1,14 +1,19 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Brain, Network, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { apiClient } from '@/services/apiClient';
-import { useSessionStore } from '@/stores/sessionStore';
+import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
+import { PLUGIN_IDS } from '@/services/httpBase';
 
+import type { CreateMemoryRequest } from '@/generated/CreateMemoryRequest';
+import type { DistillSessionResponse } from '@/generated/DistillSessionResponse';
 import type { GraphSliceDto } from '@/generated/GraphSliceDto';
 import type { MemoryItemDto } from '@/generated/MemoryItemDto';
+import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
-export function MemoryGraphPanel(): React.JSX.Element {
+export function MemoryGraphPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.Element {
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.MEMORY_GRAPH, sdk), [sdk]);
   const { activeSessionId } = useSessionStore(
     useShallow((s) => ({
       activeSessionId: s.activeSessionId,
@@ -24,19 +29,24 @@ export function MemoryGraphPanel(): React.JSX.Element {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async (search?: string) => {
-    try {
-      setError(null);
-      const [mems, g] = await Promise.all([
-        apiClient.listMemories('default', search),
-        apiClient.getGraphSlice('default'),
-      ]);
-      setMemories(mems);
-      setGraph(g);
-    } catch (err) {
-      setError(String(err));
-    }
-  }, []);
+  const load = useCallback(
+    async (search?: string) => {
+      try {
+        setError(null);
+        const params = new URLSearchParams({ project_id: 'default' });
+        if (search && search.trim()) params.set('q', search.trim());
+        const [mems, g] = await Promise.all([
+          routes.fetch<MemoryItemDto[]>(`/memories?${params.toString()}`),
+          routes.fetch<GraphSliceDto>(`/graph?project_id=${encodeURIComponent('default')}`),
+        ]);
+        setMemories(mems);
+        setGraph(g);
+      } catch (err) {
+        setError(String(err));
+      }
+    },
+    [routes],
+  );
 
   useEffect(() => {
     void load();
@@ -46,14 +56,17 @@ export function MemoryGraphPanel(): React.JSX.Element {
     e.preventDefault();
     if (!title.trim() || !content.trim()) return;
     try {
-      await apiClient.createMemory({
-        project_id: 'default',
-        title: title.trim(),
-        content: content.trim(),
-        tags: tags
-          .split(',')
-          .map((t) => t.trim())
-          .filter(Boolean),
+      await routes.fetch<MemoryItemDto>('/memories', {
+        method: 'POST',
+        body: JSON.stringify({
+          project_id: 'default',
+          title: title.trim(),
+          content: content.trim(),
+          tags: tags
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean),
+        } satisfies CreateMemoryRequest),
       });
       setTitle('');
       setContent('');
@@ -66,7 +79,9 @@ export function MemoryGraphPanel(): React.JSX.Element {
 
   const handleDelete = async (id: string): Promise<void> => {
     try {
-      await apiClient.deleteMemory(id);
+      await routes.fetch<{ deleted: boolean }>(`/memories/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
       await load(query);
     } catch (err) {
       setError(String(err));
@@ -78,7 +93,10 @@ export function MemoryGraphPanel(): React.JSX.Element {
     setDistilling(true);
     try {
       setError(null);
-      const res = await apiClient.distillSession(activeSessionId);
+      const res = await routes.fetch<DistillSessionResponse>(
+        `/distill/${encodeURIComponent(activeSessionId)}`,
+        { method: 'POST' },
+      );
       setNotice(
         res.skipped
           ? `Distillation skipped: ${res.rationale}`

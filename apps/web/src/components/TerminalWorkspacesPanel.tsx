@@ -1,10 +1,16 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderGit2, Plug, Plus, Terminal, Trash2, XCircle } from 'lucide-react';
 
-import { apiClient, AgiStackTerminalWsClient } from '@/services/apiClient';
+import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
+import { AgiStackTerminalWsClient, PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 
+import type { ConnectExecdRequest } from '@/generated/ConnectExecdRequest';
+import type { CreateTerminalRequest } from '@/generated/CreateTerminalRequest';
+import type { CreateWorktreeRequest } from '@/generated/CreateWorktreeRequest';
+import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
 import type { TerminalSessionDto } from '@/generated/TerminalSessionDto';
 import type { WorktreeDto } from '@/generated/WorktreeDto';
+import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 // Strip basic ANSI CSI/OSC escape codes for crisp plain-text terminal rendering
 // without pulling in heavy terminal emulator bundles.
@@ -14,7 +20,12 @@ function stripAnsi(raw: string): string {
     .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '');
 }
 
-export function TerminalWorkspacesPanel(): React.JSX.Element {
+export function TerminalWorkspacesPanel({
+  sdk,
+}: {
+  sdk?: PluginUiSdk;
+} = {}): React.JSX.Element {
+  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.DEV_WORKSPACE, sdk), [sdk]);
   const [terminals, setTerminals] = useState<TerminalSessionDto[]>([]);
   const [activeTermId, setActiveTermId] = useState<string | null>(null);
   const [termOutput, setTermOutput] = useState<string>('');
@@ -36,8 +47,8 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
   const loadAll = useCallback(async () => {
     try {
       const [terms, wts] = await Promise.all([
-        apiClient.listTerminals(),
-        apiClient.listWorktrees(),
+        routes.fetch<TerminalSessionDto[]>('/terminals'),
+        routes.fetch<WorktreeDto[]>('/worktrees'),
       ]);
       setTerminals(terms);
       setWorktrees(wts);
@@ -49,7 +60,7 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
     } catch (err) {
       setStatusMsg(`Failed to load workspace services: ${String(err)}`);
     }
-  }, []);
+  }, [routes]);
 
   useEffect(() => {
     void loadAll();
@@ -90,7 +101,10 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
 
   const handleSpawnTerminal = async (): Promise<void> => {
     try {
-      const created = await apiClient.createTerminal({ cwd: null, cols: 100, rows: 28 });
+      const created = await routes.fetch<TerminalSessionDto>('/terminals', {
+        method: 'POST',
+        body: JSON.stringify({ cwd: null, cols: 100, rows: 28 } satisfies CreateTerminalRequest),
+      });
       setTerminals((prev) => [...prev, created]);
       setActiveTermId(created.terminal_id);
       setStatusMsg(`Spawned PTY terminal ${created.terminal_id} (${created.shell}).`);
@@ -101,7 +115,10 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
 
   const handleCloseTerminal = async (id: string): Promise<void> => {
     try {
-      await apiClient.closeTerminal(id);
+      await routes.fetch<{ terminal_id: string; closed: boolean }>(
+        `/terminals/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+      );
       setStatusMsg(`Closed terminal ${id}.`);
       await loadAll();
     } catch (err) {
@@ -120,9 +137,12 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
     e.preventDefault();
     if (!wtBranch.trim() || !wtDir.trim()) return;
     try {
-      const created = await apiClient.createWorktree({
-        branch: wtBranch.trim(),
-        dir_name: wtDir.trim(),
+      const created = await routes.fetch<WorktreeDto>('/worktrees', {
+        method: 'POST',
+        body: JSON.stringify({
+          branch: wtBranch.trim(),
+          dir_name: wtDir.trim(),
+        } satisfies CreateWorktreeRequest),
       });
       setStatusMsg(`Created Git worktree "${created.branch}" at ${created.path}.`);
       setWtBranch('');
@@ -137,13 +157,17 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
     e.preventDefault();
     if (!execdName.trim() || !execdWorkspace.trim()) return;
     try {
-      const mounted = await apiClient.connectExecdWorkspace({
+      const req: ConnectExecdRequest = {
         name: execdName.trim(),
         mode: execdMode,
         target: execdMode === 'local' ? null : execdTarget.trim() || null,
         workspace_root: execdWorkspace.trim(),
         binary_path: null,
         call_timeout_ms: 30000,
+      };
+      const mounted = await pluginFetch<McpServerSummaryDto>(PLUGIN_IDS.MCP, '/execd/mount', {
+        method: 'POST',
+        body: JSON.stringify(req),
       });
       setStatusMsg(
         `Mounted ${mounted.transport} execd workspace "${mounted.name}" (${mounted.tool_count} tools).`,

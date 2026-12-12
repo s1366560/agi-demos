@@ -3,6 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AgiStackTerminalWsClient,
   AgiStackWsClient,
+  HttpError,
+  isAllowedPluginAssetUrl,
+  pluginAssetUrl,
+  pluginFetch,
+  pluginRouteUrl,
+  pluginWsUrl,
+  requestJson,
   setHostAuthToken,
 } from '@/services/httpBase';
 
@@ -250,5 +257,212 @@ describe('WebSocket one-time ticket clients (httpBase)', () => {
 
     mainWs.close();
     termWs.close();
+  });
+
+  it('halts AgiStackWsClient reconnect on 401/403 ticket failure and resumes cleanly on token rotation or halts on logout', async () => {
+    vi.useFakeTimers();
+    setHostAuthToken('expired-jwt');
+    let attempt = 0;
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return {
+          ok: false,
+          status: 401,
+          statusText: 'Unauthorized',
+          text: async () => 'token expired',
+          json: async () => ({ error: 'token expired' }),
+        } as unknown as Response;
+      }
+      return mockJsonResponse(200, { ticket: `tkt-fresh-${attempt}`, expires_in_secs: 30 });
+    });
+    globalThis.fetch = fetchMock;
+
+    const statuses: boolean[] = [];
+    const wsClient = new AgiStackWsClient(() => {}, (c) => statuses.push(c));
+    wsClient.connect();
+    await flushMicrotasks();
+
+    expect(wsClient.isAuthHalted()).toBe(true);
+    expect(MockWebSocket.instances).toHaveLength(0);
+
+    // Advancing timers must NOT retry while auth-halted
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Rotating to a fresh token clears authHalted and reconnects
+    setHostAuthToken('fresh-jwt-2');
+    await flushMicrotasks();
+    expect(wsClient.isAuthHalted()).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(MockWebSocket.instances[0].url).toContain('ticket=tkt-fresh-2');
+
+    // Logging out closes active socket and does NOT reconnect unauthenticated
+    setHostAuthToken(null);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(MockWebSocket.instances[0].closed).toBe(true);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    wsClient.close();
+  });
+
+  it('enforces strict pluginId and scoped relative path containment on pluginRouteUrl, pluginWsUrl, pluginAssetUrl, and isAllowedPluginAssetUrl', () => {
+    const rev = 'a'.repeat(64);
+    expect(pluginRouteUrl('demo.plugin', '/sessions?limit=10')).toBe(
+      '/api/v1/p/demo.plugin/sessions?limit=10',
+    );
+    expect(pluginRouteUrl('demo.plugin', 'items/1')).toBe('/api/v1/p/demo.plugin/items/1');
+    expect(pluginWsUrl('demo.plugin', '/stream?x=1')).toBe('/api/v1/p/demo.plugin/ws/stream?x=1');
+    expect(pluginAssetUrl('demo.plugin', 'ui/index.html')).toBe(
+      '/api/v1/plugins/demo.plugin/assets/ui/index.html',
+    );
+    expect(pluginAssetUrl('demo.plugin', `ui/index.html?rev=${rev}`)).toBe(
+      `/api/v1/plugins/demo.plugin/assets/ui/index.html?rev=${rev}`,
+    );
+    expect(
+      isAllowedPluginAssetUrl(
+        `/api/v1/plugins/demo.plugin/assets/ui/index.html?rev=${rev}`,
+        'demo.plugin',
+      ),
+    ).toBe(true);
+
+    // Invalid plugin IDs
+    for (const badId of ['', 'BadUpper', '../evil', 'a/b', 'a b', 'a'.repeat(129)]) {
+      expect(() => pluginRouteUrl(badId, '/ok')).toThrow();
+      expect(() => pluginWsUrl(badId, '/ok')).toThrow();
+      expect(() => pluginAssetUrl(badId, 'ui/index.html')).toThrow();
+    }
+
+    // Traversal, double-encoding, scheme, control chars, hash, backslash, malformed percent
+    const adversarialPaths = [
+      '/../../auth/api-keys',
+      '../other/secret',
+      '/%2e%2e/other/secret',
+      '/%252e%252e/other/secret',
+      '/ui%2f..%2fsecret',
+      '/a\\b',
+      '/a#frag',
+      '//evil.example/x',
+      'https://evil.example/x',
+      'javascript:alert(1)',
+      '/%ZZ',
+      '/a\u0000b',
+      '/a\r\nb',
+      '/a//b',
+      '/./x',
+    ];
+    for (const badPath of adversarialPaths) {
+      expect(() => pluginRouteUrl('demo.plugin', badPath)).toThrow();
+      expect(() => pluginWsUrl('demo.plugin', badPath)).toThrow();
+      expect(() => pluginAssetUrl('demo.plugin', badPath)).toThrow();
+    }
+
+    // Asset-specific restrictions: non-empty path and rev-only query
+    expect(() => pluginAssetUrl('demo.plugin', '')).toThrow();
+    expect(() => pluginAssetUrl('demo.plugin', '/')).toThrow();
+    expect(() => pluginAssetUrl('demo.plugin', 'ui/index.html?evil=1')).toThrow();
+    expect(() => pluginAssetUrl('demo.plugin', 'ui/index.html?rev=short')).toThrow();
+    expect(
+      isAllowedPluginAssetUrl('/api/v1/plugins/other.plugin/assets/ui/index.html', 'demo.plugin'),
+    ).toBe(false);
+  });
+
+  it('hardens requestJson (HttpError, Headers normalization, FormData/Blob, 204, text/*, AbortSignal) and strips spoofed credential headers in pluginFetch', async () => {
+    setHostAuthToken('real-host-jwt');
+    const seenInits: RequestInit[] = [];
+
+    globalThis.fetch = vi.fn<typeof fetch>(async (input, init) => {
+      seenInits.push(init ?? {});
+      const url = String(input);
+      if (url.endsWith('/err')) {
+        return {
+          ok: false,
+          status: 403,
+          statusText: 'Forbidden',
+          text: async () => 'denied',
+        } as unknown as Response;
+      }
+      if (url.endsWith('/empty')) {
+        return {
+          ok: true,
+          status: 204,
+          statusText: 'No Content',
+          headers: new Headers(),
+        } as unknown as Response;
+      }
+      if (url.endsWith('/plain')) {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          headers: new Headers({ 'content-type': 'text/plain; charset=utf-8' }),
+          text: async () => 'hello text',
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ ok: true }),
+      } as unknown as Response;
+    });
+
+    // 1. HttpError preserves status and bodyText
+    await expect(requestJson('/api/v1/err')).rejects.toSatisfy(
+      (e: unknown) => e instanceof HttpError && e.status === 403 && e.bodyText === 'denied',
+    );
+
+    // 2. 204 No Content and text/plain responses
+    expect(await requestJson('/api/v1/empty')).toBeUndefined();
+    expect(await requestJson<string>('/api/v1/plain')).toBe('hello text');
+
+    // 3. FormData omits default application/json Content-Type & forwards AbortSignal
+    const ctrl = new AbortController();
+    const form = new FormData();
+    form.set('k', 'v');
+    await requestJson('/api/v1/upload', { method: 'POST', body: form, signal: ctrl.signal });
+    const uploadInit = seenInits[seenInits.length - 1];
+    const uploadHeaders = uploadInit.headers as Record<string, string>;
+    expect(uploadHeaders['Content-Type']).toBeUndefined();
+    expect(uploadInit.signal).toBe(ctrl.signal);
+
+    // 4. pluginFetch strips spoofed Authorization/IPC/ApiKey/Cookie headers (case-insensitive) across Headers and tuple arrays
+    const spoofed = new Headers({
+      Authorization: 'Bearer spoofed',
+      'X-AgiStack-IPC-Secret': 'stolen',
+      'x-api-key': 'spoof-key',
+      Cookie: 'sid=evil',
+      'X-Custom-Plugin': 'allowed',
+    });
+    await pluginFetch('demo.plugin', '/ping', { headers: spoofed });
+    const pluginHeaders = seenInits[seenInits.length - 1].headers as Record<string, string>;
+    expect(pluginHeaders.Authorization).toBe('Bearer real-host-jwt');
+    expect(pluginHeaders['x-agistack-ipc-secret']).toBeUndefined();
+    expect(pluginHeaders['X-AgiStack-IPC-Secret']).toBeUndefined();
+    expect(pluginHeaders['x-api-key']).toBeUndefined();
+    expect(pluginHeaders.cookie).toBeUndefined();
+    expect(pluginHeaders.Cookie).toBeUndefined();
+    expect(pluginHeaders['x-custom-plugin']).toBe('allowed');
+
+    // 5. pluginFetch strips whitespace-padded credential header keys in plain objects
+    await pluginFetch('demo.plugin', '/ping', {
+      headers: {
+        ' Authorization ': 'Bearer padded-spoof',
+        ' x-agistack-ipc-secret ': 'padded-ipc',
+        ' X-Api-Key ': 'padded-key',
+        ' Cookie ': 'sid=padded',
+        'X-Custom-Allowed': 'ok',
+      },
+    });
+    const paddedHeaders = seenInits[seenInits.length - 1].headers as Record<string, string>;
+    expect(paddedHeaders.Authorization).toBe('Bearer real-host-jwt');
+    expect(paddedHeaders[' Authorization ']).toBeUndefined();
+    expect(paddedHeaders[' x-agistack-ipc-secret ']).toBeUndefined();
+    expect(paddedHeaders[' X-Api-Key ']).toBeUndefined();
+    expect(paddedHeaders[' Cookie ']).toBeUndefined();
+    expect(paddedHeaders['X-Custom-Allowed']).toBe('ok');
   });
 });

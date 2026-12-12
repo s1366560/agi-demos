@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Columns2,
   FileCode2,
@@ -165,7 +165,15 @@ export function RightSidebarHost({
           </div>
         }
       >
-        <TabComp sdk={sdk} host={host} params={tab.params} revision={tab.revision} />
+        <Suspense
+          fallback={
+            <div className="rightbar-empty">
+              <p>{t('common.loading')}</p>
+            </div>
+          }
+        >
+          <TabComp sdk={sdk} host={host} params={tab.params} revision={tab.revision} />
+        </Suspense>
       </SlotEntryBoundary>
     );
   };

@@ -1,0 +1,210 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  clientPluginRegistry,
+  createPluginUiSdk,
+  type ClientPluginProviderProps,
+} from '@/host/PluginUiSdk';
+import { hostApiClient } from '@/services/hostApiClient';
+import { hostEventStream } from '@/services/hostEventStream';
+import { HttpError, setHostAuthToken } from '@/services/httpBase';
+
+import type { PrincipalDto } from '@/generated/PrincipalDto';
+
+class SpyEventSource {
+  static instances: SpyEventSource[] = [];
+  readonly url: string;
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  closed = false;
+
+  constructor(url: string) {
+    this.url = url;
+    SpyEventSource.instances.push(this);
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+}
+
+describe('PluginUiSdk & ClientPluginRegistry', () => {
+  const origEs = globalThis.EventSource;
+  const origFetch = globalThis.fetch;
+
+  afterEach(() => {
+    hostEventStream.closeAll();
+    setHostAuthToken(null);
+    SpyEventSource.instances = [];
+    (globalThis as unknown as { EventSource: unknown }).EventSource = origEs;
+    globalThis.fetch = origFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('fetches plugin config directly via GET /api/v1/plugins/{id}/config and fails closed on 403 without calling getUiAssembly', async () => {
+    const asmSpy = vi.spyOn(hostApiClient, 'getUiAssembly');
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({ max_depth: 8, strict: true }),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        statusText: 'Forbidden',
+        text: async () => 'forbidden config',
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ['not', 'an', 'object'],
+      } as unknown as Response);
+    globalThis.fetch = fetchMock;
+
+    const sdk = createPluginUiSdk('demo.plugin', {
+      getPrincipal: () => null,
+      navigate: vi.fn(),
+      notify: vi.fn(),
+    });
+
+    const cfg = await sdk.settings.get();
+    expect(cfg).toEqual({ max_depth: 8, strict: true });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/plugins/demo.plugin/config',
+      expect.any(Object),
+    );
+    expect(asmSpy).not.toHaveBeenCalled();
+
+    // 403 propagates as HttpError (fail-closed)
+    await expect(sdk.settings.get()).rejects.toSatisfy(
+      (err: unknown) => err instanceof HttpError && err.status === 403,
+    );
+
+    // Non-object JSON payload is rejected fail-closed
+    await expect(sdk.settings.get()).rejects.toThrow(/Invalid plugin config payload/i);
+    expect(asmSpy).not.toHaveBeenCalled();
+  });
+
+  it('builds strictly contained routes.wsUrl and rejects traversal attempts', () => {
+    const sdk = createPluginUiSdk('agistack.dev-workspace', {
+      getPrincipal: () => null,
+      navigate: vi.fn(),
+      notify: vi.fn(),
+    });
+
+    expect(sdk.routes.wsUrl?.('/terminals/term-1')).toBe(
+      '/api/v1/p/agistack.dev-workspace/ws/terminals/term-1',
+    );
+    expect(() => sdk.routes.wsUrl?.('/../../admin/ws')).toThrow();
+    expect(() => sdk.routes.wsUrl?.('wss://evil.example/ws')).toThrow();
+  });
+
+  it('validates event topics and gates sdk.events.subscribe on principal permissions', () => {
+    (globalThis as unknown as { EventSource: unknown }).EventSource = SpyEventSource;
+
+    const viewer: PrincipalDto = {
+      user_id: 'u-viewer',
+      email: 'viewer@test.local',
+      tenant_id: 't1',
+      role: 'viewer',
+      permissions: ['agistack.agent-runtime:read'],
+      auth_method: 'jwt',
+    };
+    const member: PrincipalDto = {
+      ...viewer,
+      role: 'member',
+      permissions: ['host:events:inspect'],
+    };
+
+    const viewerSdk = createPluginUiSdk('demo.plugin', {
+      getPrincipal: () => viewer,
+      navigate: vi.fn(),
+      notify: vi.fn(),
+    });
+
+    // Invalid topics throw synchronously even before RBAC check
+    expect(() => viewerSdk.events.subscribe('', vi.fn())).toThrow();
+    expect(() => viewerSdk.events.subscribe('a,b', vi.fn())).toThrow();
+    expect(() => viewerSdk.events.subscribe('a b', vi.fn())).toThrow();
+    expect(() => viewerSdk.events.subscribe('a\nb', vi.fn())).toThrow();
+
+    // Viewer without host:events:inspect receives no-op unsubscribe and opens 0 EventSources
+    const unsubViewer = viewerSdk.events.subscribe('plan.updated', vi.fn());
+    expect(SpyEventSource.instances).toHaveLength(0);
+    unsubViewer();
+
+    // Member with host:events:inspect opens SSE stream
+    const memberSdk = createPluginUiSdk('demo.plugin', {
+      getPrincipal: () => member,
+      navigate: vi.fn(),
+      notify: vi.fn(),
+    });
+    const unsubMember = memberSdk.events.subscribe('plan.updated', vi.fn());
+    expect(SpyEventSource.instances).toHaveLength(1);
+    expect(SpyEventSource.instances[0].url).toBe('/api/v1/events/stream?topics=plan.updated');
+    unsubMember();
+    expect(SpyEventSource.instances[0].closed).toBe(true);
+  });
+
+  it('rejects wildcard topics in sdk.events.publish and forwards concrete topics', async () => {
+    const pubSpy = vi
+      .spyOn(hostApiClient, 'publishEvent')
+      .mockResolvedValue({ topic: 'demo.ready', delivered: 2 });
+
+    const sdk = createPluginUiSdk('demo.plugin', {
+      getPrincipal: () => null,
+      navigate: vi.fn(),
+      notify: vi.fn(),
+    });
+
+    await expect(sdk.events.publish('*', {})).rejects.toThrow(/Wildcard/i);
+    await expect(sdk.events.publish('demo.*', {})).rejects.toThrow(/Wildcard/i);
+
+    const out = await sdk.events.publish('demo.ready', { ok: true });
+    expect(out).toEqual({ delivered: 2 });
+    expect(pubSpy).toHaveBeenCalledWith({ topic: 'demo.ready', payload: { ok: true } });
+  });
+
+  it('registers, sorts, filters, and disposes ClientPluginProvider entries deterministically', () => {
+    const ProviderA = ({ children }: ClientPluginProviderProps) => children;
+    const ProviderB = ({ children }: ClientPluginProviderProps) => children;
+    const ProviderC = ({ children }: ClientPluginProviderProps) => children;
+
+    const d1 = clientPluginRegistry.registerProvider({
+      pluginId: 'test.zeta',
+      order: 20,
+      provider: ProviderA,
+    });
+    const d2 = clientPluginRegistry.registerProvider({
+      pluginId: 'test.alpha',
+      order: 10,
+      provider: ProviderB,
+    });
+    const d3 = clientPluginRegistry.registerProvider({
+      pluginId: 'test.beta',
+      order: 10,
+      provider: ProviderC,
+    });
+
+    try {
+      const active = clientPluginRegistry.getActiveProviders(['test.zeta', 'test.beta', 'test.alpha']);
+      expect(active.map((e) => e.pluginId)).toEqual(['test.alpha', 'test.beta', 'test.zeta']);
+
+      const subset = clientPluginRegistry.getActiveProviders(['test.zeta']);
+      expect(subset.map((e) => e.pluginId)).toEqual(['test.zeta']);
+    } finally {
+      d1();
+      d2();
+      d3();
+    }
+
+    expect(
+      clientPluginRegistry.getActiveProviders(['test.alpha', 'test.beta', 'test.zeta']),
+    ).toEqual([]);
+  });
+});

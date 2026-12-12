@@ -1,4 +1,4 @@
-import type React from 'react';
+import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,6 +7,7 @@ import { HostAppShell } from '@/host/HostAppShell';
 import {
   clientPluginRegistry,
   createPluginUiSdk,
+  type HostViewContext,
   type PluginUiSdk,
 } from '@/host/PluginUiSdk';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
@@ -514,6 +515,237 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       expect(openedUrls[0]).toContain('/api/v1/events/stream?topics=');
     } finally {
       (globalThis as unknown as { EventSource: unknown }).EventSource = origEs;
+    }
+  });
+
+  it('caches per-plugin PluginUiSdk stably across shell updates and isolates crashing ClientPluginProviders', async () => {
+    const seenSdks: PluginUiSdk[] = [];
+    const seenHosts: HostViewContext[] = [];
+    let providerUnmounted = false;
+    let triggerProviderLocalTick: (() => void) | null = null;
+
+    disposers.push(
+      clientPluginRegistry.registerProvider({
+        pluginId: 'demo.alpha',
+        order: 1,
+        provider: ({ children }) => {
+          const [tick, setTick] = React.useState(0);
+          triggerProviderLocalTick = () => setTick((t) => t + 1);
+          React.useEffect(() => {
+            return () => {
+              providerUnmounted = true;
+            };
+          }, []);
+          return <div data-provider-tick={tick}>{children}</div>;
+        },
+      }),
+    );
+
+    disposers.push(
+      clientPluginRegistry.registerProvider({
+        pluginId: 'demo.declarative',
+        order: 2,
+        provider: () => {
+          throw new Error('boom provider crash');
+        },
+      }),
+    );
+
+    disposers.push(
+      clientPluginRegistry.registerView('demo.alpha:main', ({ sdk, host }) => {
+        seenSdks.push(sdk);
+        seenHosts.push(host);
+        return (
+          <div data-testid="alpha-stable-view">
+            <button
+              type="button"
+              data-testid="emit-notice"
+              onClick={() => host.onNotify('hello notice')}
+            >
+              Notify
+            </button>
+          </div>
+        );
+      }),
+    );
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { unmount } = render(
+        <SlotRegistryProvider registry={new SlotRegistry()}>
+          <HostAppShell />
+        </SlotRegistryProvider>,
+      );
+
+      // Even though demo.declarative's provider threw, HostAppShell still renders demo.alpha:main!
+      await waitFor(() => {
+        expect(screen.getByTestId('alpha-stable-view')).toBeInTheDocument();
+      });
+
+      const settledSdk = seenSdks[seenSdks.length - 1];
+      const settledHost = seenHosts[seenHosts.length - 1];
+      const renderCountBeforeTick = seenHosts.length;
+      expect(settledSdk.auth.getPrincipal()?.user_id).toBe('usr-admin');
+
+      // Local state tick inside ClientPluginProvider does NOT invalidate HostViewContext or PluginUiSdk
+      act(() => {
+        triggerProviderLocalTick?.();
+      });
+      expect(seenHosts.length).toBe(renderCountBeforeTick);
+      expect(seenSdks[seenSdks.length - 1]).toBe(settledSdk);
+      expect(seenHosts[seenHosts.length - 1]).toBe(settledHost);
+
+      // Shell notice banner update still preserves exact PluginUiSdk and HostViewContext object identity
+      fireEvent.click(screen.getByTestId('emit-notice'));
+      await waitFor(() => {
+        expect(screen.getByText('hello notice')).toBeInTheDocument();
+      });
+      expect(seenSdks[seenSdks.length - 1]).toBe(settledSdk);
+      expect(seenHosts[seenHosts.length - 1]).toBe(settledHost);
+
+      unmount();
+      expect(providerUnmounted).toBe(true);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('mounts React.lazy plugin views inside Suspense and isolates rejected lazy chunks via SlotEntryBoundary', async () => {
+    let resolveLazy!: (mod: { default: React.ComponentType }) => void;
+    const LazyGood = React.lazy(
+      () =>
+        new Promise<{ default: React.ComponentType }>((resolve) => {
+          resolveLazy = resolve;
+        }),
+    );
+    const LazyBad = React.lazy(() => Promise.reject(new Error('chunk load failed')));
+
+    disposers.push(
+      clientPluginRegistry.registerView('demo.alpha:main', () => <LazyGood />),
+    );
+    disposers.push(
+      clientPluginRegistry.registerView('demo.declarative:analyzer', () => <LazyBad />),
+    );
+    vi.spyOn(hostApiClient, 'getUiAssembly').mockResolvedValue({
+      ...baseAssembly,
+      views: [
+        baseAssembly.views[0],
+        {
+          ...baseAssembly.views[1],
+          view: { ...baseAssembly.views[1].view, renderer: 'client_module' },
+        },
+      ],
+    });
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      render(
+        <SlotRegistryProvider registry={new SlotRegistry()}>
+          <HostAppShell />
+        </SlotRegistryProvider>,
+      );
+
+      // Loading fallback appears while lazy chunk is pending
+      await waitFor(() => {
+        expect(screen.getByText('Loading...')).toBeInTheDocument();
+      });
+
+      // Resolving chunk mounts the lazy plugin view
+      act(() => {
+        resolveLazy({
+          default: () => <div data-testid="lazy-resolved-view">Loaded Lazy View</div>,
+        });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('lazy-resolved-view')).toBeInTheDocument();
+      });
+
+      // Navigating to a rejecting lazy view triggers outer SlotEntryBoundary fallback
+      fireEvent.click(screen.getByTestId('nav-view-demo.declarative:analyzer'));
+      await waitFor(() => {
+        expect(screen.getByTestId('plugin-view-crashed')).toBeInTheDocument();
+      });
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('transitions cleanly across 1280px docked -> 768px docked -> 767px overlay drawer -> backdrop close -> reopen -> 1280px docked', async () => {
+    const origInnerWidth = window.innerWidth;
+    const setViewport = (width: number) => {
+      Object.defineProperty(window, 'innerWidth', { value: width, configurable: true });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+    };
+
+    try {
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      render(
+        <SlotRegistryProvider registry={new SlotRegistry()}>
+          <HostAppShell />
+        </SlotRegistryProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('host-sidebar')).toBeInTheDocument();
+        expect(screen.getByTestId('nav-view-demo.alpha:main')).toBeInTheDocument();
+      });
+
+      const shell = screen.getByTestId('host-app-shell');
+
+      // 1280px: docked desktop layout with resize separator and no backdrop
+      expect(shell.className).not.toContain('left-overlay-mode');
+      expect(screen.queryByTestId('sidebar-drawer-backdrop')).not.toBeInTheDocument();
+      expect(screen.getByRole('separator', { name: 'Resize left sidebar' })).toBeInTheDocument();
+
+      // 768px: exact boundary still docked with resize separator and no backdrop
+      setViewport(768);
+      expect(shell.className).not.toContain('left-overlay-mode');
+      expect(screen.queryByTestId('sidebar-drawer-backdrop')).not.toBeInTheDocument();
+      expect(screen.getByTestId('host-sidebar')).toBeInTheDocument();
+      expect(screen.getByRole('separator', { name: 'Resize left sidebar' })).toBeInTheDocument();
+
+      // 767px: overlay drawer mode with backdrop, single-column grid, and no desktop drag separator
+      setViewport(767);
+      await waitFor(() => {
+        expect(screen.getByTestId('sidebar-drawer-backdrop')).toBeInTheDocument();
+      });
+      expect(shell.className).toContain('left-overlay-mode');
+      expect(shell.style.gridTemplateColumns).toBe('minmax(0px, 1fr)');
+      expect(screen.getByTestId('host-sidebar')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('separator', { name: 'Resize left sidebar' }),
+      ).not.toBeInTheDocument();
+
+      // Clicking backdrop closes the overlay drawer
+      fireEvent.click(screen.getByTestId('sidebar-drawer-backdrop'));
+      await waitFor(() => {
+        expect(screen.queryByTestId('sidebar-drawer-backdrop')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('host-sidebar')).not.toBeInTheDocument();
+      });
+
+      // Clicking Open sidebar reopens the overlay drawer at 767px
+      fireEvent.click(screen.getByRole('button', { name: 'Open sidebar' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('sidebar-drawer-backdrop')).toBeInTheDocument();
+        expect(screen.getByTestId('host-sidebar')).toBeInTheDocument();
+      });
+      expect(shell.className).toContain('left-overlay-mode');
+      expect(
+        screen.queryByRole('separator', { name: 'Resize left sidebar' }),
+      ).not.toBeInTheDocument();
+
+      // Resizing back to 1280px restores docked layout with drag separator and no backdrop
+      setViewport(1280);
+      await waitFor(() => {
+        expect(screen.queryByTestId('sidebar-drawer-backdrop')).not.toBeInTheDocument();
+      });
+      expect(shell.className).not.toContain('left-overlay-mode');
+      expect(screen.getByTestId('host-sidebar')).toBeInTheDocument();
+      expect(screen.getByRole('separator', { name: 'Resize left sidebar' })).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true });
     }
   });
 });

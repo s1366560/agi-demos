@@ -6,7 +6,8 @@ import { MarkdownBody } from '@/components/MarkdownBody';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { HostViewContext } from '@/host/PluginUiSdk';
 import { useI18n } from '@/i18n/localeRuntime';
-import { useSessionStore } from '@/stores/sessionStore';
+import { useAgentRuntime } from '@/plugins/agent-runtime/AgentRuntimeContext';
+import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 
 const EMPTY_TODOS: TodoItemDto[] = [];
 
@@ -16,6 +17,7 @@ export interface PlanPreviewTabProps {
 
 export function PlanPreviewTab({ host }: PlanPreviewTabProps): React.JSX.Element {
   const { t } = useI18n();
+  const agentRuntime = useAgentRuntime();
   const { plan, todos } = useSessionStore(
     useShallow((s) => {
       const sid = s.activeSessionId;
@@ -34,7 +36,7 @@ export function PlanPreviewTab({ host }: PlanPreviewTabProps): React.JSX.Element
         <button
           type="button"
           className="btn ghost sm"
-          onClick={() => void host.onChangeExecutionMode('plan')}
+          onClick={() => void agentRuntime.handleChangeExecutionMode('plan')}
         >
           {t('composer.cmd.plan')}
         </button>
@@ -59,7 +61,7 @@ export function PlanPreviewTab({ host }: PlanPreviewTabProps): React.JSX.Element
             <button
               type="button"
               className="btn primary sm"
-              onClick={() => void host.onApprovePlan(true)}
+              onClick={() => void agentRuntime.handleApprovePlan(true)}
             >
               <CheckCircle2 size={12} />
               {t('hitl.planApprove')}
@@ -67,7 +69,9 @@ export function PlanPreviewTab({ host }: PlanPreviewTabProps): React.JSX.Element
             <button
               type="button"
               className="btn ghost sm"
-              onClick={() => void host.onApprovePlan(false, 'Please refine this plan.')}
+              onClick={() =>
+                void agentRuntime.handleApprovePlan(false, 'Please refine this plan.')
+              }
             >
               <RefreshCw size={12} />
               {t('hitl.planRevise')}

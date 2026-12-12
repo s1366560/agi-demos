@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, Download, WrapText, X } from 'lucide-react';
 
-import { apiClient } from '@/services/apiClient';
+import { PLUGIN_IDS, pluginRouteUrl } from '@/services/httpBase';
 
 export interface MarkdownBodyProps {
   text: string;
@@ -217,7 +217,10 @@ function renderInline(
     if (match[2]) {
       // [image:att-...] local attachment reference
       const attId = match[2];
-      const src = apiClient.attachmentUrl(attId);
+      const src = pluginRouteUrl(
+        PLUGIN_IDS.AGENT_RUNTIME,
+        `/attachments/${encodeURIComponent(attId)}`,
+      );
       out.push(
         <button
           key={`img-${key++}`}

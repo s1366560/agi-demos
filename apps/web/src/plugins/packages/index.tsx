@@ -1,50 +1,106 @@
 import React, { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { ChangesDeliverablesPanel } from '@/components/ChangesDeliverablesPanel';
-import { ChatWorkbench } from '@/components/ChatWorkbench';
-import { LlmModelsSettingsPanel } from '@/components/LlmModelsSettingsPanel';
-import { McpSettingsPanel } from '@/components/McpSettingsPanel';
-import { MemoryGraphPanel } from '@/components/MemoryGraphPanel';
-import { ObservabilityPanel } from '@/components/ObservabilityPanel';
-import { ChangesReviewTab } from '@/components/rightbar/ChangesReviewTab';
-import { FilesExplorerTab } from '@/components/rightbar/FilesExplorerTab';
-import { PlanPreviewTab } from '@/components/rightbar/PlanPreviewTab';
-import { TerminalDockTab } from '@/components/rightbar/TerminalDockTab';
-import { SchedulesPanel } from '@/components/SchedulesPanel';
-import { TeamBoardPanel } from '@/components/TeamBoardPanel';
-import { TerminalWorkspacesPanel } from '@/components/TerminalWorkspacesPanel';
-import { WorkspaceTreeSidebar } from '@/components/workspace/WorkspaceTreeSidebar';
 import {
   clientPluginRegistry,
   type ClientPluginViewProps,
   type PluginSettingsActionProps,
 } from '@/host/PluginUiSdk';
 import { useRightbarStore } from '@/host/rightbar/dockStore';
-import { useAgentRuntimeBridge } from '@/plugins/useAgentRuntimeBridge';
-import { useSessionStore } from '@/stores/sessionStore';
+import {
+  AgentRuntimeProvider,
+  useAgentRuntime,
+} from '@/plugins/agent-runtime/AgentRuntimeContext';
+import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 
-function AgentChatPluginView({ host }: ClientPluginViewProps): React.JSX.Element {
+const LazyChatWorkbench = React.lazy(() =>
+  import('@/components/ChatWorkbench').then((mod) => ({ default: mod.ChatWorkbench })),
+);
+const LazyChangesDeliverablesPanel = React.lazy(() =>
+  import('@/components/ChangesDeliverablesPanel').then((mod) => ({
+    default: mod.ChangesDeliverablesPanel,
+  })),
+);
+const LazyTerminalWorkspacesPanel = React.lazy(() =>
+  import('@/components/TerminalWorkspacesPanel').then((mod) => ({
+    default: mod.TerminalWorkspacesPanel,
+  })),
+);
+const LazyTeamBoardPanel = React.lazy(() =>
+  import('@/components/TeamBoardPanel').then((mod) => ({ default: mod.TeamBoardPanel })),
+);
+const LazyMemoryGraphPanel = React.lazy(() =>
+  import('@/components/MemoryGraphPanel').then((mod) => ({ default: mod.MemoryGraphPanel })),
+);
+const LazySchedulesPanel = React.lazy(() =>
+  import('@/components/SchedulesPanel').then((mod) => ({ default: mod.SchedulesPanel })),
+);
+const LazyMcpSettingsPanel = React.lazy(() =>
+  import('@/components/McpSettingsPanel').then((mod) => ({ default: mod.McpSettingsPanel })),
+);
+const LazyObservabilityPanel = React.lazy(() =>
+  import('@/components/ObservabilityPanel').then((mod) => ({
+    default: mod.ObservabilityPanel,
+  })),
+);
+const LazyWorkspaceTreeSidebar = React.lazy(() =>
+  import('@/components/workspace/WorkspaceTreeSidebar').then((mod) => ({
+    default: mod.WorkspaceTreeSidebar,
+  })),
+);
+const LazyFilesExplorerTab = React.lazy(() =>
+  import('@/components/rightbar/FilesExplorerTab').then((mod) => ({
+    default: mod.FilesExplorerTab,
+  })),
+);
+const LazyChangesReviewTab = React.lazy(() =>
+  import('@/components/rightbar/ChangesReviewTab').then((mod) => ({
+    default: mod.ChangesReviewTab,
+  })),
+);
+const LazyTerminalDockTab = React.lazy(() =>
+  import('@/components/rightbar/TerminalDockTab').then((mod) => ({
+    default: mod.TerminalDockTab,
+  })),
+);
+const LazyPlanPreviewTab = React.lazy(() =>
+  import('@/components/rightbar/PlanPreviewTab').then((mod) => ({
+    default: mod.PlanPreviewTab,
+  })),
+);
+const LazyLlmModelsSettingsPanel = React.lazy(() =>
+  import('@/components/LlmModelsSettingsPanel').then((mod) => ({
+    default: mod.LlmModelsSettingsPanel,
+  })),
+);
+
+function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React.JSX.Element {
+  const agentRuntime = useAgentRuntime();
   return (
-    <ChatWorkbench
-      onSend={(msg, attachments) => void host.onSendMessage(msg, attachments)}
-      onSteer={(msg) => void host.onSteer(msg)}
-      onCancel={() => void host.onCancel()}
-      onFork={() => void host.onFork()}
+    <LazyChatWorkbench
+      sdk={sdk}
+      onSend={(msg, attachments) => void agentRuntime.handleSendMessage(msg, attachments)}
+      onSteer={(msg) => void agentRuntime.handleSteer(msg)}
+      onCancel={() => void agentRuntime.handleCancel()}
+      onFork={() => void agentRuntime.handleFork()}
       onResolveApproval={(callId, decision, text) =>
-        void host.onResolveApproval(callId, decision, text)
+        void agentRuntime.handleResolveApproval(callId, decision, text)
       }
-      onChangePermissionPreset={(preset) => void host.onChangePermissionPreset(preset)}
-      onChangeExecutionMode={(mode) => void host.onChangeExecutionMode(mode)}
-      onApprovePlan={(approve, feedback) => void host.onApprovePlan(approve, feedback)}
-      onSelectSession={(sid) => void host.onSelectSession(sid)}
-      onReloadWorkspace={() => void host.onReloadWorkspace()}
+      onChangePermissionPreset={(preset) =>
+        void agentRuntime.handleChangePermissionPreset(preset)
+      }
+      onChangeExecutionMode={(mode) => void agentRuntime.handleChangeExecutionMode(mode)}
+      onApprovePlan={(approve, feedback) =>
+        void agentRuntime.handleApprovePlan(approve, feedback)
+      }
+      onSelectSession={(sid) => void agentRuntime.selectAndHydrate(sid)}
+      onReloadWorkspace={() => void agentRuntime.handleReloadWorkspace()}
       onOpenCommandPalette={host.onOpenCommandPalette}
       onOpenModelsSettings={() => host.onOpenSettings('models')}
       onOpenFile={host.onOpenFile}
       onOpenChanges={host.onOpenChanges}
       onOpenPlanSidebar={() => {
-        const sid = host.activeSessionId ?? 'default';
+        const sid = useSessionStore.getState().activeSessionId ?? 'default';
         useRightbarStore.getState().openTab(sid, {
           id: 'tab:plan',
           kind: 'plan',
@@ -60,18 +116,18 @@ function AgentChatPluginView({ host }: ClientPluginViewProps): React.JSX.Element
   );
 }
 
-function DeliverablesChangesPluginView(): React.JSX.Element {
+function DeliverablesChangesPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
   return (
     <div className="workspace-body">
-      <ChangesDeliverablesPanel />
+      <LazyChangesDeliverablesPanel sdk={sdk} />
     </div>
   );
 }
 
-function DevWorkspaceTerminalPluginView(): React.JSX.Element {
+function DevWorkspaceTerminalPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
   return (
     <div className="workspace-body">
-      <TerminalWorkspacesPanel />
+      <LazyTerminalWorkspacesPanel sdk={sdk} />
     </div>
   );
 }
@@ -82,45 +138,48 @@ function SubagentTeamPluginView(): React.JSX.Element {
   );
   return (
     <div className="workspace-body">
-      <TeamBoardPanel tasks={activeSnapshot?.team_tasks ?? []} />
+      <LazyTeamBoardPanel tasks={activeSnapshot?.team_tasks ?? []} />
     </div>
   );
 }
 
-function MemoryGraphPluginView(): React.JSX.Element {
+function MemoryGraphPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
   return (
     <div className="workspace-body">
-      <MemoryGraphPanel />
+      <LazyMemoryGraphPanel sdk={sdk} />
     </div>
   );
 }
 
-function OrchestrationSchedulesPluginView(): React.JSX.Element {
+function OrchestrationSchedulesPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
   return (
     <div className="workspace-body">
-      <SchedulesPanel />
+      <LazySchedulesPanel sdk={sdk} />
     </div>
   );
 }
 
-function McpServersPluginView(): React.JSX.Element {
+function McpServersPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
   return (
     <div className="workspace-body">
-      <McpSettingsPanel />
+      <LazyMcpSettingsPanel sdk={sdk} />
     </div>
   );
 }
 
-function ObservabilityPluginView(): React.JSX.Element {
+function ObservabilityPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
   return (
     <div className="workspace-body">
-      <ObservabilityPanel />
+      <LazyObservabilityPanel sdk={sdk} />
     </div>
   );
 }
 
-function WorkspaceSessionsSidebarWidget({ host }: ClientPluginViewProps): React.JSX.Element {
-  return <WorkspaceTreeSidebar host={host} />;
+function WorkspaceSessionsSidebarWidget({
+  sdk,
+  host,
+}: ClientPluginViewProps): React.JSX.Element {
+  return <LazyWorkspaceTreeSidebar sdk={sdk} host={host} />;
 }
 
 function LlmRouterSettingsAction({ sdk, value }: PluginSettingsActionProps): React.JSX.Element {
@@ -173,8 +232,8 @@ function LlmRouterSettingsAction({ sdk, value }: PluginSettingsActionProps): Rea
 let registered = false;
 
 /**
- * Registers all packaged zero-privilege frontend plugin views, sidebar
- * widgets, right sidebar tabs, and settings actions into `clientPluginRegistry`.
+ * Registers all packaged zero-privilege frontend plugin providers, lazy views,
+ * sidebar widgets, right sidebar tabs, and settings actions into `clientPluginRegistry`.
  * None of these are mounted unless the corresponding backend plugin is enabled
  * and emitted in `/api/v1/ui/assembly`.
  */
@@ -182,7 +241,12 @@ export function registerPackagedClientPlugins(): void {
   if (registered) return;
   registered = true;
 
-  clientPluginRegistry.registerSessionBridge(useAgentRuntimeBridge);
+  clientPluginRegistry.registerProvider({
+    pluginId: 'agistack.agent-runtime',
+    order: 10,
+    provider: AgentRuntimeProvider,
+  });
+
   clientPluginRegistry.registerView('agistack.agent-runtime:chat', AgentChatPluginView);
   clientPluginRegistry.registerView('agistack.deliverables:changes', DeliverablesChangesPluginView);
   clientPluginRegistry.registerView(
@@ -196,7 +260,10 @@ export function registerPackagedClientPlugins(): void {
     OrchestrationSchedulesPluginView,
   );
   clientPluginRegistry.registerView('agistack.mcp:mcp', McpServersPluginView);
-  clientPluginRegistry.registerView('agistack.observability:telemetry', ObservabilityPluginView);
+  clientPluginRegistry.registerView(
+    'agistack.observability:observability',
+    ObservabilityPluginView,
+  );
 
   clientPluginRegistry.registerSidebarWidget({
     pluginId: 'agistack.agent-runtime',
@@ -211,8 +278,8 @@ export function registerPackagedClientPlugins(): void {
     titleKey: 'rightbar.tab.files',
     icon: 'files',
     order: 10,
-    component: ({ host, params, revision }) => (
-      <FilesExplorerTab host={host} params={params} revision={revision} />
+    component: ({ sdk, host, params, revision }) => (
+      <LazyFilesExplorerTab sdk={sdk} host={host} params={params} revision={revision} />
     ),
   });
 
@@ -222,8 +289,8 @@ export function registerPackagedClientPlugins(): void {
     titleKey: 'rightbar.tab.changes',
     icon: 'changes',
     order: 20,
-    component: ({ host, params, revision }) => (
-      <ChangesReviewTab host={host} params={params} revision={revision} />
+    component: ({ sdk, host, params, revision }) => (
+      <LazyChangesReviewTab sdk={sdk} host={host} params={params} revision={revision} />
     ),
   });
 
@@ -234,7 +301,7 @@ export function registerPackagedClientPlugins(): void {
     icon: 'terminal',
     order: 30,
     multiple: true,
-    component: () => <TerminalDockTab />,
+    component: ({ sdk }) => <LazyTerminalDockTab sdk={sdk} />,
   });
 
   clientPluginRegistry.registerRightbarTab({
@@ -243,12 +310,12 @@ export function registerPackagedClientPlugins(): void {
     titleKey: 'rightbar.tab.plan',
     icon: 'plan',
     order: 40,
-    component: ({ host }) => <PlanPreviewTab host={host} />,
+    component: ({ host }) => <LazyPlanPreviewTab host={host} />,
   });
 
   clientPluginRegistry.registerSettingsAction('agistack.llm-router', LlmRouterSettingsAction);
   clientPluginRegistry.registerSettingsView(
     'agistack.llm-router:models-config',
-    LlmModelsSettingsPanel,
+    LazyLlmModelsSettingsPanel,
   );
 }

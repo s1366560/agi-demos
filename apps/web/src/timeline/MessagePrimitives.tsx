@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 
 import { useI18n } from '@/i18n/localeRuntime';
-import { apiClient } from '@/services/apiClient';
+import { PLUGIN_IDS, pluginRouteUrl } from '@/services/httpBase';
 
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { TokenUsageDto } from '@/generated/TokenUsageDto';
@@ -133,7 +133,11 @@ export function UserAttachments({
     const mime = meta?.mime_type ?? 'image/png';
     const name = meta?.filename || id;
     if (mime.startsWith('image/')) {
-      imageEntries.push({ id, src: apiClient.attachmentUrl(id), name });
+      imageEntries.push({
+        id,
+        src: pluginRouteUrl(PLUGIN_IDS.AGENT_RUNTIME, `/attachments/${encodeURIComponent(id)}`),
+        name,
+      });
     } else {
       fileEntries.push({ id, name, mime });
     }
@@ -165,7 +169,10 @@ export function UserAttachments({
               <a
                 key={file.id}
                 className="user-file-card"
-                href={apiClient.attachmentUrl(file.id)}
+                href={pluginRouteUrl(
+                  PLUGIN_IDS.AGENT_RUNTIME,
+                  `/attachments/${encodeURIComponent(file.id)}`,
+                )}
                 target="_blank"
                 rel="noreferrer"
               >

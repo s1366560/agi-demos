@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Boxes,
   ChevronDown,
@@ -21,17 +21,19 @@ import {
 import {
   clientPluginRegistry,
   createPluginUiSdk,
-  useNoopSessionBridge,
+  type HostRuntimeBridgeApi,
   type HostViewContext,
+  type PluginUiSdk,
 } from '@/host/PluginUiSdk';
 import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { RightSidebarHost } from '@/host/rightbar/RightSidebarHost';
 import { SettingsModal, type SettingsCategoryId } from '@/host/SettingsModal';
+import { syncPluginUiSlots } from '@/host/syncPluginUiSlots';
 import { useI18n } from '@/i18n/localeRuntime';
-import { syncPluginUiSlots } from '@/plugins/clientPluginHost';
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
 import { SlotEntryBoundary, SlotHost, useSlotRegistry } from '@/slots/SlotRegistry';
 
+import type { HealthResponse } from '@/generated/HealthResponse';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiAssemblyViewDto } from '@/generated/UiAssemblyViewDto';
@@ -61,6 +63,7 @@ function readStoredNumber(key: string, fallback: number): number {
 export function HostAppShell(): React.JSX.Element {
   const { t } = useI18n();
   const slotRegistry = useSlotRegistry();
+  const [health, setHealth] = useState<HealthResponse | null>(null);
   const [assembly, setAssembly] = useState<UiAssemblyDto>({
     active_plugins: [],
     views: [],
@@ -69,6 +72,9 @@ export function HostAppShell(): React.JSX.Element {
     settings_sections: [],
   });
   const [principal, setPrincipal] = useState<PrincipalDto | null>(null);
+  const [runtimeConnected, setRuntimeConnected] = useState<boolean | null>(null);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [activeScopeKey, setActiveScopeKey] = useState<string | null>(null);
   const [activeViewId, setActiveViewId] = useState<string>('host:plugins');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [moreViewsOpen, setMoreViewsOpen] = useState(false);
@@ -157,14 +163,23 @@ export function HostAppShell(): React.JSX.Element {
     }
   }, [applyAssembly]);
 
-  const bootstrapHost = useCallback(async (): Promise<UiAssemblyDto | null> => {
-    const [me, asm] = await Promise.all([
-      hostApiClient.getPrincipal().catch(() => null),
-      hostApiClient.getUiAssembly().catch(() => null),
-    ]);
-    if (me) setPrincipal(me);
-    if (asm) applyAssembly(asm, true);
-    return asm;
+  // Direct pure-Host bootstrap via hostApiClient.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [h, me, asm] = await Promise.all([
+        hostApiClient.getHealth().catch(() => null),
+        hostApiClient.getPrincipal().catch(() => null),
+        hostApiClient.getUiAssembly().catch(() => null),
+      ]);
+      if (cancelled) return;
+      if (h) setHealth(h);
+      if (me) setPrincipal(me);
+      if (asm) applyAssembly(asm, true);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [applyAssembly]);
 
   const canInspectHostEvents = Boolean(
@@ -181,18 +196,45 @@ export function HostAppShell(): React.JSX.Element {
     });
   }, [canInspectHostEvents, refreshAssembly]);
 
-  const [useSessionBridge] = useState(
-    () => clientPluginRegistry.getSessionBridge() ?? useNoopSessionBridge,
-  );
-  const bridge = useSessionBridge({
-    onNotify: showNotice,
-    onNavigateView: setActiveViewId,
-    onOpenCommandPalette: useCallback(() => setPaletteOpen(true), []),
-    onOpenSettings: useCallback(() => openSettings('general'), [openSettings]),
-    onBootstrapHost: bootstrapHost,
-  });
+  // Desktop native menu commands owned by the Host shell.
+  useEffect(() => {
+    const unsub = window.agistackDesktop?.onMenuCommand?.((cmd) => {
+      if (cmd === 'command-palette') {
+        setPaletteOpen(true);
+      } else if (cmd === 'open-settings') {
+        openSettings('general');
+      }
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [openSettings]);
 
-  const sessionKey = bridge.activeSessionId ?? 'default';
+  const activeProviders = useMemo(
+    () => clientPluginRegistry.getActiveProviders(assembly.active_plugins),
+    [assembly.active_plugins],
+  );
+
+  useEffect(() => {
+    if (activeProviders.length === 0) {
+      setRuntimeConnected(null);
+      setRuntimeError(null);
+      setActiveScopeKey(null);
+    }
+  }, [activeProviders.length]);
+
+  const hostRuntime: HostRuntimeBridgeApi = useMemo(
+    () => ({
+      setConnectionStatus: setRuntimeConnected,
+      setRuntimeError,
+      setActiveScopeKey,
+      notify: showNotice,
+      navigate: setActiveViewId,
+    }),
+    [showNotice],
+  );
+
+  const sessionKey = activeScopeKey ?? 'default';
   const { rightbarDock, toggleRightbar, openFilePreview, openChangesReview } = useRightbarStore(
     useShallow((s) => ({
       rightbarDock: s.getSessionDock(sessionKey),
@@ -269,7 +311,6 @@ export function HostAppShell(): React.JSX.Element {
 
   const hostContext: HostViewContext = useMemo(
     () => ({
-      activeSessionId: bridge.activeSessionId,
       principal,
       sidebarOpen,
       rightbarOpen: rightbarDock.expanded,
@@ -281,24 +322,9 @@ export function HostAppShell(): React.JSX.Element {
       onOpenCommandPalette: openPalette,
       onNavigateView: setActiveViewId,
       onNotify: showNotice,
-      onNewSession: bridge.handleNewSession,
-      onSelectSession: bridge.selectAndHydrate,
-      onRenameSession: bridge.handleRenameSession,
-      onUpdateSessionMeta: bridge.handleUpdateSessionMeta,
-      onDeleteSession: bridge.handleDeleteSession,
-      onSendMessage: bridge.handleSendMessage,
-      onSteer: bridge.handleSteer,
-      onCancel: bridge.handleCancel,
-      onFork: bridge.handleFork,
-      onResolveApproval: bridge.handleResolveApproval,
-      onChangePermissionPreset: bridge.handleChangePermissionPreset,
-      onChangeExecutionMode: bridge.handleChangeExecutionMode,
-      onApprovePlan: bridge.handleApprovePlan,
-      onReloadWorkspace: bridge.handleReloadWorkspace,
       onAssemblyChanged: refreshAssembly,
     }),
     [
-      bridge,
       handleOpenChanges,
       handleOpenFile,
       handleToggleRightbar,
@@ -383,16 +409,26 @@ export function HostAppShell(): React.JSX.Element {
     [assembly.active_plugins],
   );
 
-  const makeSdk = useCallback(
-    (pluginId: string) =>
-      createPluginUiSdk(pluginId, {
-        getPrincipal: () => principal,
-        navigate: setActiveViewId,
-        notify: showNotice,
-        onSettingsUpdated: () => void refreshAssembly(),
-      }),
-    [principal, refreshAssembly, showNotice],
-  );
+  const principalRef = useRef<PrincipalDto | null>(null);
+  principalRef.current = principal;
+  const refreshAssemblyRef = useRef(refreshAssembly);
+  refreshAssemblyRef.current = refreshAssembly;
+  const showNoticeRef = useRef(showNotice);
+  showNoticeRef.current = showNotice;
+  const sdkCacheRef = useRef<Map<string, PluginUiSdk>>(new Map());
+
+  const makeSdk = useCallback((pluginId: string): PluginUiSdk => {
+    const existing = sdkCacheRef.current.get(pluginId);
+    if (existing) return existing;
+    const created = createPluginUiSdk(pluginId, {
+      getPrincipal: () => principalRef.current,
+      navigate: (viewId) => setActiveViewId(viewId),
+      notify: (msg) => showNoticeRef.current(msg),
+      onSettingsUpdated: () => void refreshAssemblyRef.current(),
+    });
+    sdkCacheRef.current.set(pluginId, created);
+    return created;
+  }, []);
 
   const columns = useMemo(
     () =>
@@ -427,6 +463,8 @@ export function HostAppShell(): React.JSX.Element {
   const showLeftSidebar = showLeftTrack || showLeftDrawer;
   const showRightColumn = columns.rightTrack > 0 || rightIsFullscreen;
   const showCenterColumn = !rightIsFullscreen;
+  const isOnline =
+    activeProviders.length > 0 && runtimeConnected !== null ? runtimeConnected : Boolean(health);
 
   const gridTemplateColumns = rightIsFullscreen
     ? '1fr'
@@ -438,7 +476,7 @@ export function HostAppShell(): React.JSX.Element {
         .filter(Boolean)
         .join(' ');
 
-  return (
+  const shellContent = (
     <div
       className={`app-shell-v2 ${sidebarOpen ? '' : 'sidebar-collapsed'} ${columns.leftDrawer ? 'left-overlay-mode' : ''}`}
       style={{ gridTemplateColumns }}
@@ -447,12 +485,13 @@ export function HostAppShell(): React.JSX.Element {
       {showLeftDrawer && (
         <div
           className="sidebar-drawer-backdrop"
+          data-testid="sidebar-drawer-backdrop"
           aria-hidden="true"
           onClick={() => setSidebarOpen(false)}
         />
       )}
       {showLeftSidebar && (
-        <aside className="sidebar sidebar-v2">
+        <aside className="sidebar sidebar-v2" data-testid="host-sidebar">
           <div className="brand-header">
             <div className="brand-identity">
               <button
@@ -521,7 +560,15 @@ export function HostAppShell(): React.JSX.Element {
                   entryId={widgetKey}
                   onAbdicate={() => showNotice(`Sidebar widget '${widgetKey}' was isolated.`)}
                 >
-                  <WidgetComp sdk={makeSdk(widget.pluginId)} host={hostContext} />
+                  <Suspense
+                    fallback={
+                      <div style={{ padding: 12, fontSize: 12, color: 'var(--text-muted)' }}>
+                        {t('common.loading')}
+                      </div>
+                    }
+                  >
+                    <WidgetComp sdk={makeSdk(widget.pluginId)} host={hostContext} />
+                  </Suspense>
                 </SlotEntryBoundary>
               );
             })}
@@ -550,17 +597,19 @@ export function HostAppShell(): React.JSX.Element {
             </div>
             <div className="sidebar-footer-meta">
               <span className="sidebar-status-inline">
-                <span className={`status-dot ${bridge.wsConnected ? 'ok' : 'warn'}`} />
+                <span className={`status-dot ${isOnline ? 'ok' : 'warn'}`} />
                 <span>
-                  {bridge.wsConnected ? t('shell.online') : t('shell.offline')} ·{' '}
+                  {isOnline ? t('shell.online') : t('shell.offline')} ·{' '}
                   {t('shell.activePlugins', { count: assembly.active_plugins.length })}
                 </span>
               </span>
-              <span className="mono">{bridge.health?.profile ?? 'local'}</span>
+              <span className="mono">{health?.profile ?? 'local'}</span>
             </div>
           </div>
 
-          <ResizeHandle side="left" label="Resize left sidebar" onDragDelta={handleDragLeft} />
+          {!showLeftDrawer && (
+            <ResizeHandle side="left" label="Resize left sidebar" onDragDelta={handleDragLeft} />
+          )}
         </aside>
       )}
 
@@ -622,10 +671,14 @@ export function HostAppShell(): React.JSX.Element {
             </div>
           )}
 
-          {bridge.lastError && (
+          {runtimeError && (
             <div className="host-banner-strip">
-              <span className="pill err">{bridge.lastError}</span>
-              <button type="button" className="btn ghost sm" onClick={bridge.clearError}>
+              <span className="pill err">{runtimeError}</span>
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => setRuntimeError(null)}
+              >
                 {t('common.dismiss')}
               </button>
             </div>
@@ -674,12 +727,32 @@ export function HostAppShell(): React.JSX.Element {
         initialCategory={settingsCategory}
         sections={assembly.settings_sections}
         principal={principal}
-        profile={bridge.health?.profile ?? 'local'}
+        profile={health?.profile ?? 'local'}
         onClose={() => setSettingsOpen(false)}
         onNavigateView={setActiveViewId}
         onNotify={showNotice}
         onRefreshAssembly={refreshAssembly}
       />
     </div>
+  );
+
+  return (
+    <>
+      {activeProviders.reduceRight<React.ReactNode>((acc, entry) => {
+        const Provider = entry.provider;
+        return (
+          <SlotEntryBoundary
+            key={`provider:${entry.pluginId}`}
+            entryId={`provider:${entry.pluginId}`}
+            onAbdicate={() => showNotice(`Plugin provider '${entry.pluginId}' was isolated.`)}
+            fallback={acc}
+          >
+            <Provider sdk={makeSdk(entry.pluginId)} hostRuntime={hostRuntime}>
+              {acc}
+            </Provider>
+          </SlotEntryBoundary>
+        );
+      }, shellContent)}
+    </>
   );
 }

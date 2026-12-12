@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { FolderOpen, RefreshCw } from 'lucide-react';
 
-import { apiClient } from '@/services/apiClient';
+import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 
+import type { SwitchWorkspaceRequest } from '@/generated/SwitchWorkspaceRequest';
 import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
 import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 
@@ -27,8 +28,7 @@ export function WorkspaceSwitcher({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    void apiClient
-      .getWorkspaceInfo()
+    void pluginFetch<WorkspaceInfoDto>(PLUGIN_IDS.DEV_WORKSPACE, '/workspace')
       .then((res) => {
         setInfo(res);
         setDraftPath(res.current_root);
@@ -41,7 +41,23 @@ export function WorkspaceSwitcher({
     if (!trimmed) return;
     setBusy(true);
     try {
-      const res = await apiClient.switchWorkspace({ path: trimmed });
+      const raw = await pluginFetch<{ current_root: string; recent_workspaces: string[] }>(
+        PLUGIN_IDS.DEV_WORKSPACE,
+        '/workspace/switch',
+        {
+          method: 'POST',
+          body: JSON.stringify({ path: trimmed } satisfies SwitchWorkspaceRequest),
+        },
+      );
+      const res: SwitchWorkspaceResponse = {
+        current_root: raw.current_root,
+        recent_workspaces: raw.recent_workspaces,
+        skills_count: 0,
+        workflows_count: 0,
+        rules_count: 0,
+        lsp_active: false,
+        lsp_language: null,
+      };
       setInfo({
         current_root: res.current_root,
         recent_workspaces: res.recent_workspaces,

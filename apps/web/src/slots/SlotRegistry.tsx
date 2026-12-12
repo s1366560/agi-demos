@@ -1,4 +1,11 @@
-import React, { createContext, useCallback, useContext, useState, useSyncExternalStore } from 'react';
+import React, {
+  Suspense,
+  createContext,
+  useCallback,
+  useContext,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 
 export type SlotMode = 'single' | 'list' | 'keyed' | 'chain' | 'hoc';
 
@@ -215,9 +222,11 @@ function IsolatedSlotEntry<P>({
 }): React.JSX.Element {
   return (
     <SlotEntryBoundary entryId={entry.id} onAbdicate={onAbdicate}>
-      <SlotRenderInvoker entry={entry} props={props} next={next}>
-        {children}
-      </SlotRenderInvoker>
+      <Suspense fallback={null}>
+        <SlotRenderInvoker entry={entry} props={props} next={next}>
+          {children}
+        </SlotRenderInvoker>
+      </Suspense>
     </SlotEntryBoundary>
   );
 }

@@ -24,7 +24,7 @@ import {
   type ActiveStreamToolCall,
   type PendingUserInput,
   type ResolvingApproval,
-} from '@/stores/sessionStreamHelpers';
+} from '@/plugins/agent-runtime/sessionStreamHelpers';
 
 export type { ActiveStreamState, ActiveStreamToolCall, PendingUserInput, ResolvingApproval };
 
@@ -88,7 +88,11 @@ function consumeMatchingPendingInput(
   const matchIdx = pendingList.findIndex((item) => {
     const t = item.text.trim();
     if (t && (t === fullText || t === firstText)) return true;
-    if (!t && item.attachmentIds.length > 0 && (hasImages || fullText === '' || firstText.startsWith('[Attachment '))) {
+    if (
+      !t &&
+      item.attachmentIds.length > 0 &&
+      (hasImages || fullText === '' || firstText.startsWith('[Attachment '))
+    ) {
       return true;
     }
     return false;

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import { apiClient } from '@/services/apiClient';
+import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 
 import type { ConfigureLlmProviderResponse } from '@/generated/ConfigureLlmProviderResponse';
 import type { LlmRouterStatusDto } from '@/generated/LlmRouterStatusDto';
@@ -32,8 +32,7 @@ export const useLlmStore = create<LlmStoreState>((set, get) => ({
   fetchStatus: async () => {
     if (inflightFetch) return inflightFetch;
     set({ loading: true });
-    inflightFetch = apiClient
-      .getLlmStatus()
+    inflightFetch = pluginFetch<LlmRouterStatusDto>(PLUGIN_IDS.LLM_ROUTER, '/status')
       .then((status) => {
         set({ status, loading: false, unavailable: false });
         return status;

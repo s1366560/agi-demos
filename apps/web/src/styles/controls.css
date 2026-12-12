@@ -1,0 +1,16 @@
+/* Labeled canonical pill toggle modifier (extends v2-components.css .toggle-switch) */
+
+.toggle-switch.toggle-switch-labeled {
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.toggle-switch.toggle-switch-labeled > .toggle-track {
+  flex-shrink: 0;
+}
+
+.toggle-switch.toggle-switch-labeled input:focus-visible + .toggle-track {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}

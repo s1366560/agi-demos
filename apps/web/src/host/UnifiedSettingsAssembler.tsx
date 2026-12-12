@@ -1,12 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Sliders } from 'lucide-react';
 
-import { clientPluginRegistry, createPluginUiSdk } from '@/host/PluginUiSdk';
+import {
+  clientPluginRegistry,
+  createPluginUiSdk,
+  type PluginUiSdk,
+} from '@/host/PluginUiSdk';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
 import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient } from '@/services/hostApiClient';
-import { SlotHost } from '@/slots/SlotRegistry';
+import { SlotEntryBoundary, SlotHost } from '@/slots/SlotRegistry';
 
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
@@ -39,6 +43,29 @@ export function UnifiedSettingsAssembler({
 }: UnifiedSettingsAssemblerProps): React.JSX.Element {
   const { t } = useI18n();
   const [filter, setFilter] = useState('');
+
+  const principalRef = useRef<PrincipalDto | null>(principal);
+  principalRef.current = principal;
+  const navigateRef = useRef(onNavigateView);
+  navigateRef.current = onNavigateView;
+  const notifyRef = useRef(onNotify);
+  notifyRef.current = onNotify;
+  const refreshRef = useRef(onRefreshAssembly);
+  refreshRef.current = onRefreshAssembly;
+  const sdkCacheRef = useRef<Map<string, PluginUiSdk>>(new Map());
+
+  const getSectionSdk = useCallback((pluginId: string): PluginUiSdk => {
+    const existing = sdkCacheRef.current.get(pluginId);
+    if (existing) return existing;
+    const created = createPluginUiSdk(pluginId, {
+      getPrincipal: () => principalRef.current,
+      navigate: (viewId) => navigateRef.current(viewId),
+      notify: (msg) => notifyRef.current(msg),
+      onSettingsUpdated: () => void refreshRef.current(),
+    });
+    sdkCacheRef.current.set(pluginId, created);
+    return created;
+  }, []);
 
   const visible = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -108,12 +135,7 @@ export function UnifiedSettingsAssembler({
         </div>
       ) : (
         visible.map((section) => {
-          const sdk = createPluginUiSdk(section.plugin_id, {
-            getPrincipal: () => principal,
-            navigate: onNavigateView,
-            notify: onNotify,
-            onSettingsUpdated: () => void onRefreshAssembly(),
-          });
+          const sdk = getSectionSdk(section.plugin_id);
 
           if (section.settings_asset_url) {
             return (
@@ -133,13 +155,33 @@ export function UnifiedSettingsAssembler({
             const SettingsViewComp = clientPluginRegistry.getSettingsView(fullSettingsViewId);
             if (SettingsViewComp) {
               return (
-                <SettingsViewComp
+                <SlotEntryBoundary
                   key={section.plugin_id}
-                  sdk={sdk}
-                  section={section}
-                  onSave={handleSave}
-                  onRefreshAssembly={onRefreshAssembly}
-                />
+                  entryId={`settings-view:${fullSettingsViewId}`}
+                  onAbdicate={() =>
+                    onNotify(`Settings view '${fullSettingsViewId}' encountered an error.`)
+                  }
+                  fallback={
+                    <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                      {t('shell.viewIsolated')}
+                    </div>
+                  }
+                >
+                  <Suspense
+                    fallback={
+                      <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                        {t('common.loading')}
+                      </div>
+                    }
+                  >
+                    <SettingsViewComp
+                      sdk={sdk}
+                      section={section}
+                      onSave={handleSave}
+                      onRefreshAssembly={onRefreshAssembly}
+                    />
+                  </Suspense>
+                </SlotEntryBoundary>
               );
             }
           }
@@ -159,7 +201,18 @@ export function UnifiedSettingsAssembler({
               value={section.value}
               onSave={handleSave}
               extraActions={
-                ExtraActionComp ? <ExtraActionComp sdk={sdk} value={section.value} /> : undefined
+                ExtraActionComp ? (
+                  <SlotEntryBoundary
+                    entryId={`settings-action:${section.plugin_id}`}
+                    onAbdicate={() =>
+                      onNotify(`Settings action for '${section.plugin_id}' was isolated.`)
+                    }
+                  >
+                    <Suspense fallback={null}>
+                      <ExtraActionComp sdk={sdk} value={section.value} />
+                    </Suspense>
+                  </SlotEntryBoundary>
+                ) : undefined
               }
             />
           );
