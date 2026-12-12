@@ -60,6 +60,7 @@ pub struct HarnessConfig {
     pub use_llm_compaction_summarizer: bool,
     pub concurrency_safe_tools: Vec<String>,
     pub default_workspace_root: Option<std::path::PathBuf>,
+    pub session_lease_ttl_ms: i64,
 }
 
 impl Default for HarnessConfig {
@@ -101,6 +102,7 @@ impl Default for HarnessConfig {
                 "runtime_inspect".into(),
             ],
             default_workspace_root: None,
+            session_lease_ttl_ms: 30_000,
         }
     }
 }

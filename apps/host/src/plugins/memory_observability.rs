@@ -1,13 +1,13 @@
-//! Zero-privilege `agistack.memory-graph` and `agistack.observability` plugins.
+//! Zero-privilege `agistack.memory-graph` plugin wired dynamically through
+//! [`TenantMemoryResolver`] for per-request multi-tenant PostgreSQL/SQLite memory & vector isolation.
 
 use std::sync::Arc;
 
 use agistack_contracts::CreateMemoryRequest;
 use agistack_core::model::Memory;
 use agistack_core::ports::{
-    CoreError, CoreResult, EmbeddingPort, GraphStore, MemoryRepository, ToolHost, VectorIndexPort,
+    EmbeddingPort, GraphStore, MemoryRepository, ToolHost, VectorIndexPort,
 };
-use agistack_core::tool_definition::ToolDefinition;
 use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_SESSION_DISTILL, TOPIC_TOOLS_CATALOG,
 };
@@ -18,202 +18,33 @@ use agistack_runtime::{
     PluginUiRenderer, PluginUiViewChrome, PluginUiViewSpec, PrincipalContext, RouteAuthMode,
     RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
-use agistack_tools_builtin::memory_tools;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use super::agent_runtime_auth::{normalize_tenant_id, validate_session_id};
+use super::memory_graph_tools::{
+    is_project_authorized, resolve_authorized_project_id, resolve_memory_tenant_id,
+    MemoryGraphToolHost,
+};
+use crate::storage_wiring::{StaticTenantMemoryResolver, TenantMemoryResolver};
 
 pub const MEMORY_PLUGIN_ID: &str = "agistack.memory-graph";
 
-fn is_project_authorized(principal: &PrincipalContext, project_id: &str) -> bool {
-    if principal.is_platform_superadmin() {
-        return true;
-    }
-    let caller_tenant = normalize_tenant_id(&principal.tenant_id);
-    let target = project_id.trim();
-    target == caller_tenant || target.starts_with(&format!("{caller_tenant}:"))
-}
-
-fn resolve_authorized_project_id(
-    principal: &PrincipalContext,
-    requested: Option<&str>,
-) -> Result<String, PluginHttpResponse> {
-    let caller_tenant = normalize_tenant_id(&principal.tenant_id);
-    let requested_clean = requested.map(str::trim).filter(|s| !s.is_empty());
-    if principal.is_platform_superadmin() {
-        return Ok(requested_clean.unwrap_or("default").to_string());
-    }
-    let Some(target) = requested_clean else {
-        return Ok(caller_tenant);
-    };
-    if is_project_authorized(principal, target) {
-        Ok(target.to_string())
-    } else {
-        Err(PluginHttpResponse::error(
-            403,
-            format!("cross-tenant access denied for project_id '{target}'"),
-        ))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Local ToolHost exposing memory_save, memory_search, graph_query, graph_upsert
-// strictly owned by `agistack.memory-graph`.
-// ---------------------------------------------------------------------------
-
-struct MemoryGraphToolHost {
-    project_id: String,
-    memories: Arc<dyn MemoryRepository>,
-    graph: Arc<dyn GraphStore>,
-    vectors: Option<Arc<dyn VectorIndexPort>>,
-    embedder: Option<Arc<dyn EmbeddingPort>>,
-}
-
-#[async_trait]
-impl ToolHost for MemoryGraphToolHost {
-    fn list_tools(&self) -> Vec<String> {
-        vec![
-            "memory_save".into(),
-            "memory_search".into(),
-            "graph_query".into(),
-            "graph_upsert".into(),
-        ]
-    }
-
-    fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
-        match name {
-            "memory_save" => Some(ToolDefinition::new(
-                "memory_save",
-                "Save a durable semantic memory into the current project.",
-                json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["title", "content"],
-                    "properties": {
-                        "title": { "type": "string", "minLength": 1 },
-                        "content": { "type": "string", "minLength": 1 },
-                        "tags": { "type": "array", "items": { "type": "string" } }
-                    }
-                }),
-            )),
-            "memory_search" => Some(ToolDefinition::new(
-                "memory_search",
-                "Search semantic memories in the current project.",
-                json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["query"],
-                    "properties": {
-                        "query": { "type": "string", "minLength": 1 },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 }
-                    }
-                }),
-            )),
-            "graph_query" => Some(ToolDefinition::new(
-                "graph_query",
-                "Search entities and traverse connected subgraphs in the project knowledge graph.",
-                json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["query"],
-                    "properties": {
-                        "query": { "type": "string", "minLength": 1 },
-                        "depth": { "type": "integer", "minimum": 0, "maximum": 3, "default": 1 },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 10 }
-                    }
-                }),
-            )),
-            "graph_upsert" => Some(ToolDefinition::new(
-                "graph_upsert",
-                "Upsert a directed entity relationship into the project knowledge graph.",
-                json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["source", "relation", "target"],
-                    "properties": {
-                        "source": { "type": "string", "minLength": 1 },
-                        "relation": { "type": "string", "minLength": 1 },
-                        "target": { "type": "string", "minLength": 1 },
-                        "source_type": { "type": "string" },
-                        "target_type": { "type": "string" },
-                        "fact": { "type": "string" }
-                    }
-                }),
-            )),
-            _ => None,
-        }
-    }
-
-    fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
-        match name {
-            "memory_search" | "graph_query" => {
-                agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
-            }
-            "memory_save" | "graph_upsert" => {
-                agistack_core::agent::tool_pipeline::ToolRiskMetadata::workspace_write()
-            }
-            _ => agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed(),
-        }
-    }
-
-    async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
-        match tool {
-            "memory_save" => {
-                memory_tools::tool_memory_save(
-                    &self.project_id,
-                    &self.memories,
-                    self.vectors.as_ref(),
-                    self.embedder.as_ref(),
-                    input_json,
-                )
-                .await
-            }
-            "memory_search" => {
-                memory_tools::tool_memory_search(
-                    &self.project_id,
-                    &self.memories,
-                    self.vectors.as_ref(),
-                    self.embedder.as_ref(),
-                    input_json,
-                )
-                .await
-            }
-            "graph_query" => {
-                memory_tools::tool_graph_query(&self.project_id, &self.graph, input_json).await
-            }
-            "graph_upsert" => {
-                memory_tools::tool_graph_upsert(&self.project_id, &self.graph, input_json).await
-            }
-            _ => Err(CoreError::Tool(format!(
-                "unknown memory/graph tool: {tool}"
-            ))),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 1. agistack.memory-graph
-// ---------------------------------------------------------------------------
-
 pub struct MemoryGraphPlugin {
-    memories: Arc<dyn MemoryRepository>,
+    memory_resolver: Arc<dyn TenantMemoryResolver>,
     graph: Arc<dyn GraphStore>,
-    vectors: Option<Arc<dyn VectorIndexPort>>,
     embedder: Option<Arc<dyn EmbeddingPort>>,
 }
 
 impl MemoryGraphPlugin {
-    pub fn new(
-        memories: Arc<dyn MemoryRepository>,
+    pub fn with_resolver(
+        memory_resolver: Arc<dyn TenantMemoryResolver>,
         graph: Arc<dyn GraphStore>,
-        vectors: Option<Arc<dyn VectorIndexPort>>,
         embedder: Option<Arc<dyn EmbeddingPort>>,
     ) -> Self {
         Self {
-            memories,
+            memory_resolver,
             graph,
-            vectors,
             embedder,
         }
     }
@@ -364,12 +195,11 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        // Advertise memory & graph tools on `tools.catalog`.
         let sample = MemoryGraphToolHost {
             project_id: "default".into(),
-            memories: Arc::clone(&self.memories),
+            memories: self.memory_resolver.memories_for_tenant("default"),
             graph: Arc::clone(&self.graph),
-            vectors: self.vectors.clone(),
+            vectors: self.memory_resolver.vectors_for_tenant("default"),
             embedder: self.embedder.clone(),
         };
         let defs: Vec<Value> = sample
@@ -408,25 +238,23 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
             }),
         )?;
 
-        // Handle each memory/graph tool with dynamic per-tenant project_id resolution.
+        // Handle each memory/graph tool with dynamic per-tenant resolution.
         for tool_name in [
             "memory_save",
             "memory_search",
             "graph_query",
             "graph_upsert",
         ] {
-            let memories = Arc::clone(&self.memories);
+            let resolver = Arc::clone(&self.memory_resolver);
             let graph = Arc::clone(&self.graph);
-            let vectors = self.vectors.clone();
             let embedder = self.embedder.clone();
             let host_c = host.clone();
             let tname = tool_name.to_string();
             host.events_handle(
                 tool_invoke_topic(tool_name),
                 Arc::new(move |env| {
-                    let mems = Arc::clone(&memories);
+                    let res = Arc::clone(&resolver);
                     let gr = Arc::clone(&graph);
-                    let vecs = vectors.clone();
                     let emb = embedder.clone();
                     let h = host_c.clone();
                     let name = tname.clone();
@@ -454,6 +282,9 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                                 }
                             }
                         }
+                        let tenant_id = normalize_tenant_id(
+                            project_id.split(':').next().unwrap_or(&project_id),
+                        );
                         let args = env
                             .payload
                             .get("arguments")
@@ -463,9 +294,9 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                             .map_err(|e| RuntimeError::Other(e.to_string()))?;
                         let th = MemoryGraphToolHost {
                             project_id,
-                            memories: mems,
+                            memories: res.memories_for_tenant(&tenant_id),
                             graph: gr,
-                            vectors: vecs,
+                            vectors: res.vectors_for_tenant(&tenant_id),
                             embedder: emb,
                         };
                         let output = th
@@ -479,12 +310,12 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
         }
 
         {
-            let mems = Arc::clone(&self.memories);
+            let resolver = Arc::clone(&self.memory_resolver);
             host.routes_register(
                 "GET",
                 "/memories",
                 route_handler(move |req| {
-                    let repo = Arc::clone(&mems);
+                    let res = Arc::clone(&resolver);
                     async move {
                         let project_id = match resolve_authorized_project_id(
                             &req.principal,
@@ -493,19 +324,21 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                             Ok(p) => p,
                             Err(resp) => return resp,
                         };
+                        let tenant_id = resolve_memory_tenant_id(&req.principal, &project_id);
+                        let repo = res.memories_for_tenant(&tenant_id);
                         let limit = req
                             .query_param("limit")
                             .and_then(|s| s.parse::<usize>().ok())
                             .unwrap_or(50)
                             .clamp(1, 500);
-                        let res = if let Some(q) =
+                        let query_res = if let Some(q) =
                             req.query_param("q").filter(|s| !s.trim().is_empty())
                         {
                             repo.search_by_project(&project_id, q, limit).await
                         } else {
                             repo.list_by_project(&project_id, limit, 0).await
                         };
-                        match res {
+                        match query_res {
                             Ok(items) => PluginHttpResponse::ok_json(&items),
                             Err(e) => PluginHttpResponse::error(500, e.to_string()),
                         }
@@ -514,15 +347,13 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
             )?;
         }
         {
-            let mems = Arc::clone(&self.memories);
-            let vecs = self.vectors.clone();
+            let resolver = Arc::clone(&self.memory_resolver);
             let emb = self.embedder.clone();
             host.routes_register(
                 "POST",
                 "/memories",
                 route_handler(move |req| {
-                    let repo = Arc::clone(&mems);
-                    let vectors = vecs.clone();
+                    let res = Arc::clone(&resolver);
                     let embedder = emb.clone();
                     async move {
                         let body: CreateMemoryRequest = match req.json_body() {
@@ -544,6 +375,9 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                                 Ok(p) => p,
                                 Err(resp) => return resp,
                             };
+                        let tenant_id = resolve_memory_tenant_id(&req.principal, &project_id);
+                        let repo = res.memories_for_tenant(&tenant_id);
+                        let vectors = res.vectors_for_tenant(&tenant_id);
                         let memory = Memory {
                             id: format!("mem-{}", uuid::Uuid::new_v4()),
                             project_id: project_id.clone(),
@@ -575,18 +409,24 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
             )?;
         }
         {
-            let mems = Arc::clone(&self.memories);
+            let resolver = Arc::clone(&self.memory_resolver);
             host.routes_register(
                 "DELETE",
                 "/memories/{id}",
                 route_handler(move |req| {
-                    let repo = Arc::clone(&mems);
+                    let res = Arc::clone(&resolver);
                     async move {
                         let id = req.param("id").unwrap_or("").trim();
                         if id.is_empty() {
                             return PluginHttpResponse::error(400, "memory id is required");
                         }
-                        let existing = match repo.find_by_id(id).await {
+                        let lookup_repo = if req.principal.is_platform_superadmin() {
+                            res.superadmin_memories()
+                        } else {
+                            let caller_tenant = normalize_tenant_id(&req.principal.tenant_id);
+                            res.memories_for_tenant(&caller_tenant)
+                        };
+                        let existing = match lookup_repo.find_by_id(id).await {
                             Ok(Some(m)) => m,
                             Ok(None) => {
                                 return PluginHttpResponse::error(
@@ -602,10 +442,18 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                                 format!("cross-tenant delete denied for memory '{id}'"),
                             );
                         }
-                        match repo.delete(id).await {
-                            Ok(deleted) => PluginHttpResponse::ok_json(
-                                &json!({ "id": id, "deleted": deleted }),
-                            ),
+                        let target_tenant =
+                            resolve_memory_tenant_id(&req.principal, &existing.project_id);
+                        let delete_repo = res.memories_for_tenant(&target_tenant);
+                        match delete_repo.delete(id).await {
+                            Ok(deleted) => {
+                                if let Some(vi) = res.vectors_for_tenant(&target_tenant) {
+                                    let _ = vi.remove(&existing.project_id, id).await;
+                                }
+                                PluginHttpResponse::ok_json(
+                                    &json!({ "id": id, "deleted": deleted }),
+                                )
+                            }
                             Err(e) => PluginHttpResponse::error(500, e.to_string()),
                         }
                     }
@@ -682,9 +530,8 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
 }
 
 pub struct MemoryGraphFactory {
-    memories: Arc<dyn MemoryRepository>,
+    memory_resolver: Arc<dyn TenantMemoryResolver>,
     graph: Arc<dyn GraphStore>,
-    vectors: Option<Arc<dyn VectorIndexPort>>,
     embedder: Option<Arc<dyn EmbeddingPort>>,
 }
 
@@ -696,11 +543,15 @@ impl MemoryGraphFactory {
         embedder: Option<Arc<dyn EmbeddingPort>>,
     ) -> Self {
         Self {
-            memories,
+            memory_resolver: Arc::new(StaticTenantMemoryResolver::new(memories, vectors)),
             graph,
-            vectors,
             embedder,
         }
+    }
+
+    pub fn with_memory_resolver(mut self, memory_resolver: Arc<dyn TenantMemoryResolver>) -> Self {
+        self.memory_resolver = memory_resolver;
+        self
     }
 }
 
@@ -709,10 +560,9 @@ impl PluginFactory for MemoryGraphFactory {
         MemoryGraphPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(MemoryGraphPlugin::new(
-            Arc::clone(&self.memories),
+        Arc::new(MemoryGraphPlugin::with_resolver(
+            Arc::clone(&self.memory_resolver),
             Arc::clone(&self.graph),
-            self.vectors.clone(),
             self.embedder.clone(),
         ))
     }

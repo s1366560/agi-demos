@@ -40,7 +40,7 @@ use crate::runtime::step_hooks::{
 use crate::runtime::subagent_storage::WeakHarnessSubagentRunner;
 use crate::runtime::HarnessRuntime;
 use crate::runtime_types::{HarnessEvent, SystemClock};
-use crate::session_ops::{normalize_tenant_id, TenantScopedPersistence};
+use crate::session_ops::normalize_tenant_id;
 use crate::subagent_tools::{CoordinationTools, SubagentRunnerPort};
 
 pub(crate) struct TurnInput<'a> {
@@ -62,6 +62,7 @@ pub(crate) struct FlushBroadcast<'a> {
     pub already_broadcasted: usize,
     pub expected_tenant: Option<&'a str>,
     pub broadcast_tenant: Option<&'a str>,
+    pub persistence: Option<&'a dyn SessionPersistencePort>,
 }
 
 struct FirstSurfaceInit<'a> {
@@ -112,13 +113,11 @@ impl HarnessRuntime {
             .clone()
             .unwrap_or_else(|| "default".to_string());
         let tool_principal = session_tool_principal(&session_tenant_id, session_id);
-        let turn_persistence: Arc<dyn SessionPersistencePort> = match verified_tenant.as_deref() {
-            Some(tenant) => Arc::new(TenantScopedPersistence::new(
-                Arc::clone(&self.persistence),
-                tenant,
-            )),
-            None => Arc::clone(&self.persistence),
-        };
+        let (turn_lease, turn_persistence) = self
+            .acquire_turn_lease_and_persistence(session_id, verified_tenant.as_deref())
+            .await?;
+        let outcome: CoreResult<(CoreResult<LoopTurnResult>, bool)> = async {
+            let turn_spill = self.spill_for_tenant(&session_tenant_id)?;
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let preset = preset_id
             .and_then(|id| self.presets().get(id))
@@ -189,17 +188,18 @@ impl HarnessRuntime {
             let cloned = item.clone();
             if let Err(err) = enqueue_session_input(&mut session, item.target, item.input, now_ms) {
                 pending_requeue.record(usize::MAX, cloned);
-                for rem in pre_iter {
+                for rem in pre_iter.by_ref() {
                     pending_requeue.record(usize::MAX, rem);
                 }
-                return Err(err);
+                Err(err)?;
+            } else {
+                let threshold = session.events().len();
+                pending_lane_marks.record(threshold, item.target, item.seq);
+                if let Some(key) = item.durable_key {
+                    pending_durable_acks.record(threshold, key);
+                }
+                pending_requeue.record(threshold, cloned);
             }
-            let threshold = session.events().len();
-            pending_lane_marks.record(threshold, item.target, item.seq);
-            if let Some(key) = item.durable_key {
-                pending_durable_acks.record(threshold, key);
-            }
-            pending_requeue.record(threshold, cloned);
         }
 
         if enqueue_user_prompt {
@@ -270,7 +270,7 @@ impl HarnessRuntime {
             event_bus: self.event_bus.clone(),
             persistence: Arc::clone(&self.persistence),
             pipeline: Arc::clone(&self.pipeline),
-            spill: self.spill.clone(),
+            spill: turn_spill.clone(),
             ptc: self.ptc.clone(),
             fs_observations: self.fs_observations.clone(),
             coordination: Arc::clone(&coordination),
@@ -322,7 +322,7 @@ impl HarnessRuntime {
             meter: Arc::clone(&slot.token_meter)
                 as Arc<dyn agistack_core::agent::compaction_seam::TokenMeterPort>,
             summarizer,
-            spills: self.spill.clone(),
+            spills: turn_spill.clone(),
             image_authority,
             provider: header.provider.clone(),
             model: header.model.clone(),
@@ -370,7 +370,7 @@ impl HarnessRuntime {
             model: current_model.as_ref(),
             tools: host_slot.as_ref(),
             pipeline: self.pipeline.as_ref(),
-            spill: self.spill.as_deref(),
+            spill: turn_spill.as_deref(),
             hooks: &hook,
             clock: &SystemClock,
             supervisor: current_supervisor.as_deref(),
@@ -444,6 +444,7 @@ impl HarnessRuntime {
                         already_broadcasted,
                         expected_tenant: verified_tenant.as_deref(),
                         broadcast_tenant: broadcast_tenant.as_deref(),
+                        persistence: Some(turn_persistence.as_ref()),
                     },
                 )
                 .await
@@ -458,17 +459,18 @@ impl HarnessRuntime {
                     self.ack_durable_inbox_keys(&ready_keys).await;
                     let ready_lanes = pending_lane_marks.take_ready(committed);
                     slot.mark_lanes_flushed(active_tenant, &ready_lanes);
-                    return Err(err);
+                    Err(err)?;
+                } else {
+                    if !stragglers.is_empty() {
+                        slot.inbox.requeue_front(stragglers);
+                    }
+                    tracing::warn!(
+                        session_id = %session_id,
+                        error = %err,
+                        "post-turn straggler flush failed after turn commit; requeued stragglers"
+                    );
+                    break;
                 }
-                if !stragglers.is_empty() {
-                    slot.inbox.requeue_front(stragglers);
-                }
-                tracing::warn!(
-                    session_id = %session_id,
-                    error = %err,
-                    "post-turn straggler flush failed after turn commit; requeued stragglers"
-                );
-                break;
             }
             persisted_len = session.events().len();
             broadcasted_len.store(persisted_len, Ordering::SeqCst);
@@ -488,6 +490,12 @@ impl HarnessRuntime {
 
         requeue_guard.disarm();
         Ok((turn_res, post_turn_next_step))
+        }
+        .await;
+        if let Some(guard) = turn_lease {
+            guard.release().await;
+        }
+        outcome
     }
 
     async fn close_stale_compaction_if_open(
@@ -721,14 +729,15 @@ impl HarnessRuntime {
         ctx: FlushBroadcast<'_>,
     ) -> CoreResult<()> {
         let events = session.events();
+        let target_persistence = ctx.persistence.unwrap_or(self.persistence.as_ref());
         if ctx.already_persisted < events.len() {
             let delta = &events[ctx.already_persisted..];
             if let Some(expected) = ctx.expected_tenant {
-                self.persistence
+                target_persistence
                     .append_events_for_tenant(ctx.session_id, expected, delta)
                     .await?;
             } else {
-                self.persistence
+                target_persistence
                     .append_events(ctx.session_id, delta)
                     .await?;
             }

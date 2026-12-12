@@ -11,6 +11,7 @@ pub mod plan;
 pub mod projections;
 pub mod ptc;
 pub mod session;
+pub mod session_lease;
 mod session_types;
 pub mod spill;
 pub mod spill_projection;
@@ -57,6 +58,7 @@ pub use session::{
     SessionSeq, SessionSurface, StopReason, SubagentCatalogEntry, SurfaceOp, TeamTaskSnapshot,
     TeamTaskStatus, TokenUsage, ToolCallSpec, ToolErrorInfo, TurnEndReason,
 };
+pub use session_lease::{SessionLeasePort, SessionLeaseToken};
 pub use spill::{
     spill_find, spill_grep_lines, spill_if_needed, spill_read, spill_read_lines,
     validate_spill_key, SpillLineMatch, SpillLinePage, SpillMatch, SpillPage, SpillSearch,

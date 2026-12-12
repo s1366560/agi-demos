@@ -24,6 +24,19 @@ pub trait SpillStorePort: Send + Sync {
     /// ID may succeed only for the exact same bytes in the same session.
     async fn save(&self, session_id: &str, spill_id: &str, content: &str) -> CoreResult<()>;
     async fn load(&self, session_id: &str, spill_id: &str) -> CoreResult<Option<Arc<str>>>;
+
+    /// Optionally return a tenant-scoped view of this spill store for multi-tenant
+    /// Cloud deployments (e.g. `S3SpillStore` binding a per-tenant object key namespace).
+    /// Returns `Ok(None)` for single-tenant stores so callers fall back to `self`.
+    fn scoped_for_tenant(&self, _tenant_id: &str) -> CoreResult<Option<Arc<dyn SpillStorePort>>> {
+        Ok(None)
+    }
+
+    /// Delete all persisted spill blobs belonging to `session_id` in this store's
+    /// active namespace, returning the number of removed objects/rows.
+    async fn delete_session_spills(&self, _session_id: &str) -> CoreResult<usize> {
+        Ok(0)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

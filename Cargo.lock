@@ -61,6 +61,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "image",
+ "rustls 0.23.48",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -140,6 +141,7 @@ dependencies = [
  "agistack-core",
  "agistack-mcp",
  "async-trait",
+ "rustls 0.23.48",
  "serde_json",
  "tokio",
 ]
@@ -235,6 +237,7 @@ dependencies = [
  "agistack-schedule",
  "agistack-storage-graph",
  "agistack-storage-pg",
+ "agistack-storage-s3",
  "agistack-storage-sqlite",
  "agistack-tools-builtin",
  "agistack-vault-auth",
@@ -243,6 +246,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures",
+ "rustls 0.23.48",
  "serde",
  "serde_json",
  "tempfile",
@@ -305,6 +309,7 @@ version = "0.2.0"
 dependencies = [
  "futures",
  "reqwest",
+ "rustls 0.23.48",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -370,6 +375,7 @@ dependencies = [
  "async-trait",
  "bollard",
  "futures",
+ "serde",
  "tempfile",
  "tokio",
 ]
@@ -434,6 +440,7 @@ dependencies = [
  "async-trait",
  "futures",
  "neo4rs",
+ "rustls 0.23.48",
  "tokio",
 ]
 
@@ -443,12 +450,14 @@ version = "0.2.0"
 dependencies = [
  "agistack-core",
  "async-trait",
+ "chrono",
  "serde",
  "serde_json",
  "sqlx",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -461,8 +470,14 @@ dependencies = [
  "aws-credential-types",
  "aws-sdk-s3",
  "aws-smithy-types",
+ "chrono",
  "futures",
+ "hex",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
  "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

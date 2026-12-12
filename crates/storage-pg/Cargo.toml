@@ -9,9 +9,13 @@ rust-version.workspace = true
 [dependencies]
 agistack-core = { path = "../core" }
 async-trait.workspace = true
+chrono = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "json", "migrate", "macros", "chrono"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

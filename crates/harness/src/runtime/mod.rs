@@ -14,6 +14,7 @@ pub mod actor_registry;
 pub mod approval_broker;
 pub mod dispatch;
 pub mod durable_inbox;
+pub mod lease_fence;
 pub mod prompt_assembler;
 mod session_delete;
 pub mod snapshot;
@@ -34,6 +35,7 @@ use agistack_core::agent::doom_loop::SupervisorPort;
 use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_core::agent::ptc::PtcRuntimePort;
 use agistack_core::agent::session::{EpochHeader, SessionHeader, SessionPersistencePort};
+use agistack_core::agent::session_lease::SessionLeasePort;
 use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::subagent::SubagentProvider;
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
@@ -64,6 +66,8 @@ pub struct HarnessRuntime {
     pub(crate) config: HarnessConfig,
     pub(crate) default_workspace_root: RwLock<Option<PathBuf>>,
     pub(crate) persistence: Arc<dyn SessionPersistencePort>,
+    pub(crate) session_leases: Option<Arc<dyn SessionLeasePort>>,
+    pub(crate) lease_owner_id: String,
     pub(crate) projection_checkpoints: Option<Arc<dyn ProjectionCheckpointPort>>,
     pub(crate) durable_inbox: Option<Arc<dyn durable_inbox::DurableInboxPort>>,
     model: Arc<Volatile<Arc<dyn SurfaceModelPort>>>,
@@ -143,6 +147,8 @@ impl HarnessRuntime {
             config,
             default_workspace_root,
             persistence,
+            session_leases: None,
+            lease_owner_id: format!("host-{}", uuid::Uuid::new_v4().simple()),
             projection_checkpoints: None,
             durable_inbox: None,
             model: Arc::new(Volatile::new(model)),
@@ -226,6 +232,22 @@ impl HarnessRuntime {
     /// `slot.lock`.
     pub fn with_durable_inbox(mut self, store: Arc<dyn durable_inbox::DurableInboxPort>) -> Self {
         self.durable_inbox = Some(store);
+        self
+    }
+
+    /// Attach an optional distributed [`SessionLeasePort`] (e.g. Cloud PostgreSQL)
+    /// to fence multi-instance turns and inbox flushes with epoch leases.
+    pub fn with_session_leases(mut self, port: Arc<dyn SessionLeasePort>) -> Self {
+        self.session_leases = Some(port);
+        self
+    }
+
+    /// Override the host lease owner identity prefix used for distributed leases.
+    pub fn with_lease_owner_id(mut self, owner_id: impl Into<String>) -> Self {
+        let trimmed = owner_id.into();
+        if !trimmed.trim().is_empty() {
+            self.lease_owner_id = trimmed.trim().to_string();
+        }
         self
     }
 

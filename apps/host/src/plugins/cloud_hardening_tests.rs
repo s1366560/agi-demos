@@ -60,9 +60,9 @@ async fn call_plugin_json(
 
 #[test]
 fn cloud_profile_yaml_excludes_dev_workspace_and_includes_mcp() {
-    let cloud = load_runtime_profile(HostProfile::Cloud);
-    let desktop = load_runtime_profile(HostProfile::Desktop);
-    let headless = load_runtime_profile(HostProfile::Headless);
+    let cloud = load_runtime_profile(HostProfile::Cloud).unwrap();
+    let desktop = load_runtime_profile(HostProfile::Desktop).unwrap();
+    let headless = load_runtime_profile(HostProfile::Headless).unwrap();
 
     assert!(!cloud.plugins.iter().any(|p| p == DEV_WORKSPACE_PLUGIN_ID));
     assert!(!cloud.plugins.iter().any(|p| p == "agistack.plugin-tools"));
@@ -81,7 +81,6 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
     use agistack_harness::{HarnessConfig, HarnessRuntime};
     use agistack_llm::ModelsDevRegistry;
     use agistack_storage_sqlite::SqliteStore;
-    use agistack_tools_builtin::DEFAULT_DOCKER_SANDBOX_IMAGE;
 
     use crate::mock_model::LocalEchoModel;
     use crate::plugins::{register_all_packaged_plugins, PackagedPluginsInput};
@@ -128,6 +127,7 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
             models_registry: Arc::new(ModelsDevRegistry::new(None, None)),
             ptc_runtime: ptc,
             memories: Arc::new(sqlite.memories()),
+            memory_resolver: None,
             graph: Arc::new(sqlite.graph()),
             vectors: None,
             embedder: None,
@@ -138,16 +138,18 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
             default_model: "echo".to_string(),
             default_base_url: String::new(),
             default_permission_preset: "full_access".to_string(),
-            default_sandbox_backend: "local".to_string(),
+            default_sandbox_backend: "docker".to_string(),
             default_sandbox_mode: SandboxMode::WorkspaceWrite,
             default_allow_network: false,
             default_timeout_ms: 30_000,
-            default_docker_image: DEFAULT_DOCKER_SANDBOX_IMAGE.to_string(),
+            default_docker_image: "agistack/execd:latest".to_string(),
+            enforce_docker_sandbox: true,
+            docker_hardening: agistack_sandbox_docker::DockerHardeningPolicy::default(),
             initial_recent_workspaces: vec![],
         },
     );
 
-    let cloud_cfg = load_runtime_profile(HostProfile::Cloud);
+    let cloud_cfg = load_runtime_profile(HostProfile::Cloud).unwrap();
     pm.bootstrap_all(&cloud_cfg.plugins).await;
 
     let assembly = pm.ui_assembly().await;
@@ -196,7 +198,7 @@ async fn cloud_profile_blocks_dev_workspace_bootstrap_patch_and_runtime_toggle()
     );
     pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(ws.clone(), vec![])));
 
-    let cloud_cfg = load_runtime_profile(HostProfile::Cloud);
+    let cloud_cfg = load_runtime_profile(HostProfile::Cloud).unwrap();
     pm.bootstrap_all(&cloud_cfg.plugins).await;
 
     assert!(
@@ -504,4 +506,142 @@ async fn desktop_post_terminals_validates_cwd_before_spawning_pty() {
 
     kernel.dispose().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn cloud_profile_enforces_docker_only_workspace_schema_and_rejects_local_downgrade() {
+    use agistack_core::SandboxMode;
+    use agistack_sandbox_docker::DockerHardeningPolicy;
+
+    use crate::plugins::tools_workspace::{WorkspaceToolsFactory, TOOLS_PLUGIN_ID};
+
+    let dir = std::env::temp_dir().join(format!("agistack-cloud-dkr-{}", uuid::Uuid::new_v4()));
+    let ws = dir.join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let cloud_cfg = load_runtime_profile(HostProfile::Cloud).unwrap();
+    let hardening = DockerHardeningPolicy {
+        cap_drop: cloud_cfg.sandbox.cap_drop.clone(),
+        no_new_privileges: cloud_cfg.sandbox.no_new_privileges,
+        pids_limit: cloud_cfg.sandbox.pids_limit,
+        bind_loopback_only: cloud_cfg.sandbox.bind_loopback_only,
+    };
+
+    let kernel = HostKernel::new("cloud");
+    let pm = PluginManager::new(
+        "cloud",
+        &dir,
+        kernel.clone(),
+        Arc::new(WasmtimePtcRuntime::new()),
+    );
+    let factory = WorkspaceToolsFactory::new(
+        ws.clone(),
+        "docker".into(),
+        SandboxMode::WorkspaceWrite,
+        false,
+        cloud_cfg.sandbox.timeout_ms,
+        cloud_cfg
+            .sandbox
+            .default_image
+            .clone()
+            .unwrap_or_else(|| "agistack/execd:latest".into()),
+    )
+    .with_enforce_docker(true)
+    .with_docker_hardening(hardening);
+    pm.register_native_plugin(Arc::new(factory));
+    pm.bootstrap_all(&[TOOLS_PLUGIN_ID.to_string()]).await;
+
+    // Attempting to downgrade backend to "local" via plugin config MUST fail schema validation.
+    let err = pm
+        .update_plugin_config(TOOLS_PLUGIN_ID, json!({ "backend": "local" }))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("local")
+            || err.to_string().contains("enum")
+            || err.to_string().contains("backend"),
+        "expected schema rejection for local backend in cloud, got: {err}"
+    );
+
+    // Empty docker_image is also rejected by schema minLength: 1.
+    assert!(
+        pm.update_plugin_config(
+            TOOLS_PLUGIN_ID,
+            json!({ "backend": "docker", "docker_image": "" })
+        )
+        .await
+        .is_err(),
+        "empty docker_image must be rejected by minLength: 1 schema"
+    );
+
+    // Status route exposes enforced docker image and hardening parameters from profiles/cloud.yaml.
+    let (st, status) = call_plugin_json(&kernel, TOOLS_PLUGIN_ID, "GET", "/status", None).await;
+    assert_eq!(st, 200);
+    assert_eq!(status["sandbox_backend"], "docker");
+    assert_eq!(status["enforced_backend"], "docker");
+    assert_eq!(status["docker_image"], "agistack/execd:latest");
+    assert_eq!(status["docker_hardening"]["cap_drop"], json!(["ALL"]));
+    assert_eq!(status["docker_hardening"]["no_new_privileges"], json!(true));
+    assert_eq!(status["docker_hardening"]["pids_limit"], json!(512));
+    assert_eq!(
+        status["docker_hardening"]["bind_loopback_only"],
+        json!(true)
+    );
+
+    kernel.dispose().await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // G1-POLISH-1: Even when profile.patch.yaml is tampered on disk with backend: local and
+    // docker_image: "", Cloud activate() clamps and syncs SettingsRegistry so GET /config
+    // reports backend: "docker" & default image and re-submitting fetched config succeeds!
+    let tamper_dir =
+        std::env::temp_dir().join(format!("agistack-cloud-tamper-{}", uuid::Uuid::new_v4()));
+    let tamper_ws = tamper_dir.join("workspace");
+    let patch_dir = tamper_dir.join("profiles").join("cloud");
+    std::fs::create_dir_all(&tamper_ws).unwrap();
+    std::fs::create_dir_all(&patch_dir).unwrap();
+    std::fs::write(
+        patch_dir.join("profile.patch.yaml"),
+        "plugins:\n  agistack.tools-workspace:\n    enabled: true\n    config:\n      backend: local\n      docker_image: \"\"\n      sandbox_mode: workspace_write\n      allow_network: false\n      timeout_ms: 30000\n",
+    )
+    .unwrap();
+
+    let tamper_kernel = HostKernel::new("cloud");
+    let tamper_pm = PluginManager::new(
+        "cloud",
+        &tamper_dir,
+        tamper_kernel.clone(),
+        Arc::new(WasmtimePtcRuntime::new()),
+    );
+    let tamper_factory = WorkspaceToolsFactory::new(
+        tamper_ws,
+        "docker".into(),
+        SandboxMode::WorkspaceWrite,
+        false,
+        cloud_cfg.sandbox.timeout_ms,
+        "agistack/execd:latest".into(),
+    )
+    .with_enforce_docker(true);
+    tamper_pm.register_native_plugin(Arc::new(tamper_factory));
+    tamper_pm
+        .bootstrap_all(&[TOOLS_PLUGIN_ID.to_string()])
+        .await;
+
+    let live_cfg = tamper_pm
+        .get_plugin_config(TOOLS_PLUGIN_ID)
+        .await
+        .expect("get_plugin_config");
+    assert_eq!(
+        live_cfg["backend"], "docker",
+        "GET /config must never report 'local' in Cloud even after tampered profile.patch.yaml"
+    );
+    assert_eq!(live_cfg["docker_image"], "agistack/execd:latest");
+    // Re-submitting the fetched config succeeds without schema error.
+    tamper_pm
+        .update_plugin_config(TOOLS_PLUGIN_ID, live_cfg)
+        .await
+        .expect("re-submitting sanitized Cloud config must succeed");
+
+    tamper_kernel.dispose().await;
+    let _ = std::fs::remove_dir_all(&tamper_dir);
 }

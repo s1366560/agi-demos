@@ -149,6 +149,13 @@ impl Drop for BridgeWsClient {
     }
 }
 
+fn ensure_rustls_crypto_provider() {
+    // `rustls` 0.23.48 deprecated `ring::default_provider` solely for lacking PQ KX;
+    // `ring` is the shared non-AWS TLS provider used by tokio-tungstenite.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 /// Open the WebSocket and present the bearer token during the handshake.
 async fn establish(url: &str, token: &str) -> CoreResult<Ws> {
     let mut request = url
@@ -161,6 +168,7 @@ async fn establish(url: &str, token: &str) -> CoreResult<Ws> {
         tokio_tungstenite::tungstenite::http::header::AUTHORIZATION,
         auth,
     );
+    ensure_rustls_crypto_provider();
     let (ws, _response) = connect_async(request)
         .await
         .map_err(|e| tool_err(format!("browser bridge connect failed: {e}")))?;
@@ -277,5 +285,58 @@ fn fail_waiters(shared: &Arc<Shared>, reason: &str) {
         .collect();
     for waiter in waiters {
         let _ = waiter.send(Err(reason.to_string()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn browser_ws_rustls_crypto_provider_install_is_idempotent_and_builds_client_config() {
+        ensure_rustls_crypto_provider();
+        ensure_rustls_crypto_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        let _cfg = rustls::ClientConfig::builder()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+    }
+
+    #[tokio::test]
+    async fn bridge_ws_client_wss_connect_fails_cleanly_without_crypto_provider_panic() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let mut saw_tls_client_hello = false;
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 64];
+                if let Ok(Ok(n)) =
+                    tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await
+                {
+                    saw_tls_client_hello = n > 0 && buf[0] == 0x16;
+                }
+                let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+                let _ = stream.shutdown().await;
+            }
+            saw_tls_client_hello
+        });
+
+        let url = format!("wss://{addr}/api/v1/browser-bridge/ws");
+        let err = match BridgeWsClient::connect(&url, "test-token").await {
+            Ok(_) => panic!("expected wss connect against non-TLS peer to fail"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, CoreError::Tool(ref msg) if msg.contains("browser bridge connect failed")),
+            "expected CoreError::Tool connect failure, got {err:?}"
+        );
+        let saw_tls_client_hello = srv.await.unwrap();
+        assert!(
+            saw_tls_client_hello,
+            "expected BridgeWsClient::connect to initiate a real TLS ClientHello on the wire"
+        );
     }
 }

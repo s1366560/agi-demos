@@ -22,8 +22,14 @@ async-trait.workspace = true
 aws-sdk-s3 = "1"
 aws-credential-types = "1"
 aws-smithy-types = "1"
+chrono = "0.4"
+hex = "0.4"
+sha2.workspace = true
+tracing.workspace = true
+url = "2"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 agistack-adapters-mem = { path = "../adapters-mem" }
 futures.workspace = true
+hmac = "0.12"

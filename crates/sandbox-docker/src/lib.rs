@@ -17,6 +17,7 @@
 //! returns containers this layer owns, never unrelated host containers.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr};
 
 use async_trait::async_trait;
 use bollard::container::{
@@ -31,6 +32,7 @@ use bollard::models::{
 use bollard::volume::{CreateVolumeOptions, RemoveVolumeOptions};
 use bollard::Docker;
 use futures::StreamExt;
+use serde::{Deserialize, Serialize};
 
 use agistack_core::ports::{
     ContainerRuntime, ContainerSpec, ContainerState, ContainerStatus, CoreError, CoreResult,
@@ -48,11 +50,44 @@ pub use ephemeral::{
 pub(crate) const MANAGED_LABEL: &str = "agistack.managed";
 pub(crate) const MANAGED_VALUE: &str = "true";
 
+/// Configurable Docker container hardening policy derived from `profiles/*.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DockerHardeningPolicy {
+    pub cap_drop: Vec<String>,
+    pub no_new_privileges: bool,
+    pub pids_limit: i64,
+    pub bind_loopback_only: bool,
+}
+
+impl Default for DockerHardeningPolicy {
+    fn default() -> Self {
+        Self {
+            cap_drop: vec!["ALL".to_string()],
+            no_new_privileges: true,
+            pids_limit: DEFAULT_PIDS_LIMIT,
+            bind_loopback_only: true,
+        }
+    }
+}
+
+impl DockerHardeningPolicy {
+    pub fn validate(&self) -> CoreResult<()> {
+        if !(16..=65_536).contains(&self.pids_limit) {
+            return Err(CoreError::Container(format!(
+                "docker pids_limit {} out of bounds (expected 16..=65536)",
+                self.pids_limit
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// [`ContainerRuntime`] backed by a live Docker daemon via `bollard`.
 #[derive(Clone)]
 pub struct DockerContainerRuntime {
     pub(crate) docker: Docker,
     pub(crate) image_pull_policy: ImagePullPolicy,
+    pub(crate) hardening: DockerHardeningPolicy,
 }
 
 /// Server-only image acquisition policy for the Docker sandbox adapter.
@@ -133,7 +168,17 @@ impl DockerContainerRuntime {
         Ok(Self {
             docker,
             image_pull_policy,
+            hardening: DockerHardeningPolicy::default(),
         })
+    }
+
+    pub fn with_hardening(mut self, hardening: DockerHardeningPolicy) -> Self {
+        self.hardening = hardening;
+        self
+    }
+
+    pub fn hardening(&self) -> &DockerHardeningPolicy {
+        &self.hardening
     }
 
     /// Probe whether an image is already known to the daemon.
@@ -200,17 +245,42 @@ impl DockerContainerRuntime {
     }
 }
 
-const DEFAULT_PIDS_LIMIT: i64 = 512;
+pub const DEFAULT_PIDS_LIMIT: i64 = 512;
 const DEFAULT_HOST_BIND_IP: &str = "127.0.0.1";
 
-/// Build a hardened Docker container configuration from a portable [`ContainerSpec`].
-///
-/// Enforces:
-/// - `127.0.0.1` default host port binding (never `0.0.0.0` unless explicitly requested),
-/// - `cap_drop = ["ALL"]`,
-/// - `security_opt` always includes `no-new-privileges:true`,
-/// - `pids_limit = 512` to bound fork bombs.
-pub(crate) fn build_container_config(spec: &ContainerSpec) -> Config<String> {
+fn normalize_loopback_bind_ip(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(DEFAULT_HOST_BIND_IP.to_string());
+    }
+    let ip: IpAddr = if let Some(inner) = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        // Brackets are valid strictly for a single IPv6 literal such as "[::1]".
+        IpAddr::V6(inner.parse::<Ipv6Addr>().ok()?)
+    } else {
+        trimmed.parse::<IpAddr>().ok()?
+    };
+    ip.is_loopback().then(|| ip.to_string())
+}
+
+/// Build a hardened Docker container configuration from a portable [`ContainerSpec`]
+/// using [`DockerHardeningPolicy::default`].
+pub fn build_container_config(spec: &ContainerSpec) -> CoreResult<Config<String>> {
+    build_container_config_with_policy(spec, &DockerHardeningPolicy::default())
+}
+
+/// Build a hardened Docker container configuration enforcing an explicit [`DockerHardeningPolicy`]:
+/// - rejects non-loopback host port bindings (`0.0.0.0`, `::`, public IPs, hostnames, malformed brackets)
+///   when `bind_loopback_only` is true, and emits canonical numeric loopback IPs,
+/// - applies configured `cap_drop`, `no-new-privileges:true`, and `pids_limit`.
+pub fn build_container_config_with_policy(
+    spec: &ContainerSpec,
+    policy: &DockerHardeningPolicy,
+) -> CoreResult<Config<String>> {
+    policy.validate()?;
+
     let mut labels: HashMap<String, String> = spec
         .labels
         .iter()
@@ -223,17 +293,27 @@ pub(crate) fn build_container_config(spec: &ContainerSpec) -> Config<String> {
     let mut exposed_ports: HashMap<String, HashMap<(), ()>> = HashMap::new();
     let mut port_bindings: HashMap<String, Option<Vec<DockerPortBinding>>> = HashMap::new();
     for binding in &spec.ports {
+        let raw_ip = binding
+            .host_ip
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_HOST_BIND_IP);
+        let final_host_ip = if policy.bind_loopback_only {
+            normalize_loopback_bind_ip(raw_ip).ok_or_else(|| {
+                CoreError::Container(format!(
+                    "non-loopback container port binding '{raw_ip}' is rejected by bind_loopback_only policy"
+                ))
+            })?
+        } else {
+            raw_ip.to_string()
+        };
         let key = format!("{}/tcp", binding.container_port);
         exposed_ports.insert(key.clone(), HashMap::new());
         port_bindings.insert(
             key,
             Some(vec![DockerPortBinding {
-                host_ip: Some(
-                    binding
-                        .host_ip
-                        .clone()
-                        .unwrap_or_else(|| DEFAULT_HOST_BIND_IP.to_string()),
-                ),
+                host_ip: Some(final_host_ip),
                 host_port: Some(binding.host_port.to_string()),
             }]),
         );
@@ -250,10 +330,15 @@ pub(crate) fn build_container_config(spec: &ContainerSpec) -> Config<String> {
         })
         .collect();
 
-    let mut security_opt = vec!["no-new-privileges:true".to_string()];
+    let mut security_opt = Vec::new();
+    if policy.no_new_privileges {
+        security_opt.push("no-new-privileges:true".to_string());
+    }
     if let Some(profile) = &spec.seccomp_profile {
         security_opt.push(format!("seccomp={profile}"));
     }
+
+    let cap_drop = (!policy.cap_drop.is_empty()).then(|| policy.cap_drop.clone());
 
     let host_config = Some(HostConfig {
         port_bindings: if port_bindings.is_empty() {
@@ -267,13 +352,17 @@ pub(crate) fn build_container_config(spec: &ContainerSpec) -> Config<String> {
             Some(mounts)
         },
         shm_size: spec.shm_size_bytes,
-        cap_drop: Some(vec!["ALL".to_string()]),
-        security_opt: Some(security_opt),
-        pids_limit: Some(DEFAULT_PIDS_LIMIT),
+        cap_drop,
+        security_opt: if security_opt.is_empty() {
+            None
+        } else {
+            Some(security_opt)
+        },
+        pids_limit: Some(policy.pids_limit),
         ..Default::default()
     });
 
-    Config {
+    Ok(Config {
         image: Some(spec.image.clone()),
         cmd: spec.cmd.clone(),
         env: if env.is_empty() { None } else { Some(env) },
@@ -285,18 +374,17 @@ pub(crate) fn build_container_config(spec: &ContainerSpec) -> Config<String> {
         },
         host_config,
         ..Default::default()
-    }
+    })
 }
 
 #[async_trait]
 impl ContainerRuntime for DockerContainerRuntime {
     async fn create(&self, spec: &ContainerSpec) -> CoreResult<String> {
+        let config = build_container_config_with_policy(spec, &self.hardening)?;
         self.ensure_image(&spec.image).await?;
         for mount in &spec.named_volumes {
             self.ensure_named_volume(mount).await?;
         }
-
-        let config = build_container_config(spec);
 
         let resp = self
             .docker
@@ -503,7 +591,7 @@ mod tests {
             shm_size_bytes: None,
             seccomp_profile: None,
         };
-        let cfg = super::build_container_config(&spec);
+        let cfg = super::build_container_config(&spec).expect("hardened config");
         let hc = cfg.host_config.expect("host_config must always be set");
         assert_eq!(hc.cap_drop, Some(vec!["ALL".to_string()]));
         assert_eq!(hc.pids_limit, Some(super::DEFAULT_PIDS_LIMIT));
@@ -519,5 +607,103 @@ mod tests {
             .expect("9000/tcp binding")
             .clone();
         assert_eq!(bindings[0].host_ip.as_deref(), Some("127.0.0.1"));
+    }
+
+    #[test]
+    fn hardening_policy_rejects_non_loopback_port_binds_and_out_of_range_pids() {
+        use agistack_core::ports::{ContainerSpec, PortBinding};
+
+        let policy = super::DockerHardeningPolicy::default();
+        assert_eq!(policy.pids_limit, 512);
+        assert!(policy.bind_loopback_only);
+
+        let exposed_spec = ContainerSpec {
+            image: "agistack/execd:latest".to_string(),
+            cmd: None,
+            env: vec![],
+            labels: vec![],
+            ports: vec![PortBinding {
+                container_port: 9000,
+                host_port: 9000,
+                host_ip: Some("0.0.0.0".to_string()),
+            }],
+            named_volumes: vec![],
+            shm_size_bytes: None,
+            seccomp_profile: None,
+        };
+        let err = super::build_container_config_with_policy(&exposed_spec, &policy).unwrap_err();
+        assert!(err.to_string().contains("bind_loopback_only"));
+
+        let ipv6_loopback_spec = ContainerSpec {
+            ports: vec![PortBinding {
+                container_port: 9000,
+                host_port: 9000,
+                host_ip: Some("::1".to_string()),
+            }],
+            ..exposed_spec.clone()
+        };
+        assert!(super::build_container_config_with_policy(&ipv6_loopback_spec, &policy).is_ok());
+
+        let mut relaxed = policy.clone();
+        relaxed.bind_loopback_only = false;
+        assert!(super::build_container_config_with_policy(&exposed_spec, &relaxed).is_ok());
+
+        let mut bad_pids = policy.clone();
+        bad_pids.pids_limit = 8;
+        assert!(super::build_container_config_with_policy(&ipv6_loopback_spec, &bad_pids).is_err());
+
+        // G1-FIX-9: strictly canonical numeric loopback IP parsing (reject localhost & malformed brackets).
+        for rejected in [
+            "localhost",
+            "LOCALHOST",
+            "[[127.0.0.1]]",
+            "[127.0.0.1]",
+            "[[::1]]",
+            "0.0.0.0",
+            "::",
+            "10.0.0.1",
+        ] {
+            let bad_spec = ContainerSpec {
+                ports: vec![PortBinding {
+                    container_port: 9000,
+                    host_port: 9000,
+                    host_ip: Some(rejected.to_string()),
+                }],
+                ..exposed_spec.clone()
+            };
+            assert!(
+                super::build_container_config_with_policy(&bad_spec, &policy).is_err(),
+                "expected bind_loopback_only to reject '{rejected}'"
+            );
+        }
+
+        for (raw, expected) in [
+            ("[::1]", "::1"),
+            (" 127.0.0.1 ", "127.0.0.1"),
+            ("", "127.0.0.1"),
+            ("127.0.0.2", "127.0.0.2"),
+        ] {
+            let ok_spec = ContainerSpec {
+                ports: vec![PortBinding {
+                    container_port: 9000,
+                    host_port: 9000,
+                    host_ip: Some(raw.to_string()),
+                }],
+                ..exposed_spec.clone()
+            };
+            let built = super::build_container_config_with_policy(&ok_spec, &policy)
+                .unwrap_or_else(|e| panic!("expected '{raw}' to be accepted: {e}"));
+            let emitted = built
+                .host_config
+                .unwrap()
+                .port_bindings
+                .unwrap()
+                .get("9000/tcp")
+                .and_then(|v| v.as_ref())
+                .unwrap()[0]
+                .host_ip
+                .clone();
+            assert_eq!(emitted.as_deref(), Some(expected));
+        }
     }
 }

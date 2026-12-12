@@ -19,6 +19,7 @@ use agistack_runtime::{
     PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext,
     RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
+use agistack_sandbox_docker::DockerHardeningPolicy;
 use agistack_tools_builtin::{
     BuiltinToolCallOptions, BuiltinToolsHost, SandboxBackendMode, DEFAULT_DOCKER_SANDBOX_IMAGE,
 };
@@ -36,6 +37,8 @@ pub struct WorkspaceToolsPlugin {
     initial_allow_network: bool,
     initial_timeout_ms: u64,
     initial_docker_image: String,
+    enforce_docker: bool,
+    docker_hardening: DockerHardeningPolicy,
 }
 
 impl WorkspaceToolsPlugin {
@@ -61,15 +64,32 @@ impl WorkspaceToolsPlugin {
             initial_allow_network,
             initial_timeout_ms,
             initial_docker_image,
+            enforce_docker: false,
+            docker_hardening: DockerHardeningPolicy::default(),
         }
     }
 
-    pub fn build_manifest(
+    pub fn with_enforce_docker(mut self, enforce_docker: bool) -> Self {
+        self.enforce_docker = enforce_docker;
+        if enforce_docker {
+            self.initial_backend = "docker".to_string();
+            self.tools.set_sandbox_backend(SandboxBackendMode::Docker);
+        }
+        self
+    }
+
+    pub fn with_docker_hardening(mut self, docker_hardening: DockerHardeningPolicy) -> Self {
+        self.docker_hardening = docker_hardening;
+        self
+    }
+
+    pub fn build_manifest_with_policy(
         backend: &str,
         sandbox_mode: SandboxMode,
         allow_network: bool,
         timeout_ms: u64,
         docker_image: &str,
+        enforce_docker: bool,
     ) -> PluginManifestV2 {
         let mut m = PluginManifestV2::new(
             TOOLS_PLUGIN_ID,
@@ -118,19 +138,25 @@ impl WorkspaceToolsPlugin {
             request_schema: None,
             response_schema: None,
         }];
+        let backend_enum = if enforce_docker {
+            json!(["docker"])
+        } else {
+            json!(["local", "docker"])
+        };
+        let default_backend = if enforce_docker { "docker" } else { backend };
         m.settings.category = Some("workspace".into());
         m.settings.schema = Some(json!({
             "type": "object",
             "properties": {
-                "backend": { "type": "string", "enum": ["local", "docker"], "title": "Sandbox Backend" },
+                "backend": { "type": "string", "enum": backend_enum, "title": "Sandbox Backend" },
                 "sandbox_mode": { "type": "string", "enum": ["read_only", "workspace_write", "danger_full_access"], "title": "Sandbox Mode" },
                 "allow_network": { "type": "boolean", "title": "Allow Network Egress" },
                 "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 300000, "title": "Tool Timeout (ms)" },
-                "docker_image": { "type": "string", "title": "Docker Image" }
+                "docker_image": { "type": "string", "minLength": 1, "title": "Docker Image" }
             }
         }));
         m.settings.defaults = json!({
-            "backend": backend,
+            "backend": default_backend,
             "sandbox_mode": sandbox_mode.as_str(),
             "allow_network": allow_network,
             "timeout_ms": timeout_ms,
@@ -140,11 +166,13 @@ impl WorkspaceToolsPlugin {
     }
 }
 
-fn apply_workspace_tools_settings(tools: &BuiltinToolsHost, val: &Value) {
+fn apply_workspace_tools_settings(tools: &BuiltinToolsHost, val: &Value, enforce_docker: bool) {
     if let Some(allow) = val.get("allow_network").and_then(Value::as_bool) {
         tools.set_allow_network(allow);
     }
-    if let Some(backend) = val.get("backend").and_then(Value::as_str) {
+    if enforce_docker {
+        tools.set_sandbox_backend(SandboxBackendMode::Docker);
+    } else if let Some(backend) = val.get("backend").and_then(Value::as_str) {
         if let Some(mode) = SandboxBackendMode::parse(backend) {
             tools.set_sandbox_backend(mode);
         }
@@ -155,25 +183,78 @@ fn apply_workspace_tools_settings(tools: &BuiltinToolsHost, val: &Value) {
         }
     }
     if let Some(img) = val.get("docker_image").and_then(Value::as_str) {
-        tools.set_docker_image(img);
+        if !img.trim().is_empty() {
+            tools.set_docker_image(img);
+        }
     }
+}
+
+fn normalize_enforced_docker_settings(
+    raw: &Value,
+    default_docker_image: &str,
+    default_sandbox_mode: SandboxMode,
+    default_allow_network: bool,
+    default_timeout_ms: u64,
+) -> Value {
+    let mut obj = raw.as_object().cloned().unwrap_or_default();
+    obj.insert("backend".to_string(), json!("docker"));
+    let valid_image = obj
+        .get("docker_image")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_docker_image.to_string());
+    obj.insert("docker_image".to_string(), json!(valid_image));
+    let valid_mode = obj
+        .get("sandbox_mode")
+        .and_then(Value::as_str)
+        .and_then(SandboxMode::parse)
+        .unwrap_or(default_sandbox_mode);
+    obj.insert("sandbox_mode".to_string(), json!(valid_mode.as_str()));
+    let valid_allow = obj
+        .get("allow_network")
+        .and_then(Value::as_bool)
+        .unwrap_or(default_allow_network);
+    obj.insert("allow_network".to_string(), json!(valid_allow));
+    let valid_timeout = obj
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .filter(|ms| (1_000..=300_000).contains(ms))
+        .unwrap_or(default_timeout_ms);
+    obj.insert("timeout_ms".to_string(), json!(valid_timeout));
+    Value::Object(obj)
 }
 
 #[async_trait]
 impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
     fn manifest(&self) -> PluginManifestV2 {
-        Self::build_manifest(
+        Self::build_manifest_with_policy(
             &self.initial_backend,
             self.initial_sandbox_mode,
             self.initial_allow_network,
             self.initial_timeout_ms,
             &self.initial_docker_image,
+            self.enforce_docker,
         )
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        let initial_settings = host.settings_get();
-        apply_workspace_tools_settings(&self.tools, &initial_settings);
+        let mut initial_settings = host.settings_get();
+        if self.enforce_docker {
+            let normalized = normalize_enforced_docker_settings(
+                &initial_settings,
+                &self.initial_docker_image,
+                self.initial_sandbox_mode,
+                self.initial_allow_network,
+                self.initial_timeout_ms,
+            );
+            if normalized != initial_settings {
+                initial_settings = normalized;
+                let _ = host.settings_update(initial_settings.clone());
+            }
+        }
+        apply_workspace_tools_settings(&self.tools, &initial_settings, self.enforce_docker);
         let initial_timeout_ms = initial_settings
             .get("timeout_ms")
             .and_then(Value::as_u64)
@@ -311,8 +392,9 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
         {
             let bt = Arc::clone(&self.tools);
             let h = host.clone();
+            let enforce_docker = self.enforce_docker;
             host.on_settings_change(move |val| {
-                apply_workspace_tools_settings(&bt, val);
+                apply_workspace_tools_settings(&bt, val, enforce_docker);
                 let timeout = val.get("timeout_ms").and_then(Value::as_u64);
                 let h_bg = h.clone();
                 let payload = json!({ "timeout_ms": timeout });
@@ -350,12 +432,15 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
         {
             let bt = Arc::clone(&self.tools);
             let h = host.clone();
+            let enforce_docker = self.enforce_docker;
+            let hardening = self.docker_hardening.clone();
             host.routes_register(
                 "GET",
                 "/status",
                 route_handler(move |req| {
                     let tools_c = Arc::clone(&bt);
                     let host_c = h.clone();
+                    let hardening_c = hardening.clone();
                     async move {
                         let avail = host_c
                             .sandbox_availability(&req.principal)
@@ -365,6 +450,9 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                             "tools": tools_c.list_tools(),
                             "sandbox_backend": tools_c.sandbox_backend().as_str(),
                             "sandbox_mode": tools_c.sandbox_mode().as_str(),
+                            "docker_image": tools_c.docker_image(),
+                            "enforced_backend": enforce_docker.then_some("docker"),
+                            "docker_hardening": hardening_c,
                             "os_confinement_available": avail.os_confinement_available,
                             "docker_available": avail.docker_available,
                         }))
@@ -394,6 +482,8 @@ pub struct WorkspaceToolsFactory {
     initial_allow_network: bool,
     initial_timeout_ms: u64,
     initial_docker_image: String,
+    enforce_docker: bool,
+    docker_hardening: DockerHardeningPolicy,
 }
 
 impl WorkspaceToolsFactory {
@@ -417,30 +507,50 @@ impl WorkspaceToolsFactory {
             initial_allow_network,
             initial_timeout_ms,
             initial_docker_image: docker_image,
+            enforce_docker: false,
+            docker_hardening: DockerHardeningPolicy::default(),
         }
+    }
+
+    pub fn with_enforce_docker(mut self, enforce_docker: bool) -> Self {
+        self.enforce_docker = enforce_docker;
+        if enforce_docker {
+            self.initial_backend = "docker".to_string();
+        }
+        self
+    }
+
+    pub fn with_docker_hardening(mut self, docker_hardening: DockerHardeningPolicy) -> Self {
+        self.docker_hardening = docker_hardening;
+        self
     }
 }
 
 impl PluginFactory for WorkspaceToolsFactory {
     fn manifest(&self) -> PluginManifestV2 {
-        WorkspaceToolsPlugin::build_manifest(
+        WorkspaceToolsPlugin::build_manifest_with_policy(
             &self.initial_backend,
             self.initial_sandbox_mode,
             self.initial_allow_network,
             self.initial_timeout_ms,
             &self.initial_docker_image,
+            self.enforce_docker,
         )
     }
 
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(WorkspaceToolsPlugin::from_config(
-            self.workspace_root.clone(),
-            self.initial_backend.clone(),
-            self.initial_sandbox_mode,
-            self.initial_allow_network,
-            self.initial_timeout_ms,
-            self.initial_docker_image.clone(),
-        ))
+        Arc::new(
+            WorkspaceToolsPlugin::from_config(
+                self.workspace_root.clone(),
+                self.initial_backend.clone(),
+                self.initial_sandbox_mode,
+                self.initial_allow_network,
+                self.initial_timeout_ms,
+                self.initial_docker_image.clone(),
+            )
+            .with_enforce_docker(self.enforce_docker)
+            .with_docker_hardening(self.docker_hardening.clone()),
+        )
     }
 }
 

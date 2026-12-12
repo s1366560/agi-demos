@@ -202,6 +202,9 @@ impl HarnessRuntime {
         self.clear_session_runtime_state(session_id, &slot, None)
             .await;
         if removed {
+            if let Ok(Some(spill)) = self.spill_for_tenant(&tenant_id) {
+                let _ = spill.delete_session_spills(session_id).await;
+            }
             self.publish_session_deleted(session_id, &tenant_id).await;
         }
         self.evict_slot_if_current(session_id, &slot).await;
@@ -229,6 +232,9 @@ impl HarnessRuntime {
             .delete_session_for_tenant(session_id, &target)
             .await?;
         if removed {
+            if let Ok(Some(spill)) = self.spill_for_tenant(&target) {
+                let _ = spill.delete_session_spills(session_id).await;
+            }
             self.clear_session_runtime_state(session_id, &slot, None)
                 .await;
             self.publish_session_deleted(session_id, &target).await;

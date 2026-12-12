@@ -232,24 +232,40 @@ impl HarnessRuntime {
                 items.iter().filter_map(|i| i.durable_key.clone()).collect();
 
             let persist_res: CoreResult<()> = async {
-                let mut session = self.load_session(session_id).await?;
-                let prev_len = session.events().len();
-                let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-                for item in &items {
-                    enqueue_session_input(&mut session, item.target, item.input.clone(), now_ms)?;
+                let (lease_guard, fenced_p) = self
+                    .acquire_turn_lease_and_persistence(session_id, expected_tenant)
+                    .await?;
+                let res = async {
+                    let mut session = self.load_session(session_id).await?;
+                    let prev_len = session.events().len();
+                    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                    for item in &items {
+                        enqueue_session_input(
+                            &mut session,
+                            item.target,
+                            item.input.clone(),
+                            now_ms,
+                        )?;
+                    }
+                    self.flush_and_broadcast(
+                        slot,
+                        &session,
+                        FlushBroadcast {
+                            session_id,
+                            already_persisted: prev_len,
+                            already_broadcasted: prev_len,
+                            expected_tenant,
+                            broadcast_tenant: Some(active_tenant),
+                            persistence: Some(fenced_p.as_ref()),
+                        },
+                    )
+                    .await
                 }
-                self.flush_and_broadcast(
-                    slot,
-                    &session,
-                    FlushBroadcast {
-                        session_id,
-                        already_persisted: prev_len,
-                        already_broadcasted: prev_len,
-                        expected_tenant,
-                        broadcast_tenant: Some(active_tenant),
-                    },
-                )
-                .await
+                .await;
+                if let Some(guard) = lease_guard {
+                    guard.release().await;
+                }
+                res
             }
             .await;
 
@@ -672,18 +688,27 @@ impl HarnessRuntime {
 
                 if session.events().len() > prev_len {
                     let expected_tenant = tenant_scoped_write.then_some(active_tenant.as_str());
-                    self.flush_and_broadcast(
-                        &slot,
-                        &session,
-                        FlushBroadcast {
-                            session_id: &session_id,
-                            already_persisted: prev_len,
-                            already_broadcasted: prev_len,
-                            expected_tenant,
-                            broadcast_tenant: Some(&active_tenant),
-                        },
-                    )
-                    .await?;
+                    let (lease_guard, fenced_p) = self
+                        .acquire_turn_lease_and_persistence(&session_id, expected_tenant)
+                        .await?;
+                    let flush_res = self
+                        .flush_and_broadcast(
+                            &slot,
+                            &session,
+                            FlushBroadcast {
+                                session_id: &session_id,
+                                already_persisted: prev_len,
+                                already_broadcasted: prev_len,
+                                expected_tenant,
+                                broadcast_tenant: Some(&active_tenant),
+                                persistence: Some(fenced_p.as_ref()),
+                            },
+                        )
+                        .await;
+                    if let Some(guard) = lease_guard {
+                        guard.release().await;
+                    }
+                    flush_res?;
                 }
                 self.ack_durable_inbox_keys(&committed_keys).await;
                 total_recovered += recovered_count;

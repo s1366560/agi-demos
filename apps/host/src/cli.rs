@@ -37,6 +37,7 @@ pub struct HostCli {
     pub bind: Option<String>,
     pub workspace: PathBuf,
     pub data_dir: PathBuf,
+    pub data_dir_explicit: bool,
     pub web_dist: Option<PathBuf>,
     pub prompt: Option<String>,
     pub session_id: String,
@@ -58,6 +59,7 @@ impl HostCli {
         let mut bind = None;
         let mut workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let mut data_dir = workspace.join(".agistack-data");
+        let mut data_dir_explicit = false;
         let mut web_dist = None;
         let mut prompt = None;
         let mut session_id = "default-session".to_string();
@@ -81,6 +83,7 @@ impl HostCli {
                 "--data-dir" => {
                     if let Some(v) = args.next() {
                         data_dir = PathBuf::from(v);
+                        data_dir_explicit = true;
                     }
                 }
                 "--web-dist" => {
@@ -105,6 +108,7 @@ impl HostCli {
             bind,
             workspace,
             data_dir,
+            data_dir_explicit,
             web_dist,
             prompt,
             session_id,
@@ -123,6 +127,7 @@ mod tests {
         let cli = HostCli::parse_from_args(["--profile", "desktop", "--bind", "127.0.0.1:0"]);
         assert_eq!(cli.profile, HostProfile::Desktop);
         assert_eq!(cli.bind.as_deref(), Some("127.0.0.1:0"));
+        assert!(!cli.data_dir_explicit);
         assert!(!cli.disable_external_plugins);
     }
 
@@ -143,6 +148,7 @@ mod tests {
         assert_eq!(cli.bind.as_deref(), Some("127.0.0.1:0"));
         assert_eq!(cli.workspace, PathBuf::from("/tmp/ws"));
         assert_eq!(cli.data_dir, PathBuf::from("/tmp/data"));
+        assert!(cli.data_dir_explicit);
         assert!(cli.disable_external_plugins);
     }
 }

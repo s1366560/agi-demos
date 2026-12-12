@@ -63,6 +63,8 @@ pub async fn connect_ws_pinned(
         ..Default::default()
     };
 
+    ensure_rustls_crypto_provider();
+
     tokio::time::timeout(
         policy.timeout,
         tokio_tungstenite::client_async_tls_with_config(req, tcp, Some(ws_cfg), None),
@@ -75,6 +77,14 @@ pub async fn connect_ws_pinned(
         ))
     })?
     .map_err(|e| NetGuardError::Transport(format!("WebSocket handshake failed: {e}")))
+}
+
+#[cfg(feature = "ws")]
+fn ensure_rustls_crypto_provider() {
+    // `rustls` 0.23.48 deprecated `ring::default_provider` solely for lacking PQ KX;
+    // `ring` is the non-AWS TLS provider used by reqwest and tokio-tungstenite.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 #[cfg(all(test, feature = "ws"))]
@@ -175,5 +185,38 @@ mod tests {
 
         redir_srv.abort();
         target_srv.abort();
+    }
+
+    #[test]
+    fn ws_rustls_crypto_provider_install_is_idempotent_and_builds_client_config() {
+        ensure_rustls_crypto_provider();
+        ensure_rustls_crypto_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        let _cfg = rustls::ClientConfig::builder()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+    }
+
+    #[tokio::test]
+    async fn ws_pinned_wss_tls_handshake_error_does_not_panic() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let _ = s.shutdown().await;
+            }
+        });
+
+        let policy = NetGuardPolicy::strict()
+            .with_allow_loopback(true)
+            .with_timeout(Duration::from_secs(5));
+        let err = connect_ws_pinned(&format!("wss://{addr}/mcp"), &[], &policy)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, NetGuardError::Transport(_)),
+            "expected Transport error from closed TLS peer, got {err:?}"
+        );
+        srv.abort();
     }
 }

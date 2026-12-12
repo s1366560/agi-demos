@@ -21,6 +21,7 @@ pub mod llm_catalog_dto;
 pub mod llm_catalog_routes;
 pub mod llm_secrets;
 pub mod mcp_plugin;
+mod memory_graph_tools;
 pub mod memory_observability;
 pub mod model_handle;
 pub mod observability;
@@ -48,13 +49,15 @@ use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
 use agistack_plugins::{PluginFactory, PluginManager, PluginToolsFactory};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{RuntimeError, RuntimeResult, ScopedSecretPort, ScopedStoragePort};
+use agistack_sandbox_docker::DockerHardeningPolicy;
 use agistack_storage_sqlite::SqliteStateStore;
 use agistack_vault_auth::ApplicationCredentialVault;
 use async_trait::async_trait;
 use serde_json::Value;
 
 pub use self::llm_secrets::migrate_legacy_provider_keys_to_plugin_secrets;
-pub use self::sandbox_adapter::HostScopedSandboxAdapter;
+pub use self::sandbox_adapter::{HostSandboxConfig, HostScopedSandboxAdapter};
+use crate::storage_wiring::TenantMemoryResolver;
 
 use self::agent_runtime::AgentRuntimeFactory;
 use self::deliverables::DeliverablesFactory;
@@ -222,6 +225,7 @@ pub struct PackagedPluginsInput {
     pub models_registry: Arc<ModelsDevRegistry>,
     pub ptc_runtime: Arc<WasmtimePtcRuntime>,
     pub memories: Arc<dyn MemoryRepository>,
+    pub memory_resolver: Option<Arc<dyn TenantMemoryResolver>>,
     pub graph: Arc<dyn GraphStore>,
     pub vectors: Option<Arc<dyn VectorIndexPort>>,
     pub embedder: Option<Arc<dyn EmbeddingPort>>,
@@ -237,6 +241,8 @@ pub struct PackagedPluginsInput {
     pub default_allow_network: bool,
     pub default_timeout_ms: u64,
     pub default_docker_image: String,
+    pub enforce_docker_sandbox: bool,
+    pub docker_hardening: DockerHardeningPolicy,
     pub initial_recent_workspaces: Vec<String>,
 }
 
@@ -244,6 +250,12 @@ pub struct PackagedPluginsInput {
 /// into `PluginManager`. None are privileged or protected; `bootstrap_all`
 /// activates ONLY the profile-selected (and user-enabled) subset.
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
+    let mut memory_factory =
+        MemoryGraphFactory::new(input.memories, input.graph, input.vectors, input.embedder);
+    if let Some(resolver) = input.memory_resolver {
+        memory_factory = memory_factory.with_memory_resolver(resolver);
+    }
+
     let mut factories: Vec<Arc<dyn PluginFactory>> = vec![
         Arc::new(LlmRouterFactory::new(
             input.models_registry,
@@ -252,14 +264,18 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
             input.default_model,
             input.default_base_url,
         )),
-        Arc::new(WorkspaceToolsFactory::new(
-            input.workspace_root.clone(),
-            input.default_sandbox_backend,
-            input.default_sandbox_mode,
-            input.default_allow_network,
-            input.default_timeout_ms,
-            input.default_docker_image,
-        )),
+        Arc::new(
+            WorkspaceToolsFactory::new(
+                input.workspace_root.clone(),
+                input.default_sandbox_backend,
+                input.default_sandbox_mode,
+                input.default_allow_network,
+                input.default_timeout_ms,
+                input.default_docker_image,
+            )
+            .with_enforce_docker(input.enforce_docker_sandbox)
+            .with_docker_hardening(input.docker_hardening),
+        ),
         Arc::new(PtcWasmFactory::new(input.ptc_runtime)),
         Arc::new(AgentRuntimeFactory::new(
             input.harness,
@@ -282,12 +298,7 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
             Some(input.state_persistence),
         )),
         Arc::new(SubagentTeamFactory),
-        Arc::new(MemoryGraphFactory::new(
-            input.memories,
-            input.graph,
-            input.vectors,
-            input.embedder,
-        )),
+        Arc::new(memory_factory),
         Arc::new(DevWorkspaceFactory::new(
             input.workspace_root.clone(),
             input.initial_recent_workspaces,

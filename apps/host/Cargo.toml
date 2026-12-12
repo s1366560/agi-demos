@@ -26,6 +26,7 @@ agistack-sandbox-local = { path = "../../crates/sandbox-local" }
 agistack-schedule = { path = "../../crates/schedule" }
 agistack-storage-graph = { path = "../../crates/storage-graph" }
 agistack-storage-pg = { path = "../../crates/storage-pg" }
+agistack-storage-s3 = { path = "../../crates/storage-s3" }
 agistack-storage-sqlite = { path = "../../crates/storage-sqlite" }
 agistack-tools-builtin = { path = "../../crates/tools-builtin" }
 agistack-vault-auth = { path = "../../crates/vault-auth" }
@@ -34,6 +35,7 @@ axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 chrono = "0.4"
 futures.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

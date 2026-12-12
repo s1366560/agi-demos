@@ -13,21 +13,57 @@ use agistack_runtime::{
     PrincipalContext, RuntimeError, RuntimeResult, SandboxAvailability, SandboxExecRequest,
     SandboxExecResult, ScopedSandboxPort,
 };
-use agistack_sandbox_docker::{DockerContainerRuntime, DockerSubprocessAdapter};
+use agistack_sandbox_docker::{
+    DockerContainerRuntime, DockerHardeningPolicy, DockerSubprocessAdapter,
+};
 use agistack_sandbox_local::{os_confinement_available, LocalSubprocessAdapter};
-use agistack_tools_builtin::{SandboxBackendMode, DEFAULT_DOCKER_SANDBOX_IMAGE};
+use agistack_tools_builtin::SandboxBackendMode;
+#[cfg(test)]
+use agistack_tools_builtin::DEFAULT_DOCKER_SANDBOX_IMAGE;
 use async_trait::async_trait;
 
-/// Unified Host sandbox port supporting both local OS confinement and Docker containers.
+/// Host-enforced sandbox policy derived from `profiles/*.yaml`.
+#[derive(Debug, Clone)]
+pub struct HostSandboxConfig {
+    pub default_workspace_root: PathBuf,
+    pub default_backend: SandboxBackendMode,
+    pub forbid_local_backend: bool,
+    pub default_docker_image: String,
+    pub default_timeout_ms: u64,
+    pub default_max_output_bytes: usize,
+    pub docker_hardening: DockerHardeningPolicy,
+}
+
+#[cfg(test)]
+impl HostSandboxConfig {
+    pub fn local_default(default_workspace_root: PathBuf) -> Self {
+        Self {
+            default_workspace_root,
+            default_backend: SandboxBackendMode::Local,
+            forbid_local_backend: false,
+            default_docker_image: DEFAULT_DOCKER_SANDBOX_IMAGE.to_string(),
+            default_timeout_ms: 30_000,
+            default_max_output_bytes: 256 * 1024,
+            docker_hardening: DockerHardeningPolicy::default(),
+        }
+    }
+}
+
+/// Unified Host sandbox port supporting both local OS confinement and hardened Docker containers.
 pub struct HostScopedSandboxAdapter {
-    default_workspace_root: PathBuf,
+    config: HostSandboxConfig,
 }
 
 impl HostScopedSandboxAdapter {
+    #[cfg(test)]
     pub fn new(default_workspace_root: PathBuf) -> Self {
         Self {
-            default_workspace_root,
+            config: HostSandboxConfig::local_default(default_workspace_root),
         }
+    }
+
+    pub fn with_config(config: HostSandboxConfig) -> Self {
+        Self { config }
     }
 }
 
@@ -36,7 +72,7 @@ impl ScopedSandboxPort for HostScopedSandboxAdapter {
     async fn exec(
         &self,
         _principal: &PrincipalContext,
-        _plugin_id: &str,
+        plugin_id: &str,
         request: SandboxExecRequest,
     ) -> RuntimeResult<SandboxExecResult> {
         let workspace_root = request
@@ -45,7 +81,12 @@ impl ScopedSandboxPort for HostScopedSandboxAdapter {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| self.default_workspace_root.to_string_lossy().into_owned());
+            .unwrap_or_else(|| {
+                self.config
+                    .default_workspace_root
+                    .to_string_lossy()
+                    .into_owned()
+            });
 
         let sandbox_mode = request
             .sandbox_mode
@@ -53,14 +94,34 @@ impl ScopedSandboxPort for HostScopedSandboxAdapter {
             .and_then(SandboxMode::parse)
             .unwrap_or(SandboxMode::WorkspaceWrite);
 
-        let backend = request
+        let backend = match request
             .backend
             .as_deref()
-            .and_then(SandboxBackendMode::parse)
-            .unwrap_or(SandboxBackendMode::Local);
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => SandboxBackendMode::parse(raw)
+                .ok_or_else(|| RuntimeError::Other(format!("unknown sandbox backend '{raw}'")))?,
+            None => self.config.default_backend,
+        };
 
-        let timeout_ms = request.timeout_ms.unwrap_or(30_000).clamp(500, 300_000);
-        let max_output_bytes = request.max_output_bytes.unwrap_or(256 * 1024);
+        if backend == SandboxBackendMode::Local && self.config.forbid_local_backend {
+            return Err(RuntimeError::PermissionDenied {
+                plugin: plugin_id.to_string(),
+                capability: "sandbox:local".into(),
+                reason: "local OS sandbox backend is forbidden in cloud profile; hardened docker sandbox is required"
+                    .into(),
+            });
+        }
+
+        let timeout_ms = request
+            .timeout_ms
+            .unwrap_or(self.config.default_timeout_ms)
+            .clamp(500, 300_000);
+        let max_output_bytes = request
+            .max_output_bytes
+            .unwrap_or(self.config.default_max_output_bytes)
+            .clamp(1024, 4 * 1024 * 1024);
 
         let mut subproc_req = SubprocessRequest::new(request.command, request.args, workspace_root)
             .with_mode(sandbox_mode)
@@ -81,13 +142,17 @@ impl ScopedSandboxPort for HostScopedSandboxAdapter {
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or(DEFAULT_DOCKER_SANDBOX_IMAGE);
-                let runtime = DockerContainerRuntime::connect().await.map_err(|e| {
-                    RuntimeError::Other(format!(
-                        "docker sandbox launch failed (is Docker daemon running?): {e}"
-                    ))
-                })?;
+                    .unwrap_or(self.config.default_docker_image.as_str());
+                let runtime = DockerContainerRuntime::connect()
+                    .await
+                    .map_err(|e| {
+                        RuntimeError::Other(format!(
+                            "docker sandbox launch failed (fail-closed; no local fallback): {e}"
+                        ))
+                    })?
+                    .with_hardening(self.config.docker_hardening.clone());
                 DockerSubprocessAdapter::new(Arc::new(runtime), image)
+                    .with_hardening(self.config.docker_hardening.clone())
                     .run(subproc_req)
                     .await
                     .map_err(|e| RuntimeError::Other(e.to_string()))?
@@ -120,8 +185,53 @@ impl ScopedSandboxPort for HostScopedSandboxAdapter {
     async fn availability(&self) -> RuntimeResult<SandboxAvailability> {
         let docker_available = DockerContainerRuntime::connect().await.is_ok();
         Ok(SandboxAvailability {
-            os_confinement_available: os_confinement_available(),
+            os_confinement_available: if self.config.forbid_local_backend {
+                false
+            } else {
+                os_confinement_available()
+            },
             docker_available,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cloud_sandbox_adapter_forbids_local_backend_fail_closed() {
+        let ws = tempfile::tempdir().unwrap();
+        let adapter = HostScopedSandboxAdapter::with_config(HostSandboxConfig {
+            default_workspace_root: ws.path().to_path_buf(),
+            default_backend: SandboxBackendMode::Docker,
+            forbid_local_backend: true,
+            default_docker_image: "agistack/execd:latest".into(),
+            default_timeout_ms: 30_000,
+            default_max_output_bytes: 262_144,
+            docker_hardening: DockerHardeningPolicy::default(),
+        });
+
+        let req = SandboxExecRequest {
+            command: "sh".into(),
+            args: vec!["-c".into(), "echo hi".into()],
+            workspace_root: None,
+            cwd: None,
+            sandbox_mode: None,
+            backend: Some("local".into()),
+            docker_image: None,
+            allow_network: false,
+            timeout_ms: None,
+            max_output_bytes: None,
+            writable_paths: vec![],
+            env_allowlist: vec![],
+            extra_env: Default::default(),
+        };
+        let err = adapter
+            .exec(&PrincipalContext::system(), "agistack.tools-workspace", req)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RuntimeError::PermissionDenied { .. }));
+        assert!(err.to_string().contains("forbidden in cloud profile"));
     }
 }

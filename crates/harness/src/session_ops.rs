@@ -10,6 +10,7 @@ use agistack_core::agent::session::{
     ContentBlock, SessionEventEnvelope, SessionEventPayload, SessionHeader, SessionMetaUpdate,
     SessionPersistencePort, SessionSeq,
 };
+use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::ports::{CoreError, CoreResult};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -183,6 +184,20 @@ fn build_session_header_for_tenant(
 }
 
 impl HarnessRuntime {
+    pub(crate) fn spill_for_tenant(
+        &self,
+        tenant_id: &str,
+    ) -> CoreResult<Option<Arc<dyn SpillStorePort>>> {
+        let Some(base) = &self.spill else {
+            return Ok(None);
+        };
+        let norm = normalize_tenant_id(tenant_id);
+        match base.scoped_for_tenant(&norm)? {
+            Some(scoped) => Ok(Some(scoped)),
+            None => Ok(Some(Arc::clone(base))),
+        }
+    }
+
     pub async fn list_session_headers(&self) -> CoreResult<Vec<SessionHeader>> {
         self.persistence.list_session_headers().await
     }
@@ -517,18 +532,24 @@ impl WorkflowExecutorPort for HarnessRuntime {
             .as_ref()
             .ok_or_else(|| CoreError::Tool("PTC WASM runtime is not configured".into()))?;
         let (slot, _turn_guard) = self.acquire_live_slot(session_id).await;
-        if self.event_bus.is_some() && self.persistence.read_header(session_id).await?.is_none() {
+        let header = self.persistence.read_header(session_id).await?;
+        if self.event_bus.is_some() && header.is_none() {
             self.evict_slot_if_current(session_id, &slot).await;
             return Err(CoreError::Storage(format!(
                 "session '{session_id}' was deleted"
             )));
         }
+        let session_tenant_id = header
+            .as_ref()
+            .map(|h| normalize_tenant_id(&h.tenant_id))
+            .unwrap_or_else(|| "default".to_string());
+        let ptc_spill = self.spill_for_tenant(&session_tenant_id)?;
         let session = self.load_session(session_id).await?;
         let mut composite = CompositeToolHost::new(session_id, session, Arc::clone(&self.pipeline));
         for provider in self.all_tool_providers() {
             composite = composite.with_provider(provider);
         }
-        if let Some(spill) = &self.spill {
+        if let Some(spill) = &ptc_spill {
             composite = composite.with_spill(Arc::clone(spill));
         }
 
@@ -551,7 +572,7 @@ impl WorkflowExecutorPort for HarnessRuntime {
             self.pipeline.as_ref(),
             &tool_step,
             &composite,
-            self.spill.as_deref(),
+            ptc_spill.as_deref(),
             &req.allowed_tools,
             req.quota.max_tool_calls,
         );
@@ -612,3 +633,7 @@ fn render_blocks_md(blocks: &[ContentBlock]) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+#[cfg(test)]
+#[path = "ptc_spill_tests.rs"]
+mod ptc_spill_tests;

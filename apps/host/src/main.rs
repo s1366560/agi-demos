@@ -15,6 +15,10 @@
 mod cli;
 mod mock_model;
 mod plugins;
+mod sandbox_wiring;
+mod storage_adapters;
+mod storage_plan;
+mod storage_wiring;
 mod wiring;
 mod wiring_llm;
 
@@ -23,24 +27,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agistack_api::{build_router, ApiState};
-use agistack_core::agent::session::SessionPersistencePort;
-use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
-use agistack_core::ports::{GraphStore, MemoryRepository, ProjectionCheckpointPort};
 use agistack_harness::acp_bus::{ensure_agent_runtime_active, run_acp_stdio_via_kernel};
 use agistack_harness::event_contracts::TOPIC_AGENT_CMD_SEND;
-use agistack_harness::{
-    DurableInboxPort, HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog,
-};
+use agistack_harness::{HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog};
 use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
 use agistack_plugins::{PluginBootstrapOptions, PluginManager};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{EventEnvelope, HostKernel, PrincipalContext};
-use agistack_storage_pg::PgStore;
+use agistack_sandbox_docker::DockerContainerRuntime;
 use agistack_storage_sqlite::SqliteStore;
-use agistack_tools_builtin::{
-    BuiltinToolsHost, CONCURRENCY_SAFE_BUILTIN_TOOLS, DEFAULT_DOCKER_SANDBOX_IMAGE,
-};
+use agistack_tools_builtin::{BuiltinToolsHost, CONCURRENCY_SAFE_BUILTIN_TOOLS};
 use agistack_vault_auth::{ApplicationCredentialVault, TenantRole, TenantUserStore};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -48,29 +45,31 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use crate::cli::{HostCli, HostProfile};
 use crate::plugins::{
     load_legacy_settings_map, migrate_legacy_provider_keys_to_plugin_secrets,
-    register_all_packaged_plugins, HostScopedSandboxAdapter, PackagedPluginsInput,
-    SqliteScopedStorageAdapter, VaultScopedSecretAdapter,
+    register_all_packaged_plugins, HostSandboxConfig, HostScopedSandboxAdapter,
+    PackagedPluginsInput, SqliteScopedStorageAdapter, VaultScopedSecretAdapter,
 };
+use crate::sandbox_wiring::resolve_sandbox_config;
+use crate::storage_wiring::{open_storage, prepare_cloud_storage};
 use crate::wiring::{
     build_local_embedder, build_model_from_settings_with_catalog, llm_allow_loopback_for_profile,
-    load_runtime_profile, maybe_connect_neo4j, resolve_initial_model_with_catalog,
-    InitialModelSelection, ModelBuildContext, SqliteAttachmentAdapter, SqliteAuditAdapter,
-    SqliteDurableInboxAdapter, SqliteScheduleAdapter, SqliteStateAdapter,
+    load_runtime_profile, resolve_initial_model_with_catalog, InitialModelSelection,
+    ModelBuildContext, SqliteAttachmentAdapter, SqliteAuditAdapter, SqliteScheduleAdapter,
+    SqliteStateAdapter,
 };
-
-struct StorageBundle {
-    sessions: Arc<dyn SessionPersistencePort>,
-    memories: Arc<dyn MemoryRepository>,
-    graph: Arc<dyn GraphStore>,
-    spills: Arc<dyn SpillStorePort>,
-    projection_checkpoints: Option<Arc<dyn ProjectionCheckpointPort>>,
-    durable_inbox: Option<Arc<dyn DurableInboxPort>>,
-}
 
 const BUILTIN_PRESETS_YAML: &str = include_str!("../../../profiles/presets/builtins.yaml");
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Install the ring CryptoProvider process-wide before any TLS client
+    // (Neo4j Bolt TLS, MCP wss:// WebSocket, etc.) calls `rustls::ClientConfig::builder()`,
+    // because linking both `agistack-storage-s3` (aws-lc-rs) and `ring` disables
+    // rustls's automatic single-provider selection.
+    // `rustls` 0.23.48 deprecated `ring::default_provider` solely for lacking PQ KX;
+    // `ring` remains the shared non-AWS TLS provider across reqwest, sqlx, neo4rs, and ws.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             std::env::var("RUST_LOG").unwrap_or_else(|_| "agistack=info,warn".to_string()),
@@ -78,11 +77,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_writer(std::io::stderr)
         .init();
 
+    // 1. Parse CLI, strictly load & validate profile YAML, resolve bind address,
+    //    and validate Cloud auth policy BEFORE touching storage (fail-closed security).
     let cli = HostCli::from_env_and_args();
-    let profile_cfg = load_runtime_profile(cli.profile);
+    let profile_cfg = load_runtime_profile(cli.profile)?;
+    let bind_addr: Option<SocketAddr> = match cli.profile {
+        HostProfile::Desktop | HostProfile::Cloud => {
+            let raw = cli.bind.as_deref().unwrap_or(&profile_cfg.host.bind);
+            Some(raw.parse().map_err(|e| {
+                format!(
+                    "invalid bind address '{raw}' for profile '{}': {e}",
+                    cli.profile.as_str()
+                )
+            })?)
+        }
+        HostProfile::Headless | HostProfile::Acp => None,
+    };
+    let cloud_auth_policy = if cli.profile == HostProfile::Cloud {
+        let allow_insecure_env = std::env::var("AGISTACK_ALLOW_INSECURE_NO_AUTH").ok();
+        let secret_key_env = std::env::var("SECRET_KEY").ok();
+        Some(resolve_cloud_auth_policy(
+            allow_insecure_env.as_deref(),
+            secret_key_env.as_deref(),
+        )?)
+    } else {
+        None
+    };
+
+    let preconnected_cloud = prepare_cloud_storage(&cli, &profile_cfg, bind_addr).await?;
+
     std::fs::create_dir_all(&cli.data_dir)?;
 
-    // 1. Open Host persistence, encrypted vault, and Tenant/User Identity Store.
+    // 2. Open Host persistence, encrypted vault, and Tenant/User Identity Store.
     let sqlite = SqliteStore::open_with_blobs_dir(
         &cli.data_dir.join("agistack.db"),
         cli.data_dir.join("blobs"),
@@ -97,22 +123,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(Arc::new);
     migrate_legacy_provider_keys_to_plugin_secrets(vault.as_deref());
 
-    let storage = open_storage(&cli, &sqlite).await?;
+    let legacy = load_legacy_settings_map(&state_store);
+    let env_sandbox_mode = std::env::var("AGISTACK_SANDBOX_MODE").ok();
+    let env_require_docker = std::env::var("AGISTACK_REQUIRE_DOCKER_ON_BOOT").ok();
+    let resolved_sandbox = resolve_sandbox_config(
+        cli.profile,
+        &profile_cfg.sandbox,
+        &legacy,
+        env_sandbox_mode.as_deref(),
+        env_require_docker.as_deref(),
+    )?;
+    if resolved_sandbox.require_docker_on_boot {
+        DockerContainerRuntime::connect().await.map_err(|err| {
+            format!("AGISTACK_REQUIRE_DOCKER_ON_BOOT=1 failed: Docker daemon unreachable: {err}")
+        })?;
+    }
 
-    // 2. Construct Pure Zero-Privilege HostKernel and attach scoped Host Ports.
+    let storage = open_storage(&cli, preconnected_cloud, &sqlite)?;
+
+    // 3. Construct Pure Zero-Privilege HostKernel and attach scoped Host Ports.
     let kernel = HostKernel::new(cli.profile.as_str());
     kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(
         state_store.clone(),
     )));
-    kernel.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::new(
-        cli.workspace.clone(),
+    kernel.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::with_config(
+        HostSandboxConfig {
+            default_workspace_root: cli.workspace.clone(),
+            default_backend: resolved_sandbox.backend,
+            forbid_local_backend: resolved_sandbox.forbid_local_backend,
+            default_docker_image: resolved_sandbox.docker_image.clone(),
+            default_timeout_ms: resolved_sandbox.timeout_ms,
+            default_max_output_bytes: resolved_sandbox.max_output_bytes,
+            docker_hardening: resolved_sandbox.docker_hardening.clone(),
+        },
     )));
     if let Some(v) = vault.clone() {
         kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(v)));
     }
 
-    // 3. Hydrate initial plugin defaults (lossless migration from legacy SQLite rows if present).
-    let legacy = load_legacy_settings_map(&state_store);
+    // 4. Hydrate initial plugin defaults (lossless migration from legacy SQLite rows if present).
     let local_attachments = Arc::new(SqliteAttachmentAdapter(sqlite.attachments()));
     let image_resolver: Arc<dyn ImageBlobResolver> = Arc::clone(&local_attachments) as _;
     let models_registry = Arc::new(ModelsDevRegistry::new(
@@ -180,40 +229,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     };
 
-    let initial_allow_network = legacy
-        .get("sandbox")
-        .and_then(|v| v.get("allow_network"))
-        .and_then(Value::as_bool)
-        .unwrap_or(profile_cfg.sandbox.allow_network);
-    let initial_timeout_ms = legacy
-        .get("sandbox")
-        .and_then(|v| v.get("timeout_ms"))
-        .and_then(Value::as_u64)
-        .unwrap_or(profile_cfg.sandbox.timeout_ms);
-    let initial_sandbox_backend = legacy
-        .get("sandbox")
-        .and_then(|v| v.get("backend"))
-        .and_then(Value::as_str)
-        .unwrap_or("local")
-        .to_string();
-    let initial_docker_image = legacy
-        .get("sandbox")
-        .and_then(|v| v.get("docker_image"))
-        .and_then(Value::as_str)
-        .unwrap_or(DEFAULT_DOCKER_SANDBOX_IMAGE)
-        .to_string();
-    let initial_sandbox_mode = std::env::var("AGISTACK_SANDBOX_MODE")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            legacy
-                .get("sandbox")
-                .and_then(|v| v.get("mode"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .and_then(|raw| agistack_core::SandboxMode::parse(&raw))
-        .unwrap_or(agistack_core::SandboxMode::WorkspaceWrite);
     let initial_perm_preset = legacy
         .get("permissions")
         .and_then(|v| v.get("preset"))
@@ -231,7 +246,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .unwrap_or_default();
 
-    // 4. Prepare plugin-owned runtime engines (Harness in pure Event-Bus-Only mode, zero direct PTC!).
+    // 5. Prepare plugin-owned runtime engines (Harness in pure Event-Bus-Only mode).
     let ptc_runtime = Arc::new(WasmtimePtcRuntime::new());
     let presets = Arc::new(
         PresetCatalog::from_yaml_str(BUILTIN_PRESETS_YAML)
@@ -259,7 +274,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         default_model: model_name.clone(),
         default_preset_id: profile_cfg.harness.default_preset.clone(),
         default_permission_preset: initial_perm_preset,
-        default_tool_timeout_ms: initial_timeout_ms,
+        default_tool_timeout_ms: resolved_sandbox.timeout_ms,
         max_steps_per_turn: profile_cfg.harness.max_steps_per_turn,
         max_parallel_tool_calls: profile_cfg.harness.max_parallel_tool_calls,
         compaction: profile_cfg.harness.compaction.to_policy(),
@@ -292,6 +307,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .with_audit_persistence(Arc::new(SqliteAuditAdapter(state_store.clone())))?
     .with_pipeline(Arc::new(pipeline))
     .with_presets(presets);
+    if let Some(leases) = storage.session_leases {
+        builder = builder.with_session_leases(leases);
+    }
     if let Some(checkpoints) = storage.projection_checkpoints {
         builder = builder.with_projection_checkpoints(checkpoints);
     }
@@ -325,7 +343,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     }
 
-    // 5. Initialize unified Zero-Privilege PluginManager and bootstrap profile plugin stack.
+    // 6. Initialize unified Zero-Privilege PluginManager and bootstrap profile plugin stack.
     let plugin_manager = PluginManager::new(
         cli.profile.as_str(),
         &cli.data_dir,
@@ -342,8 +360,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             models_registry,
             ptc_runtime,
             memories: storage.memories,
+            memory_resolver: Some(storage.memory_resolver),
             graph: storage.graph,
-            vectors: Some(Arc::new(sqlite.vectors())),
+            vectors: storage.vectors,
             embedder: Some(build_local_embedder(llm_allow_loopback)),
             image_resolver: Some(image_resolver),
             state_persistence: Arc::new(SqliteStateAdapter(state_store)),
@@ -352,11 +371,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             default_model: model_name,
             default_base_url: initial_base_url,
             default_permission_preset: initial_perm_preset.as_str().to_string(),
-            default_sandbox_backend: initial_sandbox_backend,
-            default_sandbox_mode: initial_sandbox_mode,
-            default_allow_network: initial_allow_network,
-            default_timeout_ms: initial_timeout_ms,
-            default_docker_image: initial_docker_image,
+            default_sandbox_backend: resolved_sandbox.backend.as_str().to_string(),
+            default_sandbox_mode: resolved_sandbox.sandbox_mode,
+            default_allow_network: resolved_sandbox.allow_network,
+            default_timeout_ms: resolved_sandbox.timeout_ms,
+            default_docker_image: resolved_sandbox.docker_image,
+            enforce_docker_sandbox: resolved_sandbox.forbid_local_backend,
+            docker_hardening: resolved_sandbox.docker_hardening,
             initial_recent_workspaces,
         },
     );
@@ -374,16 +395,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await;
 
-    // 6. Serve selected runtime profile purely over HostKernel / HostEventBus.
+    // 7. Serve selected runtime profile purely over HostKernel / HostEventBus.
     match cli.profile {
         HostProfile::Headless => run_headless(&cli, &kernel).await?,
         HostProfile::Acp => run_acp_stdio_via_kernel(&kernel).await?,
         HostProfile::Desktop | HostProfile::Cloud => {
-            let bind_addr: SocketAddr = cli
-                .bind
-                .as_deref()
-                .unwrap_or(&profile_cfg.host.bind)
-                .parse()?;
+            let bind_addr = bind_addr.expect("bind address validated for HTTP profiles");
             if let Some(cfg) = resolve_bootstrap_admin_config(
                 std::env::var("AGISTACK_BOOTSTRAP_ADMIN_EMAIL")
                     .ok()
@@ -432,13 +449,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            if cli.profile == HostProfile::Cloud {
-                let allow_insecure_env = std::env::var("AGISTACK_ALLOW_INSECURE_NO_AUTH").ok();
-                let secret_key_env = std::env::var("SECRET_KEY").ok();
-                let policy = resolve_cloud_auth_policy(
-                    allow_insecure_env.as_deref(),
-                    secret_key_env.as_deref(),
-                )?;
+            if let Some(policy) = cloud_auth_policy {
                 if !policy.require_auth {
                     tracing::warn!(
                         "AGISTACK_ALLOW_INSECURE_NO_AUTH is enabled in cloud profile; authentication is DISABLED (dev/test only)"
@@ -483,48 +494,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     kernel.dispose().await;
     Ok(())
-}
-
-fn pg_database_url(profile: HostProfile, database_url_env: Option<&str>) -> Option<&str> {
-    (profile == HostProfile::Cloud)
-        .then_some(database_url_env)
-        .flatten()
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-}
-
-async fn open_storage(
-    cli: &HostCli,
-    sqlite: &SqliteStore,
-) -> Result<StorageBundle, Box<dyn std::error::Error>> {
-    let graph_store: Arc<dyn GraphStore> = if cli.profile == HostProfile::Cloud {
-        maybe_connect_neo4j()
-            .await
-            .unwrap_or_else(|| Arc::new(sqlite.graph()))
-    } else {
-        Arc::new(sqlite.graph())
-    };
-    let db_url_env = std::env::var("DATABASE_URL").ok();
-    if let Some(db_url) = pg_database_url(cli.profile, db_url_env.as_deref()) {
-        let pg = PgStore::connect(db_url, 16).await?;
-        pg.migrate().await?;
-        return Ok(StorageBundle {
-            sessions: Arc::new(pg.sessions("default", "default")),
-            memories: Arc::new(pg.memories("default")),
-            graph: graph_store,
-            spills: Arc::new(sqlite.spills()),
-            projection_checkpoints: None,
-            durable_inbox: None,
-        });
-    }
-    Ok(StorageBundle {
-        sessions: Arc::new(sqlite.sessions()),
-        memories: Arc::new(sqlite.memories()),
-        graph: graph_store,
-        spills: Arc::new(sqlite.spills()),
-        projection_checkpoints: Some(Arc::new(sqlite.projection_checkpoints())),
-        durable_inbox: Some(Arc::new(SqliteDurableInboxAdapter(sqlite.state()))),
-    })
 }
 
 async fn shutdown_signal() {

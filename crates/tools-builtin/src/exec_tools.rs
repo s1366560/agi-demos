@@ -29,7 +29,7 @@ pub enum SandboxBackendMode {
 impl SandboxBackendMode {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "local" | "os" | "bwrap" | "seatbelt" => Some(Self::Local),
+            "local" | "os_local" | "os" | "bwrap" | "seatbelt" => Some(Self::Local),
             "docker" | "container" => Some(Self::Docker),
             _ => None,
         }

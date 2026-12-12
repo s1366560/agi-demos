@@ -23,6 +23,14 @@ const READ_ONLY_BROWSER_TOOLS: &[&str] = &[
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Install the ring CryptoProvider process-wide before `BridgeWsClient::connect`
+    // invokes `tokio_tungstenite::connect_async` -> `rustls::ClientConfig::builder()`,
+    // because workspace feature unification links both `aws-lc-rs` and `ring`.
+    // `rustls` 0.23.48 deprecated `ring::default_provider` solely for lacking PQ KX;
+    // `ring` remains the shared non-AWS TLS provider across tokio-tungstenite clients.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     let bridge_url = parse_arg("--bridge-url")
         .or_else(|| std::env::var("AGISTACK_BROWSER_BRIDGE_URL").ok())
         .filter(|s| !s.trim().is_empty())

@@ -3,9 +3,7 @@
 //! full workbench state persistence), live LLM / Ollama / custom endpoint
 //! resolution (with encrypted vault persistence), and optional seams (LSP, Neo4j).
 
-use std::sync::Arc;
-
-use agistack_core::ports::{CoreError, CoreResult, GraphStore};
+use agistack_core::ports::{CoreError, CoreResult};
 use agistack_harness::{
     session_durable_inbox_prefix, AttachmentMeta, AttachmentStorePort, AuditEntry,
     AuditPersistencePort, DeliverableItem, DurableInboxEntry, DurableInboxPort, ExecutionMode,
@@ -15,7 +13,6 @@ use agistack_harness::{
 };
 use agistack_llm::ImageBlobResolver;
 use agistack_schedule::ScheduleSpec;
-use agistack_storage_graph::Neo4jGraphStore;
 use agistack_storage_sqlite::{
     SqliteAttachmentStore, SqliteScheduleStore, SqliteStateStore, StoredAttachment, StoredAuditRow,
     StoredDeliverableRow, StoredGoalRow, StoredPlanRow, StoredScheduleRow, StoredWorkflowRow,
@@ -30,23 +27,17 @@ const CLOUD_PROFILE_YAML: &str = include_str!("../../../profiles/cloud.yaml");
 const DESKTOP_PROFILE_YAML: &str = include_str!("../../../profiles/desktop.yaml");
 const HEADLESS_PROFILE_YAML: &str = include_str!("../../../profiles/headless.yaml");
 
-pub fn load_runtime_profile(profile: HostProfile) -> RuntimeProfileConfig {
+pub fn load_runtime_profile(profile: HostProfile) -> Result<RuntimeProfileConfig, String> {
     let raw = match profile {
         HostProfile::Cloud => CLOUD_PROFILE_YAML,
         HostProfile::Desktop => DESKTOP_PROFILE_YAML,
         HostProfile::Headless | HostProfile::Acp => HEADLESS_PROFILE_YAML,
     };
-    RuntimeProfileConfig::from_yaml_str(raw).unwrap_or_else(|err| {
-        tracing::warn!(error = %err, "failed to parse embedded runtime profile; using defaults");
-        RuntimeProfileConfig {
-            profile: profile.as_str().into(),
-            plugins: Vec::new(),
-            host: Default::default(),
-            storage: Default::default(),
-            sandbox: Default::default(),
-            auth: Default::default(),
-            harness: Default::default(),
-        }
+    RuntimeProfileConfig::from_yaml_str(raw).map_err(|err| {
+        format!(
+            "invalid embedded runtime profile '{}': {err}",
+            profile.as_str()
+        )
     })
 }
 
@@ -550,23 +541,5 @@ impl DurableInboxPort for SqliteDurableInboxAdapter {
             }
         }
         Ok(out)
-    }
-}
-
-pub async fn maybe_connect_neo4j() -> Option<Arc<dyn GraphStore>> {
-    let uri = std::env::var("NEO4J_URI")
-        .ok()
-        .filter(|s| !s.trim().is_empty())?;
-    let user = std::env::var("NEO4J_USER").unwrap_or_else(|_| "neo4j".into());
-    let password = std::env::var("NEO4J_PASSWORD").unwrap_or_default();
-    match agistack_storage_graph::connect(&uri, &user, &password).await {
-        Ok(graph) => {
-            tracing::info!(uri = %uri, "connected Neo4j knowledge graph seam");
-            Some(Arc::new(Neo4jGraphStore::new(graph)) as Arc<dyn GraphStore>)
-        }
-        Err(err) => {
-            tracing::warn!(uri = %uri, error = %err, "Neo4j connection failed; falling back to SQLite graph");
-            None
-        }
     }
 }

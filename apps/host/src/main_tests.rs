@@ -82,25 +82,16 @@ fn bootstrap_admin_config_validates_role_and_password_fail_closed() {
 }
 
 #[tokio::test]
-async fn storage_bundle_disables_sqlite_projection_checkpoints_for_cloud_pg() {
-    assert_eq!(
-        pg_database_url(HostProfile::Cloud, Some(" postgres://u:p@h/db ")),
-        Some("postgres://u:p@h/db")
-    );
-    assert_eq!(pg_database_url(HostProfile::Cloud, Some("   ")), None);
-    assert_eq!(pg_database_url(HostProfile::Cloud, None), None);
-    assert_eq!(
-        pg_database_url(HostProfile::Desktop, Some("postgres://u:p@h/db")),
-        None
-    );
-
+async fn desktop_storage_bundle_wires_sqlite_checkpoints_vectors_and_durable_inbox() {
     let dir = std::env::temp_dir().join(format!("agistack-main-st-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
+    let profile_cfg = load_runtime_profile(HostProfile::Desktop).unwrap();
     let cli = HostCli {
         profile: HostProfile::Desktop,
         bind: Some("127.0.0.1:0".into()),
         data_dir: dir.clone(),
+        data_dir_explicit: true,
         workspace: dir.clone(),
         web_dist: None,
         prompt: None,
@@ -108,9 +99,15 @@ async fn storage_bundle_disables_sqlite_projection_checkpoints_for_cloud_pg() {
         preset: None,
         disable_external_plugins: false,
     };
-    let bundle = open_storage(&cli, &sqlite).await.unwrap();
+    let preconnected =
+        prepare_cloud_storage(&cli, &profile_cfg, Some("127.0.0.1:0".parse().unwrap()))
+            .await
+            .unwrap();
+    let bundle = open_storage(&cli, preconnected, &sqlite).unwrap();
     assert!(bundle.projection_checkpoints.is_some());
     assert!(bundle.durable_inbox.is_some());
+    assert!(bundle.vectors.is_some());
+    assert!(bundle.session_leases.is_none());
     drop(bundle);
     drop(sqlite);
     let _ = std::fs::remove_dir_all(&dir);
@@ -178,7 +175,9 @@ async fn sqlite_durable_inbox_adapter_recovers_staggered_steers_across_db_reopen
             }),
         )
         .with_projection_checkpoints(Arc::new(sqlite.projection_checkpoints()))
-        .with_durable_inbox(Arc::new(SqliteDurableInboxAdapter(sqlite.state())))
+        .with_durable_inbox(Arc::new(crate::wiring::SqliteDurableInboxAdapter(
+            sqlite.state(),
+        )))
         .into_arc();
 
         rt1.create_session_header_if_absent_for_tenant("s-sqlite-wal", "default", None, None, None)
@@ -254,7 +253,9 @@ async fn sqlite_durable_inbox_adapter_recovers_staggered_steers_across_db_reopen
         }),
     )
     .with_projection_checkpoints(Arc::new(sqlite2.projection_checkpoints()))
-    .with_durable_inbox(Arc::new(SqliteDurableInboxAdapter(sqlite2.state())))
+    .with_durable_inbox(Arc::new(crate::wiring::SqliteDurableInboxAdapter(
+        sqlite2.state(),
+    )))
     .into_arc();
 
     let recovered = rt2.recover_durable_inbox().await.unwrap();

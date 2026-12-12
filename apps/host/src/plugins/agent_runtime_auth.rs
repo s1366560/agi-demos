@@ -233,6 +233,11 @@ pub(super) fn map_tenant_write_http_error(
         || msg.contains("cannot fork missing parent session")
     {
         PluginHttpResponse::error(404, msg)
+    } else if msg.contains("currently leased by another writer")
+        || msg.contains("lease fence rejected")
+        || msg.contains("lease expired")
+    {
+        PluginHttpResponse::error(409, msg)
     } else {
         PluginHttpResponse::error(default_status, msg)
     }
