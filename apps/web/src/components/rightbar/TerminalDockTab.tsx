@@ -7,7 +7,7 @@ import {
   getActiveWorkspaceFolders,
 } from '@/components/workspace/workspaceUtils';
 import { useI18n } from '@/i18n/localeRuntime';
-import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
 import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
 import { AgiStackTerminalWsClient, PLUGIN_IDS } from '@/services/httpBase';
 
@@ -33,7 +33,7 @@ export function TerminalDockTab({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.
   const wsRef = useRef<AgiStackTerminalWsClient | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
-  const { workspaceInfo } = useSessionStore(
+  const { workspaceInfo } = useWorkspaceStore(
     useShallow((s) => ({
       workspaceInfo: s.workspaceInfo,
     })),
@@ -64,7 +64,7 @@ export function TerminalDockTab({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.
     } catch {
       // Optional when dev-workspace plugin disabled
     }
-  }, [routes]);
+  }, [routes, workspaceInfo?.revision]);
 
   useEffect(() => {
     void loadTerminals();
@@ -87,6 +87,7 @@ export function TerminalDockTab({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.
         }
       },
       setConnected,
+      sdk?.routes.wsUrl,
     );
     wsRef.current = client;
     client.connect();
@@ -95,7 +96,7 @@ export function TerminalDockTab({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.
       client.close();
       wsRef.current = null;
     };
-  }, [activeId]);
+  }, [activeId, sdk]);
 
   useEffect(() => {
     if (typeof endRef.current?.scrollIntoView === 'function') {

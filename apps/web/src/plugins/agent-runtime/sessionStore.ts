@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 
-import { defaultSessionWorkspaceRoot, normalizeWorkspaceInfo } from '@/components/workspace/workspaceUtils';
-
+import { coveredByNetworkNotice, isTerminalNetworkError } from '@/plugins/agent-runtime/networkFailure';
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { DeliverableDto } from '@/generated/DeliverableDto';
 import type { HealthResponse } from '@/generated/HealthResponse';
@@ -15,7 +14,6 @@ import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 import type { StreamFrameDto } from '@/generated/StreamFrameDto';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
-import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 
 import {
   applyStreamFrame,
@@ -87,7 +85,11 @@ function consumeMatchingPendingInput(
     return pendingList as PendingUserInput[];
   }
   const { fullText, firstText, hasImages } = extractUserEventTexts(event);
+  const messageId = unwrapEventData(event).message_id;
   const matchIdx = pendingList.findIndex((item) => {
+    if (item.operationId) return messageId === 'op-' + item.operationId;
+    // Only legacy, pre-upgrade optimistic rows may need a text fallback.
+    if (typeof messageId === 'string' && messageId.startsWith('op-')) return false;
     const t = item.text.trim();
     if (t && (t === fullText || t === firstText)) return true;
     if (
@@ -106,7 +108,6 @@ function consumeMatchingPendingInput(
 export interface SessionStoreState {
   health: HealthResponse | null;
   wsConnected: boolean;
-  workspaceInfo: WorkspaceInfoDto | null;
   sessions: string[];
   sessionSummaries: Record<string, SessionSummaryDto>;
   activeSessionId: string | null;
@@ -128,7 +129,6 @@ export interface SessionStoreState {
 
   setHealth: (health: HealthResponse) => void;
   setWsConnected: (connected: boolean) => void;
-  setWorkspaceInfo: (info: WorkspaceInfoDto | null) => void;
   setSessions: (sessions: string[]) => void;
   setSessionSummaries: (rows: SessionSummaryDto[]) => void;
   updateSessionTitle: (sessionId: string, title: string) => void;
@@ -172,7 +172,6 @@ export interface SessionStoreState {
 const initialState = {
   health: null,
   wsConnected: false,
-  workspaceInfo: null as WorkspaceInfoDto | null,
   sessions: [] as string[],
   sessionSummaries: {} as Record<string, SessionSummaryDto>,
   activeSessionId: null as string | null,
@@ -200,9 +199,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   setWsConnected: (wsConnected) => set({ wsConnected }),
 
-  setWorkspaceInfo: (workspaceInfo) =>
-    set({ workspaceInfo: workspaceInfo ? normalizeWorkspaceInfo(workspaceInfo) : null }),
-
   setSessions: (sessions) => set({ sessions }),
 
   setSessionSummaries: (rows) =>
@@ -226,7 +222,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             title,
             parent_session_id: prev?.parent_session_id ?? null,
             agent_preset: prev?.agent_preset ?? null,
-            workspace_root: prev?.workspace_root ?? defaultSessionWorkspaceRoot(s.workspaceInfo),
+            workspace_root: prev?.workspace_root ?? null,
             pinned: prev?.pinned ?? false,
             archived: prev?.archived ?? false,
             created_at_ms: prev?.created_at_ms ?? now,
@@ -256,7 +252,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             workspace_root:
               update.workspace_root !== undefined && update.workspace_root !== null
                 ? update.workspace_root
-                : (prev?.workspace_root ?? defaultSessionWorkspaceRoot(s.workspaceInfo)),
+                : (prev?.workspace_root ?? null),
             pinned: nextPinned,
             archived: nextArchived,
             created_at_ms: prev?.created_at_ms ?? now,
@@ -317,7 +313,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       sessions: s.sessions.includes(sessionId) ? s.sessions : [sessionId, ...s.sessions],
     })),
 
-  setActiveSession: (activeSessionId) => set({ activeSessionId }),
+  setActiveSession: (activeSessionId) => set((s) => ({
+    activeSessionId,
+    lastError: activeSessionId && coveredByNetworkNotice(s.lastError, s.eventsBySession[activeSessionId])
+      ? null
+      : s.lastError,
+  })),
 
   setPresets: (presets) =>
     set((s) => ({
@@ -465,6 +466,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
       return {
         sessions: s.sessions.includes(sessionId) ? s.sessions : [sessionId, ...s.sessions],
+        lastError: sessionId === s.activeSessionId && coveredByNetworkNotice(s.lastError, mergedEvents)
+          ? null
+          : s.lastError,
         eventsBySession: { ...s.eventsBySession, [sessionId]: mergedEvents },
         snapshotsBySession: { ...s.snapshotsBySession, [sessionId]: nextSnap },
         pendingInputsBySession: nextPending,
@@ -500,6 +504,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         set((s) => {
           const existing = s.eventsBySession[session_id] ?? [];
           const nextEvents = insertEventOrdered(existing, event);
+          if (nextEvents === existing) return s;
           const nextStreaming = { ...s.streamingBySession };
           const evType = event.event_type;
           const data = unwrapEventData(event);
@@ -556,6 +561,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             sessions: s.sessions.includes(session_id)
               ? s.sessions
               : [session_id, ...s.sessions],
+            lastError: session_id === s.activeSessionId &&
+              (evType === 'turn_end' || evType === 'assistant_attempt') &&
+              coveredByNetworkNotice(s.lastError, nextEvents)
+                ? null
+                : s.lastError,
             eventsBySession: { ...s.eventsBySession, [session_id]: nextEvents },
             streamingBySession: nextStreaming,
             pendingInputsBySession: nextPending,
@@ -615,17 +625,22 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       }
       case 'error': {
         set((s) => {
-          const nextPending = { ...s.pendingInputsBySession };
-          const nextResolving = { ...s.resolvingApprovalsBySession };
-          if (s.activeSessionId) {
-            delete nextPending[s.activeSessionId];
-            delete nextResolving[s.activeSessionId];
+          const sid = wireFrame.session_id;
+          const id = wireFrame.operation_id;
+          if (sid && sid !== s.activeSessionId) return s;
+          if (id && sid) {
+            const pending = s.pendingInputsBySession[sid];
+            if (pending?.some(item => item.operationId === id)) {
+              return { pendingInputsBySession: { ...s.pendingInputsBySession,
+                [sid]: pending.map(item => item.operationId === id ? { ...item, deferred: true } : item) } };
+            }
+            // A durable failed turn has its own inline notice.
+            if (s.eventsBySession[sid]?.some(ev => ev.payload.type === 'user_message' &&
+              ev.payload.data.message_id === 'op-' + id)) return s;
           }
-          return {
-            lastError: wireFrame.message,
-            pendingInputsBySession: nextPending,
-            resolvingApprovalsBySession: nextResolving,
-          };
+          if (isTerminalNetworkError(wireFrame.message) && s.activeSessionId &&
+            coveredByNetworkNotice(wireFrame.message, s.eventsBySession[s.activeSessionId])) return s;
+          return { lastError: wireFrame.failure?.code ?? wireFrame.message };
         });
         break;
       }

@@ -1,3 +1,5 @@
+import { failedAttempt } from '@/plugins/agent-runtime/networkFailure';
+
 import type { SessionEventDto } from '@/generated/SessionEventDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
 import type {
@@ -164,6 +166,7 @@ export function assembleTimeline(
           settleToolsInTurn(turn, ['running', 'preparing', 'awaiting_human'], 'failed', {
             markError: true,
           });
+          const attempt = failedAttempt(events, evIdx);
           const errMsg =
             typeof data.message === 'string' && data.message.trim()
               ? data.message.trim()
@@ -175,12 +178,15 @@ export function assembleTimeline(
             kind: 'turn_error',
             seq: ev.seq,
             message: errMsg,
+            networkError: attempt?.network_error,
+            failure: attempt?.failure,
+            partial: attempt?.stream.filter(f => f.kind === 'text_delta').map(f => f.text).join(''),
             reason: reason === 'refusal' ? 'refusal' : 'error',
           });
         } else if (reason === 'awaiting_human') {
           turn.status = 'awaiting_human';
         } else if (reason === 'max_steps') {
-          turn.status = 'completed';
+          turn.status = 'stopped';
           turn.items.push({
             id: `turn-max-${ev.seq}`,
             kind: 'turn_max_tokens',
@@ -289,11 +295,14 @@ export function assembleTimeline(
           break;
         }
 
-        // Standard human input (`sourceKind === 'user'`)
+        // Standard human input. Preserve the stable operation, including identical prompts.
+        const operationId = typeof data.message_id === 'string' && data.message_id.startsWith('op-')
+          ? data.message_id.slice(3) : undefined;
         const currentTurn = cursor.activeTurn;
         if (currentTurn && currentTurn.status === 'running') {
           if (currentTurn.items.length === 0 && !currentTurn.trigger) {
             currentTurn.userMessages.push({
+              operationId,
               seq: ev.seq,
               text,
               images,
@@ -319,6 +328,7 @@ export function assembleTimeline(
               ev.timestamp_ms,
             );
             nextTurn.userMessages.push({
+              operationId,
               seq: ev.seq,
               text,
               images,
@@ -333,6 +343,7 @@ export function assembleTimeline(
             ev.timestamp_ms,
           );
           nextTurn.userMessages.push({
+            operationId,
             seq: ev.seq,
             text,
             images,
@@ -437,6 +448,11 @@ export function assembleTimeline(
         const callId = String(data.call_id ?? '');
         const isError = Boolean(data.is_error);
         const errInfo = extractToolErrorInfo(data);
+        if (isError && ev.payload.type === 'tool_result' &&
+          (ev.payload.data.error?.effect === 'unknown' || errInfo.code === 'TOOL_CALL_INTERRUPTED')) {
+          const owner = toolOwnerTurnByCallId.get(callId) ?? turns.find(t => t.turn === evTurn);
+          if (owner) owner.uncertainTool = true;
+        }
         const isHitlPause =
           errInfo.code === 'APPROVAL_REQUIRED' || errInfo.code === 'AWAITING_HUMAN';
         const outputPreview = extractTextFromBlocks(data.content) || (ev.text ?? '');
@@ -571,5 +587,8 @@ export function assembleTimeline(
   mergeActiveStreamState(state, streaming, resolvingList);
   finalizeTimelineTurns(state, streaming, snapshot, resolvingList.length > 0);
 
+  for (const turn of turns) {
+    if (turn.uncertainTool && turn.status === 'completed') turn.status = 'stopped';
+  }
   return turns;
 }

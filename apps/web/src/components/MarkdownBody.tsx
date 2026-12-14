@@ -5,6 +5,7 @@ import { PLUGIN_IDS, pluginRouteUrl } from '@/services/httpBase';
 
 export interface MarkdownBodyProps {
   text: string;
+  allowImages?: boolean;
   variant?: 'default' | 'compact';
   onOpenFile?: (path: string, line?: number) => void;
 }
@@ -191,7 +192,7 @@ function looksLikeWorkspacePath(token: string): boolean {
 
 function renderInline(
   text: string,
-  onOpenImage: (src: string, alt: string) => void,
+  onOpenImage?: (src: string, alt: string) => void,
   onOpenFile?: (path: string, line?: number) => void,
 ): React.ReactNode[] {
   const out: React.ReactNode[] = [];
@@ -214,7 +215,7 @@ function renderInline(
       out.push(text.slice(lastIndex, match.index));
     }
 
-    if (match[2]) {
+    if (onOpenImage && match[2]) {
       // [image:att-...] local attachment reference
       const attId = match[2];
       const src = pluginRouteUrl(
@@ -233,7 +234,7 @@ function renderInline(
           <span className="mono">{attId}</span>
         </button>,
       );
-    } else if (match[4] && isSafeHref(match[4])) {
+    } else if (onOpenImage && match[4] && isSafeHref(match[4])) {
       const alt = match[3] || 'image';
       const src = match[4].trim();
       out.push(
@@ -385,6 +386,7 @@ function CodeBlock({
 export function MarkdownBody({
   text,
   variant = 'default',
+  allowImages = true,
   onOpenFile,
 }: MarkdownBodyProps): React.JSX.Element {
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
@@ -396,7 +398,8 @@ export function MarkdownBody({
   }
 
   const openImage = (src: string, alt: string): void => setLightbox({ src, alt });
-  const renderLine = (line: string): React.ReactNode[] => renderInline(line, openImage, onOpenFile);
+  const renderLine = (line: string): React.ReactNode[] =>
+    renderInline(line, allowImages ? openImage : undefined, onOpenFile);
 
   return (
     <div className={`message-body md-body ${isCompact ? 'compact' : ''}`}>

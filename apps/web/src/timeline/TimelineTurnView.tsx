@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
   AlertTriangle,
   Bot,
   Brain,
@@ -15,7 +14,6 @@ import {
   Info,
   Layers,
   MessageCircle,
-  RotateCcw,
   Search,
   Terminal,
   Wrench,
@@ -32,7 +30,9 @@ import {
 } from '@/timeline/MessagePrimitives';
 import { extractPartialField } from '@/timeline/partialJson';
 import { DisclosureRow, SpecializedToolRow } from '@/timeline/ToolViews';
+import { TurnErrorNotice } from '@/timeline/TurnErrorNotice';
 
+import type { LlmNetworkErrorDto } from '@/generated/LlmNetworkErrorDto';
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { I18nKey } from '@/i18n/dictionaries/en';
 import type {
@@ -47,12 +47,14 @@ import type {
 
 export interface TimelineTurnViewProps {
   turn: TimelineTurn;
+  toolReview?: React.ReactNode;
   isLatestTurn: boolean;
   attachmentMetaById?: ReadonlyMap<string, AttachmentMetaDto>;
   onOpenFile?: (path: string, line?: number) => void;
   onOpenChanges?: (path?: string) => void;
   onFork?: () => void;
-  onRetry?: (prompt: string) => void;
+  onRetry?: (prompt: string, attachmentIds?: string[]) => void;
+  onOpenModelsSettings?: (error?: LlmNetworkErrorDto) => void;
   onEditPrompt?: (prompt: string) => void;
 }
 
@@ -414,15 +416,17 @@ function ProcessGroupRow({
 
 export function TimelineTurnView({
   turn,
+  toolReview,
   isLatestTurn,
   attachmentMetaById,
   onOpenFile,
   onOpenChanges,
   onFork,
   onRetry,
+  onOpenModelsSettings,
   onEditPrompt,
 }: TimelineTurnViewProps): React.JSX.Element {
-  const { t, formatDuration } = useI18n();
+  const { t, formatDuration, locale } = useI18n();
   const { timelineDensity, autoCollapseTurns, collapseTiming, foldedReplies } = useTheme();
 
   const hasProcess = turn.items.some((it) => it.kind === 'process_group');
@@ -571,28 +575,16 @@ export function TimelineTurnView({
         );
       case 'turn_error':
         return (
-          <div
+          <TurnErrorNotice
+            latest={isLatestTurn}
             key={item.id}
-            className="turn-terminal-notice error"
-            role="status"
-            data-testid={`turn-error-${item.seq}`}
-          >
-            <AlertCircle size={14} className="turn-terminal-icon" />
-            <span className="turn-terminal-title">
-              {item.reason === 'refusal' ? t('timeline.refusalTitle') : t('timeline.errorTitle')}
-            </span>
-            {item.message && <span className="turn-terminal-detail">{item.message}</span>}
-            {onRetry && openingPrompt && (
-              <button
-                type="button"
-                className="turn-retry-inline-btn"
-                onClick={() => onRetry(openingPrompt)}
-              >
-                <RotateCcw size={12} />
-                <span>{t('timeline.retryTurn')}</span>
-              </button>
-            )}
-          </div>
+            item={item}
+            prompt={openingPrompt}
+            images={turn.userMessages.flatMap((message) => message.images)}
+            hasToolCalls={turn.items.some((it) => it.kind === 'process_group' && it.tools.length > 0)}
+            onRetry={turn.uncertainTool ? undefined : onRetry}
+            onOpenModelsSettings={onOpenModelsSettings}
+          />
         );
       case 'turn_max_tokens':
         return (
@@ -621,12 +613,16 @@ export function TimelineTurnView({
 
   const showTurnProcessBar =
     hasProcess &&
+    !turn.items.some((item) => item.kind === 'turn_error' && item.networkError) &&
     ((turn.status !== 'running' && turn.status !== 'awaiting_human') || !isLatestTurn);
 
+  const retryReply = !turn.uncertainTool && turn.status !== 'failed' && onRetry && openingPrompt
+    ? () => onRetry(openingPrompt)
+    : undefined;
   const showAssistantActions =
     turn.status !== 'running' &&
     turn.status !== 'awaiting_human' &&
-    Boolean(lastReplyText || (onRetry && openingPrompt));
+    Boolean(lastReplyText || retryReply);
 
   return (
     <section
@@ -658,6 +654,14 @@ export function TimelineTurnView({
         </div>
       ))}
 
+      {turn.uncertainTool && (
+        <div className="turn-terminal-notice warn" role="status">
+          <AlertTriangle size={14} />
+          {locale === 'zh-CN' ? '工具执行结果待核实。请对照执行记录及实际文件或外部服务状态，避免重复操作。'
+            : 'Tool outcome unconfirmed. Check the execution record and the affected files or service before acting again.'}
+          {toolReview}
+        </div>
+      )}
       {showTurnProcessBar &&
         (isTurnFoldable ? (
           <button
@@ -745,7 +749,7 @@ export function TimelineTurnView({
               timestampMs={turn.endedAtMs ?? lastReply?.timestampMs}
               alwaysVisible={isLatestTurn}
               onFork={onFork}
-              onRetry={onRetry && openingPrompt ? () => onRetry(openingPrompt) : undefined}
+              onRetry={retryReply}
               usage={turn.usage}
             />
           )}

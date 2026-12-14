@@ -22,6 +22,8 @@ export interface ActiveStreamState {
 }
 
 export interface PendingUserInput {
+  operationId?: string;
+  deferred?: boolean;
   id: string;
   text: string;
   placement: 'turn' | 'steering';

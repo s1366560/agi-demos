@@ -1,3 +1,6 @@
+import { createPluginUiSdk } from '@/host/PluginUiSdk';
+import { McpProvider } from '@/plugins/mcp/McpProvider';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,6 +26,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     vi.restoreAllMocks();
     act(() => {
       useSessionStore.getState().reset();
+      useWorkspaceStore.getState().setWorkspaceInfo(null);
     });
   });
 
@@ -37,6 +41,14 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
       if (url === '/api/v1/p/agistack.deliverables/changes' && method === 'GET') {
         return jsonRes([
           {
+            folder_root: '/project/a', revision: 7, folder_name: 'a',
+            path: 'src/lib.rs', status: 'modified', added_lines: 1, removed_lines: 0,
+            diff: '@@ -0,0 +1 @@\n+from project A',
+          },
+          {
+            folder_name: 'b',
+            folder_root: '/project/b',
+            revision: 7,
             path: 'src/lib.rs',
             status: 'modified',
             added_lines: 3,
@@ -67,12 +79,14 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
 
     render(<ChangesDeliverablesPanel />);
 
-    await waitFor(() => expect(screen.getAllByText('src/lib.rs').length).toBeGreaterThan(0));
+    const second = await screen.findByRole('button', { name: /b\/src\/lib.rs/ });
+    expect(screen.getByText('+from project A')).toBeInTheDocument();
+    fireEvent.click(second);
     expect(screen.getByText('Latency Benchmark')).toBeInTheDocument();
     expect(screen.getByText('+new line')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Revert/i }));
-    await waitFor(() => expect(revertBodies).toEqual([{ path: 'src/lib.rs' }]));
+    fireEvent.click(screen.getAllByRole('button', { name: /Revert/i })[1]);
+    await waitFor(() => expect(revertBodies).toEqual([{ path: 'src/lib.rs', folder_root: '/project/b', revision: 7 }]));
   });
 
   it('spawns worktrees and mounts unified agistack-execd workspace', async () => {
@@ -117,7 +131,18 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
       return jsonRes({}, 404);
     }) as unknown as typeof fetch;
 
-    render(<TerminalWorkspacesPanel />);
+    const host = {
+      getPrincipal: () => null, notify: vi.fn(), navigate: vi.fn(),
+      setConnectionStatus: vi.fn(), setRuntimeError: vi.fn(), setActiveScopeKey: vi.fn(),
+    };
+    useWorkspaceStore.getState().setWorkspaceInfo({
+      current_root: '/repo', revision: 3, recent_workspaces: [], folders: [], workspaces: [],
+    });
+    render(
+      <McpProvider sdk={createPluginUiSdk('agistack.mcp', host)} hostRuntime={host}>
+        <TerminalWorkspacesPanel sdk={createPluginUiSdk('agistack.dev-workspace', host)} />
+      </McpProvider>,
+    );
 
     await waitFor(() => expect(screen.getByText('/repo')).toBeInTheDocument());
 
@@ -129,7 +154,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /Create/i }));
     await waitFor(() =>
-      expect(createWtBodies).toEqual([{ branch: 'feat/wt', dir_name: 'wt-dir' }]),
+      expect(createWtBodies).toEqual([{ branch: 'feat/wt', dir_name: 'wt-dir', folder_root: '/repo', revision: 3 }]),
     );
 
     fireEvent.change(screen.getByLabelText('Mount name'), {

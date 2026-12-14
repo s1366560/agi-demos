@@ -30,7 +30,9 @@ import {
 } from '@/components/composer/inputTrigger';
 import { ModelSelector } from '@/components/composer/ModelSelector';
 import { useI18n } from '@/i18n/localeRuntime';
-import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
+import { useWorkspaceRuntime } from '@/plugins/dev-workspace/WorkspaceProvider';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
+import { useListSkills } from '@/plugins/skills-rules/SkillsProvider';
 import { SlotHost } from '@/slots/SlotRegistry';
 
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
@@ -122,6 +124,9 @@ export function ComposerDock({
   textareaRef,
 }: ComposerDockProps): React.JSX.Element {
   const { t } = useI18n();
+  const workspace = useWorkspaceRuntime();
+  const revision = useWorkspaceStore((s) => s.workspaceInfo?.revision);
+  const listSkills = useListSkills();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -147,27 +152,31 @@ export function ComposerDock({
   }, [draft, isWelcomeEmpty, textareaRef]);
 
   useEffect(() => {
-    if (activeMode !== 'at') {
-      setAtFiles([]);
-      return;
-    }
-    const query = detected?.query ?? '';
+    setAtFiles([]);
+    if (activeMode !== 'at' || !workspace) return;
+    const params = new URLSearchParams({ q: detected?.query ?? '', limit: '12' });
+    if (activeSessionId) params.set('session_id', activeSessionId);
+    let cancelled = false;
     const timer = setTimeout(() => {
-      const params = new URLSearchParams({ q: query, limit: '12' });
-      void pluginFetch<WorkspaceFileEntryDto[]>(
-        PLUGIN_IDS.DEV_WORKSPACE,
-        `/files?${params.toString()}`,
-      )
-        .then(setAtFiles)
-        .catch(() => setAtFiles([]));
+      void workspace.sdk.routes.fetch<WorkspaceFileEntryDto[]>(`/files?${params}`)
+        .then((files) => {
+          if (!cancelled) setAtFiles(files);
+        })
+        .catch(() => {
+          if (!cancelled) setAtFiles([]);
+        });
     }, 90);
-    return () => clearTimeout(timer);
-  }, [activeMode, detected?.query]);
+    return () => {
+      clearTimeout(timer);
+      cancelled = true;
+    };
+  }, [activeMode, activeSessionId, detected?.query, workspace, revision]);
 
   useEffect(() => {
+    setSkills([]);
     if (activeMode !== 'slash' && activeMode !== 'plus') return;
     let cancelled = false;
-    void pluginFetch<SkillSummaryDto[]>(PLUGIN_IDS.SKILLS_RULES, '/skills')
+    void listSkills(activeSessionId)
       .then((list) => {
         if (!cancelled) setSkills(list.filter((s) => s.enabled));
       })
@@ -177,7 +186,7 @@ export function ComposerDock({
     return () => {
       cancelled = true;
     };
-  }, [activeMode]);
+  }, [activeMode, activeSessionId, listSkills, revision]);
 
   // Document-level drag & drop intake
   useEffect(() => {
@@ -229,7 +238,7 @@ export function ComposerDock({
           description: desc,
           icon: f.is_dir ? 'folder' : 'code',
           drillPath: f.is_dir ? `${f.path.replace(/\/$/, '')}/` : undefined,
-          value: f.path,
+          value: f.folder_root ? `${f.folder_root.replace(/[/\\]$/, '')}/${f.path}` : f.path,
         };
       });
     }

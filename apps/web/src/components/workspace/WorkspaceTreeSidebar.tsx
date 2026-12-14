@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { workspaceClient } from '@/plugins/dev-workspace/workspaceClient';
+import { workspaceClient as standaloneClient } from '@/plugins/dev-workspace/workspaceClient';
+import { useWorkspaceRuntime } from '@/plugins/dev-workspace/WorkspaceProvider';
 import { WorkspaceFoldersTray } from '@/components/workspace/WorkspaceFoldersTray';
 import {
   defaultSessionWorkspaceRoot,
@@ -30,6 +31,7 @@ import type { HostViewContext, PluginUiSdk } from '@/host/PluginUiSdk';
 import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { useI18n } from '@/i18n/localeRuntime';
 import { useAgentRuntime } from '@/plugins/agent-runtime/AgentRuntimeContext';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
 import { PLUGIN_IDS } from '@/services/httpBase';
@@ -78,14 +80,18 @@ export function WorkspaceTreeSidebar({
   const [draftTitle, setDraftTitle] = useState('');
   const [modalState, setModalState] = useState<ModalState>({ open: false, mode: 'workspace' });
 
-  const { sessions, sessionSummaries, activeSessionId, workspaceInfo, setWorkspaceInfo } =
+  const workspace = useWorkspaceRuntime();
+  const workspaceClient = workspace?.client ?? standaloneClient;
+  const canManageWorkspace = !!workspace || !sdk;
+  const { workspaceInfo, setWorkspaceInfo } = useWorkspaceStore(
+    useShallow((s) => ({ workspaceInfo: s.workspaceInfo, setWorkspaceInfo: s.setWorkspaceInfo })),
+  );
+  const { sessions, sessionSummaries, activeSessionId } =
     useSessionStore(
       useShallow((s) => ({
         sessions: s.sessions,
         sessionSummaries: s.sessionSummaries,
         activeSessionId: s.activeSessionId,
-        workspaceInfo: s.workspaceInfo,
-        setWorkspaceInfo: s.setWorkspaceInfo,
       })),
     );
 
@@ -94,13 +100,6 @@ export function WorkspaceTreeSidebar({
     [workspaceInfo],
   );
 
-  useEffect(() => {
-    if (!workspaceInfo) {
-      void workspaceClient.getWorkspaceInfo()
-        .then(setWorkspaceInfo)
-        .catch(() => {});
-    }
-  }, [workspaceInfo, setWorkspaceInfo]);
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -226,6 +225,7 @@ export function WorkspaceTreeSidebar({
   };
 
   const handleAddWorkspaceClick = async (): Promise<void> => {
+    if (!canManageWorkspace) return;
     if (window.agistackDesktop?.pickWorkspaceFolders) {
       const picked = await window.agistackDesktop.pickWorkspaceFolders();
       if (picked.length > 0) {
@@ -260,6 +260,7 @@ export function WorkspaceTreeSidebar({
     workspaceRoot: string,
     mountedFolders: string[],
   ): Promise<void> => {
+    if (!canManageWorkspace) return;
     if (window.agistackDesktop?.pickWorkspaceFolders) {
       const picked = await window.agistackDesktop.pickWorkspaceFolders();
       if (picked.length === 0) return;
@@ -293,6 +294,7 @@ export function WorkspaceTreeSidebar({
     folders: WorkspaceFolderDto[],
     targetPath: string,
   ): Promise<void> => {
+    if (!canManageWorkspace) return;
     const reordered = [targetPath, ...folders.map((f) => f.path).filter((p) => p !== targetPath)];
     try {
       const updated = await workspaceClient.updateWorkspaceFolders({
@@ -307,6 +309,7 @@ export function WorkspaceTreeSidebar({
   };
 
   const handleRemoveFolder = async (workspaceRoot: string, folderPath: string): Promise<void> => {
+    if (!canManageWorkspace) return;
     try {
       const updated = await workspaceClient.removeWorkspaceFolder(folderPath, workspaceRoot);
       setWorkspaceInfo(updated);
@@ -317,6 +320,7 @@ export function WorkspaceTreeSidebar({
   };
 
   const handleSelectWorkspace = async (root: string): Promise<void> => {
+    if (!canManageWorkspace) return;
     if (!root || root === '__ungrouped__' || root === normalizedWs?.current_root) return;
     try {
       const res = await workspaceClient.switchWorkspace({ path: root });
@@ -342,50 +346,6 @@ export function WorkspaceTreeSidebar({
       params: { folderRoot: folder.path },
     });
   };
-
-  useEffect(() => {
-    const unsubPicked = window.agistackDesktop?.onWorkspacePicked?.((picked) => {
-      if (!picked) return;
-      void workspaceClient.switchWorkspace({ path: picked })
-        .then((res) => {
-          setWorkspaceInfo(workspaceInfoFromSwitch(res));
-          host.onNotify(
-            `Switched workspace to ${folderBasename(res.current_root)} (${res.current_root})`,
-          );
-        })
-        .catch((err) => {
-          host.onNotify(String(err));
-        });
-    });
-
-    const unsubFolders = window.agistackDesktop?.onFoldersAdded?.((pickedFolders) => {
-      if (!pickedFolders || pickedFolders.length === 0) return;
-      void (async () => {
-        try {
-          let latest: WorkspaceInfoDto | null = null;
-          for (const folderPath of pickedFolders) {
-            latest = await workspaceClient.addWorkspaceFolder({
-              path: folderPath,
-              make_primary: false,
-            });
-          }
-          if (latest) {
-            setWorkspaceInfo(latest);
-            host.onNotify(
-              `Added ${pickedFolders.map(folderBasename).join(', ')} to workspace`,
-            );
-          }
-        } catch (err) {
-          host.onNotify(String(err));
-        }
-      })();
-    });
-
-    return () => {
-      unsubPicked?.();
-      unsubFolders?.();
-    };
-  }, [host, setWorkspaceInfo]);
 
   const commitRename = async (sessionId: string): Promise<void> => {
     const trimmed = draftTitle.trim();
@@ -632,6 +592,7 @@ export function WorkspaceTreeSidebar({
                         className="btn ghost icon-only ws-group-plus"
                         aria-label={t('workspace.addFolderTo', { name: group.label })}
                         title={t('workspace.addFolderTo', { name: group.label })}
+                        disabled={!canManageWorkspace}
                         data-testid={`ws-add-folder-${group.label}`}
                         onClick={() => void handleAddFolderToWorkspace(group.key, mountedPaths)}
                       >
@@ -711,12 +672,13 @@ export function WorkspaceTreeSidebar({
           type="button"
           className="ws-add-btn"
           data-testid="add-workspace-btn"
+          disabled={!canManageWorkspace}
           onClick={() => void handleAddWorkspaceClick()}
         >
           <FolderPlus size={14} />
           <span>{t('workspace.add')}</span>
         </button>
-        {(window.agistackDesktop?.pickWorkspace || window.agistackDesktop?.pickWorkspaceFolders) && (
+        {canManageWorkspace && (window.agistackDesktop?.pickWorkspace || window.agistackDesktop?.pickWorkspaceFolders) && (
           <button
             type="button"
             className="btn ghost icon-only"
@@ -729,9 +691,10 @@ export function WorkspaceTreeSidebar({
         )}
       </div>
 
-      {modalState.open && (
+      {canManageWorkspace && modalState.open && (
         <Suspense fallback={null}>
           <LazyMillerDirectoryModal
+            sdk={workspace?.sdk}
             open={modalState.open}
             mode={modalState.mode}
             initialPath={modalState.targetRoot ?? normalizedWs?.current_root}

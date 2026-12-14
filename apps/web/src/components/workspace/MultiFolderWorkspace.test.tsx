@@ -11,6 +11,7 @@ import type { HostViewContext } from '@/host/PluginUiSdk';
 import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { localeRuntime } from '@/i18n/localeRuntime';
 import { workspaceClient } from '@/plugins/dev-workspace/workspaceClient';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 
 import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
@@ -82,13 +83,14 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
     act(() => {
       localeRuntime.setLocale('en');
       useSessionStore.getState().reset();
+      useWorkspaceStore.getState().setWorkspaceInfo(null);
       useRightbarStore.getState().reset();
     });
   });
 
   it('WorkspaceTreeSidebar renders folder count, Git branch, mounted folders tray, set primary, and remove', async () => {
     act(() => {
-      useSessionStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
+      useWorkspaceStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
       useSessionStore.getState().setActiveSession('sess-1');
     });
 
@@ -264,7 +266,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
 
   it('FilesExplorerTab renders multi-root tree sections and previews files with explicit folderRoot', async () => {
     act(() => {
-      useSessionStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
+      useWorkspaceStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
     });
 
     vi.spyOn(workspaceClient, 'listDirectory').mockImplementation(async (path?: string) => {
@@ -324,12 +326,17 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
 
   it('ChangesReviewTab passes folder_root when reverting and TerminalDockTab spawns PTY in selected folder', async () => {
     act(() => {
-      useSessionStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
+      useWorkspaceStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
       useSessionStore.getState().setActiveSession('sess-1');
     });
 
     const changes = [
       {
+        path: 'README.md', status: 'modified', added_lines: 1, removed_lines: 0,
+        diff: '+first', folder_name: 'agi-demos', folder_root: '/repos/agi-demos', revision: 19,
+      },
+      {
+        revision: 19,
         path: 'README.md',
         status: 'modified',
         added_lines: 2,
@@ -360,7 +367,8 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
       throw new Error(`Unexpected request to ${url}`);
     });
 
-    render(<ChangesReviewTab host={makeHost()} revision={1} />);
+    render(<ChangesReviewTab host={makeHost()} revision={1}
+      params={{ path: 'README.md', folderRoot: '/repos/memory-cloud' }} />);
 
     await waitFor(() => {
       expect(screen.getByText('memory-cloud')).toBeInTheDocument();
@@ -368,6 +376,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Revert/i }));
     await waitFor(() => {
       expect(revertSpy).toHaveBeenCalledWith({
+        revision: 19,
         path: 'README.md',
         folder_root: '/repos/memory-cloud',
       });
@@ -390,7 +399,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
 
   it('WorkspaceFoldersSettingsCard lists mounted folders, disables removing last folder, and switches saved workspaces', async () => {
     act(() => {
-      useSessionStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
+      useWorkspaceStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
     });
 
     const switchSpy = vi.spyOn(workspaceClient, 'switchWorkspace').mockResolvedValue({

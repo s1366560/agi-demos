@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createPluginUiSdk } from '@/host/PluginUiSdk';
+import { WorkspaceProvider } from '@/plugins/dev-workspace/WorkspaceProvider';
 import { ChatWorkbench } from '@/components/ChatWorkbench';
 import { CommandPalette } from '@/components/CommandPalette';
 import { MarkdownBody } from '@/components/MarkdownBody';
@@ -121,8 +123,8 @@ describe('Stage 4 Local Developer Workbench', () => {
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.startsWith('/api/v1/p/agistack.dev-workspace/files?')) {
-        return jsonRes([{ path: 'crates/harness/src/lib.rs', is_dir: false, size_bytes: 2048 }]);
+      if (url.startsWith('/api/v1/p/agistack.dev-workspace/files?') && url.includes('session_id=sess-child')) {
+        return jsonRes([{ folder_root: '/repo', path: 'crates/harness/src/lib.rs', is_dir: false, size_bytes: 2048 }]);
       }
       if (url === '/api/v1/p/agistack.agent-runtime/sessions/sess-child/lineage') {
         return jsonRes({
@@ -142,15 +144,23 @@ describe('Stage 4 Local Developer Workbench', () => {
     const store = useSessionStore.getState();
     store.setActiveSession('sess-child');
 
+    const host = {
+      getPrincipal: () => null, notify: vi.fn(), navigate: vi.fn(),
+      setConnectionStatus: vi.fn(), setRuntimeError: vi.fn(), setActiveScopeKey: vi.fn(),
+    };
+    const sdk = createPluginUiSdk('agistack.dev-workspace', host);
+    vi.spyOn(sdk.events, 'subscribe').mockReturnValue(() => {});
     render(
-      <ChatWorkbench
-        onSend={vi.fn()}
-        onSteer={vi.fn()}
-        onCancel={vi.fn()}
-        onFork={vi.fn()}
-        onChangeExecutionMode={onChangeExecutionMode}
-        onSelectSession={onSelectSession}
-      />,
+      <WorkspaceProvider sdk={sdk} hostRuntime={host}>
+        <ChatWorkbench
+          onSend={vi.fn()}
+          onSteer={vi.fn()}
+          onCancel={vi.fn()}
+          onFork={vi.fn()}
+          onChangeExecutionMode={onChangeExecutionMode}
+          onSelectSession={onSelectSession}
+        />
+      </WorkspaceProvider>,
     );
 
     // 1. @file autocomplete
@@ -158,7 +168,7 @@ describe('Stage 4 Local Developer Workbench', () => {
     fireEvent.change(input, { target: { value: 'Check @crates/h' } });
     await waitFor(() => expect(screen.getByTestId('at-file-popover')).toBeInTheDocument());
     fireEvent.click(screen.getByText('crates/harness/src/lib.rs'));
-    expect(input).toHaveValue('Check @crates/harness/src/lib.rs ');
+    expect(input).toHaveValue('Check @/repo/crates/harness/src/lib.rs ');
 
     // 2. /plan slash command
     fireEvent.change(input, { target: { value: '/plan' } });

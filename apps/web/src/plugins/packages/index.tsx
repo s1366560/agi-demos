@@ -13,6 +13,11 @@ import {
 } from '@/plugins/agent-runtime/AgentRuntimeContext';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 
+import { WorkspaceProvider, useWorkspaceRuntime } from '@/plugins/dev-workspace/WorkspaceProvider';
+import { WorkflowProvider } from '@/plugins/workflows/WorkflowProvider';
+import { SkillsProvider } from '@/plugins/skills-rules/SkillsProvider';
+import { McpProvider } from '@/plugins/mcp/McpProvider';
+
 const LazyChatWorkbench = React.lazy(() =>
   import('@/components/ChatWorkbench').then((mod) => ({ default: mod.ChatWorkbench })),
 );
@@ -81,6 +86,7 @@ const LazyLlmModelsSettingsPanel = React.lazy(() =>
 
 function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React.JSX.Element {
   const agentRuntime = useAgentRuntime();
+  const workspace = useWorkspaceRuntime();
   return (
     <LazyChatWorkbench
       sdk={sdk}
@@ -99,9 +105,16 @@ function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React.JSX.El
         void agentRuntime.handleApprovePlan(approve, feedback)
       }
       onSelectSession={(sid) => void agentRuntime.selectAndHydrate(sid)}
-      onReloadWorkspace={() => void agentRuntime.handleReloadWorkspace()}
+      onReloadWorkspace={workspace?.reload}
       onOpenCommandPalette={host.onOpenCommandPalette}
-      onOpenModelsSettings={() => host.onOpenSettings('models')}
+      onOpenModelsSettings={(error) => host.onOpenSettings('models', error ? {
+        viewId: 'agistack.llm-router:models-config',
+        tab: 'network',
+        params: {
+          diagnosticId: error.diagnostic_id,
+          ...(error.provider && error.provider !== 'unknown' ? { provider: error.provider } : {}),
+        },
+      } : undefined)}
       onOpenFile={host.onOpenFile}
       onOpenChanges={host.onOpenChanges}
       onOpenPlanSidebar={() => {
@@ -246,6 +259,26 @@ export function registerPackagedClientPlugins(): void {
   if (registered) return;
   registered = true;
 
+  clientPluginRegistry.registerProvider({
+    pluginId: 'agistack.dev-workspace',
+    order: 5,
+    provider: WorkspaceProvider,
+  });
+  clientPluginRegistry.registerProvider({
+    pluginId: 'agistack.mcp',
+    order: 6,
+    provider: McpProvider,
+  });
+  clientPluginRegistry.registerProvider({
+    pluginId: 'agistack.skills-rules',
+    order: 7,
+    provider: SkillsProvider,
+  });
+  clientPluginRegistry.registerProvider({
+    pluginId: 'agistack.workflows',
+    order: 8,
+    provider: WorkflowProvider,
+  });
   clientPluginRegistry.registerProvider({
     pluginId: 'agistack.agent-runtime',
     order: 10,

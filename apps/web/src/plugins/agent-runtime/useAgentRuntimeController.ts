@@ -1,17 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { restoreStage } from '@/host/restoreStage';
+import { recoveryStore } from '@/host/useRecoveryStore';
+import { lastContinuous, useAgentDelivery } from './useAgentDelivery';
 import { useShallow } from 'zustand/react/shallow';
 
+import { useWorkspaceRuntime } from '@/plugins/dev-workspace/WorkspaceProvider';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
 import { defaultSessionWorkspaceRoot } from '@/components/workspace/workspaceUtils';
 import { createAgentRuntimeClient } from '@/plugins/agent-runtime/agentRuntimeClient';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 import { AgiStackWsClient } from '@/services/httpBase';
 
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
-import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
 import type { HostRuntimeBridgeApi, PluginUiSdk } from '@/host/PluginUiSdk';
 
+type RestoreIssue = 'catalog' | 'history' | 'creation';
+
 export interface AgentRuntimeActions {
+  readonly restoreIssue?: RestoreIssue;
+  readonly retryRestore?: () => void;
   readonly handleNewSession: (workspaceRoot?: string) => Promise<void>;
   readonly selectAndHydrate: (sessionId: string) => Promise<void>;
   readonly handleRenameSession: (sessionId: string, title: string) => Promise<void>;
@@ -32,7 +40,6 @@ export interface AgentRuntimeActions {
   readonly handleChangePermissionPreset: (preset: string) => Promise<void>;
   readonly handleChangeExecutionMode: (mode: 'execute' | 'plan') => Promise<void>;
   readonly handleApprovePlan: (approve: boolean, feedback?: string) => Promise<void>;
-  readonly handleReloadWorkspace: () => Promise<void>;
 }
 
 interface PendingTargetedRefresh {
@@ -53,15 +60,20 @@ interface PendingTargetedRefresh {
  *   targeted GETs strictly for `submit_plan`, `todo_write`, `present_deliverable`,
  *   HITL transitions, and turn-end summary updates).
  * - Supplements additively with Host SSE subscriptions (`plan.updated`,
- *   `plan.approved`, `workspace.switched`) cleanly disposed on unmount/disable.
+ *   `plan.approved`) cleanly disposed on unmount/disable.
  */
 export function useAgentRuntimeController(
   sdk: PluginUiSdk,
   hostRuntime: HostRuntimeBridgeApi,
 ): AgentRuntimeActions {
+  const workspace = useWorkspaceRuntime();
+  const workspaceInfo = useWorkspaceStore((s) => s.workspaceInfo);
   const wsRef = useRef<AgiStackWsClient | null>(null);
   const client = useMemo(() => createAgentRuntimeClient(sdk), [sdk]);
 
+  const [restoreIssue, setRestoreIssue] = useState<RestoreIssue>();
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
+  const creationRequested = useRef(false);
   const selectSeqRef = useRef(0);
   const trackedSessionRef = useRef<string | null>(null);
   const seenCompletedToolIdsRef = useRef<Set<string>>(new Set());
@@ -72,14 +84,12 @@ export function useAgentRuntimeController(
 
   const {
     wsConnected,
-    workspaceInfo,
     sessions,
     activeSessionId,
     selectedPresetId,
     activeSnapshot,
     lastError,
     setWsConnected,
-    setWorkspaceInfo,
     setSessions,
     setSessionSummaries,
     updateSessionTitle,
@@ -97,20 +107,16 @@ export function useAgentRuntimeController(
     setSessionTodos,
     setSessionDeliverables,
     setSessionAttachments,
-    addPendingInput,
     hydrateSession,
-    ingestWireFrame,
   } = useSessionStore(
     useShallow((s) => ({
       wsConnected: s.wsConnected,
-      workspaceInfo: s.workspaceInfo,
       sessions: s.sessions,
       activeSessionId: s.activeSessionId,
       selectedPresetId: s.selectedPresetId,
       activeSnapshot: s.activeSessionId ? s.snapshotsBySession[s.activeSessionId] : undefined,
       lastError: s.lastError,
       setWsConnected: s.setWsConnected,
-      setWorkspaceInfo: s.setWorkspaceInfo,
       setSessions: s.setSessions,
       setSessionSummaries: s.setSessionSummaries,
       updateSessionTitle: s.updateSessionTitle,
@@ -128,13 +134,13 @@ export function useAgentRuntimeController(
       setSessionTodos: s.setSessionTodos,
       setSessionDeliverables: s.setSessionDeliverables,
       setSessionAttachments: s.setSessionAttachments,
-      addPendingInput: s.addPendingInput,
       hydrateSession: s.hydrateSession,
-      ingestWireFrame: s.ingestWireFrame,
     })),
   );
 
   // Report low-frequency runtime status to the pure Host shell.
+  const {send, ingest: ingestWireFrame, owner} = useAgentDelivery(sdk, client, wsRef, activeSessionId, wsConnected);
+
   useEffect(() => {
     hostRuntime.setConnectionStatus(wsConnected);
   }, [hostRuntime, wsConnected]);
@@ -257,16 +263,17 @@ export function useAgentRuntimeController(
       const isStale = (): boolean =>
         seq !== selectSeqRef.current || useSessionStore.getState().activeSessionId !== sessionId;
       try {
-        const [events, snapshot] = await Promise.all([
+        const [events, snapshot] = await restoreStage('history', Promise.all([
           client.getEvents(sessionId),
           client.getSnapshot(sessionId),
-        ]);
+        ]));
         if (isStale()) return;
         seedSnapshotTracking(sessionId, snapshot);
         hydrateSession(sessionId, events, snapshot);
+        setRestoreIssue(undefined);
       } catch {
         if (isStale()) return;
-        // Fresh session
+        setRestoreIssue('history');
       }
       if (isStale()) return;
       await hydrateAuxState(sessionId);
@@ -395,19 +402,11 @@ export function useAgentRuntimeController(
       }
     });
 
-    const unsubWorkspaceSwitched = sdk.events.subscribe('workspace.switched', () => {
-      void client
-        .getWorkspaceInfo()
-        .then((info) => setWorkspaceInfo(info))
-        .catch(() => {});
-    });
-
     return () => {
       unsubPlanUpdated();
       unsubPlanApproved();
-      unsubWorkspaceSwitched();
     };
-  }, [client, refreshPlanAndMode, sdk, setSessionMode, setWorkspaceInfo]);
+  }, [refreshPlanAndMode, sdk, setSessionMode]);
 
   // Delta replay on WebSocket reconnect via Subscribe { session_id, after_seq }.
   const prevWsConnectedRef = useRef(false);
@@ -419,7 +418,7 @@ export function useAgentRuntimeController(
       if (hasConnectedOnceRef.current && activeSessionId) {
         const currentEvents = useSessionStore.getState().eventsBySession[activeSessionId] ?? [];
         const latestSeq =
-          currentEvents.length > 0 ? currentEvents[currentEvents.length - 1].seq : undefined;
+          lastContinuous(currentEvents);
         wsRef.current?.send({
           type: 'subscribe',
           session_id: activeSessionId,
@@ -439,15 +438,14 @@ export function useAgentRuntimeController(
     ws.connect();
 
     void (async () => {
-      const wsInfo = await client.getWorkspaceInfo().catch(() => null);
-      if (cancelled) return;
-      if (wsInfo) setWorkspaceInfo(wsInfo);
-
+      setRestoreIssue(undefined);
+      let failure: RestoreIssue = 'catalog';
       try {
-        const [presets, summaries, perm] = await Promise.all([
-          client.listPresets(),
-          client.listSessionSummaries().catch(() => [] as SessionSummaryDto[]),
-          client.getPermissionPreset(),
+        const wsInfo = workspace ? await restoreStage('workspace', workspace.ensure()) : null;
+        if (cancelled) return;
+        const [[presets, perm], summaries] = await Promise.all([
+          restoreStage('configuration', Promise.all([client.listPresets(), client.getPermissionPreset()])),
+          restoreStage('sessions', client.listSessionSummaries()),
         ]);
         if (cancelled) return;
         const existing = summaries.map((s) => s.session_id);
@@ -456,25 +454,33 @@ export function useAgentRuntimeController(
         setSessionSummaries(summaries);
         setPermissionPreset(perm.preset);
         if (existing.length > 0) {
-          await selectAndHydrate(existing[0]);
+          const active = useSessionStore.getState().activeSessionId;
+          await selectAndHydrate(active && existing.includes(active) ? active : existing[0]);
         } else {
-          const created = await client.createSession({
-            workspace_root: defaultSessionWorkspaceRoot(wsInfo),
-          });
+          // Rechecking the catalog must never replay a possibly accepted create.
+          if (creationRequested.current) return setRestoreIssue('creation');
+          creationRequested.current = true;
+          failure = 'creation';
+          const root = defaultSessionWorkspaceRoot(wsInfo ?? null);
+          const created = await restoreStage('creation', client.createSession({
+            workspace_root: root,
+          }));
           if (cancelled) return;
           selectSeqRef.current += 1;
           seedSnapshotTracking(created.session_id);
           addSession(created.session_id);
+          if (root) updateSessionMetaLocal(created.session_id, { workspace_root: root });
           await selectAndHydrate(created.session_id);
           await refreshSummaries();
         }
       } catch {
-        // Agent runtime unavailable
+        if (!cancelled) setRestoreIssue(failure);
       }
     })();
 
     return () => {
       cancelled = true;
+      selectSeqRef.current++;
       ws.close();
       wsRef.current = null;
       setWsConnected(false);
@@ -490,7 +496,9 @@ export function useAgentRuntimeController(
     setPresets,
     setSessionSummaries,
     setSessions,
-    setWorkspaceInfo,
+    updateSessionMetaLocal,
+    workspace,
+    restoreAttempt,
     setWsConnected,
   ]);
 
@@ -505,6 +513,8 @@ export function useAgentRuntimeController(
       selectSeqRef.current += 1;
       seedSnapshotTracking(created.session_id);
       addSession(created.session_id);
+      const root = workspaceRoot ?? defaultWorkspaceRoot;
+      if (root) updateSessionMetaLocal(created.session_id, { workspace_root: root });
       await selectAndHydrate(created.session_id);
       await refreshSummaries();
       hostRuntime.navigate('agistack.agent-runtime:chat');
@@ -518,12 +528,13 @@ export function useAgentRuntimeController(
       selectAndHydrate,
       selectedPresetId,
       defaultWorkspaceRoot,
+      updateSessionMetaLocal,
     ],
   );
 
   // Desktop native menu 'new-session' command owned by agent-runtime plugin.
   useEffect(() => {
-    const unsub = window.agistackDesktop?.onMenuCommand?.((cmd) => {
+    const unsub = hostRuntime.onMenuCommand?.((cmd) => {
       if (cmd === 'new-session') {
         void handleNewSession();
       }
@@ -531,7 +542,7 @@ export function useAgentRuntimeController(
     return () => {
       unsub?.();
     };
-  }, [handleNewSession]);
+  }, [handleNewSession, hostRuntime]);
 
   const handleRenameSession = useCallback(
     async (sessionId: string, title: string): Promise<void> => {
@@ -591,24 +602,11 @@ export function useAgentRuntimeController(
           updateSessionTitle(sid, trimmed.slice(0, 80));
         }
       }
-      addPendingInput(sid, {
-        id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        text: message,
-        placement: 'turn',
-        attachmentIds,
-        createdAtMs: Date.now(),
-      });
-      wsRef.current?.send({
-        type: 'send_message',
-        session_id: sid,
-        message,
-        preset_id: selectedPresetId,
-        attachment_ids: attachmentIds,
-      });
+      await send(sid, {id:crypto.randomUUID(),kind:'send',text:message,attachmentIds,preset:selectedPresetId});
     },
     [
       activeSessionId,
-      addPendingInput,
+      send,
       addSession,
       client,
       seedSnapshotTracking,
@@ -621,22 +619,18 @@ export function useAgentRuntimeController(
   const handleSteer = useCallback(
     async (message: string): Promise<void> => {
       if (!activeSessionId) return;
-      addPendingInput(activeSessionId, {
-        id: `pending-steer-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        text: message,
-        placement: 'steering',
-        attachmentIds: [],
-        createdAtMs: Date.now(),
-      });
-      wsRef.current?.send({ type: 'steer', session_id: activeSessionId, message });
+      await send(activeSessionId, {id:crypto.randomUUID(),kind:'steer',text:message,
+        turn:useSessionStore.getState().snapshotsBySession[activeSessionId]?.current_turn});
     },
-    [activeSessionId, addPendingInput],
+    [activeSessionId, send],
   );
 
   const handleCancel = useCallback(async (): Promise<void> => {
     if (!activeSessionId) return;
-    wsRef.current?.send({ type: 'cancel', session_id: activeSessionId });
-  }, [activeSessionId]);
+    const turn = useSessionStore.getState().snapshotsBySession[activeSessionId]?.current_turn;
+    if (turn === undefined) return;
+    await send(activeSessionId, {id:crypto.randomUUID(),kind:'cancel',turn});
+  }, [activeSessionId,send]);
 
   const handleFork = useCallback(async (): Promise<void> => {
     if (!activeSessionId) return;
@@ -655,13 +649,19 @@ export function useAgentRuntimeController(
         return;
       }
       const approval = state.approvalsBySession[sid]?.find((a) => a.call_id === callId);
-      const toolName = approval?.tool_name ?? 'tool';
+      const turn = state.snapshotsBySession[sid]?.current_turn;
+      if (!approval || turn === undefined) { await refreshApprovals(sid); return; }
+      const storage = recoveryStore(owner, 'agistack.agent-runtime', sid);
+      const id = crypto.randomUUID();
+      const toolName = approval.tool_name;
       markApprovalResolving(sid, callId, toolName, decision, text);
       try {
+        await storage.remember({id,kind:'approval',turn});
+        if (useSessionStore.getState().resolvingApprovalsBySession[sid]?.[callId] === undefined) return;
         await client.resolveApproval(sid, callId, {
-          decision,
-          text: text ?? null,
+          decision, text: text ?? null, operation_id:id, expected_turn:turn, expected_approval_ms:approval.created_at_ms,
         });
+        await storage.forget(id);
       } catch (err) {
         clearApprovalResolving(sid, callId);
         hostRuntime.notify(`Failed to resolve approval: ${String(err)}`);
@@ -673,6 +673,7 @@ export function useAgentRuntimeController(
     [
       activeSessionId,
       clearApprovalResolving,
+      owner,
       client,
       hostRuntime,
       markApprovalResolving,
@@ -726,19 +727,13 @@ export function useAgentRuntimeController(
     ],
   );
 
-  const handleReloadWorkspace = useCallback(async (): Promise<void> => {
-    try {
-      const res = await client.reloadWorkspaceExtensions();
-      hostRuntime.notify(
-        `Reloaded workspace: ${res.skills_count} skills, ${res.workflows_count} workflows, ${res.rules_count} project rules.`,
-      );
-    } catch (err) {
-      hostRuntime.notify(`Workspace reload failed: ${String(err)}`);
-    }
-  }, [client, hostRuntime]);
-
   return useMemo(
     () => ({
+      restoreIssue,
+      retryRestore: () => {
+        if (restoreIssue === 'history' && activeSessionId) void selectAndHydrate(activeSessionId);
+        else setRestoreAttempt(n => n + 1);
+      },
       handleNewSession,
       selectAndHydrate,
       handleRenameSession,
@@ -752,9 +747,10 @@ export function useAgentRuntimeController(
       handleChangePermissionPreset,
       handleChangeExecutionMode,
       handleApprovePlan,
-      handleReloadWorkspace,
     }),
     [
+      activeSessionId,
+      restoreIssue,
       handleApprovePlan,
       handleCancel,
       handleChangeExecutionMode,
@@ -762,7 +758,6 @@ export function useAgentRuntimeController(
       handleDeleteSession,
       handleFork,
       handleNewSession,
-      handleReloadWorkspace,
       handleRenameSession,
       handleResolveApproval,
       handleSendMessage,

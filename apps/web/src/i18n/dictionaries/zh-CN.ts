@@ -286,6 +286,18 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'rightbar.changes.deliverables': '交付物 ({count})',
 
   // Unified Two-Pane Settings Modal
+  'timeline.network.title': '模型请求未完成',
+  'timeline.network.synthetic': '供应商域名解析到了受限地址，请检查 DNS 或代理设置。',
+  'timeline.network.mixed': 'DNS 同时返回了可访问和受限的地址，请检查 DNS 设置。',
+  'timeline.network.dns': '无法解析供应商域名，请检查网络连接和 DNS 设置。',
+  'timeline.network.revoked': '请求期间网络权限发生变化，请检查当前规则后重试。',
+  'timeline.network.denied': '网络策略已拦截供应商地址，请检查供应商设置。',
+  'timeline.network.check': '检查网络设置',
+  'timeline.network.models': '模型设置',
+  'timeline.network.details': '技术详情',
+  'timeline.network.diagnostic': '诊断编号',
+  'timeline.network.retry': '重试',
+  'timeline.confirmRetry': '本轮已调用工具，重试可能重复执行此前的操作。仍要重试吗？',
 
   'auth.title': '登录云端工作区',
   'auth.email': '邮箱地址',

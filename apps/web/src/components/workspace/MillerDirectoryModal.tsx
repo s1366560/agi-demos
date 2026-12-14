@@ -16,6 +16,7 @@ import {
 
 import {
   buildBreadcrumbs,
+  directoryRequest,
   folderBasename,
   formatShortPath,
   workspaceInfoFromSwitch,
@@ -23,13 +24,12 @@ import {
 import { useI18n } from '@/i18n/localeRuntime';
 import type { PluginUiSdk } from '@/host/PluginUiSdk';
 import { resolveWorkspaceClient } from '@/plugins/dev-workspace/workspaceClient';
-import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 
 import type { ConnectExecdRequest } from '@/generated/ConnectExecdRequest';
-import type { CreateDirectoryRequest } from '@/generated/CreateDirectoryRequest';
 import type { CreateWorktreeRequest } from '@/generated/CreateWorktreeRequest';
 import type { DirectoryListResponse } from '@/generated/DirectoryListResponse';
-import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
+import { useMcpCommands } from '@/plugins/mcp/McpProvider';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
 import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
 import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 import type { WorktreeDto } from '@/generated/WorktreeDto';
@@ -63,6 +63,7 @@ export function MillerDirectoryModal({
   onWorkspaceUpdated,
   onNotify,
 }: MillerDirectoryModalProps): React.JSX.Element | null {
+  const scope = useWorkspaceStore((s) => s.workspaceInfo);
   const workspaceClient = useMemo(() => resolveWorkspaceClient(sdk), [sdk]);
   const { t } = useI18n();
   const isAddFolder = mode === 'add-folder';
@@ -86,6 +87,7 @@ export function MillerDirectoryModal({
   const [wtDir, setWtDir] = useState('');
 
   // Remote execd tab state
+  const mcp = useMcpCommands();
   const [execdName, setExecdName] = useState('');
   const [execdMode, setExecdMode] = useState<'docker' | 'ssh' | 'local'>('docker');
   const [execdTarget, setExecdTarget] = useState('');
@@ -133,11 +135,11 @@ export function MillerDirectoryModal({
     if (tab === 'local') {
       void loadDirectoryPair(initialPath || targetWorkspaceRoot || undefined);
     } else if (tab === 'worktree') {
-      void pluginFetch<WorktreeDto[]>(PLUGIN_IDS.DEV_WORKSPACE, '/worktrees')
+      void workspaceClient.routes.fetch<WorktreeDto[]>('/worktrees')
         .then(setWorktrees)
         .catch(() => setWorktrees([]));
     }
-  }, [open, tab, initialPath, targetWorkspaceRoot, loadDirectoryPair]);
+  }, [open, tab, initialPath, targetWorkspaceRoot, loadDirectoryPair, workspaceClient]);
 
   useEffect(() => {
     if (!open) return;
@@ -184,15 +186,11 @@ export function MillerDirectoryModal({
     if (!trimmed || !rightCol?.path) return;
     setError(null);
     try {
-      const res = await pluginFetch<{ path: string; created: boolean }>(
-        PLUGIN_IDS.DEV_WORKSPACE,
+      const res = await workspaceClient.routes.fetch<{ path: string }>(
         '/fs/mkdir',
         {
           method: 'POST',
-          body: JSON.stringify({
-            parent: rightCol.path,
-            name: trimmed,
-          } satisfies CreateDirectoryRequest),
+          body: JSON.stringify(directoryRequest(scope, rightCol.path, trimmed)),
         },
       );
       setNewDirName('');
@@ -247,12 +245,7 @@ export function MillerDirectoryModal({
 
   const handleRemoveRecent = async (path: string): Promise<void> => {
     try {
-      const params = new URLSearchParams({ path });
-      const res = await pluginFetch<{ recent_workspaces: string[] }>(
-        PLUGIN_IDS.DEV_WORKSPACE,
-        `/workspace/recent?${params.toString()}`,
-        { method: 'DELETE' },
-      );
+      const res = await workspaceClient.removeRecent(path);
       setRecentList(res.recent_workspaces);
     } catch (err) {
       setError(String(err));
@@ -265,9 +258,11 @@ export function MillerDirectoryModal({
     setBusy(true);
     setError(null);
     try {
-      const created = await pluginFetch<WorktreeDto>(PLUGIN_IDS.DEV_WORKSPACE, '/worktrees', {
+      const created = await workspaceClient.routes.fetch<WorktreeDto>('/worktrees', {
         method: 'POST',
         body: JSON.stringify({
+          folder_root: scope?.current_root,
+          revision: scope?.revision,
           branch: wtBranch.trim(),
           dir_name: wtDir.trim(),
         } satisfies CreateWorktreeRequest),
@@ -296,10 +291,8 @@ export function MillerDirectoryModal({
         binary_path: null,
         call_timeout_ms: null,
       };
-      const mounted = await pluginFetch<McpServerSummaryDto>(PLUGIN_IDS.MCP, '/execd/mount', {
-        method: 'POST',
-        body: JSON.stringify(req),
-      });
+      if (!mcp) throw new Error('MCP plugin unavailable');
+      const mounted = await mcp.mountExecd(req);
       onNotify(`Mounted remote execd workspace "${mounted.name}" (${mounted.tool_count} tools).`);
       onClose();
     } catch (err) {

@@ -1,3 +1,5 @@
+import type { FailureInfo } from '@/generated/FailureInfo';
+import type { LlmNetworkErrorDto } from '@/generated/LlmNetworkErrorDto';
 import type { SessionEventPayloadDto } from '@/generated/SessionEventPayloadDto';
 import type { TokenUsageDto } from '@/generated/TokenUsageDto';
 import type { ToolCardDto } from '@/generated/ToolCardDto';
@@ -79,6 +81,7 @@ export interface TimelineProcessGroup {
 }
 
 export interface TimelineUserMessage {
+  operationId?: string;
   seq: number;
   text: string;
   images: string[];
@@ -141,6 +144,9 @@ export type TimelineBodyItem =
   | {
       id: string;
       kind: 'turn_error';
+      networkError?: LlmNetworkErrorDto;
+      failure?: FailureInfo;
+      partial?: string;
       seq: number;
       message: string;
       reason: 'error' | 'refusal';
@@ -165,6 +171,7 @@ export interface TimelineModifiedFile {
 }
 
 export interface TimelineTurn {
+  uncertainTool?: boolean;
   turn: number;
   anchorSeq: number;
   status: 'running' | 'awaiting_human' | 'completed' | 'stopped' | 'failed';

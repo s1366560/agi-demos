@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarClock, Play, Plus, Trash2, Workflow } from 'lucide-react';
 
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
-import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
+import { useWorkflowRoutes } from '@/plugins/workflows/WorkflowProvider';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
+import { PLUGIN_IDS } from '@/services/httpBase';
 
 import type { RegisterWorkflowRequest } from '@/generated/RegisterWorkflowRequest';
 import type { RunWorkflowRequest } from '@/generated/RunWorkflowRequest';
@@ -14,6 +16,9 @@ import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 export function SchedulesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.Element {
   const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.ORCHESTRATION, sdk), [sdk]);
+  const workflowRoutes = useWorkflowRoutes(!sdk);
+  const revision = useWorkspaceStore((s) => s.workspaceInfo?.revision);
+  const generation = useRef(0);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
 
   const [schedules, setSchedules] = useState<ScheduleDto[]>([]);
@@ -32,24 +37,27 @@ export function SchedulesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.E
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    const ticket = ++generation.current;
+    const query = activeSessionId ? '?' + new URLSearchParams({ session_id: activeSessionId }) : '';
     try {
       setError(null);
       const [scheds, wfs] = await Promise.all([
         routes.fetch<ScheduleDto[]>('/schedules?scope=default'),
-        pluginFetch<WorkflowSummaryDto[]>(PLUGIN_IDS.WORKFLOWS, '/workflows').catch(
-          () => [] as WorkflowSummaryDto[],
-        ),
+        workflowRoutes?.fetch<WorkflowSummaryDto[]>('/workflows' + query).catch(() => []) ?? [],
       ]);
+      if (ticket !== generation.current) return;
       setSchedules(scheds);
       setWorkflows(wfs);
     } catch (err) {
-      setError(String(err));
+      if (ticket === generation.current) setError(String(err));
     }
-  }, [routes]);
+  }, [routes, workflowRoutes, activeSessionId]);
 
   useEffect(() => {
+    setWorkflows([]);
     void load();
-  }, [load]);
+    return () => { generation.current++; };
+  }, [load, revision]);
 
   const handleCreate = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
@@ -90,7 +98,7 @@ export function SchedulesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.E
 
   const handleRegisterWorkflow = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!wfId.trim() || !wfName.trim() || !wfPrompt.trim()) return;
+    if (!workflowRoutes || !wfId.trim() || !wfName.trim() || !wfPrompt.trim()) return;
     try {
       setError(null);
       const steps: Array<Record<string, unknown>> = [
@@ -113,7 +121,7 @@ export function SchedulesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.E
         description: wfPrompt.trim().slice(0, 120),
         steps,
       };
-      await pluginFetch<WorkflowSummaryDto>(PLUGIN_IDS.WORKFLOWS, '/workflows', {
+      await workflowRoutes.fetch<WorkflowSummaryDto>('/workflows', {
         method: 'POST',
         body: JSON.stringify(req),
       });
@@ -128,12 +136,12 @@ export function SchedulesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.E
   };
 
   const handleRunWorkflow = async (id: string): Promise<void> => {
-    const sid = activeSessionId ?? 'default';
+    if (!workflowRoutes) return;
+    const sid = activeSessionId ?? undefined;
     setRunningWfId(id);
     try {
       setError(null);
-      const res = await pluginFetch<WorkflowRunDto>(
-        PLUGIN_IDS.WORKFLOWS,
+      const res = await workflowRoutes.fetch<WorkflowRunDto>(
         `/workflows/${encodeURIComponent(id)}/run`,
         {
           method: 'POST',
@@ -297,7 +305,7 @@ export function SchedulesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.E
             </span>
             <span>Add HITL Approval Gate</span>
           </label>
-          <button type="submit" className="btn primary">
+          <button type="submit" className="btn primary" disabled={!workflowRoutes}>
             <Plus size={14} />
             Register Workflow
           </button>

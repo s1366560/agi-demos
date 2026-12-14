@@ -11,19 +11,14 @@ import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
 import type { PermissionPresetDto } from '@/generated/PermissionPresetDto';
 import type { PlanDocumentDto } from '@/generated/PlanDocumentDto';
 import type { PresetSummaryDto } from '@/generated/PresetSummaryDto';
-import type { ProjectRuleDto } from '@/generated/ProjectRuleDto';
 import type { RenameSessionRequest } from '@/generated/RenameSessionRequest';
 import type { ResolveApprovalRequest } from '@/generated/ResolveApprovalRequest';
 import type { SendMessageResponse } from '@/generated/SendMessageResponse';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
 import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
-import type { SkillSummaryDto } from '@/generated/SkillSummaryDto';
 import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
-import type { WorkflowSummaryDto } from '@/generated/WorkflowSummaryDto';
-import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
-import type { WorkspaceReloadResponse } from '@/generated/WorkspaceReloadResponse';
 import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 type RawSessionHeader = Partial<SessionSummaryDto> & Pick<SessionSummaryDto, 'session_id'>;
@@ -65,8 +60,6 @@ export interface AgentRuntimeClient {
   ) => Promise<{ plan: PlanDocumentDto; turn: SendMessageResponse }>;
   listSessionTodos: (sessionId: string) => Promise<TodoItemDto[]>;
   listSessionDeliverables: (sessionId: string) => Promise<DeliverableDto[]>;
-  getWorkspaceInfo: () => Promise<WorkspaceInfoDto>;
-  reloadWorkspaceExtensions: () => Promise<WorkspaceReloadResponse>;
 }
 
 /**
@@ -207,24 +200,5 @@ export function createAgentRuntimeClient(sdk: PluginUiSdk): AgentRuntimeClient {
         `/sessions/${encodeURIComponent(sessionId)}/deliverables`,
       ),
 
-    getWorkspaceInfo: () => pluginFetch<WorkspaceInfoDto>(PLUGIN_IDS.DEV_WORKSPACE, '/workspace'),
-
-    reloadWorkspaceExtensions: async () => {
-      await pluginFetch<{ root: string; notified: number }>(
-        PLUGIN_IDS.DEV_WORKSPACE,
-        '/workspace/reload',
-        { method: 'POST' },
-      );
-      const [skills, rules, workflows] = await Promise.all([
-        pluginFetch<SkillSummaryDto[]>(PLUGIN_IDS.SKILLS_RULES, '/skills').catch(() => []),
-        pluginFetch<ProjectRuleDto[]>(PLUGIN_IDS.SKILLS_RULES, '/rules').catch(() => []),
-        pluginFetch<WorkflowSummaryDto[]>(PLUGIN_IDS.WORKFLOWS, '/workflows').catch(() => []),
-      ]);
-      return {
-        skills_count: skills.length,
-        rules_count: rules.length,
-        workflows_count: workflows.length,
-      };
-    },
   };
 }

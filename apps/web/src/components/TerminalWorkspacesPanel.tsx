@@ -2,12 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderGit2, Plug, Plus, Terminal, Trash2, XCircle } from 'lucide-react';
 
 import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
-import { AgiStackTerminalWsClient, PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
+import { AgiStackTerminalWsClient, PLUGIN_IDS } from '@/services/httpBase';
 
 import type { ConnectExecdRequest } from '@/generated/ConnectExecdRequest';
 import type { CreateTerminalRequest } from '@/generated/CreateTerminalRequest';
 import type { CreateWorktreeRequest } from '@/generated/CreateWorktreeRequest';
-import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
+import { useMcpCommands } from '@/plugins/mcp/McpProvider';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
 import type { TerminalSessionDto } from '@/generated/TerminalSessionDto';
 import type { WorktreeDto } from '@/generated/WorktreeDto';
 import type { PluginUiSdk } from '@/host/PluginUiSdk';
@@ -25,6 +26,7 @@ export function TerminalWorkspacesPanel({
 }: {
   sdk?: PluginUiSdk;
 } = {}): React.JSX.Element {
+  const scope = useWorkspaceStore((s) => s.workspaceInfo);
   const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.DEV_WORKSPACE, sdk), [sdk]);
   const [terminals, setTerminals] = useState<TerminalSessionDto[]>([]);
   const [activeTermId, setActiveTermId] = useState<string | null>(null);
@@ -38,6 +40,7 @@ export function TerminalWorkspacesPanel({
   const [wtBranch, setWtBranch] = useState('');
   const [wtDir, setWtDir] = useState('');
 
+  const mcp = useMcpCommands();
   const [execdName, setExecdName] = useState('');
   const [execdMode, setExecdMode] = useState<'local' | 'docker' | 'ssh'>('local');
   const [execdTarget, setExecdTarget] = useState('');
@@ -60,7 +63,7 @@ export function TerminalWorkspacesPanel({
     } catch (err) {
       setStatusMsg(`Failed to load workspace services: ${String(err)}`);
     }
-  }, [routes]);
+  }, [routes, scope?.revision]);
 
   useEffect(() => {
     void loadAll();
@@ -83,6 +86,7 @@ export function TerminalWorkspacesPanel({
         }
       },
       setTermConnected,
+      sdk?.routes.wsUrl,
     );
     wsRef.current = client;
     client.connect();
@@ -91,7 +95,7 @@ export function TerminalWorkspacesPanel({
       client.close();
       wsRef.current = null;
     };
-  }, [activeTermId]);
+  }, [activeTermId, sdk]);
 
   useEffect(() => {
     if (typeof outputEndRef.current?.scrollIntoView === 'function') {
@@ -140,6 +144,8 @@ export function TerminalWorkspacesPanel({
       const created = await routes.fetch<WorktreeDto>('/worktrees', {
         method: 'POST',
         body: JSON.stringify({
+          folder_root: scope?.current_root,
+          revision: scope?.revision,
           branch: wtBranch.trim(),
           dir_name: wtDir.trim(),
         } satisfies CreateWorktreeRequest),
@@ -165,10 +171,8 @@ export function TerminalWorkspacesPanel({
         binary_path: null,
         call_timeout_ms: 30000,
       };
-      const mounted = await pluginFetch<McpServerSummaryDto>(PLUGIN_IDS.MCP, '/execd/mount', {
-        method: 'POST',
-        body: JSON.stringify(req),
-      });
+      if (!mcp) throw new Error('MCP plugin unavailable');
+      const mounted = await mcp.mountExecd(req);
       setStatusMsg(
         `Mounted ${mounted.transport} execd workspace "${mounted.name}" (${mounted.tool_count} tools).`,
       );

@@ -1,3 +1,4 @@
+import type { CreateDirectoryRequest } from '@/generated/CreateDirectoryRequest';
 import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
 import type { WorkspaceFolderDto } from '@/generated/WorkspaceFolderDto';
 import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
@@ -17,7 +18,7 @@ export function folderBasename(path: string): string {
  */
 export function normalizeWorkspaceInfo(
   raw: Pick<WorkspaceInfoDto, 'current_root' | 'recent_workspaces'> &
-    Partial<Pick<WorkspaceInfoDto, 'folders' | 'workspaces'>>,
+    Partial<Pick<WorkspaceInfoDto, 'folders' | 'workspaces' | 'workspace_id' | 'revision'>>,
 ): WorkspaceInfoDto {
   const folders: WorkspaceFolderDto[] =
     raw.folders && raw.folders.length > 0
@@ -54,6 +55,8 @@ export function normalizeWorkspaceInfo(
 
   return {
     current_root: raw.current_root,
+    workspace_id: raw.workspace_id,
+    revision: raw.revision,
     folders,
     recent_workspaces: recent,
     workspaces,
@@ -61,12 +64,7 @@ export function normalizeWorkspaceInfo(
 }
 
 export function workspaceInfoFromSwitch(res: SwitchWorkspaceResponse): WorkspaceInfoDto {
-  return normalizeWorkspaceInfo({
-    current_root: res.current_root,
-    folders: res.folders,
-    recent_workspaces: res.recent_workspaces,
-    workspaces: res.workspaces,
-  });
+  return normalizeWorkspaceInfo(res);
 }
 
 // An explicit root pins the Agent to one directory. Null lets the Host bind
@@ -133,4 +131,23 @@ export function buildBreadcrumbs(
     crumbs.push({ label: seg, fullPath: acc });
   }
   return crumbs;
+}
+
+// Resolve nested mounts to the most specific granted root before creating a directory.
+export function directoryRequest(
+  scope: WorkspaceInfoDto | null,
+  parent: string,
+  name: string,
+): CreateDirectoryRequest {
+  const folder = scope?.folders
+    .map(({ path }) => path)
+    .filter((root) => parent === root || parent.startsWith(root + '/'))
+    .sort((a, b) => b.length - a.length)[0];
+  return {
+    parent: folder ? parent.slice(folder.length + 1) || '.' : parent,
+    folder_root: folder,
+    picker: folder ? undefined : true,
+    revision: scope?.revision,
+    name,
+  };
 }

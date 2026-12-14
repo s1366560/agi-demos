@@ -293,6 +293,18 @@ export const EN_DICTIONARY = {
   'rightbar.changes.deliverables': 'Deliverables ({count})',
 
   // Unified Two-Pane Settings Modal
+  'timeline.network.title': 'Model request failed',
+  'timeline.network.synthetic': 'The provider resolved to a restricted address. Check your DNS or proxy settings.',
+  'timeline.network.mixed': 'DNS returned a mix of allowed and restricted addresses. Check your DNS settings.',
+  'timeline.network.dns': 'The provider address could not be resolved. Check your connection and DNS settings.',
+  'timeline.network.revoked': 'Network access changed during this request. Review the current policy before retrying.',
+  'timeline.network.denied': 'The network policy blocked the provider address. Check the provider settings.',
+  'timeline.network.check': 'Check network settings',
+  'timeline.network.models': 'Model settings',
+  'timeline.network.details': 'Technical details',
+  'timeline.network.diagnostic': 'Diagnostic ID',
+  'timeline.network.retry': 'Retry',
+  'timeline.confirmRetry': 'This turn already called tools. Retrying may repeat changes. Retry anyway?',
 
   'auth.title': 'Sign in to Cloud',
   'auth.email': 'Email address',

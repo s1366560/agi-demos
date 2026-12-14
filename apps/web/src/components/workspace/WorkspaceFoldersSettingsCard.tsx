@@ -12,7 +12,7 @@ import {
 import { useI18n } from '@/i18n/localeRuntime';
 import type { PluginUiSdk } from '@/host/PluginUiSdk';
 import { resolveWorkspaceClient } from '@/plugins/dev-workspace/workspaceClient';
-import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
 
 import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
 
@@ -30,7 +30,7 @@ export function WorkspaceFoldersSettingsCard({
   const [busy, setBusy] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
 
-  const { workspaceInfo, setWorkspaceInfo } = useSessionStore(
+  const { workspaceInfo, setWorkspaceInfo } = useWorkspaceStore(
     useShallow((s) => ({
       workspaceInfo: s.workspaceInfo,
       setWorkspaceInfo: s.setWorkspaceInfo,

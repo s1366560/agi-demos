@@ -1,3 +1,5 @@
+import { WorkspaceProvider } from '@/plugins/dev-workspace/WorkspaceProvider';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
 import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -136,6 +138,17 @@ function makeSdkAndHost() {
   return { sdk, hostRuntime, sseListeners, sseDisposers };
 }
 
+function workspaceSdk(sdk: PluginUiSdk): PluginUiSdk {
+  return {
+    ...sdk,
+    pluginId: 'agistack.dev-workspace',
+    routes: {
+      url: (p) => '/api/v1/p/agistack.dev-workspace' + p,
+      fetch: async (p, init) => (await fetch('/api/v1/p/agistack.dev-workspace' + p, init)).json(),
+    },
+  };
+}
+
 function ActionsProbe({ onActions }: { onActions: (actions: AgentRuntimeActions) => void }) {
   const actions = useAgentRuntime();
   onActions(actions);
@@ -207,9 +220,11 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     }) as unknown as typeof fetch;
 
     const { unmount } = render(
+      <WorkspaceProvider sdk={workspaceSdk(sdk)} hostRuntime={hostRuntime}>
       <AgentRuntimeProvider sdk={sdk} hostRuntime={hostRuntime}>
         <div data-testid="child">mounted</div>
-      </AgentRuntimeProvider>,
+      </AgentRuntimeProvider>
+      </WorkspaceProvider>,
     );
 
     await act(async () => {
@@ -375,7 +390,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     expect(MockWebSocket.instances[0]?.closed).toBe(true);
   });
 
-  it('replays Subscribe { session_id, after_seq } on WebSocket reconnect and refreshes /plan + /mode on SSE plan.updated and plan.approved', async () => {
+  it('replays from the last contiguous sequence when event 41 is missing on WebSocket reconnect and refreshes /plan + /mode on SSE plan.updated and plan.approved', async () => {
     const requestedUrls: string[] = [];
     const { sdk, hostRuntime, sseListeners } = makeSdkAndHost();
     let currentMode = 'execute';
@@ -432,7 +447,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
       MockWebSocket.instances[0].triggerOpen();
     });
 
-    // Disconnect -> backoff -> reconnect -> sends Subscribe { session_id, after_seq: 42 }
+    // Disconnect -> backoff -> reconnect -> sends Subscribe { session_id, after_seq: 40 }
     act(() => {
       MockWebSocket.instances[0].triggerClose();
     });
@@ -451,7 +466,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     expect(reconnectFrames).toContainEqual({
       type: 'subscribe',
       session_id: 'sess-1',
-      after_seq: 42,
+      after_seq: 40,
     });
 
     // Additive SSE plan.updated sets mode & fetches ONLY /plan + /mode
@@ -731,6 +746,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
       return jsonRes([]);
     });
     const { getByRole, unmount } = render(
+      <WorkspaceProvider sdk={workspaceSdk(sdk)} hostRuntime={hostRuntime}>
       <AgentRuntimeProvider sdk={sdk} hostRuntime={hostRuntime}>
         <WorkspaceTreeSidebar sdk={sdk} host={{
           principal: null, sidebarOpen: true, rightbarOpen: false,
@@ -739,7 +755,8 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
           onOpenCommandPalette: vi.fn(), onNavigateView: vi.fn(),
           onNotify: vi.fn(), onAssemblyChanged: vi.fn(),
         }} />
-      </AgentRuntimeProvider>,
+      </AgentRuntimeProvider>
+      </WorkspaceProvider>,
     );
     await act(async () => { await vi.advanceTimersByTimeAsync(10); });
     const click = async (name: string) => act(async () => {
@@ -759,7 +776,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     expect(roots).toEqual([defaultRoot, defaultRoot, '/repo/a', '/repo/c']);
 
     // Changing the folder count alone must invalidate the default binding.
-    act(() => useSessionStore.getState().setWorkspaceInfo({ ...info, folders: info.folders.slice(0, 3 - count) }));
+    act(() => useWorkspaceStore.getState().setWorkspaceInfo({ ...info, folders: info.folders.slice(0, 3 - count) }));
     await click('New session');
     expect(roots.at(-1)).toBe(count === 1 ? null : info.current_root);
     unmount();

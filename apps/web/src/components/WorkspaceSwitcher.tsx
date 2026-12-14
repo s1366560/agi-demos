@@ -7,7 +7,8 @@ import {
   normalizeWorkspaceInfo,
   workspaceInfoFromSwitch,
 } from '@/components/workspace/workspaceUtils';
-import { workspaceClient } from '@/plugins/dev-workspace/workspaceClient';
+import { useWorkspaceRuntime } from '@/plugins/dev-workspace/WorkspaceProvider';
+import { workspaceClient as standaloneClient } from '@/plugins/dev-workspace/workspaceClient';
 
 import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
 import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
@@ -21,6 +22,8 @@ export function WorkspaceSwitcher({
   onSwitched,
   onError,
 }: WorkspaceSwitcherProps): React.JSX.Element {
+  const workspace = useWorkspaceRuntime();
+  const workspaceClient = workspace?.client ?? standaloneClient;
   const [info, setInfo] = useState<WorkspaceInfoDto | null>(null);
   const [open, setOpen] = useState(false);
   const [draftPath, setDraftPath] = useState('');
@@ -52,15 +55,6 @@ export function WorkspaceSwitcher({
       setBusy(false);
     }
   };
-
-  useEffect(() => {
-    const unsub = window.agistackDesktop?.onWorkspacePicked?.((picked) => {
-      void performSwitch(picked);
-    });
-    return () => {
-      unsub?.();
-    };
-  }, []);
 
   const handleOpenClick = async (): Promise<void> => {
     if (window.agistackDesktop?.pickWorkspace) {

@@ -12,6 +12,7 @@ import { getActiveWorkspaceFolders } from '@/components/workspace/workspaceUtils
 import type { HostViewContext, PluginUiSdk } from '@/host/PluginUiSdk';
 import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { useI18n } from '@/i18n/localeRuntime';
+import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
 import { PLUGIN_IDS } from '@/services/httpBase';
@@ -30,7 +31,7 @@ export interface ChangesReviewTabProps {
 const EMPTY_DELIVERABLES: DeliverableDto[] = [];
 
 function changeKey(change: Pick<WorkspaceChangeDto, 'path' | 'folder_root'>): string {
-  return `${change.folder_root ?? ''}::${change.path}`;
+  return JSON.stringify([change.folder_root, change.path]);
 }
 
 function diffLineClass(line: string): string {
@@ -107,14 +108,14 @@ export function ChangesReviewTab({
   const [showDeliverables, setShowDeliverables] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const { activeSessionId, deliverables, setSessionDeliverables, workspaceInfo } = useSessionStore(
+  const workspaceInfo = useWorkspaceStore((s) => s.workspaceInfo);
+  const { activeSessionId, deliverables, setSessionDeliverables } = useSessionStore(
     useShallow((s) => {
       const sid = s.activeSessionId;
       return {
         activeSessionId: sid,
         deliverables: sid ? (s.deliverablesBySession[sid] ?? EMPTY_DELIVERABLES) : EMPTY_DELIVERABLES,
         setSessionDeliverables: s.setSessionDeliverables,
-        workspaceInfo: s.workspaceInfo,
       };
     }),
   );
@@ -147,17 +148,20 @@ export function ChangesReviewTab({
 
   useEffect(() => {
     void load();
-  }, [load, revision, folderSignature]);
+  }, [load, revision, folderSignature, workspaceInfo?.revision]);
 
   useEffect(() => {
     const paramPath = typeof params?.path === 'string' ? params.path : null;
     if (paramPath) {
-      const match = changes.find((c) => c.path === paramPath || changeKey(c) === paramPath);
+      const folderRoot = params?.folderRoot;
+      const match = changes.find((c) =>
+        (!folderRoot || c.folder_root === folderRoot) && (c.path === paramPath || changeKey(c) === paramPath),
+      );
       if (match) {
         setSelectedKey(changeKey(match));
       }
     }
-  }, [params?.path, revision, changes]);
+  }, [params?.path, params?.folderRoot, revision, changes]);
 
   const activeChange = changes.find((c) => changeKey(c) === selectedKey) ?? changes[0] ?? null;
   const splitRows = useMemo(
@@ -189,6 +193,7 @@ export function ChangesReviewTab({
         body: JSON.stringify({
           path: change.path,
           folder_root: change.folder_root ?? undefined,
+          revision: change.revision,
         } satisfies RevertFileRequest),
       });
       host.onNotify(

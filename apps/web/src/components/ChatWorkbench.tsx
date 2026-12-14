@@ -15,6 +15,10 @@ import { ApprovalCard } from '@/components/ApprovalCard';
 import { ChatStatusCards } from '@/components/ChatStatusCards';
 import { ComposerDock } from '@/components/composer/ComposerDock';
 import { MarkdownBody } from '@/components/MarkdownBody';
+import { useRecoveryStore } from '@/host/useRecoveryStore';
+import { useAgentRuntime } from '@/plugins/agent-runtime/AgentRuntimeContext';
+import { ToolReview } from '@/plugins/agent-runtime/ToolReview';
+import { DeliveryNotice } from '@/plugins/agent-runtime/DeliveryNotice';
 import { useI18n } from '@/i18n/localeRuntime';
 import {
   useSessionStore,
@@ -22,7 +26,7 @@ import {
   type ResolvingApproval,
 } from '@/plugins/agent-runtime/sessionStore';
 import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
-import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
+import { PLUGIN_IDS } from '@/services/httpBase';
 import { SlotHost } from '@/slots/SlotRegistry';
 import { RunningStatus, UserAttachments } from '@/timeline/MessagePrimitives';
 import { assembleTimeline } from '@/timeline/timelineAssembler';
@@ -30,6 +34,7 @@ import { TimelineTurnView } from '@/timeline/TimelineTurnView';
 import { TurnNavigator } from '@/timeline/TurnNavigator';
 import { useChatScroll } from '@/timeline/useChatScroll';
 
+import type { LlmNetworkErrorDto } from '@/generated/LlmNetworkErrorDto';
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
@@ -51,7 +56,7 @@ export interface ChatWorkbenchProps {
   onSelectSession?: (sessionId: string) => void;
   onReloadWorkspace?: () => void;
   onOpenCommandPalette?: () => void;
-  onOpenModelsSettings?: () => void;
+  onOpenModelsSettings?: (error?: LlmNetworkErrorDto) => void;
   onOpenFile?: (path: string, line?: number) => void;
   onOpenChanges?: (path?: string) => void;
   onOpenPlanSidebar?: () => void;
@@ -103,9 +108,10 @@ export function ChatWorkbench({
   rightbarOpen = false,
   onToggleRightbar,
 }: ChatWorkbenchProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const { restoreIssue, retryRestore } = useAgentRuntime();
   const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.AGENT_RUNTIME, sdk), [sdk]);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraftValue] = useState('');
   const [stagedAttachments, setStagedAttachments] = useState<AttachmentMetaDto[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
@@ -166,6 +172,13 @@ export function ChatWorkbench({
     }),
   );
 
+  const local = useRecoveryStore(PLUGIN_IDS.AGENT_RUNTIME, activeSessionId ?? '');
+  const draftVersion = useRef(0);
+  const setDraft = (text: string) => {
+    draftVersion.current++;
+    setDraftValue(text);
+    void local.saveDraft(text);
+  };
   const prevSessionIdRef = useRef<string | null>(activeSessionId);
 
   const isStreaming = Boolean(streaming?.active);
@@ -188,11 +201,11 @@ export function ChatWorkbench({
     (snapshot?.last_turn_end_reason === 'awaiting_human' && !hasResolvingApprovals);
 
   const turnPendingInputs = useMemo(
-    () => pendingInputs.filter((p) => p.placement === 'turn'),
+    () => pendingInputs.filter((p) => p.placement === 'turn' && !p.deferred),
     [pendingInputs],
   );
   const steeringPendingInputs = useMemo(
-    () => pendingInputs.filter((p) => p.placement === 'steering'),
+    () => pendingInputs.filter((p) => p.placement === 'steering' && !p.deferred),
     [pendingInputs],
   );
 
@@ -267,14 +280,22 @@ export function ChatWorkbench({
         draftsBySessionRef.current.set(prev, draftRef.current);
       }
       prevSessionIdRef.current = activeSessionId;
-      setDraft(activeSessionId ? (draftsBySessionRef.current.get(activeSessionId) ?? '') : '');
+      setDraftValue(activeSessionId ? (draftsBySessionRef.current.get(activeSessionId) ?? '') : '');
       setStagedAttachments([]);
       setUploadErr(null);
       setPlanBusy(false);
       setLineageOpen(false);
       setLineage(null);
     }
-  }, [activeSessionId]);
+    let active = true;
+    const version = draftVersion.current;
+    if (activeSessionId && !draftsBySessionRef.current.has(activeSessionId)) {
+      void local.load().then(saved => {
+        if (active && version === draftVersion.current && saved.draft) setDraftValue(saved.draft);
+      });
+    }
+    return () => { active = false; };
+  }, [activeSessionId, local]);
 
   const toggleLineage = async (): Promise<void> => {
     if (!activeSessionId) return;
@@ -308,15 +329,7 @@ export function ChatWorkbench({
         setDraft('');
         return true;
       case '/reload':
-        if (onReloadWorkspace) {
-          onReloadWorkspace();
-        } else {
-          void pluginFetch<{ root: string; notified: number }>(
-            PLUGIN_IDS.DEV_WORKSPACE,
-            '/workspace/reload',
-            { method: 'POST' },
-          ).catch(() => {});
-        }
+        onReloadWorkspace?.();
         setDraft('');
         return true;
       case '/export-md':
@@ -392,7 +405,9 @@ export function ChatWorkbench({
     } else {
       onSend(trimmed);
     }
-    setDraft('');
+    // Persist the pending payload and consume its matching draft in one transaction.
+    draftVersion.current++;
+    setDraftValue('');
     if (activeSessionId) draftsBySessionRef.current.delete(activeSessionId);
     scrollToBottom('smooth');
   };
@@ -402,10 +417,11 @@ export function ChatWorkbench({
     textareaRef.current?.focus();
   };
 
-  const handleRetryTurn = (prompt: string): void => {
+  const handleRetryTurn = (prompt: string, attachmentIds?: string[]): void => {
     const trimmed = prompt.trim();
-    if (!trimmed || isTurnActivelyRunning) return;
-    onSend(trimmed);
+    if ((!trimmed && !attachmentIds?.length) || isTurnActivelyRunning) return;
+    if (attachmentIds?.length) onSend(trimmed, attachmentIds);
+    else onSend(trimmed);
     scrollToBottom('smooth');
   };
 
@@ -529,6 +545,12 @@ export function ChatWorkbench({
 
   return (
     <div className="chat-workbench">
+      {restoreIssue && <div className="host-banner-strip" role="alert">
+        <span>{restoreIssue === 'creation'
+          ? (locale === 'zh-CN' ? '尚未确认会话是否创建。请先查询会话列表。' : 'Session creation unconfirmed. Check the session list.')
+          : (locale === 'zh-CN' ? '会话未能完整加载，已保留现有内容。' : 'Could not fully restore sessions. Existing content is preserved.')}</span>
+        <button type="button" className="btn sm" onClick={retryRestore}>{t('auth.retry')}</button>
+      </div>}
       <header className="chat-topbar">
         <div className="chat-topbar-left">
           {!sidebarOpen && onToggleSidebar && (
@@ -600,6 +622,7 @@ export function ChatWorkbench({
             </a>
           )}
 
+          <SlotHost name="header.actions" props={{}} />
           {onOpenCommandPalette && (
             <button
               type="button"
@@ -677,17 +700,25 @@ export function ChatWorkbench({
                     <TimelineTurnView
                       key={`turn-${turn.turn}`}
                       turn={turn}
+                      toolReview={turn.uncertainTool && activeSessionId && turn.userMessages[0]?.operationId
+                        ? <ToolReview key={turn.userMessages[0].operationId} routes={routes}
+                            sessionId={activeSessionId} operationId={turn.userMessages[0].operationId} />
+                        : undefined}
                       isLatestTurn={idx === timelineTurns.length - 1}
                       attachmentMetaById={attachmentMetaById}
                       onOpenFile={onOpenFile}
                       onOpenChanges={onOpenChanges}
                       onFork={onFork}
                       onRetry={handleRetryTurn}
+                      onOpenModelsSettings={onOpenModelsSettings}
                       onEditPrompt={handleEditPrompt}
                     />
                   ))}
                 </div>
 
+                {activeSessionId && pendingInputs.filter(item => item.deferred).map(input =>
+                  <DeliveryNotice key={input.id} input={input} sid={activeSessionId} routes={routes}
+                    restore={text => setDraft(draft ? draft + '\n' + text : text)} />)}
                 <RunningStatus
                   active={isTurnActivelyRunning}
                   startedAtMs={runningStartedAtMs}

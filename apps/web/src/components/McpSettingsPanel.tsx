@@ -6,16 +6,18 @@ import {
   Plug,
   Plus,
   RefreshCw,
-  Save,
-  Sliders,
   Trash2,
   Zap,
 } from 'lucide-react';
 
+import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
 import {
   fetchCapabilitiesStatus,
   resolvePluginRoutes,
 } from '@/plugins/pluginRoutesFallback';
+import { useWorkspaceRuntime } from '@/plugins/dev-workspace/WorkspaceProvider';
+import { useWorkflowRoutes } from '@/plugins/workflows/WorkflowProvider';
+import { useSkillRoutes } from '@/plugins/skills-rules/SkillsProvider';
 import { hostApiClient } from '@/services/hostApiClient';
 import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 import { SlotHost } from '@/slots/SlotRegistry';
@@ -24,7 +26,7 @@ import type { AddMcpServerRequest } from '@/generated/AddMcpServerRequest';
 import type { CapabilitiesStatusDto } from '@/generated/CapabilitiesStatusDto';
 import type { McpServerSummaryDto } from '@/generated/McpServerSummaryDto';
 import type { ProjectRuleDto } from '@/generated/ProjectRuleDto';
-import type { SettingsNamespaceDto } from '@/generated/SettingsNamespaceDto';
+import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
 import type { SkillSummaryDto } from '@/generated/SkillSummaryDto';
 import type { TestLlmRequest } from '@/generated/TestLlmRequest';
 import type { TestLlmResponse } from '@/generated/TestLlmResponse';
@@ -32,21 +34,17 @@ import type { ToggleSkillRequest } from '@/generated/ToggleSkillRequest';
 import type { WorkflowSummaryDto } from '@/generated/WorkflowSummaryDto';
 import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
-interface JsonSchemaProperty {
-  type?: string;
-  enum?: string[];
-  minimum?: number;
-  maximum?: number;
-}
-
 export function McpSettingsPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.Element {
   const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.MCP, sdk), [sdk]);
+  const workspace = useWorkspaceRuntime();
+  const workspaceRoutes = workspace?.sdk.routes ?? (!sdk ? resolvePluginRoutes(PLUGIN_IDS.DEV_WORKSPACE) : null);
+  const skillRoutes = useSkillRoutes(!sdk);
+  const workflowRoutes = useWorkflowRoutes(!sdk);
   const [servers, setServers] = useState<McpServerSummaryDto[]>([]);
-  const [namespaces, setNamespaces] = useState<SettingsNamespaceDto[]>([]);
+  const [namespaces, setNamespaces] = useState<UiAssemblySettingsSectionDto[]>([]);
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
   const [rules, setRules] = useState<ProjectRuleDto[]>([]);
   const [capabilities, setCapabilities] = useState<CapabilitiesStatusDto | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>({});
   const [status, setStatus] = useState<string | null>(null);
   const [rescanBusy, setRescanBusy] = useState(false);
   const [llmTesting, setLlmTesting] = useState(false);
@@ -65,75 +63,39 @@ export function McpSettingsPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX
       const [srv, asm, sk, rl, cap] = await Promise.all([
         routes.fetch<McpServerSummaryDto[]>('/servers'),
         hostApiClient.getUiAssembly(),
-        pluginFetch<SkillSummaryDto[]>(PLUGIN_IDS.SKILLS_RULES, '/skills').catch(
-          () => [] as SkillSummaryDto[],
-        ),
-        pluginFetch<ProjectRuleDto[]>(PLUGIN_IDS.SKILLS_RULES, '/rules').catch(
-          () => [] as ProjectRuleDto[],
-        ),
+        skillRoutes?.fetch<SkillSummaryDto[]>('/skills').catch(() => []) ?? [],
+        skillRoutes?.fetch<ProjectRuleDto[]>('/rules').catch(() => []) ?? [],
         fetchCapabilitiesStatus().catch(() => null),
       ]);
-      const cfg: SettingsNamespaceDto[] = asm.settings_sections.map((s) => ({
-        namespace: s.plugin_id,
-        title: s.plugin_name,
-        description: s.description,
-        json_schema: s.schema ?? {},
-        current_value: s.value,
-      }));
       setServers(srv);
-      setNamespaces(cfg);
+      setNamespaces(asm.settings_sections);
       setSkills(sk);
       setRules(rl);
       setCapabilities(cap);
-      const initialDrafts: Record<string, Record<string, unknown>> = {};
-      for (const ns of cfg) {
-        initialDrafts[ns.namespace] = { ...ns.current_value };
-      }
-      setDrafts(initialDrafts);
     } catch (err) {
       setStatus(`Failed to load settings: ${String(err)}`);
     }
-  }, [routes]);
+  }, [routes, skillRoutes]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const updateField = (namespace: string, key: string, value: unknown): void => {
-    setDrafts((prev) => ({
-      ...prev,
-      [namespace]: {
-        ...(prev[namespace] ?? {}),
-        [key]: value,
-      },
-    }));
-  };
-
-  const handleSave = async (namespace: string): Promise<void> => {
-    try {
-      const res = await hostApiClient.updatePluginConfig(namespace, {
-        config: drafts[namespace] ?? {},
-      });
-      setDrafts((prev) => ({ ...prev, [namespace]: res.config }));
-      setStatus(`Updated "${namespace}" live without restart.`);
-      fetchCapabilitiesStatus().then(setCapabilities).catch(() => null);
-    } catch (err) {
-      setStatus(`Update failed: ${String(err)}`);
-    }
+  const handleSave = async (pluginId: string, config: Record<string, unknown>, revision?: number) => {
+    const result = await hostApiClient.updatePluginConfig(pluginId, { config, expected_revision: revision });
+    void fetchCapabilitiesStatus().then(setCapabilities).catch(() => null);
+    return result;
   };
 
   const handleRescanWorkspace = async (): Promise<void> => {
+    if (!workspaceRoutes) return;
     setRescanBusy(true);
     try {
-      await pluginFetch<{ root: string; notified: number }>(
-        PLUGIN_IDS.DEV_WORKSPACE,
-        '/workspace/reload',
-        { method: 'POST' },
-      );
+      await workspaceRoutes.fetch('/workspace/reload', { method: 'POST' });
       const [sk, rl, wf] = await Promise.all([
-        pluginFetch<SkillSummaryDto[]>(PLUGIN_IDS.SKILLS_RULES, '/skills').catch(() => []),
-        pluginFetch<ProjectRuleDto[]>(PLUGIN_IDS.SKILLS_RULES, '/rules').catch(() => []),
-        pluginFetch<WorkflowSummaryDto[]>(PLUGIN_IDS.WORKFLOWS, '/workflows').catch(() => []),
+        skillRoutes?.fetch<SkillSummaryDto[]>('/skills').catch(() => []) ?? [],
+        skillRoutes?.fetch<ProjectRuleDto[]>('/rules').catch(() => []) ?? [],
+        workflowRoutes?.fetch<WorkflowSummaryDto[]>('/workflows').catch(() => []) ?? [],
       ]);
       setStatus(
         `Workspace rescanned: ${sk.length} skills, ${wf.length} workflows, ${rl.length} project rules.`,
@@ -146,8 +108,7 @@ export function McpSettingsPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX
     }
   };
 
-  const handleTestLlm = async (): Promise<void> => {
-    const llm = drafts.llm ?? {};
+  const handleTestLlm = async (llm: Record<string, unknown>): Promise<void> => {
     setLlmTesting(true);
     try {
       const req: TestLlmRequest = {
@@ -175,8 +136,8 @@ export function McpSettingsPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX
 
   const handleToggleSkill = async (name: string, enabled: boolean): Promise<void> => {
     try {
-      const updated = await pluginFetch<SkillSummaryDto>(
-        PLUGIN_IDS.SKILLS_RULES,
+      if (!skillRoutes) return;
+      const updated = await skillRoutes.fetch<SkillSummaryDto>(
         `/skills/${encodeURIComponent(name)}`,
         {
           method: 'PUT',
@@ -252,7 +213,7 @@ export function McpSettingsPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX
     <div className="panel-stack">
       {status && (
         <div>
-          <span className="pill ok">{status}</span>
+          <span className="pill neutral" role="status">{status}</span>
         </div>
       )}
 
@@ -298,7 +259,7 @@ export function McpSettingsPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX
             <button
               type="button"
               className="btn sm"
-              disabled={rescanBusy}
+              disabled={rescanBusy || !workspaceRoutes}
               onClick={() => void handleRescanWorkspace()}
               title="Hot-reload SKILL.md, workflows, and AGENTS.md project rules without restart"
             >
@@ -531,131 +492,61 @@ export function McpSettingsPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX
       </section>
 
       <div className="panel-grid-2">
-        {namespaces.map((ns) => {
-          const props =
-            (ns.json_schema.properties as Record<string, JsonSchemaProperty> | undefined) ?? {};
-          const values = drafts[ns.namespace] ?? ns.current_value;
-
-          return (
-            <section key={ns.namespace} className="card">
-              <div className="card-title">
-                <span className="card-title-left">
-                  <Sliders size={15} />
-                  {ns.title}
-                </span>
-                <span className="pill neutral mono">{ns.namespace}</span>
-              </div>
-              <div className="card-subtitle">{ns.description}</div>
-
-              {Object.entries(props).map(([key, schema]) => {
-                const rawVal = values[key];
-                const isSecret =
-                  key.toLowerCase().includes('key') || key.toLowerCase().includes('secret');
-
-                return (
-                  <div key={key} className="form-row">
-                    <label className="form-label" htmlFor={`${ns.namespace}-${key}`}>
-                      {key}
-                    </label>
-                    {schema.enum ? (
-                      <select
-                        id={`${ns.namespace}-${key}`}
-                        className="select-input"
-                        value={String(rawVal ?? '')}
-                        onChange={(e) => updateField(ns.namespace, key, e.target.value)}
-                      >
-                        {schema.enum.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
-                    ) : schema.type === 'boolean' ? (
-                      <label className="toggle-switch toggle-switch-labeled">
-                        <input
-                          id={`${ns.namespace}-${key}`}
-                          type="checkbox"
-                          checked={Boolean(rawVal)}
-                          onChange={(e) => updateField(ns.namespace, key, e.target.checked)}
-                        />
-                        <span className="toggle-track" aria-hidden="true">
-                          <span className="toggle-thumb" />
-                        </span>
-                        <span>{Boolean(rawVal) ? 'Enabled' : 'Disabled'}</span>
-                      </label>
-                    ) : schema.type === 'integer' || schema.type === 'number' ? (
-                      <input
-                        id={`${ns.namespace}-${key}`}
-                        className="text-input mono"
-                        type="number"
-                        value={Number(rawVal ?? 0)}
-                        onChange={(e) => updateField(ns.namespace, key, Number(e.target.value))}
-                      />
-                    ) : (
-                      <input
-                        id={`${ns.namespace}-${key}`}
-                        className="text-input"
-                        type={isSecret ? 'password' : 'text'}
-                        value={String(rawVal ?? '')}
-                        onChange={(e) => updateField(ns.namespace, key, e.target.value)}
-                      />
-                    )}
-                  </div>
-                );
-              })}
-
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', paddingTop: 4 }}>
+        {namespaces.map((section) => (
+          <SchemaSettingsRenderer
+            key={section.plugin_id}
+            pluginId={section.plugin_id}
+            pluginName={section.plugin_name}
+            description={section.description}
+            scope={section.scope}
+            schema={section.schema}
+            uiSchema={section.ui_schema}
+            secretFields={section.secret_fields}
+            revision={section.revision}
+            value={section.value}
+            onSave={handleSave}
+            renderDraftActions={section.plugin_id !== 'llm' ? undefined : (draft, setField) => (
+              <>
                 <button
                   type="button"
-                  className="btn primary"
-                  onClick={() => void handleSave(ns.namespace)}
+                  className="btn"
+                  disabled={llmTesting}
+                  onClick={() => void handleTestLlm(draft)}
                 >
-                  <Save size={14} />
-                  Apply Live
+                  <Zap size={14} />
+                  {llmTesting ? 'Probing...' : 'Test Connection'}
                 </button>
-                {ns.namespace === 'llm' && (
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={llmTesting}
-                    onClick={() => void handleTestLlm()}
-                  >
-                    <Zap size={14} />
-                    {llmTesting ? 'Probing...' : 'Test Connection'}
-                  </button>
-                )}
-              </div>
-
-              {ns.namespace === 'llm' && llmProbe && (
-                <div className="llm-probe-box" data-testid="llm-probe-result">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <span className={llmProbe.ok ? 'pill ok' : 'pill err'}>
-                      {llmProbe.ok ? `OK · ${llmProbe.latency_ms}ms` : 'FAILED'}
-                    </span>
-                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {llmProbe.message}
-                    </span>
-                  </div>
-                  {llmProbe.available_models.length > 0 && (
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {llmProbe.available_models.slice(0, 12).map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          className="btn sm"
-                          onClick={() => updateField('llm', 'model', m)}
-                          title={`Select model ${m}`}
-                        >
-                          {m}
-                        </button>
-                      ))}
+                {llmProbe && (
+                  <div className="llm-probe-box" data-testid="llm-probe-result">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <span className={llmProbe.ok ? 'pill ok' : 'pill err'}>
+                        {llmProbe.ok ? `OK · ${llmProbe.latency_ms}ms` : 'FAILED'}
+                      </span>
+                      <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                        {llmProbe.message}
+                      </span>
                     </div>
-                  )}
-                </div>
-              )}
-            </section>
-          );
-        })}
+                    {llmProbe.available_models.length > 0 && (
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {llmProbe.available_models.slice(0, 12).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className="btn sm"
+                            onClick={() => setField('model', m)}
+                            title={`Select model ${m}`}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          />
+        ))}
       </div>
     </div>
   );
