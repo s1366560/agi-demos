@@ -39,6 +39,7 @@ use agistack_core::ports::{
     NamedVolumeMount, PortBinding,
 };
 
+pub mod duplex;
 pub mod ephemeral;
 pub use ephemeral::{
     DockerSubprocessAdapter, EphemeralCommandOutput, EphemeralCommandSpec,

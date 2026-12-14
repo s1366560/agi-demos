@@ -308,9 +308,16 @@ fn resolve_container_working_dir(
     }
 }
 
-async fn force_stop_and_remove(docker: Docker, container_id: String) {
+pub(crate) async fn force_stop_and_remove(
+    docker: Docker,
+    container_id: String,
+    grace_seconds: i64,
+) {
     match docker
-        .stop_container(&container_id, Some(StopContainerOptions { t: 2 }))
+        .stop_container(
+            &container_id,
+            Some(StopContainerOptions { t: grace_seconds }),
+        )
         .await
     {
         Ok(()) => {}
@@ -331,27 +338,38 @@ async fn force_stop_and_remove(docker: Docker, container_id: String) {
 
 /// Drop-safe guard ensuring an ephemeral container is always stopped and force-removed
 /// even when the owning future is cancelled, timed out, errors, or dropped mid-flight.
-struct ContainerCleanupGuard {
+pub(crate) struct ContainerCleanupGuard {
     docker: Docker,
     container_id: String,
     cleaned: bool,
+    grace_seconds: i64,
 }
 
 impl ContainerCleanupGuard {
-    fn new(docker: Docker, container_id: String) -> Self {
+    pub(crate) fn new(docker: Docker, container_id: String, grace_seconds: i64) -> Self {
         Self {
             docker,
             container_id,
             cleaned: false,
+            grace_seconds,
         }
     }
 
-    async fn cleanup_now(&mut self) {
+    pub(crate) fn bind_id(&mut self, id: String) {
+        self.container_id = id;
+    }
+
+    pub(crate) async fn cleanup_now(&mut self) {
         if self.cleaned {
             return;
         }
+        force_stop_and_remove(
+            self.docker.clone(),
+            self.container_id.clone(),
+            self.grace_seconds,
+        )
+        .await;
         self.cleaned = true;
-        force_stop_and_remove(self.docker.clone(), self.container_id.clone()).await;
     }
 }
 
@@ -363,9 +381,10 @@ impl Drop for ContainerCleanupGuard {
         self.cleaned = true;
         let docker = self.docker.clone();
         let id = self.container_id.clone();
+        let grace_seconds = self.grace_seconds;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                force_stop_and_remove(docker, id).await;
+                force_stop_and_remove(docker, id, grace_seconds).await;
             });
         }
     }
@@ -435,7 +454,7 @@ impl DockerContainerRuntime {
             .await
             .map_err(gerr)?;
         let container_id = created.id;
-        let mut guard = ContainerCleanupGuard::new(self.docker.clone(), container_id.clone());
+        let mut guard = ContainerCleanupGuard::new(self.docker.clone(), container_id.clone(), 2);
 
         let started = Instant::now();
         if let Err(err) = self

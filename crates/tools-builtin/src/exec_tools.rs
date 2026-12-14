@@ -161,6 +161,10 @@ pub async fn tool_bash_with_root_options(
         .map(|ms| ms.clamp(500, 120_000))
         .unwrap_or(30_000);
 
+    if opts.backend == SandboxBackendMode::Docker && opts.docker_image.trim_start().starts_with('-')
+    {
+        return Err(CoreError::Tool("Invalid Docker image".into()));
+    }
     let labeled = crate::workspace_roots::canonical_snapshot(roots).await?;
     let workspace = &labeled[0].1;
     let mut req = SubprocessRequest::new(
@@ -502,6 +506,22 @@ mod tests {
                 "expected fail-closed confinement error, got: {err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn docker_image_cannot_supply_run_flags() {
+        let blocked = tool_bash_with_backend(
+            &std::env::current_dir().unwrap(),
+            r#"{"command":"true"}"#,
+            false,
+            SandboxBackendMode::Docker,
+            "--option",
+        )
+        .await;
+        assert!(blocked
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid Docker image"));
     }
 
     #[tokio::test]
