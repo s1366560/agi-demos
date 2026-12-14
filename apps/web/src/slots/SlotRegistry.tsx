@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n/localeRuntime';
 import React, {
   Suspense,
   createContext,
@@ -163,6 +164,11 @@ export function useSlotRegistry(): SlotRegistry {
   return useContext(SlotRegistryContext);
 }
 
+function RetryView({reset}: {reset:()=>void}) {
+  const {t} = useI18n();
+  return <button type="button" className="btn sm" onClick={reset}>{t('auth.retry')}</button>;
+}
+
 interface SlotBoundaryProps {
   entryId: string;
   onAbdicate: (entryId: string) => void;
@@ -187,7 +193,9 @@ export class SlotEntryBoundary extends React.Component<SlotBoundaryProps, SlotBo
 
   render(): React.ReactNode {
     if (this.state.crashed) {
-      return this.props.fallback ?? null;
+      return <>{this.props.fallback}
+        <RetryView reset={() => this.setState({crashed:false})} />
+      </>;
     }
     return this.props.children;
   }
@@ -247,18 +255,22 @@ export function SlotHost<P>({
   children,
 }: SlotHostProps<P>): React.ReactNode {
   const registry = useSlotRegistry();
-  const [abdicated, setAbdicated] = useState<string[]>([]);
+
 
   const subscribe = useCallback(
     (cb: () => void) => registry.subscribeSlot(name, cb),
     [registry, name],
   );
   const getSnapshot = useCallback(() => registry.getSlotVersion(name), [registry, name]);
-  useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-
+  const version = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const [failed, setFailed] = useState({name, version, ids: [] as string[]});
+  const abdicated = failed.name === name && failed.version === version ? failed.ids : [];
   const handleAbdicate = useCallback((entryId: string) => {
-    setAbdicated((prev) => (prev.includes(entryId) ? prev : [...prev, entryId]));
-  }, []);
+    setFailed(prev => {
+      const ids = prev.name === name && prev.version === version ? prev.ids : [];
+      return ids.includes(entryId) ? prev : {name, version, ids:[...ids,entryId]};
+    });
+  }, [version, name]);
 
   const bucket = registry.getBucket(name);
   const entries = bucket ? bucket.entries.filter((e) => !abdicated.includes(e.id)) : [];

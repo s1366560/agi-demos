@@ -61,6 +61,15 @@ import type { UpdatePluginPermissionsResponse } from '@/generated/UpdatePluginPe
 import type { UserDto } from '@/generated/UserDto';
 import type { WsTicketResponse } from '@/generated/WsTicketResponse';
 
+function configSnapshot(pluginId: string, value: PluginConfigUpdateResponse): PluginConfigUpdateResponse {
+  if (value?.plugin_id !== pluginId || !Number.isSafeInteger(value.revision)
+    || value.revision < 1 || !value.config || typeof value.config !== 'object'
+    || Array.isArray(value.config) || (value.applied != null && typeof value.applied !== 'boolean')) {
+    throw new Error(`Invalid plugin config payload for '${pluginId}'`);
+  }
+  return value;
+}
+
 /**
  * Pure 5-Responsibility Host Platform APIs:
  * - Health & UI Assembly (`/health`, `/api/v1/ui/assembly`)
@@ -75,7 +84,10 @@ export const hostApiClient = {
 
   login: (req: AuthLoginRequest): Promise<AuthLoginResponse> =>
     requestJson<AuthLoginResponse>(`${API_BASE}/auth/login`, {
+      signal: AbortSignal.timeout(30000),
       method: 'POST',
+      cache: 'no-store',
+      redirect: 'error',
       body: JSON.stringify(req),
     }),
 
@@ -182,6 +194,12 @@ export const hostApiClient = {
       `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/config`,
     ),
 
+  getPluginConfigVersioned: (pluginId: string): Promise<PluginConfigUpdateResponse> =>
+    requestJson<PluginConfigUpdateResponse>(
+      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/config?versioned=true`,
+      { cache: 'no-store' },
+    ).then((value) => configSnapshot(pluginId, value)),
+
   updatePluginConfig: (
     pluginId: string,
     req: PluginConfigUpdateRequest,
@@ -192,7 +210,7 @@ export const hostApiClient = {
         method: 'PUT',
         body: JSON.stringify(req),
       },
-    ),
+    ).then((value) => configSnapshot(pluginId, value)),
 
   updatePluginPermissions: (
     pluginId: string,

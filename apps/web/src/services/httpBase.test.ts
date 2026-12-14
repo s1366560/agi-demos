@@ -10,6 +10,7 @@ import {
   pluginRouteUrl,
   pluginWsUrl,
   requestJson,
+  retryIdentity,
   setHostAuthToken,
 } from '@/services/httpBase';
 
@@ -234,6 +235,25 @@ describe('WebSocket one-time ticket clients (httpBase)', () => {
     resolveLate(mockJsonResponse(200, { ticket: 'tkt-term-late', expires_in_secs: 30 }));
     await flushMicrotasks();
     expect(MockWebSocket.instances).toHaveLength(1);
+  });
+
+  it('blocks commands on an existing terminal while identity is uncertain and after account rotation', async () => {
+    setHostAuthToken(crypto.randomUUID());
+    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValueOnce(mockJsonResponse(200, {ticket: 'terminal'}))
+      .mockResolvedValueOnce(mockJsonResponse(503, {}));
+    const term = new AgiStackTerminalWsClient('t', () => {}, () => {});
+    term.connect();
+    await flushMicrotasks();
+    const ws = MockWebSocket.instances[0];
+    ws.triggerOpen();
+    retryIdentity();
+    term.send({type:'input',data:'input'});
+    await flushMicrotasks();
+    setHostAuthToken(crypto.randomUUID());
+    term.send({type:'input',data:'new user'});
+    expect(ws.sent).toHaveLength(0);
+    expect(ws.closed).toBe(true);
+    term.close();
   });
 
   it('opens WebSockets synchronously without calling /ws/ticket when authToken is null (Desktop IPC / local mode)', () => {

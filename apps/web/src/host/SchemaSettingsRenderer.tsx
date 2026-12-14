@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Eye, EyeOff, RotateCcw, Save } from 'lucide-react';
 
+import { useSettingsDraft, type SaveSettings } from '@/host/useSettingsDraft';
 import { useI18n } from '@/i18n/localeRuntime';
 
 interface JsonSchemaProperty {
@@ -29,8 +30,10 @@ export interface SchemaSettingsRendererProps {
   uiSchema: Record<string, unknown>;
   secretFields: string[];
   value: Record<string, unknown>;
-  onSave: (pluginId: string, nextValue: Record<string, unknown>) => Promise<void>;
+  revision?: number;
+  onSave: SaveSettings;
   extraActions?: React.ReactNode;
+  renderDraftActions?: (draft: Record<string, unknown>, setField: (name: string, value: unknown) => void) => React.ReactNode;
 }
 
 /**
@@ -50,41 +53,25 @@ export function SchemaSettingsRenderer({
   uiSchema,
   secretFields,
   value,
+  revision,
   onSave,
   extraActions,
+  renderDraftActions,
 }: SchemaSettingsRendererProps): React.JSX.Element {
   const { t } = useI18n();
-  const [draft, setDraft] = useState<Record<string, unknown>>({ ...value });
-  const [rawJson, setRawJson] = useState<string>(() => JSON.stringify(value ?? {}, null, 2));
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
-  const [saving, setSaving] = useState(false);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setDraft({ ...value });
-    setRawJson(JSON.stringify(value ?? {}, null, 2));
-  }, [value]);
-
   const propsMap =
     schema && typeof schema.properties === 'object' && schema.properties !== null
       ? (schema.properties as Record<string, JsonSchemaProperty>)
       : null;
 
-  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
+  const { draft, setDraft, rawJson, setRawJson, saving, verify, error, notice, submit, reconcile } =
+    useSettingsDraft(pluginId, value, revision, !propsMap, onSave);
+
+  const handleSubmit = (e: React.FormEvent): void => {
     e.preventDefault();
-    setSaving(true);
-    setError(null);
-    setSavedMsg(null);
-    try {
-      const payload = propsMap ? draft : (JSON.parse(rawJson) as Record<string, unknown>);
-      await onSave(pluginId, payload);
-      setSavedMsg(t('common.saved'));
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setSaving(false);
-    }
+    setRevealed({});
+    void submit();
   };
 
   const renderFieldHeader = (
@@ -143,164 +130,177 @@ export function SchemaSettingsRenderer({
         <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{description}</div>
       )}
 
-      {propsMap ? (
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-            gap: 12,
-          }}
-        >
-          {Object.entries(propsMap).map(([key, prop]) => {
-            const uiMeta = (uiSchema[key] as UiFieldMeta | undefined) ?? {};
-            const label = uiMeta.label ?? prop.title ?? key;
-            const isSecret = secretFields.includes(key) || uiMeta.widget === 'password';
-            const current = draft[key];
+      <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        {propsMap ? (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gap: 12,
+            }}
+          >
+            {Object.entries(propsMap).map(([key, prop]) => {
+              const uiMeta = (uiSchema[key] as UiFieldMeta | undefined) ?? {};
+              const label = uiMeta.label ?? prop.title ?? key;
+              const isSecret = secretFields.includes(key) || uiMeta.widget === 'password';
+              const current = draft[key];
 
-            if (prop.type === 'boolean') {
-              const checked = Boolean(current);
-              return (
-                <div key={key} className="schema-bool-row">
-                  <div className="schema-bool-meta">
-                    {renderFieldHeader(key, label, prop, current)}
-                    {uiMeta.help && (
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {uiMeta.help}
+              if (prop.type === 'boolean') {
+                const checked = Boolean(current);
+                return (
+                  <div key={key} className="schema-bool-row">
+                    <div className="schema-bool-meta">
+                      {renderFieldHeader(key, label, prop, current)}
+                      {uiMeta.help && (
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {uiMeta.help}
+                        </span>
+                      )}
+                    </div>
+                    <label className="toggle-switch toggle-switch-labeled">
+                      <input
+                        aria-label={label}
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setDraft((prev) => ({ ...prev, [key]: e.target.checked }))
+                        }
+                      />
+                      <span className="toggle-track" aria-hidden="true">
+                        <span className="toggle-thumb" />
                       </span>
-                    )}
+                    </label>
                   </div>
-                  <label className="toggle-switch">
+                );
+              }
+
+              if (Array.isArray(prop.enum) && prop.enum.length > 0) {
+                return (
+                  <label
+                    key={key}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}
+                  >
+                    {renderFieldHeader(key, label, prop, current)}
+                    <select
+                      aria-label={label}
+                      className="select-input"
+                      value={String(current ?? prop.enum[0] ?? '')}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, [key]: e.target.value }))}
+                    >
+                      {prop.enum.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                    {uiMeta.help && (
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{uiMeta.help}</span>
+                    )}
+                  </label>
+                );
+              }
+
+              if (prop.type === 'integer' || prop.type === 'number') {
+                return (
+                  <label
+                    key={key}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}
+                  >
+                    {renderFieldHeader(key, label, prop, current)}
                     <input
                       aria-label={label}
-                      type="checkbox"
-                      checked={checked}
-                      onChange={(e) =>
-                        setDraft((prev) => ({ ...prev, [key]: e.target.checked }))
-                      }
+                      type="number"
+                      className="text-input"
+                      min={prop.minimum}
+                      max={prop.maximum}
+                      step={prop.type === 'integer' ? 1 : 'any'}
+                      value={current === undefined || current === null ? '' : String(current)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const parsed =
+                          prop.type === 'integer' ? parseInt(raw, 10) : parseFloat(raw);
+                        setDraft((prev) => ({
+                          ...prev,
+                          [key]: Number.isNaN(parsed) ? 0 : parsed,
+                        }));
+                      }}
                     />
-                    <span className="toggle-track" aria-hidden="true">
-                      <span className="toggle-thumb" />
-                    </span>
+                    {uiMeta.help && (
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{uiMeta.help}</span>
+                    )}
                   </label>
-                </div>
-              );
-            }
+                );
+              }
 
-            if (Array.isArray(prop.enum) && prop.enum.length > 0) {
               return (
                 <label
                   key={key}
                   style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}
                 >
                   {renderFieldHeader(key, label, prop, current)}
-                  <select
-                    aria-label={label}
-                    className="select-input"
-                    value={String(current ?? prop.enum[0] ?? '')}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, [key]: e.target.value }))}
-                  >
-                    {prop.enum.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
-                  {uiMeta.help && (
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{uiMeta.help}</span>
-                  )}
-                </label>
-              );
-            }
-
-            if (prop.type === 'integer' || prop.type === 'number') {
-              return (
-                <label
-                  key={key}
-                  style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}
-                >
-                  {renderFieldHeader(key, label, prop, current)}
-                  <input
-                    aria-label={label}
-                    type="number"
-                    className="text-input"
-                    min={prop.minimum}
-                    max={prop.maximum}
-                    step={prop.type === 'integer' ? 1 : 'any'}
-                    value={current === undefined || current === null ? '' : String(current)}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      const parsed =
-                        prop.type === 'integer' ? parseInt(raw, 10) : parseFloat(raw);
-                      setDraft((prev) => ({
-                        ...prev,
-                        [key]: Number.isNaN(parsed) ? 0 : parsed,
-                      }));
-                    }}
-                  />
-                  {uiMeta.help && (
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{uiMeta.help}</span>
-                  )}
-                </label>
-              );
-            }
-
-            return (
-              <label
-                key={key}
-                style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}
-              >
-                {renderFieldHeader(key, label, prop, current)}
-                <div style={{ display: 'flex', gap: 4 }}>
-                  <input
-                    aria-label={label}
-                    type={isSecret && !revealed[key] ? 'password' : 'text'}
-                    className="text-input"
-                    style={{ flex: 1 }}
-                    placeholder={
-                      isSecret ? 'Enter secret (stored encrypted)' : (uiMeta.placeholder ?? '')
-                    }
-                    value={String(current ?? '')}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, [key]: e.target.value }))}
-                  />
-                  {isSecret && (
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      aria-label={`Toggle visibility for ${label}`}
-                      onClick={() =>
-                        setRevealed((prev) => ({ ...prev, [key]: !prev[key] }))
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <input
+                      aria-label={label}
+                      type={isSecret && !revealed[key] ? 'password' : 'text'}
+                      className="text-input"
+                      style={{ flex: 1 }}
+                      placeholder={
+                        isSecret ? 'Enter secret (stored encrypted)' : (uiMeta.placeholder ?? '')
                       }
-                    >
-                      {revealed[key] ? <EyeOff size={12} /> : <Eye size={12} />}
-                    </button>
+                      value={String(current ?? '')}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, [key]: e.target.value }))}
+                    />
+                    {isSecret && (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        aria-label={`Toggle visibility for ${label}`}
+                        onClick={() =>
+                          setRevealed((prev) => ({ ...prev, [key]: !prev[key] }))
+                        }
+                      >
+                        {revealed[key] ? <EyeOff size={12} /> : <Eye size={12} />}
+                      </button>
+                    )}
+                  </div>
+                  {uiMeta.help && (
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{uiMeta.help}</span>
                   )}
-                </div>
-                {uiMeta.help && (
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{uiMeta.help}</span>
-                )}
-              </label>
-            );
-          })}
+                </label>
+              );
+            })}
+          </div>
+        ) : (
+          <textarea
+            aria-label={`JSON settings for ${pluginId}`}
+            className="text-input mono"
+            rows={5}
+            value={rawJson}
+            onChange={(e) => setRawJson(e.target.value)}
+          />
+        )}
+
+      </fieldset>
+      {error && <div role="alert" className="pill err" style={{ whiteSpace: 'normal' }}>{error}</div>}
+      {notice && <div role="status" className="pill neutral" style={{ whiteSpace: 'normal' }}>{notice}</div>}
+      {verify && (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button type="button" className="btn sm" disabled={saving} onClick={() => void reconcile(true)}>
+            {t('settings.merge')}
+          </button>
+          <button type="button" className="btn ghost sm" disabled={saving} onClick={() => void reconcile(false)}>
+            {t('settings.discard')}
+          </button>
         </div>
-      ) : (
-        <textarea
-          aria-label={`JSON settings for ${pluginId}`}
-          className="text-input mono"
-          rows={5}
-          value={rawJson}
-          onChange={(e) => setRawJson(e.target.value)}
-        />
       )}
 
-      {error && <div className="pill err">{error}</div>}
-      {savedMsg && <div className="pill ok">{savedMsg}</div>}
-
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <button type="submit" className="btn primary sm" disabled={saving}>
+        <button type="submit" className="btn primary sm" disabled={saving || verify}>
           <Save size={12} />
           {saving ? t('common.saving') : t('settings.saveButton')}
         </button>
         {extraActions}
+        {renderDraftActions?.(draft, (name, next) => setDraft((prev) => ({ ...prev, [name]: next })))}
       </div>
     </form>
   );

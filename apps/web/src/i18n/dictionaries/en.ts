@@ -293,6 +293,18 @@ export const EN_DICTIONARY = {
   'rightbar.changes.deliverables': 'Deliverables ({count})',
 
   // Unified Two-Pane Settings Modal
+
+  'auth.title': 'Sign in to Cloud',
+  'auth.email': 'Email address',
+  'auth.password': 'Password',
+  'auth.tenant': 'Tenant ID (optional)',
+  'auth.signIn': 'Sign in',
+  'auth.signingIn': 'Signing in…',
+  'auth.failed': 'Sign-in failed. Check your email, password and tenant ID, then try again.',
+  'auth.temporary': 'Refreshing or closing this page ends your sign-in.',
+  'auth.loadFailed': 'Could not load the workspace. Check the connection to the host and try again.',
+  'auth.retry': 'Retry',
+
   'settings.title': 'Settings',
   'settings.openConfig': 'Open config',
   'settings.cat.general': 'General',
@@ -341,6 +353,19 @@ export const EN_DICTIONARY = {
   'settings.shortcuts.vaultBadge': 'Encrypted (AES-256-GCM)',
   'settings.filterPlaceholder': 'Filter plugin settings...',
   'settings.noSections': 'No configurable plugin settings in this category.',
+  'settings.conflict': 'Settings changed elsewhere. Your edits are still here. Merge or discard them before saving.',
+  'settings.merge': 'Merge my edits with latest',
+  'settings.discard': 'Discard edits and reload',
+  'settings.review': 'Review the merged settings before saving. Your edits take precedence for fields you changed.',
+  'settings.pending': 'Saved. Takes effect when the plugin is activated.',
+  'settings.refreshFailed': 'Saved. Could not refresh settings. Reload to check the current version.',
+  'settings.saveFailed': 'Could not save. Your edits are still here.',
+  'settings.checkSave': 'Save status is unconfirmed. Reload to verify before trying again.',
+  'settings.invalid': 'Check the settings and try again.',
+  'settings.invalidJson': 'Enter a valid JSON object.',
+  'settings.vaultError': 'The credential vault is unavailable. Check access before saving.',
+  'settings.unauthorized': 'Sign in again to edit these settings.',
+  'settings.forbidden': 'You do not have permission to update these settings.',
   'settings.saveButton': 'Save Settings',
   'settings.scopeTenant': 'Tenant: {tenant} · Profile: {profile}',
 

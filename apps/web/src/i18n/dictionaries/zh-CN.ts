@@ -286,6 +286,18 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'rightbar.changes.deliverables': '交付物 ({count})',
 
   // Unified Two-Pane Settings Modal
+
+  'auth.title': '登录云端工作区',
+  'auth.email': '邮箱地址',
+  'auth.password': '密码',
+  'auth.tenant': '租户 ID（选填）',
+  'auth.signIn': '登录',
+  'auth.signingIn': '正在登录…',
+  'auth.failed': '登录失败，请检查邮箱、密码与租户 ID 后重试。',
+  'auth.temporary': '刷新或关闭此页面后，需要重新登录。',
+  'auth.loadFailed': '工作区加载失败，请检查与主机的连接后重试。',
+  'auth.retry': '重试',
+
   'settings.title': '设置',
   'settings.openConfig': '配置概览',
   'settings.cat.general': '通用设置',
@@ -333,6 +345,19 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'settings.shortcuts.vaultBadge': 'AES-256-GCM 加密',
   'settings.filterPlaceholder': '筛选插件设置...',
   'settings.noSections': '当前分类下暂无可配置的插件项。',
+  'settings.conflict': '设置已在其他窗口修改。草稿已保留，请合并或放弃修改后再保存。',
+  'settings.merge': '将我的修改合并到最新版本',
+  'settings.discard': '放弃修改并加载最新版本',
+  'settings.review': '请核对合并后的设置再保存。已修改字段保留了你的输入。',
+  'settings.pending': '已保存，插件激活后生效。',
+  'settings.refreshFailed': '已保存，刷新设置失败。请重新加载以核对当前版本。',
+  'settings.saveFailed': '保存失败，已保留你的修改。',
+  'settings.checkSave': '暂时无法确认保存状态。请加载最新版本核对后再试。',
+  'settings.invalid': '请检查设置后重试。',
+  'settings.invalidJson': '请输入有效的 JSON 对象。',
+  'settings.vaultError': '凭据库暂时不可用，请检查访问权限。',
+  'settings.unauthorized': '请重新登录后再修改设置。',
+  'settings.forbidden': '当前账号无权修改这些设置。',
   'settings.saveButton': '保存设置',
   'settings.scopeTenant': '租户：{tenant} · 模式：{profile}',
 

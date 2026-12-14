@@ -50,7 +50,9 @@ describe('PluginUiSdk & ClientPluginRegistry', () => {
         ok: true,
         status: 200,
         statusText: 'OK',
-        json: async () => ({ max_depth: 8, strict: true }),
+        json: async () => ({
+          plugin_id: 'demo.plugin', revision: 1, config: { max_depth: 8, strict: true },
+        }),
       } as unknown as Response)
       .mockResolvedValueOnce({
         ok: false,
@@ -75,7 +77,7 @@ describe('PluginUiSdk & ClientPluginRegistry', () => {
     const cfg = await sdk.settings.get();
     expect(cfg).toEqual({ max_depth: 8, strict: true });
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/v1/plugins/demo.plugin/config',
+      '/api/v1/plugins/demo.plugin/config?versioned=true',
       expect.any(Object),
     );
     expect(asmSpy).not.toHaveBeenCalled();
@@ -88,6 +90,26 @@ describe('PluginUiSdk & ClientPluginRegistry', () => {
     // Non-object JSON payload is rejected fail-closed
     await expect(sdk.settings.get()).rejects.toThrow(/Invalid plugin config payload/i);
     expect(asmSpy).not.toHaveBeenCalled();
+  });
+
+  it('retains the original config revision across a conflict and rejects a stale account draft', async () => {
+    const principal: PrincipalDto = {
+      user_id: 'a', tenant_id: 't', email: 'example@test.local', role: 'admin', permissions: [], auth_method: 'jwt',
+    };
+    const sdk = createPluginUiSdk('demo.plugin', {
+      getPrincipal: () => principal, navigate: vi.fn(), notify: vi.fn(),
+    });
+    const read = vi.spyOn(hostApiClient, 'getPluginConfigVersioned').mockResolvedValue({
+      plugin_id: 'demo.plugin', config: { limit: 1 }, revision: 3,
+    });
+    const write = vi.spyOn(hostApiClient, 'updatePluginConfig').mockRejectedValue(new HttpError(409, ''));
+    await sdk.settings.get();
+    await expect(sdk.settings.update({ limit: 2 })).rejects.toMatchObject({ status: 409 });
+    expect(write).toHaveBeenCalledWith('demo.plugin', { config: { limit: 2 }, expected_revision: 3 });
+    principal.user_id = 'b';
+    await expect(sdk.settings.update({ limit: 2 })).rejects.toThrow(/account changed/);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('builds strictly contained routes.wsUrl and rejects traversal attempts', () => {

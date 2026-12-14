@@ -1,17 +1,4 @@
-import React, { Suspense, useRef } from 'react';
-import {
-  Activity,
-  Box,
-  Braces,
-  Brain,
-  CalendarClock,
-  FileDiff,
-  FileText,
-  GitBranch,
-  MessageSquare,
-  Plug,
-  Terminal,
-} from 'lucide-react';
+import React, { Suspense } from 'react';
 
 import { DeclarativeViewRenderer } from '@/host/DeclarativeViewRenderer';
 import { ExternalClientModuleHost } from '@/host/ExternalClientModuleHost';
@@ -42,69 +29,6 @@ const LazyHostEventRouteInspector = React.lazy(() =>
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiAssemblyViewDto } from '@/generated/UiAssemblyViewDto';
-
-const ICON_MAP: Record<string, React.ComponentType<{ size?: number }>> = {
-  'message-square': MessageSquare,
-  'file-diff': FileDiff,
-  terminal: Terminal,
-  'git-branch': GitBranch,
-  brain: Brain,
-  'calendar-clock': CalendarClock,
-  plug: Plug,
-  activity: Activity,
-  braces: Braces,
-  'file-text': FileText,
-};
-
-export function ViewIcon({ name }: { name: string }): React.JSX.Element {
-  const Icon = ICON_MAP[name] ?? Box;
-  return <Icon size={15} />;
-}
-
-export interface ResizeHandleProps {
-  side: 'left' | 'right';
-  label: string;
-  onDragDelta: (deltaX: number) => void;
-}
-
-export function ResizeHandle({ side, label, onDragDelta }: ResizeHandleProps): React.JSX.Element {
-  const startXRef = useRef<number | null>(null);
-
-  return (
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={label}
-      tabIndex={0}
-      className={`layout-drag-handle handle-${side}`}
-      onPointerDown={(e) => {
-        startXRef.current = e.clientX;
-        e.currentTarget.setPointerCapture(e.pointerId);
-      }}
-      onPointerMove={(e) => {
-        if (startXRef.current === null) return;
-        const delta = e.clientX - startXRef.current;
-        startXRef.current = e.clientX;
-        onDragDelta(side === 'left' ? delta : -delta);
-      }}
-      onPointerUp={(e) => {
-        startXRef.current = null;
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-          e.currentTarget.releasePointerCapture(e.pointerId);
-        }
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          onDragDelta(side === 'left' ? -16 : 16);
-        } else if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          onDragDelta(side === 'left' ? 16 : -16);
-        }
-      }}
-    />
-  );
-}
 
 export interface HostCanvasRendererProps {
   activeViewId: string;
@@ -276,6 +200,9 @@ export function HostCanvasRenderer({
       }
       fallback={
         <div className="workspace-body">
+          {hostContext.onCloseView && (
+            <button className="btn" onClick={hostContext.onCloseView}>{t('common.close')}</button>
+          )}
           <div className="card" data-testid="plugin-view-crashed">
             <div className="card-title">{t('shell.viewIsolated')}</div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>

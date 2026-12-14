@@ -1,3 +1,5 @@
+import { RecoveryBanner } from './RecoveryBanner';
+import { useViewCommands } from './useViewCommands';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Boxes,
@@ -11,11 +13,16 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 
 import { CommandPalette, type CommandAction } from '@/components/CommandPalette';
-import { HostCanvasRenderer, ResizeHandle, ViewIcon } from '@/host/HostCanvasRenderer';
+import { HostBootstrap, type HostSession } from '@/host/HostBootstrap';
+import { HostCanvasRenderer } from '@/host/HostCanvasRenderer';
+import { ResizeHandle } from '@/host/layout/ResizeHandle';
+import { ViewIcon } from '@/host/layout/ViewIcon';
+import { isStandalone, StandaloneView } from '@/host/StandaloneView';
 import {
   clampLeftWidth,
   clampRightWidth,
   computeLayoutColumns,
+  readStoredNumber,
   SIDEBAR_DEFAULT,
 } from '@/host/layout/columns';
 import {
@@ -23,31 +30,20 @@ import {
   createPluginUiSdk,
   type HostRuntimeBridgeApi,
   type HostViewContext,
+  type PluginSettingsTarget,
   type PluginUiSdk,
 } from '@/host/PluginUiSdk';
 import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { RightSidebarHost } from '@/host/rightbar/RightSidebarHost';
 import { SettingsModal, type SettingsCategoryId } from '@/host/SettingsModal';
-import { syncPluginUiSlots } from '@/host/syncPluginUiSlots';
+import { clearPluginUiSlots, syncPluginUiSlots } from '@/host/syncPluginUiSlots';
 import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
 import { SlotEntryBoundary, SlotHost, useSlotRegistry } from '@/slots/SlotRegistry';
 
-import type { HealthResponse } from '@/generated/HealthResponse';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiAssemblyViewDto } from '@/generated/UiAssemblyViewDto';
-
-function readStoredNumber(key: string, fallback: number): number {
-  try {
-    if (typeof localStorage === 'undefined') return fallback;
-    const raw = localStorage.getItem(key);
-    const parsed = raw ? Number(raw) : Number.NaN;
-    return Number.isFinite(parsed) ? parsed : fallback;
-  } catch {
-    return fallback;
-  }
-}
 
 /**
  * Pure Host UI Assembler Shell (Zero Business Domain Imports).
@@ -61,24 +57,33 @@ function readStoredNumber(key: string, fallback: number): number {
  * 5. Security, tenants, users, RBAC, and audit (`HostSecurityAdminPanel`)
  */
 export function HostAppShell(): React.JSX.Element {
+  return <HostBootstrap>{session => <MountedShell {...session} />}</HostBootstrap>;
+}
+
+function MountedShell({ health, principal, initialAssembly }: HostSession): React.JSX.Element {
   const { t } = useI18n();
   const slotRegistry = useSlotRegistry();
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [assembly, setAssembly] = useState<UiAssemblyDto>({
-    active_plugins: [],
-    views: [],
-    slots: [],
-    commands: [],
-    settings_sections: [],
-  });
-  const [principal, setPrincipal] = useState<PrincipalDto | null>(null);
+  const [assembly, setAssembly] = useState(initialAssembly);
   const [runtimeConnected, setRuntimeConnected] = useState<boolean | null>(null);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [activeScopeKey, setActiveScopeKey] = useState<string | null>(null);
-  const [activeViewId, setActiveViewId] = useState<string>('host:plugins');
+  const [activeViewId, setCanvas] = useState(() =>
+    initialAssembly.views.find(view => !isStandalone(view))?.full_view_id ?? 'host:plugins',
+  );
+  const [overlayId, setOverlayId] = useState<string>();
+  const assemblyRef = useRef(assembly);
+  const setActiveViewId = useCallback((id: string) => {
+    const view = assemblyRef.current.views.find((v) => v.full_view_id === id);
+    const standalone = view && isStandalone(view);
+    setOverlayId(standalone ? id : undefined);
+    if (!standalone) setCanvas(id);
+  }, []);
+  const overlay = assembly.views.find((v) => v.full_view_id === overlayId && isStandalone(v));
+  const closeOverlay = useCallback(() => setOverlayId(undefined), []);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [moreViewsOpen, setMoreViewsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsTarget, setSettingsTarget] = useState<PluginSettingsTarget>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId>('general');
   const [notice, setNotice] = useState<string | null>(null);
@@ -106,7 +111,7 @@ export function HostAppShell(): React.JSX.Element {
     setNotice(msg);
   }, []);
 
-  const openSettings = useCallback((cat?: string) => {
+  const openSettings = useCallback((cat?: string, target?: PluginSettingsTarget) => {
     const valid: SettingsCategoryId[] = [
       'general',
       'models',
@@ -120,66 +125,41 @@ export function HostAppShell(): React.JSX.Element {
     const resolved = valid.includes(cat as SettingsCategoryId)
       ? (cat as SettingsCategoryId)
       : 'general';
+    setSettingsTarget(target);
     setSettingsCategory(resolved);
     setSettingsOpen(true);
   }, []);
 
   const applyAssembly = useCallback(
-    (next: UiAssemblyDto, isInitialLoad: boolean) => {
+    (next: UiAssemblyDto) => {
       setAssembly(next);
-      syncPluginUiSlots(
-        slotRegistry,
-        next.slots.map((s) => ({
-          slot: s.slot,
-          id: s.id,
-          title: s.title,
-          description: s.description,
-          order: s.order,
-          badge: s.badge,
-          action_tab: s.action_view,
-        })),
-        (targetView) => setActiveViewId(targetView ?? 'host:plugins'),
+      assemblyRef.current = next;
+      const canvas = next.views.filter((v) => !isStandalone(v));
+      setOverlayId((id) =>
+        next.views.some((v) => v.full_view_id === id && isStandalone(v)) ? id : undefined,
       );
-      setActiveViewId((current) => {
-        if (isInitialLoad && next.views.length > 0) {
-          return next.views[0].full_view_id;
-        }
-        if (current.startsWith('host:')) {
+      setCanvas((current) => {
+        if (current.startsWith('host:') || canvas.some((v) => v.full_view_id === current)) {
           return current;
         }
-        const stillExists = next.views.some((v) => v.full_view_id === current);
-        return stillExists ? current : (next.views[0]?.full_view_id ?? 'host:plugins');
+        return canvas[0]?.full_view_id ?? 'host:plugins';
       });
     },
-    [slotRegistry],
+    [],
   );
 
+  const [stale,setStale] = useState(false);
+  const generation = useRef(0);
   const refreshAssembly = useCallback(async (): Promise<void> => {
+    const version = ++generation.current;
     try {
       const next = await hostApiClient.getUiAssembly();
-      applyAssembly(next, false);
+      if (version !== generation.current) return;
+      applyAssembly(next);
+      setStale(false);
     } catch {
-      // Host starting or offline
+      if (version === generation.current) setStale(true);
     }
-  }, [applyAssembly]);
-
-  // Direct pure-Host bootstrap via hostApiClient.
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const [h, me, asm] = await Promise.all([
-        hostApiClient.getHealth().catch(() => null),
-        hostApiClient.getPrincipal().catch(() => null),
-        hostApiClient.getUiAssembly().catch(() => null),
-      ]);
-      if (cancelled) return;
-      if (h) setHealth(h);
-      if (me) setPrincipal(me);
-      if (asm) applyAssembly(asm, true);
-    })();
-    return () => {
-      cancelled = true;
-    };
   }, [applyAssembly]);
 
   const canInspectHostEvents = Boolean(
@@ -191,24 +171,24 @@ export function HostAppShell(): React.JSX.Element {
   // Live plugin hot-mount/toggle/uninstall sync via multiplexed Host SSE stream.
   useEffect(() => {
     if (!canInspectHostEvents) return;
-    return subscribeHostEvents(['host.plugin.activated', 'host.plugin.deactivated'], () => {
+    return subscribeHostEvents(['host.plugin.activated', 'host.plugin.deactivated'], frame => {
+      if (frame.topic === 'host.plugin.deactivated' && frame.source_plugin === 'host') {
+        const id = frame.payload.plugin_id;
+        const prev = assemblyRef.current;
+        const keep = (item: {plugin_id:string}) => item.plugin_id !== id;
+        applyAssembly({active_plugins:prev.active_plugins.filter(p => p !== id),
+          views:prev.views.filter(keep),slots:prev.slots.filter(keep),
+          commands:prev.commands.filter(keep),settings_sections:prev.settings_sections.filter(keep)});
+      }
       void refreshAssembly();
     });
-  }, [canInspectHostEvents, refreshAssembly]);
+  }, [applyAssembly, canInspectHostEvents, refreshAssembly]);
 
-  // Desktop native menu commands owned by the Host shell.
-  useEffect(() => {
-    const unsub = window.agistackDesktop?.onMenuCommand?.((cmd) => {
-      if (cmd === 'command-palette') {
-        setPaletteOpen(true);
-      } else if (cmd === 'open-settings') {
-        openSettings('general');
-      }
-    });
-    return () => {
-      unsub?.();
-    };
-  }, [openSettings]);
+  const showPalette = useCallback(() => setPaletteOpen(true), []);
+  const showSettings = useCallback(() => openSettings('general'), [openSettings]);
+  const { register, isViewActive } = useViewCommands(
+    assembly.views.find(v => v.full_view_id === activeViewId), overlay, showPalette, showSettings, settingsOpen,
+  );
 
   const activeProviders = useMemo(
     () => clientPluginRegistry.getActiveProviders(assembly.active_plugins),
@@ -223,16 +203,18 @@ export function HostAppShell(): React.JSX.Element {
     }
   }, [activeProviders.length]);
 
-  const hostRuntime: HostRuntimeBridgeApi = useMemo(
-    () => ({
+  const runtimes = useMemo(() => new Map(activeProviders.map(({ pluginId }) => {
+    const runtime: HostRuntimeBridgeApi = {
       setConnectionStatus: setRuntimeConnected,
       setRuntimeError,
       setActiveScopeKey,
       notify: showNotice,
-      navigate: setActiveViewId,
-    }),
-    [showNotice],
-  );
+      navigate: id => { if (isViewActive()) setActiveViewId(id); },
+      isViewActive,
+      onMenuCommand: callback => register(pluginId, callback),
+    };
+    return [pluginId, runtime] as const;
+  })), [activeProviders, register, isViewActive, setActiveViewId, showNotice]);
 
   const sessionKey = activeScopeKey ?? 'default';
   const { rightbarDock, toggleRightbar, openFilePreview, openChangesReview } = useRightbarStore(
@@ -263,13 +245,14 @@ export function HostAppShell(): React.JSX.Element {
   );
 
   useEffect(() => {
+    if (overlayId || settingsOpen) return;
     const onKeyDown = (e: KeyboardEvent): void => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
-        setSettingsOpen((v) => !v);
+        setSettingsOpen(true);
       } else if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         toggleRightbar(sessionKey);
@@ -277,7 +260,7 @@ export function HostAppShell(): React.JSX.Element {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sessionKey, toggleRightbar]);
+  }, [sessionKey, toggleRightbar, overlayId, settingsOpen]);
 
   const toggleSidebar = useCallback(() => setSidebarOpen((v) => !v), []);
   const openPalette = useCallback(() => setPaletteOpen(true), []);
@@ -430,6 +413,16 @@ export function HostAppShell(): React.JSX.Element {
     return created;
   }, []);
 
+  useEffect(() => {
+    syncPluginUiSlots(
+      slotRegistry,
+      assembly.slots.map((s) => ({ ...s, action_tab: s.action_view })),
+      (targetView) => setActiveViewId(targetView ?? 'host:plugins'),
+      makeSdk,
+    );
+    return () => clearPluginUiSlots(slotRegistry);
+  }, [assembly.slots, slotRegistry, setActiveViewId, makeSdk]);
+
   const columns = useMemo(
     () =>
       computeLayoutColumns({
@@ -450,9 +443,10 @@ export function HostAppShell(): React.JSX.Element {
     ],
   );
 
-  const hasManyViews = assembly.views.length > 4;
-  const primaryViews = hasManyViews ? assembly.views.slice(0, 1) : assembly.views;
-  const secondaryViews = hasManyViews ? assembly.views.slice(1) : [];
+  const canvasViews = assembly.views.filter((v) => !isStandalone(v));
+  const hasManyViews = canvasViews.length > 4;
+  const primaryViews = hasManyViews ? canvasViews.slice(0, 1) : canvasViews;
+  const secondaryViews = hasManyViews ? canvasViews.slice(1) : [];
 
   const isFullscreenPluginView = activePluginView?.view.chrome === 'fullscreen';
 
@@ -478,6 +472,7 @@ export function HostAppShell(): React.JSX.Element {
 
   const shellContent = (
     <div
+      inert={!!overlay || settingsOpen}
       className={`app-shell-v2 ${sidebarOpen ? '' : 'sidebar-collapsed'} ${columns.leftDrawer ? 'left-overlay-mode' : ''}`}
       style={{ gridTemplateColumns }}
       data-testid="host-app-shell"
@@ -636,6 +631,7 @@ export function HostAppShell(): React.JSX.Element {
                 </span>
               </div>
               <div className="workspace-header-right">
+                <SlotHost name="header.actions" props={{}} />
                 <button
                   type="button"
                   className="btn ghost sm"
@@ -658,9 +654,10 @@ export function HostAppShell(): React.JSX.Element {
             </header>
           )}
 
+          <RecoveryBanner stale={stale} refresh={refreshAssembly} />
           {notice && (
             <div className="host-banner-strip">
-              <span className="pill ok">{notice}</span>
+              <span className="pill">{notice}</span>
               <button
                 type="button"
                 className="btn ghost sm"
@@ -721,19 +718,28 @@ export function HostAppShell(): React.JSX.Element {
         onClose={() => setPaletteOpen(false)}
         actions={paletteActions}
       />
+    </div>
+  );
 
+  const content = (
+    <>
+      {shellContent}
       <SettingsModal
         open={settingsOpen}
         initialCategory={settingsCategory}
+        initialTarget={settingsTarget}
         sections={assembly.settings_sections}
         principal={principal}
         profile={health?.profile ?? 'local'}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsTarget(undefined);
+        }}
         onNavigateView={setActiveViewId}
         onNotify={showNotice}
         onRefreshAssembly={refreshAssembly}
       />
-    </div>
+    </>
   );
 
   return (
@@ -747,12 +753,26 @@ export function HostAppShell(): React.JSX.Element {
             onAbdicate={() => showNotice(`Plugin provider '${entry.pluginId}' was isolated.`)}
             fallback={acc}
           >
-            <Provider sdk={makeSdk(entry.pluginId)} hostRuntime={hostRuntime}>
+            <Provider sdk={makeSdk(entry.pluginId)} hostRuntime={runtimes.get(entry.pluginId)!}>
               {acc}
             </Provider>
           </SlotEntryBoundary>
         );
-      }, shellContent)}
+      }, content)}
+      {overlay && (
+        <StandaloneView
+          key={overlay.full_view_id}
+          activeViewId={overlay.full_view_id}
+          activePluginView={overlay}
+          assembly={assembly}
+          principal={principal}
+          hostContext={{ ...hostContext, onCloseView: closeOverlay }}
+          makeSdk={makeSdk}
+          onNavigateView={setActiveViewId}
+          onNotify={showNotice}
+          onRefreshAssembly={refreshAssembly}
+        />
+      )}
     </>
   );
 }

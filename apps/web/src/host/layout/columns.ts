@@ -75,3 +75,14 @@ export function computeLayoutColumns(input: LayoutComputeInput): ComputedLayoutC
     gridTemplateColumns,
   };
 }
+
+export function readStoredNumber(key: string, fallback: number): number {
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? Number(raw) : Number.NaN;
+    return Number.isFinite(parsed) ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}

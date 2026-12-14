@@ -9,6 +9,7 @@ import {
   PluginTasksTab,
 } from '@/components/PluginOpsTabs';
 import { syncPluginUiSlots } from '@/host/syncPluginUiSlots';
+import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient } from '@/services/hostApiClient';
 import { SlotHost, useSlotRegistry } from '@/slots/SlotRegistry';
 
@@ -29,6 +30,7 @@ export function PluginsPanel({
   onOpenPlugins?: (targetView?: string) => void;
   onAssemblyChanged?: () => Promise<void>;
 }): React.JSX.Element {
+  const { t } = useI18n();
   const registry = useSlotRegistry();
   const [subTab, setSubTab] = useState<PluginSubTab>('market');
   const [overview, setOverview] = useState<PluginOverviewDto | null>(null);
@@ -79,13 +81,14 @@ export function PluginsPanel({
       setExemptions(ex);
       setLogs(lg);
       setDiagnostics(diag);
-      syncPluginUiSlots(registry, ov.active_ui_slots, onOpenPlugins);
+      // An embedded panel can finish after the host's richer assembly has loaded.
+      if (!onAssemblyChanged) syncPluginUiSlots(registry, ov.active_ui_slots, onOpenPlugins);
     } catch (err) {
       setError(String(err));
     } finally {
       setLoading(false);
     }
-  }, [category, onOpenPlugins, query, registry, sort]);
+  }, [category, onAssemblyChanged, onOpenPlugins, query, registry, sort]);
 
   useEffect(() => {
     void loadAll();
@@ -145,13 +148,13 @@ export function PluginsPanel({
   };
 
   const handleSaveConfig = async (
-    pluginId: string,
-    config: Record<string, unknown>,
-  ): Promise<void> => {
-    const res = await hostApiClient.updatePluginConfig(pluginId, { config });
-    setNotice(`Saved configuration for '${res.plugin_id}' (rev ${res.revision}).`);
-    await loadAll();
-    await onAssemblyChanged?.();
+    pluginId: string, config: Record<string, unknown>, expectedRevision?: number,
+  ) => {
+    const res = await hostApiClient.updatePluginConfig(pluginId, { config, expected_revision: expectedRevision });
+    setNotice(`${res.plugin_id} · ${t(res.applied === false ? 'settings.pending' : 'common.saved')} · ${res.revision}`);
+    void loadAll();
+    void onAssemblyChanged?.().catch(() => setError(t('settings.refreshFailed')));
+    return res;
   };
 
   const handleUpdatePermissions = async (

@@ -324,7 +324,7 @@ export class HostEventStreamClient {
       clearTimeout(this.reconnectTimer);
     }
     const delay = this.reconnectDelayMs;
-    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 10_000);
+    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 30_000);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (this.entries.size > 0 && !this.authHalted && !this.loggedOut) {
@@ -359,6 +359,12 @@ export class HostEventStreamClient {
 
 export const hostEventStream = new HostEventStreamClient();
 onHostAuthTokenChange(() => hostEventStream.resetAuth());
+if (typeof window !== 'undefined') {
+  window.addEventListener('agistack:identity-ok', () => hostEventStream.resetAuth());
+  window.addEventListener('online', () => {
+    if (!hostEventStream.isAuthHalted()) hostEventStream.resetAuth();
+  });
+}
 
 export function subscribeHostEvents(
   topics: readonly string[],

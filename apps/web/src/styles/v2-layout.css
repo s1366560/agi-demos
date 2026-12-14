@@ -1160,6 +1160,26 @@
   word-break: break-word;
 }
 
+.turn-network-detail {
+  flex: 1 0 100%;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.turn-network-detail summary {
+  margin-top: 4px;
+  cursor: pointer;
+  width: fit-content;
+}
+
+.turn-error-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
 .turn-retry-inline-btn {
   display: inline-flex;
   align-items: center;
@@ -2045,6 +2065,25 @@
   .settings-rail-nav {
     flex-direction: row;
     overflow-x: auto;
+    scrollbar-width: thin;
+    overscroll-behavior-inline: contain;
+  }
+  .settings-rail-nav .settings-rail-btn {
+    width: auto;
+    flex: none;
+    white-space: nowrap;
+  }
+  .settings-rail-nav .settings-rail-divider {
+    width: 1px;
+    height: auto;
+    flex: none;
+  }
+  .settings-rail .settings-rail-footer {
+    padding: 4px 10px;
+    overflow-wrap: anywhere;
+  }
+  .settings-content .settings-content-scroll {
+    padding: 12px;
   }
   .settings-rail-scope {
     display: none;

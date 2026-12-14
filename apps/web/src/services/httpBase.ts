@@ -1,3 +1,6 @@
+import { fetchObservation } from './readRecovery';
+import type { PrincipalDto } from '@/generated/PrincipalDto';
+import type { FailureInfo } from '@/generated/FailureInfo';
 import type { ClientWireCommand } from '@/generated/ClientWireCommand';
 import type { ServerWireFrame } from '@/generated/ServerWireFrame';
 import type { TerminalClientFrame } from '@/generated/TerminalClientFrame';
@@ -19,9 +22,17 @@ const STRIPPED_PLUGIN_HEADERS = new Set([
 export class HttpError extends Error {
   readonly status: number;
   readonly bodyText: string;
+  readonly failure?: FailureInfo;
 
-  constructor(status: number, bodyText: string, statusText = '') {
-    super(`HTTP ${status}: ${bodyText || statusText}`);
+  constructor(status: number, bodyText: string, _statusText = '') {
+    super(`HTTP ${status}`);
+    try {
+      const value = JSON.parse(bodyText)?.failure as FailureInfo | undefined;
+      if (value && /^[A-Z0-9_]{1,64}$/.test(value.code) && /^[A-Za-z0-9_-]{1,80}$/.test(value.diagnostic_id)) {
+        this.failure = value;
+        this.message += ' · ' + value.code + ' · ' + value.diagnostic_id;
+      }
+    } catch { /* Raw responses are never interpolated into UI messages. */ }
     this.name = 'HttpError';
     this.status = status;
     this.bodyText = bodyText;
@@ -49,6 +60,51 @@ export const PLUGIN_IDS = {
 } as const;
 
 let authToken: string | null = null;
+let identityCheck: Promise<void> | null = null;
+let authVersion = 0;
+let identityUnverified = false;
+let currentPrincipal: PrincipalDto | undefined;
+export function bindHostPrincipal(principal: PrincipalDto): void {
+  currentPrincipal = principal;
+}
+export function verifiedPrincipal(): PrincipalDto | undefined {
+  return identityUnverified ? undefined : currentPrincipal;
+}
+
+function verifyIdentity(): void {
+  if (identityCheck || !authToken) return;
+  const version = authVersion;
+  identityUnverified = true;
+  window.dispatchEvent(new Event('agistack:identity-check'));
+  identityCheck = fetch(API_BASE + '/auth/me', {headers: {Authorization:'Bearer ' + authToken},
+    cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)}).then(async response => {
+    if (authVersion !== version) return;
+    if (response.ok) {
+      const fresh = await response.json() as PrincipalDto;
+      if (authVersion !== version) return;
+      if (!fresh?.user_id || !fresh.tenant_id || !Array.isArray(fresh.permissions)) {
+        window.dispatchEvent(new Event('agistack:identity-paused'));
+        return;
+      }
+      if (currentPrincipal && (fresh.user_id !== currentPrincipal.user_id ||
+          fresh.tenant_id !== currentPrincipal.tenant_id || fresh.project_id !== currentPrincipal.project_id)) {
+        setHostAuthToken(null);
+        window.dispatchEvent(new Event('agistack:login-required'));
+        return;
+      }
+      currentPrincipal = fresh;
+      identityUnverified = false;
+      window.dispatchEvent(new Event('agistack:identity-ok'));
+    } else if (response.status === 401) {
+      setHostAuthToken(null);
+      window.dispatchEvent(new Event('agistack:login-required'));
+    } else window.dispatchEvent(new Event('agistack:identity-paused'));
+  }).catch(() => {
+    if (authVersion === version) window.dispatchEvent(new Event('agistack:identity-paused'));
+  }).finally(() => { if (authVersion === version) identityCheck = null; });
+}
+export function retryIdentity(): void { verifyIdentity(); }
+
 const authTokenListeners = new Set<(token: string | null) => void>();
 
 export function onHostAuthTokenChange(listener: (token: string | null) => void): () => void {
@@ -60,6 +116,10 @@ export function onHostAuthTokenChange(listener: (token: string | null) => void):
 
 export function setHostAuthToken(token: string | null): void {
   if (authToken === token) return;
+  authVersion++;
+  currentPrincipal = undefined;
+  identityCheck = null;
+  identityUnverified = false;
   authToken = token;
   for (const listener of authTokenListeners) {
     try {
@@ -283,7 +343,13 @@ export async function requestJson<T>(url: string, init?: RequestInit): Promise<T
   if (authToken && !hasHeaderCaseInsensitive(headers, 'authorization')) {
     headers.Authorization = `Bearer ${authToken}`;
   }
-  const res = await fetch(url, { ...init, headers });
+  const version = authVersion;
+  if (identityUnverified && (init?.method ?? 'GET') !== 'GET' && url !== API_BASE + '/auth/login') {
+    throw new HttpError(401, '');
+  }
+  const res = await fetchObservation(url, { ...init, headers }, () => authVersion === version);
+  if (version !== authVersion) throw new DOMException('Account changed','AbortError');
+  if (res.status === 401 && authToken && url !== API_BASE + '/auth/login') window.dispatchEvent(new Event('agistack:auth-denied'));
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     throw new HttpError(res.status, text, res.statusText);
@@ -349,7 +415,11 @@ export class AgiStackWsClient {
     this.onStatus = onStatus;
   }
 
+  private readonly wake = () => { if (this.reconnectTimer) this.startConnection(); };
+  private readonly restored = () => this.resetAuth();
   connect(): void {
+    window.addEventListener('online',this.wake);
+    window.addEventListener('agistack:identity-ok',this.restored);
     this.closed = false;
     this.authHalted = false;
     this.loggedOut = false;
@@ -375,6 +445,7 @@ export class AgiStackWsClient {
     const prevToken = this.lastToken;
     const nextToken = authToken?.trim() || null;
     this.lastToken = nextToken;
+    this.pending.length = 0;
     this.authHalted = false;
     this.reconnectDelayMs = 500;
     this.teardownSocket();
@@ -487,18 +558,23 @@ export class AgiStackWsClient {
         this.startConnection();
       }
     }, this.reconnectDelayMs);
-    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 10_000);
+    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 30_000);
   }
 
-  send(command: ClientWireCommand): void {
+  send(command: ClientWireCommand): boolean {
+    if (identityUnverified && command.type !== 'subscribe') return false;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(command));
-    } else {
-      this.pending.push(command);
+      try { this.ws.send(JSON.stringify(command)); return true; } catch { return false; }
     }
+    // Subscriptions are the only frames which may be replayed on a new socket.
+    if (command.type === 'subscribe') this.pending.push(command);
+    return false;
   }
 
   close(): void {
+    window.removeEventListener('online',this.wake);
+    window.removeEventListener('agistack:identity-ok',this.restored);
+    this.pending.length = 0;
     this.closed = true;
     this.authHalted = false;
     this.loggedOut = false;
@@ -511,6 +587,7 @@ export class AgiStackWsClient {
 }
 
 export class AgiStackTerminalWsClient {
+  private unsubscribe?: () => void;
   private ws: WebSocket | null = null;
   private closed = false;
   private connectSeq = 0;
@@ -522,6 +599,7 @@ export class AgiStackTerminalWsClient {
     terminalId: string,
     onFrame: (frame: TerminalServerFrame) => void,
     onStatus: (connected: boolean) => void,
+    private readonly scopedWsUrl?: (path: string) => string,
   ) {
     this.terminalId = terminalId;
     this.onFrame = onFrame;
@@ -529,6 +607,10 @@ export class AgiStackTerminalWsClient {
   }
 
   connect(): void {
+    this.unsubscribe ??= onHostAuthTokenChange(() => {
+      this.close();
+      this.onStatus(false);
+    });
     this.closed = false;
     const seq = ++this.connectSeq;
     const prev = this.ws;
@@ -557,10 +639,8 @@ export class AgiStackTerminalWsClient {
   private openSocket(seq: number, ticket: string | null): void {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ticketQs = ticket ? `?ticket=${encodeURIComponent(ticket)}` : '';
-    const wsPath = pluginWsUrl(
-      PLUGIN_IDS.DEV_WORKSPACE,
-      `/terminals/${encodeURIComponent(this.terminalId)}`,
-    );
+    const path = `/terminals/${encodeURIComponent(this.terminalId)}`;
+    const wsPath = this.scopedWsUrl?.(path) ?? pluginWsUrl(PLUGIN_IDS.DEV_WORKSPACE, path);
     const url = `${proto}//${window.location.host}${wsPath}${ticketQs}`;
     const ws = new WebSocket(url);
     this.ws = ws;
@@ -586,12 +666,15 @@ export class AgiStackTerminalWsClient {
   }
 
   send(frame: TerminalClientFrame): void {
+    if (identityUnverified) return;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(frame));
     }
   }
 
   close(): void {
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
     this.closed = true;
     this.connectSeq += 1;
     const prev = this.ws;

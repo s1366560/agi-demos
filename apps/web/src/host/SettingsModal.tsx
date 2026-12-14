@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Boxes,
@@ -29,6 +29,7 @@ const LazyHostEventRouteInspector = React.lazy(() =>
   })),
 );
 
+import type { PluginSettingsTarget } from '@/host/PluginUiSdk';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
 
@@ -45,6 +46,7 @@ export type SettingsCategoryId =
 export interface SettingsModalProps {
   open: boolean;
   initialCategory?: SettingsCategoryId;
+  initialTarget?: PluginSettingsTarget;
   sections: UiAssemblySettingsSectionDto[];
   principal: PrincipalDto | null;
   profile?: string;
@@ -73,6 +75,7 @@ function classifyPluginSection(section: UiAssemblySettingsSectionDto): SettingsC
 export function SettingsModal({
   open,
   initialCategory = 'general',
+  initialTarget,
   sections,
   principal,
   profile = 'local',
@@ -84,6 +87,21 @@ export function SettingsModal({
   const { t } = useI18n();
   const [category, setCategory] = useState<SettingsCategoryId>(initialCategory);
 
+  const guards = useRef(new Set<() => boolean>());
+  const registerCloseGuard = useCallback((guard: () => boolean) => {
+    guards.current.add(guard);
+    return () => { guards.current.delete(guard); };
+  }, []);
+  const canLeave = useCallback(() => [...guards.current].every(guard => guard()), []);
+  const close = useCallback(() => {
+    if (canLeave()) onClose();
+  }, [canLeave, onClose]);
+  const navigate = (viewId: string) => {
+    if (!canLeave()) return;
+    onClose();
+    onNavigateView(viewId);
+  };
+
   useEffect(() => {
     if (open) {
       setCategory(initialCategory);
@@ -93,14 +111,14 @@ export function SettingsModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === ',')) {
         e.preventDefault();
-        onClose();
+        close();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, close]);
 
   const groupedSections = useMemo(() => {
     const map: Record<SettingsCategoryId, UiAssemblySettingsSectionDto[]> = {
@@ -170,7 +188,7 @@ export function SettingsModal({
       className="modal-backdrop"
       role="presentation"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) close();
       }}
     >
       <div
@@ -192,7 +210,9 @@ export function SettingsModal({
                 type="button"
                 className={`settings-rail-btn ${category === item.id ? 'active' : ''}`}
                 data-testid={`settings-cat-${item.id}`}
-                onClick={() => setCategory(item.id)}
+                onClick={() => {
+                  if (item.id !== category && canLeave()) setCategory(item.id);
+                }}
               >
                 <span className="settings-rail-btn-left">
                   {item.icon}
@@ -209,10 +229,7 @@ export function SettingsModal({
             <button
               type="button"
               className="settings-rail-btn"
-              onClick={() => {
-                onClose();
-                onNavigateView('host:plugins');
-              }}
+              onClick={() => navigate('host:plugins')}
             >
               <span className="settings-rail-btn-left">
                 <Boxes size={14} />
@@ -237,7 +254,7 @@ export function SettingsModal({
               type="button"
               className="btn ghost icon-only"
               aria-label={t('common.close')}
-              onClick={onClose}
+              onClick={close}
               data-testid="settings-close-btn"
             >
               <X size={16} />
@@ -253,10 +270,10 @@ export function SettingsModal({
                     <UnifiedSettingsAssembler
                       sections={sections}
                       principal={principal}
-                      onNavigateView={(viewId) => {
-                        onClose();
-                        onNavigateView(viewId);
-                      }}
+                      onNavigateView={navigate}
+                      onClose={close}
+                      registerCloseGuard={registerCloseGuard}
+                      canLeave={canLeave}
                       onNotify={onNotify}
                       onRefreshAssembly={onRefreshAssembly}
                       title={`${t('settings.cat.extensions')} (${sections.length})`}
@@ -272,12 +289,14 @@ export function SettingsModal({
               category === 'skills-mcp' ||
               category === 'extensions') && (
               <UnifiedSettingsAssembler
+                key={category}
                 sections={groupedSections[category]}
+                canLeave={canLeave}
                 principal={principal}
-                onNavigateView={(viewId) => {
-                  onClose();
-                  onNavigateView(viewId);
-                }}
+                onNavigateView={navigate}
+                initialTarget={category === initialCategory ? initialTarget : undefined}
+                onClose={close}
+                registerCloseGuard={registerCloseGuard}
                 onNotify={onNotify}
                 onRefreshAssembly={onRefreshAssembly}
                 title={t(activeNav.labelKey)}

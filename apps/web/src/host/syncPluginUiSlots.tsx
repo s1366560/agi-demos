@@ -1,7 +1,9 @@
-import type { UiSlotContributionDto } from '@/generated/UiSlotContributionDto';
-import type { SlotRegistry } from '@/slots/SlotRegistry';
+import { clientPluginRegistry, type PluginUiSdk } from '@/host/PluginUiSdk';
 
-const activeDisposers = new Map<string, () => void>();
+import type { UiSlotContributionDto } from '@/generated/UiSlotContributionDto';
+import { defaultSlotRegistry, type SlotRegistry } from '@/slots/SlotRegistry';
+
+const registries = new WeakMap<SlotRegistry, Map<string, () => void>>();
 
 /**
  * Synchronize server-declared active plugin UI slot contributions into the
@@ -10,13 +12,20 @@ const activeDisposers = new Map<string, () => void>();
  */
 export function syncPluginUiSlots(
   registry: SlotRegistry,
-  slots: UiSlotContributionDto[],
+  slots: (UiSlotContributionDto & { plugin_id?: string })[],
   onOpenPlugins?: (targetView?: string) => void,
+  makeSdk?: (pluginId: string) => PluginUiSdk,
 ): void {
+  const activeDisposers = registries.get(registry) ?? new Map<string, () => void>();
+  registries.set(registry, activeDisposers);
   const nextKeys = new Set<string>();
 
   for (const item of slots) {
-    const key = `${item.slot}::${item.id}`;
+    const target = item.action_tab;
+    if (item.slot === 'header.actions' && item.plugin_id &&
+      !target?.startsWith(`${item.plugin_id}:`)) continue;
+    const scopedId = item.plugin_id ? `${item.plugin_id}:${item.id}` : item.id;
+    const key = `${item.slot}::${scopedId}`;
     nextKeys.add(key);
 
     const existing = activeDisposers.get(key);
@@ -26,9 +35,15 @@ export function syncPluginUiSlots(
     }
 
     const dispose = registry.register(item.slot, {
-      id: `plugin-slot:${item.id}`,
+      id: `plugin-slot:${scopedId}`,
       order: item.order,
       render: () => {
+        if (item.slot === 'header.actions' && target && item.plugin_id && makeSdk) {
+          const Action = clientPluginRegistry.getHeaderAction(target);
+          if (Action) {
+            return <Action sdk={makeSdk(item.plugin_id)} open={() => onOpenPlugins?.(target)} />;
+          }
+        }
         if (item.slot === 'settings.section') {
           return (
             <div className="card" data-testid={`plugin-slot-${item.id}`}>
@@ -74,9 +89,9 @@ export function syncPluginUiSlots(
   }
 }
 
-export function clearPluginUiSlots(): void {
-  for (const dispose of activeDisposers.values()) {
-    dispose();
-  }
-  activeDisposers.clear();
+export function clearPluginUiSlots(registry: SlotRegistry = defaultSlotRegistry): void {
+  const active = registries.get(registry);
+  if (!active) return;
+  for (const dispose of active.values()) dispose();
+  registries.delete(registry);
 }

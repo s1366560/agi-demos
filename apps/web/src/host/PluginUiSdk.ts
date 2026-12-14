@@ -55,6 +55,8 @@ export interface PluginUiSdk {
  * `ClientPluginProvider` components. Contains zero business-domain concepts.
  */
 export interface HostRuntimeBridgeApi {
+  readonly isViewActive?: () => boolean;
+  readonly onMenuCommand?: (callback: (command: string) => void) => () => void;
   readonly setConnectionStatus: (connected: boolean) => void;
   readonly setRuntimeError: (error: string | null) => void;
   readonly setActiveScopeKey: (scopeKey: string | null) => void;
@@ -87,8 +89,9 @@ export interface HostViewContext {
   onToggleRightbar: () => void;
   onOpenFile: (path: string, line?: number) => void;
   onOpenChanges: (path?: string) => void;
-  onOpenSettings: (category?: string) => void;
+  onOpenSettings: (category?: string, target?: PluginSettingsTarget) => void;
   onOpenCommandPalette: () => void;
+  onCloseView?: () => void;
   onNavigateView: (viewId: string) => void;
   onNotify: (message: string) => void;
   onAssemblyChanged: () => Promise<void>;
@@ -131,12 +134,24 @@ export interface PluginSettingsActionProps {
 
 export type PluginSettingsActionComponent = React.ComponentType<PluginSettingsActionProps>;
 
+/** A transient, untrusted navigation hint delivered only to the named settings view. */
+export interface PluginSettingsTarget {
+  viewId: string;
+  tab: string;
+  params?: Readonly<Record<string, string>>;
+}
+
 export interface PluginSettingsViewProps {
+  initialTarget?: PluginSettingsTarget;
+  onClose?: () => void;
+  registerCloseGuard?: (guard: () => boolean) => () => void;
   sdk: PluginUiSdk;
   section: UiAssemblySettingsSectionDto;
   onSave: (pluginId: string, nextValue: Record<string, unknown>) => Promise<void>;
   onRefreshAssembly: () => Promise<void>;
 }
+
+type HeaderActionComponent = React.ComponentType<{ sdk: PluginUiSdk; open: () => void }>;
 
 export type PluginSettingsViewComponent = React.ComponentType<PluginSettingsViewProps>;
 
@@ -149,6 +164,15 @@ export function createPluginUiSdk(
     onSettingsUpdated?: () => void;
   },
 ): PluginUiSdk {
+  let revision: number | undefined;
+  const owner = () => {
+    const principal = opts.getPrincipal();
+    return JSON.stringify([principal?.tenant_id, principal?.user_id]);
+  };
+  let settingsOwner: string | undefined;
+  const checkOwner = (expected: string) => {
+    if (owner() !== expected) throw new Error('Settings account changed');
+  };
   return {
     pluginId,
     routes: {
@@ -184,17 +208,21 @@ export function createPluginUiSdk(
     },
     settings: {
       get: async () => {
-        const cfg = await hostApiClient.getPluginConfig(pluginId);
-        if (cfg == null) {
-          return {};
-        }
-        if (typeof cfg !== 'object' || Array.isArray(cfg)) {
-          throw new Error(`Invalid plugin config payload for '${pluginId}'`);
-        }
-        return cfg;
+        const principal = owner();
+        const snapshot = await hostApiClient.getPluginConfigVersioned(pluginId);
+        checkOwner(principal);
+        settingsOwner = principal;
+        revision = snapshot.revision;
+        return snapshot.config;
       },
       update: async (config) => {
-        const res = await hostApiClient.updatePluginConfig(pluginId, { config });
+        const principal = settingsOwner ?? owner();
+        const expected = revision ?? (await hostApiClient.getPluginConfigVersioned(pluginId)).revision;
+        checkOwner(principal);
+        const res = await hostApiClient.updatePluginConfig(pluginId, { config, expected_revision: expected });
+        checkOwner(principal);
+        settingsOwner = principal;
+        revision = res.revision;
         opts.onSettingsUpdated?.();
         return res.config;
       },
@@ -215,6 +243,7 @@ export function createPluginUiSdk(
  * IDs to self-contained React components.
  */
 class ClientPluginRegistry {
+  private readonly headerActions = new Map<string, HeaderActionComponent>();
   private readonly views = new Map<string, ClientPluginViewComponent>();
   private readonly sidebarWidgets = new Map<string, SidebarWidgetEntry>();
   private readonly rightbarTabs = new Map<string, RightbarTabRegistration>();
@@ -236,6 +265,19 @@ class ClientPluginRegistry {
     return Array.from(this.providers.values())
       .filter((entry) => activeSet.has(entry.pluginId))
       .sort((a, b) => a.order - b.order || a.pluginId.localeCompare(b.pluginId));
+  }
+
+  registerHeaderAction(viewId: string, component: HeaderActionComponent): () => void {
+    this.headerActions.set(viewId, component);
+    return () => {
+      if (this.headerActions.get(viewId) === component) {
+        this.headerActions.delete(viewId);
+      }
+    };
+  }
+
+  getHeaderAction(viewId: string): HeaderActionComponent | undefined {
+    return this.headerActions.get(viewId);
   }
 
   registerView(fullViewId: string, component: ClientPluginViewComponent): () => void {
