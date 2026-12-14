@@ -1,0 +1,249 @@
+use super::*;
+
+fn account(note: &str) -> Account {
+    let mut a = Account::default();
+    a.bots.insert(
+        "lead".into(),
+        BotDefinition {
+            id: "lead".into(),
+            version: 1,
+            name: "Lead".into(),
+            memory: note.into(),
+            ..Default::default()
+        },
+    );
+    a
+}
+
+fn request(a: &Account) -> Job {
+    let mut j = a.new_job(
+        a.bots["lead"].clone(),
+        Value::Null,
+        "bot:lead".into(),
+        "Please remember short summaries".into(),
+    );
+    j.context.origin = Some("user-origin".into());
+    j
+}
+
+#[test]
+fn legacy_message_without_consent_has_unchanged_hash_input() {
+    let raw = r#"{"message_id":"legacy","conversation_id":"bot:lead","text":"Hello","reply_to":null,"mentions":null}"#;
+    let message: BotMessage = serde_json::from_str(raw).unwrap();
+    assert_eq!(serde_json::to_string(&message).unwrap(), raw);
+}
+
+#[test]
+fn edited_note_fences_the_source_even_before_its_first_model_call() {
+    let mut a = account("keep this");
+    let mut source = request(&a);
+    let message = BotMessage {
+        message_id: "remember".into(),
+        text: source.task.objective.clone(),
+        remember: Some("short summaries".into()),
+        ..Default::default()
+    };
+    a.authorize_memory(&mut source, &message).unwrap();
+    let ack = source.task.memory_receipt.clone().unwrap();
+    assert_eq!(
+        source.memory_pins.as_ref().unwrap().get(&ack.id),
+        Some(&ack.version)
+    );
+    assert_eq!(
+        a.memory_for(&source).len(),
+        1,
+        "the excerpt is already in the objective"
+    );
+    // Rows saved before the source grant was pinned still have their receipt.
+    source.memory_pins.as_mut().unwrap().remove(&ack.id);
+    let mut active = source.clone();
+    active.task.task_id = id();
+    active.fence = "old-call".into();
+    let mut unrelated = request(&a);
+    unrelated.task.objective = "Other request".into();
+    for job in [&source, &active, &unrelated] {
+        a.save(job.clone());
+    }
+    let cmd = BotMemoryControl {
+        bot_id: "lead".into(),
+        id: ack.id,
+        version: ack.version,
+        action: BotMemoryAction::Edit,
+        text: Some("new preference".into()),
+    };
+    a.revise_memory(&cmd).unwrap();
+    for job in [&source, &active] {
+        assert_eq!(a.jobs[&job.task.task_id].task.state, BotState::Cancelled);
+    }
+    assert!(a.jobs[&active.task.task_id].fence.is_empty());
+    assert_eq!(
+        a.jobs[&unrelated.task.task_id].task.state,
+        BotState::Accepted
+    );
+    assert_eq!(a.memory_for(&unrelated)[0].text, "keep this");
+    assert_eq!(a.memory_for(&unrelated).len(), 1);
+    let cutoff = a.memory_cutoff("lead");
+    assert!(a.revise_memory(&cmd).is_err());
+    assert_eq!(a.memory_cutoff("lead"), cutoff);
+    // A queued request pinned v1 but started after the edit. It cannot read
+    // v2 and a subsequent delete of v2 must not cancel its unrelated work.
+    unrelated.fence = "new-call".into();
+    a.save(unrelated.clone());
+    a.revise_memory(&BotMemoryControl {
+        action: BotMemoryAction::Delete,
+        version: cmd.version + 1,
+        text: None,
+        ..cmd
+    })
+    .unwrap();
+    assert_eq!(a.jobs[&unrelated.task.task_id].fence, "new-call");
+}
+
+#[test]
+fn proposals_need_a_user_excerpt_and_verified_revision_before_injection() {
+    let mut a = account("");
+    let mut forged = request(&a);
+    a.propose_memory(&mut forged, &json!({"memory":"based on private file"}));
+    assert_eq!(
+        forged.task.memory_receipt.unwrap().status,
+        BotMemoryStatus::Invalid
+    );
+    assert!(a.memory_rows(&a.bots["lead"]).is_empty());
+
+    let mut j = request(&a);
+    a.propose_memory(&mut j, &json!({"memory":"short summaries"}));
+    let ack = j.task.memory_receipt.as_ref().unwrap();
+    assert_eq!(ack.status, BotMemoryStatus::Pending);
+    assert!(a.memory_for(&request(&a)).is_empty());
+    let mut cmd = BotMemoryControl {
+        bot_id: "lead".into(),
+        id: ack.id.clone(),
+        version: ack.version,
+        action: BotMemoryAction::Confirm,
+        text: Some("different".into()),
+    };
+    assert!(a.revise_memory(&cmd).is_err());
+    cmd.text = None;
+    let saved = a.revise_memory(&cmd).unwrap();
+    assert_eq!(saved.status, BotMemoryStatus::Saved);
+    assert!(a.revise_memory(&cmd).is_err());
+    assert!(
+        a.memory_for(&j).is_empty(),
+        "older jobs cannot inherit new permissions"
+    );
+    let mut current = request(&a);
+    let visible = a.memory_for(&current);
+    assert_eq!(visible[0].message_id.as_deref(), Some("user-origin"));
+    assert_eq!(visible[0].text, "short summaries");
+    let serialized = serde_json::to_value(&current).unwrap();
+    assert_eq!(serialized["config"]["memory"], "");
+    current.fence = "in-flight".into();
+    let task = current.task.task_id.clone();
+    a.save(current.clone());
+    cmd.version = saved.version;
+    cmd.action = BotMemoryAction::Delete;
+    a.revise_memory(&cmd).unwrap();
+    assert!(a.memory_for(&current).is_empty());
+    assert!(a.memory_for(&request(&a)).is_empty());
+    assert_eq!(a.jobs[&task].task.state, BotState::Cancelled);
+    assert!(a.memory_cutoff("lead") > 0);
+}
+
+#[test]
+fn memory_excludes_automation_children_observation_and_shared_chats() {
+    let mut a = account("private preference");
+    let j = request(&a);
+    assert_eq!(a.memory_for(&j).len(), 1);
+    assert!(j.config.memory.is_empty());
+    for scenario in 0..7 {
+        let mut other = j.clone();
+        match scenario {
+            0 => other.task.routine_id = Some("scheduled".into()),
+            1 => other.task.conversation_id = "room:group".into(),
+            2 => other.depth = 1,
+            3 => other.phase = Phase::Observe,
+            4 => other.task.control = Some(true),
+            5 => other.task.target = "acp:peer".into(),
+            _ => other.task.parent_task_id = Some("lead-task".into()),
+        }
+        assert!(a.memory_for(&other).is_empty());
+        a.propose_memory(&mut other, &json!({"memory":"short summaries"}));
+        assert!(other.task.memory_receipt.is_none());
+    }
+    assert_eq!(a.memory_rows(&a.bots["lead"]).len(), 1);
+}
+
+#[test]
+fn full_legacy_note_and_revoked_settings_never_truncate_or_restore() {
+    let mut a = account(&"甲".repeat(MAX_CHARS));
+    let mut j = request(&a);
+    a.propose_memory(&mut j, &json!({"memory":"short summaries"}));
+    assert_eq!(
+        j.task.memory_receipt.as_ref().unwrap().status,
+        BotMemoryStatus::Full
+    );
+    let mut def = a.bots["lead"].clone();
+    def.version += 1;
+    def.name = "Changed".into();
+    a.sync_definition_memory(&mut def).unwrap();
+    a.bots.insert("lead".into(), def.clone());
+    assert_eq!(a.memory_for(&j)[0].text.chars().count(), MAX_CHARS);
+    def.memory.clear();
+    a.sync_definition_memory(&mut def).unwrap();
+    a.bots.insert("lead".into(), def.clone());
+    assert!(a.memory_for(&j).is_empty());
+    def.memory = "second".into();
+    a.sync_definition_memory(&mut def).unwrap();
+    a.bots.insert("lead".into(), def);
+    assert!(a.memory_for(&j).is_empty());
+    assert_eq!(a.memory_for(&request(&a))[0].text, "second");
+}
+
+#[test]
+fn a_memory_only_proposal_waits_for_the_exact_user_decision() {
+    for confirm in [true, false] {
+        let mut a = account("");
+        let mut j = request(&a);
+        j.config.token_budget = 16000;
+        j.context.origin = Some(id());
+        let d = json!({"arguments":{"action":"propose_memory","memory":"short summaries","locale":"en",
+            "text":"Do not record this as saved", "verified":true,"verification":"literal preference"}});
+        a.decide(&mut j, d, &[]).unwrap();
+        let key = j.task.task_id.clone();
+        let ack = j.task.memory_receipt.clone().unwrap();
+        assert_eq!(j.task.state, BotState::WaitingInput);
+        assert_eq!(ack.status, BotMemoryStatus::Pending);
+        assert!(!a
+            .events
+            .last()
+            .unwrap()
+            .payload
+            .text
+            .contains("Do not record"));
+        assert!(a.append(&mut j, "yes").is_err());
+        a.save(j);
+        assert!(a.memory_for(&request(&a)).is_empty());
+        let cmd = BotMemoryControl {
+            bot_id: "lead".into(),
+            id: ack.id,
+            version: ack.version,
+            action: if confirm {
+                BotMemoryAction::Confirm
+            } else {
+                BotMemoryAction::Delete
+            },
+            text: None,
+        };
+        a.revise_memory(&cmd).unwrap();
+        assert!(a.revise_memory(&cmd).is_err());
+        assert_eq!(
+            a.jobs[&key].task.state,
+            if confirm {
+                BotState::Completed
+            } else {
+                BotState::Cancelled
+            }
+        );
+        assert_eq!(a.memory_for(&request(&a)).len(), usize::from(confirm));
+    }
+}

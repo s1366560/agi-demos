@@ -1,0 +1,416 @@
+//! Independent, protocol-driven Bot coordinator. No Agent session dependencies.
+mod changes;
+mod context;
+mod coordination;
+mod failure;
+mod history;
+mod inbox;
+mod library;
+mod memory;
+mod metering;
+mod onboarding;
+mod permissions;
+mod reasoning;
+mod recovery;
+mod review;
+mod routines;
+mod store;
+mod templates;
+mod worker;
+use agistack_bot_protocol::*;
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+pub use store::Store;
+use tokio::sync::Notify;
+
+pub type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    pub tenant: String,
+    pub user: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Caller {
+    pub owner: Owner,
+    pub auth: Value,
+}
+
+#[async_trait]
+pub trait Ports: Send + Sync {
+    /// Host implementations consult live membership and capability grants.
+    fn authorized(&self, _caller: &Caller, _topic: &str) -> bool {
+        true
+    }
+
+    fn ready(&self, _topic: &str) -> bool {
+        true
+    }
+
+    /// Best-effort invalidation only. All messages remain recoverable by cursor.
+    async fn changed(&self, _caller: &Caller, _revision: i64) {}
+
+    async fn request(&self, caller: &Caller, topic: &str, input: Value) -> Result<Value>;
+}
+
+#[derive(Clone)]
+pub struct Runtime {
+    store: Store,
+    ports: Arc<dyn Ports>,
+    notify: Arc<Notify>,
+}
+#[derive(Default, Serialize, Deserialize)]
+struct Account {
+    seq: i64,
+    bots: BTreeMap<String, BotDefinition>,
+    // Only the trusted provider can mint tool bindings. Never accept them in BotDefinition.
+    #[serde(default)]
+    approvals: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    memories: BTreeMap<String, memory::MemoryBook>,
+    rooms: BTreeMap<String, BotRoom>,
+    #[serde(default)]
+    routines: BTreeMap<String, routines::Scheduled>,
+    jobs: BTreeMap<String, Job>,
+    events: Vec<BotEnvelope>,
+    #[serde(default)]
+    journal_seq: i64,
+    #[serde(default)]
+    material_versions: BTreeMap<String, u32>,
+    #[serde(skip)]
+    additions: Vec<store::Entry>,
+    receipts: BTreeMap<String, (String, BotReceipt)>,
+    read: BTreeMap<String, i64>,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+struct Job {
+    task: BotTask,
+    config: BotDefinition,
+    auth: Value,
+    phase: Phase,
+    due: i64,
+    deadline: i64,
+    fence: String,
+    seq: i64,
+    steps: u32,
+    depth: u32,
+    trail: Vec<String>,
+    #[serde(default)]
+    memory_pins: Option<BTreeMap<String, u32>>,
+    #[serde(default)]
+    material_reads: Vec<library::Selection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    history_reads: Vec<history::Selection>,
+    #[serde(default)]
+    history_before: i64,
+    #[serde(default)]
+    context: context::RequestContext,
+    input: Vec<String>,
+    audit: Vec<Value>,
+    mentions: Vec<String>,
+    followups: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reviews: BTreeMap<String, review::Review>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report_first: Option<review::Language>,
+    #[serde(default)]
+    last_observed_at: i64,
+    #[serde(default)]
+    peer_accepted: bool,
+    #[serde(default)]
+    retry_request_id: Option<String>,
+    #[serde(default)]
+    inference_started: bool,
+    #[serde(default)]
+    last_message_id: Option<String>,
+    #[serde(default)]
+    answer: Option<String>,
+    #[serde(default)]
+    observations: BTreeMap<String, Value>,
+    /// Pinned at receipt. Old v1 jobs have no snapshot and can only use the
+    /// current grant bindings while their definition version still matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_bindings: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline: Option<Value>,
+}
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+enum Phase {
+    Decide,
+    Review,
+    Observe,
+    Introduce,
+    Tool(Value),
+    Bridge(String),
+    Idle,
+}
+impl Phase {
+    fn effect(&self) -> bool {
+        match self {
+            Self::Tool(call) => !call["tool"].as_str().is_some_and(is_workspace_read),
+            Self::Bridge(action) => action != "poll",
+            _ => false,
+        }
+    }
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+fn id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+fn bot(id: &str) -> String {
+    format!("bot:{id}")
+}
+fn clip(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+impl Runtime {
+    pub fn new(store: Store, ports: Arc<dyn Ports>) -> Self {
+        Self {
+            store,
+            ports,
+            notify: Arc::new(Notify::new()),
+        }
+    }
+    /// Request handlers share the scheduler wakeup but receive a journal
+    /// already bound to the authenticated route principal.
+    pub fn with_store(&self, store: Store) -> Self {
+        Self {
+            store,
+            ..self.clone()
+        }
+    }
+
+    pub fn wake(&self) {
+        self.notify.notify_one();
+    }
+
+    pub async fn snapshot(&self, key: &Owner, after: i64) -> Result<BotSnapshot> {
+        self.project(key, after, after > 0).await
+    }
+    // A client can disconnect before receiving its first event. Unlike a
+    // fresh snapshot, an explicit zero cursor must replay from the beginning.
+    pub async fn changes(&self, key: &Owner, after: i64) -> Result<BotSnapshot> {
+        self.project(key, after, true).await
+    }
+    async fn project(&self, key: &Owner, after: i64, replay: bool) -> Result<BotSnapshot> {
+        if after < 0 {
+            return Err("invalid cursor".into());
+        }
+        let a = self.store.read(key).await?;
+        let mut snap = BotSnapshot {
+            revision: a.seq,
+            bots: a.bots.into_values().collect(),
+            rooms: a.rooms.into_values().collect(),
+            tasks: Vec::new(),
+            messages: Vec::new(),
+        };
+        if replay && a.events.first().is_some_and(|e| after < e.seq) {
+            self.store.catch_up(key, after, &mut snap).await?;
+        } else {
+            snap.messages = a.events.into_iter().filter(|e| e.seq > after).collect();
+        }
+        let mut tasks = BTreeMap::new();
+        for task in snap.tasks.drain(..) {
+            tasks.insert(task.task_id.clone(), task);
+        }
+        for (id, j) in a.jobs {
+            if j.seq > after && j.seq <= snap.revision {
+                tasks.insert(id, j.task);
+            }
+        }
+        snap.tasks = tasks.into_values().collect();
+        Ok(snap)
+    }
+    pub async fn status(&self, key: &Owner) -> Result<BotStatus> {
+        let a = self.store.read(key).await?;
+        Ok(BotStatus {
+            revision: a.seq,
+            pending_approvals: a
+                .jobs
+                .values()
+                .filter(|j| j.task.state == BotState::WaitingApproval)
+                .count() as u32,
+            unread: self.store.unread(key, &a).await?,
+        })
+    }
+}
+impl Account {
+    fn next_due(&self) -> Option<i64> {
+        self.jobs
+            .values()
+            .filter(|j| j.runnable())
+            .map(|j| j.due)
+            .chain(self.routine_due())
+            .min()
+    }
+    fn tick(&mut self) -> i64 {
+        self.seq += 1;
+        self.seq
+    }
+    fn event(&mut self, job: &mut Job, kind: BotKind, text: &str, from: &str, to: &str) {
+        if job.history_before == 0 {
+            job.history_before = self.seq.saturating_add(1);
+        }
+        job.seq = self.tick();
+        job.task.updated_at = now();
+        let t = &job.task;
+        // Visibility controls the projection only. A card in chat does not
+        // give the user or any peer the authority to impersonate the sender.
+        let visible = match kind {
+            BotKind::Accepted => false,
+            BotKind::Result if t.control == Some(true) && text.is_empty() => false,
+            BotKind::Delegate => job.depth == 1,
+            BotKind::Message => from == "user" || to == "user" || job.depth == 1,
+            BotKind::Input | BotKind::Approval => true,
+            BotKind::Progress => t.state == BotState::Unknown,
+            _ => job.depth == 0,
+        };
+        let audience = if to != "user" && from != "user" {
+            BotAudience::Agent
+        } else if visible {
+            BotAudience::User
+        } else {
+            BotAudience::Activity
+        };
+        let message_id = id();
+        // Keep the causal link even when older messages move out of the hot
+        // history window. Older serialized jobs have no last_message_id.
+        let reply_to = job.last_message_id.replace(message_id.clone()).or_else(|| {
+            self.events
+                .iter()
+                .rev()
+                .find(|e| e.task_id == t.task_id)
+                .map(|e| e.message_id.clone())
+        });
+        self.events.push(BotEnvelope {
+            version: VERSION.into(),
+            message_id,
+            kind,
+            audience: Some(audience),
+            visible: Some(visible),
+            from: from.into(),
+            to: to.into(),
+            conversation_id: t.conversation_id.clone(),
+            request_id: t.request_id.clone(),
+            task_id: t.task_id.clone(),
+            parent_task_id: t.parent_task_id.clone(),
+            root_task_id: t.root_task_id.clone(),
+            delegation_id: t.parent_task_id.as_ref().map(|_| t.task_id.clone()),
+            reply_to,
+            payload: BotPayload {
+                text: text.into(),
+                objective: if kind == BotKind::Delegate {
+                    t.objective.clone()
+                } else {
+                    String::new()
+                },
+                deliverables: if kind == BotKind::Result && t.control != Some(true) {
+                    vec![text.into()]
+                } else {
+                    vec![]
+                },
+            },
+            seq: self.seq,
+            created_at: t.updated_at,
+        });
+    }
+    fn emit(&mut self, j: &mut Job, kind: BotKind, text: &str) {
+        let target = j.task.target.clone();
+        // The parent can be temporarily absent from the map while walking
+        // a cancellation tree. Use the pinned route, never fall back to user.
+        let recipient = j
+            .trail
+            .iter()
+            .rev()
+            .nth(1)
+            .cloned()
+            .unwrap_or_else(|| "user".into());
+        self.event(j, kind, text, &target, &recipient)
+    }
+    fn save(&mut self, mut j: Job) {
+        j.seq = self.tick();
+        j.task.revision = Some(j.seq);
+        j.task.updated_at = now();
+        self.jobs.insert(j.task.task_id.clone(), j);
+    }
+}
+impl Job {
+    fn set(&mut self, s: BotState, phase: Phase) {
+        self.task.state = s;
+        self.inference_started = false;
+        self.phase = phase;
+        self.due = now();
+        self.fence.clear();
+        if s != BotState::WaitingApproval && !matches!(self.phase, Phase::Bridge(_)) {
+            self.task.approval_id = None;
+            self.task.approval_text.clear()
+        }
+    }
+    fn new(config: BotDefinition, auth: Value, conversation_id: String, objective: String) -> Self {
+        let task_id = id();
+        let target = bot(&config.id);
+        let t = now();
+        Self {
+            task: BotTask {
+                root_task_id: task_id.clone(),
+                task_id,
+                request_id: id(),
+                conversation_id,
+                bot_id: config.id.clone(),
+                target: target.clone(),
+                objective,
+                created_at: t,
+                updated_at: t,
+                ..Default::default()
+            },
+            deadline: t + i64::from(config.timeout_seconds) * 1000,
+            config,
+            auth,
+            phase: Phase::Decide,
+            due: t,
+            fence: String::new(),
+            seq: 0,
+            steps: 0,
+            depth: 0,
+            trail: vec![target],
+            memory_pins: None,
+            material_reads: vec![],
+            history_reads: vec![],
+            history_before: 0,
+            context: context::RequestContext {
+                template_generation: Some(2),
+                ..Default::default()
+            },
+            input: vec![],
+            audit: vec![],
+            mentions: vec![],
+            followups: vec![],
+            reviews: BTreeMap::new(),
+            report_first: None,
+            last_observed_at: 0,
+            peer_accepted: false,
+            retry_request_id: None,
+            inference_started: false,
+            last_message_id: None,
+            answer: None,
+            observations: BTreeMap::new(),
+            approval_bindings: None,
+            baseline: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod replies_tests;
