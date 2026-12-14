@@ -525,3 +525,34 @@ fn mcp_inline_media_enforces_size_cap_and_rejects_non_image_resource_blobs() {
     );
     assert!(!res_ok.output_json.contains("/9j/4AAQ"));
 }
+
+#[test]
+fn binding_changes_with_endpoint_or_schema() {
+    let mut cfg = McpServerConfig {
+        name: "test".into(),
+        enabled: true,
+        call_timeout_ms: 500,
+        transport: McpTransportConfig::WebSocket {
+            url: "wss://server.invalid".into(),
+            bearer_token: None,
+        },
+    };
+    let mut info = McpToolInfo {
+        name: "search".into(),
+        description: None,
+        input_schema: json!({"type":"object"}),
+        annotations: None,
+    };
+    let initial = binding(&endpoint_digest(&cfg).unwrap(), &info).unwrap();
+    cfg.transport = McpTransportConfig::WebSocket {
+        url: "wss://elsewhere.invalid".into(),
+        bearer_token: None,
+    };
+    let changed = binding(&endpoint_digest(&cfg).unwrap(), &info).unwrap();
+    assert_ne!(initial, changed);
+    info.input_schema["required"] = json!(["query"]);
+    assert_ne!(
+        changed,
+        binding(&endpoint_digest(&cfg).unwrap(), &info).unwrap()
+    );
+}

@@ -11,6 +11,7 @@ use agistack_core::ports::{CoreError, CoreResult, ToolHost, ToolResult};
 use agistack_core::tool_definition::ToolDefinition;
 use async_trait::async_trait;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::http_ws::{StreamableHttpMcpClient, WebSocketMcpClient};
 use crate::protocol::{
@@ -55,7 +56,20 @@ impl ConnectedTransport {
     }
 }
 
+// Bind grants to the endpoint and its current authorization at connection
+// time. Avoid retaining hydrated MCP credentials just to compare approvals.
+fn endpoint_digest(config: &McpServerConfig) -> Result<[u8; 32], McpError> {
+    Ok(Sha256::digest(serde_json::to_vec(config)?).into())
+}
+
+fn binding(endpoint: &[u8; 32], tool: &McpToolInfo) -> CoreResult<String> {
+    let bytes =
+        serde_json::to_vec(&(endpoint, tool)).map_err(|e| CoreError::Tool(e.to_string()))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
 struct ServerEntry {
+    endpoint: [u8; 32],
     persisted: PersistedMcpServerConfig,
     /// Only populated in pure ephemeral in-memory mode (`config_path` and `secret_store` both `None`).
     ephemeral_config: Option<McpServerConfig>,
@@ -307,6 +321,7 @@ impl McpManager {
             guard.insert(
                 name,
                 ServerEntry {
+                    endpoint: endpoint_digest(&config)?,
                     persisted,
                     ephemeral_config: None,
                     client: Arc::new(transport),
@@ -403,6 +418,7 @@ impl McpManager {
             guard.insert(
                 name.clone(),
                 ServerEntry {
+                    endpoint: endpoint_digest(&config)?,
                     persisted,
                     ephemeral_config,
                     client: Arc::new(transport),
@@ -534,7 +550,10 @@ impl McpManager {
         for (name, client, gen) in to_refresh {
             let tools = client.list_tools().await?;
             let mut guard = self.servers.write().await;
-            if let Some(entry) = guard.get_mut(&name) {
+            if let Some(entry) = guard
+                .get_mut(&name)
+                .filter(|e| Arc::ptr_eq(&e.client, &client) && gen > e.last_synced_gen)
+            {
                 entry.tools = tools;
                 entry.last_synced_gen = gen;
                 refreshed += 1;
@@ -544,6 +563,57 @@ impl McpManager {
             self.rebuild_cached_defs().await;
         }
         Ok(refreshed)
+    }
+
+    /// Tool definitions and stable fingerprints for callers using scoped grants.
+    pub async fn bound_definitions(&self) -> CoreResult<Vec<(ToolDefinition, String)>> {
+        let entries = self.servers.read().await;
+        let mut tools = Vec::new();
+        for (name, entry) in entries.iter() {
+            if !entry.persisted.enabled
+                || entry.client.tools_changed_generation() != entry.last_synced_gen
+            {
+                continue;
+            }
+            for info in &entry.tools {
+                tools.push((
+                    info.to_tool_definition(name),
+                    binding(&entry.endpoint, info)?,
+                ));
+            }
+        }
+        Ok(tools)
+    }
+
+    /// Capture the checked client under the catalog lock, then release it
+    /// before awaiting the remote request.
+    pub async fn call_bound(&self, tool: &str, expected: &str, args: Value) -> CoreResult<Value> {
+        let (server, raw_tool) = parse_namespaced_tool(tool)
+            .ok_or_else(|| CoreError::ToolObservation("Invalid MCP tool name".into()))?;
+        let client = {
+            let guard = self.servers.read().await;
+            let entry = guard
+                .get(server)
+                .filter(|e| e.persisted.enabled)
+                .ok_or_else(|| CoreError::ToolObservation("MCP server unavailable".into()))?;
+            let info = entry
+                .tools
+                .iter()
+                .find(|info| info.name == raw_tool)
+                .ok_or_else(|| CoreError::ToolObservation("MCP tool unavailable".into()))?;
+            if binding(&entry.endpoint, info)? != expected
+                || entry.last_synced_gen != entry.client.tools_changed_generation()
+            {
+                return Err(CoreError::ToolObservation(
+                    "MCP tool changed after authorization".into(),
+                ));
+            }
+            Arc::clone(&entry.client)
+        };
+        client
+            .call_tool(raw_tool, args)
+            .await
+            .map_err(|e| CoreError::Tool(e.to_string()))
     }
 
     /// Return redacted configs for all live servers (zero secrets exposed).
