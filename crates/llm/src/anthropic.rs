@@ -17,25 +17,23 @@ use agistack_core::agent::session::{
     EpochHeader,
 };
 use agistack_core::ports::{CoreError, CoreResult};
-use agistack_net_guard::{read_response_json_strict, validate_url_static, ValidatedHttpClient};
+use agistack_net_guard::read_response_json_strict;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use crate::config::{ImageBlobResolver, LlmProviderConfig};
 use crate::error::{aborted_error, classify_http_error};
+use crate::error::{stream_error, LlmErrorCode};
 use crate::http_guard::{
-    bridge_cancellation, next_chunk_cancellable, probe_policy, race_cancel, read_error_snippet,
-    stream_policy, LLM_MODELS_MAX_BYTES,
+    bridge_cancellation, read_error_snippet, send_model_request, validate_endpoint,
+    LLM_MODELS_MAX_BYTES,
 };
-use crate::sse::SseParser;
+use agistack_core::agent::session::StopReason;
 
 #[path = "anthropic_sse.rs"]
 mod sse_acc;
 
-use sse_acc::dispatch_anthropic_sse;
 pub use sse_acc::AnthropicStreamAccumulator;
-
-const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 pub struct AnthropicClient {
     config: LlmProviderConfig,
@@ -44,8 +42,7 @@ pub struct AnthropicClient {
 
 impl AnthropicClient {
     pub fn new(config: LlmProviderConfig) -> CoreResult<Self> {
-        validate_url_static(&config.base_url, &stream_policy(config.allow_loopback))
-            .map_err(|e| CoreError::Llm(e.to_string()))?;
+        validate_endpoint(&config)?;
         Ok(Self {
             config,
             image_resolver: None,
@@ -82,21 +79,7 @@ impl AnthropicClient {
     /// Probe `GET {base_url}/v1/models` with `x-api-key` and `anthropic-version`.
     pub async fn list_models(&self) -> CoreResult<Vec<String>> {
         let url = self.models_url();
-        let (http, parsed) = ValidatedHttpClient::new(probe_policy(self.config.allow_loopback))
-            .prepare_url(&url)
-            .await
-            .map_err(|e| CoreError::Llm(e.to_string()))?;
-        let mut req = http
-            .get(parsed)
-            .header("x-api-key", &self.config.api_key)
-            .header("anthropic-version", ANTHROPIC_VERSION);
-        for (k, v) in &self.config.extra_headers {
-            req = req.header(k, v);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| CoreError::Llm(format!("anthropic model probe failed: {e}")))?;
+        let resp = send_model_request(&self.config, &url, None).await?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
             let err_body = read_error_snippet(resp).await;
@@ -104,7 +87,7 @@ impl AnthropicClient {
         }
         let body: Value = read_response_json_strict(resp, LLM_MODELS_MAX_BYTES)
             .await
-            .map_err(|e| CoreError::Llm(format!("invalid anthropic /models json: {e}")))?;
+            .map_err(|_| CoreError::Llm("INVALID_STREAM: invalid model list".into()))?;
         let mut models = Vec::new();
         if let Some(arr) = body.get("data").and_then(Value::as_array) {
             for item in arr {
@@ -372,59 +355,23 @@ impl SurfaceModelPort for AnthropicClient {
         let url = self.messages_url();
         let body = self.build_messages_request_body(request);
 
-        let (http, parsed) = race_cancel(
-            &bridged.token,
-            ValidatedHttpClient::new(stream_policy(self.config.allow_loopback))
-                .prepare_streaming_url(&url),
-        )
-        .await?
-        .map_err(|e| CoreError::Llm(e.to_string()))?;
-
-        let mut req_builder = http
-            .post(parsed)
-            .header("x-api-key", &self.config.api_key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .json(&body);
-
-        for (k, v) in &self.config.extra_headers {
-            req_builder = req_builder.header(k, v);
-        }
-
-        let resp = race_cancel(&bridged.token, req_builder.send())
-            .await?
-            .map_err(|e| CoreError::Llm(format!("HTTP request failed: {e}")))?;
-
-        let status = resp.status().as_u16();
-        if !(200..300).contains(&status) {
-            let err_body = race_cancel(&bridged.token, read_error_snippet(resp)).await?;
-            return Err(classify_http_error(status, &err_body));
-        }
-
-        let mut parser = SseParser::new();
         let mut acc = AnthropicStreamAccumulator::default();
-        let mut stream = resp.bytes_stream();
-        let idle_timeout = self.config.idle_timeout();
-
-        while let Some(chunk) =
-            next_chunk_cancellable(&mut stream, idle_timeout, &bridged.token).await?
-        {
-            for ev in parser.push(&chunk) {
-                if bridged.token.is_cancelled() {
-                    return Err(aborted_error());
-                }
-                dispatch_anthropic_sse(&mut acc, ev, on_frame)?;
-            }
-        }
-
-        if bridged.token.is_cancelled() {
-            return Err(aborted_error());
-        }
-
-        for ev in parser.finish() {
-            dispatch_anthropic_sse(&mut acc, ev, on_frame)?;
-        }
-
+        crate::stream::consume(
+            &self.config,
+            &url,
+            &body,
+            &bridged.token,
+            on_frame,
+            |event, payload, sink| {
+                acc.apply_event(event, payload, sink)?;
+                Ok(acc.terminal())
+            },
+        )
+        .await?;
         let mut out = acc.finalize(&request.header.provider, &request.header.model)?;
+        if out.stop_reason == Some(StopReason::MaxTokens) {
+            return Err(stream_error(LlmErrorCode::OutputLimit));
+        }
         if request.header.model.trim().is_empty() && !self.config.default_model.trim().is_empty() {
             out.resolved_route = Some(ResolvedModelRoute {
                 provider: request.header.provider.clone(),

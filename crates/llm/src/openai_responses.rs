@@ -16,19 +16,17 @@ use agistack_core::agent::loop_driver::{
 use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader,
 };
-use agistack_core::ports::{CoreError, CoreResult};
+use agistack_core::ports::CoreResult;
 use agistack_core::tool_definition::ToolDefinition;
-use agistack_net_guard::{validate_url_static, ValidatedHttpClient};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use crate::config::{ImageBlobResolver, LlmProviderConfig};
-use crate::error::{aborted_error, classify_http_error, classify_stream_error};
-use crate::http_guard::{
-    bridge_cancellation, next_chunk_cancellable, race_cancel, read_error_snippet, stream_policy,
-};
+use crate::error::aborted_error;
+use crate::error::{stream_error, LlmErrorCode};
+use crate::http_guard::{bridge_cancellation, validate_endpoint};
 use crate::openai::{list_openai_models, models_url_for_openai_base, resolve_openai_image_url};
-use crate::sse::SseParser;
+use agistack_core::agent::session::StopReason;
 
 #[path = "openai_responses_sse.rs"]
 mod sse_acc;
@@ -42,8 +40,7 @@ pub struct OpenAiResponsesClient {
 
 impl OpenAiResponsesClient {
     pub fn new(config: LlmProviderConfig) -> CoreResult<Self> {
-        validate_url_static(&config.base_url, &stream_policy(config.allow_loopback))
-            .map_err(|e| CoreError::Llm(e.to_string()))?;
+        validate_endpoint(&config)?;
         Ok(Self {
             config,
             image_resolver: None,
@@ -305,87 +302,31 @@ pub(crate) async fn stream_responses_step(
     let url = responses_endpoint_url(&config.base_url);
     let body = build_responses_request_body(config, image_resolver, request);
 
-    let (http, parsed) = race_cancel(
-        &bridged.token,
-        ValidatedHttpClient::new(stream_policy(config.allow_loopback)).prepare_streaming_url(&url),
-    )
-    .await?
-    .map_err(|e| CoreError::Llm(e.to_string()))?;
-
-    let mut req_builder = http.post(parsed).json(&body);
-    if !config.api_key.trim().is_empty() {
-        req_builder = req_builder.bearer_auth(&config.api_key);
-    }
-    for (k, v) in &config.extra_headers {
-        req_builder = req_builder.header(k, v);
-    }
-
-    let resp = race_cancel(&bridged.token, req_builder.send())
-        .await?
-        .map_err(|e| CoreError::Llm(format!("HTTP request failed: {e}")))?;
-
-    let status = resp.status().as_u16();
-    if !(200..300).contains(&status) {
-        let err_body = race_cancel(&bridged.token, read_error_snippet(resp)).await?;
-        return Err(classify_http_error(status, &err_body));
-    }
-
-    let mut parser = SseParser::new();
     let mut acc = OpenAiResponsesAccumulator::default();
-    let mut stream = resp.bytes_stream();
-    let idle_timeout = config.idle_timeout();
-
-    let finalize_with_route = |acc: OpenAiResponsesAccumulator| -> CoreResult<ModelStepOutput> {
-        let mut out = acc.finalize(&request.header.provider, &request.header.model)?;
-        if request.header.model.trim().is_empty() && !config.default_model.trim().is_empty() {
-            out.resolved_route = Some(ResolvedModelRoute {
-                provider: request.header.provider.clone(),
-                model: config.default_model.clone(),
-                context_window: None,
-            });
-        }
-        Ok(out)
-    };
-
-    while let Some(chunk) =
-        next_chunk_cancellable(&mut stream, idle_timeout, &bridged.token).await?
-    {
-        for ev in parser.push(&chunk) {
-            if bridged.token.is_cancelled() {
-                return Err(aborted_error());
-            }
-            let data = ev.data.trim();
-            if data == "[DONE]" {
-                return finalize_with_route(acc);
-            }
-            match serde_json::from_str::<Value>(data) {
-                Ok(payload) => acc.apply_event(ev.event.as_deref(), &payload, on_frame)?,
-                Err(_) if ev.event.as_deref().map(str::trim) == Some("error") => {
-                    return Err(classify_stream_error(None, data));
-                }
-                Err(_) => {}
-            }
-        }
+    crate::stream::consume(
+        config,
+        &url,
+        &body,
+        &bridged.token,
+        on_frame,
+        |event, payload, sink| {
+            acc.apply_event(event, payload, sink)?;
+            Ok(acc.terminal())
+        },
+    )
+    .await?;
+    let mut out = acc.finalize(&request.header.provider, &request.header.model)?;
+    if out.stop_reason == Some(StopReason::MaxTokens) {
+        return Err(stream_error(LlmErrorCode::OutputLimit));
     }
-
-    if bridged.token.is_cancelled() {
-        return Err(aborted_error());
+    if request.header.model.trim().is_empty() && !config.default_model.trim().is_empty() {
+        out.resolved_route = Some(ResolvedModelRoute {
+            provider: request.header.provider.clone(),
+            model: config.default_model.clone(),
+            context_window: None,
+        });
     }
-
-    for ev in parser.finish() {
-        let data = ev.data.trim();
-        if data != "[DONE]" {
-            match serde_json::from_str::<Value>(data) {
-                Ok(payload) => acc.apply_event(ev.event.as_deref(), &payload, on_frame)?,
-                Err(_) if ev.event.as_deref().map(str::trim) == Some("error") => {
-                    return Err(classify_stream_error(None, data));
-                }
-                Err(_) => {}
-            }
-        }
-    }
-
-    finalize_with_route(acc)
+    Ok(out)
 }
 
 #[async_trait]

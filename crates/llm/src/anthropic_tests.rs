@@ -84,6 +84,8 @@ fn anthropic_accumulator_parses_cache_usage_thinking_and_tool_use() {
         &cb,
     )
     .unwrap();
+    acc.apply_event(Some("content_block_stop"), &json!({"index":0}), &cb)
+        .unwrap();
     acc.apply_event(
         Some("message_delta"),
         &json!({"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":33}}),
@@ -109,6 +111,8 @@ fn anthropic_accumulator_parses_cache_usage_thinking_and_tool_use() {
         }
     );
 
+    acc.apply_event(Some("message_stop"), &json!({"type":"message_stop"}), &cb)
+        .unwrap();
     let out = acc.finalize("anthropic", "claude").unwrap();
     assert_eq!(out.tool_calls.len(), 1);
     assert_eq!(out.tool_calls[0].call_id, "toolu_1");
@@ -258,6 +262,8 @@ fn anthropic_usage_cumulative_and_zero_delta_do_not_double_count_or_clobber() {
         &cb,
     )
     .unwrap();
+    acc1.apply_event(Some("message_stop"), &json!({"type":"message_stop"}), &cb)
+        .unwrap();
     let u1 = acc1.finalize("anthropic", "claude").unwrap().usage.unwrap();
     assert_eq!(u1.prompt_tokens, 1250);
     assert_eq!(u1.cached_tokens, 1000);
@@ -284,6 +290,8 @@ fn anthropic_usage_cumulative_and_zero_delta_do_not_double_count_or_clobber() {
         &cb,
     )
     .unwrap();
+    acc2.apply_event(Some("message_stop"), &json!({"type":"message_stop"}), &cb)
+        .unwrap();
     let u2 = acc2.finalize("anthropic", "claude").unwrap().usage.unwrap();
     assert_eq!(u2.prompt_tokens, 1250);
     assert_eq!(u2.completion_tokens, 33);
@@ -308,6 +316,8 @@ fn anthropic_usage_cumulative_and_zero_delta_do_not_double_count_or_clobber() {
         &cb,
     )
     .unwrap();
+    acc3.apply_event(Some("message_stop"), &json!({"type":"message_stop"}), &cb)
+        .unwrap();
     let u3 = acc3.finalize("anthropic", "claude").unwrap().usage.unwrap();
     assert_eq!(u3.prompt_tokens, 255);
     assert_eq!(u3.cache_write_tokens, 200);
@@ -326,6 +336,8 @@ fn anthropic_usage_cumulative_and_zero_delta_do_not_double_count_or_clobber() {
         &cb,
     )
     .unwrap();
+    acc4.apply_event(Some("message_stop"), &json!({"type":"message_stop"}), &cb)
+        .unwrap();
     let u4 = acc4.finalize("anthropic", "claude").unwrap().usage.unwrap();
     assert_eq!(u4.prompt_tokens, 1000);
     assert_eq!(u4.cached_tokens, 1000);
@@ -398,6 +410,16 @@ fn anthropic_accumulator_preserves_interleaved_thinking_signatures_and_redacted(
     )
     .unwrap();
 
+    acc.apply_event(Some("content_block_stop"), &json!({"index":3}), &cb)
+        .unwrap();
+    acc.apply_event(
+        Some("message_delta"),
+        &json!({"delta":{"stop_reason":"tool_use"}}),
+        &cb,
+    )
+    .unwrap();
+    acc.apply_event(Some("message_stop"), &json!({"type":"message_stop"}), &cb)
+        .unwrap();
     let out = acc.finalize("anthropic", "claude").unwrap();
     assert_eq!(
         out.content,
@@ -577,6 +599,8 @@ fn anthropic_thinking_only_max_tokens_does_not_fail_empty_response() {
     )
     .unwrap();
 
+    acc.apply_event(Some("message_stop"), &json!({"type":"message_stop"}), &cb)
+        .unwrap();
     let out = acc.finalize("anthropic", "claude").unwrap();
     assert_eq!(out.stop_reason, Some(StopReason::MaxTokens));
     assert_eq!(
@@ -617,7 +641,7 @@ fn anthropic_accumulator_fails_on_mid_stream_sse_error_events() {
         )
         .unwrap_err();
     assert!(err.to_string().contains("PROVIDER_FAILURE"));
-    assert!(err.to_string().contains("overloaded_error"));
+    assert!(!err.to_string().contains("Overloaded mid-stream"));
     let fin_err = acc_overloaded.finalize("anthropic", "claude").unwrap_err();
     assert!(fin_err.to_string().contains("PROVIDER_FAILURE"));
 
@@ -696,6 +720,6 @@ async fn anthropic_client_classifies_plain_text_sse_error_event() {
     };
     let err = client.stream_step(&req, &|_| {}, None).await.unwrap_err();
     assert!(err.to_string().contains("PROVIDER_FAILURE"));
-    assert!(err.to_string().contains("upstream overloaded plain text"));
+    assert!(!err.to_string().contains("upstream overloaded plain text"));
     server.await.unwrap();
 }

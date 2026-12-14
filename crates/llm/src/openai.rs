@@ -18,17 +18,17 @@ use agistack_core::agent::session::{
 };
 use agistack_core::ports::{CoreError, CoreResult};
 use agistack_core::tool_definition::ToolDefinition;
-use agistack_net_guard::{read_response_json_strict, validate_url_static, ValidatedHttpClient};
+use agistack_net_guard::read_response_json_strict;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use crate::config::{ImageBlobResolver, LlmProviderConfig, ProviderKind};
 use crate::error::{aborted_error, classify_http_error, empty_response_error};
+use crate::error::{stream_error, LlmErrorCode};
 use crate::http_guard::{
-    bridge_cancellation, next_chunk_cancellable, probe_policy, race_cancel, read_error_snippet,
-    stream_policy, LLM_MODELS_MAX_BYTES,
+    bridge_cancellation, read_error_snippet, send_model_request, validate_endpoint,
+    LLM_MODELS_MAX_BYTES,
 };
-use crate::sse::SseParser;
 
 pub struct OpenAiCompatibleClient {
     config: LlmProviderConfig,
@@ -37,8 +37,7 @@ pub struct OpenAiCompatibleClient {
 
 impl OpenAiCompatibleClient {
     pub fn new(config: LlmProviderConfig) -> CoreResult<Self> {
-        validate_url_static(&config.base_url, &stream_policy(config.allow_loopback))
-            .map_err(|e| CoreError::Llm(e.to_string()))?;
+        validate_endpoint(&config)?;
         Ok(Self {
             config,
             image_resolver: None,
@@ -131,21 +130,7 @@ pub(crate) fn models_url_for_openai_base(base_url: &str) -> String {
 
 pub(crate) async fn list_openai_models(config: &LlmProviderConfig) -> CoreResult<Vec<String>> {
     let url = models_url_for_openai_base(&config.base_url);
-    let (http, parsed) = ValidatedHttpClient::new(probe_policy(config.allow_loopback))
-        .prepare_url(&url)
-        .await
-        .map_err(|e| CoreError::Llm(e.to_string()))?;
-    let mut req = http.get(parsed);
-    if !config.api_key.trim().is_empty() {
-        req = req.bearer_auth(&config.api_key);
-    }
-    for (k, v) in &config.extra_headers {
-        req = req.header(k, v);
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| CoreError::Llm(format!("model probe failed: {e}")))?;
+    let resp = send_model_request(config, &url, None).await?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
         let err_body = read_error_snippet(resp).await;
@@ -153,7 +138,7 @@ pub(crate) async fn list_openai_models(config: &LlmProviderConfig) -> CoreResult
     }
     let body: Value = read_response_json_strict(resp, LLM_MODELS_MAX_BYTES)
         .await
-        .map_err(|e| CoreError::Llm(format!("invalid /models json: {e}")))?;
+        .map_err(|_| CoreError::Llm("INVALID_STREAM: invalid model list".into()))?;
     let mut models = Vec::new();
     if let Some(arr) = body.get("data").and_then(Value::as_array) {
         for item in arr {
@@ -336,6 +321,21 @@ pub struct OpenAiStreamAccumulator {
     frames: Vec<CompactStreamFrame>,
     usage: Option<TokenUsage>,
     stop_reason: Option<StopReason>,
+    refused: bool,
+}
+
+fn chat_error(payload: &Value) -> CoreError {
+    let problem = payload.get("error").unwrap_or(payload);
+    crate::error::classify_stream_error(
+        problem
+            .get("code")
+            .or_else(|| problem.get("type"))
+            .and_then(Value::as_str),
+        problem
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )
 }
 
 impl OpenAiStreamAccumulator {
@@ -343,7 +343,10 @@ impl OpenAiStreamAccumulator {
         &mut self,
         payload: &Value,
         on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
-    ) {
+    ) -> CoreResult<()> {
+        if payload.get("error").is_some_and(|v| !v.is_null()) || payload["type"] == "error" {
+            return Err(chat_error(payload));
+        }
         if let Some(usage) = payload.get("usage").and_then(Value::as_object) {
             let prompt_tokens = usage
                 .get("prompt_tokens")
@@ -367,12 +370,16 @@ impl OpenAiStreamAccumulator {
             });
         }
 
-        let Some(choices) = payload.get("choices").and_then(Value::as_array) else {
-            return;
-        };
+        let choices = payload
+            .get("choices")
+            .and_then(Value::as_array)
+            .ok_or_else(|| stream_error(LlmErrorCode::InvalidStream))?;
         let Some(choice) = choices.first() else {
-            return;
+            return Ok(());
         };
+        if self.stop_reason.is_some() || !choice.is_object() {
+            return Err(stream_error(LlmErrorCode::InvalidStream));
+        }
 
         if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
             self.stop_reason = Some(match reason {
@@ -380,13 +387,26 @@ impl OpenAiStreamAccumulator {
                 "tool_calls" | "function_call" => StopReason::ToolUse,
                 "length" => StopReason::MaxTokens,
                 "content_filter" => StopReason::Refusal,
-                _ => StopReason::EndTurn,
+                _ => return Err(stream_error(LlmErrorCode::InvalidStream)),
             });
         }
 
         let Some(delta) = choice.get("delta") else {
-            return;
+            return if self.stop_reason.is_some() {
+                Ok(())
+            } else {
+                Err(stream_error(LlmErrorCode::InvalidStream))
+            };
         };
+        if let Some(refusal) = delta.get("refusal").and_then(Value::as_str) {
+            self.text.push_str(refusal);
+            self.refused = true;
+            let frame = CompactStreamFrame::TextDelta {
+                text: refusal.to_string(),
+            };
+            on_frame(frame.clone());
+            self.frames.push(frame);
+        }
 
         if let Some(reasoning) = delta
             .get("reasoning_content")
@@ -420,6 +440,9 @@ impl OpenAiStreamAccumulator {
                 let acc = self.tool_calls.entry(idx).or_default();
                 if let Some(id) = item.get("id").and_then(Value::as_str) {
                     if !id.is_empty() {
+                        if !acc.id.is_empty() && id != acc.id {
+                            return Err(stream_error(LlmErrorCode::IncompleteToolCall));
+                        }
                         acc.id = id.to_string();
                     }
                 }
@@ -459,9 +482,18 @@ impl OpenAiStreamAccumulator {
                 }
             }
         }
+        Ok(())
     }
 
     pub fn finalize(self, provider: &str, model: &str) -> CoreResult<ModelStepOutput> {
+        let reason = self
+            .stop_reason
+            .ok_or_else(|| stream_error(LlmErrorCode::Interrupted))?;
+        let reason = if self.refused {
+            StopReason::Refusal
+        } else {
+            reason
+        };
         let mut content = Vec::new();
         if !self.thinking.is_empty() {
             content.push(ContentBlock::Thinking {
@@ -475,32 +507,19 @@ impl OpenAiStreamAccumulator {
         }
         let tool_calls: Vec<ToolCallSpec> = self
             .tool_calls
-            .into_iter()
-            .map(|(idx, acc)| ToolCallSpec {
-                call_id: if acc.id.is_empty() {
-                    format!("call_{idx}")
-                } else {
-                    acc.id
-                },
+            .into_values()
+            .map(|acc| ToolCallSpec {
+                call_id: acc.id,
                 name: acc.name,
-                raw_arguments: if acc.arguments.trim().is_empty() {
-                    "{}".to_string()
-                } else {
-                    acc.arguments
-                },
+                raw_arguments: acc.arguments,
             })
             .collect();
-
-        if content.is_empty() && tool_calls.is_empty() {
+        crate::stream::validate_calls(reason, &tool_calls)?;
+        if content.is_empty() && tool_calls.is_empty() && reason == StopReason::EndTurn {
             return Err(empty_response_error(provider, model));
         }
 
-        let stop_reason = self.stop_reason.or(Some(if tool_calls.is_empty() {
-            StopReason::EndTurn
-        } else {
-            StopReason::ToolUse
-        }));
-
+        let stop_reason = Some(reason);
         Ok(ModelStepOutput {
             content,
             tool_calls,
@@ -555,81 +574,34 @@ impl SurfaceModelPort for OpenAiCompatibleClient {
         let url = self.endpoint_url();
         let body = self.build_chat_request_body(request);
 
-        let (http, parsed) = race_cancel(
-            &bridged.token,
-            ValidatedHttpClient::new(stream_policy(self.config.allow_loopback))
-                .prepare_streaming_url(&url),
-        )
-        .await?
-        .map_err(|e| CoreError::Llm(e.to_string()))?;
-
-        let mut req_builder = http.post(parsed).json(&body);
-        if !self.config.api_key.trim().is_empty() {
-            req_builder = req_builder.bearer_auth(&self.config.api_key);
-        }
-
-        for (k, v) in &self.config.extra_headers {
-            req_builder = req_builder.header(k, v);
-        }
-
-        let resp = race_cancel(&bridged.token, req_builder.send())
-            .await?
-            .map_err(|e| CoreError::Llm(format!("HTTP request failed: {e}")))?;
-
-        let status = resp.status().as_u16();
-        if !(200..300).contains(&status) {
-            let err_body = race_cancel(&bridged.token, read_error_snippet(resp)).await?;
-            return Err(classify_http_error(status, &err_body));
-        }
-
-        let mut parser = SseParser::new();
         let mut acc = OpenAiStreamAccumulator::default();
-        let mut stream = resp.bytes_stream();
-        let idle_timeout = self.config.idle_timeout();
-
-        let finalize_with_route = |acc: OpenAiStreamAccumulator| -> CoreResult<ModelStepOutput> {
-            let mut out = acc.finalize(&request.header.provider, &request.header.model)?;
-            if request.header.model.trim().is_empty()
-                && !self.config.default_model.trim().is_empty()
-            {
-                out.resolved_route = Some(ResolvedModelRoute {
-                    provider: request.header.provider.clone(),
-                    model: self.config.default_model.clone(),
-                    context_window: None,
-                });
-            }
-            Ok(out)
-        };
-
-        while let Some(chunk) =
-            next_chunk_cancellable(&mut stream, idle_timeout, &bridged.token).await?
-        {
-            for ev in parser.push(&chunk) {
-                if bridged.token.is_cancelled() {
-                    return Err(aborted_error());
+        crate::stream::consume(
+            &self.config,
+            &url,
+            &body,
+            &bridged.token,
+            on_frame,
+            |event, payload, sink| {
+                if event == Some("error") {
+                    return Err(chat_error(payload));
                 }
-                if ev.data.trim() == "[DONE]" {
-                    return finalize_with_route(acc);
-                }
-                if let Ok(payload) = serde_json::from_str::<Value>(&ev.data) {
-                    acc.apply_chunk(&payload, on_frame);
-                }
-            }
+                acc.apply_chunk(payload, sink)?;
+                Ok(false)
+            },
+        )
+        .await?;
+        let mut out = acc.finalize(&request.header.provider, &request.header.model)?;
+        if out.stop_reason == Some(StopReason::MaxTokens) {
+            return Err(stream_error(LlmErrorCode::OutputLimit));
         }
-
-        if bridged.token.is_cancelled() {
-            return Err(aborted_error());
+        if request.header.model.trim().is_empty() && !self.config.default_model.trim().is_empty() {
+            out.resolved_route = Some(ResolvedModelRoute {
+                provider: request.header.provider.clone(),
+                model: self.config.default_model.clone(),
+                context_window: None,
+            });
         }
-
-        for ev in parser.finish() {
-            if ev.data.trim() != "[DONE]" {
-                if let Ok(payload) = serde_json::from_str::<Value>(&ev.data) {
-                    acc.apply_chunk(&payload, on_frame);
-                }
-            }
-        }
-
-        finalize_with_route(acc)
+        Ok(out)
     }
 }
 

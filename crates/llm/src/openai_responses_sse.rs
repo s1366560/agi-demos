@@ -1,6 +1,6 @@
 //! Native SSE event accumulator for the OpenAI Responses API (`POST /responses`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use agistack_core::agent::loop_driver::ModelStepOutput;
 use agistack_core::agent::session::{
@@ -9,7 +9,7 @@ use agistack_core::agent::session::{
 use agistack_core::ports::{CoreError, CoreResult};
 use serde_json::Value;
 
-use crate::error::{classify_stream_error, empty_response_error};
+use crate::error::{classify_stream_error, empty_response_error, stream_error, LlmErrorCode};
 
 #[derive(Default)]
 struct ResponsesToolCallAcc {
@@ -63,11 +63,11 @@ impl OpenAiResponsesAccumulator {
             .or(output_index)
             .unwrap_or_else(|| {
                 let next = self.next_synthetic_index;
-                self.next_synthetic_index += 1;
+                self.next_synthetic_index = next.saturating_add(1);
                 next
             });
         if idx >= self.next_synthetic_index {
-            self.next_synthetic_index = idx + 1;
+            self.next_synthetic_index = idx.saturating_add(1);
         }
         if let Some(id) = item_id {
             self.item_id_to_index.insert(id.to_string(), idx);
@@ -247,7 +247,16 @@ impl OpenAiResponsesAccumulator {
             .or_else(|| event_type.map(str::trim).filter(|s| !s.is_empty()))
             .unwrap_or("");
 
+        if self.terminal()
+            || (kind == "response.incomplete" && payload["response"]["status"] == "completed")
+        {
+            return Err(stream_error(LlmErrorCode::InvalidStream));
+        }
+        if payload["error"] != Value::Null || payload["response"]["error"] != Value::Null {
+            return Err(self.extract_and_fail(payload));
+        }
         match kind {
+            "response.cancelled" => return Err(stream_error(LlmErrorCode::Interrupted)),
             "response.output_text.delta" => {
                 if let Some(delta) = non_empty_str(payload.get("delta")) {
                     self.saw_text_delta = true;
@@ -448,11 +457,19 @@ impl OpenAiResponsesAccumulator {
             }
             "response.output_item.done" => {
                 if let Some(item) = payload.get("item") {
+                    if item["type"] == "function_call"
+                        && item.get("status").is_some_and(|s| s != "completed")
+                    {
+                        return Err(stream_error(LlmErrorCode::IncompleteToolCall));
+                    }
                     self.ingest_completed_item(item, parse_output_index(payload), false, on_frame);
                 }
             }
             "response.completed" | "response.incomplete" => {
                 let resp = payload.get("response").unwrap_or(payload);
+                if resp.get("output").is_some_and(|v| !v.is_array()) {
+                    return Err(stream_error(LlmErrorCode::InvalidStream));
+                }
                 if let Some(outputs) = resp.get("output").and_then(Value::as_array) {
                     let mut ingested_text = false;
                     let mut ingested_thinking = false;
@@ -504,7 +521,7 @@ impl OpenAiResponsesAccumulator {
                 );
                 match status {
                     "failed" => return Err(self.extract_and_fail(payload)),
-                    "cancelled" => self.stop_reason = Some(StopReason::Aborted),
+                    "cancelled" => return Err(stream_error(LlmErrorCode::Interrupted)),
                     "incomplete" => {
                         let reason = resp
                             .get("incomplete_details")
@@ -512,18 +529,46 @@ impl OpenAiResponsesAccumulator {
                             .and_then(Value::as_str);
                         self.stop_reason = Some(match reason {
                             Some("content_filter") => StopReason::Refusal,
-                            _ => StopReason::MaxTokens,
+                            Some("max_output_tokens") => StopReason::MaxTokens,
+                            _ => return Err(stream_error(LlmErrorCode::Interrupted)),
                         });
                     }
-                    _ => {
-                        self.stop_reason = Some(if !self.tool_calls.is_empty() {
-                            StopReason::ToolUse
-                        } else if self.saw_refusal {
+                    "completed" => {
+                        if let Some(outputs) = resp.get("output").and_then(Value::as_array) {
+                            // A final output list is authoritative, even if empty.
+                            // Never execute a streamed call retracted from that list.
+                            let mut ids = BTreeSet::new();
+                            for item in outputs
+                                .iter()
+                                .filter(|item| item["type"] == "function_call")
+                            {
+                                if item.get("status").is_some_and(|s| s != "completed")
+                                    || non_empty_str(item.get("name")).is_none()
+                                    || non_empty_str(item.get("arguments")).is_none()
+                                    || !non_empty_str(item.get("call_id"))
+                                        .is_some_and(|id| ids.insert(id))
+                                {
+                                    return Err(stream_error(LlmErrorCode::IncompleteToolCall));
+                                }
+                            }
+                            if ids.len() != self.tool_calls.len()
+                                || self
+                                    .tool_calls
+                                    .values()
+                                    .any(|acc| !ids.contains(acc.call_id.as_str()))
+                            {
+                                return Err(stream_error(LlmErrorCode::IncompleteToolCall));
+                            }
+                        }
+                        self.stop_reason = Some(if self.saw_refusal {
                             StopReason::Refusal
+                        } else if !self.tool_calls.is_empty() {
+                            StopReason::ToolUse
                         } else {
                             StopReason::EndTurn
                         });
                     }
+                    _ => return Err(stream_error(LlmErrorCode::InvalidStream)),
                 }
             }
             "response.failed" | "error" => {
@@ -532,6 +577,10 @@ impl OpenAiResponsesAccumulator {
             _ => {}
         }
         Ok(())
+    }
+
+    pub(super) fn terminal(&self) -> bool {
+        self.stop_reason.is_some()
     }
 
     pub fn finalize(self, provider: &str, model: &str) -> CoreResult<ModelStepOutput> {
@@ -551,39 +600,23 @@ impl OpenAiResponsesAccumulator {
             content.push(ContentBlock::Text { text: self.text });
         }
 
+        let reason = self
+            .stop_reason
+            .ok_or_else(|| stream_error(LlmErrorCode::Interrupted))?;
         let tool_calls: Vec<ToolCallSpec> = self
             .tool_calls
-            .into_iter()
-            .map(|(idx, acc)| {
-                let call_id = effective_call_id(&acc, idx);
-                ToolCallSpec {
-                    call_id,
-                    name: acc.name,
-                    raw_arguments: if acc.arguments.trim().is_empty() {
-                        "{}".to_string()
-                    } else {
-                        acc.arguments
-                    },
-                }
+            .into_values()
+            .map(|acc| ToolCallSpec {
+                call_id: acc.call_id,
+                name: acc.name,
+                raw_arguments: acc.arguments,
             })
             .collect();
-
-        if content.is_empty() && tool_calls.is_empty() {
+        crate::stream::validate_calls(reason, &tool_calls)?;
+        if content.is_empty() && tool_calls.is_empty() && reason == StopReason::EndTurn {
             return Err(empty_response_error(provider, model));
         }
-
-        let stop_reason = match self.stop_reason {
-            Some(StopReason::EndTurn) if !tool_calls.is_empty() => Some(StopReason::ToolUse),
-            Some(r) => Some(r),
-            None => Some(if !tool_calls.is_empty() {
-                StopReason::ToolUse
-            } else if self.saw_refusal {
-                StopReason::Refusal
-            } else {
-                StopReason::EndTurn
-            }),
-        };
-
+        let stop_reason = Some(reason);
         Ok(ModelStepOutput {
             content,
             tool_calls,

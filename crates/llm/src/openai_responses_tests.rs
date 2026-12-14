@@ -353,6 +353,13 @@ fn responses_accumulator_handles_mock_llm_call_id_only_deltas_and_done_fallbacks
             &cb,
         )
         .unwrap();
+    acc_b
+        .apply_event(
+            Some("response.completed"),
+            &json!({"response":{"status":"completed"}}),
+            &cb,
+        )
+        .unwrap();
     let out_b = acc_b.finalize("openai_responses", "gpt-4.1").unwrap();
     assert_eq!(
         out_b.content,
@@ -383,6 +390,13 @@ fn responses_accumulator_handles_mock_llm_call_id_only_deltas_and_done_fallbacks
         .apply_event(
             Some("message"),
             &json!({"type":"response.output_text.done","text":"hello"}),
+            &cb,
+        )
+        .unwrap();
+    acc_c
+        .apply_event(
+            Some("response.completed"),
+            &json!({"response":{"status":"completed"}}),
             &cb,
         )
         .unwrap();
@@ -775,6 +789,6 @@ async fn responses_client_classifies_plain_text_sse_error_event() {
     };
     let err = client.stream_step(&req, &|_| {}, None).await.unwrap_err();
     assert!(err.to_string().contains("PROVIDER_FAILURE"));
-    assert!(err.to_string().contains("upstream gateway overloaded"));
+    assert!(!err.to_string().contains("upstream gateway overloaded"));
     server.await.unwrap();
 }

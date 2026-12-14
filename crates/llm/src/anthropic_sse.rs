@@ -10,13 +10,15 @@ use agistack_core::ports::{CoreError, CoreResult};
 use serde_json::Value;
 
 use crate::error::{classify_stream_error, empty_response_error};
-use crate::sse::SseEvent;
+use crate::error::{stream_error, LlmErrorCode};
 
 #[derive(Default)]
 struct AnthropicToolAcc {
     id: String,
     name: String,
     arguments: String,
+    input: Option<Value>,
+    closed: bool,
 }
 
 enum AnthropicBlockAcc {
@@ -38,6 +40,7 @@ pub struct AnthropicStreamAccumulator {
     saw_usage: bool,
     stop_reason: Option<StopReason>,
     terminal_error: Option<CoreError>,
+    stopped: bool,
 }
 
 impl AnthropicStreamAccumulator {
@@ -72,8 +75,14 @@ impl AnthropicStreamAccumulator {
             .get("type")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
-        let kind = event_name.or(payload_type).unwrap_or("");
-        if event_name == Some("error") || payload_type == Some("error") {
+        let kind = event_name
+            .filter(|name| *name != "message")
+            .or(payload_type)
+            .unwrap_or("");
+        if event_name == Some("error")
+            || payload_type == Some("error")
+            || !payload["error"].is_null()
+        {
             let err_obj = payload.get("error").unwrap_or(payload);
             let code = err_obj
                 .get("type")
@@ -88,7 +97,21 @@ impl AnthropicStreamAccumulator {
             self.terminal_error = Some(classify_stream_error(code, message));
             return Err(classify_stream_error(code, message));
         }
+        if self.stopped
+            || event_name.is_some_and(|name| {
+                name != "message" && payload_type.is_some_and(|kind| kind != name)
+            })
+        {
+            return Err(stream_error(LlmErrorCode::InvalidStream));
+        }
         match kind {
+            "message_stop" => self.stopped = true,
+            "content_block_stop" => {
+                let idx = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if let Some(AnthropicBlockAcc::ToolUse(acc)) = self.blocks.get_mut(&idx) {
+                    acc.closed = true;
+                }
+            }
             "message_start" => {
                 if let Some(u) = payload
                     .get("message")
@@ -163,6 +186,8 @@ impl AnthropicStreamAccumulator {
                                 id: id.clone(),
                                 name: name.clone(),
                                 arguments: String::new(),
+                                input: cb.get("input").cloned(),
+                                closed: false,
                             }),
                         );
                         if !id.is_empty() || !name.is_empty() {
@@ -245,27 +270,26 @@ impl AnthropicStreamAccumulator {
                         }
                     }
                     "input_json_delta" => {
-                        if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
-                            if !partial.is_empty() {
-                                let entry = self.blocks.entry(idx).or_insert_with(|| {
-                                    AnthropicBlockAcc::ToolUse(AnthropicToolAcc::default())
-                                });
-                                if let AnthropicBlockAcc::ToolUse(acc) = entry {
-                                    acc.arguments.push_str(partial);
-                                    let call_id = if acc.id.is_empty() {
-                                        format!("tool_{idx}")
-                                    } else {
-                                        acc.id.clone()
-                                    };
-                                    let f = CompactStreamFrame::ToolCallDelta {
-                                        call_id,
-                                        name: (!acc.name.is_empty()).then(|| acc.name.clone()),
-                                        delta: partial.to_string(),
-                                    };
-                                    on_frame(f.clone());
-                                    self.frames.push(f);
-                                }
-                            }
+                        let Some(AnthropicBlockAcc::ToolUse(acc)) = self.blocks.get_mut(&idx)
+                        else {
+                            return Err(stream_error(LlmErrorCode::IncompleteToolCall));
+                        };
+                        let partial = delta
+                            .get("partial_json")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| stream_error(LlmErrorCode::IncompleteToolCall))?;
+                        if acc.closed {
+                            return Err(stream_error(LlmErrorCode::IncompleteToolCall));
+                        }
+                        if !partial.is_empty() {
+                            acc.arguments.push_str(partial);
+                            let frame = CompactStreamFrame::ToolCallDelta {
+                                call_id: acc.id.clone(),
+                                name: (!acc.name.is_empty()).then(|| acc.name.clone()),
+                                delta: partial.to_string(),
+                            };
+                            on_frame(frame.clone());
+                            self.frames.push(frame);
                         }
                     }
                     _ => {}
@@ -282,7 +306,7 @@ impl AnthropicStreamAccumulator {
                         "tool_use" => StopReason::ToolUse,
                         "max_tokens" => StopReason::MaxTokens,
                         "refusal" => StopReason::Refusal,
-                        _ => StopReason::EndTurn,
+                        _ => return Err(stream_error(LlmErrorCode::InvalidStream)),
                     });
                 }
                 if let Some(u) = payload.get("usage").and_then(Value::as_object) {
@@ -294,13 +318,20 @@ impl AnthropicStreamAccumulator {
         Ok(())
     }
 
+    pub(super) fn terminal(&self) -> bool {
+        self.stopped
+    }
+
     pub fn finalize(self, provider: &str, model: &str) -> CoreResult<ModelStepOutput> {
         if let Some(err) = self.terminal_error {
             return Err(err);
         }
+        if !self.stopped {
+            return Err(stream_error(LlmErrorCode::Interrupted));
+        }
         let mut content = Vec::new();
         let mut tool_calls = Vec::new();
-        for (idx, block) in self.blocks {
+        for block in self.blocks.into_values() {
             match block {
                 AnthropicBlockAcc::Text(text) => {
                     if !text.is_empty() {
@@ -329,15 +360,14 @@ impl AnthropicStreamAccumulator {
                     }
                 }
                 AnthropicBlockAcc::ToolUse(acc) => {
+                    if !acc.closed {
+                        return Err(stream_error(LlmErrorCode::IncompleteToolCall));
+                    }
                     tool_calls.push(ToolCallSpec {
-                        call_id: if acc.id.is_empty() {
-                            format!("toolu_{idx}")
-                        } else {
-                            acc.id
-                        },
+                        call_id: acc.id,
                         name: acc.name,
-                        raw_arguments: if acc.arguments.trim().is_empty() {
-                            "{}".to_string()
+                        raw_arguments: if acc.arguments.is_empty() {
+                            acc.input.map(|input| input.to_string()).unwrap_or_default()
                         } else {
                             acc.arguments
                         },
@@ -345,17 +375,14 @@ impl AnthropicStreamAccumulator {
                 }
             }
         }
-
-        if content.is_empty() && tool_calls.is_empty() {
+        // Some compatible servers send message_stop without a message_delta
+        // for text. Tools always require an explicit tool_use reason.
+        let reason = self.stop_reason.unwrap_or(StopReason::EndTurn);
+        crate::stream::validate_calls(reason, &tool_calls)?;
+        if content.is_empty() && tool_calls.is_empty() && reason == StopReason::EndTurn {
             return Err(empty_response_error(provider, model));
         }
-
-        let stop_reason = self.stop_reason.or(Some(if tool_calls.is_empty() {
-            StopReason::EndTurn
-        } else {
-            StopReason::ToolUse
-        }));
-
+        let stop_reason = Some(reason);
         Ok(ModelStepOutput {
             content,
             tool_calls,
@@ -364,20 +391,5 @@ impl AnthropicStreamAccumulator {
             stop_reason,
             resolved_route: None,
         })
-    }
-}
-
-pub(crate) fn dispatch_anthropic_sse(
-    acc: &mut AnthropicStreamAccumulator,
-    ev: SseEvent,
-    on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
-) -> CoreResult<()> {
-    let data = ev.data.trim();
-    match serde_json::from_str::<Value>(data) {
-        Ok(payload) => acc.apply_event(ev.event.as_deref(), &payload, on_frame),
-        Err(_) if ev.event.as_deref().map(str::trim) == Some("error") => {
-            Err(classify_stream_error(None, data))
-        }
-        Err(_) => Ok(()),
     }
 }

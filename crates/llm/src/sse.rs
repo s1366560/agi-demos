@@ -13,6 +13,7 @@ pub struct SseEvent {
 #[derive(Debug, Default)]
 pub struct SseParser {
     buf: Vec<u8>,
+    pub(crate) malformed: bool,
     current_event: Option<String>,
     data_lines: Vec<String>,
 }
@@ -34,8 +35,11 @@ impl SseParser {
             if line_bytes.ends_with(b"\r") {
                 line_bytes.pop();
             }
-            let line = String::from_utf8_lossy(&line_bytes);
-            if let Some(ev) = self.process_line(&line) {
+            let Ok(line) = std::str::from_utf8(&line_bytes) else {
+                self.malformed = true;
+                return out;
+            };
+            if let Some(ev) = self.process_line(line) {
                 out.push(ev);
             }
         }
@@ -50,8 +54,11 @@ impl SseParser {
             if tail.ends_with(b"\r") {
                 tail.pop();
             }
-            let line = String::from_utf8_lossy(&tail);
-            if let Some(ev) = self.process_line(&line) {
+            let Ok(line) = std::str::from_utf8(&tail) else {
+                self.malformed = true;
+                return out;
+            };
+            if let Some(ev) = self.process_line(line) {
                 out.push(ev);
             }
         }
@@ -94,6 +101,13 @@ impl SseParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_utf8_does_not_rewrite_an_argument() {
+        let mut parser = SseParser::new();
+        assert!(parser.push(b"data: {\"path\":\"a\xff\"}\n\n").is_empty());
+        assert!(parser.malformed);
+    }
 
     #[test]
     fn handles_split_utf8_crlf_and_multiline_events() {

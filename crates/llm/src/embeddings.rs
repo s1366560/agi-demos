@@ -206,13 +206,14 @@ impl HttpEmbeddingClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| CoreError::Llm(format!("embedding request failed: {e}")))?;
+            .map_err(|_| CoreError::Llm("TRANSPORT_FAILED: embedding request failed".into()))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let err_body = read_error_snippet(resp).await;
-            return Err(CoreError::Llm(format!(
-                "embedding HTTP {status}: {err_body}"
-            )));
+            return Err(crate::error::classify_http_error(
+                status.as_u16(),
+                &err_body,
+            ));
         }
 
         let payload: Value = read_response_json_strict(resp, LLM_EMBEDDINGS_MAX_BYTES)

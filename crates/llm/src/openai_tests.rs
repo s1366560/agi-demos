@@ -79,28 +79,32 @@ fn openai_accumulator_merges_parallel_tool_calls_thinking_and_usage() {
     acc.apply_chunk(
         &json!({"choices":[{"delta":{"reasoning_content":"plan"}}]}),
         &cb,
-    );
+    )
+    .unwrap();
     acc.apply_chunk(
         &json!({"choices":[{"delta":{"content":"Checking files."}}]}),
         &cb,
-    );
+    )
+    .unwrap();
     acc.apply_chunk(
         &json!({"choices":[{"delta":{"tool_calls":[
             {"index":0,"id":"c1","function":{"name":"read","arguments":"{\"path\":"}},
             {"index":1,"id":"c2","function":{"name":"grep","arguments":"{\"pattern\":\"foo\"}"}}
         ]}}]}),
         &cb,
-    );
+    )
+    .unwrap();
     acc.apply_chunk(
         &json!({"choices":[{"delta":{"tool_calls":[
             {"index":0,"function":{"arguments":"\"a.rs\"}"}}
         ]},"finish_reason":"tool_calls"}]}),
         &cb,
-    );
+    )
+    .unwrap();
     acc.apply_chunk(
         &json!({"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":45,"prompt_tokens_details":{"cached_tokens":90}}}),
         &cb,
-    );
+    ).unwrap();
 
     let out = acc.finalize("openai", "gpt-4o").unwrap();
     assert_eq!(
@@ -291,13 +295,15 @@ fn openai_accumulator_emits_tool_name_before_and_with_argument_deltas() {
             {"index":0,"id":"call_read_1","function":{"name":"read","arguments":""}}
         ]}}]}),
         &cb,
-    );
+    )
+    .unwrap();
     acc.apply_chunk(
         &json!({"choices":[{"delta":{"tool_calls":[
             {"index":0,"function":{"arguments":"{\"path\":\"Cargo.toml\"}"}}
         ]},"finish_reason":"tool_calls"}]}),
         &cb,
-    );
+    )
+    .unwrap();
 
     let frames = seen.lock().unwrap().clone();
     assert_eq!(frames.len(), 2);

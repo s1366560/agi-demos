@@ -12,9 +12,11 @@ pub mod embeddings;
 pub mod error;
 pub(crate) mod http_guard;
 pub mod models_dev;
+mod network;
 pub mod openai;
 pub mod openai_responses;
 pub mod sse;
+mod stream;
 
 use std::sync::Arc;
 
@@ -36,6 +38,7 @@ pub use models_dev::{
     ModelsDevSyncStatus, ResolvedModelConfig, ResolvedProviderEndpoint,
     DEFAULT_MODELS_DEV_BASE_URL,
 };
+pub use network::{diagnose_network, NetworkDiagnosis, NetworkPolicy};
 pub use openai::{OpenAiCompatibleClient, OpenAiStreamAccumulator};
 pub use openai_responses::{
     build_responses_request_body, OpenAiResponsesAccumulator, OpenAiResponsesClient,

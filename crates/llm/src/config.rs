@@ -62,6 +62,8 @@ pub struct LlmProviderConfig {
     pub extra_headers: Vec<(String, String)>,
     #[serde(default)]
     pub allow_loopback: bool,
+    #[serde(skip)]
+    pub(crate) network: Option<crate::network::NetworkBinding>,
 }
 
 fn default_idle_timeout_secs() -> u64 {
@@ -80,6 +82,7 @@ impl LlmProviderConfig {
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
             allow_loopback: false,
+            network: None,
         }
     }
 
@@ -94,6 +97,7 @@ impl LlmProviderConfig {
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
             allow_loopback: false,
+            network: None,
         }
     }
 
@@ -108,6 +112,7 @@ impl LlmProviderConfig {
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
             allow_loopback: false,
+            network: None,
         }
     }
 
@@ -122,6 +127,7 @@ impl LlmProviderConfig {
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
             allow_loopback: false,
+            network: None,
         }
     }
 
@@ -136,6 +142,7 @@ impl LlmProviderConfig {
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
             allow_loopback: false,
+            network: None,
         }
     }
 
@@ -156,6 +163,7 @@ impl LlmProviderConfig {
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
             allow_loopback: false,
+            network: None,
         }
     }
 
@@ -175,6 +183,7 @@ impl LlmProviderConfig {
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
             allow_loopback: false,
+            network: None,
         }
     }
 
