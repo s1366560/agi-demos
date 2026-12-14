@@ -12,6 +12,7 @@ pub mod core_conversions;
 mod core_event_conversions;
 pub mod domain_plugins;
 pub mod llm;
+pub mod recovery;
 pub mod session;
 pub mod session_events;
 pub mod wire;
