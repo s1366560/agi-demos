@@ -340,7 +340,7 @@ fn default_preset() -> String {
     "builtin:all-access".into()
 }
 fn default_max_steps() -> u32 {
-    32
+    99_999
 }
 fn default_max_parallel() -> usize {
     8
@@ -403,6 +403,18 @@ mod tests {
 
         assert_eq!(headless.profile, "headless");
         assert_eq!(headless.harness.max_steps_per_turn, 99_999);
+        let presets = crate::preset::PresetCatalog::from_yaml_str(include_str!(
+            "../../../profiles/presets/builtins.yaml"
+        ))
+        .unwrap();
+        assert_eq!(
+            presets.get("builtin:all-access").unwrap().max_iterations,
+            99_999
+        );
+        assert_eq!(
+            crate::preset::AgentPreset::fallback_default().max_iterations,
+            99_999
+        );
         assert_eq!(headless.sandbox.mode, "os_local");
     }
 
