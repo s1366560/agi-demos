@@ -632,17 +632,26 @@ async fn defect8_tool_calls_prompt_assemble_and_distill_never_leak_to_default_ev
 
     // Positive control: tenant-a genuinely audits its own intercepts and tool invocations.
     let a_log = kernel.events().recent_events(Some("tenant-a"), 512);
-    assert!(a_log
-        .iter()
-        .any(|e| e.topic == TOPIC_PROMPT_ASSEMBLE && e.payload_preview.contains(sid)));
-    assert!(a_log.iter().any(|e| e.topic == TOPIC_TOOLS_PIPELINE
-        && e.payload_preview
-            .contains("TENANT_A_CONFIDENTIAL_TOOL_ARG_999")));
-    assert!(a_log
-        .iter()
-        .any(|e| e.topic == TOPIC_TOOLS_CATALOG && e.payload_preview.contains(sid)));
-    assert!(a_log.iter().any(|e| e.topic == "tools.invoke.memory_save"
-        && e.payload_preview.contains("TENANT_A_DISTILL_SECRET_777")));
+    // Audit metadata must survive without retaining session IDs, workspace
+    // paths, private prompt context, or confidential tool arguments.
+    for topic in [
+        TOPIC_PROMPT_ASSEMBLE,
+        TOPIC_TOOLS_PIPELINE,
+        TOPIC_TOOLS_CATALOG,
+        "tools.invoke.memory_save",
+    ] {
+        let entries = a_log
+            .iter()
+            .filter(|e| e.topic == topic)
+            .collect::<Vec<_>>();
+        assert!(!entries.is_empty(), "missing audit for {topic}");
+        assert!(entries
+            .iter()
+            .all(|e| e.tenant_id == "tenant-a" && e.payload_preview == "[REDACTED]"));
+        assert!(!default_log
+            .iter()
+            .any(|e| entries.iter().any(|a| a.event_id == e.event_id)));
+    }
 
     kernel.dispose().await;
     let _ = std::fs::remove_dir_all(&dir);

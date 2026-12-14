@@ -24,6 +24,7 @@ use super::agent_runtime_auth::{
 
 impl AgentRuntimePlugin {
     pub(super) fn register_http_routes(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        self.operations.register_query(host)?;
         let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
         {
             let h = Arc::clone(&self.harness);
@@ -108,7 +109,8 @@ impl AgentRuntimePlugin {
                     let rt = Arc::clone(&h);
                     async move {
                         match rt.list_session_headers().await {
-                            Ok(headers) => {
+                            Ok(mut headers) => {
+                                headers.retain(|h| h.visibility.is_public());
                                 let scoped: Vec<_> = if req.principal.is_platform_superadmin() {
                                     headers
                                 } else {
@@ -260,6 +262,9 @@ impl AgentRuntimePlugin {
                             Err(e) => return e.into_http_response(),
                         };
                         let owner_tenant = match rt.read_session_header(sid).await {
+                            Ok(Some(h)) if !h.visibility.is_public() => {
+                                return PluginHttpResponse::error(404, "session not found")
+                            }
                             Ok(Some(hdr)) => {
                                 let owner = normalize_tenant_id(&hdr.tenant_id);
                                 if !req.principal.is_platform_superadmin()
@@ -445,8 +450,9 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.routes_register(
-                "POST",
+            self.operations.register_write(
+                host,
+                "send_message",
                 "/sessions/{id}/messages",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
@@ -486,8 +492,9 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.routes_register(
-                "POST",
+            self.operations.register_write(
+                host,
+                "steer",
                 "/sessions/{id}/steer",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
@@ -515,8 +522,9 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.routes_register(
-                "POST",
+            self.operations.register_write(
+                host,
+                "cancel",
                 "/sessions/{id}/cancel",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
@@ -644,8 +652,9 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.routes_register(
-                "POST",
+            self.operations.register_write(
+                host,
+                "resolve_approval",
                 "/sessions/{id}/approvals/{call_id}",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);

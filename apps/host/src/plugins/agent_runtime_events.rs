@@ -19,7 +19,7 @@ use agistack_harness::{AuditRecordInput, SubagentSpawnRequest};
 use agistack_runtime::{RuntimeError, RuntimeResult, ScopedHostApi};
 use serde_json::{json, Value};
 
-use super::agent_runtime::{parse_approval_decision, AgentRuntimePlugin};
+use super::agent_runtime::{events, parse_approval_decision, AgentRuntimePlugin};
 use super::agent_runtime_auth::{
     authorize_existing_session, ensure_or_authorize_session, map_tenant_write_runtime_error,
     normalize_tenant_id,
@@ -27,9 +27,11 @@ use super::agent_runtime_auth::{
 
 impl AgentRuntimePlugin {
     pub(super) fn register_event_handlers(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        self.register_targets(host)?;
+        let register = |topic: &str, next| self.operations.register_event(host, topic, next);
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_CMD_AUTHORIZE,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -50,6 +52,7 @@ impl AgentRuntimePlugin {
                                 sid,
                                 &env.tenant_id,
                                 env.caller_superadmin,
+                                events::private_caller(&env),
                             )
                             .await
                             .map_err(|e| e.into_runtime_error())?
@@ -59,18 +62,27 @@ impl AgentRuntimePlugin {
                                 sid,
                                 &env.tenant_id,
                                 env.caller_superadmin,
+                                events::private_caller(&env),
                             )
                             .await
                             .map_err(|e| e.into_runtime_error())?
                         };
-                        Ok(json!({ "session_id": sid, "tenant_id": owner }))
+                        let mut answer = json!({ "session_id":sid,"tenant_id":owner });
+                        if env.payload["include_workspace"] == true {
+                            let pinned = rt
+                                .pinned_workspace_root(sid, &owner)
+                                .await
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                            answer["workspace_root"] = json!(pinned);
+                        }
+                        Ok(answer)
                     })
                 }),
             )?;
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_CMD_SNAPSHOT,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -80,9 +92,15 @@ impl AgentRuntimePlugin {
                             .get("session_id")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        authorize_existing_session(&rt, sid, &env.tenant_id, env.caller_superadmin)
-                            .await
-                            .map_err(|e| e.into_runtime_error())?;
+                        authorize_existing_session(
+                            &rt,
+                            sid,
+                            &env.tenant_id,
+                            env.caller_superadmin,
+                            events::private_caller(&env),
+                        )
+                        .await
+                        .map_err(|e| e.into_runtime_error())?;
                         let snap = rt
                             .snapshot(sid)
                             .await
@@ -98,7 +116,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_CMD_SEND,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -119,6 +137,7 @@ impl AgentRuntimePlugin {
                                 sid,
                                 &env.tenant_id,
                                 env.caller_superadmin,
+                                events::private_caller(&env),
                             )
                             .await
                             .map_err(|e| e.into_runtime_error())?
@@ -128,6 +147,7 @@ impl AgentRuntimePlugin {
                                 sid,
                                 &env.tenant_id,
                                 env.caller_superadmin,
+                                events::private_caller(&env),
                             )
                             .await
                             .map_err(|e| e.into_runtime_error())?
@@ -172,7 +192,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_CMD_STEER,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -187,6 +207,7 @@ impl AgentRuntimePlugin {
                             sid,
                             &env.tenant_id,
                             env.caller_superadmin,
+                            events::private_caller(&env),
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;
@@ -205,7 +226,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_CMD_CANCEL,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -220,10 +241,14 @@ impl AgentRuntimePlugin {
                             sid,
                             &env.tenant_id,
                             env.caller_superadmin,
+                            events::private_caller(&env),
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;
                         let cancelled = rt.cancel_session_for_tenant(sid, &owner_tenant).await;
+                        if events::private_caller(&env).is_some() {
+                            rt.approvals().clear_pending(sid);
+                        }
                         Ok(json!({ "cancelled": cancelled }))
                     })
                 }),
@@ -231,7 +256,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_CMD_APPROVAL,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -246,6 +271,7 @@ impl AgentRuntimePlugin {
                             sid,
                             &env.tenant_id,
                             env.caller_superadmin,
+                            events::private_caller(&env),
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;
@@ -280,7 +306,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_CMD_APPROVALS_LIST,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -290,9 +316,15 @@ impl AgentRuntimePlugin {
                             .get("session_id")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        authorize_existing_session(&rt, sid, &env.tenant_id, env.caller_superadmin)
-                            .await
-                            .map_err(|e| e.into_runtime_error())?;
+                        authorize_existing_session(
+                            &rt,
+                            sid,
+                            &env.tenant_id,
+                            env.caller_superadmin,
+                            events::private_caller(&env),
+                        )
+                        .await
+                        .map_err(|e| e.into_runtime_error())?;
                         let approvals = rt.list_pending_approvals(sid);
                         Ok(json!({ "session_id": sid, "approvals": approvals }))
                     })
@@ -301,7 +333,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_SUBAGENT_SPAWN,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -316,6 +348,7 @@ impl AgentRuntimePlugin {
                             parent,
                             &env.tenant_id,
                             env.caller_superadmin,
+                            events::private_caller(&env),
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;
@@ -413,7 +446,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_SUBAGENT_LIST,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -428,6 +461,7 @@ impl AgentRuntimePlugin {
                             sid,
                             &env.tenant_id,
                             env.caller_superadmin,
+                            events::private_caller(&env),
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;
@@ -439,7 +473,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_SUBAGENT_WAIT,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -454,6 +488,7 @@ impl AgentRuntimePlugin {
                             sid,
                             &env.tenant_id,
                             env.caller_superadmin,
+                            events::private_caller(&env),
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;
@@ -481,7 +516,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_SUBAGENT_CANCEL,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -496,6 +531,7 @@ impl AgentRuntimePlugin {
                             sid,
                             &env.tenant_id,
                             env.caller_superadmin,
+                            events::private_caller(&env),
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;
@@ -515,7 +551,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_AUDIT_RECORD,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -574,7 +610,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_AUDIT_LIST,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -585,31 +621,31 @@ impl AgentRuntimePlugin {
                             .and_then(Value::as_u64)
                             .unwrap_or(100) as usize;
                         let kind = env.payload.get("kind").and_then(Value::as_str);
-                        let list = if env.caller_superadmin {
-                            rt.audit().list(kind, None, limit)
-                        } else {
-                            let caller_tenant = normalize_tenant_id(&env.tenant_id);
-                            let headers = rt
-                                .list_session_headers()
-                                .await
-                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                            let owned: std::collections::BTreeSet<String> = headers
-                                .into_iter()
-                                .filter(|hdr| normalize_tenant_id(&hdr.tenant_id) == caller_tenant)
-                                .map(|hdr| hdr.session_id)
-                                .collect();
-                            rt.audit()
-                                .list(kind, None, 500)
-                                .into_iter()
-                                .filter(|entry| {
-                                    entry
-                                        .session_id
-                                        .as_deref()
-                                        .is_some_and(|sid| owned.contains(sid))
-                                })
-                                .take(limit)
-                                .collect()
-                        };
+                        let tenant = normalize_tenant_id(&env.tenant_id);
+                        let visible: std::collections::BTreeSet<_> = rt
+                            .list_session_headers()
+                            .await
+                            .map_err(|e| RuntimeError::Other(e.to_string()))?
+                            .into_iter()
+                            .filter(|h| {
+                                h.visibility.is_public()
+                                    && (env.caller_superadmin
+                                        || normalize_tenant_id(&h.tenant_id) == tenant)
+                            })
+                            .map(|h| h.session_id)
+                            .collect();
+                        let list: Vec<_> = rt
+                            .audit()
+                            .list(kind, None, usize::MAX)
+                            .into_iter()
+                            .filter(|entry| {
+                                entry
+                                    .session_id
+                                    .as_ref()
+                                    .map_or(env.caller_superadmin, |sid| visible.contains(sid))
+                            })
+                            .take(limit)
+                            .collect();
                         serde_json::to_value(&list).map_err(|e| RuntimeError::Other(e.to_string()))
                     })
                 }),
@@ -617,7 +653,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_TELEMETRY_SUMMARY,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -637,7 +673,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_SESSION_EVENTS,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -647,9 +683,16 @@ impl AgentRuntimePlugin {
                             .get("session_id")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        authorize_existing_session(&rt, sid, &env.tenant_id, env.caller_superadmin)
-                            .await
-                            .map_err(|e| e.into_runtime_error())?;
+                        let private = events::private_caller(&env).is_some();
+                        authorize_existing_session(
+                            &rt,
+                            sid,
+                            &env.tenant_id,
+                            env.caller_superadmin,
+                            events::private_caller(&env),
+                        )
+                        .await
+                        .map_err(|e| e.into_runtime_error())?;
                         let after_seq = env.payload.get("after_seq").and_then(Value::as_u64);
                         let wire_dtos = env
                             .payload
@@ -671,6 +714,11 @@ impl AgentRuntimePlugin {
                                 .events()
                                 .to_vec()
                         };
+                        if private {
+                            return Ok(
+                                json!({"session_id":sid, "events":events, "pending_approvals":rt.list_pending_approvals(sid)}),
+                            );
+                        }
                         if wire_dtos {
                             let dtos: Vec<SessionEventDto> =
                                 events.iter().map(SessionEventDto::from).collect();
@@ -684,7 +732,7 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
-            host.events_handle(
+            register(
                 TOPIC_AGENT_SESSION_DISTILL,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
@@ -699,6 +747,7 @@ impl AgentRuntimePlugin {
                             sid,
                             &env.tenant_id,
                             env.caller_superadmin,
+                            events::private_caller(&env),
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;

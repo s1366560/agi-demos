@@ -29,9 +29,7 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use super::agent_runtime::AGENT_RUNTIME_PLUGIN_ID;
-use super::agent_runtime_auth::{
-    authorize_session_via_bus, normalize_tenant_id, validate_session_id,
-};
+use super::agent_runtime_auth::{authorize_session_via_bus, normalize_tenant_id};
 use super::orchestration_schedules::{
     handle_create_schedule, handle_delete_schedule, handle_list_schedules, handle_schedule_tool,
     hydrate_schedule_owners, purge_session_schedules, spawn_scheduler_loop, ScheduleOwnersMap,
@@ -276,6 +274,19 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
                             .get("session_id")
                             .and_then(Value::as_str)
                             .unwrap_or("default");
+                        // Session IDs are ordinary data. Verify current visibility even
+                        // for superadmins before serving cached tool results.
+                        if name != "schedule_create"
+                            && authorize_session_via_bus(&h, &env.to_principal(), sid)
+                                .await
+                                .is_err()
+                        {
+                            return Err(RuntimeError::PermissionDenied {
+                                plugin: PLUGIN_ID.into(),
+                                capability: format!("{PLUGIN_ID}:read"),
+                                reason: "session access denied".into(),
+                            });
+                        }
                         let args = env
                             .payload
                             .get("arguments")
@@ -438,23 +449,19 @@ impl OrchestrationPlugin {
         host: ScopedHostApi,
         req: PluginHttpRequest,
     ) -> PluginHttpResponse {
-        let sid = if req.principal.is_platform_superadmin() {
-            match req.query_param("session_id") {
-                Some(raw) => match validate_session_id(raw) {
-                    Ok(v) => v,
-                    Err(e) => return e.into_http_response(),
-                },
-                None => "default",
+        let sid = match req.query_param("session_id") {
+            Some(raw) => raw,
+            None if req.principal.is_platform_superadmin() => "default",
+            None => {
+                return PluginHttpResponse::error(400, "session_id query parameter is required")
             }
-        } else {
-            let Some(raw) = req.query_param("session_id") else {
-                return PluginHttpResponse::error(400, "session_id query parameter is required");
-            };
-            if let Err(resp) = authorize_session_via_bus(&host, &req.principal, raw).await {
-                return resp;
-            }
-            raw
         };
+        if let Err(resp) = authorize_session_via_bus(&host, &req.principal, sid).await {
+            if resp.status == 404 && req.principal.is_platform_superadmin() {
+                return PluginHttpResponse::ok_json(&json!([]));
+            }
+            return resp;
+        }
         PluginHttpResponse::ok_json(&self.jobs.list_for_session(sid))
     }
 

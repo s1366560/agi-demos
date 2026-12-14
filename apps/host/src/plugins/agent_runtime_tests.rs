@@ -689,3 +689,6 @@ async fn session_id_validation_rejects_padded_ids_and_orphan_attachments_fail_cl
     kernel.dispose().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[path = "agent_operation_tests.rs"]
+mod operation_tests;

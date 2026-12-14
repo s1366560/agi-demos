@@ -16,8 +16,8 @@ use agistack_harness::event_contracts::{
     TOPIC_AGENT_SESSION_DELETED, TOPIC_AGENT_SESSION_DISTILL, TOPIC_AGENT_SESSION_EVENTS,
     TOPIC_AGENT_SUBAGENT_CANCEL, TOPIC_AGENT_SUBAGENT_LIST, TOPIC_AGENT_SUBAGENT_SPAWN,
     TOPIC_AGENT_SUBAGENT_WAIT, TOPIC_AGENT_TELEMETRY_SUMMARY, TOPIC_LLM_REBIND,
-    TOPIC_SANDBOX_CONFIG_UPDATED, TOPIC_WIRE_PROJECTION, TOPIC_WIRE_SESSION_EVENT,
-    TOPIC_WIRE_STREAM_FRAME, TOPIC_WORKSPACE_SWITCHED,
+    TOPIC_PROMPT_ASSEMBLE, TOPIC_SANDBOX_CONFIG_UPDATED, TOPIC_WIRE_PROJECTION,
+    TOPIC_WIRE_SESSION_EVENT, TOPIC_WIRE_STREAM_FRAME, TOPIC_WORKSPACE_SWITCHED,
 };
 use agistack_harness::{ApprovalDecision, HarnessEvent, HarnessRuntime, PermissionPreset};
 use agistack_plugins::PluginFactory;
@@ -32,6 +32,9 @@ use serde_json::{json, Value};
 
 use super::agent_runtime_auth::normalize_tenant_id;
 use crate::plugins::model_handle::BoundModelHandle;
+
+pub(super) mod events;
+mod operations;
 
 pub const AGENT_RUNTIME_PLUGIN_ID: &str = "agistack.agent-runtime";
 pub(super) const RECENT_WIRE_SESSIONS_CAP: usize = 64;
@@ -59,6 +62,9 @@ pub(super) async fn collect_lagged_wire_projections(
         let Ok(Some(hdr_before)) = rt_bg.read_session_header(&sid).await else {
             continue;
         };
+        if !hdr_before.visibility.is_public() {
+            continue;
+        }
         let tenant_before = normalize_tenant_id(&hdr_before.tenant_id);
         let Ok(snap) = rt_bg.snapshot(&sid).await else {
             continue;
@@ -67,7 +73,7 @@ pub(super) async fn collect_lagged_wire_projections(
             continue;
         };
         let tenant_after = normalize_tenant_id(&hdr_after.tenant_id);
-        if tenant_after != tenant_before {
+        if !hdr_after.visibility.is_public() || tenant_after != tenant_before {
             tracing::warn!(
                 session_id = %sid,
                 "skipping lagged projection resync after session tenant changed mid-snapshot"
@@ -87,12 +93,14 @@ pub(super) async fn collect_lagged_wire_projections(
 
 pub struct AgentRuntimePlugin {
     pub(super) harness: Arc<HarnessRuntime>,
+    pub(super) operations: operations::Operations,
     initial_permission_preset: String,
 }
 
 impl AgentRuntimePlugin {
     pub fn new(harness: Arc<HarnessRuntime>, initial_permission_preset: String) -> Self {
         Self {
+            operations: operations::Operations::new(harness.clone()),
             harness,
             initial_permission_preset,
         }
@@ -108,6 +116,13 @@ impl AgentRuntimePlugin {
         m.description =
             "Event-sourced SessionLog, AgentLoopDriver, CompactionSeam, HITL approvals, and attachments."
                 .into();
+        m.events.metadata_only_topics = vec![
+            "agent.*".into(),
+            "tools.*".into(),
+            "wire.*".into(),
+            "llm.*".into(),
+            TOPIC_PROMPT_ASSEMBLE.into(),
+        ];
         m.category = "runtime".into();
         m.provides = vec!["capability:agent-runtime".into()];
         m.dependencies = vec![
@@ -140,6 +155,8 @@ impl AgentRuntimePlugin {
             "route:register:/presets".into(),
             "route:register:/permissions".into(),
             "route:register:/sessions*".into(),
+            "route:register:/operations/*".into(),
+            agistack_runtime::journal::JOURNAL_CAPABILITY.into(),
             "route:register:/attachments/*".into(),
             "ui:view".into(),
         ];
@@ -198,6 +215,8 @@ impl AgentRuntimePlugin {
             },
         ];
         for topic in [
+            events::TARGETS,
+            events::OPEN_PRIVATE,
             TOPIC_AGENT_CMD_AUTHORIZE,
             TOPIC_AGENT_CMD_SNAPSHOT,
             TOPIC_AGENT_CMD_SEND,
@@ -235,6 +254,18 @@ impl AgentRuntimePlugin {
             response_schema: None,
         };
         m.routes = vec![
+            route(
+                "GET",
+                "/operations/{id}",
+                read_p.clone(),
+                "Read an authenticated operation receipt",
+            ),
+            route(
+                "POST",
+                "/operations/{id}/review",
+                write_p.clone(),
+                "Review an unconfirmed tool outcome or stop tracking it",
+            ),
             route("GET", "/presets", read_p.clone(), "List agent presets"),
             route(
                 "GET",
@@ -492,29 +523,19 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                                     },
                                 ),
                             };
-                            record_recent_wire_session(&mut recent_sessions, &sid_for_tenant);
-                            let tenant_id = match embedded_tenant
-                                .map(|t| t.trim().to_string())
-                                .filter(|t| !t.is_empty())
-                            {
-                                Some(t) => t,
-                                None => match rt_bg
-                                    .read_session_header(&sid_for_tenant)
-                                    .await
-                                    .ok()
-                                    .flatten()
-                                {
-                                    Some(h) => normalize_tenant_id(&h.tenant_id),
-                                    None => {
-                                        tracing::debug!(
-                                            session_id = %sid_for_tenant,
-                                            topic = topic,
-                                            "dropping wire frame without resolvable tenant"
-                                        );
-                                        continue;
-                                    }
-                                },
+                            let Ok(Some(header)) = rt_bg.read_session_header(&sid_for_tenant).await
+                            else {
+                                continue;
                             };
+                            let tenant_id = normalize_tenant_id(&header.tenant_id);
+                            if !header.visibility.is_public()
+                                || embedded_tenant.as_deref().is_some_and(|t| {
+                                    !t.trim().is_empty() && normalize_tenant_id(t) != tenant_id
+                                })
+                            {
+                                continue;
+                            }
+                            record_recent_wire_session(&mut recent_sessions, &sid_for_tenant);
                             let mut pub_principal = PrincipalContext::system();
                             pub_principal.tenant_id = tenant_id;
                             if let Ok(payload) = serde_json::to_value(&frame) {

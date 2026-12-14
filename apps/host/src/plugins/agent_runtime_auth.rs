@@ -89,12 +89,31 @@ impl SessionAuthError {
     }
 }
 
+fn check_visibility(
+    header: &agistack_core::agent::session::SessionHeader,
+    caller: Option<&agistack_runtime::EventEnvelope>,
+) -> Result<(), SessionAuthError> {
+    use agistack_core::agent::session::SessionVisibility;
+    match (&header.visibility, caller) {
+        (SessionVisibility::Tenant, None) => Ok(()),
+        (SessionVisibility::PluginPrivate { plugin_id, user_id }, Some(env))
+            if plugin_id == &env.source_plugin
+                && user_id == &env.user_id
+                && header.tenant_id == env.tenant_id =>
+        {
+            Ok(())
+        }
+        _ => Err(SessionAuthError::NotFound("session not found".into())),
+    }
+}
+
 /// Authorize caller access to an existing persisted session.
 pub(super) async fn authorize_existing_session(
     rt: &HarnessRuntime,
     session_id: &str,
     caller_tenant: &str,
     caller_is_superadmin: bool,
+    caller: Option<&agistack_runtime::EventEnvelope>,
 ) -> Result<String, SessionAuthError> {
     let sid = validate_session_id(session_id)?;
     let header = rt
@@ -106,6 +125,7 @@ pub(super) async fn authorize_existing_session(
             "session '{sid}' not found"
         )));
     };
+    check_visibility(&h, caller)?;
     let owner = normalize_tenant_id(&h.tenant_id);
     if caller_is_superadmin || owner == normalize_tenant_id(caller_tenant) {
         Ok(owner)
@@ -124,6 +144,7 @@ pub(super) async fn ensure_or_authorize_session(
     session_id: &str,
     caller_tenant: &str,
     caller_is_superadmin: bool,
+    caller: Option<&agistack_runtime::EventEnvelope>,
 ) -> Result<String, SessionAuthError> {
     let sid = validate_session_id(session_id)?;
     let desired = normalize_tenant_id(caller_tenant);
@@ -132,6 +153,7 @@ pub(super) async fn ensure_or_authorize_session(
         .await
         .map_err(|e| SessionAuthError::Internal(e.to_string()))?
     {
+        check_visibility(&h, caller)?;
         let owner = normalize_tenant_id(&h.tenant_id);
         return if caller_is_superadmin || owner == desired {
             Ok(owner)
@@ -142,6 +164,9 @@ pub(super) async fn ensure_or_authorize_session(
         };
     }
 
+    if caller.is_some() {
+        return Err(SessionAuthError::NotFound("session not found".into()));
+    }
     let created = rt
         .create_session_header_if_absent_for_tenant(sid, &desired, None, None, None)
         .await
@@ -160,6 +185,7 @@ pub(super) async fn ensure_or_authorize_session(
             "session '{sid}' not found"
         )));
     };
+    check_visibility(&h, caller)?;
     let owner = normalize_tenant_id(&h.tenant_id);
     if caller_is_superadmin || owner == desired {
         Ok(owner)
@@ -175,11 +201,13 @@ pub(super) async fn authorize_http_existing(
     session_id: &str,
     principal: &PrincipalContext,
 ) -> Result<String, PluginHttpResponse> {
+    validate_session_id(session_id).map_err(SessionAuthError::into_http_response)?;
     authorize_existing_session(
         rt,
         session_id,
         &principal.tenant_id,
         principal.is_platform_superadmin(),
+        None,
     )
     .await
     .map_err(SessionAuthError::into_http_response)
@@ -190,11 +218,13 @@ pub(super) async fn ensure_or_authorize_http(
     session_id: &str,
     principal: &PrincipalContext,
 ) -> Result<String, PluginHttpResponse> {
+    validate_session_id(session_id).map_err(SessionAuthError::into_http_response)?;
     ensure_or_authorize_session(
         rt,
         session_id,
         &principal.tenant_id,
         principal.is_platform_superadmin(),
+        None,
     )
     .await
     .map_err(SessionAuthError::into_http_response)
@@ -395,21 +425,16 @@ impl AgentRuntimePlugin {
                             }
                             Err(e) => return PluginHttpResponse::error(500, e.to_string()),
                         };
-                        let caller_tenant = normalize_tenant_id(&req.principal.tenant_id);
-                        let allowed = if req.principal.is_platform_superadmin() {
-                            true
-                        } else {
-                            match rt.read_session_header(&meta.session_id).await {
-                                Ok(Some(h)) => normalize_tenant_id(&h.tenant_id) == caller_tenant,
-                                Ok(None) => false,
-                                Err(e) => return PluginHttpResponse::error(500, e.to_string()),
+                        match rt.read_session_header(&meta.session_id).await {
+                            Ok(Some(h)) if !h.visibility.is_public() => {
+                                return PluginHttpResponse::error(404, "attachment not found")
                             }
-                        };
-                        if !allowed {
-                            return PluginHttpResponse::error(
-                                403,
-                                format!("cross-tenant access denied for attachment '{id}'"),
-                            );
+                            Ok(Some(h))
+                                if normalize_tenant_id(&h.tenant_id)
+                                    == normalize_tenant_id(&req.principal.tenant_id) => {}
+                            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
+                            _ if req.principal.is_platform_superadmin() => {}
+                            _ => return PluginHttpResponse::error(403, "attachment unavailable"),
                         }
                         match store.read_bytes(id) {
                             Ok(Some((meta, bytes))) => {

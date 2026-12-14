@@ -135,7 +135,7 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("agistack.db");
 
-    let (kernel, pm, harness, _sqlite) = boot_cloud_agent_stack(&dir, &db_path).await;
+    let (kernel, pm, harness, sqlite) = boot_cloud_agent_stack(&dir, &db_path).await;
     let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
     identity
         .bootstrap_superadmin_if_empty("root@cloud.test", "Root", "Str0ngRootPass!", "default")
@@ -193,6 +193,11 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
         .await
         .unwrap();
 
+    kernel.attach_journal_port(Arc::new(sqlite.journal()));
+    kernel.attach_identity_port(Arc::new(crate::HostIdentity {
+        desktop: false,
+        identity: Arc::clone(&identity),
+    }));
     let state = ApiState::new("cloud", kernel.clone(), Arc::clone(&pm), identity)
         .with_require_auth(true)
         .with_jwt_secret(b"0123456789abcdef0123456789abcdef".to_vec());
@@ -319,6 +324,36 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
         "tenant-b ?session_id= socket must receive zero leaked wire frames"
     );
 
+    // A reconnect with the same ID must not cause a second turn. A
+    // divergent body is an explicit, scoped conflict.
+    let mut reconnected = RawWsClient::connect(addr, "/api/v1/ws", &key_a.plaintext_once).await;
+    for text in ["hello from tenant a", "different"] {
+        reconnected
+            .send_cmd(&ClientWireCommand::SendMessage {
+                operation_id: Some("live-ack".into()),
+                session_id: sess_a.into(),
+                message: text.into(),
+                preset_id: None,
+                attachment_ids: vec![],
+            })
+            .await;
+    }
+    let conflict = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(ServerWireFrame::Error {
+                failure: Some(f), ..
+            }) = reconnected.recv_frame(500).await
+            {
+                break f;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(conflict.code, "OPERATION_CONFLICT");
+    assert_eq!(conflict.operation_id.as_deref(), Some("live-ack"));
+    let history = harness.load_session(sess_a).await.unwrap();
+    assert_eq!(history.iter_events().filter(|e|matches!(&e.payload, agistack_core::agent::session::SessionEventPayload::UserMessage{message_id,..} if message_id=="op-live-ack")).count(),1);
     // 5. Cloud superadmin can subscribe to tenant-a's session while preserving tenant-a ownership.
     let mut ws_sa = RawWsClient::connect(addr, "/api/v1/ws", &key_sa.plaintext_once).await;
     ws_sa

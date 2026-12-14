@@ -473,93 +473,9 @@ fn superadmin_schedule_visible(
     }
 }
 
-pub(super) async fn handle_list_schedules(
-    schedules: ScheduleService,
-    owners: ScheduleOwnersMap,
-    host: ScopedHostApi,
-    req: PluginHttpRequest,
-) -> PluginHttpResponse {
-    let caller_tenant = normalize_tenant_id(&req.principal.tenant_id);
-    let caller_ns = tenant_schedule_scope(&caller_tenant);
-    let raw_scope = req.query_param("scope");
-
-    if req.principal.is_platform_superadmin() {
-        let requested = match raw_scope {
-            None => None,
-            Some(raw) if raw.trim().is_empty() => None,
-            Some(raw) => match validate_schedule_scope(raw) {
-                Ok(v) => Some(v),
-                Err(e) => return PluginHttpResponse::error(400, e),
-            },
-        };
-        let all = match schedules.list_all_schedules() {
-            Ok(v) => v,
-            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
-        };
-        let guard = owners.lock().await;
-        let filtered: Vec<_> = all
-            .into_iter()
-            .filter(|(sc, item)| {
-                superadmin_schedule_visible(
-                    sc,
-                    guard.get(&item.id),
-                    &caller_tenant,
-                    &caller_ns,
-                    requested.as_deref(),
-                )
-            })
-            .map(|(_, item)| item)
-            .collect();
-        return PluginHttpResponse::ok_json(&filtered);
-    }
-
-    let valid_scope = match raw_scope {
-        None => None,
-        Some(raw) => match validate_schedule_scope(raw) {
-            Ok(v) => Some(v),
-            Err(e) => return PluginHttpResponse::error(400, e),
-        },
-    };
-    if valid_scope.is_none() || valid_scope.as_deref() == Some(caller_tenant.as_str()) {
-        let all = match schedules.list_all_schedules() {
-            Ok(v) => v,
-            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
-        };
-        let guard = owners.lock().await;
-        let out: Vec<_> = all
-            .into_iter()
-            .filter(|(_, i)| is_schedule_owned_by(&guard, &i.id, &caller_tenant))
-            .map(|(_, i)| i)
-            .collect();
-        return PluginHttpResponse::ok_json(&out);
-    }
-    let sc = valid_scope.as_deref().unwrap();
-    if is_tenant_schedule_scope(sc) && sc != caller_ns {
-        return PluginHttpResponse::error(403, "cross-tenant access denied for schedule scope");
-    }
-    if sc != caller_ns {
-        if let Err(resp) = authorize_scope_session(
-            &host,
-            &req.principal,
-            sc,
-            "cross-tenant access denied for schedule scope",
-        )
-        .await
-        {
-            return resp;
-        }
-    }
-    let list = match schedules.list_schedules(sc).await {
-        Ok(v) => v,
-        Err(e) => return PluginHttpResponse::error(500, e.to_string()),
-    };
-    let guard = owners.lock().await;
-    let out: Vec<_> = list
-        .into_iter()
-        .filter(|i| is_schedule_owned_by(&guard, &i.id, &caller_tenant))
-        .collect();
-    PluginHttpResponse::ok_json(&out)
-}
+#[path = "orchestration_schedule_list.rs"]
+mod list;
+pub(super) use list::handle_list_schedules;
 
 pub(super) async fn handle_create_schedule(
     schedules: ScheduleService,
@@ -639,15 +555,30 @@ pub(super) async fn handle_delete_schedule(
         if m.purged {
             return PluginHttpResponse::ok_json(&json!({ "id": id, "cancelled": false }));
         }
+        if !m.is_tenant_wide()
+            && !authorize_session_via_bus(&host, &req.principal, &m.scope_id)
+                .await
+                .is_ok_and(|owner| owner == normalize_tenant_id(&m.owner_tenant_id))
+        {
+            return PluginHttpResponse::error(404, "schedule not found");
+        }
         m.scope_id
     } else if req.principal.is_platform_superadmin() {
-        match req.query_param("scope") {
+        let scope = match req.query_param("scope") {
             Some(raw) if !raw.trim().is_empty() => match validate_schedule_scope(raw) {
                 Ok(v) => v,
                 Err(e) => return PluginHttpResponse::error(400, e),
             },
             _ => tenant_schedule_scope(&caller_tenant),
+        };
+        if !is_tenant_schedule_scope(&scope)
+            && authorize_session_via_bus(&host, &req.principal, &scope)
+                .await
+                .is_err()
+        {
+            return PluginHttpResponse::error(404, "schedule not found");
         }
+        scope
     } else {
         if let Some(raw) = req.query_param("scope") {
             let valid = match validate_schedule_scope(raw) {
@@ -704,9 +635,6 @@ pub(super) fn spawn_scheduler_loop(
                         ),
                     }
                 };
-                if schedules.mark_fired(&item.id, now_ms).is_none() {
-                    continue;
-                }
                 let principal = PrincipalContext {
                     tenant_id: owner_tenant,
                     user_id: "scheduler".into(),
@@ -718,6 +646,16 @@ pub(super) fn spawn_scheduler_loop(
                     ]),
                     auth_method: "schedule".into(),
                 };
+                if !tenant_wide
+                    && !authorize_session_via_bus(&host_bg, &principal, &item.scope_id)
+                        .await
+                        .is_ok_and(|owner| owner == principal.tenant_id)
+                {
+                    continue;
+                }
+                if schedules.mark_fired(&item.id, now_ms).is_none() {
+                    continue;
+                }
                 let _ = host_bg
                     .events_publish(
                         &principal,
