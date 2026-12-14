@@ -242,6 +242,7 @@ async fn legitimate_crashed_agi_db_with_dirty_wal_and_no_shm_recovers_cleanly() 
         store
             .sessions()
             .write_header(&SessionHeader {
+                visibility: Default::default(),
                 session_id: "s-fresh".into(),
                 tenant_id: "default".into(),
                 format_version: 3,
@@ -510,6 +511,7 @@ async fn mid_checkpoint_crashed_agi_v5_and_live_wal_shm_open_recover_cleanly() {
         live_store
             .sessions()
             .write_header(&SessionHeader {
+                visibility: Default::default(),
                 session_id: "s-mid-ckpt".into(),
                 tenant_id: "tenant-alpha".into(),
                 format_version: 3,
@@ -713,4 +715,33 @@ async fn mid_checkpoint_crashed_agi_v5_and_live_wal_shm_open_recover_cleanly() {
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap();
     assert_eq!(integrity, "ok");
+}
+
+#[test]
+fn session_append_waits_for_an_independent_writer_in_wal_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.db");
+    let store = crate::SqliteStore::open(&path).unwrap().sessions();
+    let mut log = SessionLog::new("delegation");
+    let event = SessionEventPayload::TurnStart { turn: 1 };
+    log.append(event, 1, None, vec![], "", false).unwrap();
+
+    // Simulate a concurrent inbox update on the same file. A deferred
+    // transaction would read an old snapshot and fail the lock upgrade.
+    let writer = Connection::open(path).unwrap();
+    writer
+        .execute_batch(
+            "CREATE TABLE inbox(id INTEGER PRIMARY KEY);
+            BEGIN IMMEDIATE; INSERT INTO inbox(id) VALUES (1);",
+        )
+        .unwrap();
+    let commit = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        writer.execute_batch("COMMIT").unwrap();
+    });
+    let result = futures::executor::block_on(store.append_events("delegation", log.events()));
+    commit.join().unwrap();
+    result.unwrap();
+    let persisted = futures::executor::block_on(store.load_events("delegation")).unwrap();
+    assert_eq!(persisted, log.events());
 }

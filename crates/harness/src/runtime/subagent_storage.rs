@@ -185,10 +185,11 @@ pub(crate) async fn prepare_child_storage(
 
     let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
     if let Some(exp) = expected_tenant {
-        let _ = runtime
+        let parent = runtime
             .verify_session_tenant(parent_session_id, exp)
             .await?;
         let child_header = SessionHeader {
+            visibility: parent.visibility,
             session_id: child_session_id.to_string(),
             tenant_id: normalize_tenant_id(exp),
             format_version: 3,
@@ -218,6 +219,12 @@ pub(crate) async fn prepare_child_storage(
         runtime
             .persistence
             .write_header(&SessionHeader {
+                visibility: runtime
+                    .persistence
+                    .read_header(parent_session_id)
+                    .await?
+                    .map(|h| h.visibility)
+                    .unwrap_or_default(),
                 session_id: child_session_id.to_string(),
                 tenant_id: parent_tenant,
                 format_version: 3,

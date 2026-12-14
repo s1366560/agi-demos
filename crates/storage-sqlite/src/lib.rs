@@ -3,6 +3,7 @@
 
 pub mod attachment_store;
 pub mod graph_store;
+pub mod journal;
 pub mod memory_graph;
 pub mod memory_store;
 pub mod pool;
@@ -13,6 +14,7 @@ mod schema_preflight;
 pub mod session_store;
 mod session_store_range;
 mod session_store_tenant;
+mod session_visibility;
 pub mod spill_store;
 mod sql_util;
 pub mod state_store;

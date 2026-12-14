@@ -7,8 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+agistack-storage-migrations = { path = "../storage-migrations" }
+agistack-runtime = { path = "../runtime" }
 agistack-core = { path = "../core" }
 async-trait.workspace = true
+futures.workspace = true
 chrono = "0.4"
 serde.workspace = true
 serde_json.workspace = true

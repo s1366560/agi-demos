@@ -15,6 +15,7 @@ use crate::SqliteStore;
 
 fn make_header(sid: &str, tenant: &str) -> SessionHeader {
     SessionHeader {
+        visibility: Default::default(),
         session_id: sid.into(),
         tenant_id: tenant.into(),
         format_version: 3,

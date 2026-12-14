@@ -15,8 +15,7 @@ pub(crate) const MULTI_TENANT_SAVE_CHECKPOINT_SQL: &str = "INSERT INTO projectio
     SELECT h.tenant_id, $1, $2, $3, $4, $5, $6
     FROM session_headers h
     WHERE h.project_id = $1 AND h.session_id = $2
-    ORDER BY h.updated_at_ms DESC
-    LIMIT 1
+      AND (SELECT COUNT(*) FROM session_headers WHERE project_id=$1 AND session_id=$2)=1
     ON CONFLICT (tenant_id, project_id, session_id) DO UPDATE SET
         schema_version = EXCLUDED.schema_version,
         next_seq = EXCLUDED.next_seq,
@@ -30,8 +29,7 @@ pub(crate) const MULTI_TENANT_LOAD_CHECKPOINT_SQL: &str = "SELECT c.checkpoint_j
      AND h.project_id = c.project_id
      AND h.session_id = c.session_id
     WHERE h.project_id = $1 AND h.session_id = $2
-    ORDER BY c.updated_at_ms DESC
-    LIMIT 1";
+      AND (SELECT COUNT(*) FROM session_headers WHERE project_id=$1 AND session_id=$2)=1";
 
 #[derive(Clone)]
 pub struct PgProjectionCheckpointStore {
@@ -200,7 +198,11 @@ impl ProjectionCheckpointPort for PgProjectionCheckpointStore {
         } else {
             sqlx::query(
                 "DELETE FROM projection_checkpoints
-                 WHERE project_id = $1 AND session_id = $2",
+                 WHERE project_id = $1 AND session_id = $2
+                   AND tenant_id IN (
+                       SELECT MIN(tenant_id) FROM session_headers
+                       WHERE project_id=$1 AND session_id=$2 HAVING COUNT(*)=1
+                   )",
             )
             .bind(&self.project_id)
             .bind(session_id)

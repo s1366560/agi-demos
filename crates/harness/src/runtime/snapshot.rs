@@ -118,6 +118,10 @@ impl HarnessRuntime {
         self.persistence.list_session_ids().await
     }
 
+    pub fn session_project_id(&self) -> &str {
+        self.persistence.session_project_id()
+    }
+
     pub async fn load_session(&self, session_id: &str) -> CoreResult<SessionLog> {
         let events = self.persistence.load_events(session_id).await?;
         let inherited = self
@@ -324,8 +328,13 @@ impl HarnessRuntime {
             let parent_tenant = child_tenant
                 .clone()
                 .unwrap_or_else(|| "default".to_string());
+            let visibility = parent_header
+                .as_ref()
+                .map(|h| h.visibility.clone())
+                .unwrap_or_default();
             let parent_workspace = parent_header.and_then(|h| h.workspace_root);
             let child_header = SessionHeader {
+                visibility,
                 session_id: child_id.to_string(),
                 tenant_id: parent_tenant.clone(),
                 format_version: 3,

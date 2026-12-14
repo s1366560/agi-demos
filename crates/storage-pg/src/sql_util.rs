@@ -134,7 +134,7 @@ pub(crate) fn validate_write_lease(
                     token.owner, token.epoch, row.owner, row.epoch
                 )));
             }
-            if !row.expires_at_ms.is_some_and(|exp| exp >= now_ms) {
+            if row.expires_at_ms.is_none_or(|exp| exp < now_ms) {
                 return Err(CoreError::Storage(format!(
                     "lease expired for session '{session_id}' (owner '{}', epoch {})",
                     token.owner, token.epoch

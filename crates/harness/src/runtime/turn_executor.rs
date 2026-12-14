@@ -624,6 +624,10 @@ impl HarnessRuntime {
             let _ = self
                 .persistence
                 .write_header(&SessionHeader {
+                    visibility: existing
+                        .as_ref()
+                        .map(|h| h.visibility.clone())
+                        .unwrap_or_default(),
                     session_id: session_id.to_string(),
                     tenant_id: existing_tenant,
                     format_version: 3,

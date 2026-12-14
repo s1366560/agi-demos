@@ -168,6 +168,7 @@ fn build_session_header_for_tenant(
     let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
     let normalized_tenant = normalize_tenant_id(tenant_id);
     SessionHeader {
+        visibility: Default::default(),
         session_id: session_id.to_string(),
         tenant_id: normalized_tenant,
         format_version: 3,
@@ -235,6 +236,31 @@ impl HarnessRuntime {
         {
             self.fs_observations
                 .set_session_workspace(sid, std::path::PathBuf::from(ws_root));
+        }
+        Ok(())
+    }
+
+    pub async fn open_private_session(
+        &self,
+        sid: &str,
+        tenant: &str,
+        plugin_id: &str,
+        user_id: &str,
+    ) -> CoreResult<()> {
+        use agistack_core::agent::session::SessionVisibility;
+        let mut header = build_session_header_for_tenant(sid, tenant, None, None, None);
+        header.visibility = SessionVisibility::PluginPrivate {
+            plugin_id: plugin_id.into(),
+            user_id: user_id.into(),
+        };
+        let (_slot, _guard) = self.acquire_live_slot(sid).await;
+        if !self.persistence.create_header_if_absent(&header).await? {
+            let existing = self.persistence.read_header(sid).await?;
+            if !existing.is_some_and(|h| {
+                h.tenant_id == header.tenant_id && h.visibility == header.visibility
+            }) {
+                return Err(CoreError::Storage("session unavailable".into()));
+            }
         }
         Ok(())
     }

@@ -681,6 +681,7 @@ async fn mid_turn_open_turn_crash_recovery_preserves_fifo_updates_checkpoints_an
 
 fn mk_test_header(session_id: &str, tenant_id: &str, created_at_ms: u64) -> SessionHeader {
     SessionHeader {
+        visibility: Default::default(),
         session_id: session_id.into(),
         tenant_id: tenant_id.into(),
         format_version: 2,

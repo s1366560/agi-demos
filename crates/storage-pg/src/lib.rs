@@ -3,10 +3,12 @@
 //! projection checkpoints, standalone vector index, and spill reservation coordination.
 
 pub mod checkpoint_store;
+pub mod journal;
 pub mod memory_store;
 pub mod session_store;
 mod session_store_leases;
 mod session_store_ops;
+mod session_visibility;
 pub mod spill_reservations;
 mod sql_util;
 
@@ -73,12 +75,16 @@ impl PgStore {
         &self.pool
     }
 
-    /// Run all embedded SQLx migrations (`0001`, `0002`, ...) against the connected database.
+    /// Run embedded SQLx migrations, including one-time journal due-time repairs,
+    /// before resolving legacy session ownership.
     pub async fn migrate(&self) -> CoreResult<()> {
         sqlx::migrate!("./migrations")
             .run(&self.pool)
             .await
-            .map_err(|e| CoreError::Storage(format!("run pg migrations: {e}")))
+            .map_err(|e| CoreError::Storage(format!("run pg migrations: {e}")))?;
+        session_visibility::migrate(&self.pool)
+            .await
+            .map_err(|e| CoreError::Storage(format!("migrate session visibility: {e}")))
     }
 
     /// Fixed-tenant session persistence + lease store scoped to `(tenant_id, project_id)`.

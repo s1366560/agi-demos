@@ -188,16 +188,21 @@ pub(crate) async fn load_events_range_query(
             .fetch_all(scope.pool)
             .await
         }
-        (None, Some(end)) => {
+        // Resolve the owner and read the stream in one snapshot. The left
+        // join returns an ambiguity marker even for an empty event range.
+        (None, end) => {
             sqlx::query(
-                "SELECT e.envelope_json
-                 FROM session_events e
-                 INNER JOIN session_headers h
-                   ON h.tenant_id = e.tenant_id
-                  AND h.project_id = e.project_id
-                  AND h.session_id = e.session_id
-                 WHERE h.project_id = $1 AND h.session_id = $2
-                   AND e.seq >= $3 AND e.seq < $4
+                "WITH candidates AS (
+                    SELECT tenant_id FROM session_headers
+                    WHERE project_id=$1 AND session_id=$2 LIMIT 2
+                 ), resolved AS (
+                    SELECT MIN(tenant_id) AS tenant_id, COUNT(*)>1 AS ambiguous FROM candidates
+                 )
+                 SELECT r.ambiguous, e.envelope_json FROM resolved r
+                 LEFT JOIN session_events e ON NOT r.ambiguous
+                   AND e.tenant_id=r.tenant_id AND e.project_id=$1 AND e.session_id=$2
+                   AND e.seq >= $3 AND ($4::bigint IS NULL OR e.seq < $4)
+                 WHERE r.ambiguous OR e.seq IS NOT NULL
                  ORDER BY e.seq ASC",
             )
             .bind(scope.project_id)
@@ -207,27 +212,16 @@ pub(crate) async fn load_events_range_query(
             .fetch_all(scope.pool)
             .await
         }
-        (None, None) => {
-            sqlx::query(
-                "SELECT e.envelope_json
-                 FROM session_events e
-                 INNER JOIN session_headers h
-                   ON h.tenant_id = e.tenant_id
-                  AND h.project_id = e.project_id
-                  AND h.session_id = e.session_id
-                 WHERE h.project_id = $1 AND h.session_id = $2
-                   AND e.seq >= $3
-                 ORDER BY e.seq ASC",
-            )
-            .bind(scope.project_id)
-            .bind(session_id)
-            .bind(start_i64)
-            .fetch_all(scope.pool)
-            .await
-        }
     }
     .map_err(|e| CoreError::Storage(format!("pg load events range: {e}")))?;
 
+    if scope.tenant_scope.is_none()
+        && rows
+            .first()
+            .is_some_and(|row| row.get::<bool, _>("ambiguous"))
+    {
+        return Err(CoreError::Storage("ambiguous project session".into()));
+    }
     let mut events = Vec::with_capacity(rows.len());
     for row in rows {
         let val: serde_json::Value = row.get("envelope_json");
@@ -288,8 +282,8 @@ pub(crate) async fn write_header_tx(scope: PgScope<'_>, header: &SessionHeader) 
             "INSERT INTO session_headers
              (tenant_id, project_id, session_id, format_version, parent_session_id,
               inherited_event_count, agent_preset, title, workspace_root, pinned, archived,
-              created_at_ms, updated_at_ms)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+              created_at_ms, updated_at_ms, visibility)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         )
         .bind(&desired_tenant)
         .bind(scope.project_id)
@@ -304,6 +298,7 @@ pub(crate) async fn write_header_tx(scope: PgScope<'_>, header: &SessionHeader) 
         .bind(header.archived)
         .bind(header.created_at_ms as i64)
         .bind(header.updated_at_ms as i64)
+        .bind(agistack_storage_migrations::encode(&header.visibility))
         .execute(&mut *tx)
         .await
         .map_err(|e| CoreError::Storage(format!("pg insert header: {e}")))?;
@@ -349,8 +344,8 @@ pub(crate) async fn create_header_if_absent_tx(
         "INSERT INTO session_headers
          (tenant_id, project_id, session_id, format_version, parent_session_id,
           inherited_event_count, agent_preset, title, workspace_root, pinned, archived,
-          created_at_ms, updated_at_ms)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+          created_at_ms, updated_at_ms, visibility)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          ON CONFLICT (tenant_id, project_id, session_id) DO NOTHING",
     )
     .bind(&desired_tenant)
@@ -366,6 +361,7 @@ pub(crate) async fn create_header_if_absent_tx(
     .bind(header.archived)
     .bind(header.created_at_ms as i64)
     .bind(header.updated_at_ms as i64)
+    .bind(agistack_storage_migrations::encode(&header.visibility))
     .execute(&mut *tx)
     .await
     .map_err(|e| CoreError::Storage(format!("pg create header if absent: {e}")))?;
@@ -448,8 +444,8 @@ pub(crate) async fn fork_session_tx(
     sqlx::query(
         "INSERT INTO session_headers
          (tenant_id, project_id, session_id, format_version, parent_session_id,
-          inherited_event_count, workspace_root, created_at_ms, updated_at_ms)
-         VALUES ($1, $2, $3, 3, $4, $5, $6, $7, $7)",
+          inherited_event_count, workspace_root, created_at_ms, updated_at_ms,visibility)
+         VALUES ($1, $2, $3, 3, $4, $5, $6, $7, $7,$8)",
     )
     .bind(&parent.tenant_id)
     .bind(scope.project_id)
@@ -458,6 +454,7 @@ pub(crate) async fn fork_session_tx(
     .bind(inherited_event_count as i64)
     .bind(&parent.workspace_root)
     .bind(now_ms as i64)
+    .bind(&parent.visibility)
     .execute(&mut *tx)
     .await
     .map_err(|e| CoreError::Storage(format!("pg fork insert child header: {e}")))?;
@@ -516,6 +513,11 @@ pub(crate) async fn search_sessions_query(
          FROM session_events
          WHERE project_id = $1
            AND ($2::text IS NULL OR tenant_id = $2)
+           AND EXISTS (SELECT 1 FROM session_headers h WHERE h.tenant_id=session_events.tenant_id
+             AND h.project_id=session_events.project_id AND h.session_id=session_events.session_id AND h.visibility='')
+           AND ($5 OR NOT EXISTS (SELECT 1 FROM session_headers peer
+             WHERE peer.project_id=session_events.project_id AND peer.session_id=session_events.session_id
+               AND peer.tenant_id<>session_events.tenant_id))
            AND search_tsv @@ plainto_tsquery('simple', $3)
          ORDER BY timestamp_ms DESC, seq DESC
          LIMIT $4",
@@ -524,6 +526,7 @@ pub(crate) async fn search_sessions_query(
     .bind(effective_tenant)
     .bind(&cleaned)
     .bind(lim)
+    .bind(scope.tenant_scope.is_some())
     .fetch_all(scope.pool)
     .await
     .map_err(|e| CoreError::Storage(format!("pg session search: {e}")))?;
@@ -570,7 +573,8 @@ pub(crate) async fn rename_session_tx(
         sqlx::query(
             "UPDATE session_headers
              SET title = $3, updated_at_ms = $4
-             WHERE project_id = $1 AND session_id = $2",
+             WHERE project_id = $1 AND session_id = $2
+               AND (SELECT COUNT(*) FROM session_headers WHERE project_id=$1 AND session_id=$2)=1",
         )
         .bind(scope.project_id)
         .bind(session_id)
@@ -626,7 +630,8 @@ pub(crate) async fn update_session_meta_tx(
                  pinned = COALESCE($5, pinned),
                  archived = COALESCE($6, archived),
                  updated_at_ms = $7
-             WHERE project_id = $1 AND session_id = $2",
+             WHERE project_id = $1 AND session_id = $2
+               AND (SELECT COUNT(*) FROM session_headers WHERE project_id=$1 AND session_id=$2)=1",
         )
         .bind(scope.project_id)
         .bind(session_id)

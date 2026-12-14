@@ -9,6 +9,7 @@ members = [
     "crates/llm",
     "crates/harness",
     "crates/storage-sqlite",
+    "crates/storage-migrations",
     "crates/storage-pg",
     "crates/storage-s3",
     "crates/storage-graph",

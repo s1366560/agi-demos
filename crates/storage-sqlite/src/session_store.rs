@@ -29,6 +29,8 @@ pub struct SessionSearchHit {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SqliteSessionHeader {
+    #[serde(default)]
+    pub visibility: agistack_core::agent::session::SessionVisibility,
     pub session_id: String,
     pub tenant_id: String,
     pub format_version: u32,
@@ -52,6 +54,7 @@ pub(crate) fn normalize_tenant_id(raw: Option<String>) -> String {
 
 fn map_sqlite_header(r: &rusqlite::Row<'_>) -> rusqlite::Result<SqliteSessionHeader> {
     Ok(SqliteSessionHeader {
+        visibility: agistack_storage_migrations::decode(&r.get::<_, String>(12)?),
         session_id: r.get(0)?,
         tenant_id: normalize_tenant_id(r.get::<_, Option<String>>(1)?),
         format_version: r.get::<_, i64>(2)? as u32,
@@ -70,6 +73,7 @@ fn map_sqlite_header(r: &rusqlite::Row<'_>) -> rusqlite::Result<SqliteSessionHea
 impl From<SqliteSessionHeader> for SessionHeader {
     fn from(h: SqliteSessionHeader) -> Self {
         Self {
+            visibility: h.visibility,
             session_id: h.session_id,
             tenant_id: h.tenant_id,
             format_version: h.format_version,
@@ -161,7 +165,7 @@ impl SqliteSessionStore {
 fn read_header_on(conn: &Connection, session_id: &str) -> CoreResult<Option<SqliteSessionHeader>> {
     conn.query_row(
         "SELECT session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-                agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms
+                agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility
          FROM session_headers WHERE session_id = ?1",
         params![session_id],
         map_sqlite_header,
@@ -195,7 +199,7 @@ fn search_sessions_on(
                         snippet(session_events_fts, 2, '[', ']', '...', 16)
                  FROM session_events_fts
                  INNER JOIN session_headers ON session_headers.session_id = session_events_fts.session_id
-                 WHERE session_events_fts MATCH ?1 AND session_headers.tenant_id = ?2
+                 WHERE session_events_fts MATCH ?1 AND session_headers.tenant_id = ?2 AND session_headers.visibility = ''
                  LIMIT ?3",
             )
             .map_err(|e| CoreError::Storage(e.to_string()))?;
@@ -211,6 +215,7 @@ fn search_sessions_on(
                 "SELECT session_id, seq, snippet(session_events_fts, 2, '[', ']', '...', 16)
                  FROM session_events_fts
                  WHERE session_events_fts MATCH ?1
+                  AND EXISTS(SELECT 1 FROM session_headers h WHERE h.session_id=session_events_fts.session_id AND h.visibility='')
                  LIMIT ?2",
             )
             .map_err(|e| CoreError::Storage(e.to_string()))?;
@@ -279,6 +284,7 @@ fn exec_header_insert(
             i64::from(header.archived),
             header.created_at_ms as i64,
             header.updated_at_ms as i64,
+            agistack_storage_migrations::encode(&header.visibility),
         ],
     )
 }
@@ -414,8 +420,8 @@ impl SessionPersistencePort for SqliteSessionStore {
                     conn,
                     "INSERT INTO session_headers
                      (session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-                      agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                      agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(session_id) DO UPDATE SET
                        tenant_id = CASE
                          WHEN trim(session_headers.tenant_id) = '' THEN excluded.tenant_id
@@ -447,8 +453,8 @@ impl SessionPersistencePort for SqliteSessionStore {
                     conn,
                     "INSERT INTO session_headers
                      (session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-                      agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                      agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(session_id) DO NOTHING",
                     &header,
                 )
@@ -513,7 +519,7 @@ impl SessionPersistencePort for SqliteSessionStore {
             .read_async(move |conn| {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT session_id FROM session_headers
+                        "SELECT session_id FROM session_headers WHERE visibility=''
                          ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC",
                     )
                     .map_err(|e| CoreError::Storage(e.to_string()))?;
@@ -687,8 +693,8 @@ impl SessionPersistencePort for SqliteSessionStore {
                 let mut stmt = conn
                     .prepare(
                         "SELECT session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-                                agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms
-                         FROM session_headers
+                                agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility
+                         FROM session_headers WHERE visibility=''
                          ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC",
                     )
                     .map_err(|e| CoreError::Storage(e.to_string()))?;

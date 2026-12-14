@@ -114,8 +114,28 @@ fn default_tenant_id() -> String {
     DEFAULT_TENANT_ID.to_string()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionVisibility {
+    #[default]
+    Tenant,
+    PluginPrivate {
+        plugin_id: String,
+        user_id: String,
+    },
+    LegacyUnresolved,
+}
+
+impl SessionVisibility {
+    pub fn is_public(&self) -> bool {
+        matches!(self, Self::Tenant)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionHeader {
+    #[serde(default, skip_serializing_if = "SessionVisibility::is_public")]
+    pub visibility: SessionVisibility,
     pub session_id: String,
     #[serde(default = "default_tenant_id")]
     pub tenant_id: String,

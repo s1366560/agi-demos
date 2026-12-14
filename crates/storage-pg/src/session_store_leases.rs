@@ -18,6 +18,7 @@ pub(crate) struct PgScope<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct LockedHeaderRow {
     pub raw_tenant_id: String,
+    pub visibility: String,
     pub tenant_id: String,
     pub workspace_root: Option<String>,
     pub lease: RowLeaseState,
@@ -40,9 +41,9 @@ pub(crate) async fn lock_header_for_update(
     scope: PgScope<'_>,
     session_id: &str,
 ) -> CoreResult<Option<LockedHeaderRow>> {
-    let row = if let Some(tid) = scope.tenant_scope {
+    let mut rows = if let Some(tid) = scope.tenant_scope {
         sqlx::query(
-            "SELECT tenant_id, workspace_root, lease_owner, lease_epoch, lease_expires_at_ms
+            "SELECT tenant_id, workspace_root, visibility, lease_owner, lease_epoch, lease_expires_at_ms
              FROM session_headers
              WHERE tenant_id = $1 AND project_id = $2 AND session_id = $3
              FOR UPDATE",
@@ -50,27 +51,31 @@ pub(crate) async fn lock_header_for_update(
         .bind(tid)
         .bind(scope.project_id)
         .bind(session_id)
-        .fetch_optional(&mut **tx)
+        .fetch_all(&mut **tx)
         .await
     } else {
         sqlx::query(
-            "SELECT tenant_id, workspace_root, lease_owner, lease_epoch, lease_expires_at_ms
+            "SELECT tenant_id, workspace_root, visibility, lease_owner, lease_epoch, lease_expires_at_ms
              FROM session_headers
              WHERE project_id = $1 AND session_id = $2
-             FOR UPDATE",
+             ORDER BY tenant_id LIMIT 2 FOR UPDATE",
         )
         .bind(scope.project_id)
         .bind(session_id)
-        .fetch_optional(&mut **tx)
+        .fetch_all(&mut **tx)
         .await
     }
     .map_err(|e| CoreError::Storage(format!("pg lock header: {e}")))?;
 
-    Ok(row.map(|r| {
+    if rows.len() > 1 {
+        return Err(CoreError::Storage("ambiguous project session".into()));
+    }
+    Ok(rows.pop().map(|r| {
         let raw_tenant_id: String = r.get("tenant_id");
         let tenant_id = normalize_tenant(&raw_tenant_id);
         LockedHeaderRow {
             raw_tenant_id,
+            visibility: r.get("visibility"),
             tenant_id,
             workspace_root: r.get("workspace_root"),
             lease: RowLeaseState {
@@ -100,6 +105,7 @@ pub(crate) fn check_scope_against_expected(
 
 pub(crate) fn header_from_row(r: &sqlx::postgres::PgRow) -> SessionHeader {
     SessionHeader {
+        visibility: agistack_storage_migrations::decode(r.get("visibility")),
         session_id: r.get("session_id"),
         tenant_id: normalize_tenant(&r.get::<String, _>("tenant_id")),
         format_version: r.get::<i32, _>("format_version").max(0) as u32,
@@ -312,6 +318,7 @@ pub(crate) async fn release_lease_tx(
             "UPDATE session_headers
              SET lease_owner = NULL, lease_expires_at_ms = NULL
              WHERE project_id = $1 AND session_id = $2
+               AND (SELECT COUNT(*) FROM session_headers WHERE project_id=$1 AND session_id=$2)=1
                AND lease_owner = $3 AND lease_epoch = $4",
         )
         .bind(scope.project_id)

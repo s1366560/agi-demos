@@ -513,6 +513,11 @@ fn normalize_tenant(raw: &str) -> &str {
 
 #[async_trait]
 pub trait SessionPersistencePort: Send + Sync {
+    /// Storage-assigned logical project namespace for associated operation receipts.
+    fn session_project_id(&self) -> &str {
+        "default"
+    }
+
     /// Append a contiguous batch at the current tail, or persist none of it.
     /// Implementations must serialize conflicting writes within the same session.
     async fn append_events(
@@ -765,6 +770,7 @@ pub trait SessionPersistencePort: Send + Sync {
                 out.push(h);
             } else {
                 out.push(SessionHeader {
+                    visibility: Default::default(),
                     session_id: id,
                     tenant_id: DEFAULT_TENANT_ID.to_string(),
                     format_version: 3,

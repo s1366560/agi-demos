@@ -1,5 +1,5 @@
 //! Single-file SQLite schema validation (`PRAGMA application_id`) and
-//! transactional incremental `PRAGMA user_version` migrations up to v5.
+//! transactional incremental `PRAGMA user_version` migrations up to v9.
 
 use std::collections::BTreeSet;
 
@@ -12,7 +12,7 @@ pub(crate) use crate::schema_preflight::{preflight_file, validate_existing_db};
 pub const AGISTACK_APPLICATION_ID: u32 = 0x4147_4953;
 
 /// Latest SQLite schema version supported by this binary.
-pub const CURRENT_SCHEMA_VERSION: i64 = 5;
+pub const CURRENT_SCHEMA_VERSION: i64 = 9;
 
 const CONNECTION_PRAGMAS_SQL: &str = r#"
 PRAGMA busy_timeout = 5000;
@@ -295,6 +295,10 @@ pub fn init_schema(conn: &mut Connection) -> CoreResult<()> {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| CoreError::Storage(format!("begin sqlite v3 migration: {e}")))?;
+        if migration_advanced(&tx, version)? {
+            drop(tx);
+            return init_schema(conn);
+        }
         tx.execute_batch(&format!(
             "PRAGMA application_id = 0x{AGISTACK_APPLICATION_ID:08X};"
         ))
@@ -313,6 +317,10 @@ pub fn init_schema(conn: &mut Connection) -> CoreResult<()> {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| CoreError::Storage(format!("begin sqlite v4 migration: {e}")))?;
+        if migration_advanced(&tx, version)? {
+            drop(tx);
+            return init_schema(conn);
+        }
         tx.execute_batch(&format!(
             "PRAGMA application_id = 0x{AGISTACK_APPLICATION_ID:08X};"
         ))
@@ -345,6 +353,10 @@ pub fn init_schema(conn: &mut Connection) -> CoreResult<()> {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| CoreError::Storage(format!("begin sqlite v5 migration: {e}")))?;
+        if migration_advanced(&tx, version)? {
+            drop(tx);
+            return init_schema(conn);
+        }
         tx.execute_batch(&format!(
             "PRAGMA application_id = 0x{AGISTACK_APPLICATION_ID:08X};"
         ))
@@ -383,7 +395,54 @@ pub fn init_schema(conn: &mut Connection) -> CoreResult<()> {
         }
     }
 
+    if version < 6 {
+        crate::journal::migrate(conn)?;
+    }
+    if version < 7 {
+        crate::session_visibility::migrate(conn)
+            .map_err(|e| CoreError::Storage(format!("migrate session visibility: {e}")))?;
+    }
+
+    if version < 8 {
+        // Import a legacy namespace once. Existing scoped values win, and an
+        // explicit deletion after upgrade cannot resurrect the old mounts.
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("begin sqlite v8 migration: {e}")))?;
+        if !migration_advanced(&tx, 7)? {
+            tx.execute_batch(
+                "INSERT OR IGNORE INTO runtime_settings (namespace, value_json, updated_at_ms)
+                 SELECT 'kv:default:agistack.dev-workspace:workspaces', value_json, updated_at_ms
+                 FROM runtime_settings WHERE namespace = 'workspaces' AND value_json <> 'null';
+                 PRAGMA user_version = 8;",
+            )
+            .map_err(|e| CoreError::Storage(format!("migrate workspace settings: {e}")))?;
+            tx.commit()
+                .map_err(|e| CoreError::Storage(format!("commit sqlite v8 migration: {e}")))?;
+        }
+    }
+
+    if version < 9 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("begin sqlite v9 migration: {e}")))?;
+        if !migration_advanced(&tx, 8)? {
+            tx.execute_batch(include_str!("journal_v9.sql"))
+                .map_err(|e| CoreError::Storage(format!("repair peer approval due times: {e}")))?;
+            tx.commit()
+                .map_err(|e| CoreError::Storage(format!("commit sqlite v9 migration: {e}")))?;
+        }
+    }
+
     Ok(())
+}
+
+// Another process may have finished migrating while this connection waited
+// for the WAL writer. Never let a stale preflight reset the schema version.
+fn migration_advanced(tx: &Transaction<'_>, expected: i64) -> CoreResult<bool> {
+    tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+        .map(|version| version > expected)
+        .map_err(|e| CoreError::Storage(format!("check migration version: {e}")))
 }
 
 fn table_columns(tx: &Transaction<'_>, table: &str) -> CoreResult<BTreeSet<String>> {

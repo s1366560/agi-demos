@@ -66,6 +66,7 @@ async fn teardown_schema(store: &PgStore, schema: &str) {
 
 fn make_header(sid: &str, tenant: &str, ts: u64) -> SessionHeader {
     SessionHeader {
+        visibility: Default::default(),
         session_id: sid.into(),
         tenant_id: tenant.into(),
         format_version: 3,
@@ -614,4 +615,103 @@ async fn pg_memory_and_standalone_vector_index_tenant_isolation_parity() {
     let _unused: BTreeMap<String, String> = BTreeMap::new();
 
     teardown_schema(&store, &schema).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn ambiguous_session_ids_are_inaccessible_to_dynamic_project_stores() {
+    use agistack_core::agent::session::SessionVisibility;
+    let (db, schema) = setup_isolated_pg_store().await.expect("TEST_DATABASE_URL");
+    let a = db.sessions("a", "project");
+    let b = db.sessions("b", "project");
+    let dynamic = db.multi_tenant_sessions("project");
+    let sid = "same-id";
+    let first = make_header(sid, "a", 100);
+    let mut second = make_header(sid, "b", 120);
+    second.visibility = SessionVisibility::PluginPrivate {
+        plugin_id: "demo.private".into(),
+        user_id: "bob".into(),
+    };
+    for (store, header, text) in [
+        (&a, &first, "needle public"),
+        (&b, &second, "needle private"),
+    ] {
+        assert!(store.create_header_if_absent(header).await.unwrap());
+        store
+            .append_events(sid, &[make_user_event(sid, 0, text, header.updated_at_ms)])
+            .await
+            .unwrap();
+    }
+    let ordinary = make_header("unambiguous", "a", 50);
+    assert!(a.create_header_if_absent(&ordinary).await.unwrap());
+    a.append_events(
+        "unambiguous",
+        &[make_user_event("unambiguous", 0, "needle ordinary", 50)],
+    )
+    .await
+    .unwrap();
+    let checkpoint = ProjectionCheckpoint {
+        session_id: sid.into(),
+        ..Default::default()
+    };
+    let scoped = db.projection_checkpoints("b", "project");
+    let shared = db.multi_tenant_projection_checkpoints("project");
+    scoped
+        .save_projection_checkpoint(&checkpoint)
+        .await
+        .unwrap();
+    assert!(shared
+        .load_projection_checkpoint(sid)
+        .await
+        .unwrap()
+        .is_none());
+    shared.delete_projection_checkpoint(sid).await.unwrap();
+    assert!(scoped
+        .load_projection_checkpoint(sid)
+        .await
+        .unwrap()
+        .is_some());
+    scoped.delete_projection_checkpoint(sid).await.unwrap();
+    shared
+        .save_projection_checkpoint(&checkpoint)
+        .await
+        .unwrap();
+    assert!(scoped
+        .load_projection_checkpoint(sid)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(dynamic.read_header(sid).await.is_err());
+    assert!(dynamic.load_events(sid).await.is_err());
+    assert!(dynamic.load_events_range(sid, 0, Some(1)).await.is_err());
+    assert!(dynamic.write_header(&first).await.is_err());
+    assert!(!dynamic.rename_session(sid, "rejected", 130).await.unwrap());
+    assert!(dynamic.delete_session(sid).await.is_err());
+    assert_eq!(dynamic.list_session_ids().await.unwrap(), ["unambiguous"]);
+    assert_eq!(dynamic.list_session_headers().await.unwrap().len(), 1);
+    assert_eq!(
+        dynamic.search_sessions("needle", 1).await.unwrap()[0].session_id,
+        "unambiguous"
+    );
+    assert_eq!(
+        dynamic
+            .search_sessions_for_tenant("needle", "a", 1)
+            .await
+            .unwrap()[0]
+            .0,
+        "unambiguous"
+    );
+    for store in [&a, &b] {
+        assert_eq!(store.load_events(sid).await.unwrap().len(), 1);
+        assert_eq!(
+            store.read_header(sid).await.unwrap().unwrap().title,
+            first.title
+        );
+    }
+    assert_eq!(
+        a.search_sessions("needle", 1).await.unwrap()[0].session_id,
+        sid
+    );
+    assert!(b.search_sessions("needle", 1).await.unwrap().is_empty());
+    teardown_schema(&db, &schema).await;
 }

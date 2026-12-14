@@ -213,6 +213,7 @@ fn session_headers_migrates_legacy_db_and_persists_meta() {
         // 2. Write another header with workspace_root and pin legacy-1.
         sessions
             .write_header(&SessionHeader {
+                visibility: Default::default(),
                 session_id: "new-2".into(),
                 tenant_id: "default".into(),
                 format_version: 3,
@@ -328,6 +329,7 @@ fn sqlite_migrates_v3_db_to_current_idempotently_and_enforces_tenant_immutabilit
         // 3. Persist tenant-a session and prove write_header cannot reassign tenant_id.
         sessions
             .write_header(&SessionHeader {
+                visibility: Default::default(),
                 session_id: "sess-a".into(),
                 tenant_id: "tenant-a".into(),
                 format_version: 3,
@@ -345,6 +347,7 @@ fn sqlite_migrates_v3_db_to_current_idempotently_and_enforces_tenant_immutabilit
             .unwrap();
         sessions
             .write_header(&SessionHeader {
+                visibility: Default::default(),
                 session_id: "sess-a".into(),
                 tenant_id: "tenant-b".into(),
                 format_version: 3,
@@ -394,6 +397,7 @@ fn sqlite_migrates_v3_db_to_current_idempotently_and_enforces_tenant_immutabilit
 
         sessions
             .write_header(&SessionHeader {
+                visibility: Default::default(),
                 session_id: "sess-b".into(),
                 tenant_id: "tenant-b".into(),
                 format_version: 3,
@@ -623,6 +627,7 @@ fn create_header_if_absent_inserts_once_and_never_clobbers_existing_metadata() {
                        ws: Option<&str>,
                        ts: u64| {
         SessionHeader {
+            visibility: Default::default(),
             session_id: sid.into(),
             tenant_id: tenant.into(),
             format_version: 3,

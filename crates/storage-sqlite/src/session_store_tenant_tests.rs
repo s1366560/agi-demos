@@ -10,6 +10,7 @@ use crate::SqliteStore;
 
 fn make_header(sid: &str, tenant: &str, title: Option<&str>, ws: Option<&str>) -> SessionHeader {
     SessionHeader {
+        visibility: Default::default(),
         session_id: sid.into(),
         tenant_id: tenant.into(),
         format_version: 3,
@@ -598,5 +599,56 @@ fn state_store_tenant_fenced_writes_reject_deleted_and_reclaimed_sessions() {
         assert!(state.load_todos().unwrap().is_empty());
         assert!(state.load_deliverables().unwrap().is_empty());
         assert!(state.load_goals().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn private_header_is_immutable_inherited_and_filtered_before_limit() {
+    futures::executor::block_on(async {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let sessions = store.sessions();
+        let mut h = make_header("opaque", "t", None, None);
+        h.visibility = agistack_core::agent::session::SessionVisibility::PluginPrivate {
+            plugin_id: "p".into(),
+            user_id: "u".into(),
+        };
+        assert!(sessions.create_header_if_absent(&h).await.unwrap());
+        sessions
+            .write_header(&make_header("opaque", "t", None, None))
+            .await
+            .unwrap();
+        sessions.fork_session("opaque", "fork", 0, 1).unwrap();
+        assert_eq!(
+            sessions.read_header("fork").unwrap().unwrap().visibility,
+            h.visibility
+        );
+        sessions
+            .write_header(&make_header("delegated-v1-public", "t", None, None))
+            .await
+            .unwrap();
+        for id in ["opaque", "fork", "delegated-v1-public"] {
+            sessions
+                .append_events_for_tenant(id, "t", make_user_log(id, "visibilitytest").events())
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            sessions.list_session_ids().await.unwrap(),
+            ["delegated-v1-public"]
+        );
+        assert_eq!(
+            sessions
+                .search_sessions_for_tenant("visibilitytest", "t", 1)
+                .unwrap()[0]
+                .session_id,
+            "delegated-v1-public"
+        );
+        assert_eq!(
+            sessions
+                .search_sessions("visibilitytest", 10)
+                .unwrap()
+                .len(),
+            1
+        );
     });
 }

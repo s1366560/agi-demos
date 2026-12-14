@@ -189,6 +189,7 @@ async fn event_bus_policy_with_persistence_fails_closed_on_missing_and_error_hea
     let effects = EffectStack::new();
     bus_ok.register_metadata_only("agistack.agent-runtime", &["tools.*".into()], &effects);
     let header = agistack_core::agent::session::SessionHeader {
+        visibility: Default::default(),
         session_id: "sess-a-99".into(),
         tenant_id: "tenant-a".into(),
         format_version: 3,

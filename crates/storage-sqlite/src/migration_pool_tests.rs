@@ -17,6 +17,7 @@ use crate::SqliteStore;
 
 fn make_header(sid: &str, tenant: &str, ts: u64) -> SessionHeader {
     SessionHeader {
+        visibility: Default::default(),
         session_id: sid.into(),
         tenant_id: tenant.into(),
         format_version: 3,
@@ -619,4 +620,48 @@ async fn v4_database_migrates_to_v5_and_projection_checkpoints_roundtrip_and_res
             .unwrap_err(),
         CoreError::Checkpoint(_)
     ));
+}
+
+#[test]
+fn migrate_legacy_workspace_once_without_overwriting_scoped_settings() {
+    const SCOPED: &str = "kv:default:agistack.dev-workspace:workspaces";
+    for version in [5, 7] {
+        for has_scoped in [false, true] {
+            let mut db = rusqlite::Connection::open_in_memory().unwrap();
+            if version == 7 {
+                crate::schema::init_schema(&mut db).unwrap();
+            } else {
+                db.execute_batch(crate::schema::BASE_SCHEMA_V3_SQL).unwrap();
+            }
+            db.execute_batch(
+                "PRAGMA application_id=0x41474953;
+                INSERT INTO runtime_settings VALUES ('workspaces','{}',1);",
+            )
+            .unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+            if has_scoped {
+                db.execute(
+                    "INSERT INTO runtime_settings VALUES (?1,'null',2)",
+                    [SCOPED],
+                )
+                .unwrap();
+            }
+            let read = |db: &rusqlite::Connection| {
+                db.query_row(
+                    "SELECT value_json FROM runtime_settings WHERE namespace=?1",
+                    [SCOPED],
+                    |r| r.get::<_, String>(0),
+                )
+            };
+            crate::schema::init_schema(&mut db).unwrap();
+            assert_eq!(read(&db).unwrap(), if has_scoped { "null" } else { "{}" });
+            db.execute("DELETE FROM runtime_settings WHERE namespace=?1", [SCOPED])
+                .unwrap();
+            crate::schema::init_schema(&mut db).unwrap();
+            assert!(matches!(
+                read(&db),
+                Err(rusqlite::Error::QueryReturnedNoRows)
+            ));
+        }
+    }
 }

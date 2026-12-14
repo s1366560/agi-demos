@@ -444,9 +444,9 @@ pub(crate) fn validate_existing_db(conn: &Connection) -> CoreResult<DbInspection
         }
     }
 
-    if user_version == CURRENT_SCHEMA_VERSION && !has_session_headers {
+    if user_version >= 5 && !has_session_headers {
         return Err(CoreError::Storage(format!(
-            "incompatible SQLite database (user_version={CURRENT_SCHEMA_VERSION}): missing required table session_headers"
+            "incompatible SQLite database (user_version={user_version}): missing required table session_headers"
         )));
     }
 

@@ -246,6 +246,10 @@ impl SessionLeasePort for PgSessionStore {
 
 #[async_trait]
 impl SessionPersistencePort for PgSessionStore {
+    fn session_project_id(&self) -> &str {
+        &self.project_id
+    }
+
     async fn append_events(
         &self,
         session_id: &str,
@@ -293,36 +297,39 @@ impl SessionPersistencePort for PgSessionStore {
     }
 
     async fn read_header(&self, session_id: &str) -> CoreResult<Option<SessionHeader>> {
-        let row = if let Some(ref scope) = self.tenant_scope {
+        let rows = if let Some(ref scope) = self.tenant_scope {
             sqlx::query(
                 "SELECT session_id, tenant_id, format_version, parent_session_id,
                         inherited_event_count, agent_preset, title, workspace_root,
-                        pinned, archived, created_at_ms, updated_at_ms
+                        pinned, archived, created_at_ms, updated_at_ms, visibility
                  FROM session_headers
                  WHERE tenant_id = $1 AND project_id = $2 AND session_id = $3",
             )
             .bind(scope)
             .bind(&self.project_id)
             .bind(session_id)
-            .fetch_optional(&self.pool)
+            .fetch_all(&self.pool)
             .await
         } else {
             sqlx::query(
                 "SELECT session_id, tenant_id, format_version, parent_session_id,
                         inherited_event_count, agent_preset, title, workspace_root,
-                        pinned, archived, created_at_ms, updated_at_ms
+                        pinned, archived, created_at_ms, updated_at_ms, visibility
                  FROM session_headers
                  WHERE project_id = $1 AND session_id = $2
-                 LIMIT 1",
+                 LIMIT 2",
             )
             .bind(&self.project_id)
             .bind(session_id)
-            .fetch_optional(&self.pool)
+            .fetch_all(&self.pool)
             .await
         }
         .map_err(|e| CoreError::Storage(format!("pg read header: {e}")))?;
 
-        Ok(row.as_ref().map(header_from_row))
+        if rows.len() > 1 {
+            return Err(CoreError::Storage("ambiguous project session".into()));
+        }
+        Ok(rows.first().map(header_from_row))
     }
 
     async fn write_header(&self, header: &SessionHeader) -> CoreResult<()> {
@@ -374,7 +381,7 @@ impl SessionPersistencePort for PgSessionStore {
         let rows = if let Some(ref scope) = self.tenant_scope {
             sqlx::query(
                 "SELECT session_id FROM session_headers
-                 WHERE tenant_id = $1 AND project_id = $2
+                 WHERE tenant_id = $1 AND project_id = $2 AND visibility=''
                  ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC",
             )
             .bind(scope)
@@ -383,8 +390,11 @@ impl SessionPersistencePort for PgSessionStore {
             .await
         } else {
             sqlx::query(
-                "SELECT session_id FROM session_headers
-                 WHERE project_id = $1
+                "SELECT session_id FROM session_headers h
+                 WHERE project_id = $1 AND visibility=''
+                   AND NOT EXISTS (SELECT 1 FROM session_headers peer
+                     WHERE peer.project_id=h.project_id AND peer.session_id=h.session_id
+                       AND peer.tenant_id<>h.tenant_id)
                  ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC",
             )
             .bind(&self.project_id)
@@ -477,9 +487,9 @@ impl SessionPersistencePort for PgSessionStore {
             sqlx::query(
                 "SELECT session_id, tenant_id, format_version, parent_session_id,
                         inherited_event_count, agent_preset, title, workspace_root,
-                        pinned, archived, created_at_ms, updated_at_ms
+                        pinned, archived, created_at_ms, updated_at_ms, visibility
                  FROM session_headers
-                 WHERE tenant_id = $1 AND project_id = $2
+                 WHERE tenant_id = $1 AND project_id = $2 AND visibility=''
                  ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC",
             )
             .bind(scope)
@@ -490,9 +500,12 @@ impl SessionPersistencePort for PgSessionStore {
             sqlx::query(
                 "SELECT session_id, tenant_id, format_version, parent_session_id,
                         inherited_event_count, agent_preset, title, workspace_root,
-                        pinned, archived, created_at_ms, updated_at_ms
-                 FROM session_headers
-                 WHERE project_id = $1
+                        pinned, archived, created_at_ms, updated_at_ms, visibility
+                 FROM session_headers h
+                 WHERE project_id = $1 AND visibility=''
+                   AND NOT EXISTS (SELECT 1 FROM session_headers peer
+                     WHERE peer.project_id=h.project_id AND peer.session_id=h.session_id
+                       AND peer.tenant_id<>h.tenant_id)
                  ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC",
             )
             .bind(&self.project_id)
