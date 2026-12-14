@@ -87,6 +87,9 @@ impl ValidatedHttpClient {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(self.policy.connect_timeout)
             .redirect(reqwest::redirect::Policy::none())
+            // The caller owns authorization, idempotency and billing. Even a
+            // transport retry must obtain a new grant and repeat validation.
+            .retry(reqwest::retry::never())
             .no_proxy()
             .dns_resolver(Arc::new(FailClosedDnsResolver));
 

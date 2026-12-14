@@ -130,7 +130,7 @@ pub fn validate_ipv4(v4: Ipv4Addr, policy: &NetGuardPolicy) -> Result<(), NetGua
     }
 
     // Benchmarking 198.18.0.0/15 (RFC 2544).
-    if a == 198 && (b == 18 || b == 19) {
+    if crate::is_synthetic_ip(ip) {
         return Err(NetGuardError::BlockedIp {
             ip,
             reason: "benchmarking address (198.18.0.0/15)",

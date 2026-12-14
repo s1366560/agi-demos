@@ -7,6 +7,7 @@ pub mod local_fs;
 pub mod memory_tools;
 pub mod path_guard;
 pub mod presenters;
+pub mod reference;
 mod workspace_fs;
 mod workspace_roots;
 
