@@ -18,6 +18,26 @@ use crate::session_ops::normalize_tenant_id;
 use crate::subagent_tools::{SubagentSpawnOutcome, SubagentSpawnRequest};
 
 impl HarnessRuntime {
+    /// Capture the exact live token. A later turn receives a different
+    /// token, so a delayed cancel cannot abort it or clear its approvals.
+    pub async fn active_turn_token_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        expected_turn: u32,
+    ) -> Option<LoopCancellation> {
+        let slot = self.actors.get_existing(session_id).await?;
+        let token = slot.cancel.lock().ok()?;
+        if expected_turn == 0
+            || slot.active_turn_number.load(Ordering::SeqCst) != expected_turn
+            || slot.active_tenant_snapshot().as_deref()
+                != Some(normalize_tenant_id(expected_tenant).as_str())
+        {
+            return None;
+        }
+        token.clone()
+    }
+
     /// Resolve a pending HITL approval or `ask_user` prompt.
     /// When an inline `ApprovalBroker` waiter is live, wakes it immediately WITHOUT
     /// acquiring `slot.lock` (resuming the exact same turn and `call_id`!).
@@ -270,6 +290,7 @@ impl HarnessRuntime {
                 session_id,
                 expected_tenant,
                 prompt: &continuation,
+                operation: None,
                 enqueue_user_prompt: true,
                 preset_id: None,
                 attachment_ids: &[],
@@ -295,6 +316,7 @@ impl HarnessRuntime {
             session_id,
             expected_tenant: None,
             prompt,
+            operation: None,
             enqueue_user_prompt: true,
             preset_id,
             attachment_ids: &[],
@@ -317,6 +339,7 @@ impl HarnessRuntime {
             session_id,
             expected_tenant: None,
             prompt,
+            operation: None,
             enqueue_user_prompt: true,
             preset_id,
             attachment_ids,
@@ -336,10 +359,31 @@ impl HarnessRuntime {
         preset_id: Option<&str>,
         attachment_ids: &[String],
     ) -> CoreResult<LoopTurnResult> {
+        self.send_operation_for_tenant(
+            session_id,
+            expected_tenant,
+            prompt,
+            preset_id,
+            attachment_ids,
+            None,
+        )
+        .await
+    }
+
+    pub async fn send_operation_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        prompt: &str,
+        preset_id: Option<&str>,
+        attachment_ids: &[String],
+        operation: Option<super::InputFence<'_>>,
+    ) -> CoreResult<LoopTurnResult> {
         self.send_message_at_depth(TurnInput {
             session_id,
             expected_tenant: Some(expected_tenant),
             prompt,
+            operation,
             enqueue_user_prompt: true,
             preset_id,
             attachment_ids,
@@ -374,6 +418,14 @@ impl HarnessRuntime {
         self.check_pending_delete_pre_lock(req.session_id, req.expected_tenant)
             .await?;
         let (slot, turn_guard) = self.acquire_live_slot_for_turn(req.session_id).await?;
+        if let Some(fence) = &req.operation {
+            let header = self
+                .verify_session_tenant(req.session_id, req.expected_tenant.unwrap_or_default())
+                .await?;
+            if header.created_at_ms != fence.session_created_at_ms || !(fence.authorized)() {
+                return Err(CoreError::Storage("stale agent operation".into()));
+            }
+        }
         self.execute_turn_with_post_unlock_drain(req, slot, turn_guard, None)
             .await
     }

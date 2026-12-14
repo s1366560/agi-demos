@@ -202,7 +202,12 @@ impl WorkflowService {
         // Scan additional folders first, then primary folder last for highest precedence.
         for ws in roots.iter().rev() {
             let dir = ws.join(".agents").join("workflows");
-            loaded_ws.extend(load_workflows_from_dir(&dir));
+            if dir
+                .canonicalize()
+                .is_ok_and(|path| ws.canonicalize().is_ok_and(|root| path.starts_with(root)))
+            {
+                loaded_ws.extend(load_workflows_from_dir(&dir));
+            }
         }
         if let Ok(mut guard) = self.inner.write() {
             let old_ids = std::mem::take(&mut guard.workspace_workflow_ids);
@@ -244,6 +249,29 @@ impl WorkflowService {
             .unwrap_or_default()
     }
 
+    pub fn workspace_roots(&self) -> Vec<std::path::PathBuf> {
+        self.inner
+            .read()
+            .map(|g| g.workspace_roots.clone())
+            .unwrap_or_default()
+    }
+
+    /// Select a definition after restricting roots, before applying ID priority.
+    /// Never change another concurrent session's workflow cache or run history.
+    pub fn scoped_definitions(&self, roots: &[std::path::PathBuf]) -> Vec<WorkflowDefinition> {
+        let scoped = Self::new();
+        if let (Ok(current), Ok(mut target)) = (self.inner.read(), scoped.inner.write()) {
+            target.plugin_dirs = current.plugin_dirs.clone();
+            for (id, def) in &current.defs {
+                if !current.workspace_workflow_ids.contains(id) {
+                    target.defs.insert(id.clone(), def.clone());
+                }
+            }
+        }
+        scoped.set_workspace_roots(roots);
+        scoped.list()
+    }
+
     pub fn get(&self, id: &str) -> Option<WorkflowDefinition> {
         self.inner.read().ok().and_then(|g| g.defs.get(id).cloned())
     }
@@ -257,6 +285,30 @@ impl WorkflowService {
         let def = self
             .get(workflow_id)
             .ok_or_else(|| CoreError::Plan(format!("unknown workflow '{workflow_id}'")))?;
+        self.run_definition(def, session_id, executor).await
+    }
+
+    pub async fn run_scoped(
+        &self,
+        workflow_id: &str,
+        session_id: &str,
+        roots: &[std::path::PathBuf],
+        executor: &dyn WorkflowExecutorPort,
+    ) -> CoreResult<WorkflowRunResult> {
+        let def = self
+            .scoped_definitions(roots)
+            .into_iter()
+            .find(|d| d.id == workflow_id)
+            .ok_or_else(|| CoreError::Plan(format!("unknown workflow '{workflow_id}'")))?;
+        self.run_definition(def, session_id, executor).await
+    }
+
+    async fn run_definition(
+        &self,
+        def: WorkflowDefinition,
+        session_id: &str,
+        executor: &dyn WorkflowExecutorPort,
+    ) -> CoreResult<WorkflowRunResult> {
         let run_id = format!("wf-{}", &Uuid::new_v4().simple().to_string()[..12]);
         let mut outcomes = Vec::new();
         let mut overall_status = "completed".to_string();
@@ -303,6 +355,9 @@ fn load_workflows_from_dir(dir: &Path) -> Vec<WorkflowDefinition> {
     let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
     for path in paths {
+        if path.is_symlink() || !path.is_file() {
+            continue;
+        }
         let ext = path
             .extension()
             .and_then(|s| s.to_str())
@@ -506,6 +561,11 @@ mod tests {
         svc.set_workspace_roots(&[folder_a.clone(), folder_b.clone()]);
         assert!(svc.get("build-a").is_some());
         assert!(svc.get("deploy-b").is_some());
+
+        let selected = svc.scoped_definitions(std::slice::from_ref(&folder_b));
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, "deploy-b");
+        assert!(svc.get("build-a").is_some());
 
         // Removing folder_b prunes deploy-b cleanly.
         svc.set_workspace_roots(std::slice::from_ref(&folder_a));

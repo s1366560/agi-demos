@@ -541,6 +541,7 @@ pub(crate) async fn execute_managed_child(
                         session_id: &spec.child_session_id,
                         expected_tenant: spec.expected_tenant.as_deref(),
                         prompt: &spec.prompt,
+                        operation: None,
                         enqueue_user_prompt: true,
                         preset_id: Some(&spec.preset_id),
                         attachment_ids: &[],

@@ -73,6 +73,24 @@ impl SkillCatalog {
         catalog
     }
 
+    /// Resolve name collisions *after* restricting discovery to the session.
+    /// Copy enabled flags without sharing mutable indexes with concurrent sessions.
+    pub fn scoped_to(&self, roots: &[PathBuf]) -> Self {
+        let snapshot = Self::new();
+        if let (Ok(src), Ok(mut dest)) = (self.roots.read(), snapshot.roots.write()) {
+            *dest = src.clone();
+        }
+        snapshot.set_workspace_roots(roots);
+        if let (Ok(src), Ok(mut dest)) = (self.skills.read(), snapshot.skills.write()) {
+            for (name, skill) in dest.iter_mut() {
+                if let Some(original) = src.get(name) {
+                    skill.summary.enabled = original.summary.enabled;
+                }
+            }
+        }
+        snapshot
+    }
+
     /// Rebind the workspace skills root and immediately rescan skills live.
     pub fn set_workspace_root(&self, workspace_root: &Path) -> usize {
         self.set_workspace_roots(&[workspace_root.to_path_buf()])
@@ -232,6 +250,9 @@ impl SkillCatalog {
         let root_canon = root_dir
             .canonicalize()
             .map_err(|e| CoreError::Tool(format!("canonicalize skill dir: {e}")))?;
+        if root_canon != root_dir {
+            return Err(CoreError::Tool("skill directory changed".into()));
+        }
         let target = root_canon.join(rel_path);
         let target_canon = target
             .canonicalize()
@@ -247,16 +268,28 @@ impl SkillCatalog {
 }
 
 fn scan_dir_into(root: &Path, scope: &str, target: &mut BTreeMap<String, LoadedSkill>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
+    let Ok(canonical) = root.canonicalize() else {
+        return;
+    };
+    if (scope == "workspace" || scope.starts_with("workspace:"))
+        && root
+            .ancestors()
+            .nth(2)
+            .and_then(|p| p.canonicalize().ok())
+            .is_none_or(|base| !canonical.starts_with(base))
+    {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&canonical) else {
         return;
     };
     for entry in entries.flatten() {
         let dir = entry.path();
-        if !dir.is_dir() {
+        if !dir.is_dir() || dir.is_symlink() {
             continue;
         }
         let skill_file = dir.join("SKILL.md");
-        if !skill_file.is_file() {
+        if !skill_file.is_file() || skill_file.is_symlink() {
             continue;
         }
         if let Ok(raw) = std::fs::read_to_string(&skill_file) {
@@ -327,6 +360,9 @@ fn collect_bundled_resources(root: &Path, current: &Path, out: &mut Vec<String>)
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        if path.is_symlink() {
+            continue;
+        }
         if path.is_dir() {
             collect_bundled_resources(root, &path, out);
         } else if path.is_file() && path.file_name().and_then(|s| s.to_str()) != Some("SKILL.md") {
@@ -349,6 +385,10 @@ impl SkillTools {
 
 #[async_trait]
 impl ToolHost for SkillTools {
+    fn guarantees_read_only(&self, name: &str) -> bool {
+        matches!(name, LOAD_SKILL_TOOL | READ_SKILL_RESOURCE_TOOL)
+    }
+
     fn list_tools(&self) -> Vec<String> {
         vec![LOAD_SKILL_TOOL.into(), READ_SKILL_RESOURCE_TOOL.into()]
     }
@@ -493,6 +533,13 @@ mod tests {
         let catalog = SkillCatalog::discover(&primary, None);
         catalog.set_workspace_roots(&[primary.clone(), extra.clone()]);
 
+        let primary_view = catalog.scoped_to(std::slice::from_ref(&primary));
+        assert!(primary_view.load_body("extra-only").is_err());
+        let extra_view = catalog.scoped_to(std::slice::from_ref(&extra));
+        assert_eq!(
+            extra_view.load_body("shared").unwrap()["instructions"],
+            "Extra instructions"
+        );
         let names: Vec<String> = catalog.list().into_iter().map(|s| s.name).collect();
         assert!(names.contains(&"shared".to_string()));
         assert!(names.contains(&"extra-only".to_string()));

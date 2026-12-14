@@ -58,6 +58,23 @@ impl ProjectRulesCatalog {
         catalog
     }
 
+    /// Materialize an isolated ordered view; never rebind the shared catalog for a turn.
+    pub fn scoped_to(&self, roots: &[PathBuf]) -> Self {
+        let scoped = Self {
+            plugin_dirs: self.plugin_dirs.clone(),
+            ..Self::new()
+        };
+        scoped.set_workspace_roots(roots);
+        scoped
+    }
+
+    pub fn workspace_roots(&self) -> Vec<PathBuf> {
+        self.workspace_roots
+            .read()
+            .map(|roots| roots.clone())
+            .unwrap_or_default()
+    }
+
     pub fn set_workspace_root(&self, workspace_root: &Path) -> usize {
         self.set_workspace_roots(&[workspace_root.to_path_buf()])
     }
@@ -185,8 +202,7 @@ impl ProjectRulesCatalog {
             .unwrap_or_default()
     }
 
-    /// Render discovered project rules as a static block appended ONCE to
-    /// `seq 0` `SystemMessage` so KV-cache prefix stays 100% immutable.
+    /// Render rules for inclusion in a derived model request.
     pub fn render_static_section(&self) -> Option<String> {
         let guard = self.rules.read().ok()?;
         if guard.is_empty() {
@@ -205,7 +221,7 @@ impl ProjectRulesCatalog {
 }
 
 fn try_load_rule(
-    _root: &Path,
+    root: &Path,
     path: &Path,
     rel_label: &str,
     seen_canon: &mut BTreeSet<PathBuf>,
@@ -214,8 +230,10 @@ fn try_load_rule(
     if !path.is_file() {
         return;
     }
-    let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    if !seen_canon.insert(canon) {
+    let (Ok(canon), Ok(base)) = (path.canonicalize(), root.canonicalize()) else {
+        return;
+    };
+    if !canon.starts_with(base) || !seen_canon.insert(canon) {
         return;
     }
     let Ok(raw) = std::fs::read_to_string(path) else {
@@ -275,81 +293,73 @@ pub fn list_workspace_files_multi(
 ) -> Vec<WorkspaceFileEntry> {
     let q = query.trim().to_ascii_lowercase();
     let cap = limit.clamp(1, 200);
-    let multi = roots.len() > 1;
     let mut out = Vec::new();
-    for (idx, (label, root)) in roots.iter().enumerate() {
-        let root_str = root.to_string_lossy().into_owned();
-        let prefix = if multi && idx > 0 {
-            Some(label.as_str())
-        } else {
-            None
-        };
-        walk_workspace(root, root, &q, cap, 0, prefix, label, &root_str, &mut out);
+    for (label, root) in roots {
+        WorkspaceSearch {
+            root,
+            label,
+            query: &q,
+            cap,
+        }
+        .walk(root, 0, &mut out);
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out.truncate(cap);
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn walk_workspace(
-    root: &Path,
-    dir: &Path,
-    query_lower: &str,
+struct WorkspaceSearch<'a> {
+    root: &'a Path,
+    label: &'a str,
+    query: &'a str,
     cap: usize,
-    depth: usize,
-    path_prefix: Option<&str>,
-    folder_name: &str,
-    folder_root: &str,
-    out: &mut Vec<WorkspaceFileEntry>,
-) {
-    if depth > 7 || out.len() >= cap * 3 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if SKIP_DIRS.contains(&name.as_str()) {
-            continue;
+}
+
+impl WorkspaceSearch<'_> {
+    fn walk(&self, dir: &Path, depth: usize, out: &mut Vec<WorkspaceFileEntry>) {
+        if depth > 7 || out.len() >= self.cap * 3 {
+            return;
         }
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
-            continue;
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
         };
-        let is_dir = meta.is_dir();
-        if let Ok(rel) = path.strip_prefix(root) {
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            let display_path = match path_prefix {
-                Some(prefix) => format!("{prefix}/{rel_str}"),
-                None => rel_str.clone(),
+        for entry in entries.flatten() {
+            if out.len() >= self.cap * 3 {
+                break;
+            }
+            if SKIP_DIRS.contains(&entry.file_name().to_string_lossy().as_ref()) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
             };
-            let matches_query = query_lower.is_empty()
-                || display_path.to_ascii_lowercase().contains(query_lower)
-                || folder_name.to_ascii_lowercase().contains(query_lower);
-            if !is_dir && matches_query {
+            if meta.is_dir() {
+                self.walk(&path, depth + 1, out);
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(self.root) else {
+                continue;
+            };
+            let relative = rel.to_string_lossy().replace('\\', "/");
+            // Search by the display label too, but never make it part of the
+            // path that the client sends back to the filesystem.
+            if self.query.is_empty()
+                || format!("{}/{relative}", self.label)
+                    .to_ascii_lowercase()
+                    .contains(self.query)
+            {
                 out.push(WorkspaceFileEntry {
-                    path: display_path,
+                    path: relative,
                     is_dir: false,
                     size_bytes: meta.len(),
-                    folder_name: Some(folder_name.to_string()),
-                    folder_root: Some(folder_root.to_string()),
+                    folder_name: Some(self.label.into()),
+                    folder_root: Some(self.root.to_string_lossy().into_owned()),
                 });
             }
-        }
-        if is_dir {
-            walk_workspace(
-                root,
-                &path,
-                query_lower,
-                cap,
-                depth + 1,
-                path_prefix,
-                folder_name,
-                folder_root,
-                out,
-            );
         }
     }
 }
@@ -416,7 +426,7 @@ mod tests {
             .any(|f| f.path == "src/a.rs" && f.folder_name.as_deref() == Some("repo-a")));
         assert!(files
             .iter()
-            .any(|f| f.path == "repo-b/pkg/b.ts" && f.folder_name.as_deref() == Some("repo-b")));
+            .any(|f| f.path == "pkg/b.ts" && f.folder_name.as_deref() == Some("repo-b")));
 
         let _ = std::fs::remove_dir_all(&base);
     }

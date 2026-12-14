@@ -13,6 +13,14 @@
 pub mod actor_registry;
 pub mod approval_broker;
 pub mod dispatch;
+
+/// Request identity and authority rechecked after acquiring a session actor.
+pub struct InputFence<'a> {
+    pub message_id: &'a str,
+    pub session_created_at_ms: u64,
+    pub authorized: &'a (dyn Fn() -> bool + Send + Sync),
+}
+
 pub mod durable_inbox;
 pub mod lease_fence;
 pub mod prompt_assembler;
@@ -24,6 +32,7 @@ pub mod subagent_coordinator;
 mod subagent_queries;
 mod subagent_storage;
 pub mod turn_executor;
+mod workspace_model;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

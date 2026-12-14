@@ -27,6 +27,8 @@ pub struct WorkspaceChangeEntry {
     pub folder_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -74,7 +76,9 @@ impl WorkspaceChangesService {
         let mut entries = Vec::new();
         let mut seen_files = std::collections::BTreeSet::<PathBuf>::new();
 
-        for root_canon in roots {
+        for (folder_name, root_canon) in
+            agistack_core::fs_port::workspace::workspace_root_labels(&roots)
+        {
             let top_out = hardened_git(&root_canon)
                 .args(["rev-parse", "--show-toplevel"])
                 .output();
@@ -88,12 +92,6 @@ impl WorkspaceChangesService {
                 _ => continue,
             };
 
-            let folder_name = root_canon
-                .file_name()
-                .and_then(|s| s.to_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("workspace")
-                .to_string();
             let folder_root = root_canon.to_string_lossy().into_owned();
 
             let status_out = hardened_git(&root_canon)
@@ -168,6 +166,7 @@ impl WorkspaceChangesService {
                     diff: truncate_diff(&diff, 32_768),
                     folder_name: Some(folder_name.clone()),
                     folder_root: Some(folder_root.clone()),
+                    revision: None,
                 });
             }
         }
@@ -181,7 +180,7 @@ impl WorkspaceChangesService {
     }
 
     /// Safely revert a workspace-relative file inside an explicit mounted folder
-    /// (or the primary folder when `folder_root` is `None`).
+    /// (or the only folder when `folder_root` is `None`).
     pub fn revert_file_in_folder(
         &self,
         rel_path: &str,
@@ -210,6 +209,11 @@ impl WorkspaceChangesService {
                     )));
                 }
                 target_canon
+            }
+            None if roots.len() > 1 => {
+                return Err(CoreError::Tool(
+                    "folder_root required for multi-folder revert".into(),
+                ))
             }
             None => roots
                 .first()
@@ -660,5 +664,21 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scope_regression_ambiguous_revert_keeps_untracked_files() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a");
+        let b = d.path().join("b");
+        for root in [&a, &b] {
+            std::fs::create_dir(root).unwrap();
+            std::fs::write(root.join("same"), "local").unwrap();
+        }
+        let svc = WorkspaceChangesService::with_roots(vec![a.clone(), b.clone()]);
+        assert!(svc.revert_file("same").is_err());
+        assert!(svc.revert_file_in_folder("same", b.to_str()).unwrap());
+        assert!(a.join("same").exists());
+        assert!(!b.join("same").exists());
     }
 }

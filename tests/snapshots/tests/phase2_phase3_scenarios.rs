@@ -367,7 +367,7 @@ async fn snapshot_12_progressive_skill_md_discovery_load_and_containment() {
     let effects = agistack_runtime::EffectStack::new();
     agistack_harness::event_bridge::mount_tool_host_on_bus(
         &bus,
-        "test.skills",
+        "agistack.skills-rules",
         Arc::new(agistack_harness::SkillTools::new(skills.clone())),
         &effects,
     );

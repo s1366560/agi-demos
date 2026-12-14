@@ -341,12 +341,32 @@ impl ApprovalLedger {
         call_id: &str,
         decision: ApprovalDecision,
     ) -> CoreResult<bool> {
-        let waiter = {
+        self.resolve_waiter_at(session_id, expected_tenant, call_id, decision, None)
+    }
+
+    /// Compare and consume the exact approval shown to the caller under one lock.
+    pub fn resolve_waiter_at(
+        &self,
+        session_id: &str,
+        expected_tenant: Option<&str>,
+        call_id: &str,
+        decision: ApprovalDecision,
+        expected_ms: Option<i64>,
+    ) -> CoreResult<bool> {
+        let delivered = {
             let mut guard = self
                 .inner
                 .write()
                 .map_err(|_| CoreError::Tool("approval ledger lock poisoned".into()))?;
             let key = (session_id.to_string(), call_id.to_string());
+            if expected_ms.is_some_and(|ms| {
+                guard
+                    .pending
+                    .get(&key)
+                    .is_none_or(|p| p.created_at_ms != ms)
+            }) {
+                return Ok(false);
+            }
             if let Some(existing) = guard.waiters.get(&key) {
                 if let Some(exp) = expected_tenant {
                     let target = normalize_tenant_id(exp);
@@ -365,18 +385,19 @@ impl ApprovalLedger {
             };
             guard.pending.remove(&key);
             guard.staged_pending.remove(&key);
-            if matches!(decision, ApprovalDecision::ApproveSession) {
+            let grant_session = matches!(decision, ApprovalDecision::ApproveSession);
+            let delivered = waiter.tx.send(decision).is_ok();
+            if grant_session && delivered {
                 guard
                     .session_grants
                     .entry(session_id.to_string())
                     .or_default()
-                    .insert(waiter.tool_name.clone());
+                    .insert(waiter.tool_name);
             }
-            waiter
+            delivered
         };
-        let _ = waiter.tx.send(decision);
         self.notify_waiter_change();
-        Ok(true)
+        Ok(delivered)
     }
 
     /// Cancel and drop all live waiters, pending items, and staged entries for `session_id`
@@ -671,4 +692,47 @@ pub fn canonical_fingerprint(name: &str, raw_arguments: &str) -> String {
 pub fn canonical_fingerprint_value(name: &str, args: &Value) -> String {
     let norm = serde_jcs::to_string(args).unwrap_or_else(|_| args.to_string());
     format!("{name}:{norm}")
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+    #[test]
+    fn delayed_approval_and_closed_waiter_never_grant_permission() {
+        let ledger = ApprovalLedger::new();
+        let current = PendingApproval {
+            session_id: "s".into(),
+            call_id: "id".into(),
+            tool_name: "write".into(),
+            kind: "tool_approval".into(),
+            reason: String::new(),
+            raw_arguments: "{}".into(),
+            options: vec![],
+            created_at_ms: 91,
+        };
+        ledger.record_pending(current);
+        let rx = ledger.register_waiter("s", "id", "t", "write");
+        assert!(!ledger
+            .resolve_waiter_at(
+                "s",
+                Some("t"),
+                "id",
+                ApprovalDecision::ApproveSession,
+                Some(90)
+            )
+            .unwrap());
+        assert!(ledger.has_waiter("s", "id"));
+        assert!(!ledger.is_granted_and_consume("s", "write", &json!({})));
+        drop(rx);
+        assert!(!ledger
+            .resolve_waiter_at(
+                "s",
+                Some("t"),
+                "id",
+                ApprovalDecision::ApproveSession,
+                Some(91)
+            )
+            .unwrap());
+        assert!(!ledger.is_granted_and_consume("s", "write", &json!({})));
+    }
 }

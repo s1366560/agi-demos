@@ -2,7 +2,7 @@
 //! lock-free monotonic `SessionInbox`, RAII `SlotLockGuard`, and `ActiveTurnGuard`.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -355,6 +355,7 @@ impl Drop for SlotLockGuard {
 pub(crate) struct SessionSlot {
     pub lock: Arc<Mutex<()>>,
     pub active_turn: AtomicBool,
+    pub active_turn_number: AtomicU32,
     pub active_tenant_scoped: AtomicBool,
     pub wakeup_scheduled: AtomicBool,
     pub cancel: Arc<StdMutex<Option<LoopCancellation>>>,
@@ -374,6 +375,7 @@ impl SessionSlot {
         Self {
             lock: Arc::new(Mutex::new(())),
             active_turn: AtomicBool::new(false),
+            active_turn_number: AtomicU32::new(0),
             active_tenant_scoped: AtomicBool::new(false),
             wakeup_scheduled: AtomicBool::new(false),
             cancel: Arc::new(StdMutex::new(None)),
@@ -572,6 +574,7 @@ impl ActiveTurnGuard {
             // Both fields become visible atomically BEFORE `set_turn_running(true)`.
             let mut cg = slot.cancel.lock().unwrap_or_else(|e| e.into_inner());
             let mut active = slot.active_tenant.lock().unwrap_or_else(|e| e.into_inner());
+            slot.active_turn_number.store(0, Ordering::SeqCst);
             *cg = Some(cancel);
             *active = Some(norm_tenant);
         }
@@ -598,6 +601,7 @@ impl ActiveTurnGuard {
                 .active_tenant
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            self.slot.active_turn_number.store(0, Ordering::SeqCst);
             *cg = None;
             *active = None;
         }

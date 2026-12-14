@@ -488,7 +488,7 @@ mod tests {
                         "lease fence rejected for session '{session_id}'"
                     )));
                 }
-                if !entry.expires_at_ms.is_some_and(|exp| exp >= now_ms) {
+                if entry.expires_at_ms.is_none_or(|exp| exp < now_ms) {
                     return Err(CoreError::Storage(format!(
                         "lease expired for session '{session_id}'"
                     )));

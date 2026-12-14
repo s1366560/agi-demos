@@ -44,7 +44,7 @@ impl HarnessRuntime {
     }
 
     pub async fn steer_message(&self, session_id: &str, text: &str) -> CoreResult<()> {
-        self.steer_message_inner(session_id, None, text).await
+        self.steer_message_inner(session_id, None, text, None).await
     }
 
     pub async fn steer_message_for_tenant(
@@ -53,7 +53,18 @@ impl HarnessRuntime {
         expected_tenant: &str,
         text: &str,
     ) -> CoreResult<()> {
-        self.steer_message_inner(session_id, Some(expected_tenant), text)
+        self.steer_message_inner(session_id, Some(expected_tenant), text, None)
+            .await
+    }
+
+    pub async fn steer_operation_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        text: &str,
+        operation: super::InputFence<'_>,
+    ) -> CoreResult<()> {
+        self.steer_message_inner(session_id, Some(expected_tenant), text, Some(operation))
             .await
     }
 
@@ -62,6 +73,7 @@ impl HarnessRuntime {
         session_id: &str,
         expected_tenant: Option<&str>,
         text: &str,
+        operation: Option<super::InputFence<'_>>,
     ) -> CoreResult<()> {
         let (resolved_tenant, session_created_at_ms) = if let Some(exp) = expected_tenant {
             let hdr = self.verify_session_tenant(session_id, exp).await?;
@@ -94,9 +106,17 @@ impl HarnessRuntime {
             )));
         }
 
+        if let Some(fence) = &operation {
+            if session_created_at_ms != Some(fence.session_created_at_ms) || !(fence.authorized)() {
+                return Err(CoreError::Storage("stale agent operation".into()));
+            }
+        }
         let state_rx = slot.inbox_state_tx.subscribe();
         let queued = QueuedInput {
-            message_id: format!("steer-{}", Uuid::new_v4()),
+            message_id: operation.map_or_else(
+                || format!("steer-{}", Uuid::new_v4()),
+                |f| f.message_id.to_owned(),
+            ),
             content: vec![ContentBlock::Text {
                 text: text.to_string(),
             }],
@@ -559,6 +579,7 @@ impl HarnessRuntime {
                     session_id,
                     expected_tenant,
                     prompt: "",
+                    operation: None,
                     enqueue_user_prompt: false,
                     preset_id: None,
                     attachment_ids: &[],

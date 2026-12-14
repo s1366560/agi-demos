@@ -136,7 +136,15 @@ impl TerminalManager {
     }
 
     pub fn set_workspace_roots(&self, workspace_roots: Vec<PathBuf>) {
-        self.workspace_roots.replace(workspace_roots);
+        self.workspace_roots.replace(workspace_roots.clone());
+        for terminal in self.list() {
+            if !workspace_roots
+                .iter()
+                .any(|root| std::path::Path::new(&terminal.cwd).starts_with(root))
+            {
+                self.close(&terminal.terminal_id);
+            }
+        }
     }
 
     pub fn workspace_root(&self) -> PathBuf {

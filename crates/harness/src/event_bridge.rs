@@ -206,6 +206,21 @@ impl ToolHost for EventBusToolHost {
         self.tools.get(name).map(|t| t.definition.clone())
     }
 
+    // An untrusted catalog or an MCP readOnlyHint cannot establish this.
+    // Only local reads routed to the specified provider qualify.
+    fn guarantees_read_only(&self, name: &str) -> bool {
+        let owner = match name {
+            "read" | "list" | "glob" | "grep" => "agistack.tools-workspace",
+            crate::skills::LOAD_SKILL_TOOL | crate::skills::READ_SKILL_RESOURCE_TOOL => {
+                "agistack.skills-rules"
+            }
+            _ => return false,
+        };
+        self.tools
+            .get(name)
+            .is_some_and(|t| t.plugin_id == owner && t.read_only)
+    }
+
     fn tool_risk(&self, name: &str) -> ToolRiskMetadata {
         self.tools
             .get(name)
@@ -302,7 +317,11 @@ impl ToolHost for EventBusToolHost {
                     "TOOL_CANCELLED: '{tool}' cancelled while awaiting EventBus response"
                 )));
             }
-            res = self.bus.request(env) => {
+            res = async {
+                if self.guarantees_read_only(tool) {
+                    self.bus.request_to(&self.tools[tool].plugin_id, env).await
+                } else { self.bus.request(env).await }
+            } => {
                 res.map_err(|e| CoreError::Tool(e.to_string()))?
             }
         };
@@ -519,13 +538,32 @@ pub async fn collect_event_bus_prompt_sections(
     turn: u32,
     step: u32,
 ) -> Vec<String> {
-    let payload = json!({
+    collect_scoped_prompt_sections(bus, session_id, principal, phase, turn, step, (None, None))
+        .await
+}
+
+pub async fn collect_scoped_prompt_sections(
+    bus: &HostEventBus,
+    session_id: &str,
+    principal: &PrincipalContext,
+    phase: &str,
+    turn: u32,
+    step: u32,
+    (root, digest): (Option<&str>, Option<&str>),
+) -> Vec<String> {
+    let mut payload = json!({
         "session_id": session_id,
         "phase": phase,
         "turn": turn,
         "step": step,
         "sections": [],
     });
+    if let Some(path) = root {
+        payload["workspace_root"] = json!(path);
+    }
+    if let Some(digest) = digest {
+        payload["workspace_snapshot"] = json!(digest);
+    }
     let res = bus
         .run_intercept(
             EventEnvelope::new(
@@ -561,6 +599,29 @@ pub fn register_tool_host_on_event_bus(
     mutating_tools: &[&str],
     elevated_tools: &[&str],
 ) -> agistack_runtime::RuntimeResult<()> {
+    register_scoped_tool_host(
+        host,
+        tool_host.clone(),
+        read_only_tools,
+        mutating_tools,
+        elevated_tools,
+        move |_| Ok(tool_host.clone()),
+    )
+}
+
+/// Bind dispatch to a caller-specific tool host while retaining shared definitions.
+pub fn register_scoped_tool_host(
+    host: &agistack_runtime::ScopedHostApi,
+    tool_host: Arc<dyn ToolHost>,
+    read_only_tools: &[&str],
+    mutating_tools: &[&str],
+    elevated_tools: &[&str],
+    select: impl Fn(&EventEnvelope) -> agistack_runtime::RuntimeResult<Arc<dyn ToolHost>>
+        + Send
+        + Sync
+        + 'static,
+) -> agistack_runtime::RuntimeResult<()> {
+    let select = Arc::new(select);
     let plugin_id = host.plugin_id().to_string();
     let defs = tool_host.tool_definitions().unwrap_or_default();
     if defs.is_empty() {
@@ -614,13 +675,14 @@ pub fn register_tool_host_on_event_bus(
 
     for def in defs {
         let name = def.name.clone();
-        let th = Arc::clone(&tool_host);
+        let select = Arc::clone(&select);
         host.events_handle(
             tool_invoke_topic(&name),
             Arc::new(move |env| {
-                let th_inner = Arc::clone(&th);
+                let select = Arc::clone(&select);
                 let tname = name.clone();
                 Box::pin(async move {
+                    let th_inner = select(&env)?;
                     let args = env
                         .payload
                         .get("arguments")

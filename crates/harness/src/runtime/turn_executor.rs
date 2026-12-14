@@ -47,6 +47,7 @@ pub(crate) struct TurnInput<'a> {
     pub session_id: &'a str,
     pub expected_tenant: Option<&'a str>,
     pub prompt: &'a str,
+    pub operation: Option<super::InputFence<'a>>,
     pub enqueue_user_prompt: bool,
     pub preset_id: Option<&'a str>,
     pub attachment_ids: &'a [String],
@@ -87,6 +88,7 @@ impl HarnessRuntime {
             session_id,
             expected_tenant,
             prompt,
+            operation,
             enqueue_user_prompt,
             preset_id,
             attachment_ids,
@@ -144,9 +146,7 @@ impl HarnessRuntime {
         let workspace_snapshot = (pinned.is_none() && !roots.is_empty())
             .then(|| workspace_snapshot_digest(&roots)).transpose()?;
         self.fs_observations.set_session_superadmin(session_id, tool_principal.is_platform_superadmin());
-        if !roots.is_empty() {
-            self.fs_observations.set_session_workspaces(session_id, roots);
-        }
+        self.fs_observations.set_session_workspaces(session_id, roots);
 
         self.close_stale_compaction_if_open(
             &mut session,
@@ -208,7 +208,10 @@ impl HarnessRuntime {
                 &mut session,
                 InboxTarget::NextTurn,
                 QueuedInput {
-                    message_id: format!("msg-{}", Uuid::new_v4()),
+                    message_id: operation.map_or_else(
+                        || format!("msg-{}", Uuid::new_v4()),
+                        |f| f.message_id.to_owned(),
+                    ),
                     content: user_blocks,
                     source,
                 },
@@ -226,6 +229,7 @@ impl HarnessRuntime {
             .unwrap_or(0)
             + 1;
 
+        slot.active_turn_number.store(turn, Ordering::SeqCst);
         let spawner: Option<Arc<dyn SubagentRunnerPort>> = if self.event_bus.is_some() {
             None
         } else {
@@ -283,7 +287,7 @@ impl HarnessRuntime {
             .resolve_tool_step(&session, turn, 1)
             .await?;
 
-        let current_model = self.active_model();
+        let current_model = super::workspace_model::WorkspaceModel::for_turn(self.active_model(), &tool_step_provider, &session);
         let (current_provider, current_default_model) = self.current_provider_model();
         let current_supervisor = self.supervisor.get().as_ref().clone();
         let current_use_llm_compaction = *self.use_llm_compaction.get();

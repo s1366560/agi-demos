@@ -245,6 +245,21 @@ impl HarnessRuntime {
             .and_then(|g| g.first().cloned())
     }
 
+    /// Return the explicit session binding only. None means ordered dynamic roots.
+    pub async fn pinned_workspace_root(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+    ) -> CoreResult<Option<String>> {
+        let header = self
+            .verify_session_tenant(session_id, expected_tenant)
+            .await?;
+        let log = self.load_session(session_id).await?;
+        Ok(log
+            .fold_workspace_root(header.workspace_root.as_deref())
+            .map(str::to_string))
+    }
+
     /// Compute the effective workspace root for `session_id`:
     /// latest durable `WorkspaceRootChanged` > `SessionHeader.workspace_root` > dynamic `default_workspace_root`.
     pub async fn effective_workspace_root(&self, session_id: &str) -> CoreResult<Option<String>> {
@@ -267,6 +282,15 @@ impl HarnessRuntime {
         self.switch_workspace_roots(new_root, &[])
     }
 
+    /// Provider loss must revoke the previous dynamic roots before any subsequent turn.
+    pub fn clear_workspace_roots(&self) {
+        if let Ok(mut guard) = self.default_workspace_roots.write() {
+            guard.clear();
+            self.fs_observations.set_default_workspace(None);
+            self.fs_observations.invalidate_workspace_observations();
+        }
+    }
+
     /// Replace the primary and additional host-authorized roots atomically.
     /// Active turns keep their original ordered snapshot.
     pub fn switch_workspace_roots(
@@ -277,6 +301,9 @@ impl HarnessRuntime {
         let mut roots = vec![new_root.to_path_buf()];
         roots.extend_from_slice(additional);
         if let Ok(mut guard) = self.default_workspace_roots.write() {
+            if *guard != roots {
+                self.fs_observations.invalidate_workspace_observations();
+            }
             *guard = roots;
         }
         self.fs_observations
