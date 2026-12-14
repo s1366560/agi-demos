@@ -24,7 +24,7 @@ use crate::plugins::llm_catalog_routes::{
     register_llm_routes, LlmRouteDeps, ACTIVE_BINDING_STORAGE_KEY,
 };
 use crate::plugins::llm_secrets::{
-    build_model_from_settings_via_host, provider_secret_key, HostModelBuildContext,
+    build_model_from_settings_via_host, provider_secret_key, HostModelBuildContext, RouterModel,
     LLM_SECRET_TENANT,
 };
 use crate::plugins::model_handle::BoundModelHandle;
@@ -67,11 +67,13 @@ impl LlmRouterPlugin {
         m.description =
             "Configure any models.dev provider with just an API key, plus Ollama, custom gateways, and Agent-First AutoBroker."
                 .into();
+        m.events.metadata_only_topics = vec!["llm.*".into(), "tools.*".into()];
         m.category = "models".into();
         m.provides = vec!["capability:llm".into()];
         m.permissions.required = vec![
             format!("event:publish:{TOPIC_LLM_REBIND}"),
             "llm:bind".into(),
+            "llm:use".into(),
             "route:register:/status".into(),
             "route:register:/test".into(),
             "route:register:/catalog".into(),
@@ -187,6 +189,7 @@ impl LlmRouterPlugin {
                 response_schema: None,
             },
         ];
+        super::llm_network::declare(&mut m);
         m.ui.settings_view = Some(PluginUiViewSpec {
             id: "models-config".into(),
             title: "Models & Providers".into(),
@@ -259,6 +262,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
         let committed_gen = Arc::new(AtomicU64::new(1));
         let rebind_commit_lock = Arc::new(Mutex::new(()));
 
+        let network = super::llm_network::NetworkSettings::load(host).await;
         let initial_settings = host.settings_get();
         if let Some(url) = initial_settings.get("catalog_url").and_then(Value::as_str) {
             if !url.trim().is_empty() {
@@ -297,27 +301,33 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
         let boot_api_key = boot_cfg.get("api_key").and_then(Value::as_str);
 
         let catalog = self.models_registry.snapshot();
-        let (p, m, port, intel) = build_model_from_settings_via_host(
+        let RouterModel {
+            selection: (p, m, port, intel),
+            endpoint,
+        } = build_model_from_settings_via_host(
             boot_provider,
             boot_model,
             Some(boot_base),
             boot_api_key,
             HostModelBuildContext {
                 host,
+                network: &network.policy,
                 image_resolver: self.image_resolver.clone(),
                 catalog: &catalog,
                 allow_loopback,
             },
         )
         .await
-        .unwrap_or_else(|_| {
-            (
+        .unwrap_or_else(|_| RouterModel {
+            selection: (
                 "local".into(),
                 "echo".into(),
                 Arc::new(LocalEchoModel),
                 false,
-            )
+            ),
+            endpoint: String::new(),
         });
+        let bound_endpoint = Arc::new(RwLock::new(endpoint));
 
         let context_limit = catalog
             .provider(&p)
@@ -400,6 +410,8 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
         let resolver = self.image_resolver.clone();
         let host_for_cb = host.clone();
 
+        let network_cb = network.policy.clone();
+        let bound_cb = bound_endpoint.clone();
         host.on_settings_change(move |val| {
             if let Some(url) = val.get("catalog_url").and_then(Value::as_str) {
                 if !url.trim().is_empty() {
@@ -455,6 +467,8 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             let reg = Arc::clone(&registry_cb);
             let res = resolver.clone();
             let h = host_for_cb.clone();
+            let policy = network_cb.clone();
+            let bound_async = bound_cb.clone();
             let meta_async = Arc::clone(&meta_cb);
             let base_async = Arc::clone(&active_base_cb);
             let rebind_gen_async = Arc::clone(&rebind_gen_cb);
@@ -465,13 +479,17 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                     return;
                 }
                 let catalog = reg.snapshot();
-                let Ok((p, m, port, intel)) = build_model_from_settings_via_host(
+                let Ok(RouterModel {
+                    selection: (p, m, port, intel),
+                    endpoint,
+                }) = build_model_from_settings_via_host(
                     &provider,
                     &model,
                     base_url.as_deref(),
                     fresh_key.as_deref(),
                     HostModelBuildContext {
                         host: &h,
+                        network: &policy,
                         image_resolver: res,
                         catalog: &catalog,
                         allow_loopback,
@@ -528,6 +546,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                         if let Ok(mut g) = base_async.write() {
                             *g = base_url.unwrap_or_default();
                         }
+                        *bound_async.write().unwrap_or_else(|e| e.into_inner()) = endpoint;
                         committed_gen_async.store(my_gen, Ordering::Release);
                         true
                     } else {
@@ -552,20 +571,20 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
         });
 
         let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
-        register_llm_routes(
-            host,
-            LlmRouteDeps {
-                active_meta,
-                active_base_url,
-                rebind_gen,
-                committed_gen,
-                rebind_commit_lock,
-                registry: Arc::clone(&self.models_registry),
-                image_resolver: self.image_resolver.clone(),
-                allow_loopback,
-            },
-            is_cloud,
-        )?;
+        let deps = LlmRouteDeps {
+            network,
+            bound_endpoint,
+            active_meta,
+            active_base_url,
+            rebind_gen,
+            committed_gen,
+            rebind_commit_lock,
+            registry: Arc::clone(&self.models_registry),
+            image_resolver: self.image_resolver.clone(),
+            allow_loopback,
+        };
+        super::llm_network::register(host, &deps)?;
+        register_llm_routes(host, deps, is_cloud)?;
 
         Ok(())
     }

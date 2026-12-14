@@ -20,6 +20,7 @@ pub mod llm_and_tools;
 pub mod llm_catalog_config_routes;
 pub mod llm_catalog_dto;
 pub mod llm_catalog_routes;
+mod llm_network;
 pub mod llm_secrets;
 pub mod mcp_plugin;
 mod memory_graph_tools;

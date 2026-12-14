@@ -208,6 +208,10 @@ pub struct TestLlmRequest {
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct TestLlmResponse {
     pub ok: bool,
+    // Only a live, nonempty model list verifies the remote list endpoint.
+    #[serde(default)]
+    #[ts(optional)]
+    pub connection_verified: Option<bool>,
     pub provider: String,
     pub model: String,
     #[ts(type = "number")]

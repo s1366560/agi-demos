@@ -24,6 +24,25 @@ async fn call_plugin_route(
     query: BTreeMap<String, String>,
     body: Option<Value>,
 ) -> (u16, Value) {
+    as_user(
+        kernel,
+        method,
+        path,
+        query,
+        body,
+        PrincipalContext::system(),
+    )
+    .await
+}
+
+async fn as_user(
+    kernel: &HostKernel,
+    method: &str,
+    path: &str,
+    query: BTreeMap<String, String>,
+    body: Option<Value>,
+    principal: PrincipalContext,
+) -> (u16, Value) {
     let matched = kernel
         .routes()
         .match_route(LLM_PLUGIN_ID, method, path)
@@ -40,7 +59,7 @@ async fn call_plugin_route(
         query,
         headers: BTreeMap::new(),
         body: bytes,
-        principal: PrincipalContext::system(),
+        principal,
         trace_id: "test-trace".to_string(),
     };
     let resp = (matched.handler)(req).await;
@@ -332,6 +351,7 @@ async fn openai_responses_configure_status_and_test_roundtrip_on_desktop() {
     assert_eq!(st, 200);
     assert_eq!(raw_test["ok"], json!(true), "test failed: {raw_test}");
     assert_eq!(raw_test["provider"], "openai_responses");
+    assert_eq!(raw_test["connection_verified"], true);
 
     let (st, raw_cfg) = call_plugin_route(
         &kernel,
@@ -364,3 +384,107 @@ async fn openai_responses_configure_status_and_test_roundtrip_on_desktop() {
     kernel.dispose().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn model_network_routes_only_use_configured_endpoints() {
+    let kernel = HostKernel::new("desktop");
+    let registry = Arc::new(ModelsDevRegistry::new(None, None).with_allow_loopback(true));
+    let router = crate::plugins::llm_and_tools::LlmRouterPlugin::new(
+        registry,
+        None,
+        "openai_compatible".into(),
+        "fixture".into(),
+        "http://127.0.0.1:47912/v1".into(),
+    );
+    kernel
+        .mount_plugin(Arc::new(router), None, None)
+        .await
+        .unwrap();
+    let local = PrincipalContext::local_desktop();
+    let path = "/network-policy";
+    let (status, state) = as_user(&kernel, "GET", path, BTreeMap::new(), None, local.clone()).await;
+    assert_eq!(status, 200);
+    assert_eq!(state["can_manage"], true);
+    assert_eq!(state["revision"], 0);
+    let selected = state["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["active"] == true)
+        .unwrap();
+    assert_eq!(selected["host"], "127.0.0.1");
+    assert!(!state.to_string().contains("/v1"));
+    let id = &selected["id"];
+    let check = "/network-policy/check";
+    let (status, dns) = as_user(
+        &kernel,
+        "POST",
+        check,
+        BTreeMap::new(),
+        Some(json!({"endpoint_id":id,"kind":"dns"})),
+        local.clone(),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(dns["status"], "local");
+    for body in [
+        json!({"endpoint_id":id,"kind":"probe","base_url":"https://example.com"}),
+        json!({"endpoint_id":id,"kind":"probe","api_key":"arbitrary"}),
+        json!({"endpoint_id":id,"kind":"unknown"}),
+    ] {
+        assert_eq!(
+            as_user(
+                &kernel,
+                "POST",
+                check,
+                BTreeMap::new(),
+                Some(body),
+                local.clone()
+            )
+            .await
+            .0,
+            400
+        );
+    }
+    for (revision, confirmed, expected) in [(99, true, 409), (0, false, 400), (0, true, 422)] {
+        let body =
+            json!({"endpoint_id":id,"enabled":true,"confirmed":confirmed,"revision":revision});
+        let (status, _) = as_user(
+            &kernel,
+            "PUT",
+            path,
+            BTreeMap::new(),
+            Some(body),
+            local.clone(),
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+    let mut member = local;
+    member.auth_method = "jwt".into();
+    member.role = "member".into();
+    member.permissions.clear();
+    let (_, restricted) =
+        as_user(&kernel, "GET", path, BTreeMap::new(), None, member.clone()).await;
+    assert_eq!(restricted["can_manage"], false);
+    assert_eq!(restricted["endpoints"], json!([]));
+    for (method, target) in [("PUT", path), ("POST", check)] {
+        assert_eq!(
+            as_user(
+                &kernel,
+                method,
+                target,
+                BTreeMap::new(),
+                None,
+                member.clone()
+            )
+            .await
+            .0,
+            403
+        );
+    }
+    kernel.dispose().await;
+}
+
+#[path = "llm_network_tests.rs"]
+mod network_policy;

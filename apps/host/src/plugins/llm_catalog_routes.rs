@@ -40,11 +40,14 @@ pub(crate) fn require_cloud_superadmin(
 /// Extract the exact HTTP status code from a classified `CoreError::Llm` provider error
 /// (`PROVIDER_FAILURE: HTTP <status> ...`) so arbitrary upstream response bodies can never
 /// spoof a `404` or `405` missing-`/models` verdict.
-fn probe_error_http_status(err: &agistack_core::ports::CoreError) -> Option<u16> {
+pub(super) fn probe_error_http_status(err: &agistack_core::ports::CoreError) -> Option<u16> {
     let agistack_core::ports::CoreError::Llm(msg) = err else {
         return None;
     };
-    let rest = msg.strip_prefix("PROVIDER_FAILURE: HTTP ")?;
+    let rest = msg
+        .strip_prefix("PROVIDER_FAILURE: HTTP ")
+        .or_else(|| msg.strip_prefix("AUTH_ERROR: HTTP "))
+        .or_else(|| msg.strip_prefix("RATE_LIMITED: HTTP "))?;
     let digits = rest.split_whitespace().next()?;
     digits.parse::<u16>().ok()
 }
@@ -99,6 +102,7 @@ pub fn register_llm_routes(
                             body.base_url.as_deref(),
                             body.api_key.as_deref(),
                             HostModelBuildContext {
+                                network: &d_c.network.policy,
                                 host: &h,
                                 image_resolver: d_c.image_resolver.clone(),
                                 catalog: &catalog,
@@ -107,7 +111,8 @@ pub fn register_llm_routes(
                         )
                         .await;
                         return match res {
-                            Ok((p, m, _, _)) => PluginHttpResponse::ok_json(&TestLlmResponse {
+                            Ok(super::llm_secrets::RouterModel { selection: (p, m, _, _), .. }) => PluginHttpResponse::ok_json(&TestLlmResponse {
+                                connection_verified: Some(false),
                                 ok: true,
                                 provider: p.clone(),
                                 model: m.clone(),
@@ -116,6 +121,7 @@ pub fn register_llm_routes(
                                 available_models: Vec::new(),
                             }),
                             Err(e) => PluginHttpResponse::ok_json(&TestLlmResponse {
+                                connection_verified: Some(false),
                                 ok: false,
                                 provider: provider_norm,
                                 model: model_str.to_string(),
@@ -140,6 +146,7 @@ pub fn register_llm_routes(
                         Ok(v) => v,
                         Err(e) => {
                             return PluginHttpResponse::ok_json(&TestLlmResponse {
+                                connection_verified: Some(false),
                                 ok: false,
                                 provider: provider_norm,
                                 model: model_str.to_string(),
@@ -169,41 +176,44 @@ pub fn register_llm_routes(
                         })
                         .unwrap_or_default();
 
+                    let cfg = super::llm_network::bind_known_probe(&h, &d_c, &prov_id, cfg).await;
                     match probe_provider_models(&cfg).await {
-                        Ok(mut live_models) => {
-                            if live_models.is_empty() {
-                                live_models = catalog_models;
-                            }
+                        Ok(live_models) => {
+                            let verified = !live_models.is_empty();
                             let count = live_models.len();
                             PluginHttpResponse::ok_json(&TestLlmResponse {
+                                connection_verified: Some(verified),
                                 ok: true,
                                 provider: prov_id.clone(),
                                 model: model_id.clone(),
                                 latency_ms: started.elapsed().as_millis() as u64,
-                                message: format!(
-                                    "Connected to '{prov_id}' ({model_id}); discovered {count} models."
-                                ),
-                                available_models: live_models,
+                                message: if verified {
+                                    format!("Connected to '{prov_id}' ({model_id}), discovered {count} models.")
+                                } else {
+                                    "No live models returned. Connection unverified.".to_string()
+                                },
+                                available_models: if verified { live_models } else { catalog_models },
                             })
                         }
                         Err(err) => {
                             let err_text = err.to_string();
-                            let is_ssrf = err_text.contains("SSRF_DENIED");
                             let missing_models_route =
                                 matches!(probe_error_http_status(&err), Some(404 | 405));
-                            if !is_ssrf && missing_models_route && !catalog_models.is_empty() {
+                            if missing_models_route && !catalog_models.is_empty() {
                                 PluginHttpResponse::ok_json(&TestLlmResponse {
+                                    connection_verified: Some(false),
                                     ok: true,
                                     provider: prov_id.clone(),
                                     model: model_id.clone(),
                                     latency_ms: started.elapsed().as_millis() as u64,
                                     message: format!(
-                                        "Endpoint '{prov_id}' ({model_id}) configured cleanly (catalog metadata used; /models not exposed)."
+                                        "Endpoint '{prov_id}' ({model_id}) does not expose /models. Catalog only, connection unverified."
                                     ),
                                     available_models: catalog_models,
                                 })
                             } else {
                                 PluginHttpResponse::ok_json(&TestLlmResponse {
+                                    connection_verified: Some(false),
                                     ok: false,
                                     provider: prov_id,
                                     model: model_id,

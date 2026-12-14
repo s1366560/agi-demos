@@ -77,13 +77,14 @@ pub fn register_llm_config_routes(
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
 
-                    let (resolved_provider, resolved_model, port, intel) =
+                    let super::llm_secrets::RouterModel { selection:(resolved_provider, resolved_model, port, intel), endpoint } =
                         match build_model_from_settings_via_host(
                             &canonical,
                             model_override,
                             base_override,
                             fresh_key,
                             HostModelBuildContext {
+                                network: &d_c.network.policy,
                                 host: &h,
                                 image_resolver: d_c.image_resolver.clone(),
                                 catalog: &catalog,
@@ -170,6 +171,7 @@ pub fn register_llm_config_routes(
                             if let Ok(mut g) = d_c.active_base_url.write() {
                                 *g = base_override.unwrap_or("").to_string();
                             }
+                            *d_c.bound_endpoint.write().unwrap_or_else(|e|e.into_inner())=endpoint;
                             d_c.committed_gen.store(next_gen, Ordering::Release);
                             next_gen
                         };

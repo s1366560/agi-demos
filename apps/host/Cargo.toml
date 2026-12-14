@@ -11,10 +11,12 @@ name = "agistack-host"
 path = "src/main.rs"
 
 [dependencies]
+sha2.workspace = true
 agistack-api = { path = "../../crates/api" }
 agistack-contracts = { path = "../../crates/contracts", features = ["core-conversions"] }
 agistack-core = { path = "../../crates/core" }
 agistack-harness = { path = "../../crates/harness" }
+agistack-net-guard = { path = "../../crates/net-guard" }
 agistack-llm = { path = "../../crates/llm" }
 agistack-lsp = { path = "../../crates/lsp" }
 agistack-mcp = { path = "../../crates/mcp" }

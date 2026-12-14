@@ -421,6 +421,7 @@ async fn llm_test_does_not_misclassify_302_redirect_with_not_found_body_as_ok() 
     )
     .await;
     assert_eq!(nf_st, 200);
+    assert_eq!(nf_body["connection_verified"], false);
     assert_eq!(
         nf_body["ok"],
         json!(true),
