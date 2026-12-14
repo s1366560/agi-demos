@@ -393,11 +393,7 @@ async fn m3a_dependency_graph_cascade_ws_routes_and_legacy_vault_migration() {
         None,
         None,
     )));
-    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(
-        ws.clone(),
-        vec![],
-        Default::default(),
-    )));
+    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(ws.clone())));
     pm.register_native_plugin(Arc::new(BrowserAdapterFactory));
 
     // MemoryGraph has optional agent-runtime dependency -> activates cleanly without agent-runtime!

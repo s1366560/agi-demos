@@ -2,4 +2,4 @@
 import type { WorkspaceFolderDto } from "./WorkspaceFolderDto";
 import type { WorkspaceProfileDto } from "./WorkspaceProfileDto";
 
-export type SwitchWorkspaceResponse = { current_root: string, folders: Array<WorkspaceFolderDto>, recent_workspaces: Array<string>, workspaces: Array<WorkspaceProfileDto>, skills_count: number, workflows_count: number, rules_count: number, lsp_active: boolean, lsp_language: string | null, };
+export type SwitchWorkspaceResponse = { workspace_id?: string, revision?: number, current_root: string, folders: Array<WorkspaceFolderDto>, recent_workspaces: Array<string>, workspaces: Array<WorkspaceProfileDto>, skills_count: number, workflows_count: number, rules_count: number, lsp_active: boolean, lsp_language: string | null, };

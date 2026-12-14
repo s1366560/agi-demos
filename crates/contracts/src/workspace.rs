@@ -6,6 +6,9 @@ use ts_rs::TS;
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct DirectoryEntryDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folder_root: Option<String>,
     pub name: String,
     pub path: String,
     pub is_dir: bool,
@@ -36,6 +39,16 @@ pub struct DirectoryListResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct CreateDirectoryRequest {
+    // Desktop picker only, for a new workspace outside existing mounts.
+    #[serde(default)]
+    #[ts(optional)]
+    pub picker: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub revision: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub folder_root: Option<String>,
     pub parent: String,
     pub name: String,
 }
@@ -54,6 +67,9 @@ pub struct WorkspaceFolderDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct WorkspaceProfileDto {
+    #[serde(default)]
+    #[ts(optional)]
+    pub workspace_id: Option<String>,
     pub primary_root: String,
     pub name: String,
     #[serde(default)]
@@ -63,6 +79,12 @@ pub struct WorkspaceProfileDto {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct WorkspaceInfoDto {
+    #[serde(default)]
+    #[ts(optional)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub revision: Option<u32>,
     pub current_root: String,
     #[serde(default)]
     pub folders: Vec<WorkspaceFolderDto>,
@@ -75,6 +97,9 @@ pub struct WorkspaceInfoDto {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct SwitchWorkspaceRequest {
+    #[serde(default)]
+    #[ts(optional)]
+    pub revision: Option<u32>,
     pub path: String,
     #[serde(default)]
     #[ts(optional)]
@@ -84,6 +109,12 @@ pub struct SwitchWorkspaceRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct SwitchWorkspaceResponse {
+    #[serde(default)]
+    #[ts(optional)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub revision: Option<u32>,
     pub current_root: String,
     #[serde(default)]
     pub folders: Vec<WorkspaceFolderDto>,
@@ -101,6 +132,9 @@ pub struct SwitchWorkspaceResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct AddWorkspaceFolderRequest {
+    #[serde(default)]
+    #[ts(optional)]
+    pub revision: Option<u32>,
     pub path: String,
     #[serde(default)]
     #[ts(optional)]
@@ -113,6 +147,9 @@ pub struct AddWorkspaceFolderRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct UpdateWorkspaceFoldersRequest {
+    #[serde(default)]
+    #[ts(optional)]
+    pub revision: Option<u32>,
     pub folders: Vec<String>,
     #[serde(default)]
     #[ts(optional)]
@@ -137,6 +174,9 @@ pub struct WorkspaceFileEntryDto {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct WorkspaceChangeDto {
+    #[serde(default)]
+    #[ts(optional)]
+    pub revision: Option<u32>,
     pub path: String,
     pub status: String,
     pub added_lines: usize,
@@ -153,6 +193,9 @@ pub struct WorkspaceChangeDto {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct RevertFileRequest {
+    #[serde(default)]
+    #[ts(optional)]
+    pub revision: Option<u32>,
     pub path: String,
     #[serde(default)]
     #[ts(optional)]
@@ -198,6 +241,12 @@ pub struct WorktreeDto {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct CreateWorktreeRequest {
+    #[serde(default)]
+    #[ts(optional)]
+    pub revision: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub folder_root: Option<String>,
     pub branch: String,
     #[serde(default, alias = "path")]
     pub dir_name: String,

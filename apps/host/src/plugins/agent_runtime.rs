@@ -393,6 +393,7 @@ impl AgentRuntimePlugin {
             view_id: Some(format!("{AGENT_RUNTIME_PLUGIN_ID}:chat")),
             event_topic: None,
         });
+        super::workspace_sync::declare(&mut m);
         m
     }
 }
@@ -611,22 +612,15 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                 }),
             )?;
         }
-        {
-            let harness = Arc::clone(&self.harness);
-            host.events_subscribe(
-                TOPIC_WORKSPACE_SWITCHED,
-                "*",
-                Arc::new(move |env| {
-                    let h = Arc::clone(&harness);
-                    Box::pin(async move {
-                        let roots = super::dev_workspace_registry::event_roots(&env);
-                        if let Some((primary, extra)) = roots.split_first() {
-                            h.switch_workspace_roots(primary, extra);
-                        }
-                    })
-                }),
-            )?;
-        }
+        let harness = Arc::clone(&self.harness);
+        super::workspace_sync::bind(host, move |roots, _| {
+            if let Some((primary, extra)) = roots.split_first() {
+                harness.switch_workspace_roots(primary, extra);
+            } else {
+                harness.clear_workspace_roots();
+            }
+        })
+        .await?;
 
         // 4. Register EventBus Request/Reply handlers (`agent.*`).
         self.register_event_handlers(host)?;

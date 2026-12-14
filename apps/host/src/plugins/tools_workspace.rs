@@ -100,6 +100,7 @@ impl WorkspaceToolsPlugin {
         );
         m.description =
             "Confined read/write/edit/list/glob/grep/patch/bash/worktree/web_fetch tools.".into();
+        m.events.metadata_only_topics = vec!["tools.*".into()];
         m.category = "developer-tools".into();
         m.provides = vec!["capability:workspace-tools".into()];
         m.dependencies = vec![PluginDependencySpec {
@@ -163,7 +164,13 @@ impl WorkspaceToolsPlugin {
             "timeout_ms": timeout_ms,
             "docker_image": docker_image,
         });
+        super::workspace_sync::declare(&mut m);
         m
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_tools(&self) -> Arc<BuiltinToolsHost> {
+        self.tools.clone()
     }
 }
 
@@ -191,7 +198,7 @@ fn validate_snapshot(roots: Vec<PathBuf>) -> RuntimeResult<Vec<PathBuf>> {
 
 /// A default turn may only use its original, still-mounted ordered roots.
 /// Explicit sessions receive one validated root even when it is also primary.
-fn resolve_call_roots(
+pub(super) fn resolve_call_roots(
     env: &agistack_runtime::EventEnvelope,
     available: Vec<PathBuf>,
     is_cloud: bool,
@@ -468,22 +475,8 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
             });
         }
 
-        {
-            let bt = Arc::clone(&self.tools);
-            host.events_subscribe(
-                TOPIC_WORKSPACE_SWITCHED,
-                "*",
-                Arc::new(move |env| {
-                    let tools_c = Arc::clone(&bt);
-                    Box::pin(async move {
-                        let roots = super::dev_workspace_registry::event_roots(&env);
-                        if !roots.is_empty() {
-                            tools_c.set_workspace_roots(roots);
-                        }
-                    })
-                }),
-            )?;
-        }
+        let bt = Arc::clone(&self.tools);
+        super::workspace_sync::bind(host, move |roots, _| bt.set_workspace_roots(roots)).await?;
 
         {
             let bt = Arc::clone(&self.tools);
@@ -532,7 +525,7 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
 }
 
 pub struct WorkspaceToolsFactory {
-    workspace_roots: Vec<PathBuf>,
+    startup_root: PathBuf,
     initial_backend: String,
     initial_sandbox_mode: SandboxMode,
     initial_allow_network: bool,
@@ -558,7 +551,7 @@ impl WorkspaceToolsFactory {
             initial_docker_image
         };
         Self {
-            workspace_roots: vec![workspace_root],
+            startup_root: workspace_root,
             initial_backend,
             initial_sandbox_mode,
             initial_allow_network,
@@ -567,13 +560,6 @@ impl WorkspaceToolsFactory {
             enforce_docker: false,
             docker_hardening: DockerHardeningPolicy::default(),
         }
-    }
-
-    pub fn with_workspace_roots(mut self, roots: Vec<PathBuf>) -> Self {
-        if !roots.is_empty() {
-            self.workspace_roots = roots;
-        }
-        self
     }
 
     pub fn with_enforce_docker(mut self, enforce_docker: bool) -> Self {
@@ -604,7 +590,7 @@ impl PluginFactory for WorkspaceToolsFactory {
 
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         let plugin = WorkspaceToolsPlugin::from_config(
-            self.workspace_roots[0].clone(),
+            self.startup_root.clone(),
             self.initial_backend.clone(),
             self.initial_sandbox_mode,
             self.initial_allow_network,
@@ -613,9 +599,6 @@ impl PluginFactory for WorkspaceToolsFactory {
         )
         .with_enforce_docker(self.enforce_docker)
         .with_docker_hardening(self.docker_hardening.clone());
-        plugin
-            .tools
-            .set_workspace_roots(self.workspace_roots.clone());
         Arc::new(plugin)
     }
 }

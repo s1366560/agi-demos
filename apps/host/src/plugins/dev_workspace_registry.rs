@@ -16,6 +16,8 @@ const MAX_RECENT_WORKSPACES: usize = 12;
 
 #[derive(Debug, Clone)]
 pub(super) struct WorkspaceRegistryState {
+    workspace_ids: BTreeMap<String, String>,
+    pub(super) revision: u32,
     pub(super) current_root: PathBuf,
     pub(super) recent: Vec<String>,
     pub(super) workspaces: BTreeMap<String, Vec<PathBuf>>,
@@ -71,6 +73,11 @@ impl WorkspaceRegistryState {
             .or_insert_with(|| vec![canon.clone()]);
 
         Self {
+            workspace_ids: workspaces
+                .keys()
+                .map(|k| (k.clone(), uuid::Uuid::new_v4().to_string()))
+                .collect(),
+            revision: 1,
             current_root: canon,
             recent,
             workspaces,
@@ -138,6 +145,7 @@ impl WorkspaceRegistryState {
                     .map(|f| f.name.clone())
                     .unwrap_or_else(|| "workspace".to_string());
                 WorkspaceProfileDto {
+                    workspace_id: self.workspace_ids.get(&key).cloned(),
                     primary_root: key,
                     name,
                     folders,
@@ -146,6 +154,8 @@ impl WorkspaceRegistryState {
             .collect();
 
         WorkspaceInfoDto {
+            workspace_id: self.workspace_ids.get(&cur_key).cloned(),
+            revision: Some(self.revision),
             current_root: cur_key,
             folders: active_folders,
             recent_workspaces: self.recent.clone(),
@@ -163,6 +173,8 @@ impl WorkspaceRegistryState {
             ws_map.insert(k.clone(), Value::Array(arr));
         }
         json!({
+            "workspace_ids": self.workspace_ids,
+            "revision": self.revision,
             "current_root": self.current_key(),
             "recent": self.recent,
             "workspaces": ws_map,
@@ -198,6 +210,9 @@ impl WorkspaceRegistryState {
                 .cloned()
                 .unwrap_or_else(|| vec![primary.clone()]),
         };
+        self.workspace_ids
+            .entry(primary_str.clone())
+            .or_insert_with(|| uuid::Uuid::new_v4().to_string());
         self.current_root = primary;
         self.workspaces.insert(primary_str.clone(), folders);
         self.bump_recent(&primary_str);
@@ -217,7 +232,6 @@ impl WorkspaceRegistryState {
         make_primary: bool,
     ) -> Result<bool, String> {
         let old_key = self.resolve_target_key(target_ws);
-        let is_active = old_key == self.current_key();
         let mut folders = self
             .workspaces
             .get(&old_key)
@@ -229,25 +243,7 @@ impl WorkspaceRegistryState {
         } else if !folders.contains(&folder) {
             folders.push(folder);
         }
-        let new_primary = folders[0].clone();
-        let new_key = path_to_string(&new_primary);
-
-        if new_key != old_key {
-            self.workspaces.remove(&old_key);
-            for slot in &mut self.recent {
-                if slot == &old_key {
-                    *slot = new_key.clone();
-                }
-            }
-            if is_active {
-                self.current_root = new_primary;
-            }
-        }
-        self.workspaces.insert(new_key.clone(), folders);
-        if is_active {
-            self.bump_recent(&new_key);
-        }
-        Ok(is_active)
+        self.store_folders(old_key, folders)
     }
 
     pub(super) fn remove_folder(
@@ -256,7 +252,6 @@ impl WorkspaceRegistryState {
         folder_raw: &str,
     ) -> Result<bool, String> {
         let old_key = self.resolve_target_key(target_ws);
-        let is_active = old_key == self.current_key();
         let target_canon = canonicalize_or_keep(&PathBuf::from(folder_raw));
         let mut folders = self
             .workspaces
@@ -271,25 +266,7 @@ impl WorkspaceRegistryState {
         if folders.is_empty() {
             return Err("workspace must contain at least one folder".into());
         }
-        let new_primary = folders[0].clone();
-        let new_key = path_to_string(&new_primary);
-
-        if new_key != old_key {
-            self.workspaces.remove(&old_key);
-            for slot in &mut self.recent {
-                if slot == &old_key {
-                    *slot = new_key.clone();
-                }
-            }
-            if is_active {
-                self.current_root = new_primary;
-            }
-        }
-        self.workspaces.insert(new_key.clone(), folders);
-        if is_active {
-            self.bump_recent(&new_key);
-        }
-        Ok(is_active)
+        self.store_folders(old_key, folders)
     }
 
     pub(super) fn replace_folders(
@@ -301,32 +278,83 @@ impl WorkspaceRegistryState {
             return Err("workspace must contain at least one folder".into());
         }
         let old_key = self.resolve_target_key(target_ws);
-        let is_active = old_key == self.current_key();
-        let new_primary = folders[0].clone();
-        let new_key = path_to_string(&new_primary);
+        self.store_folders(old_key, folders)
+    }
 
-        if new_key != old_key {
-            self.workspaces.remove(&old_key);
-            for slot in &mut self.recent {
-                if slot == &old_key {
-                    *slot = new_key.clone();
-                }
-            }
-            if is_active {
-                self.current_root = new_primary;
+    fn store_folders(&mut self, old_key: String, folders: Vec<PathBuf>) -> Result<bool, String> {
+        let active = old_key == self.current_key();
+        let new_key = path_to_string(&folders[0]);
+        if new_key != old_key && self.workspaces.contains_key(&new_key) {
+            return Err("workspace primary conflict".into());
+        }
+        let id = self
+            .workspace_ids
+            .remove(&old_key)
+            .ok_or("unknown workspace")?;
+        self.workspace_ids.insert(new_key.clone(), id);
+        self.workspaces.remove(&old_key);
+        for slot in &mut self.recent {
+            if slot == &old_key {
+                *slot = new_key.clone();
             }
         }
-        self.workspaces.insert(new_key.clone(), folders);
-        if is_active {
+        if active {
+            self.current_root = folders[0].clone();
             self.bump_recent(&new_key);
         }
-        Ok(is_active)
+        self.workspaces.insert(new_key, folders);
+        Ok(active)
+    }
+
+    pub(super) fn event_payload(&self) -> Value {
+        json!({"root":self.current_key(),"roots":self.active_root_strings(),
+          "workspace_id":self.workspace_ids.get(&self.current_key()),"revision": self.revision})
+    }
+
+    pub(super) fn restore(&self, saved: Value) -> Result<Self, String> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            current_root: Option<PathBuf>,
+            #[serde(default)]
+            revision: u32,
+            #[serde(default)]
+            recent: Vec<String>,
+            #[serde(default)]
+            workspaces: BTreeMap<String, Vec<String>>,
+            #[serde(default)]
+            workspace_ids: BTreeMap<String, String>,
+        }
+        let cfg: Saved =
+            serde_json::from_value(saved).map_err(|_| "invalid workspace configuration")?;
+        // Legacy records may lack a current root. An invalid saved grant
+        // must never reactivate a previously removed CLI root.
+        let root = cfg
+            .current_root
+            .unwrap_or_else(|| self.current_root.clone());
+        validate_mounted_root(&root)?;
+        let mut state = Self::new(root, cfg.recent, cfg.workspaces);
+        let mut seen = std::collections::BTreeSet::new();
+        for (path, id) in cfg.workspace_ids {
+            let id = uuid::Uuid::parse_str(&id).map_err(|_| "invalid workspace id")?;
+            if !seen.insert(id) {
+                return Err("duplicate workspace id".into());
+            }
+            if let Some(value) = state.workspace_ids.get_mut(&path) {
+                *value = id.to_string();
+            }
+        }
+        state.revision = cfg
+            .revision
+            .checked_add(1)
+            .ok_or("workspace revision exhausted")?;
+        Ok(state)
     }
 
     pub(super) fn remove_recent(&mut self, target: &str) {
         let cur = self.current_key();
         self.recent.retain(|p| p != target);
         if target != cur {
+            self.workspace_ids.remove(target);
             self.workspaces.remove(target);
         }
     }
@@ -577,11 +605,7 @@ mod tests {
             .mount_plugin(std::sync::Arc::new(agent), None, None)
             .await
             .unwrap();
-        let ws_plugin = std::sync::Arc::new(DevWorkspacePlugin::new_with_workspaces(
-            repo_a.clone(),
-            vec![],
-            BTreeMap::new(),
-        ));
+        let ws_plugin = std::sync::Arc::new(DevWorkspacePlugin::new(repo_a.clone()));
         let deliv_plugin = std::sync::Arc::new(DeliverablesPlugin::new(repo_a.clone(), None));
 
         kernel.mount_plugin(ws_plugin, None, None).await.unwrap();

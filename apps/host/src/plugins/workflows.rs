@@ -23,7 +23,7 @@ use agistack_runtime::{
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use super::agent_runtime_auth::authorize_session_via_bus;
+use super::workspace_sync::session_roots;
 
 pub const WORKFLOWS_PLUGIN_ID: &str = "agistack.workflows";
 
@@ -222,6 +222,7 @@ impl WorkflowsPlugin {
                 response_schema: None,
             },
         ];
+        super::workspace_sync::declare(&mut m);
         m
     }
 }
@@ -274,31 +275,35 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                 }),
             )?;
         }
-        for topic in [TOPIC_WORKSPACE_SWITCHED, TOPIC_WORKSPACE_RELOAD] {
-            let svc = self.service.clone();
-            host.events_subscribe(
-                topic,
-                "*",
-                Arc::new(move |env| {
-                    let s = svc.clone();
-                    Box::pin(async move {
-                        let roots = super::dev_workspace_registry::event_roots(&env);
-                        if !roots.is_empty() {
-                            s.set_workspace_roots(&roots);
-                        }
-                    })
-                }),
-            )?;
-        }
+        let service = self.service.clone();
+        super::workspace_sync::bind(host, move |roots, _| {
+            service.set_workspace_roots(&roots);
+        })
+        .await?;
 
         {
             let svc = self.service.clone();
+            let api = host.clone();
             host.routes_register(
                 "GET",
                 "/workflows",
-                route_handler(move |_req| {
+                route_handler(move |req| {
                     let s = svc.clone();
-                    async move { PluginHttpResponse::ok_json(&s.list()) }
+                    let h = api.clone();
+                    async move {
+                        if let Some(sid) = req.query_param("session_id") {
+                            match session_roots(&h, s.workspace_roots(), &req.principal, sid, false)
+                                .await
+                            {
+                                Ok(roots) => {
+                                    PluginHttpResponse::ok_json(&s.scoped_definitions(&roots))
+                                }
+                                Err(resp) => resp,
+                            }
+                        } else {
+                            PluginHttpResponse::ok_json(&s.list())
+                        }
+                    }
                 }),
             )?;
         }
@@ -341,44 +346,27 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let sid = match body.session_id {
-                            Some(raw) => {
-                                if let Err(resp) =
-                                    authorize_session_via_bus(&h, &req.principal, &raw).await
-                                {
-                                    return resp;
-                                }
-                                raw
-                            }
-                            None => {
-                                let generated =
-                                    format!("wf-{}-{}", id, uuid::Uuid::new_v4().simple());
-                                if let Err(err) = h
-                                    .events_request(
-                                        &req.principal,
-                                        TOPIC_AGENT_CMD_AUTHORIZE,
-                                        json!({
-                                            "session_id": generated,
-                                            "create_if_missing": true
-                                        }),
-                                    )
-                                    .await
-                                {
-                                    return match err {
-                                        RuntimeError::PermissionDenied { reason, .. } => {
-                                            PluginHttpResponse::error(403, reason)
-                                        }
-                                        other => PluginHttpResponse::error(503, other.to_string()),
-                                    };
-                                }
-                                generated
-                            }
+                        let create = body.session_id.is_none();
+                        let sid = body.session_id.unwrap_or_else(|| {
+                            format!("wf-{}-{}", id, uuid::Uuid::new_v4().simple())
+                        });
+                        let roots = match session_roots(
+                            &h,
+                            s.workspace_roots(),
+                            &req.principal,
+                            &sid,
+                            create,
+                        )
+                        .await
+                        {
+                            Ok(roots) => roots,
+                            Err(resp) => return resp,
                         };
                         let exec = EventBusWorkflowExecutor {
                             host: h,
                             principal: req.principal,
                         };
-                        match s.run(&id, &sid, &exec).await {
+                        match s.run_scoped(&id, &sid, &roots, &exec).await {
                             Ok(run) => PluginHttpResponse::ok_json(&run),
                             Err(e) => PluginHttpResponse::error(400, e.to_string()),
                         }
@@ -391,25 +379,17 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
 }
 
 pub struct WorkflowsFactory {
-    workspace_roots: Vec<PathBuf>,
+    workspace_root: PathBuf,
     persistence: Option<Arc<dyn StatePersistencePort>>,
 }
 
 impl WorkflowsFactory {
-    #[cfg(test)]
     pub fn new(
         workspace_root: PathBuf,
         persistence: Option<Arc<dyn StatePersistencePort>>,
     ) -> Self {
-        Self::new_multi(vec![workspace_root], persistence)
-    }
-
-    pub fn new_multi(
-        workspace_roots: Vec<PathBuf>,
-        persistence: Option<Arc<dyn StatePersistencePort>>,
-    ) -> Self {
         Self {
-            workspace_roots,
+            workspace_root: super::dev_workspace_registry::canonicalize_or_keep(&workspace_root),
             persistence,
         }
     }
@@ -420,15 +400,9 @@ impl PluginFactory for WorkflowsFactory {
         WorkflowsPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        let primary = self
-            .workspace_roots
-            .first()
-            .cloned()
-            .unwrap_or_else(|| PathBuf::from("."));
-        let plugin = WorkflowsPlugin::new(primary, self.persistence.clone());
-        if self.workspace_roots.len() > 1 {
-            plugin.service.set_workspace_roots(&self.workspace_roots);
-        }
-        Arc::new(plugin)
+        Arc::new(WorkflowsPlugin::new(
+            self.workspace_root.clone(),
+            self.persistence.clone(),
+        ))
     }
 }

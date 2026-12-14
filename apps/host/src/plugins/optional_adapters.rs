@@ -107,6 +107,7 @@ impl LspPlugin {
             }
         }));
         m.settings.defaults = json!({ "auto_detect": true, "command": "", "language": "" });
+        super::workspace_sync::declare(&mut m);
         m
     }
 
@@ -194,29 +195,21 @@ impl ZeroPrivilegePlugin for LspPlugin {
                     .read()
                     .map(|g| g.workspace.clone())
                     .unwrap_or_else(|_| PathBuf::from("."));
-                Self::reconcile(&st, &ws_now, val);
+                if !ws_now.as_os_str().is_empty() {
+                    Self::reconcile(&st, &ws_now, val);
+                }
             });
         }
-        {
-            let st = Arc::clone(&self.state);
-            let h = host.clone();
-            host.events_subscribe(
-                TOPIC_WORKSPACE_SWITCHED,
-                "*",
-                Arc::new(move |env| {
-                    let s = Arc::clone(&st);
-                    let settings = h.settings_get();
-                    Box::pin(async move {
-                        if !env.caller_superadmin {
-                            return;
-                        }
-                        if let Some(root) = env.payload.get("root").and_then(Value::as_str) {
-                            Self::reconcile(&s, Path::new(root), &settings);
-                        }
-                    })
-                }),
-            )?;
-        }
+        let state = self.state.clone();
+        let settings = host.clone();
+        super::workspace_sync::bind(host, move |roots, _| {
+            if let Some(root) = roots.first() {
+                Self::reconcile(&state, root, &settings.settings_get());
+            } else if let Ok(mut st) = state.write() {
+                *st = LspState::default();
+            }
+        })
+        .await?;
         {
             let st = Arc::clone(&self.state);
             host.events_intercept(
@@ -258,10 +251,20 @@ impl ZeroPrivilegePlugin for LspPlugin {
                 Arc::new(move |env| {
                     let s = Arc::clone(&st);
                     Box::pin(async move {
-                        let th =
-                            s.read().ok().and_then(|g| g.host.clone()).ok_or_else(|| {
-                                RuntimeError::Other("no active LSP server".into())
-                            })?;
+                        let th = s
+                            .read()
+                            .ok()
+                            .and_then(|g| {
+                                if env.payload["workspace_root"]
+                                    .as_str()
+                                    .is_some_and(|root| Path::new(root) != g.workspace)
+                                {
+                                    None
+                                } else {
+                                    g.host.clone()
+                                }
+                            })
+                            .ok_or_else(|| RuntimeError::Other("no active LSP server".into()))?;
                         let args = env
                             .payload
                             .get("arguments")

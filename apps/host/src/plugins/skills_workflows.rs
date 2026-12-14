@@ -94,6 +94,7 @@ impl SkillsRulesPlugin {
             format!("event:handle:{TOPIC_RULES_UNMOUNT_DIR}"),
             format!("event:subscribe:{TOPIC_WORKSPACE_SWITCHED}"),
             format!("event:subscribe:{TOPIC_WORKSPACE_RELOAD}"),
+            "event:request:agent.command.authorize".into(),
             "route:register:/skills*".into(),
             "route:register:/rules*".into(),
             "route:register:/reload".into(),
@@ -117,7 +118,7 @@ impl SkillsRulesPlugin {
             EventInterceptSpec {
                 topic: TOPIC_PROMPT_ASSEMBLE.into(),
                 priority: 15,
-                description: "Inject static rules prefix and dynamic skill index reminder".into(),
+                description: "Provide turn-scoped project rules and skills".into(),
             },
             EventInterceptSpec {
                 topic: TOPIC_TOOLS_CATALOG.into(),
@@ -178,6 +179,7 @@ impl SkillsRulesPlugin {
                 response_schema: None,
             },
         ];
+        super::workspace_sync::declare(&mut m);
         m
     }
 }
@@ -189,7 +191,8 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        // 1. Prompt assembly: static project rules + runtime skills index reminder.
+        // Shared catalogs are for management. Model and tool calls derive isolated views.
+        let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
         {
             let rules = self.rules.clone();
             let skills = self.skills.clone();
@@ -211,21 +214,17 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                             .and_then(Value::as_array)
                             .cloned()
                             .unwrap_or_default();
-                        if phase == "static" {
-                            if let Some(block) = r.render_static_section() {
+                        if phase == "workspace" {
+                            let roots = super::tools_workspace::resolve_call_roots(
+                                &env,
+                                r.workspace_roots(),
+                                is_cloud,
+                            )?;
+                            if let Some(block) = r.scoped_to(&roots).render_static_section() {
                                 sections.push(Value::String(block));
                             }
-                        } else if phase == "runtime_reminder" {
-                            if let Some(idx) = s.render_index_reminder() {
-                                let trimmed = idx
-                                    .trim()
-                                    .trim_start_matches("<system-reminder>")
-                                    .trim_end_matches("</system-reminder>")
-                                    .trim()
-                                    .to_string();
-                                if !trimmed.is_empty() {
-                                    sections.push(Value::String(trimmed));
-                                }
+                            if let Some(index) = s.scoped_to(&roots).render_index_reminder() {
+                                sections.push(Value::String(index));
                             }
                         }
                         env.payload["sections"] = Value::Array(sections);
@@ -237,12 +236,22 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
 
         // 2. Tools catalog & handlers (`load_skill`, `read_skill_resource`).
         let th: Arc<dyn ToolHost> = Arc::new(SkillTools::new(self.skills.clone()));
-        agistack_harness::event_bridge::register_tool_host_on_event_bus(
+        let rules = self.rules.clone();
+        let skills = self.skills.clone();
+        agistack_harness::event_bridge::register_scoped_tool_host(
             host,
             th,
             &[LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL],
             &[],
             &[],
+            move |env| {
+                let roots = super::tools_workspace::resolve_call_roots(
+                    env,
+                    rules.workspace_roots(),
+                    is_cloud,
+                )?;
+                Ok(Arc::new(SkillTools::new(skills.scoped_to(&roots))))
+            },
         )?;
 
         // 3. External declarative plugin mount/unmount handlers via Host Event Bus!
@@ -330,35 +339,46 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
         }
 
         // 4. Subscribe to `workspace.switched` and `workspace.reload`.
-        for topic in [TOPIC_WORKSPACE_SWITCHED, TOPIC_WORKSPACE_RELOAD] {
-            let skills = self.skills.clone();
-            let rules = self.rules.clone();
-            host.events_subscribe(
-                topic,
-                "*",
-                Arc::new(move |env| {
-                    let s = skills.clone();
-                    let r = rules.clone();
-                    Box::pin(async move {
-                        let roots = super::dev_workspace_registry::event_roots(&env);
-                        if !roots.is_empty() {
-                            s.set_workspace_roots(&roots);
-                            r.set_workspace_roots(&roots);
-                        }
-                    })
-                }),
-            )?;
-        }
+        let skills = self.skills.clone();
+        let rules = self.rules.clone();
+        super::workspace_sync::bind(host, move |roots, _| {
+            skills.set_workspace_roots(&roots);
+            rules.set_workspace_roots(&roots);
+        })
+        .await?;
 
         // 5. Register isolated routes `/api/v1/p/agistack.skills-rules/*`.
         {
             let skills = self.skills.clone();
+            let catalog = self.rules.clone();
+            let api = host.clone();
             host.routes_register(
                 "GET",
                 "/skills",
-                route_handler(move |_req| {
+                route_handler(move |req| {
                     let s = skills.clone();
-                    async move { PluginHttpResponse::ok_json(&s.list()) }
+                    let api = api.clone();
+                    let catalog = catalog.clone();
+                    async move {
+                        if let Some(sid) = req.query_param("session_id") {
+                            match super::workspace_sync::session_roots(
+                                &api,
+                                catalog.workspace_roots(),
+                                &req.principal,
+                                sid,
+                                false,
+                            )
+                            .await
+                            {
+                                Ok(roots) => {
+                                    PluginHttpResponse::ok_json(&s.scoped_to(&roots).list())
+                                }
+                                Err(resp) => resp,
+                            }
+                        } else {
+                            PluginHttpResponse::ok_json(&s.list())
+                        }
+                    }
                 }),
             )?;
         }
@@ -396,12 +416,35 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
         }
         {
             let rules = self.rules.clone();
+            let catalog = self.rules.clone();
+            let api = host.clone();
             host.routes_register(
                 "GET",
                 "/rules",
-                route_handler(move |_req| {
+                route_handler(move |req| {
                     let r = rules.clone();
-                    async move { PluginHttpResponse::ok_json(&r.list()) }
+                    let api = api.clone();
+                    let catalog = catalog.clone();
+                    async move {
+                        if let Some(sid) = req.query_param("session_id") {
+                            match super::workspace_sync::session_roots(
+                                &api,
+                                catalog.workspace_roots(),
+                                &req.principal,
+                                sid,
+                                false,
+                            )
+                            .await
+                            {
+                                Ok(roots) => {
+                                    PluginHttpResponse::ok_json(&r.scoped_to(&roots).list())
+                                }
+                                Err(resp) => resp,
+                            }
+                        } else {
+                            PluginHttpResponse::ok_json(&r.list())
+                        }
+                    }
                 }),
             )?;
         }
@@ -436,12 +479,10 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                                 Ok(roots) => roots,
                                 Err((code, msg)) => return PluginHttpResponse::error(code, msg),
                             };
-                            s.set_workspace_roots(&roots);
-                            r.set_workspace_roots(&roots);
-                        } else {
-                            s.reload();
-                            r.reload();
+                            if r.workspace_roots()!=roots{return PluginHttpResponse::error(409,"workspace must be switched through dev-workspace");}
                         }
+                        s.reload();
+                        r.reload();
                         PluginHttpResponse::ok_json(&json!({
                             "skills_count": s.list().len(),
                             "rules_count": r.list().len(),
@@ -455,17 +496,14 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
 }
 
 pub struct SkillsRulesFactory {
-    workspace_roots: Vec<PathBuf>,
+    workspace_root: PathBuf,
 }
 
 impl SkillsRulesFactory {
-    #[cfg(test)]
     pub fn new(workspace_root: PathBuf) -> Self {
-        Self::new_multi(vec![workspace_root])
-    }
-
-    pub fn new_multi(workspace_roots: Vec<PathBuf>) -> Self {
-        Self { workspace_roots }
+        Self {
+            workspace_root: super::dev_workspace_registry::canonicalize_or_keep(&workspace_root),
+        }
     }
 }
 
@@ -474,16 +512,6 @@ impl PluginFactory for SkillsRulesFactory {
         SkillsRulesPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        let primary = self
-            .workspace_roots
-            .first()
-            .cloned()
-            .unwrap_or_else(|| PathBuf::from("."));
-        let plugin = SkillsRulesPlugin::new(primary);
-        if self.workspace_roots.len() > 1 {
-            plugin.skills.set_workspace_roots(&self.workspace_roots);
-            plugin.rules.set_workspace_roots(&self.workspace_roots);
-        }
-        Arc::new(plugin)
+        Arc::new(SkillsRulesPlugin::new(self.workspace_root.clone()))
     }
 }

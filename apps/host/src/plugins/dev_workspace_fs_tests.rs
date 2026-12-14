@@ -245,6 +245,19 @@ fn read_workspace_file_in_roots_supports_explicit_folder_prefix_and_blocks_escap
             .unwrap();
     assert!(prefix_res.content.contains("Folder B"));
 
+    // An explicit root keeps a same-named first path component intact.
+    let nested = root_b.path().join(b_name.as_ref());
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("README.md"), "nested").unwrap();
+    let nested_res = read_workspace_file_content_in_roots(
+        &roots,
+        &format!("{b_name}/README.md"),
+        root_b.path().to_str(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nested_res.content, "nested");
+
     // Unmounted folder_root and outside absolute path are rejected
     assert!(read_workspace_file_content_in_roots(
         &roots,

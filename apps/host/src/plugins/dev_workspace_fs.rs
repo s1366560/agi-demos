@@ -219,6 +219,7 @@ pub fn list_directory(
             Err(_) => continue,
         };
         entries.push(DirectoryEntryDto {
+            folder_root: None,
             name,
             path: path.to_string_lossy().into_owned(),
             is_dir: meta.is_dir(),
@@ -272,52 +273,7 @@ pub fn create_directory(parent: &str, name: &str) -> Result<String, String> {
     Ok(target.to_string_lossy().into_owned())
 }
 
-/// Assign deterministic unique display labels for workspace folders (basename,
-/// or `name (parent)` when multiple folders share a basename).
-pub fn workspace_folder_labels(roots: &[PathBuf]) -> Vec<(String, PathBuf)> {
-    let mut base_counts = std::collections::HashMap::<String, usize>::new();
-    let bases: Vec<String> = roots
-        .iter()
-        .map(|p| {
-            p.file_name()
-                .and_then(|s| s.to_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("workspace")
-                .to_string()
-        })
-        .collect();
-    for b in &bases {
-        *base_counts.entry(b.clone()).or_insert(0) += 1;
-    }
-
-    let mut used = std::collections::HashSet::<String>::new();
-    let mut out = Vec::with_capacity(roots.len());
-    for (idx, (root, base)) in roots.iter().zip(bases).enumerate() {
-        let mut label = if base_counts.get(&base).copied().unwrap_or(0) > 1 {
-            if let Some(parent_name) = root
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|s| s.to_str())
-                .filter(|s| !s.is_empty())
-            {
-                format!("{base} ({parent_name})")
-            } else {
-                format!("{base}-{}", idx + 1)
-            }
-        } else {
-            base.clone()
-        };
-        if !used.insert(label.clone()) {
-            let mut n = 2usize;
-            while !used.insert(format!("{label}-{n}")) {
-                n += 1;
-            }
-            label = format!("{label}-{n}");
-        }
-        out.push((label, root.clone()));
-    }
-    out
-}
+pub use agistack_core::fs_port::workspace::workspace_root_labels as workspace_folder_labels;
 
 /// Read a text/code file strictly inside one of the mounted `workspace_roots`,
 /// honoring an optional explicit `folder_root` selector and rejecting any
@@ -358,9 +314,7 @@ pub fn read_workspace_file_content_in_roots(
                     return Err("path traversal outside workspace root is not allowed".into());
                 }
             }
-            // Strip leading `<folder_name>/` if caller passed a display path.
-            let stripped = trimmed.strip_prefix(&format!("{lbl}/")).unwrap_or(trimmed);
-            root.join(stripped)
+            root.join(candidate)
         };
         (lbl.clone(), root.clone(), target)
     } else {

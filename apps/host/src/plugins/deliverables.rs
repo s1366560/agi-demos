@@ -31,7 +31,7 @@ pub const DELIVERABLES_PLUGIN_ID: &str = "agistack.deliverables";
 
 pub struct DeliverablesPlugin {
     deliverables: DeliverablesService,
-    changes: Arc<RwLock<WorkspaceChangesService>>,
+    changes: Arc<RwLock<(WorkspaceChangesService, Option<u32>)>>,
 }
 
 impl DeliverablesPlugin {
@@ -45,7 +45,10 @@ impl DeliverablesPlugin {
         }
         Self {
             deliverables,
-            changes: Arc::new(RwLock::new(WorkspaceChangesService::new(workspace_root))),
+            changes: Arc::new(RwLock::new((
+                WorkspaceChangesService::new(workspace_root),
+                None,
+            ))),
         }
     }
 
@@ -180,6 +183,7 @@ impl DeliverablesPlugin {
             view_id: Some(format!("{DELIVERABLES_PLUGIN_ID}:changes")),
             event_topic: None,
         });
+        super::workspace_sync::declare(&mut m);
         m
     }
 }
@@ -300,24 +304,14 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
             )?;
         }
 
-        {
-            let changes = Arc::clone(&self.changes);
-            host.events_subscribe(
-                TOPIC_WORKSPACE_SWITCHED,
-                "*",
-                Arc::new(move |env| {
-                    let ch = Arc::clone(&changes);
-                    Box::pin(async move {
-                        let roots = super::dev_workspace_registry::event_roots(&env);
-                        if !roots.is_empty() {
-                            if let Ok(g) = ch.read() {
-                                g.set_workspace_roots(roots);
-                            }
-                        }
-                    })
-                }),
-            )?;
-        }
+        let changes = Arc::clone(&self.changes);
+        super::workspace_sync::bind(host, move |roots, revision| {
+            if let Ok(mut g) = changes.write() {
+                g.0.set_workspace_roots(roots);
+                g.1 = Some(revision);
+            }
+        })
+        .await?;
 
         {
             let deliv = self.deliverables.clone();
@@ -378,12 +372,20 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
                                 "forbidden: host workspace git changes require platform superadmin in cloud profile",
                             );
                         }
-                        let svc = ch.read().ok().map(|g| g.clone());
-                        let Some(svc) = svc else {
+                        let Ok(guard) = ch.read() else {
                             return PluginHttpResponse::error(500, "changes lock poisoned");
                         };
+                        let (svc, revision) = &*guard;
+                        if svc.workspace_roots().is_empty() {
+                            return PluginHttpResponse::error(503, "workspace unavailable");
+                        }
                         match svc.list_changes() {
-                            Ok(list) => PluginHttpResponse::ok_json(&list),
+                            Ok(mut list) => {
+                                for item in &mut list {
+                                    item.revision = *revision;
+                                }
+                                PluginHttpResponse::ok_json(&list)
+                            }
                             Err(e) => PluginHttpResponse::error(500, e.to_string()),
                         }
                     }
@@ -410,10 +412,16 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
                         };
                         let path = body.path.as_str();
                         let folder_root = body.folder_root.as_deref();
-                        let svc = ch.read().ok().map(|g| g.clone());
-                        let Some(svc) = svc else {
+                        let Ok(guard) = ch.read() else {
                             return PluginHttpResponse::error(500, "changes lock poisoned");
                         };
+                        let (svc, revision) = &*guard;
+                        if body.revision.is_some() && body.revision != *revision {
+                            return PluginHttpResponse::error(409, "workspace revision changed");
+                        }
+                        if svc.workspace_roots().is_empty() {
+                            return PluginHttpResponse::error(503, "workspace unavailable");
+                        }
                         match svc.revert_file_in_folder(path, folder_root) {
                             Ok(reverted) => PluginHttpResponse::ok_json(
                                 &json!({ "path": path, "reverted": reverted }),
@@ -430,25 +438,17 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
 }
 
 pub struct DeliverablesFactory {
-    workspace_roots: Vec<PathBuf>,
+    workspace_root: PathBuf,
     persistence: Option<Arc<dyn StatePersistencePort>>,
 }
 
 impl DeliverablesFactory {
-    #[cfg(test)]
     pub fn new(
         workspace_root: PathBuf,
         persistence: Option<Arc<dyn StatePersistencePort>>,
     ) -> Self {
-        Self::new_multi(vec![workspace_root], persistence)
-    }
-
-    pub fn new_multi(
-        workspace_roots: Vec<PathBuf>,
-        persistence: Option<Arc<dyn StatePersistencePort>>,
-    ) -> Self {
         Self {
-            workspace_roots,
+            workspace_root: super::dev_workspace_registry::canonicalize_or_keep(&workspace_root),
             persistence,
         }
     }
@@ -459,15 +459,9 @@ impl PluginFactory for DeliverablesFactory {
         DeliverablesPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        let primary = self
-            .workspace_roots
-            .first()
-            .cloned()
-            .unwrap_or_else(|| PathBuf::from("."));
-        let plugin = DeliverablesPlugin::new(primary, self.persistence.clone());
-        if let Ok(g) = plugin.changes.read() {
-            g.set_workspace_roots(self.workspace_roots.clone());
-        }
-        Arc::new(plugin)
+        Arc::new(DeliverablesPlugin::new(
+            self.workspace_root.clone(),
+            self.persistence.clone(),
+        ))
     }
 }

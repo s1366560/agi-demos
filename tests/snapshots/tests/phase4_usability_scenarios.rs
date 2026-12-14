@@ -11,6 +11,8 @@
 mod event_bus_helpers;
 #[path = "common/phase4_bridge.rs"]
 mod phase4_bridge;
+#[path = "common/phase4_workspace.rs"]
+mod phase4_workspace;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -462,14 +464,16 @@ async fn snapshot_24_agents_md_project_rules_discovery_symlink_dedup_and_kv_stab
     let model = Arc::new(RecordingModel::new());
     let bus = agistack_runtime::HostEventBus::new();
     let effects = agistack_runtime::EffectStack::new();
+    let provider = catalog.clone();
     event_bus_helpers::mount_prompt_provider(
         &bus,
-        "static",
-        move || catalog.render_static_section(),
+        "workspace",
+        move || provider.render_static_section(),
         &effects,
     );
     let harness = HarnessRuntime::new(
         HarnessConfig {
+            default_workspace_root: Some(ws.canonicalize().unwrap()),
             use_llm_compaction_summarizer: false,
             ..HarnessConfig::default()
         },
@@ -483,29 +487,24 @@ async fn snapshot_24_agents_md_project_rules_discovery_symlink_dedup_and_kv_stab
         .send_message("s-rules", "first turn", None)
         .await
         .unwrap();
+    let persisted =
+        phase4_workspace::system_prefix(&harness.load_session("s-rules").await.unwrap());
+    std::fs::write(
+        ws.join("AGENTS.md"),
+        "# Updated invariants\nRun unit tests.\n",
+    )
+    .unwrap();
+    assert_eq!(catalog.reload(), 2);
     harness
         .send_message("s-rules", "second turn", None)
         .await
         .unwrap();
 
-    let calls = model.captured();
-    assert_eq!(calls.len(), 2);
-    let sys_turn1 = match calls[0][0].content.first() {
-        Some(ContentBlock::Text { text }) => text.clone(),
-        other => panic!("expected system text on turn 1, got {other:?}"),
-    };
-    let sys_turn2 = match calls[1][0].content.first() {
-        Some(ContentBlock::Text { text }) => text.clone(),
-        other => panic!("expected system text on turn 2, got {other:?}"),
-    };
-    assert_eq!(
-        sys_turn1, sys_turn2,
-        "seq 0 system prompt must remain KV-cache stable"
+    phase4_workspace::assert_scoped_rules(
+        &model.captured(),
+        persisted,
+        &harness.load_session("s-rules").await.unwrap(),
     );
-    assert!(sys_turn1.contains("# Workspace Project Rules"));
-    assert!(sys_turn1.contains("## AGENTS.md"));
-    assert!(sys_turn1.contains("Zero emojis."));
-    assert!(sys_turn1.contains("Run clippy with -D warnings."));
 }
 
 #[tokio::test]

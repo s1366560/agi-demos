@@ -2,4 +2,4 @@
 import type { WorkspaceFolderDto } from "./WorkspaceFolderDto";
 import type { WorkspaceProfileDto } from "./WorkspaceProfileDto";
 
-export type WorkspaceInfoDto = { current_root: string, folders: Array<WorkspaceFolderDto>, recent_workspaces: Array<string>, workspaces: Array<WorkspaceProfileDto>, };
+export type WorkspaceInfoDto = { workspace_id?: string, revision?: number, current_root: string, folders: Array<WorkspaceFolderDto>, recent_workspaces: Array<string>, workspaces: Array<WorkspaceProfileDto>, };

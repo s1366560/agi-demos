@@ -39,6 +39,7 @@ pub mod skills_workflows;
 pub mod subagent_team;
 pub mod tools_workspace;
 pub mod workflows;
+mod workspace_sync;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -245,31 +246,12 @@ pub struct PackagedPluginsInput {
     pub default_docker_image: String,
     pub enforce_docker_sandbox: bool,
     pub docker_hardening: DockerHardeningPolicy,
-    pub initial_recent_workspaces: Vec<String>,
-    pub initial_workspaces: BTreeMap<String, Vec<String>>,
 }
 
-/// Register all 18 packaged zero-privilege `native_module` plugin factories
+/// Register all packaged zero-privilege `native_module` plugin factories
 /// into `PluginManager`. None are privileged or protected; `bootstrap_all`
 /// activates ONLY the profile-selected (and user-enabled) subset.
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
-    let active_roots = if input.runtime_profile.eq_ignore_ascii_case("cloud") {
-        vec![dev_workspace_registry::canonicalize_or_keep(
-            &input.workspace_root,
-        )]
-    } else {
-        dev_workspace_registry::WorkspaceRegistryState::new(
-            input.workspace_root.clone(),
-            input.initial_recent_workspaces.clone(),
-            input.initial_workspaces.clone(),
-        )
-        .active_roots()
-    };
-    if let [primary, extra @ ..] = active_roots.as_slice() {
-        if !extra.is_empty() || input.harness.default_workspace_root().as_ref() != Some(primary) {
-            input.harness.switch_workspace_roots(primary, extra);
-        }
-    }
     let mut memory_factory =
         MemoryGraphFactory::new(input.memories, input.graph, input.vectors, input.embedder);
     if let Some(resolver) = input.memory_resolver {
@@ -293,7 +275,6 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
                 input.default_timeout_ms,
                 input.default_docker_image,
             )
-            .with_workspace_roots(active_roots.clone())
             .with_enforce_docker(input.enforce_docker_sandbox)
             .with_docker_hardening(input.docker_hardening),
         ),
@@ -309,22 +290,18 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
             Some(Arc::clone(&input.state_persistence)),
             Some(input.schedule_persistence),
         )),
-        Arc::new(SkillsRulesFactory::new_multi(active_roots.clone())),
-        Arc::new(WorkflowsFactory::new_multi(
-            active_roots.clone(),
+        Arc::new(SkillsRulesFactory::new(input.workspace_root.clone())),
+        Arc::new(WorkflowsFactory::new(
+            input.workspace_root.clone(),
             Some(Arc::clone(&input.state_persistence)),
         )),
-        Arc::new(DeliverablesFactory::new_multi(
-            active_roots,
+        Arc::new(DeliverablesFactory::new(
+            input.workspace_root.clone(),
             Some(input.state_persistence),
         )),
         Arc::new(SubagentTeamFactory),
         Arc::new(memory_factory),
-        Arc::new(DevWorkspaceFactory::new(
-            input.workspace_root.clone(),
-            input.initial_recent_workspaces,
-            input.initial_workspaces,
-        )),
+        Arc::new(DevWorkspaceFactory::new(input.workspace_root.clone())),
         Arc::new(McpClientFactory::new(
             input.data_dir.join("mcp_servers.json"),
         )),

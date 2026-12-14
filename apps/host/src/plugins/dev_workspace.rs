@@ -2,7 +2,9 @@
 //! Multi-folder workspace switcher, file browser, Git worktrees, and live PTY terminals
 //! (HTTP + WebSocket via `ScopedHostApi::ws_register`).
 
-use std::collections::BTreeMap;
+mod files;
+mod snapshot;
+
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
@@ -34,83 +36,21 @@ pub const DEV_WORKSPACE_PLUGIN_ID: &str = "agistack.dev-workspace";
 pub struct DevWorkspacePlugin {
     mutations: Arc<tokio::sync::Mutex<()>>,
     state: Arc<RwLock<WorkspaceRegistryState>>,
-    worktrees: WorktreeService,
     terminals: TerminalManager,
 }
 
 impl DevWorkspacePlugin {
-    pub fn new_with_workspaces(
-        workspace_root: PathBuf,
-        initial_recent: Vec<String>,
-        initial_workspaces: BTreeMap<String, Vec<String>>,
-    ) -> Self {
-        let registry =
-            WorkspaceRegistryState::new(workspace_root, initial_recent, initial_workspaces);
+    pub fn new(workspace_root: PathBuf) -> Self {
+        let registry = WorkspaceRegistryState::new(workspace_root, Vec::new(), Default::default());
         let primary = registry.current_root.clone();
         let active_roots = registry.active_roots();
-        let terminals = TerminalManager::new(primary.clone());
+        let terminals = TerminalManager::new(primary);
         terminals.set_workspace_roots(active_roots);
         Self {
             mutations: Arc::new(tokio::sync::Mutex::new(())),
             state: Arc::new(RwLock::new(registry)),
-            worktrees: WorktreeService::new(primary),
             terminals,
         }
-    }
-
-    // Serialize updates through publication so slow storage cannot reorder
-    // root changes observed by the tool, skill, workflow or deliverable plugins.
-    async fn update_workspace(
-        &self,
-        host: &ScopedHostApi,
-        principal: &agistack_runtime::PrincipalContext,
-        update: impl FnOnce(&mut WorkspaceRegistryState) -> Result<bool, String>,
-    ) -> PluginHttpResponse {
-        if !principal.is_platform_superadmin() {
-            return PluginHttpResponse::error(403, "workspace changes require platform superadmin");
-        }
-        let _serial = self.mutations.lock().await;
-        let mut next = match self.state.read() {
-            Ok(state) => state.clone(),
-            Err(_) => return PluginHttpResponse::error(500, "workspace lock poisoned"),
-        };
-        let active = match update(&mut next) {
-            Ok(active) => active,
-            Err(msg) => return PluginHttpResponse::error(400, msg),
-        };
-        let roots = next.active_roots();
-        if active {
-            match validated_folders(&next.active_root_strings()) {
-                Ok(canonical) if canonical == roots => (),
-                Ok(_) => return PluginHttpResponse::error(403, "workspace folder target changed"),
-                Err((code, msg)) => return PluginHttpResponse::error(code, msg),
-            }
-        }
-        if let Err(err) = host
-            .storage_set(&principal.tenant_id, "workspaces", next.persist_json())
-            .await
-        {
-            tracing::warn!(tenant = %principal.tenant_id, error = %err, "failed to persist workspaces");
-            return PluginHttpResponse::error(500, "failed to persist workspaces");
-        }
-        let dto = next.snapshot_dto();
-        let payload = json!({ "root": next.current_key(), "roots": next.active_root_strings() });
-        match self.state.write() {
-            Ok(mut state) => *state = next,
-            Err(_) => return PluginHttpResponse::error(500, "workspace lock poisoned"),
-        }
-        if active {
-            self.worktrees.set_workspace_root(&roots[0]);
-            self.terminals.set_workspace_roots(roots);
-            if let Err(err) = host
-                .events_publish(principal, TOPIC_WORKSPACE_SWITCHED, payload)
-                .await
-            {
-                tracing::warn!(error = %err, "failed to publish workspace change");
-                return PluginHttpResponse::error(503, "workspace change notification failed");
-            }
-        }
-        PluginHttpResponse::ok_json(&dto)
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
@@ -129,9 +69,11 @@ impl DevWorkspacePlugin {
             "capability:terminals".into(),
         ];
         m.permissions.required = vec![
+            format!("event:handle:{}", super::workspace_sync::SNAPSHOT),
             format!("event:publish:{TOPIC_WORKSPACE_SWITCHED}"),
             format!("event:publish:{TOPIC_WORKSPACE_RELOAD}"),
             "route:register:/workspace*".into(),
+            "event:request:agent.command.authorize".into(),
             "route:register:/files*".into(),
             "route:register:/fs/*".into(),
             "route:register:/worktrees*".into(),
@@ -163,6 +105,12 @@ impl DevWorkspacePlugin {
                 default_roles: vec!["owner".into(), "admin".into(), "member".into()],
             },
         ];
+        m.events.handles.push(agistack_runtime::EventHandleSpec {
+            topic: super::workspace_sync::SNAPSHOT.into(),
+            description: "Read the current authorized desktop mounts and revision".into(),
+            input_schema: None,
+            output_schema: None,
+        });
         m.events.publishes = vec![
             EventPublishSpec {
                 topic: TOPIC_WORKSPACE_SWITCHED.into(),
@@ -321,13 +269,14 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        if host.runtime_profile().eq_ignore_ascii_case("cloud") {
+        if !super::workspace_sync::dynamic(host) {
             return Err(RuntimeError::PermissionDenied {
                 plugin: DEV_WORKSPACE_PLUGIN_ID.into(),
-                capability: "profile:cloud:dev-workspace".into(),
-                reason: "agistack.dev-workspace is disabled in cloud profile to protect host filesystem and PTY shells".into(),
+                capability: format!("profile:{}:dev-workspace", host.runtime_profile()),
+                reason: "agistack.dev-workspace is disabled outside desktop to protect host filesystem and PTY shells".into(),
             });
         }
+        self.restore(host).await?;
         {
             let st = Arc::clone(&self.state);
             host.routes_register(
@@ -371,7 +320,7 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                                 Err((code, msg)) => return PluginHttpResponse::error(code, msg),
                             };
                         plugin
-                            .update_workspace(&host_c, &req.principal, |g| {
+                            .update_workspace(&host_c, &req.principal, body.revision, |g| {
                                 g.switch_workspace(canon, explicit_folders);
                                 Ok(true)
                             })
@@ -401,7 +350,7 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                         let target_ws = body.workspace_root.as_deref();
                         let make_primary = body.make_primary.unwrap_or(false);
                         plugin
-                            .update_workspace(&host_c, &req.principal, |g| {
+                            .update_workspace(&host_c, &req.principal, body.revision, |g| {
                                 g.add_folder(target_ws, canon, make_primary)
                             })
                             .await
@@ -425,9 +374,12 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                         }
                         let target_ws = req.query_param("workspace_root");
                         plugin
-                            .update_workspace(&host_c, &req.principal, |g| {
-                                g.remove_folder(target_ws, target_folder)
-                            })
+                            .update_workspace(
+                                &host_c,
+                                &req.principal,
+                                req.query_param("revision").map(|s| s.parse().unwrap_or(0)),
+                                |g| g.remove_folder(target_ws, target_folder),
+                            )
                             .await
                     }
                 }),
@@ -453,7 +405,7 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                         };
                         let target_ws = body.workspace_root.as_deref();
                         plugin
-                            .update_workspace(&host_c, &req.principal, |g| {
+                            .update_workspace(&host_c, &req.principal, body.revision, |g| {
                                 g.replace_folders(target_ws, validated)
                             })
                             .await
@@ -476,10 +428,15 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                             return PluginHttpResponse::error(400, "missing path query param");
                         }
                         plugin
-                            .update_workspace(&host_c, &req.principal, |g| {
-                                g.remove_recent(target);
-                                Ok(false)
-                            })
+                            .update_workspace(
+                                &host_c,
+                                &req.principal,
+                                req.query_param("revision").map(|s| s.parse().unwrap_or(0)),
+                                |g| {
+                                    g.remove_recent(target);
+                                    Ok(false)
+                                },
+                            )
                             .await
                     }
                 }),
@@ -500,12 +457,14 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                             Err(resp) => return resp,
                         };
                         let cur = &roots[0];
+                        let payload = match s.read() {
+                            Ok(state) => state.event_payload(),
+                            Err(_) => {
+                                return PluginHttpResponse::error(500, "workspace lock poisoned")
+                            }
+                        };
                         let delivered = host_c
-                            .events_publish(
-                                &req.principal,
-                                TOPIC_WORKSPACE_RELOAD,
-                                json!({ "root": cur, "roots": roots }),
-                            )
+                            .events_publish(&req.principal, TOPIC_WORKSPACE_RELOAD, payload)
                             .await
                             .unwrap_or(0);
                         PluginHttpResponse::ok_json(
@@ -517,21 +476,37 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
         }
         {
             let st = Arc::clone(&self.state);
+            let api = host.clone();
             host.routes_register(
                 "GET",
                 "/files",
                 route_handler(move |req| {
                     let s = Arc::clone(&st);
+                    let api = api.clone();
                     async move {
                         let query = req.query_param("q").unwrap_or("");
                         let limit = req
                             .query_param("limit")
                             .and_then(|v| v.parse::<usize>().ok())
                             .unwrap_or(200);
-                        let roots = match checked_roots(&s) {
+                        let mut roots = match checked_roots(&s) {
                             Ok(roots) => roots,
                             Err(resp) => return resp,
                         };
+                        if let Some(sid) = req.query_param("session_id") {
+                            roots = match super::workspace_sync::session_roots(
+                                &api,
+                                roots,
+                                &req.principal,
+                                sid,
+                                false,
+                            )
+                            .await
+                            {
+                                Ok(roots) => roots,
+                                Err(resp) => return resp,
+                            };
+                        }
                         let labeled = workspace_folder_labels(&roots);
                         PluginHttpResponse::ok_json(&list_workspace_files_multi(
                             &labeled, query, limit,
@@ -542,21 +517,37 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
         }
         {
             let st = Arc::clone(&self.state);
+            let api = host.clone();
             host.routes_register(
                 "GET",
                 "/files/content",
                 route_handler(move |req| {
                     let s = Arc::clone(&st);
+                    let api = api.clone();
                     async move {
                         let target = req.query_param("path").unwrap_or("");
                         let folder_root = req.query_param("folder_root");
                         let max_bytes = req
                             .query_param("max_bytes")
                             .and_then(|v| v.parse::<usize>().ok());
-                        let roots = match checked_roots(&s) {
+                        let mut roots = match checked_roots(&s) {
                             Ok(roots) => roots,
                             Err(resp) => return resp,
                         };
+                        if let Some(sid) = req.query_param("session_id") {
+                            roots = match super::workspace_sync::session_roots(
+                                &api,
+                                roots,
+                                &req.principal,
+                                sid,
+                                false,
+                            )
+                            .await
+                            {
+                                Ok(roots) => roots,
+                                Err(resp) => return resp,
+                            };
+                        }
                         match read_workspace_file_content_in_roots(
                             &roots,
                             target,
@@ -570,120 +561,7 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
                 }),
             )?;
         }
-        {
-            let st = Arc::clone(&self.state);
-            host.routes_register(
-                "GET",
-                "/fs/list",
-                route_handler(move |req| {
-                    let s = Arc::clone(&st);
-                    async move {
-                        let path = req.query_param("path");
-                        let show_hidden =
-                            matches!(req.query_param("show_hidden"), Some("1" | "true" | "yes"));
-                        let roots = match checked_roots(&s) {
-                            Ok(roots) => roots,
-                            Err(resp) => return resp,
-                        };
-                        match list_directory(path, &roots[0], show_hidden) {
-                            Ok(resp) => PluginHttpResponse::ok_json(&resp),
-                            Err(msg) => PluginHttpResponse::error(400, msg),
-                        }
-                    }
-                }),
-            )?;
-        }
-        {
-            host.routes_register(
-                "POST",
-                "/fs/mkdir",
-                route_handler(move |req| async move {
-                    let body: CreateDirectoryRequest = match req.json_body() {
-                        Ok(v) => v,
-                        Err(e) => return PluginHttpResponse::error(400, e),
-                    };
-                    match create_directory(&body.parent, &body.name) {
-                        Ok(path) => PluginHttpResponse::ok_json(&json!({ "path": path })),
-                        Err(msg) => PluginHttpResponse::error(400, msg),
-                    }
-                }),
-            )?;
-        }
-        {
-            let wt = self.worktrees.clone();
-            host.routes_register(
-                "GET",
-                "/worktrees",
-                route_handler(move |_| {
-                    let svc = wt.clone();
-                    async move {
-                        match tokio::task::spawn_blocking(move || svc.list()).await {
-                            Ok(Ok(list)) => PluginHttpResponse::ok_json(&list),
-                            Ok(Err(e)) => PluginHttpResponse::error(500, e.to_string()),
-                            Err(e) => {
-                                PluginHttpResponse::error(500, format!("worktree task failed: {e}"))
-                            }
-                        }
-                    }
-                }),
-            )?;
-        }
-        {
-            let wt = self.worktrees.clone();
-            host.routes_register(
-                "POST",
-                "/worktrees",
-                route_handler(move |req| {
-                    let svc = wt.clone();
-                    async move {
-                        let body: CreateWorktreeRequest = match req.json_body() {
-                            Ok(v) => v,
-                            Err(e) => return PluginHttpResponse::error(400, e),
-                        };
-                        let branch = body.branch;
-                        let dir_name = if body.dir_name.trim().is_empty() {
-                            branch.clone()
-                        } else {
-                            body.dir_name
-                        };
-                        match tokio::task::spawn_blocking(move || svc.create(&branch, &dir_name))
-                            .await
-                        {
-                            Ok(Ok(info)) => PluginHttpResponse::ok_json(&info),
-                            Ok(Err(e)) => PluginHttpResponse::error(400, e.to_string()),
-                            Err(e) => {
-                                PluginHttpResponse::error(500, format!("worktree task failed: {e}"))
-                            }
-                        }
-                    }
-                }),
-            )?;
-        }
-        {
-            let wt = self.worktrees.clone();
-            host.routes_register(
-                "DELETE",
-                "/worktrees",
-                route_handler(move |req| {
-                    let svc = wt.clone();
-                    async move {
-                        let path = req.query_param("path").unwrap_or("").trim().to_string();
-                        if path.is_empty() {
-                            return PluginHttpResponse::error(400, "missing path query param");
-                        }
-                        let path_for_task = path.clone();
-                        match tokio::task::spawn_blocking(move || svc.remove(&path_for_task)).await
-                        {
-                            Ok(Ok(())) => PluginHttpResponse::ok_json(&json!({ "removed": path })),
-                            Ok(Err(e)) => PluginHttpResponse::error(400, e.to_string()),
-                            Err(e) => {
-                                PluginHttpResponse::error(500, format!("worktree task failed: {e}"))
-                            }
-                        }
-                    }
-                }),
-            )?;
-        }
+        self.register_files(host)?;
         {
             let tm = self.terminals.clone();
             host.routes_register(
@@ -697,12 +575,15 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
         }
         {
             let tm = self.terminals.clone();
+            let serial = self.mutations.clone();
             host.routes_register(
                 "POST",
                 "/terminals",
                 route_handler(move |req| {
                     let t = tm.clone();
+                    let serial = serial.clone();
                     async move {
+                        let _guard = serial.lock().await;
                         let body: CreateTerminalRequest = match req.json_body_or_default() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -763,20 +644,12 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
 
 pub struct DevWorkspaceFactory {
     workspace_root: PathBuf,
-    initial_recent: Vec<String>,
-    initial_workspaces: BTreeMap<String, Vec<String>>,
 }
 
 impl DevWorkspaceFactory {
-    pub fn new(
-        workspace_root: PathBuf,
-        initial_recent: Vec<String>,
-        initial_workspaces: BTreeMap<String, Vec<String>>,
-    ) -> Self {
+    pub fn new(workspace_root: PathBuf) -> Self {
         Self {
-            workspace_root,
-            initial_recent,
-            initial_workspaces,
+            workspace_root: super::dev_workspace_registry::canonicalize_or_keep(&workspace_root),
         }
     }
 }
@@ -786,10 +659,6 @@ impl PluginFactory for DevWorkspaceFactory {
         DevWorkspacePlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(DevWorkspacePlugin::new_with_workspaces(
-            self.workspace_root.clone(),
-            self.initial_recent.clone(),
-            self.initial_workspaces.clone(),
-        ))
+        Arc::new(DevWorkspacePlugin::new(self.workspace_root.clone()))
     }
 }

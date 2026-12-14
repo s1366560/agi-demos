@@ -287,6 +287,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures",
+ "rustix",
  "rustls 0.23.48",
  "serde",
  "serde_json",

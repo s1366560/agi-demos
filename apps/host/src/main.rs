@@ -15,6 +15,7 @@
 mod cli;
 mod mock_model;
 mod plugins;
+mod profile_lock;
 mod sandbox_wiring;
 mod storage_adapters;
 mod storage_plan;
@@ -114,6 +115,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let preconnected_cloud = prepare_cloud_storage(&cli, &profile_cfg, bind_addr).await?;
 
     std::fs::create_dir_all(&cli.data_dir)?;
+    let _profile_lock = profile_lock::acquire(cli.profile, &cli.data_dir)?;
 
     // 2. Open Host persistence, encrypted vault, and Tenant/User Identity Store.
     let sqlite = SqliteStore::open_with_blobs_dir(
@@ -146,10 +148,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
     }
 
+    // Match the preflighted plan exactly. Cloud SQLite is permitted only
+    // for an explicitly opted-in loopback deployment.
+    let journal: Arc<dyn agistack_runtime::ScopedJournalPort> = match preconnected_cloud.as_ref() {
+        Some(storage_wiring::PreconnectedCloudStorage::PostgresAndS3 { pg, .. }) => {
+            Arc::new(pg.journal())
+        }
+        Some(storage_wiring::PreconnectedCloudStorage::ExplicitLocalLoopbackSqlite { .. }) => {
+            Arc::new(sqlite.journal())
+        }
+        None if cli.profile != HostProfile::Cloud => Arc::new(sqlite.journal()),
+        None => return Err("missing preflighted Cloud storage plan".into()),
+    };
     let storage = open_storage(&cli, preconnected_cloud, &sqlite)?;
+    let project_id = storage.sessions.session_project_id().to_owned();
 
     // 3. Construct Pure Zero-Privilege HostKernel and attach scoped Host Ports.
     let kernel = HostKernel::new(cli.profile.as_str());
+    let start = std::time::Instant::now();
+    kernel
+        .events()
+        .set_audit_clock(move || start.elapsed().as_millis() as u64);
+    kernel.attach_journal_port(journal);
+    kernel.attach_identity_port(Arc::new(HostIdentity {
+        desktop: cli.profile == HostProfile::Desktop,
+        identity: Arc::clone(&identity),
+    }));
     kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(
         state_store.clone(),
     )));
@@ -243,35 +267,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(PermissionPreset::parse)
         .unwrap_or(PermissionPreset::FullAccess);
 
-    let persisted_ws_val = legacy
-        .get("kv:default:agistack.dev-workspace:workspaces")
-        .or_else(|| legacy.get("workspaces"))
-        .filter(|_| cli.profile != HostProfile::Cloud);
-    let initial_recent_workspaces: Vec<String> = persisted_ws_val
-        .and_then(|v| v.get("recent"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let initial_workspaces: std::collections::BTreeMap<String, Vec<String>> = persisted_ws_val
-        .and_then(|v| v.get("workspaces"))
-        .and_then(Value::as_object)
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, v)| {
-                    let arr = v.as_array()?;
-                    let folders: Vec<String> = arr
-                        .iter()
-                        .filter_map(|item| item.as_str().map(str::to_string))
-                        .collect();
-                    (!folders.is_empty()).then(|| (k.clone(), folders))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
     // 5. Prepare plugin-owned runtime engines (Harness in pure Event-Bus-Only mode).
     let ptc_runtime = Arc::new(WasmtimePtcRuntime::new());
     let presets = Arc::new(
@@ -404,8 +399,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             default_docker_image: resolved_sandbox.docker_image,
             enforce_docker_sandbox: resolved_sandbox.forbid_local_backend,
             docker_hardening: resolved_sandbox.docker_hardening,
-            initial_recent_workspaces,
-            initial_workspaces,
         },
     );
     if cli.disable_external_plugins {
@@ -468,6 +461,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 identity,
             )
             .with_cors_origins(profile_cfg.host.cors_origins.clone());
+            state.project_id = project_id;
 
             if cli.profile == HostProfile::Desktop {
                 if let Ok(secret) = std::env::var("AGISTACK_IPC_SECRET") {
@@ -521,6 +515,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     kernel.dispose().await;
     Ok(())
+}
+
+struct HostIdentity {
+    desktop: bool,
+    identity: Arc<TenantUserStore>,
+}
+
+impl agistack_runtime::ScopedIdentityPort for HostIdentity {
+    fn principal_for(&self, tenant: &str, user: &str) -> Option<PrincipalContext> {
+        if self.desktop && tenant == "default" && user == "local-owner" {
+            return Some(PrincipalContext::local_desktop());
+        }
+        let role = self.identity.get_membership_role(tenant, user).ok()??;
+        Some(PrincipalContext {
+            tenant_id: tenant.to_owned(),
+            user_id: user.to_owned(),
+            email: String::new(),
+            role: role.as_str().into(),
+            permissions: Default::default(),
+            auth_method: "jwt".into(),
+        })
+    }
 }
 
 async fn shutdown_signal() {

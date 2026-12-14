@@ -101,6 +101,7 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
 
     let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
     let kernel = HostKernel::new("cloud");
+    kernel.attach_journal_port(Arc::new(sqlite.journal()));
     let model: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
     let harness = HarnessRuntime::new(
         HarnessConfig::default(),
@@ -145,8 +146,6 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
             default_docker_image: "agistack/execd:latest".to_string(),
             enforce_docker_sandbox: true,
             docker_hardening: agistack_sandbox_docker::DockerHardeningPolicy::default(),
-            initial_recent_workspaces: vec![],
-            initial_workspaces: Default::default(),
         },
     );
 
@@ -197,11 +196,7 @@ async fn cloud_profile_blocks_dev_workspace_bootstrap_patch_and_runtime_toggle()
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
-    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(
-        ws.clone(),
-        vec![],
-        Default::default(),
-    )));
+    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(ws.clone())));
 
     let cloud_cfg = load_runtime_profile(HostProfile::Cloud).unwrap();
     pm.bootstrap_all(&cloud_cfg.plugins).await;
@@ -410,11 +405,7 @@ async fn desktop_post_terminals_validates_cwd_before_spawning_pty() {
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
-    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(
-        ws.clone(),
-        vec![],
-        Default::default(),
-    )));
+    pm.register_native_plugin(Arc::new(DevWorkspaceFactory::new(ws.clone())));
     pm.bootstrap_all(&[DEV_WORKSPACE_PLUGIN_ID.to_string()])
         .await;
 
@@ -654,3 +645,7 @@ async fn cloud_profile_enforces_docker_only_workspace_schema_and_rejects_local_d
     tamper_kernel.dispose().await;
     let _ = std::fs::remove_dir_all(&tamper_dir);
 }
+
+#[cfg(test)]
+#[path = "workspace_reload_tests.rs"]
+mod workspace_reload;
