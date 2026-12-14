@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Grok Bot 上下文图谱 · 1.11.1</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg:#f6f6f4;--paper:#fff;--ink:#212320;--mid:#555954;--sub:#626862;
+  --soft:#f3f4f2;--line:#dbded9;--dot:#e8eae7;--wire:#909791;
+  --field:#3a5b9c;--seen:#006b56;--possible:#915413;--unknown:#656863;--code:#744d9a;
+  --picked:#1e2926;--inverted:white;--focus:#0968d2;--hover:#eeefeb;
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media(prefers-color-scheme:dark) {
+  :root{--bg:#171717;--paper:#212121;--ink:#f1f2ee;--mid:#c5cac4;--sub:#afb4ad;--soft:#2b2c2b;
+  --line:#3b403c;--dot:#323532;--wire:#858c85;--field:#a7c2fb;--seen:#81d9b0;
+  --possible:#efbb85;--unknown:#c3c3c3;--code:#cea8f1;--picked:#e6eee8;--inverted:#202622;--focus:#68aeff;--hover:#303330}
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;margin:0}
+main{max-width:1510px;margin:auto;padding:26px clamp(16px,4.2vw,74px) 40px}
+header,.bar,.mark,nav,.frame,.top,.dots,.controls,.legend,.chip,footer{display:flex;align-items:center}
+header{justify-content:space-between;gap:16px;padding-bottom:20px;border-bottom:1px solid var(--line)}
+.mark{gap:12px;font-weight:600;letter-spacing:.02em}
+.logo{width:29px;height:29px;color:var(--seen)}
+.tag,.eyebrow,.index,.scope{font:12px/1.45 var(--mono);color:var(--sub)}
+.tag{font-size:11px;letter-spacing:.03em}
+nav{gap:24px}
+a{text-decoration:none;color:var(--mid);font-size:13px}
+a:hover{text-decoration:underline;text-underline-offset:4px;color:var(--ink)}
+a:focus-visible,button:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+h1,h2,h3,p{margin:0}
+.bar{justify-content:space-between;gap:20px;flex-wrap:wrap;margin:28px 0 21px}
+h1{font-size:clamp(25px,2.6vw,38px);letter-spacing:-.04em;line-height:1.27;font-weight:660}
+.bar p{margin-top:9px;color:var(--mid);font-size:14px}
+button{cursor:pointer;border:0;background:transparent;color:inherit;line-height:1.4;font-family:inherit}
+button:hover{background:var(--hover)}
+#scenes{display:flex;gap:3px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
+#scenes button{border-radius:8px;padding:8px 15px;font-size:14px;font-weight:540;white-space:nowrap}
+button[aria-pressed=true].page{background:var(--picked);color:var(--inverted)}
+.frame{align-items:stretch;border-radius:18px;overflow:hidden;border:1px solid var(--line);background:var(--paper);box-shadow:0 4px 18px #00000004}
+.map{flex:auto;min-width:0;display:flex;flex-direction:column}
+.intro{padding:24px 26px 18px;display:grid;grid-template-columns:auto 1fr;gap:4px 16px;align-items:center}
+.index{grid-row:1/3;align-self:start;line-height:1.3;font-size:23px;letter-spacing:-.05em;color:var(--seen);font-weight:520}
+h2{font-size:20px;line-height:1.4;font-weight:650}
+.intro p{font-size:14px;color:var(--mid)}
+.canvas{padding:20px clamp(16px,2vw,34px) 24px;flex:1;border-block:1px solid var(--line);
+  background-image:radial-gradient(var(--dot) .85px, transparent 1px);background-size:15px 15px;background-position:center}
+#graph,.columns{display:grid;grid-template-columns:repeat(3,1fr);column-gap:9%}
+.columns{gap:9%;margin-bottom:16px;text-align:center;color:var(--sub);font-size:12px;font-weight:600;letter-spacing:.12em}
+#graph{position:relative;grid-template-rows:repeat(6,42px);row-gap:12px;isolation:isolate}
+svg.wires{width:100%;height:100%;position:absolute;inset:0;pointer-events:none;z-index:-1;overflow:visible}
+.wire{fill:none;stroke:var(--wire);stroke-width:1.4}
+.wire.inspect{stroke:var(--seen);stroke-width:2}
+.wire.maybe{stroke-dasharray:4 5}
+.node{min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:12px;text-align:left;
+ position:relative;padding:11px clamp(9px,1vw,18px);display:flex;flex-direction:column;align-items:flex-start;justify-content:center;
+ gap:4px;box-shadow:0 2px 4px #00000006;transition:border-color .15s,box-shadow .15s}
+.node:hover{border-color:var(--wire);background:var(--paper)}
+.node[aria-pressed=true]{border-color:var(--seen);box-shadow:0 0 0 1px var(--seen);background:color-mix(in srgb,var(--seen) 5%,var(--paper))}
+.node[aria-pressed=true] strong{color:var(--seen)}
+.node .num{position:absolute;font:11px var(--mono);top:11px;right:12px;color:var(--sub)}
+.node strong{font-size:clamp(15px,1.25vw,18px);line-height:1.45;letter-spacing:.01em}
+.node small{font-size:12px;color:var(--mid);line-height:1.45}
+.chip{gap:6px;font-size:12px;line-height:1.4;font-weight:540;color:var(--tone)}
+.chip::before{content:"";height:7px;width:7px;background:currentColor;border-radius:2px;flex:none}
+.field{--tone:var(--field)}.seen{--tone:var(--seen)}.possible{--tone:var(--possible)}.unknown{--tone:var(--unknown)}.code{--tone:var(--code)}
+.chip.seen::before{border-radius:50%}.chip.unknown::before{background:transparent;box-shadow:inset 0 0 0 1.5px}.chip.possible::before{transform:rotate(45deg);border-radius:1px}
+.chip.live{--tone:var(--seen)}.chip.live::before{border-radius:50%;box-shadow:0 0 0 2px color-mix(in srgb,var(--seen) 23%,transparent)}
+.legend{gap:8px 22px;flex-wrap:wrap;min-height:56px;padding:12px 26px;color:var(--sub);font-size:12px}
+.legend span{display:flex;align-items:center;gap:8px}
+.rule{width:23px;border-top:1.5px solid var(--wire)}
+.rule.dashed{border-top-style:dashed}
+#detail{width:clamp(324px,29%,395px);background:var(--paper);border-left:1px solid var(--line);padding:23px 25px;
+ display:flex;flex-direction:column;gap:14px;flex:none;overflow-wrap:anywhere}
+#back{display:none}
+.top,.controls,footer{justify-content:space-between;gap:10px}
+.scope{font-size:11px;padding:0 5px}
+#detail h2{font-size:23px;letter-spacing:-.02em}
+#detail h3{font-size:13px;font-weight:610;margin-bottom:4px;color:var(--sub)}
+#detail p{font-size:14px}
+#facts{display:flex;gap:5px;flex-wrap:wrap;margin-top:10px}
+code{background:var(--soft);font:12px/1.55 var(--mono);border-radius:5px;padding:3px 6px;overflow-wrap:anywhere}
+#boundary{padding-left:12px;border-left:2px solid var(--line);color:var(--mid)}
+.source{margin-top:auto;border-top:1px solid var(--line);padding-top:12px}
+#source{font-size:12px!important;color:var(--mid)}
+.controls{gap:5px}
+.controls button{border-radius:7px;border:1px solid var(--line);font-size:13px;padding:7px 13px}
+.controls span{font:12px var(--mono);color:var(--sub)}
+footer{margin:18px 0;flex-wrap:wrap;font-size:12px;color:var(--sub)}
+footer a{font-size:12px}
+noscript{font-size:16px}
+@media(max-width:1080px){
+ .frame{flex-direction:column}
+ #detail{width:auto;border-left:0;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr;align-content:start;gap:15px 22px}
+ #back{display:block;color:var(--seen);padding:7px;border-radius:6px;font-size:13px}
+ .map,#detail{scroll-margin-top:12px}
+ .top,.controls{grid-column:1/-1}.source{margin-top:0;padding-top:0;border:0}
+ #detail h2{font-size:20px}.controls{justify-content:center;gap:18px}
+ .legend{min-height:46px}
+}
+@media(max-width:760px){
+ main{padding:16px 13px}header{flex-wrap:wrap;gap:10px;padding-bottom:14px}
+ .tag{font-size:10px}nav{gap:16px}.bar{margin:19px 0 15px;gap:14px}
+ .bar p{font-size:13px;margin-top:6px}#scenes{flex:1;width:100%}#scenes button{flex:1;padding:8px 4px;font-size:13px}
+ .intro{padding:16px;gap:5px 9px}.intro h2{font-size:17px}.intro p{font-size:13px;grid-column:1/-1}
+ .index{grid-row:auto;font-size:17px}.columns{margin-bottom:10px}
+ .canvas{padding:12px 11px 21px}
+ #graph,.columns{column-gap:7%;grid-template-columns:repeat(3,minmax(0,1fr))}
+ #graph{grid-template-rows:repeat(6,31px);row-gap:7px}
+ .node{padding:7px 4px;align-items:center;text-align:center;gap:3px;border-radius:9px}
+ .node small,.node .num{display:none}.node strong{font-size:14px}.node .chip{font-size:11px}
+ .legend{padding:12px 15px;gap:6px 15px;min-height:0}.rule{width:15px}
+ #detail{display:flex;padding:18px;gap:13px}#detail h2{font-size:20px}.controls{justify-content:space-between;gap:8px}
+ .source{border-top:1px solid var(--line);padding-top:10px}
+}
+@media(max-width:390px){
+ #scenes button{font-size:12px;padding-inline:2px}.mark{gap:7px}.node strong{font-size:12px}
+ .scope{display:none}
+ .canvas{padding-inline:9px}.legend{gap:5px 9px;font-size:11px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media print{body{background:white;color:black}nav,#scenes,.controls,footer a{display:none}.frame{display:block}#detail{border:0;display:block;width:100%}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="mark"><svg class="logo" viewBox="0 0 30 30" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M9 6h5a5 5 0 0 1 5 5v8a5 5 0 0 0 5 5M9 24h5a5 5 0 0 0 5-5V9"/><circle cx="6" cy="6" r="3"/><circle cx="6" cy="24" r="3"/><circle cx="23.5" cy="6" r="3"/></svg>
+ AGI Stack <span class="tag">研究笔记 / 2026.12.14</span></div>
+ <nav aria-label="同目录研究报告"><a href="grok-bot-context.md">静态分析 ↗</a><a href="grok-bot-context-experiment.md">本轮实验 ↗</a><a href="bot-context-recommendations.md">改进建议 ↗</a></nav>
+</header>
+<div class="bar">
+ <div><h1>Grok Bot 上下文图谱</h1><p>选择场景，再点选节点，查看证据、未决问题和两套实现的差异。</p></div>
+ <div id="scenes" role="group" aria-label="分析场景"></div>
+</div>
+<noscript>请启用 JavaScript 查看此离线图谱。文字结论见上方三份文档。</noscript>
+<div class="frame">
+ <section class="map" aria-labelledby="scene">
+  <div class="intro"><span class="index" id="number"></span><h2 id="scene"></h2><p id="caption"></p></div>
+  <div class="canvas"><div class="columns" id="columns" aria-hidden="true"></div><div id="graph" role="group" aria-label="可选择的上下文节点"></div></div>
+  <div class="legend"><span><i class="rule dashed"></i>待验证的联系</span><span><i class="rule"></i>实测顺序或源码调用</span><span id="loop"></span></div>
+ </section>
+ <aside id="detail" aria-live="polite" aria-atomic="true" aria-label="所选节点详情">
+  <div class="top"><span class="chip" id="kind"></span><span class="scope" id="scope"></span><button type="button" id="back">返回图谱 ↑</button></div>
+  <section><h2 id="title"></h2><div id="facts"></div></section>
+  <section><h3 id="evidenceHeading"></h3><p id="evidence"></p></section>
+  <section id="boundary"><h3 id="limitHeading">尚待核实</h3><p id="limit"></p></section>
+  <section><h3 id="compareHeading"></h3><p id="compare"></p></section>
+  <section class="source"><h3>定位依据</h3><p id="source"></p></section>
+  <div class="controls"><button id="prev" type="button">← 上一项</button><span id="counter"></span><button id="next" type="button">下一项 →</button></div>
+ </aside>
+</div>
+<footer><span>Grok Bot 1.11.1 · REA 静态证据、12 月 12 日历史实测和 12 月 14 日受控实验。虚线表示仍需验证的联系。</span><a href="bot-grok-observations.md">历史实测记录 ↗</a></footer>
+</main>
+<script>
+"use strict";
+const labels={field:"静态证据",seen:"历史实测",live:"本轮实测",possible:"推断",unknown:"未知",code:"本地源码"};
+const source={main:"main-app.cjs",proto:"dist/electron-main/proto.cjs",history:"2026-12-12 · 双 Bot 实测",reason:"crates/bot-runtime/src/reasoning.rs"};
+// Each item carries the observation, its boundary and the comparison separately.
+const item=(title,sub,kind,fields,evidence,limit,compare,source)=>({title,sub,kind,fields,evidence,limit,compare,source});
+const scenes=[
+{
+ id:"prompt",tab:"指令与输入",heading:"用户设置如何进入一次回答？",
+ caption:"客户端能保存用途，也声明了提示词覆盖项。服务端实际采用的基础指令和拼装顺序仍不可见。",
+ columns:["可见来源","服务端边界","输出与回流"],focus:1,
+ edges:[[0,3],[1,3],[2,3],[3,4],[4,5],[4,6],[4,7],[6,4,0,true]],
+ loop:"回路假设 · 工具结果进入下一次推理",
+ items:[
+ item("基础提示词","基础覆盖配置","field",["grok_bot_system_prompt_override","basePrompt"],
+ "基础覆盖项的本地回退值为空。另可定位电话模板，它按名称、描述、语言、工作状态和工具生成指令，并追加时间信息。","电话分支的模板仅说明该场景的组装逻辑。文字私聊实际采用的基础指令、远端取值和覆盖顺序仍待查。","AGI Stack 在组装请求时显式选择常规、观察或直接回复模板。见第四个场景。",source.main+" · 1440043、1478230 · 电话 935878、942831"),
+ item("用途与身份","两次回读与身份询问","live",["publicDescription","purpose"],
+ "两个私人 Bot 管理页的用途均可保存并重新打开回读。两边都答出了自己的名字，但均未复述已写入的职责和允许协作的对象。","管理页绑定 publicDescription。创建协议另有 purpose，二者是否联动、何时进入当前模型输入仍待确认。","AGI Stack 把用途、角色和自定义指令放入身份对象，首次引导另有独立模板。","2026-12-14 · 双 Bot 受控实验，第 1、2 条 · 静态分析 · 管理页与创建协议"),
+ item("工具指令","MCP 服务设置","field",["customInstructions","customInstructionsByName"],
+ "MCP 的自定义指令先按服务 ID 查找，缺值时按服务名查找，再交给指令解析器。配置另有禁用工具列表。","配置查找有明确顺序。每轮模型收到哪些指令、如何与用户要求排序仍不清楚。","AGI Stack 按实时授权筛选工具目录，观察回合不加载普通执行工具。",source.main+" · 2050668、3488842"),
+ item("组装顺序","候选来源与优先级","unknown",["system_prompt_override","SystemPromptSpec","replace","append"],
+ "协议可表达替换或追加系统提示词，两种模式互斥。客户端另有独立声明的基础覆盖配置。","未确定 Grok Bot 何时设置该字段，或它与基础覆盖配置是否相连。左侧仅展示候选来源。","AGI Stack 的系统模板和 Bot 身份配置走不同的消息角色，详见系统模板与角色封装。","静态分析 · agent.v1.RequestContext 与 SystemPromptSpec"),
+ item("模型输入","最终消息与工具清单","unknown",["sampling/createMessage","systemPrompt","includeContext"],
+ "主进程内的 MCP 采样接口声明可选的系统提示和上下文范围。","该接口参数能否出现在 Bot 主推理链、具体采用什么模板和上下文长度，仍无定论。","AGI Stack 的模型端口明确传入系统消息、用户角色的 JSON 上下文和一个结构化决策工具。",source.main+" · 字节偏移约 1831474、1831867"),
+ item("用户回复","一次性格式要求","live",["检票｜数字","检票｜46"],
+ "用户指定本轮采用「检票｜数字」格式，主持回复「检票｜46」。下一条无关问题的回答未沿用此格式。","该次输出符合用户指定的作用范围。无法据此还原系统提示、优先级和模板。","AGI Stack 将回复的可见性和受众分别记录。只有完成验收的主任务结果进入交付物。","2026-12-14 · 双 Bot 受控实验，第 3、4 条"),
+ item("工具反馈","追加上下文候选","field",["hook_additional_contexts","tool_call_id"],
+ "本地执行器在普通结果上附加非空的钩子上下文。流式结束时只额外发出 agentStoreConflict 类型。历史结构用调用 ID 关联工具请求和结果。","内容是否进入下一回合及其可信度处理尚需执行证据。","AGI Stack 将工具结果作为后续决策依据，授权与审批由宿主和运行时复核。","dist/local-exec-daemon/main.cjs · 484060、485942–486555 · proto.cjs · 541927–542390"),
+ item("后台通知","仅记录或主动回复","field",["record_only","TASK_PROGRESS","WORKER_MESSAGE"],
+ "任务完成通知能表达仅记录标记。进度、执行者消息与需要关注等事件也有独立表达。","无法由事件种类推知哪些通知一定触发模型调用或主动汇报。","AGI Stack 由主持在分工时选择一次性首报，后续观察回合可以汇报、等待或追加指令。",source.history+" · REA 静态分析")
+ ]
+},
+{
+ id:"delegation",tab:"双 Bot 协作",heading:"委派时，复核方能看到什么？",
+ caption:"本轮只读交流中可见一问一答。委派发出后的格式补充体现在主持汇总里，复核方可见的交流中没有这条补充。",
+ columns:["用户消息","主持处理","答案与复核"],focus:4,
+ edges:[[0,3],[1,3],[2,3],[3,4],[3,5],[4,6,1],[6,7,1]],
+ loop:"实线仅指界面顺序，后台并行程度未知",
+ items:[
+ item("主任务","第 9 条 · 独立复核","live",["独立计算","初算 +14.3%"],
+ "用户要求主持比较两组转化率，限定复核方独立计算。主持报告相对增幅初算为 14.3%，出现委派卡片及等待进度。","可见的计算和进度消息无法证明主持和复核分别获得多少历史。","AGI Stack 为请求生成根任务标识，只在相应会话和授权范围内关联后续任务。","2026-12-14 · 第 9 条与委派卡片"),
+ item("追加约束","第 10 条 · 不重派","live",["短公式","两位小数","禁止重派"],
+ "聊天中委派卡排在补充要求之前。用户要求汇总加公式、保留两位小数且不重复委派。只读交流中未见第二条请求。","12 月 12 日的历史样例在委派前补充，新增要求出现在发给复核方的消息里。两次时序不同，无法据此推导统一转发策略。","AGI Stack 区分追加给主持与转交执行者。已有 ACP 回合无法中途追加时，主持保留要求用于验收。","2026-12-14 · 第 10 条 · 对照 12 月 12 日 11:51:54–11:52:04"),
+ item("独立插问","第 11 条 · 无关问题","live",["37 + 16"],
+ "等待复核期间，用户穿插独立的算术问题。","插问的回答和主任务汇总可以分开观察，不能由此确定服务端的线程、队列或模型调用数量。","AGI Stack 预留对话处理能力，进度查询和追加不必等待后台任务释放执行位置。","2026-12-14 · 第 11 条"),
+ item("请求关联","判断新问题或补充","possible",["turn_steer","reply_audience","reply_to"],
+ "发送调用携带会话、回复和可选任务标识。执行协议的 InjectContextAction 另有预期运行 ID。由此推测有按请求关联补充的机制。","尚未确认谁来判断关联，也无法把每次回复对应到具体的执行实例。","AGI Stack 对显式回复使用任务 ID，其余意图由结构化决策区分。",source.main+" · 2588684 · proto.cjs · 544655"),
+ item("委派内容","可见一问一答","live",["四个原始计数","复核要求","操作边界"],
+ "主持发给复核方四个原始计数和操作要求。可见请求中没有旧代号、用户偏好、主持初算答案，也没有后来追加的两位小数要求。","交流视图无法排除隐藏上下文。协议中的 forked_context 也不能证明此次委派继承了哪些历史。","AGI Stack 将独立目标交给子 Bot，历史取样数为零。目标文本和接收方本身的记忆仍会影响判断。","2026-12-14 · 第 9 至 12 条 · 只读交流"),
+ item("插问答复","显示在复核回执前","live",["37 + 16 = 53"],
+ "聊天里先显示独立问题的答案 53，随后出现复核回执卡。","证据仅覆盖界面呈现顺序。服务端实际执行顺序和路由机制仍不可见。","AGI Stack 在同一提交中保存首份回执与预先选择的进度汇报，避免迟到的观察结果覆盖进度。","2026-12-14 · 第 11 条及复核回执卡"),
+ item("复核返回","核算结果","live",["14% → 16%","+2 个百分点","约 +14.29%"],
+ "复核方返回两周转化率、百分点变化和相对增长。交流区只看到一条委派请求和一份回答。","复核仅将相对增幅写到两位小数，周注册率仍写作 14% 和 16%。无法确认它是否收到补充。","AGI Stack 用直接子任务标识、状态及非空结果核对必要复核，未知结果需继续核实。","2026-12-14 · 复核方可见回执"),
+ item("主持汇总","第 12 条 · 复盘","live",["短公式","两位小数","小结先行"],
+ "主持汇总时采用了新增格式。第 12 条复盘以「小结先行」开头，区分原始数据、追加要求、复核和最终结果，并表示已无未完成事项。","复盘可以核对可见结果。主持关于完成状态的陈述无法证明服务端实施了何种验收机制。","AGI Stack 对缺少必要复核结果的交付设有阻断逻辑，已收到的结果仍可在交流中查看。","2026-12-14 · 主持汇总及第 12 条复盘")
+ ]
+},
+{
+ id:"memory",tab:"记忆与压缩",heading:"跨轮次保留了哪些信息？",
+ caption:"新窗口仍显示旧消息，主持能复述三项信息，另一位 Bot 均回答未知。该结果支持同会话回忆，长期记忆是否写入仍未确定。",
+ columns:["可能的数据源","保留与裁剪","可观察线索"],focus:7,
+ edges:[[0,3],[1,3],[2,3],[3,4],[4,5],[4,6],[4,7],[6,4,0,true]],
+ loop:"回路假设 · 摘要影响下一轮窗口",
+ items:[
+ item("记忆目录","事实与文件","field",["memory_folders","GrokBotMemoryFact","MemoryFolder"],
+ "事实清单按 Agent 请求，每项包含标识、文本和学习时间。Bot 定义另有记忆目录，含路径前缀、版本和文件映射。","事实与文件如何对应、被引用时如何检查权限尚不明确。","AGI Stack 把 Bot 记忆与私聊资料库分开管理，二者的访问路径和范围不同。",source.proto+" · 1546489、1765819 · main-app.cjs · 3340144"),
+ item("记忆分片","范围与版本","field",["memory_shards","scope","scope_key"],
+ "Bot 定义的协议结构包含记忆分片。每片可表达范围、范围键、版本、时间和文件夹。","范围键的实际粒度、检索方式、写入确认条件和删除后的传播时机仍待查。","AGI Stack 当前将主动保存的记忆追加到一个有长度上限的文本字段。",source.proto+" · 1760712、1767903"),
+ item("选择上下文","选择范围","field",["selected_context","prompt_reference_id"],
+ "共享执行协议中的选择项可以指向文件、历史聊天、文档、技能、子 Agent 等来源。","协议覆盖多种环境。私人 Bot 的可用选项以及是否允许跨 Bot 引用需要单独核实。","AGI Stack 私聊资料摘录显式标为不可信，普通子任务和群组不自动加载该资料。",source.proto+" · 511244、554303"),
+ item("记忆读写","写入与检索假设","possible",["memory_folders","memory_shards"],
+ "一种可能的路径是把用户指定的偏好写入分片，再按范围和相关性选取。直接复用聊天历史也能产生相同的回答。","分片结构与偏好回忆均未证实写入。何时检索、修改或清除仍待独立验证。","建议为记忆条目标明来源、可见范围、更新时间和可撤销的授权，写入后提供可核对的记录。",source.proto+" · 结构线索 · 读写过程为推断"),
+ item("上下文窗口","压缩前后如何保留","unknown",["root_prompt_message_count","latest_max_tokens"],
+ "存在消息计数和模型相关计量字段，给进一步观测提供入口。","实际窗口上限、系统指令的保护方式、摘要是否替代原消息均不可直接观测。","AGI Stack 目前按字节近似裁剪部分数组。系统模板独立传递，提示总量仍需按实际模型核算。",source.proto+" · 约 1752821、1752882"),
+ item("输入计量","最近一次输入规模","field",["latest_prompt_tokens","root_prompt_message_count"],
+ "静态结构能表示最近的输入令牌数以及根提示的消息数。","计量是否按真实模型分词、不同子任务是否单独记账、何时回填，均不能由字段定义确认。","AGI Stack 将输出预算与请求配置结合。当前输入裁剪依据 JSON 字节长度。",source.proto+" · 约 1752821、1752882"),
+ item("摘要存档","摘要与保留窗口","field",["self_summary_count","SummaryArchive","window_tail"],
+ "可表达自摘要次数。摘要存档可单列文本、长度、截断标记、窗口尾部、被摘要的消息数和序列化后的摘要消息。","未确认启用条件、选取顺序和摘要保真度。展示截断也无法证明发给模型的内容已被裁剪。","建议以保留用户约束、未结审批、结果证据和任务标识作为压缩回归测试。",source.proto+" · 1752633、1758455"),
+ item("回忆与隔离","新窗口同步旧消息","live",["偏好","随机代号","预算"],
+ "新窗口同步显示旧消息。主持能复述偏好、随机代号和预算，未被告知具体值的复核 Bot 对三项均回答未知。","新窗口仍共享对话历史，无法证明长期记忆已写入或跨会话召回。另一位未复述，仅说明这次未观察到跨 Bot 披露。","AGI Stack 的历史按会话取样，长期记忆从 Bot 配置读取。两条路径应分别验证。","2026-12-14 · 双 Bot 受控实验，第 5 至 8 条")
+ ]
+},
+{
+ id:"stack",tab:"AGI Stack",heading:"AGI Stack 怎样组织一次推理？",
+ caption:"本图依据本地 Bot Runtime 与模型端口源码。系统模板单独传递，身份、请求、任务和资料会被整理到用户角色消息。",
+ columns:["输入来源","组装与传递","决策与执行"],focus:3,
+ edges:[[0,4,1],[1,3,1],[2,3,1],[3,4,1],[4,5,1],[5,6,1],[6,7,1],[6,4,1,true]],
+ loop:"回路 · 工具和委派结果供后续决策使用",
+ items:[
+ item("系统模板","按执行阶段选择","code",["SYSTEM","OBSERVE","DIRECT"],
+ "常规决策、观察和直接回复各有模板。首次引导与定义建议另有专用模板。","系统模板和 Bot 自定义指令位于不同消息层。","分阶段记录模板版本与生效范围，避免不同策略的修改相互覆盖。",source.reason+" · 3–10、155–165 · onboarding.rs · 51–58、113–122"),
+ item("身份与记忆","Bot 配置快照","code",["identity","instructions","memory"],
+ "身份对象包含名称、用途、角色、自定义指令、技能和记忆。通过验证的回答在符合条件时可追加记忆，再保留前 16,000 个字符。","旧内容接近上限时，新记忆可能被截断。资料库的私聊限制不会自动套用到身份字段。","将记忆分为可授权的条目，并验证接近容量上限时新增内容是否仍可回读。",source.reason+" · 139–145、375–385"),
+ item("历史与任务","12 条历史 · 32 项活动","code",["history","active_tasks","updates"],
+ "主任务最多取 12 条同会话可见历史，每条最多 768 个字符。活动任务最多 32 项，观察阶段只选直接子任务。","普通子任务的历史取样数为零。分工目标中仍可能有人为传入的上下文。","优先保留当前请求和直接关联事项，独立问题应与长期目标分开核对。",source.reason+" · 77–116"),
+ item("预算裁剪","按 JSON 字节近似","code",["context_tokens × 3","history","active_tasks","updates"],
+ "依次裁剪历史、活动任务和更新。每组从开头移除，最多裁到剩一项。符合私聊条件时，再按剩余额度加入资料摘录。","按字节计算的近似值无法保证完整提示符合模型令牌限制。活动任务的遍历顺序也可能与时间顺序不同。","建议连同系统模板、工具定义和输出余量计量，单独保护约束与待决证据。",source.reason+" · 139–165 · worker.rs · 639–648"),
+ item("角色封装","系统与用户两条消息","code",["DerivedRole::System","DerivedRole::User"],
+ "模型端口将模板放入系统消息，将序列化上下文放入用户角色消息，附带一次结构化调用的工具定义。","正文中的工具反馈、资料及子任务内容都可能携带不可信文本。","对附加内容保留来源和用途标记，实际权限仍由宿主复核。","apps/host/src/plugins/bot_ports/inference.rs · 111–159"),
+ item("结构化决策","选择动作或验收","code",["bot_decide","verified","verification"],
+ "主持可以答复、询问、调用工具或委派。观察回合限于等待、进度更新和追加。交付需要非空的验证依据。","结构完整的回答仍可能缺少必要的执行回执。","模型判断内容是否满足目标，同时使用实际子任务记录拦截缺失证据的交付。",source.reason+" · 18–47、325–388 · coordination.rs · observe"),
+ item("工具与委派","按权限分支执行","code",["task_id","review_plan","report_first"],
+ "工具调用先经过授权和审批判断。委派分支固化每个复核对象及其必要性，子任务结果回到主持。","工具输出和子任务结果可进入后续决策，未获批准的操作不能依靠模型文本自行授权。","补充指令应关联原请求并标注接收方。区分追加已送达、仅主持知悉和需再确认的执行。",source.reason+" · 166–318 · worker.rs · dispatch"),
+ item("最终验收","必要复核逐项核对","code",["reviews","REQUIRED_REVIEW_MISSING"],
+ "运行时检查子任务的目标、任务关系、请求标识、完成状态和非空结果。必要结果缺失时，即使模型声明通过也会拒绝交付。","验收模型可能只看到结果存在标志。较早返回的复核正文可能已从 updates 中被裁掉。","压缩后检查每份必要结果的正文是否仍可用。缺失时按授权取回，再请主持验收。","crates/bot-runtime/src/review.rs · 43–119 · reasoning.rs · 139–165")
+ ]
+}
+];
+const $ = id=>document.getElementById(id);
+const el = (tag,cls,text)=>{
+ const e=document.createElement(tag);
+ if(cls)e.className=cls;
+ if(text)e.textContent=text;
+ return e;
+};
+const pad=n=>String(n).padStart(2,"0");
+const positions=[[1,1],[1,3],[1,5],[2,2],[2,4],[3,1],[3,3],[3,5]];
+const ns="http://www.w3.org/2000/svg";
+const shape=(tag,attrs)=>{
+ const e=document.createElementNS(ns,tag);
+ for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);
+ return e;
+};
+let current,selected;
+let nodes=[],wires;
+const tabs=scenes.map((s,i)=>{
+ const b=el("button","page",s.tab);
+ b.type="button";
+ b.addEventListener("click",()=>show(i,s.focus));
+ $("scenes").append(b);
+ return b;
+});
+function draw(){
+ if(!wires)return;
+ const defs=shape("defs",{});
+ for(const [key,color] of [["default","var(--wire)"],["active","var(--seen)"]]){
+   const marker=shape("marker",{id:key,refX:5,refY:3,markerWidth:6,markerHeight:6,orient:"auto",markerUnits:"userSpaceOnUse"});
+   marker.append(shape("path",{d:"M0 0L6 3L0 6Z",fill:color}));
+   defs.append(marker);
+ }
+ wires.replaceChildren(defs);
+ const box=$("graph").getBoundingClientRect();
+ const layout=nodes.map(n=>{
+   const b=n.getBoundingClientRect();
+   return {x:b.x-box.x,y:b.y-box.y,r:b.right-box.x,b:b.bottom-box.y,cx:b.x-box.x+b.width/2,cy:b.y-box.y+b.height/2};
+ });
+ for(const [a,b,known,loop] of current.edges){
+   const from=layout[a],to=layout[b],active=a===selected||b===selected;
+   let d;
+   if(loop){
+     const y=box.height+12,x=from.r+(box.width<660?5:11);
+     d="M"+(from.r+1)+" "+from.cy+"Q"+x+" "+from.cy+" "+x+" "+(from.cy+7)
+       +"V"+(y-8)+"Q"+x+" "+y+" "+(x-8)+" "+y+"H"+(to.cx+8)
+       +"Q"+to.cx+" "+y+" "+to.cx+" "+(y-8)+"V"+(to.b+2);
+   } else if(positions[a][0]===positions[b][0]){
+     d="M"+from.cx+" "+(from.b+1)+"V"+(to.y-1);
+   } else {
+     const mid=(from.r+to.x)/2;
+     d="M"+(from.r+1)+" "+from.cy+"C"+mid+" "+from.cy+" "+mid+" "+to.cy+" "+(to.x-2)+" "+to.cy;
+   }
+   wires.append(shape("path",{d,"class":"wire"+(active?" inspect":"")+(known?"":" maybe"),
+    "marker-end":"url(#"+(active?"active":"default")+")"}));
+ }
+}
+function show(i,focus){
+ const s=scenes[i];
+ if(current!==s){
+   current=s;
+   tabs.forEach((b,k)=>b.setAttribute("aria-pressed",String(i===k)));
+   $("number").textContent=pad(i+1);
+   $("scene").textContent=s.heading;
+   $("caption").textContent=s.caption;
+   $("loop").textContent=s.loop||"时间差仅限对应的历史样例";
+   $("columns").replaceChildren(...s.columns.map(col=>el("span","",col)));
+   wires=shape("svg",{"class":"wires","aria-hidden":"true",focusable:"false"});
+   nodes=s.items.map((v,j)=>{
+     const b=el("button","node");
+     b.type="button";
+     b.style.gridColumn=positions[j][0];
+     b.style.gridRow=positions[j][1]+" / span 2";
+     b.setAttribute("aria-controls","detail");
+     b.setAttribute("aria-label",v.title+"，"+labels[v.kind]+"，"+v.sub);
+     b.append(el("span","num",pad(j+1)),el("span","chip "+v.kind,labels[v.kind]),el("strong","",v.title),el("small","",v.sub));
+     b.addEventListener("click",()=>{
+       show(i,j);
+       if(matchMedia("(max-width:1080px)").matches){
+         $("detail").scrollIntoView({block:"nearest"});
+         $("back").focus({preventScroll:true});
+       }
+     });
+     b.addEventListener("keydown",e=>{
+       const step={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[e.key];
+       if(step){e.preventDefault();advance(step);nodes[selected].focus({preventScroll:true});}
+     });
+     return b;
+   });
+   $("graph").replaceChildren(wires,...nodes);
+ }
+ selected=focus;
+ const v=s.items[focus];
+ nodes.forEach((n,j)=>n.setAttribute("aria-pressed",String(focus===j)));
+ $("kind").className="chip "+v.kind;
+ $("kind").textContent=labels[v.kind];
+ $("scope").textContent=v.kind==="code"?"AGI STACK":"GROK BOT / 1.11.1";
+ for(const key of ["title","evidence","limit","compare","source"])$(key).textContent=v[key];
+ $("facts").replaceChildren(...v.fields.map(f=>el("code","",f)));
+ $("evidenceHeading").textContent=v.kind==="code"?"当前实现":v.kind==="seen"?"历史观察":v.kind==="live"?"本轮观察":v.kind==="field"?"客户端可见":"已有线索";
+ $("limitHeading").textContent=v.kind==="code"?"适用边界":"尚待核实";
+ $("compareHeading").textContent=v.kind==="code"?"改进方向":"AGI Stack 对照";
+ $("counter").textContent=pad(focus+1)+" / "+pad(s.items.length);
+ const hash="#"+s.id+"/"+(focus+1);
+ if(location.hash!==hash)history.replaceState(null,"",hash);
+ draw();
+}
+function advance(step){show(scenes.indexOf(current),(selected+step+nodes.length)%nodes.length);}
+function openHash(){
+ const [key,raw]=location.hash.slice(1).split("/");
+ const i=Math.max(0,scenes.findIndex(s=>s.id===key)),n=Number(raw)-1;
+ show(i,Number.isInteger(n)&&n>=0&&n<scenes[i].items.length?n:scenes[i].focus);
+}
+$("prev").onclick=()=>advance(-1);
+$("next").onclick=()=>advance(1);
+$("back").onclick=()=>{
+  document.querySelector(".map").scrollIntoView({block:"start"});
+  nodes[selected].focus({preventScroll:true});
+};
+window.addEventListener("hashchange",openHash);
+openHash();
+new ResizeObserver(draw).observe($("graph"));
+</script>
+</body>
+</html>
