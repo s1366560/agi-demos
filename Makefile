@@ -32,14 +32,14 @@ dev-web:
 dev-desktop:
 	cargo build -p agistack-host
 	pnpm --filter @agistack/web build
-	pnpm --filter @agistack/desktop start
+	pnpm --filter @agistack/desktop start $(DEV_DESKTOP_ARGS)
 
 headless:
 	cargo run -p agistack-host -- --profile headless --prompt "Summarize workspace status"
 
 export-ts:
 	rm -f apps/web/src/generated/*.ts
-	cargo test -p agistack-contracts -p agistack-api --lib export_bindings --quiet
+	cargo test -p agistack-contracts -p agistack-api -p agistack-bot-protocol --lib export_bindings --quiet
 
 test-rust:
 	cargo test --workspace --quiet

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/bot-protocol",
     "crates/runtime",
     "crates/contracts",
     "crates/net-guard",

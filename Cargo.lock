@@ -134,6 +134,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-bot-protocol"
+version = "0.2.0"
+dependencies = [
+ "agistack-contracts",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "agistack-browser-mcp"
 version = "0.2.0"
 dependencies = [
