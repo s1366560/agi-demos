@@ -84,3 +84,15 @@ async fn revoked_or_missing_folder_never_rebinds_a_pending_write_to_primary() {
         matches!(policy.evaluate(&view).await,PreToolDecision::Deny{code,..} if code=="FS_PERMISSION_DENIED")
     );
 }
+
+#[tokio::test]
+async fn empty_snapshot_distinguishes_unmounted_host_from_standalone_tool_bus() {
+    let policy = FsObservationPolicy::new(None);
+    policy.set_session_workspaces("multi", Vec::new());
+    let view = request("new.txt");
+    assert_eq!(policy.evaluate(&view).await, PreToolDecision::Allow);
+    policy.set_workspace_validator(Arc::new(|_, _, _| panic!("no root to validate")));
+    assert!(
+        matches!(policy.evaluate(&view).await, PreToolDecision::Deny { code, .. } if code == "FS_PERMISSION_DENIED")
+    );
+}

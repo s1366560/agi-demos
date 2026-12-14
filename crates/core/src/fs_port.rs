@@ -70,6 +70,49 @@ pub enum FsWriteIntent {
     },
 }
 
+impl FsWriteIntent {
+    /// Compare an authorized on-disk target to the version seen by this task.
+    /// The adapter repeats the CAS inside its writer lock at mutation time.
+    pub fn validate(
+        tool: &str,
+        path: &str,
+        observed: Option<&FsObservation>,
+        current: Option<&FsInfo>,
+    ) -> FsResult<()> {
+        match (tool, observed, current) {
+            ("edit" | "patch", None, _) | ("write", None, Some(_)) => Err(FsError::NotObserved {
+                path: path.into(),
+                message: format!("read '{path}' before {tool}"),
+            }),
+            ("edit" | "patch", Some(FsObservation::Absent), _) => Err(FsError::NotFound {
+                path: path.into(),
+                message: format!("'{path}' was observed absent"),
+            }),
+            ("write", Some(FsObservation::Absent), Some(_)) => Err(FsError::StaleVersion {
+                path: path.into(),
+                message: format!("'{path}' was created since the previous check"),
+            }),
+            ("write" | "edit" | "patch", Some(FsObservation::Present { version }), info)
+                if info.is_none_or(|file| file.version != *version) =>
+            {
+                Err(FsError::StaleVersion {
+                    path: path.into(),
+                    message: format!("'{path}' changed since last read. Re-read before {tool}"),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Never widen a missing observation into permission to replace a file.
+    pub fn guarded(tool: &str, observed: Option<FsObservation>) -> Option<Self> {
+        matches!(tool, "write" | "edit" | "patch").then(|| match observed {
+            Some(FsObservation::Present { version }) => Self::ReplaceIfVersion { version },
+            _ => Self::CreateIfAbsent,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum FsError {

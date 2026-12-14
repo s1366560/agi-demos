@@ -77,6 +77,15 @@ impl FsObservationPolicy {
         }
     }
 
+    pub fn invalidate_workspace_observations(&self) {
+        if let Ok(mut sessions) = self.inner.write() {
+            for state in sessions.values_mut() {
+                state.aliases.clear();
+                state.observed.clear();
+            }
+        }
+    }
+
     pub fn set_default_workspace(&self, ws: Option<PathBuf>) {
         if let Ok(mut guard) = self.default_workspace.write() {
             *guard = ws;
@@ -220,6 +229,18 @@ impl FsObservationPolicy {
         };
         let validator = self.current_validator();
         let default_ws = self.current_default_workspace();
+        if roots.is_empty() {
+            // A standalone event bus can supply its own tools without any host
+            // filesystem. An empty snapshot from a managed host is a revocation.
+            return if validator.is_none()
+                && self.current_factory().is_none()
+                && default_ws.is_none()
+            {
+                AuthorizedWorkspace::NotOnDisk
+            } else {
+                AuthorizedWorkspace::Denied("Workspace provider unavailable".into())
+            };
+        }
         let is_superadmin = self.session_is_superadmin(session_id);
         let raw = raw_path.to_string();
         tokio::task::spawn_blocking(move || {
@@ -346,15 +367,7 @@ impl FsObservationPolicy {
         };
 
         let obs = self.observation(session_id, &target_key);
-        match tool {
-            "write" | "edit" | "patch" => match obs {
-                Some(FsObservation::Present { version }) => {
-                    Some(FsWriteIntent::ReplaceIfVersion { version })
-                }
-                _ => Some(FsWriteIntent::CreateIfAbsent),
-            },
-            _ => None,
-        }
+        FsWriteIntent::guarded(tool, obs)
     }
 }
 
@@ -411,7 +424,18 @@ impl PreExecutePolicy for FsObservationPolicy {
                 }
             };
             let obs = self.observation(&exec.session_id, &target.target_key);
-            return evaluate_observation(&exec.name, raw_path, obs, disk_info);
+            return match FsWriteIntent::validate(
+                &exec.name,
+                raw_path,
+                obs.as_ref(),
+                disk_info.as_ref(),
+            ) {
+                Ok(()) => PreToolDecision::Allow,
+                Err(e) => PreToolDecision::Deny {
+                    code: e.code().into(),
+                    reason: e.to_string(),
+                },
+            };
         }
 
         // Fallback when no on-disk workspace root is configured (e.g. mock plugin tests).
@@ -475,94 +499,6 @@ impl PreExecutePolicy for FsObservationPolicy {
             ("write", None | Some(FsObservation::Absent)) => PreToolDecision::Allow,
             _ => PreToolDecision::Allow,
         }
-    }
-}
-
-fn evaluate_observation(
-    tool: &str,
-    raw_path: &str,
-    obs: Option<FsObservation>,
-    disk_info: Option<FsInfo>,
-) -> PreToolDecision {
-    match (tool, obs, disk_info) {
-        ("edit" | "patch", None, Some(_)) => PreToolDecision::Deny {
-            code: "FS_NOT_OBSERVED".into(),
-            reason: format!(
-                "FS_NOT_OBSERVED: must read '{}' before calling {tool}",
-                raw_path
-            ),
-        },
-        ("edit" | "patch", None, None) => PreToolDecision::Deny {
-            code: "FS_NOT_OBSERVED".into(),
-            reason: format!(
-                "FS_NOT_OBSERVED: '{}' has not been read in this session before calling {tool}",
-                raw_path
-            ),
-        },
-        ("edit" | "patch", Some(FsObservation::Absent), _) => PreToolDecision::Deny {
-            code: "FS_NOT_FOUND".into(),
-            reason: format!(
-                "FS_NOT_FOUND: '{}' was observed absent; re-read if created externally",
-                raw_path
-            ),
-        },
-        ("edit" | "patch", Some(FsObservation::Present { .. }), None) => PreToolDecision::Deny {
-            code: "FS_STALE_VERSION".into(),
-            reason: format!(
-                "FS_STALE_VERSION: '{}' was removed externally since last read",
-                raw_path
-            ),
-        },
-        ("edit" | "patch", Some(FsObservation::Present { version }), Some(info)) => {
-            if info.version != version {
-                PreToolDecision::Deny {
-                    code: "FS_STALE_VERSION".into(),
-                    reason: format!(
-                        "FS_STALE_VERSION: '{}' changed on disk since last read; re-read before {tool}",
-                        raw_path
-                    ),
-                }
-            } else {
-                PreToolDecision::Allow
-            }
-        }
-        ("write", None, Some(_)) => PreToolDecision::Deny {
-            code: "FS_NOT_OBSERVED".into(),
-            reason: format!(
-                "FS_NOT_OBSERVED: '{}' already exists; read it first before overwriting",
-                raw_path
-            ),
-        },
-        ("write", None, None) => PreToolDecision::Allow,
-        ("write", Some(FsObservation::Absent), Some(_)) => PreToolDecision::Deny {
-            code: "FS_STALE_VERSION".into(),
-            reason: format!(
-                "FS_STALE_VERSION: '{}' was created externally since last check; read it first",
-                raw_path
-            ),
-        },
-        ("write", Some(FsObservation::Absent), None) => PreToolDecision::Allow,
-        ("write", Some(FsObservation::Present { .. }), None) => PreToolDecision::Deny {
-            code: "FS_STALE_VERSION".into(),
-            reason: format!(
-                "FS_STALE_VERSION: '{}' was removed externally since last read",
-                raw_path
-            ),
-        },
-        ("write", Some(FsObservation::Present { version }), Some(info)) => {
-            if info.version != version {
-                PreToolDecision::Deny {
-                    code: "FS_STALE_VERSION".into(),
-                    reason: format!(
-                        "FS_STALE_VERSION: '{}' changed on disk since last read; re-read before overwriting",
-                        raw_path
-                    ),
-                }
-            } else {
-                PreToolDecision::Allow
-            }
-        }
-        _ => PreToolDecision::Allow,
     }
 }
 
