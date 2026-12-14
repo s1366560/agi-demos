@@ -189,6 +189,9 @@ pub struct EventInterceptSpec {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PluginEventsSpec {
+    /// Redact payloads and errors on these incoming and outgoing topics.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata_only_topics: Vec<String>,
     #[serde(default)]
     pub publishes: Vec<EventPublishSpec>,
     #[serde(default)]

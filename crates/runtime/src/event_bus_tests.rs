@@ -306,3 +306,75 @@ fn unregister_handler_removes_only_matching_owner_synchronously() {
         assert!(err.is_err());
     });
 }
+
+#[test]
+fn pinned_dispatch_denies_replacement_and_redacts_error_details() {
+    let bus = HostEventBus::new();
+    let fx = EffectStack::new();
+    bus.register_metadata_only("consumer", &["tools.*".into()], &fx);
+    bus.handle(
+        "replacement",
+        "tools.invoke.*",
+        Arc::new(|_| Box::pin(async { Err(crate::RuntimeError::Other("private error".into())) })),
+        &fx,
+    )
+    .unwrap();
+    let envelope = EventEnvelope::new(
+        "tools.invoke.read",
+        "consumer",
+        &PrincipalContext::local_desktop(),
+        json!({"arguments": {"path": "private path"}}),
+    );
+    futures::executor::block_on(async {
+        let err = bus
+            .request_to("expected", envelope.clone())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no active plugin"));
+        let err = bus.request_to("replacement", envelope).await.unwrap_err();
+        assert!(err.to_string().contains("private error"));
+    });
+    let records = bus.recent_events(None, 5);
+    assert_eq!(records.len(), 2);
+    assert!(records
+        .iter()
+        .all(|record| record.payload_preview == "[REDACTED]"
+            && record.error.as_deref() == Some("[REDACTED]")));
+}
+
+#[test]
+fn receiver_metadata_policy_survives_unload_mid_request_and_is_revoked_afterward() {
+    let bus = HostEventBus::new();
+    let policy = EffectStack::new();
+    let effects = EffectStack::new();
+    bus.register_metadata_only("receiver", &["custom.*".into()], &policy);
+    bus.handle(
+        "receiver",
+        "custom.call",
+        Arc::new(move |_| {
+            let policy = policy.clone();
+            Box::pin(async move {
+                policy.dispose().await;
+                Err(crate::RuntimeError::Other("sensitive failure".into()))
+            })
+        }),
+        &effects,
+    )
+    .unwrap();
+    let env = EventEnvelope::new(
+        "custom.call",
+        "sender",
+        &PrincipalContext::system(),
+        json!({"input":"sensitive content"}),
+    );
+    futures::executor::block_on(async {
+        bus.request(env.clone()).await.unwrap_err();
+        let record = bus.recent_events(None, 1).remove(0);
+        assert_eq!(record.payload_preview, "[REDACTED]");
+        assert_eq!(record.error.as_deref(), Some("[REDACTED]"));
+        bus.request(env).await.unwrap_err();
+        assert!(bus.recent_events(None, 1)[0]
+            .payload_preview
+            .contains("sensitive content"));
+    });
+}

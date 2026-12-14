@@ -292,6 +292,7 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
             declares: Vec::new(),
         },
         events: agistack_runtime::PluginEventsSpec {
+            metadata_only_topics: Vec::new(),
             publishes: Vec::new(),
             subscribes: Vec::new(),
             handles,

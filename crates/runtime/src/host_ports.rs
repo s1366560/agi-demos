@@ -126,6 +126,26 @@ pub struct SandboxAvailability {
 /// Host-owned execution confinement port (OS bwrap/Landlock/Seatbelt or Docker).
 #[async_trait]
 pub trait ScopedSandboxPort: Send + Sync {
+    /// Only endpoints provisioned for this plugin and this authenticated subject.
+    async fn endpoints(
+        &self,
+        _host: &crate::ScopedHostApi,
+        _principal: &PrincipalContext,
+    ) -> RuntimeResult<Vec<crate::sandbox_duplex::SandboxEndpoint>> {
+        Ok(Vec::new())
+    }
+
+    async fn open(
+        &self,
+        _host: &crate::ScopedHostApi,
+        _principal: &PrincipalContext,
+        _request: crate::sandbox_duplex::SandboxOpen,
+    ) -> RuntimeResult<Box<dyn crate::sandbox_duplex::SandboxSession>> {
+        Err(crate::RuntimeError::Other(
+            "duplex execution unavailable".into(),
+        ))
+    }
+
     async fn exec(
         &self,
         principal: &PrincipalContext,

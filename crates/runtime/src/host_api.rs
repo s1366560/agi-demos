@@ -43,6 +43,7 @@ pub struct HostKernel {
     active_manifests: Arc<RwLock<BTreeMap<String, PluginManifestV2>>>,
     secrets: Arc<RwLock<Option<Arc<dyn ScopedSecretPort>>>>,
     storage: Arc<RwLock<Arc<dyn ScopedStoragePort>>>,
+    pub(crate) journal: crate::journal::JournalPorts,
     sandbox: Arc<RwLock<Option<Arc<dyn ScopedSandboxPort>>>>,
     active_model: Arc<RwLock<Option<HostModelBinding>>>,
 }
@@ -74,6 +75,7 @@ impl HostKernel {
             active_manifests: Arc::new(RwLock::new(BTreeMap::new())),
             secrets: Arc::new(RwLock::new(None)),
             storage: Arc::new(RwLock::new(Arc::new(InMemoryScopedStorage::new()))),
+            journal: Default::default(),
             sandbox: Arc::new(RwLock::new(None)),
             active_model: Arc::new(RwLock::new(None)),
         }
@@ -407,6 +409,12 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
         self.kernel.permissions.register_declared_permissions(
             &plugin_id,
             &self.manifest.permissions.declares,
+            ctx.effects(),
+        );
+
+        self.kernel.events.register_metadata_only(
+            &plugin_id,
+            &self.manifest.events.metadata_only_topics,
             ctx.effects(),
         );
 

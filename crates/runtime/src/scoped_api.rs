@@ -48,7 +48,8 @@ impl ScopedHostApi {
         &self.effects
     }
 
-    fn require_capability(&self, tenant_id: &str, capability: &str) -> RuntimeResult<()> {
+    /// Validate a live grant before accessing a private native resource.
+    pub fn require_capability(&self, tenant_id: &str, capability: &str) -> RuntimeResult<()> {
         self.kernel
             .permissions()
             .check_plugin_capability(&self.plugin_id, tenant_id, capability)
@@ -114,6 +115,23 @@ impl ScopedHostApi {
         self.require_capability(&principal.tenant_id, &format!("event:request:{topic}"))?;
         let env = EventEnvelope::new(topic, self.plugin_id.clone(), principal, payload);
         self.kernel.events().request(env).await
+    }
+
+    /// Like `events_request`, but fail closed if a different provider handles the topic.
+    pub async fn events_request_to(
+        &self,
+        principal: &PrincipalContext,
+        expected_plugin_id: &str,
+        topic: impl Into<String>,
+        payload: Value,
+    ) -> RuntimeResult<Value> {
+        let topic = topic.into();
+        self.require_capability(&principal.tenant_id, &format!("event:request:{topic}"))?;
+        let env = EventEnvelope::new(topic, self.plugin_id.clone(), principal, payload);
+        self.kernel
+            .events()
+            .request_to(expected_plugin_id, env)
+            .await
     }
 
     pub fn events_intercept(

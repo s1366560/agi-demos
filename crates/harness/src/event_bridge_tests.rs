@@ -51,6 +51,8 @@ async fn event_bus_tool_policy_fails_closed_on_interceptor_error() {
 #[tokio::test]
 async fn event_bus_policy_and_prompt_sections_audit_strictly_under_session_tenant() {
     let bus = HostEventBus::new();
+    let effects = EffectStack::new();
+    bus.register_metadata_only("agistack.agent-runtime", &["tools.*".into()], &effects);
     let principal = session_tool_principal("tenant-a", "sess-a-42");
 
     let policy = EventBusToolPolicy::with_principal(bus.clone(), principal.clone());
@@ -78,7 +80,8 @@ async fn event_bus_policy_and_prompt_sections_audit_strictly_under_session_tenan
     assert!(tenant_a_events
         .iter()
         .any(|e| e.topic == TOPIC_TOOLS_PIPELINE
-            && e.payload_preview.contains("CONFIDENTIAL_ARG_42")));
+            && e.user_id == principal.user_id
+            && e.payload_preview == "[REDACTED]"));
     assert!(tenant_a_events
         .iter()
         .any(|e| e.topic == TOPIC_PROMPT_ASSEMBLE && e.payload_preview.contains("sess-a-42")));
@@ -183,6 +186,8 @@ async fn event_bus_policy_with_persistence_fails_closed_on_missing_and_error_hea
 
     // 3. Valid tenant-a header (`Ok(Some(hdr))`) -> Allow, audited strictly under tenant-a.
     let bus_ok = HostEventBus::new();
+    let effects = EffectStack::new();
+    bus_ok.register_metadata_only("agistack.agent-runtime", &["tools.*".into()], &effects);
     let header = agistack_core::agent::session::SessionHeader {
         session_id: "sess-a-99".into(),
         tenant_id: "tenant-a".into(),
@@ -211,9 +216,8 @@ async fn event_bus_policy_with_persistence_fails_closed_on_missing_and_error_hea
     assert_eq!(a_events.len(), 1);
     assert_eq!(a_events[0].topic, TOPIC_TOOLS_PIPELINE);
     assert_eq!(a_events[0].tenant_id, "tenant-a");
-    assert!(a_events[0]
-        .payload_preview
-        .contains("TENANT_A_PERSISTED_SECRET"));
+    assert_eq!(a_events[0].user_id, "session:sess-a-99");
+    assert_eq!(a_events[0].payload_preview, "[REDACTED]");
 }
 
 #[tokio::test]

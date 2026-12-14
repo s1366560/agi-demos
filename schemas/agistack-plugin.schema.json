@@ -179,6 +179,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "metadata_only_topics": {
+          "type": "array",
+          "default": [],
+          "items": { "type": "string", "minLength": 1 }
+        },
         "publishes": {
           "type": "array",
           "default": [],

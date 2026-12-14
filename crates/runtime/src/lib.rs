@@ -14,9 +14,11 @@ pub mod effect;
 pub mod event_bus;
 pub mod host_api;
 pub mod host_ports;
+pub mod journal;
 pub mod manifest;
 pub mod plugin;
 pub mod routes;
+pub mod sandbox_duplex;
 pub mod scoped_api;
 pub mod security;
 pub mod volatile;
@@ -35,6 +37,7 @@ pub use host_ports::{
     JsExecRequest, JsToolCallOutcome, JsToolInvoker, SandboxAvailability, SandboxExecRequest,
     SandboxExecResult, ScopedSandboxPort, ScopedSecretPort, ScopedStoragePort, WasmJsExecutorPort,
 };
+pub use journal::{ScopedIdentityPort, ScopedJournalPort};
 pub use manifest::{
     collect_secret_field_names, is_valid_plugin_id, DeclaredPermission, EventHandleSpec,
     EventInterceptSpec, EventPublishSpec, EventSubscribeSpec, PluginAssetsSpec,

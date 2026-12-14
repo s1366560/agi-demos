@@ -144,6 +144,8 @@ pub struct EventAuditEntry {
     pub tenant_id: String,
     pub user_id: String,
     pub delivered_count: usize,
+    #[serde(default)]
+    pub duration_ms: u64,
     pub error: Option<String>,
     pub payload_preview: String,
 }
@@ -200,6 +202,29 @@ struct EventBusInner {
     waterfalls: BTreeMap<String, Arc<Waterfall<EventEnvelope, Value, RuntimeError>>>,
     catalog: Vec<TopicCatalogEntry>,
     audit_log: VecDeque<EventAuditEntry>,
+    policies: BTreeMap<u64, (String, Vec<String>)>,
+}
+
+impl EventBusInner {
+    fn protect(&self, env: &EventEnvelope, recipient: Option<&str>) -> bool {
+        self.policies.values().any(|(owner, patterns)| {
+            (owner == &env.source_plugin
+                || Some(owner.as_str()) == recipient
+                || self
+                    .catalog
+                    .iter()
+                    .any(|e| &e.owner_plugin == owner && topic_matches(&e.topic, &env.topic)))
+                && patterns
+                    .iter()
+                    .any(|pattern| topic_matches(pattern, &env.topic))
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AuditScope {
+    start_ms: u64,
+    private: bool,
 }
 
 /// Shared Host Event Bus managing Pub/Sub, Request/Reply, Waterfall Interception,
@@ -208,6 +233,7 @@ struct EventBusInner {
 pub struct HostEventBus {
     next_id: Arc<AtomicU64>,
     inner: Arc<RwLock<EventBusInner>>,
+    clock: Arc<std::sync::OnceLock<Box<dyn Fn() -> u64 + Send + Sync>>>,
 }
 
 impl std::fmt::Debug for HostEventBus {
@@ -227,6 +253,31 @@ impl std::fmt::Debug for HostEventBus {
 impl HostEventBus {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Supply a monotonic clock without pulling a native timer into the kernel.
+    pub fn set_audit_clock(&self, clock: impl Fn() -> u64 + Send + Sync + 'static) {
+        let _ = self.clock.set(Box::new(clock));
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.clock.get().map_or(0, |clock| clock())
+    }
+
+    pub fn register_metadata_only(&self, owner: &str, patterns: &[String], effects: &EffectStack) {
+        if patterns.is_empty() {
+            return;
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut g) = self.inner.write() {
+            g.policies.insert(id, (owner.into(), patterns.to_vec()));
+        }
+        let inner = self.inner.clone();
+        effects.push_sync(move || {
+            if let Ok(mut g) = inner.write() {
+                g.policies.remove(&id);
+            }
+        });
     }
 
     fn stamp_envelope(&self, mut env: EventEnvelope) -> EventEnvelope {
@@ -295,10 +346,15 @@ impl HostEventBus {
     /// Publish a domain event to all matching subscribers respecting strict tenant isolation.
     pub async fn publish(&self, envelope: EventEnvelope) -> usize {
         let env = self.stamp_envelope(envelope);
+        let mut audit = AuditScope {
+            start_ms: self.now_ms(),
+            private: true,
+        };
         let targets: Vec<EventSubscriber> = self
             .inner
             .read()
             .map(|g| {
+                audit.private = g.protect(&env, None);
                 g.subscriptions
                     .iter()
                     .filter(|sub| {
@@ -307,13 +363,16 @@ impl HostEventBus {
                             || sub.tenant_scope == env.tenant_id;
                         tenant_ok && topic_matches(&sub.pattern, &env.topic)
                     })
-                    .map(|sub| Arc::clone(&sub.handler))
+                    .map(|sub| {
+                        audit.private |= g.protect(&env, Some(&sub.owner_plugin));
+                        Arc::clone(&sub.handler)
+                    })
                     .collect()
             })
             .unwrap_or_default();
 
         let delivered = targets.len();
-        self.record_audit(&env, TopicKind::Publish, delivered, None);
+        self.record_audit(audit, &env, TopicKind::Publish, delivered, None);
         for handler in targets {
             handler(env.clone()).await;
         }
@@ -384,8 +443,31 @@ impl HostEventBus {
 
     /// Dispatch a decoupled event-driven request to the plugin handling `envelope.topic`.
     pub async fn request(&self, envelope: EventEnvelope) -> RuntimeResult<Value> {
+        self.dispatch_request(envelope, None).await
+    }
+
+    /// Resolve and pin the owning plugin in the same critical section as the
+    /// handler. Never deliver private data to a replacement or wildcard handler.
+    pub async fn request_to(
+        &self,
+        expected_owner: &str,
+        envelope: EventEnvelope,
+    ) -> RuntimeResult<Value> {
+        self.dispatch_request(envelope, Some(expected_owner)).await
+    }
+
+    async fn dispatch_request(
+        &self,
+        envelope: EventEnvelope,
+        expected_owner: Option<&str>,
+    ) -> RuntimeResult<Value> {
         let env = self.stamp_envelope(envelope);
+        let mut audit = AuditScope {
+            start_ms: self.now_ms(),
+            private: true,
+        };
         let handler = self.inner.read().ok().and_then(|g| {
+            audit.private = g.protect(&env, expected_owner);
             g.handlers
                 .get(&env.topic)
                 .or_else(|| {
@@ -394,19 +476,29 @@ impl HostEventBus {
                         .find(|(pat, _)| pat.ends_with('*') && topic_matches(pat, &env.topic))
                         .map(|(_, entry)| entry)
                 })
-                .map(|e| Arc::clone(&e.handler))
+                .filter(|entry| expected_owner.is_none_or(|owner| entry.owner_plugin == owner))
+                .map(|e| {
+                    audit.private |= g.protect(&env, Some(&e.owner_plugin));
+                    Arc::clone(&e.handler)
+                })
         });
 
         let Some(handler) = handler else {
             let msg = format!("no active plugin handles event topic '{}'", env.topic);
-            self.record_audit(&env, TopicKind::RequestReply, 0, Some(msg.clone()));
+            self.record_audit(audit, &env, TopicKind::RequestReply, 0, Some(msg.clone()));
             return Err(RuntimeError::Other(msg));
         };
 
         let result = handler(env.clone()).await;
         match &result {
-            Ok(_) => self.record_audit(&env, TopicKind::RequestReply, 1, None),
-            Err(err) => self.record_audit(&env, TopicKind::RequestReply, 1, Some(err.to_string())),
+            Ok(_) => self.record_audit(audit, &env, TopicKind::RequestReply, 1, None),
+            Err(err) => self.record_audit(
+                audit,
+                &env,
+                TopicKind::RequestReply,
+                1,
+                Some(err.to_string()),
+            ),
         }
         result
     }
@@ -469,19 +561,24 @@ impl HostEventBus {
         terminal: WaterfallTerminal<EventEnvelope, Value, RuntimeError>,
     ) -> RuntimeResult<Value> {
         let env = self.stamp_envelope(envelope);
-        let wf = self
-            .inner
-            .read()
-            .ok()
-            .and_then(|g| g.waterfalls.get(&env.topic).map(Arc::clone));
+        let mut audit = AuditScope {
+            start_ms: self.now_ms(),
+            private: true,
+        };
+        let wf = self.inner.read().ok().and_then(|g| {
+            audit.private = g.protect(&env, None);
+            g.waterfalls.get(&env.topic).map(Arc::clone)
+        });
 
         let result = match wf {
             Some(chain) => chain.run(env.clone(), terminal).await,
             None => terminal(env.clone()).await,
         };
         match &result {
-            Ok(_) => self.record_audit(&env, TopicKind::Intercept, 1, None),
-            Err(err) => self.record_audit(&env, TopicKind::Intercept, 1, Some(err.to_string())),
+            Ok(_) => self.record_audit(audit, &env, TopicKind::Intercept, 1, None),
+            Err(err) => {
+                self.record_audit(audit, &env, TopicKind::Intercept, 1, Some(err.to_string()))
+            }
         }
         result
     }
@@ -537,13 +634,18 @@ impl HostEventBus {
 
     fn record_audit(
         &self,
+        audit: AuditScope,
         env: &EventEnvelope,
         kind: TopicKind,
         delivered_count: usize,
         error: Option<String>,
     ) {
-        let sanitized = redact_event_payload(&env.payload);
-        let raw = sanitized.to_string();
+        let duration_ms = self.now_ms().saturating_sub(audit.start_ms);
+        let (raw, error) = if audit.private {
+            ("[REDACTED]".into(), error.map(|_| "[REDACTED]".into()))
+        } else {
+            (redact_event_payload(&env.payload).to_string(), error)
+        };
         let preview = if raw.chars().count() > 240 {
             let truncated: String = raw.chars().take(240).collect();
             format!("{truncated}...")
@@ -560,6 +662,7 @@ impl HostEventBus {
                 tenant_id: env.tenant_id.clone(),
                 user_id: env.user_id.clone(),
                 delivered_count,
+                duration_ms,
                 error,
                 payload_preview: preview,
             });
