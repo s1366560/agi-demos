@@ -10,6 +10,7 @@ pub mod agent_runtime;
 mod agent_runtime_auth;
 mod agent_runtime_events;
 mod agent_runtime_routes;
+pub mod bot_bridges;
 pub mod deliverables;
 pub mod dev_workspace;
 pub mod dev_workspace_auth;
@@ -60,6 +61,7 @@ use serde_json::Value;
 
 pub use self::llm_secrets::migrate_legacy_provider_keys_to_plugin_secrets;
 pub use self::sandbox_adapter::{HostSandboxConfig, HostScopedSandboxAdapter};
+const DUPLEX_ENDPOINT_SOURCES: &[(&str, &str)] = &[bot_bridges::ACP_ENDPOINT_SOURCE];
 use crate::storage_wiring::TenantMemoryResolver;
 
 use self::agent_runtime::AgentRuntimeFactory;
@@ -315,7 +317,7 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         factories.push(Arc::new(PluginToolsFactory::new()));
     }
 
-    for factory in factories {
+    for factory in factories.into_iter().chain(bot_bridges::factories()) {
         manager.register_native_plugin(factory);
     }
 }

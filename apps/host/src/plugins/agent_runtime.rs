@@ -33,6 +33,8 @@ use serde_json::{json, Value};
 use super::agent_runtime_auth::normalize_tenant_id;
 use crate::plugins::model_handle::BoundModelHandle;
 
+#[cfg(test)]
+mod bot_tests;
 pub(super) mod events;
 mod operations;
 

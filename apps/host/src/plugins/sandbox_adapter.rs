@@ -2,9 +2,15 @@
 //! (`LocalSubprocessAdapter`) and hardened Docker execution (`DockerSubprocessAdapter`).
 //!
 //! Plugins NEVER instantiate `LocalSandboxRunner` or `DockerContainerRuntime`
-//! directly; all execution flows through `ScopedHostApi::sandbox_exec` and
-//! `ScopedHostApi::sandbox_availability` with Fail-Closed `"sandbox:exec"` checks.
+//! directly. One-shot jobs use `sandbox:exec`. Interactive endpoints use
+//! `sandbox:duplex`, a plugin-scoped administrator registry and live identity checks.
 
+mod duplex;
+
+use agistack_runtime::{
+    sandbox_duplex::{SandboxEndpoint, SandboxOpen, SandboxSession},
+    ScopedHostApi,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -51,36 +57,70 @@ impl HostSandboxConfig {
 
 /// Unified Host sandbox port supporting both local OS confinement and hardened Docker containers.
 pub struct HostScopedSandboxAdapter {
+    endpoints: duplex::Catalog,
     config: HostSandboxConfig,
 }
 
 impl HostScopedSandboxAdapter {
     #[cfg(test)]
     pub fn new(default_workspace_root: PathBuf) -> Self {
-        Self {
-            config: HostSandboxConfig::local_default(default_workspace_root),
-        }
+        Self::with_config(HostSandboxConfig::local_default(default_workspace_root))
+    }
+
+    #[cfg(test)]
+    pub fn with_endpoints(mut self, plugin: &str, raw: &str) -> Self {
+        self.endpoints = duplex::Catalog::fixture(plugin, raw);
+        self
     }
 
     pub fn with_config(config: HostSandboxConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            endpoints: duplex::Catalog::from_env(),
+        }
     }
 }
 
 #[async_trait]
 impl ScopedSandboxPort for HostScopedSandboxAdapter {
+    async fn endpoints(
+        &self,
+        host: &ScopedHostApi,
+        principal: &PrincipalContext,
+    ) -> RuntimeResult<Vec<SandboxEndpoint>> {
+        self.endpoints
+            .list(host, principal, self.config.forbid_local_backend)
+            .await
+    }
+
+    async fn open(
+        &self,
+        host: &ScopedHostApi,
+        principal: &PrincipalContext,
+        req: SandboxOpen,
+    ) -> RuntimeResult<Box<dyn SandboxSession>> {
+        self.endpoints
+            .open(
+                host,
+                principal,
+                req,
+                self.config.forbid_local_backend,
+                &self.config.docker_hardening,
+            )
+            .await
+    }
+
     async fn exec(
         &self,
         _principal: &PrincipalContext,
         plugin_id: &str,
         request: SandboxExecRequest,
     ) -> RuntimeResult<SandboxExecResult> {
+        // A trailing space can distinguish two directories. Preserve the
+        // authorized path verbatim when forwarding it to the sandbox.
         let workspace_root = request
             .workspace_root
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
+            .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| {
                 self.config
                     .default_workspace_root

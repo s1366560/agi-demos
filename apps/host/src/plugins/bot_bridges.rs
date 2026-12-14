@@ -1,0 +1,537 @@
+//! Independent outbound Bot Protocol v1 adapters. The durable task/outbox belongs
+//! to the caller. Only a live delegation and its last progress are retained here.
+
+mod acp;
+mod internal;
+mod receipts;
+use agistack_runtime::journal::ScopedJournal;
+use receipts::Receipts;
+use sha2::{Digest, Sha256};
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use agistack_plugins::PluginFactory;
+use agistack_runtime::sandbox_duplex::{SnapshotFile, WorkspaceAccess, DUPLEX_CAPABILITY};
+use agistack_runtime::{
+    DeclaredPermission, EventEnvelope, EventHandleSpec, EventSubscribeSpec, PluginManifestV2,
+    PluginRuntimeKind, PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi,
+    ZeroPrivilegePlugin,
+};
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, watch, Mutex};
+use tokio::time::Instant;
+use uuid::Uuid;
+
+const AGENT_PLUGIN: &str = "agistack.bot-agent-bridge";
+const ACP_PLUGIN: &str = "agistack.bot-acp";
+pub(super) const ACP_ENDPOINT_SOURCE: (&str, &str) = (ACP_PLUGIN, "AGISTACK_BOT_ACP_ENDPOINTS");
+const AGENT: &str = "bot.agent.v1";
+const ACP: &str = "bot.acp.v1";
+const DEACTIVATED: &str = "host.plugin.deactivated";
+const MAX_BYTES: usize = 64 * 1024;
+
+#[derive(Clone)]
+enum Bridge {
+    Internal,
+    Acp,
+}
+
+pub fn factories() -> Vec<Arc<dyn PluginFactory>> {
+    vec![Arc::new(Bridge::Internal), Arc::new(Bridge::Acp)]
+}
+
+impl Bridge {
+    fn topic(&self) -> &'static str {
+        match self {
+            Self::Internal => AGENT,
+            Self::Acp => ACP,
+        }
+    }
+
+    fn spec(&self) -> PluginManifestV2 {
+        let (id, name) = match self {
+            Self::Internal => (AGENT_PLUGIN, "Bot · Agent Bridge"),
+            Self::Acp => (ACP_PLUGIN, "Bot · ACP Client"),
+        };
+        let mut m = PluginManifestV2::new(
+            id,
+            name,
+            env!("CARGO_PKG_VERSION"),
+            PluginRuntimeKind::NativeModule,
+        );
+        m.events.metadata_only_topics = vec!["*".into()];
+        m.category = "integrations".into();
+        m.description = format!("Isolated Bot delegation and progress via {}", self.topic());
+        m.provides = vec![format!("capability:{}", self.topic())];
+        m.permissions
+            .required
+            .push(format!("event:handle:{}", self.topic()));
+        m.permissions
+            .required
+            .push(format!("event:subscribe:{DEACTIVATED}"));
+        m.events.subscribes.push(EventSubscribeSpec {
+            topic: DEACTIVATED.into(),
+            description: "Stop live delegations when the requester or provider unloads".into(),
+        });
+        m.events.handles.push(EventHandleSpec {
+            topic: self.topic().into(),
+            description: m.description.clone(),
+            input_schema: None,
+            output_schema: None,
+        });
+        if matches!(self, Self::Acp) {
+            m.permissions.required.extend([
+                "process:acp".into(),
+                agistack_runtime::journal::JOURNAL_CAPABILITY.into(),
+                DUPLEX_CAPABILITY.into(),
+                "secret:self".into(),
+            ]);
+        }
+        match self {
+            Self::Internal => m.permissions.required.extend(
+                internal::TOPICS
+                    .iter()
+                    .map(|t| format!("event:request:{t}")),
+            ),
+            Self::Acp => m.permissions.declares.push(DeclaredPermission {
+                id: format!("{ACP_PLUGIN}:use"),
+                description: "Delegate to operator-provisioned ACP endpoints assigned to this user"
+                    .into(),
+                default_roles: vec!["owner".into(), "admin".into(), "member".into()],
+            }),
+        }
+        m
+    }
+}
+
+impl PluginFactory for Bridge {
+    fn manifest(&self) -> PluginManifestV2 {
+        self.spec()
+    }
+    fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
+        Arc::new(self.clone())
+    }
+}
+
+#[async_trait]
+impl ZeroPrivilegePlugin for Bridge {
+    fn manifest(&self) -> PluginManifestV2 {
+        self.spec()
+    }
+
+    async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        let jobs = Arc::new(Mutex::new(Jobs::default()));
+        let runtime = Arc::new(Runtime {
+            bridge: self.clone(),
+            host: host.clone(),
+            jobs: jobs.clone(),
+        });
+        if matches!(self, Self::Acp) {
+            host.events_handle_with_journal(
+                self.topic(),
+                "agistack.bot-acp:use",
+                move |env, journal| {
+                    let runtime = runtime.clone();
+                    async move { runtime.handle(env, Some(journal?)).await }
+                },
+            )?;
+        } else {
+            host.events_handle(
+                self.topic(),
+                Arc::new(move |env| {
+                    let runtime = runtime.clone();
+                    Box::pin(async move { runtime.handle(env, None).await })
+                }),
+            )?;
+        }
+        let active = jobs.clone();
+        let internal = matches!(self, Self::Internal);
+        host.events_subscribe(
+            DEACTIVATED,
+            "*",
+            Arc::new(move |env| {
+                let active = active.clone();
+                Box::pin(async move {
+                    let target = &env.payload["plugin_id"];
+                    if env.source_plugin == "host"
+                        && (target == "agistack.bot"
+                            || internal && target == "agistack.agent-runtime")
+                    {
+                        for job in active.lock().await.entries.values() {
+                            job.stop.send_replace(true);
+                        }
+                    }
+                })
+            }),
+        )?;
+        host.on_dispose_async(move || async move {
+            let handles = {
+                let mut state = jobs.lock().await;
+                state.closed = true;
+                std::mem::take(&mut state.entries)
+                    .into_values()
+                    .map(|job| {
+                        job.stop.send_replace(true);
+                        job.handle
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let until = Instant::now() + Duration::from_secs(2);
+            for mut handle in handles {
+                if tokio::time::timeout_at(until, &mut handle).await.is_err() {
+                    handle.abort();
+                    let _ = handle.await;
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct Request {
+    action: String,
+    #[serde(default)]
+    target: String,
+    #[serde(default)]
+    task_id: String,
+    #[serde(default)]
+    message: String,
+    approved: Option<bool>,
+    answer: Option<String>,
+    approval_id: Option<String>,
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    binding: String,
+    #[serde(default)]
+    workspace: WorkspaceAccess,
+    #[serde(default)]
+    allow_network: bool,
+    #[serde(default)]
+    files: Vec<SnapshotFile>,
+}
+
+impl Request {
+    fn key(&self, principal: &PrincipalContext) -> String {
+        let name = json!([
+            principal.tenant_id,
+            principal.user_id,
+            self.task_id,
+            self.target
+        ]);
+        format!(
+            "delegated-v1-{}",
+            Uuid::new_v5(&Uuid::NAMESPACE_OID, name.to_string().as_bytes())
+        )
+    }
+}
+
+#[derive(Default)]
+struct Jobs {
+    entries: BTreeMap<String, Job>,
+    closed: bool,
+}
+
+struct Job {
+    digest: String,
+    progress: watch::Sender<Value>,
+    controls: mpsc::Sender<Control>,
+    stop: watch::Sender<bool>,
+    handle: tokio::task::JoinHandle<()>,
+    expires: Instant,
+}
+
+struct Worker {
+    receipts: Option<Receipts>,
+    progress: watch::Sender<Value>,
+    commands: mpsc::Receiver<Control>,
+    stop: watch::Receiver<bool>,
+    until: Instant,
+}
+
+enum Control {
+    Approve {
+        id: String,
+        approved: bool,
+        text: String,
+    },
+    Steer(String),
+}
+
+struct Runtime {
+    bridge: Bridge,
+    host: ScopedHostApi,
+    jobs: Arc<Mutex<Jobs>>,
+}
+
+fn error(msg: &str) -> RuntimeError {
+    RuntimeError::Other(msg.to_string())
+}
+
+fn update(status: &str, text: &str) -> Value {
+    if text.len() > MAX_BYTES {
+        return json!({"status":"unknown","text":"Agent response exceeds limit"});
+    }
+    json!({"status":status,"text":text})
+}
+
+fn approval_action(approved: bool, question: bool, answer: &str) -> &'static str {
+    match (approved, question) {
+        (true, true) if !answer.trim().is_empty() => "answer",
+        (true, false) => "approve_once",
+        _ => "deny",
+    }
+}
+
+fn approval(id: &str, text: &str) -> Value {
+    json!({"status":"waiting_approval","text":text,"approval_id":id})
+}
+
+impl Runtime {
+    async fn handle(
+        &self,
+        env: EventEnvelope,
+        journal: Option<ScopedJournal>,
+    ) -> RuntimeResult<Value> {
+        if env.source_plugin != "agistack.bot" {
+            return Err(error("only the Bot plugin may use this adapter"));
+        }
+        if env.payload.get("principal").is_some()
+            || env.user_id.trim().is_empty()
+            || env.tenant_id.trim().is_empty()
+        {
+            return Err(error("delegation requires an authenticated host identity"));
+        }
+        self.host.require_capability(
+            &env.tenant_id,
+            &format!("event:handle:{}", self.bridge.topic()),
+        )?;
+        let principal = env.to_principal();
+        let p = &principal;
+        let mut launch = env.payload.clone();
+        if let Some(obj) = launch.as_object_mut() {
+            obj.remove("timeout_ms");
+        }
+        let digest = if launch["action"] == "start" {
+            format!("{:x}", Sha256::digest(launch.to_string().as_bytes()))
+        } else {
+            String::new()
+        };
+        let mut req: Request =
+            serde_json::from_value(env.payload).map_err(|_| error("invalid delegation request"))?;
+        let permission = match self.bridge {
+            Bridge::Internal => "agistack.agent-runtime:write",
+            Bridge::Acp => "agistack.bot-acp:use",
+        };
+        self.host.check_principal_permission(p, permission)?;
+        if matches!(self.bridge, Bridge::Acp) && req.action != "cancel" {
+            acp::authorize(&self.host, p)?;
+        }
+        if req.action == "list" {
+            let targets = match &self.bridge {
+                Bridge::Internal => internal::targets(&self.host, p).await,
+                Bridge::Acp => return acp::list(&self.host, p).await,
+            };
+            return Ok(json!({"status":"completed","text":"","targets":targets}));
+        }
+        if req.task_id.is_empty()
+            || req.task_id.len() > 256
+            || req.target.is_empty()
+            || req.target.len() > 256
+            || req.message.len() > MAX_BYTES
+            || req.answer.as_ref().is_some_and(|v| v.len() > MAX_BYTES)
+        {
+            return Err(error("invalid target, task ID or message length"));
+        }
+        let key = req.key(p);
+        let receipts = journal.map(|j| Receipts::new(j, p, &key));
+        // Discovery and the durable launch reservation can both block on I/O.
+        // Leave the job table available for concurrent cancellation and approval.
+        let saved = if matches!(self.bridge, Bridge::Acp) && req.action == "start" {
+            {
+                let mut jobs = self.jobs.lock().await;
+                if jobs.closed {
+                    return Err(error("adapter unloading"));
+                }
+                if let Some(job) = jobs.entries.get(&key) {
+                    return job.respond(req, &digest);
+                }
+                if req.message.trim().is_empty() {
+                    return Err(error("empty delegation"));
+                }
+                jobs.check_capacity()?;
+            }
+            acp::validate_start(&self.host, p, &mut req).await?;
+            receipts
+                .as_ref()
+                .ok_or_else(|| error("ACP receipts unavailable"))?
+                .reserve(&digest)
+                .await?
+        } else {
+            None
+        };
+        let mut jobs = self.jobs.lock().await;
+        if jobs.closed {
+            return Err(error("adapter unloading"));
+        }
+        if let Some(job) = jobs.entries.get(&key) {
+            return job.respond(req, &digest);
+        }
+        if req.action != "start" {
+            drop(jobs);
+            if req.action == "poll" && matches!(self.bridge, Bridge::Internal) {
+                return Ok(internal::recover(&self.host, p, &key).await);
+            }
+            if let Some(receipts) = receipts {
+                return receipts.recover().await;
+            }
+            return Ok(receipts::unknown());
+        }
+        if req.message.trim().is_empty() {
+            return Err(error("empty delegation"));
+        }
+        if let Some(result) = saved {
+            return Ok(result);
+        }
+        jobs.check_capacity()?;
+        let until = Instant::now()
+            + Duration::from_millis(req.timeout_ms.unwrap_or(300_000).clamp(1, 86_400_000));
+        // Allocating the adapter's worker is not yet a peer acknowledgement.
+        let queued = json!({"status":"running","text":"","accepted":false});
+        let (progress, _) = watch::channel(queued.clone());
+        let (controls, commands) = mpsc::channel(16);
+        let (stop, rx) = watch::channel(false);
+        let worker = Worker {
+            receipts: receipts.clone(),
+            progress: progress.clone(),
+            commands,
+            stop: rx,
+            until,
+        };
+        let done = progress.clone();
+        let handle = match &self.bridge {
+            Bridge::Internal => {
+                let host = self.host.clone();
+                tokio::spawn(async move {
+                    done.send_replace(internal::drive(host, principal, req, worker).await);
+                })
+            }
+            Bridge::Acp => {
+                let host = self.host.clone();
+                let receipts = receipts.ok_or_else(|| error("ACP receipts unavailable"))?;
+                tokio::spawn(async move {
+                    let result = acp::drive(host.clone(), principal.clone(), req, worker).await;
+                    let published = if acp::authorize(&host, &principal).is_ok()
+                        && receipts.finish(&result).await.is_ok()
+                    {
+                        result
+                    } else {
+                        receipts::unknown()
+                    };
+                    done.send_replace(published);
+                })
+            }
+        };
+        jobs.entries.insert(
+            key,
+            Job {
+                digest,
+                progress,
+                controls,
+                stop,
+                handle,
+                expires: until + Duration::from_secs(300),
+            },
+        );
+        Ok(queued)
+    }
+}
+
+impl Jobs {
+    fn check_capacity(&mut self) -> RuntimeResult<()> {
+        let now = Instant::now();
+        self.entries
+            .retain(|_, j| j.expires > now || !j.handle.is_finished());
+        if self.entries.len() >= 512 {
+            return Err(error("adapter busy"));
+        }
+        Ok(())
+    }
+}
+
+impl Job {
+    fn respond(&self, req: Request, digest: &str) -> RuntimeResult<Value> {
+        if req.action == "start" && digest != self.digest {
+            return Err(error("delegation id conflict"));
+        }
+        // Sample the join handle before the watch value. If completion races
+        // this poll, the next poll must see the actual result, not "unknown".
+        let finished = self.handle.is_finished();
+        let last = self.progress.borrow().clone();
+        if !matches!(
+            last["status"].as_str(),
+            Some("running" | "waiting_approval")
+        ) {
+            return Ok(last);
+        }
+        if finished {
+            return Ok(update("unknown", "Agent worker stopped without a result"));
+        }
+        if *self.stop.borrow() {
+            return Ok(update("running", "Stopping delegation"));
+        }
+        match req.action.as_str() {
+            "cancel" => {
+                self.stop.send_replace(true);
+                return Ok(update("running", "Stopping delegation"));
+            }
+            "approve" => {
+                let id = req
+                    .approval_id
+                    .ok_or_else(|| error("missing approval ID"))?;
+                if last["status"] != "waiting_approval" || last["approval_id"] != id {
+                    return Err(error("stale approval ID"));
+                }
+                let decision = Control::Approve {
+                    id,
+                    approved: req
+                        .approved
+                        .ok_or_else(|| error("missing approval decision"))?,
+                    text: req.answer.unwrap_or_default(),
+                };
+                // Reserve the one-shot response before waking the adapter.
+                let permit = self
+                    .controls
+                    .try_reserve()
+                    .map_err(|_| error("approval unavailable"))?;
+                if self.progress.send_if_modified(|current| {
+                    if *current != last {
+                        return false;
+                    }
+                    *current = update("running", "");
+                    true
+                }) {
+                    permit.send(decision);
+                }
+            }
+            "steer"
+                if req.target.starts_with("agent:")
+                    && last["status"] == "running"
+                    && !req.message.trim().is_empty() =>
+            {
+                self.controls
+                    .try_send(Control::Steer(req.message))
+                    .map_err(|_| error("agent cannot accept steering"))?;
+            }
+            "poll" | "start" => (),
+            _ => return Err(error("unsupported delegation action")),
+        }
+        Ok(self.progress.borrow().clone())
+    }
+}
