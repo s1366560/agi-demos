@@ -2,6 +2,7 @@
 //! Concurrent multiplexed stdio, Streamable HTTP, and WebSocket MCP client manager
 //! with `mcp.server.{connect,disconnect}` EventBus handlers and `/api/v1/p/agistack.mcp/*`.
 
+use super::bot_ports;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -75,6 +76,7 @@ impl McpClientPlugin {
         m.description =
             "Concurrent multiplexed stdio, Streamable HTTP, and WebSocket MCP server client."
                 .into();
+        m.events.metadata_only_topics = vec!["tools.*".into(), "mcp.*".into()];
         m.category = "integrations".into();
         m.provides = vec!["capability:mcp".into()];
         m.permissions.required = vec![
@@ -174,6 +176,7 @@ impl McpClientPlugin {
             entry: None,
             declarative_spec: None,
         });
+        bot_ports::declare(&mut m, &[bot_ports::MCP]);
         m
     }
 }
@@ -341,26 +344,46 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
             }
         }
 
+        let bot_enabled = bot_ports::enabled(host, &[bot_ports::MCP]);
+        if bot_enabled {
+            bot_ports::register_mcp(host, self.manager.clone())?;
+        }
+
         // Dynamic `tools.catalog` interceptor querying live connected MCP tools.
         {
             let mgr = Arc::clone(&self.manager);
+            let provider = host.clone();
             host.events_intercept(
                 TOPIC_TOOLS_CATALOG,
                 35,
                 Arc::new(move |mut env, next| {
                     let m = Arc::clone(&mgr);
+                    let is_bot = env.source_plugin == "agistack.bot";
+                    let allowed = !is_bot
+                        || (bot_enabled && bot_ports::mcp_enabled(&provider, &env.to_principal()));
                     Box::pin(async move {
+                        if !allowed {
+                            return next(env).await;
+                        }
                         let _ = m.sync_changed_catalogs().await;
-                        let defs = m.tool_definitions().unwrap_or_default();
+                        let defs = if is_bot {
+                            m.bound_definitions().await.unwrap_or_default()
+                        } else {
+                            m.tool_definitions()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|d| (d, String::new()))
+                                .collect()
+                        };
                         let mut arr = env
                             .payload
                             .get("tools")
                             .and_then(Value::as_array)
                             .cloned()
                             .unwrap_or_default();
-                        for d in defs {
+                        for (d, binding) in defs {
                             let risk = m.tool_risk(&d.name);
-                            arr.push(json!({
+                            let mut item = json!({
                                 "plugin_id": MCP_PLUGIN_ID,
                                 "name": d.name,
                                 "description": d.description,
@@ -368,7 +391,11 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                                 "read_only": risk.read_only,
                                 "mutating": risk.mutating,
                                 "elevated": risk.elevated,
-                            }));
+                            });
+                            if !binding.is_empty() {
+                                item["binding"] = Value::String(binding);
+                            }
+                            arr.push(item);
                         }
                         env.payload["tools"] = Value::Array(arr);
                         next(env).await

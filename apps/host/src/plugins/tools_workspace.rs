@@ -26,11 +26,13 @@ use agistack_tools_builtin::{
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use crate::plugins::bot_ports;
 use crate::plugins::scoped_subprocess::ScopedHostSubprocessAdapter;
 
 pub const TOOLS_PLUGIN_ID: &str = "agistack.tools-workspace";
 
 pub struct WorkspaceToolsPlugin {
+    startup_root: PathBuf,
     tools: Arc<BuiltinToolsHost>,
     initial_backend: String,
     initial_sandbox_mode: SandboxMode,
@@ -59,6 +61,7 @@ impl WorkspaceToolsPlugin {
         tools.set_sandbox_mode(initial_sandbox_mode);
         tools.set_docker_image(&initial_docker_image);
         Self {
+            startup_root: workspace_root,
             tools,
             initial_backend,
             initial_sandbox_mode,
@@ -164,6 +167,8 @@ impl WorkspaceToolsPlugin {
             "timeout_ms": timeout_ms,
             "docker_image": docker_image,
         });
+        bot_ports::declare(&mut m, &[bot_ports::ROOT, bot_ports::WORKSPACE]);
+        bot_ports::declare(&mut m, &[bot_ports::REFERENCE]);
         super::workspace_sync::declare(&mut m);
         m
     }
@@ -354,6 +359,9 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
             .get("timeout_ms")
             .and_then(Value::as_u64)
             .filter(|&ms| ms != self.initial_timeout_ms);
+
+        bot_ports::register_workspace(host, self.startup_root.clone(), self.tools.clone())?;
+        bot_ports::register_reference(host)?;
 
         let defs = self.tools.tool_definitions().unwrap_or_default();
         let catalog_items: Vec<Value> = defs

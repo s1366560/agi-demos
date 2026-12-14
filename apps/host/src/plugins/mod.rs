@@ -10,7 +10,9 @@ pub mod agent_runtime;
 mod agent_runtime_auth;
 mod agent_runtime_events;
 mod agent_runtime_routes;
+pub mod bot;
 pub mod bot_bridges;
+mod bot_ports;
 pub mod deliverables;
 pub mod dev_workspace;
 pub mod dev_workspace_auth;
@@ -260,7 +262,9 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         memory_factory = memory_factory.with_memory_resolver(resolver);
     }
 
+    bot::migrate_grants(manager);
     let mut factories: Vec<Arc<dyn PluginFactory>> = vec![
+        Arc::new(bot::BotFactory),
         Arc::new(LlmRouterFactory::new(
             input.models_registry,
             input.image_resolver,

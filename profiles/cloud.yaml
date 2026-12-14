@@ -14,6 +14,9 @@ plugins:
   - agistack.memory-graph
   - agistack.mcp
   - agistack.observability
+  - agistack.bot-agent-bridge
+  - agistack.bot-acp
+  - agistack.bot
 host:
   bind: "0.0.0.0:8000"
   cors_origins:

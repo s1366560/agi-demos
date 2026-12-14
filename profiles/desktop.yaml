@@ -17,6 +17,9 @@ plugins:
   - agistack.lsp
   - agistack.observability
   - agistack.plugin-tools
+  - agistack.bot-agent-bridge
+  - agistack.bot-acp
+  - agistack.bot
 host:
   bind: "127.0.0.1:0"
   require_ipc_secret: true

@@ -415,6 +415,15 @@ mod tests {
             crate::preset::AgentPreset::fallback_default().max_iterations,
             99_999
         );
+        for id in [
+            "agistack.bot",
+            "agistack.bot-agent-bridge",
+            "agistack.bot-acp",
+        ] {
+            assert!(cloud.plugins.iter().any(|p| p == id));
+            assert!(desktop.plugins.iter().any(|p| p == id));
+            assert!(!headless.plugins.iter().any(|p| p == id));
+        }
         assert_eq!(headless.sandbox.mode, "os_local");
     }
 

@@ -263,6 +263,8 @@ name = "agistack-host"
 version = "0.2.0"
 dependencies = [
  "agistack-api",
+ "agistack-bot-protocol",
+ "agistack-bot-runtime",
  "agistack-contracts",
  "agistack-core",
  "agistack-harness",

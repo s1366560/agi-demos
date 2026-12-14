@@ -19,6 +19,7 @@ use agistack_runtime::{
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use super::bot_ports;
 use crate::mock_model::LocalEchoModel;
 use crate::plugins::llm_catalog_routes::{
     register_llm_routes, LlmRouteDeps, ACTIVE_BINDING_STORAGE_KEY,
@@ -236,6 +237,7 @@ impl LlmRouterPlugin {
             "catalog_url": { "label": "Models.dev Data Source URL" },
             "auto_sync_catalog": { "label": "Auto-sync models.dev Metadata" }
         });
+        bot_ports::declare(&mut m, &[bot_ports::GENERATE, bot_ports::MODELS]);
         m
     }
 }
@@ -583,6 +585,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             image_resolver: self.image_resolver.clone(),
             allow_loopback,
         };
+        bot_ports::register_model(host, deps.clone())?;
         super::llm_network::register(host, &deps)?;
         register_llm_routes(host, deps, is_cloud)?;
 
