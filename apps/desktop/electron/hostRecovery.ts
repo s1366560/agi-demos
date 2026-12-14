@@ -130,6 +130,7 @@ export function renderHostCrashReport(ctx: HostFailureContext, now: Date): strin
   const header = [
     '=== AGI Stack Desktop Host Crash Report ===',
     `timestamp: ${now.toISOString()}`,
+    `diagnostic_id: ${crypto.randomUUID()}`,
     `phase: ${ctx.phase}`,
     `safe_mode: ${ctx.safeMode}`,
     `exit_code: ${ctx.exitCode ?? 'none'}`,

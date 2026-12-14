@@ -61,7 +61,7 @@ test('mergeLoginShellEnvironment filters session keys and preserves AGISTACK_* /
 });
 
 test('readLoginShellEnvironment skips win32, hydrates via POSIX mock shell, and falls back gracefully on failures/timeouts/abort', async (t) => {
-  const base = { PATH: '/usr/bin', AGISTACK_PROFILE: 'desktop' };
+  const base = { PATH: '/usr/bin:/bin', AGISTACK_PROFILE: 'desktop' };
 
   // 1. Non-POSIX win32 returns base immediately
   const winRes = await shellEnv.readLoginShellEnvironment(base, { timeoutMs: 2000 }, { platform: 'win32' });

@@ -20,6 +20,8 @@ import {
   HostRecoveryController,
   SAFE_MODE_HOST_FLAG,
 } from './hostRecovery';
+import { bindRestoreReports, PageRecovery } from './pageRecovery';
+import { identityForRecovery, localRecovery } from './recoveryStore';
 import { readLoginShellEnvironment, resolveLoginShellConfig } from './loginShellEnv';
 import {
   activeWorkspaceRoots,
@@ -236,6 +238,8 @@ function spawnHost(
   });
   hostProcess = child;
 
+  const started = Date.now();
+  hostLogBuffer.pushLine('HOST_START');
   return new Promise<HostHandshake>((resolve, reject) => {
     let settled = false;
     let stdoutRemainder = '';
@@ -252,21 +256,15 @@ function spawnHost(
       }
     }, 15_000);
 
-    if (child.stderr) {
-      child.stderr.on('data', (chunk: Buffer) => {
-        if (hostProcess === child) {
-          hostLogBuffer.pushChunk('stderr', chunk, secrets);
-        }
-        process.stderr.write(`[agistack-host] ${chunk.toString()}`);
-      });
-    }
+    // Never persist provider output, user content or arbitrary host stderr.
+    child.stderr?.resume();
 
     child.once('error', (err: Error) => {
       if (!settled) {
         settled = true;
         clearTimeout(timeout);
         if (hostProcess === child) {
-          hostLogBuffer.pushLine(`[spawn-error] ${err.message}`, secrets);
+          hostLogBuffer.pushLine('HOST_SPAWN_FAILED');
           hostProcess = null;
         }
         reject(err);
@@ -308,11 +306,7 @@ function spawnHost(
       return;
     }
 
-    // Continuously drain stdout into hostLogBuffer both before AND after readiness handshake.
     child.stdout.on('data', (chunk: Buffer) => {
-      if (hostProcess === child) {
-        hostLogBuffer.pushChunk('stdout', chunk, secrets);
-      }
       if (settled) {
         return;
       }
@@ -330,6 +324,7 @@ function spawnHost(
           ) {
             settled = true;
             clearTimeout(timeout);
+            hostLogBuffer.pushLine(`HOST_READY ${Date.now() - started}ms`);
             resolve({
               ready: true,
               profile: parsed.profile ?? 'desktop',
@@ -430,6 +425,27 @@ function windowTitleForSafeMode(safeMode: boolean): string {
   return safeMode ? 'AGI Stack (Safe Mode)' : 'AGI Stack';
 }
 
+const pageRecovery = new PageRecovery(Date.now, stage => hostLogBuffer.pushLine(stage));
+bindRestoreReports(ipcMain, assertTrustedSender, hostLogBuffer);
+function loadPage(win: BrowserWindow, handshake: HostHandshake): void {
+  if (win.isDestroyed() || activeHandshake !== handshake || hostStopping || appQuitting) return;
+  const url = process.env.AGISTACK_WEB_DEV_URL || handshake.url;
+  hostLogBuffer.pushLine('PAGE_LOADING');
+  pageRecovery.watch(() => win.loadURL(url), stage => recoverPage(win, handshake, stage));
+}
+
+function recoverPage(win: BrowserWindow, handshake: HostHandshake, stage: string): void {
+  if (win.isDestroyed() || activeHandshake !== handshake || hostStopping || appQuitting) return;
+  pageRecovery.reset();
+  hostLogBuffer.pushLine(stage);
+  if (pageRecovery.canReload()) {
+    loadPage(win, handshake);
+    return;
+  }
+  void getRecoveryController().handleFailure({phase:'runtime',safeMode:activeSafeMode,
+    errorMessage:stage, recentLogs:hostLogBuffer.snapshot(),appVersion:app.getVersion()});
+}
+
 function createWindow(handshake: HostHandshake): void {
   const win = new BrowserWindow({
     width: 1360,
@@ -447,8 +463,10 @@ function createWindow(handshake: HostHandshake): void {
   });
 
   mainWindow = win;
-  const targetUrl = process.env.AGISTACK_WEB_DEV_URL || handshake.url;
-  void win.loadURL(targetUrl);
+  win.webContents.on('render-process-gone', () => {
+    if (activeHandshake) recoverPage(win, activeHandshake, 'RENDERER_EXIT');
+  });
+  loadPage(win, handshake);
 
   // Read live activeTrustedOrigins so Retry / Safe Mode restarts on new ephemeral ports work cleanly.
   win.webContents.on('will-navigate', (event, navigationUrl) => {
@@ -465,6 +483,7 @@ function createWindow(handshake: HostHandshake): void {
   });
 
   win.on('closed', () => {
+    pageRecovery.reset();
     mainWindow = null;
   });
 }
@@ -566,6 +585,7 @@ function installAppMenu(locale = 'en'): void {
 }
 
 async function startAndConnectHost(opts: { disableExternalPlugins: boolean }): Promise<void> {
+  pageRecovery.reset();
   await stopHost();
   session.defaultSession.webRequest.onBeforeSendHeaders(null);
   hostLogBuffer.clear();
@@ -590,8 +610,7 @@ async function startAndConnectHost(opts: { disableExternalPlugins: boolean }): P
 
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.setTitle(windowTitleForSafeMode(activeSafeMode));
-    const targetUrl = process.env.AGISTACK_WEB_DEV_URL || handshake.url;
-    void mainWindow.loadURL(targetUrl);
+    loadPage(mainWindow, handshake);
   } else {
     installAppMenu();
     createWindow(handshake);
@@ -622,6 +641,27 @@ function getRecoveryController(): HostRecoveryController {
   }
   return recoveryController;
 }
+
+let recoveryOwner: { handshake: HostHandshake; identity: Promise<string> } | undefined;
+ipcMain.handle('desktop:recovery', async (event, key: unknown, change) => {
+  assertTrustedSender(event);
+  const handshake = activeHandshake;
+  if (!handshake || !activeIpcSecret || hostStopping) throw new Error('No active Host');
+  if (recoveryOwner?.handshake !== handshake) {
+    const identity = identityForRecovery(handshake.port, activeIpcSecret);
+    recoveryOwner = { handshake, identity };
+    void identity.catch(() => { if (recoveryOwner?.identity === identity) recoveryOwner = undefined; });
+  }
+  const owner = await recoveryOwner.identity;
+  if (handshake !== activeHandshake || hostStopping) throw new Error('Host changed');
+  return localRecovery(resolveDataDir(), owner, key, change);
+});
+
+ipcMain.handle('desktop:startup-recovery', async event => {
+  assertTrustedSender(event);
+  await getRecoveryController().handleFailure({phase:'startup',safeMode:activeSafeMode,
+    errorMessage:'CLIENT_RESTORE_FAILED',recentLogs:hostLogBuffer.snapshot(),appVersion:app.getVersion()});
+});
 
 ipcMain.handle('desktop:get-info', (event): DesktopInfo => {
   assertTrustedSender(event);
@@ -729,12 +769,11 @@ if (!gotSingleInstanceLock) {
 
     try {
       await startAndConnectHost({ disableExternalPlugins: initialSafeMode });
-    } catch (err) {
-      process.stderr.write(`[agistack-desktop] startup failed: ${String(err)}\n`);
+    } catch {
       await getRecoveryController().handleFailure({
         phase: 'startup',
         safeMode: initialSafeMode,
-        errorMessage: String(err),
+        errorMessage: 'HOST_START_FAILED',
         recentLogs: hostLogBuffer.snapshot(),
         secretsToRedact: activeIpcSecret ? [activeIpcSecret] : [],
         appVersion: app.getVersion(),

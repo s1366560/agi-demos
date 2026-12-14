@@ -1,3 +1,4 @@
+import type { LocalRecovery } from '@/host/useRecoveryStore';
 export interface AgiStackDesktopInfo {
   platform: string;
   appVersion: string;
@@ -6,6 +7,9 @@ export interface AgiStackDesktopInfo {
 }
 
 export interface AgiStackDesktopBridge {
+  reportRestore?: (stage: string, result: string, elapsedMs: number) => Promise<void>;
+  startupRecovery?: () => Promise<void>;
+  recovery?: (key: string, update?: unknown) => Promise<LocalRecovery>;
   getInfo: () => Promise<AgiStackDesktopInfo>;
   openExternal: (url: string) => Promise<boolean>;
   pickWorkspace?: () => Promise<string | null>;
