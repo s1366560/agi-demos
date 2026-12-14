@@ -13,6 +13,14 @@
 - **Single Lightweight Frontend (`apps/web`) + Thin Multi-Workspace Electron Shell (`apps/desktop`)**: React 19 + Vite + Zustand SPA (~98 KB gzipped JS) shared 1:1 between browser and desktop, backed by a `<350`-line Electron launcher with native OS folder picker (`Cmd/Ctrl+O`), application menu, loopback IPC (`127.0.0.1:0`), one-shot CSPRNG `AGISTACK_IPC_SECRET`, and zero OS keychain dependencies.
 - **Real Executable Verification**: 32 recorded end-to-end snapshot scenarios (`tests/snapshots`), 18 frontend Vitest tests, 10,000-frame streaming stress tests, and compiled latency + Linux `VmRSS` budget benchmarks (`tests/bench`).
 
+## Recovering interrupted work
+
+Use [operation receipts and recovery](docs/recovery.md) to check delivery, review an uncertain tool result, or recover drafts after reconnecting. See the [fault tests and live verification](docs/recovery-acceptance.md) and the [Grok Bot client study](docs/grok-bot-error-handling.md).
+
+## Personal Bots
+
+Open **Bot** in the upper-right corner of the Web or desktop client to create personal Bots, set up a group coordinator and follow delegated tasks. The Bot runtime can operate with the Agent plugin disabled. See the [workspace and library guide](docs/bots.md), [reply and delegation protocol](docs/bot-coordination.md), [routines and reports](docs/bot-routines.md), [tool permissions](docs/bot-tools.md) and [Agent adapters](docs/bot-bridges.md). The [Grok Bot study](docs/bot-grok-observations.md) distinguishes desktop observations from client protocol analysis.
+
 ## Quick Start
 
 ### Prerequisites
@@ -38,6 +46,10 @@ make dev-web
 # Build and launch the native Electron desktop shell
 make dev-desktop
 ```
+
+### Model network security
+
+Open **Settings → Models & Routing → Network security** to diagnose a blocked model endpoint. On a trusted synthetic DNS proxy, confirm the exact provider and HTTPS domain. Saved changes apply to the next Agent and Bot request without restarting the Host. See [model network settings, Cloud administration and verification](docs/model-network.md).
 
 ### Cloud Deployment (Docker Compose)
 
