@@ -207,3 +207,28 @@ pub fn is_context_overflow_error(error: &CoreError) -> bool {
     .iter()
     .any(|needle| lower.contains(needle))
 }
+
+/// A context diagnosis alone does not prove the provider refused admission.
+/// Keep the legacy exact rejection code used by in-process model adapters.
+pub(super) fn can_replan_before_generation(error: &CoreError) -> bool {
+    matches!(error, CoreError::Llm(code) if matches!(
+        code.as_str(), "context_length_exceeded" | "CONTEXT_WINDOW_EXCEEDED: request rejected"
+    ))
+}
+
+#[test]
+fn ambiguous_paid_failures_do_not_authorize_another_generation() {
+    let error = |s: &str| CoreError::Llm(s.to_owned());
+    assert!(can_replan_before_generation(&error(
+        "CONTEXT_WINDOW_EXCEEDED: request rejected"
+    )));
+    for text in [
+        "CONTEXT_WINDOW_EXCEEDED: provider rejected stream",
+        "CONTEXT_WINDOW_EXCEEDED: HTTP 500",
+        "CONTEXT_WINDOW_EXCEEDED: HTTP 400",
+        "prompt is too long",
+        "FIRST_TOKEN_TIMEOUT",
+    ] {
+        assert!(!can_replan_before_generation(&error(text)));
+    }
+}

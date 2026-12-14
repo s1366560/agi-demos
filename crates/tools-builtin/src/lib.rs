@@ -601,6 +601,10 @@ impl ToolHost for BuiltinToolsHost {
         }
     }
 
+    fn guarantees_read_only(&self, name: &str) -> bool {
+        matches!(name, "read" | "list" | "glob" | "grep")
+    }
+
     fn tool_risk(&self, name: &str) -> ToolRiskMetadata {
         match name {
             "read" | "list" | "glob" | "grep" | "web_fetch" | "memory_search" | "graph_query" => {

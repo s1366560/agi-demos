@@ -11,7 +11,50 @@ use crate::agent::session::{
     SessionEventPayload, SessionLog, SurfaceOp, ToolErrorInfo,
 };
 use crate::agent::types::{Role, TranscriptEntry};
-use crate::ports::CoreResult;
+use crate::ports::{CoreError, CoreResult};
+
+/// Never store arbitrary model or plugin prose in a diagnostic code. The ID
+/// is immutable across history reads, including replay from another process.
+pub(super) fn attempt_diagnostic(
+    error: &CoreError,
+    session: &str,
+    position: (u32, u32, u32),
+    now: u64,
+) -> (String, String) {
+    use sha2::{Digest, Sha256};
+    let (turn, step, attempt) = position;
+    let code = match error {
+        CoreError::ModelNetwork(e) => return ("SSRF_DENIED".into(), e.diagnostic_id.clone()),
+        CoreError::Cancelled(_) => "ABORTED",
+        CoreError::Llm(message) => message
+            .split(':')
+            .next()
+            .filter(|code| {
+                matches!(
+                    *code,
+                    "FIRST_TOKEN_TIMEOUT"
+                        | "STREAM_IDLE_TIMEOUT"
+                        | "STREAM_INTERRUPTED"
+                        | "INVALID_STREAM"
+                        | "INCOMPLETE_TOOL_CALL"
+                        | "OUTPUT_LIMIT"
+                        | "ABORTED"
+                        | "INSUFFICIENT_QUOTA"
+                        | "RATE_LIMITED"
+                        | "AUTH_ERROR"
+                        | "EMPTY_RESPONSE"
+                        | "CONTEXT_WINDOW_EXCEEDED"
+                        | "IMAGE_OFFLOAD_REQUIRED"
+                        | "TLS_FAILED"
+                        | "TRANSPORT_FAILED"
+                )
+            })
+            .unwrap_or("PROVIDER_FAILURE"),
+        _ => "UNCLASSIFIED",
+    };
+    let id = Sha256::digest(format!("{session}:{turn}:{step}:{attempt}:{now}"));
+    (code.into(), format!("LLM-{}", &format!("{id:x}")[..24]))
+}
 
 /// Drain epoch-fenced inputs from `AgentInbox` into durable `SessionLog` inbox
 /// events so `AgentLoopDriver` and distributed inbox adapters share one authority.
@@ -104,6 +147,7 @@ pub fn recover_orphaned_tool_calls(
                     text: reason.to_string(),
                 }],
                 error: Some(ToolErrorInfo {
+                    effect: Some(crate::agent::session::ToolEffect::Unknown),
                     name: "ToolCallRecovery".into(),
                     code: "TOOL_CALL_INTERRUPTED".into(),
                     reason: Some(reason.to_string()),

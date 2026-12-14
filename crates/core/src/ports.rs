@@ -35,6 +35,8 @@ pub enum CoreError {
     NotFound,
     #[error("llm error: {0}")]
     Llm(String),
+    #[error("llm error: {0}")]
+    ModelNetwork(crate::agent::session::ModelNetworkError),
     #[error("embedding error: {0}")]
     Embedding(String),
     #[error("rerank error: {0}")]
@@ -302,6 +304,12 @@ pub trait ToolHost: Send + Sync {
     /// Defaults fail-closed (`read_only: false, mutating: true, elevated: true`).
     fn tool_risk(&self, _name: &str) -> crate::agent::tool_pipeline::ToolRiskMetadata {
         crate::agent::tool_pipeline::ToolRiskMetadata::fail_closed()
+    }
+
+    /// Stronger than concurrency metadata or remote annotations. Only a
+    /// provider with a verified no-side-effect contract may return true.
+    fn guarantees_read_only(&self, _name: &str) -> bool {
+        false
     }
 
     /// Invoke a tool with a JSON input, returning a JSON output.

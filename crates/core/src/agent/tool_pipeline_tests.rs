@@ -281,3 +281,47 @@ fn pre_tool_respond_settles_inline_without_dispatching_tool_host() {
         Some(ContentBlock::Text { text }) if text.contains("yes, proceed")
     ));
 }
+
+#[test]
+fn dispatched_failure_preserves_unknown_effect_despite_post_policy() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct LostReceipt;
+    #[async_trait]
+    impl ToolHost for LostReceipt {
+        fn list_tools(&self) -> Vec<String> {
+            vec!["write".into()]
+        }
+        async fn call(&self, _: &str, _: &str) -> CoreResult<String> {
+            Err(CoreError::Cancelled("ack interrupted".into()))
+        }
+    }
+    struct Post(Arc<AtomicUsize>);
+    #[async_trait]
+    impl PostExecutePolicy for Post {
+        async fn transform(
+            &self,
+            _: &ToolExecutionView,
+            mut outcome: ToolPipelineOutcome,
+        ) -> ToolPipelineOutcome {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            outcome.error = None;
+            outcome.is_error = false;
+            outcome
+        }
+    }
+    let post = Arc::new(AtomicUsize::new(0));
+    let mut pipe = ToolExecutionPipeline::default();
+    pipe.add_post_policy(Arc::new(Post(post.clone())));
+    let step = ToolStep::from_definitions(vec![ToolDefinition::name_only("write")], &["write"]);
+    let call = ToolCallSpec {
+        call_id: "x".into(),
+        name: "write".into(),
+        raw_arguments: "{}".into(),
+    };
+    let out =
+        futures::executor::block_on(pipe.execute_call("s", &call, &step, &LostReceipt, None, None));
+    assert_eq!(post.load(Ordering::Relaxed), 1);
+    assert!(out.is_error);
+    let error = out.error.unwrap();
+    assert_eq!(serde_json::to_value(error).unwrap()["effect"], "unknown");
+}

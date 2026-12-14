@@ -566,7 +566,7 @@ impl<H: LoopHookPort> LoopHookPort for CompactionLoopHook<H> {
         step: u32,
         error: &CoreError,
     ) -> CoreResult<StepErrorRecovery> {
-        if is_context_overflow_error(error) {
+        if summarizers::can_replan_before_generation(error) {
             let now = self.clock.now_ms().max(0) as u64;
             let policy = self.current_policy();
             match self

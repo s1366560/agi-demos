@@ -624,3 +624,105 @@ fn stream_step_honors_cooperative_cancellation_before_dispatch() {
         futures::executor::block_on(NeverModel.stream_step(&req, &|_| {}, Some(&cancel))).is_err()
     );
 }
+
+#[test]
+fn uncertain_write_survives_restart_and_cannot_be_replayed_with_fresh_call_id() {
+    struct RetryModel(AtomicUsize);
+    #[async_trait]
+    impl SurfaceModelPort for RetryModel {
+        async fn generate_step(
+            &self,
+            _: &EpochHeader,
+            _: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            let n = self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(ModelStepOutput {
+                content: vec![],
+                tool_calls: vec![ToolCallSpec {
+                    call_id: format!("request-{n}"),
+                    name: "write".into(),
+                    raw_arguments: if n == 0 {
+                        r#"{"a":1,"b":2}"#
+                    } else {
+                        r#"{"b":2,"a":1}"#
+                    }
+                    .into(),
+                }],
+                stream: vec![],
+                usage: None,
+                stop_reason: Some(StopReason::ToolUse),
+                resolved_route: None,
+            })
+        }
+    }
+    struct Write(AtomicUsize);
+    #[async_trait]
+    impl ToolHost for Write {
+        fn list_tools(&self) -> Vec<String> {
+            vec!["write".into()]
+        }
+        async fn call(&self, _: &str, _: &str) -> CoreResult<String> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(CoreError::Tool("receipt lost".into()))
+        }
+    }
+    let host = Write(AtomicUsize::new(0));
+    let model = RetryModel(AtomicUsize::new(0));
+    let pipe = ToolExecutionPipeline::default();
+    let driver = AgentLoopDriver {
+        model: &model,
+        tools: &host,
+        pipeline: &pipe,
+        spill: None,
+        hooks: &NoopLoopHook,
+        clock: &FixedClock(10),
+        supervisor: None,
+        max_steps_per_turn: 5,
+    };
+    let header = EpochHeader {
+        provider: "local".into(),
+        model: "test".into(),
+        reasoning_effort: None,
+        max_tokens: None,
+        tool_names: vec!["write".into()],
+    };
+    let step = ToolStep::from_definitions(vec![ToolDefinition::name_only("write")], &[]);
+    let run = |session: &mut SessionLog, turn| {
+        enqueue_session_input(
+            session,
+            InboxTarget::NextTurn,
+            QueuedInput {
+                message_id: format!("user-{turn}"),
+                content: vec![ContentBlock::Text {
+                    text: "do work".into(),
+                }],
+                source: MessageSource::User,
+            },
+            1,
+        )
+        .unwrap();
+        let r = futures::executor::block_on(driver.run_turn(
+            session,
+            turn,
+            &header,
+            &step,
+            CostBudget::default(),
+        ))
+        .unwrap();
+        assert_eq!(r.reason, TurnEndReason::Error);
+        assert_eq!(host.0.load(Ordering::Relaxed), 1);
+    };
+    let mut session = SessionLog::new("receipt");
+    run(&mut session, 1);
+    assert_eq!(model.0.load(Ordering::Relaxed), 1);
+    let cut = session
+        .iter_events()
+        .position(|e| matches!(e.payload, SessionEventPayload::ToolResult { .. }))
+        .unwrap();
+    for persisted in [cut, session.events().len()] {
+        let mut restarted =
+            SessionLog::from_events("receipt", session.events()[..persisted].to_vec(), 0).unwrap();
+        run(&mut restarted, 2);
+        assert!(restarted.iter_events().any(|e|matches!(&e.payload,SessionEventPayload::ToolResult{error:Some(err),..} if err.code=="TOOL_OUTCOME_UNKNOWN" && err.outcome_unknown())));
+    }
+}

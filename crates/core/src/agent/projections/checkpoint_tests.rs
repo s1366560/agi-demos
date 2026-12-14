@@ -306,6 +306,7 @@ fn build_rich_session() -> SessionLog {
                 text: "need approval".into(),
             }],
             error: Some(ToolErrorInfo {
+                effect: None,
                 name: "ApprovalRequired".into(),
                 code: "APPROVAL_REQUIRED".into(),
                 reason: Some("approval".into()),

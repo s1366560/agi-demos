@@ -7,6 +7,7 @@
 
 mod cancel;
 mod helpers;
+mod recovery;
 mod types;
 
 pub use cancel::{CancelRegistration, LoopCancellation};
@@ -106,6 +107,7 @@ impl<'a> AgentLoopDriver<'a> {
             generation_digest,
         )?;
 
+        let unresolved = recovery::unresolved_calls(session);
         session.append(
             SessionEventPayload::TurnStart { turn },
             self.now_ms(),
@@ -279,8 +281,20 @@ impl<'a> AgentLoopDriver<'a> {
                             interrupted: true,
                         });
                         let partial_stream = captured_stream.into_inner().unwrap_or_default();
+                        let (code, id) = helpers::attempt_diagnostic(
+                            &err,
+                            session.id(),
+                            (turn, step, attempt_retries),
+                            self.now_ms(),
+                        );
                         session.append(
                             SessionEventPayload::AssistantAttempt {
+                                failure_code: Some(code),
+                                diagnostic_id: Some(id),
+                                network_error: match &err {
+                                    crate::ports::CoreError::ModelNetwork(e) => Some(e.clone()),
+                                    _ => None,
+                                },
                                 turn,
                                 step,
                                 stream: partial_stream.clone(),
@@ -339,7 +353,9 @@ impl<'a> AgentLoopDriver<'a> {
                             );
                         }
 
-                        let recovery = if attempt_retries < MAX_STEP_ERROR_RETRIES {
+                        let recovery = if partial_stream.is_empty()
+                            && attempt_retries < MAX_STEP_ERROR_RETRIES
+                        {
                             match self.hooks.on_request_error(session, turn, step, &err).await {
                                 Ok(rec) => rec,
                                 Err(hook_err) => {
@@ -422,7 +438,7 @@ impl<'a> AgentLoopDriver<'a> {
                 }
             }
 
-            let mut awaiting_human = false;
+            let mut blocked: Option<TurnEndReason> = None;
 
             if !model_out.tool_calls.is_empty() {
                 let mut doom_tripped = false;
@@ -492,7 +508,17 @@ impl<'a> AgentLoopDriver<'a> {
                         aborted_mid_tools = true;
                         break;
                     }
-                    if mode == ToolExecutionMode::Parallel {
+                    let previously_uncertain = |call: &crate::agent::session::ToolCallSpec| {
+                        !unresolved.is_empty()
+                            && unresolved.contains(&canonical_call_fingerprint(
+                                &call.name,
+                                &call.raw_arguments,
+                            ))
+                    };
+                    if mode == ToolExecutionMode::Parallel
+                        && blocked.is_none()
+                        && !group.iter().any(|call| previously_uncertain(call))
+                    {
                         let futs: Vec<_> = group
                             .into_iter()
                             .enumerate()
@@ -525,7 +551,7 @@ impl<'a> AgentLoopDriver<'a> {
                                 turn,
                                 step,
                                 outcome,
-                                &mut awaiting_human,
+                                &mut blocked,
                                 generation_digest,
                             )?;
                         }
@@ -537,7 +563,7 @@ impl<'a> AgentLoopDriver<'a> {
                             }
                             let outcome = self
                                 .pipeline
-                                .execute_call_with_context(
+                                .execute_with_recovery(
                                     ToolCallContext {
                                         session_id: sid.as_str(),
                                         step: &step_tools,
@@ -547,6 +573,13 @@ impl<'a> AgentLoopDriver<'a> {
                                         cancel,
                                     },
                                     call,
+                                    if blocked == Some(TurnEndReason::Error) {
+                                        Some("TOOL_BATCH_SKIPPED")
+                                    } else if previously_uncertain(call) {
+                                        Some("TOOL_OUTCOME_UNKNOWN")
+                                    } else {
+                                        None
+                                    },
                                 )
                                 .await;
                             self.append_tool_outcome(
@@ -554,7 +587,7 @@ impl<'a> AgentLoopDriver<'a> {
                                 turn,
                                 step,
                                 outcome,
-                                &mut awaiting_human,
+                                &mut blocked,
                                 generation_digest,
                             )?;
                         }
@@ -619,12 +652,12 @@ impl<'a> AgentLoopDriver<'a> {
                 );
             }
 
-            if awaiting_human {
+            if let Some(reason) = blocked {
                 return self.finish_turn(
                     session,
                     turn,
                     step,
-                    TurnEndReason::AwaitingHuman,
+                    reason,
                     final_text,
                     generation_digest,
                 );
@@ -702,41 +735,6 @@ impl<'a> AgentLoopDriver<'a> {
 
             step += 1;
         }
-    }
-
-    fn append_tool_outcome(
-        &self,
-        session: &mut SessionLog,
-        turn: u32,
-        step: u32,
-        outcome: ToolPipelineOutcome,
-        awaiting_human: &mut bool,
-        generation_digest: &str,
-    ) -> CoreResult<()> {
-        if outcome
-            .error
-            .as_ref()
-            .is_some_and(|e| e.code == "APPROVAL_REQUIRED" || e.code == "AWAITING_HUMAN")
-        {
-            *awaiting_human = true;
-        }
-        session.append(
-            SessionEventPayload::ToolResult {
-                turn,
-                step,
-                call_id: outcome.call_id,
-                is_error: outcome.is_error,
-                content: outcome.content,
-                error: outcome.error,
-                meta: outcome.meta,
-            },
-            self.now_ms(),
-            Some(SurfaceOp::Append),
-            vec![],
-            generation_digest,
-            false,
-        )?;
-        Ok(())
     }
 
     fn close_open_step_and_turn(

@@ -95,6 +95,10 @@ impl ToolHost for DynamicCompositeToolHost {
         self.current().tool_definition(name)
     }
 
+    fn guarantees_read_only(&self, name: &str) -> bool {
+        self.current().guarantees_read_only(name)
+    }
+
     fn tool_risk(&self, name: &str) -> ToolRiskMetadata {
         self.current().tool_risk(name)
     }

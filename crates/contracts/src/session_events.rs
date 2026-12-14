@@ -87,6 +87,9 @@ pub struct ToolCallSpecDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct ToolErrorInfoDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effect: Option<crate::recovery::EffectStatus>,
     pub name: String,
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,6 +194,12 @@ pub enum SessionEventPayloadDto {
         interrupted: bool,
     },
     AssistantAttempt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        failure: Option<crate::recovery::FailureInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        network_error: Option<crate::llm::LlmNetworkErrorDto>,
         turn: u32,
         step: u32,
         stream: Vec<CompactStreamFrameDto>,

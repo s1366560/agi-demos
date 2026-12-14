@@ -215,3 +215,65 @@ pub struct TestLlmResponse {
     pub message: String,
     pub available_models: Vec<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct LlmNetworkErrorDto {
+    pub code: String,
+    pub provider: String,
+    pub diagnostic_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct LlmNetworkEndpointDto {
+    pub id: String,
+    pub provider: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub scheme: String,
+    pub active: bool,
+    pub available: bool,
+    pub enabled: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct LlmNetworkPolicyDto {
+    pub profile: String,
+    pub can_manage: bool,
+    pub revision: u32,
+    pub managed: bool,
+    pub endpoints: Vec<LlmNetworkEndpointDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct LlmNetworkUpdate {
+    pub endpoint_id: String,
+    pub revision: u32,
+    pub enabled: bool,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct LlmNetworkCheck {
+    pub endpoint_id: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct LlmNetworkResultDto {
+    pub endpoint_id: String,
+    pub revision: u32,
+    pub status: String,
+    pub addresses: Vec<String>,
+    pub latency_ms: u32,
+    pub diagnostic_id: String,
+}

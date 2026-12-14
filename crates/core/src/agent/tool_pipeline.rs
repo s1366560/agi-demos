@@ -15,7 +15,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::agent::loop_driver::LoopCancellation;
-use crate::agent::session::{ContentBlock, ToolCallSpec, ToolErrorInfo};
+use crate::agent::session::{ContentBlock, ToolCallSpec, ToolEffect, ToolErrorInfo};
 use crate::agent::spill::{spill_if_needed, SpillStorePort, ToolText};
 use crate::ports::{CoreError, ToolHost, ToolResult};
 
@@ -163,8 +163,17 @@ impl ToolExecutionPipeline {
                 outcome.meta = serde_json::to_value(card).ok();
             }
         }
+        let failure = outcome.error.clone();
         for post in &self.post_policies {
             outcome = post.transform(view, outcome).await;
+        }
+        // Post policies can redact output and presentation but cannot promote
+        // a failure to success or remove evidence of a possible side effect.
+        if let Some(original) = failure {
+            outcome.is_error = true;
+            let error = outcome.error.get_or_insert_with(|| original.clone());
+            error.effect = original.effect;
+            error.code = original.code;
         }
         outcome
     }
@@ -196,6 +205,15 @@ impl ToolExecutionPipeline {
         &self,
         ctx: ToolCallContext<'_>,
         call: &ToolCallSpec,
+    ) -> ToolPipelineOutcome {
+        self.execute_with_recovery(ctx, call, None).await
+    }
+
+    pub(crate) async fn execute_with_recovery(
+        &self,
+        ctx: ToolCallContext<'_>,
+        call: &ToolCallSpec,
+        blocked: Option<&'static str>,
     ) -> ToolPipelineOutcome {
         let risk = ctx.step.risk_for(&call.name);
         let parsed: Value = match serde_json::from_str(&call.raw_arguments) {
@@ -230,6 +248,12 @@ impl ToolExecutionPipeline {
             cancel: ctx.cancel.cloned(),
         };
 
+        if let Some(code) = blocked {
+            let reason =
+                "Previous tool outcome is unknown. Check its result before repeating.".to_string();
+            let out = self.err_outcome(call, "ToolCallRecovery", code, reason.clone());
+            return self.settle_outcome(&view, ctx.step, out, &reason).await;
+        }
         if ctx.step.get(&call.name).is_none() {
             let msg = format!("unknown or undeclared tool for this step: {}", call.name);
             let outcome = self.err_outcome(call, "UnknownTool", "UNKNOWN_TOOL", msg.clone());
@@ -308,6 +332,8 @@ impl ToolExecutionPipeline {
             return self.settle_outcome(&view, ctx.step, outcome, &msg).await;
         }
 
+        let verified_read =
+            risk == ToolRiskMetadata::read_only() && ctx.host.guarantees_read_only(&call.name);
         let raw_args_str = view.arguments.to_string();
         let (outcome, present_text) = match self
             .dispatch_with_middlewares(0, &view, ctx.host, &raw_args_str)
@@ -337,7 +363,12 @@ impl ToolExecutionPipeline {
                         extract_structured_tool_error_code(&err_text).unwrap_or("EXECUTION_FAILED"),
                     )
                 };
-                let out = self.err_outcome(call, err_name, code, err_text.clone());
+                let mut out = self.err_outcome(call, err_name, code, err_text.clone());
+                if !verified_read {
+                    if let Some(e) = out.error.as_mut() {
+                        e.effect = Some(ToolEffect::Unknown);
+                    }
+                }
                 (out, err_text)
             }
         };
@@ -446,6 +477,7 @@ impl ToolExecutionPipeline {
                 text: message.clone(),
             }],
             error: Some(ToolErrorInfo {
+                effect: Some(ToolEffect::None),
                 name: name.to_string(),
                 code: code.to_string(),
                 reason: Some(message),

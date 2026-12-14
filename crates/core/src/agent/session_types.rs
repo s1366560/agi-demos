@@ -5,6 +5,15 @@ use serde_json::Value;
 
 pub type SessionSeq = u64;
 
+/// A local network-policy rejection, never an upstream message or URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("SSRF_DENIED: code={code}; provider={provider}; diag={diagnostic_id}")]
+pub struct ModelNetworkError {
+    pub code: String,
+    pub provider: String,
+    pub diagnostic_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SurfaceOp {
@@ -178,11 +187,36 @@ pub struct ToolCallSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolEffect {
+    None,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolErrorInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<ToolEffect>,
     pub name: String,
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+impl ToolErrorInfo {
+    /// Old interruption records have no effect metadata and must stay isolated.
+    pub fn outcome_unknown(&self) -> bool {
+        self.effect == Some(ToolEffect::Unknown)
+            || matches!(
+                self.code.as_str(),
+                "TOOL_CALL_INTERRUPTED" | "TOOL_OUTCOME_UNKNOWN"
+            )
+            || (self.effect.is_none()
+                && matches!(
+                    self.code.as_str(),
+                    "TOOL_TIMEOUT" | "TOOL_CANCELLED" | "EXECUTION_FAILED"
+                ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,6 +393,12 @@ session_payloads! {
     interrupted: bool,
 },
 "assistant_attempt" => AssistantAttempt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostic_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network_error: Option<ModelNetworkError>,
     turn: u32,
     step: u32,
     stream: Vec<CompactStreamFrame>,

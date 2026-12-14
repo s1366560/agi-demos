@@ -129,6 +129,13 @@ impl From<&ToolCallSpec> for ToolCallSpecDto {
 impl From<&ToolErrorInfo> for ToolErrorInfoDto {
     fn from(e: &ToolErrorInfo) -> Self {
         Self {
+            effect: if e.outcome_unknown() {
+                Some(crate::recovery::EffectStatus::Unknown)
+            } else {
+                e.effect
+                    .as_ref()
+                    .map(|_| crate::recovery::EffectStatus::None)
+            },
             name: e.name.clone(),
             code: e.code.clone(),
             reason: e.reason.clone(),
@@ -248,7 +255,28 @@ impl From<&SessionEventPayload> for SessionEventPayloadDto {
                 step,
                 stream,
                 usage,
+                network_error,
+                failure_code,
+                diagnostic_id,
             } => Self::AssistantAttempt {
+                failure: failure_code.as_deref().map(|code| {
+                    use crate::recovery::{EffectStatus, FailureDomain, FailureInfo};
+                    let mut failure = FailureInfo::new(FailureDomain::Model, code);
+                    if let Some(network) = network_error {
+                        failure.diagnostic_id.clone_from(&network.diagnostic_id);
+                        failure.effect = EffectStatus::None;
+                    } else if let Some(id) = diagnostic_id {
+                        failure.diagnostic_id.clone_from(id);
+                    }
+                    failure
+                }),
+                network_error: network_error
+                    .as_ref()
+                    .map(|e| crate::llm::LlmNetworkErrorDto {
+                        provider: e.provider.clone(),
+                        code: e.code.clone(),
+                        diagnostic_id: e.diagnostic_id.clone(),
+                    }),
                 turn: *turn,
                 step: *step,
                 stream: stream.iter().map(CompactStreamFrameDto::from).collect(),

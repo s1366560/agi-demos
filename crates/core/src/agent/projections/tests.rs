@@ -258,6 +258,7 @@ fn projection_clears_pending_hitl_calls_on_resumed_turn_and_completion() {
                 text: "Approval required".into(),
             }],
             error: Some(crate::agent::session::ToolErrorInfo {
+                effect: None,
                 name: "ApprovalRequired".into(),
                 code: "APPROVAL_REQUIRED".into(),
                 reason: Some("Approval required".into()),

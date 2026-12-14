@@ -607,6 +607,18 @@ impl ToolHost for CompositeToolHost {
         None
     }
 
+    fn guarantees_read_only(&self, name: &str) -> bool {
+        if !self.permits(name) || name == RUN_CODE_TOOL {
+            return false;
+        }
+        matches!(name, SPILL_READ_TOOL | SPILL_GREP_TOOL)
+            || self
+                .providers
+                .iter()
+                .find(|p| p.can_dispatch(name))
+                .is_some_and(|p| p.guarantees_read_only(name))
+    }
+
     fn tool_risk(&self, name: &str) -> ToolRiskMetadata {
         self.risk_for(name)
     }

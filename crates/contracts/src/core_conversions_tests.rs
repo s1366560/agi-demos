@@ -80,6 +80,13 @@ fn session_event_payload_dto_roundtrips_all_23_variants_with_core() {
             interrupted: false,
         },
         SessionEventPayload::AssistantAttempt {
+            failure_code: None,
+            diagnostic_id: None,
+            network_error: Some(agistack_core::agent::session::ModelNetworkError {
+                provider: "sample".into(),
+                code: "synthetic".into(),
+                diagnostic_id: "NET-0123456789ABCDEF".into(),
+            }),
             turn: 1,
             step: 1,
             stream: vec![CompactStreamFrame::ThinkingDelta { text: "t".into() }],
@@ -104,6 +111,7 @@ fn session_event_payload_dto_roundtrips_all_23_variants_with_core() {
                 total_bytes: 200,
             }],
             error: Some(ToolErrorInfo {
+                effect: None,
                 name: "warn".into(),
                 code: "E0".into(),
                 reason: Some("note".into()),
@@ -269,4 +277,30 @@ fn session_event_dto_text_excludes_thinking_and_redacted_blocks() {
     };
     let dto_mixed = SessionEventDto::from(&mixed);
     assert_eq!(dto_mixed.text.as_deref(), Some("visible text"));
+}
+
+#[test]
+fn interrupted_attempt_has_one_stable_diagnostic_across_replays() {
+    let event = SessionEventPayload::AssistantAttempt {
+        turn: 1,
+        step: 2,
+        stream: vec![CompactStreamFrame::TextDelta {
+            text: "part".into(),
+        }],
+        usage: None,
+        network_error: None,
+        failure_code: Some("STREAM_INTERRUPTED".into()),
+        diagnostic_id: Some("LLM-1".into()),
+    };
+    let dto = SessionEventPayloadDto::from(&event);
+    assert_eq!(dto, SessionEventPayloadDto::from(&event));
+    let SessionEventPayloadDto::AssistantAttempt {
+        failure: Some(failure),
+        ..
+    } = dto
+    else {
+        panic!("missing failure");
+    };
+    assert_eq!(failure.diagnostic_id, "LLM-1");
+    assert_eq!(failure.code, "STREAM_INTERRUPTED");
 }

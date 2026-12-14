@@ -246,6 +246,16 @@ struct SlowAndPingHost;
 
 #[async_trait]
 impl ToolHost for SlowAndPingHost {
+    fn tool_risk(&self, _: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
+        agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
+    }
+
+    // This fixture only sleeps and echoes. A timed-out unclassified tool would
+    // instead require reconciliation before the loop may continue.
+    fn guarantees_read_only(&self, name: &str) -> bool {
+        matches!(name, "slow" | "ping")
+    }
+
     fn list_tools(&self) -> Vec<String> {
         vec!["slow".into(), "ping".into()]
     }
