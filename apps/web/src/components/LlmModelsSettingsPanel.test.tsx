@@ -275,6 +275,9 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
       if (path.startsWith('/catalog/models')) {
         return canonicalEntries;
       }
+      if (path === '/test' && init?.method === 'POST') {
+        return { ok: true, connection_verified: false, message: 'Catalog only', latency_ms: 8 };
+      }
       if (path === '/configure' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as { provider_id: string; api_key: string | null };
         expect(body.provider_id).toBe('openrouter');
@@ -327,6 +330,11 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
     await waitFor(() => {
       expect(screen.getByTestId('llm-model-row-anthropic/claude-sonnet-4.6')).toBeInTheDocument();
     });
+
+    fireEvent.click(screen.getByTestId('llm-test-btn'));
+    const catalogOnly = await screen.findByTestId('llm-test-result');
+    expect(catalogOnly).toHaveTextContent('Connection unverified');
+    expect(catalogOnly).not.toHaveClass('ok');
 
     // 2. Enter ONLY API key and click Save Key & Use Provider.
     const keyInput = screen.getByTestId('llm-api-key-input');

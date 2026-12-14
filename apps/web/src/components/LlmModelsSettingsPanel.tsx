@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -7,7 +7,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
-  RefreshCw,
+  ShieldCheck,
   Search,
   Trash2,
   Zap,
@@ -15,6 +15,7 @@ import {
 
 import { CanonicalModelsTab } from '@/components/llm/CanonicalModelsTab';
 import { formatPrice, formatTokens } from '@/components/llm/formatters';
+import { ModelSettingsHeader, type PanelTab } from '@/components/llm/ModelSettingsHeader';
 import { ProviderLogo } from '@/components/llm/ProviderLogo';
 import { RuntimeModesTab } from '@/components/llm/RuntimeModesTab';
 import type { PluginSettingsViewProps } from '@/host/PluginUiSdk';
@@ -31,16 +32,32 @@ import type { ModelsDevProviderDetailDto } from '@/generated/ModelsDevProviderDe
 import type { ModelsDevProviderSummaryDto } from '@/generated/ModelsDevProviderSummaryDto';
 import type { TestLlmResponse } from '@/generated/TestLlmResponse';
 
-type PanelTab = 'providers' | 'models' | 'runtime';
+const NetworkSecurityTab = React.lazy(() => import('@/components/llm/NetworkSecurityTab'));
 type ProviderFilter = 'supported' | 'configured' | 'all';
 
 export function LlmModelsSettingsPanel({
   sdk,
   onRefreshAssembly,
+  initialTarget,
+  onClose,
+  registerCloseGuard,
 }: PluginSettingsViewProps): React.JSX.Element {
   const { t } = useI18n();
 
-  const [tab, setTab] = useState<PanelTab>('providers');
+  const networkTarget = initialTarget?.tab === 'network' ? initialTarget : undefined;
+  const [tab, setTab] = useState<PanelTab>(networkTarget ? 'network' : 'providers');
+  const [networkProvider, setNetworkProvider] = useState(
+    networkTarget && (networkTarget.params?.provider ?? ''),
+  );
+  const networkGuard = useRef<(() => boolean) | undefined>(undefined);
+  const registerNetworkGuard = useCallback((guard: () => boolean) => {
+    networkGuard.current = guard;
+    const unregister = registerCloseGuard?.(guard);
+    return () => {
+      networkGuard.current = undefined;
+      unregister?.();
+    };
+  }, [registerCloseGuard]);
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>('supported');
   const [providerQuery, setProviderQuery] = useState('');
   const [modelQuery, setModelQuery] = useState('');
@@ -90,9 +107,10 @@ export function LlmModelsSettingsPanel({
     }
   }, [sdk]);
 
+  const needCatalog = tab !== 'network' && !catalog;
   useEffect(() => {
-    void loadCatalog();
-  }, [loadCatalog]);
+    if (needCatalog) void loadCatalog();
+  }, [needCatalog, loadCatalog]);
 
   const loadProviderDetail = useCallback(
     async (providerId: string) => {
@@ -296,80 +314,40 @@ export function LlmModelsSettingsPanel({
   const selectedProvider =
     providerDetail?.provider ?? catalog?.providers.find((p) => p.id === selectedProviderId) ?? null;
 
-  const sourceLabel = catalog
-    ? catalog.status.source === 'live'
-      ? t('models.source.live')
-      : catalog.status.source === 'cache'
-        ? t('models.source.cache')
-        : t('models.source.builtin')
-    : t('models.source.builtin');
+  const changeTab = (next: PanelTab, provider?: string) => {
+    if (tab === next || (networkGuard.current && !networkGuard.current())) return;
+    setNetworkProvider(provider);
+    setTab(next);
+  };
 
-  const activeProviderSummary = catalog?.providers.find((p) => p.active) ?? null;
+  const catalogOnly = testResult?.ok && testResult.connection_verified === false;
 
   return (
     <div className="llm-settings-root" data-testid="llm-models-settings-panel">
-      <div className="llm-active-banner">
-        <div className="llm-active-left">
-          <ProviderLogo
-            src={activeProviderSummary?.logo_url}
-            name={activeProviderSummary?.name ?? catalog?.active_provider ?? 'LLM'}
-            size={24}
+      <ModelSettingsHeader
+        catalog={catalog}
+        syncing={syncing}
+        onSync={() => void handleRefreshCatalog()}
+        tab={tab}
+        onTab={changeTab}
+      />
+
+      {tab === 'network' && (
+        <React.Suspense fallback={<div>{t('common.loading')}</div>}>
+          <NetworkSecurityTab
+            sdk={sdk}
+            provider={networkProvider}
+            diagnosticId={networkTarget?.params?.diagnosticId}
+            recovery={Boolean(networkTarget)}
+            onClose={onClose && (() => {
+              if (registerCloseGuard || !networkGuard.current || networkGuard.current()) onClose();
+            })}
+            registerGuard={registerNetworkGuard}
           />
-          <div className="llm-active-meta">
-            <div className="llm-active-title-row">
-              <span className="llm-active-eyebrow">{t('models.activeBannerTitle')}</span>
-              <span className={`pill ${catalog?.llm_intelligence ? 'ok' : 'neutral'}`}>
-                {catalog?.active_provider ?? 'local'}
-              </span>
-            </div>
-            <div className="llm-active-model mono" data-testid="llm-active-model">
-              {catalog?.active_model ?? 'echo'}
-            </div>
-          </div>
-        </div>
+        </React.Suspense>
+      )}
 
-        <div className="llm-active-right">
-          {catalog && (
-            <span className="llm-source-meta" data-testid="models-dev-source-badge">
-              {t('models.sourceBadge', {
-                source: sourceLabel,
-                providers: catalog.status.provider_count,
-                models: catalog.status.model_count,
-              })}
-            </span>
-          )}
-          <button
-            type="button"
-            className="btn ghost sm"
-            disabled={syncing}
-            data-testid="models-dev-sync-btn"
-            onClick={() => void handleRefreshCatalog()}
-          >
-            <RefreshCw size={12} className={syncing ? 'spin' : undefined} />
-            {syncing ? t('models.syncing') : t('models.syncNow')}
-          </button>
-        </div>
-      </div>
-
-      <div className="llm-tabs-bar">
-        <div className="llm-tabs" role="tablist">
-          {(['providers', 'models', 'runtime'] as PanelTab[]).map((tabId) => (
-            <button
-              key={tabId}
-              type="button"
-              role="tab"
-              aria-selected={tab === tabId}
-              data-testid={`llm-tab-${tabId}`}
-              className={`llm-tab-btn ${tab === tabId ? 'active' : ''}`}
-              onClick={() => setTab(tabId)}
-            >
-              {t(`models.tab.${tabId}`)}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {notice && (
+      {notice && tab !== 'network' && (
         <div
           className={`pill ${notice.kind === 'ok' ? 'ok' : 'err'}`}
           data-testid="llm-settings-notice"
@@ -611,6 +589,16 @@ export function LlmModelsSettingsPanel({
                         {testing ? t('models.testing') : t('models.testConnection')}
                       </button>
 
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        data-testid="llm-network-open"
+                        onClick={() => changeTab('network', selectedProvider.id)}
+                      >
+                        <ShieldCheck size={13} />
+                        {t('models.tab.network')}
+                      </button>
+
                       {selectedProvider.key_source === 'vault' && (
                         <button
                           type="button"
@@ -627,11 +615,11 @@ export function LlmModelsSettingsPanel({
 
                     {testResult && (
                       <div
-                        className={`pill mono ${testResult.ok ? 'ok' : 'err'}`}
+                        className={`pill mono ${catalogOnly ? '' : testResult.ok ? 'ok' : 'err'}`}
                         data-testid="llm-test-result"
                       >
-                        {testResult.ok ? 'OK' : 'ERR'} ({testResult.latency_ms}ms):{' '}
-                        {testResult.message}
+                        {catalogOnly ? t('models.network.status.catalog_only') : testResult.ok ? 'OK' : 'ERR'}
+                        {' · '}{testResult.latency_ms} ms{' · '}{testResult.message}
                       </div>
                     )}
                   </form>
