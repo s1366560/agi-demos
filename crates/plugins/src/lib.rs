@@ -4,6 +4,7 @@
 pub mod archive;
 pub mod builtin_catalog;
 pub mod compat;
+mod config_commit;
 pub mod diagnostics;
 pub mod fiber_bridge;
 pub mod host_plugin_events;

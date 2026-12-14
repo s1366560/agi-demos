@@ -65,6 +65,9 @@ pub struct MintApiKeyResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct PrincipalDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_id: Option<String>,
     pub tenant_id: String,
     pub user_id: String,
     pub email: String,
@@ -76,6 +79,7 @@ pub struct PrincipalDto {
 impl From<PrincipalContext> for PrincipalDto {
     fn from(p: PrincipalContext) -> Self {
         Self {
+            project_id: None,
             tenant_id: p.tenant_id,
             user_id: p.user_id,
             email: p.email,
@@ -312,6 +316,8 @@ pub struct EventAuditDto {
     pub tenant_id: String,
     pub user_id: String,
     pub delivered_count: usize,
+    #[ts(type = "number")]
+    pub duration_ms: u64,
     pub error: Option<String>,
     pub payload_preview: String,
 }
@@ -327,6 +333,7 @@ impl From<EventAuditEntry> for EventAuditDto {
             tenant_id: e.tenant_id,
             user_id: e.user_id,
             delivered_count: e.delivered_count,
+            duration_ms: e.duration_ms,
             error: e.error,
             payload_preview: e.payload_preview,
         }
@@ -536,6 +543,9 @@ impl From<UiAssemblyCommand> for UiAssemblyCommandDto {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct UiAssemblySettingsSectionDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub revision: Option<u64>,
     pub plugin_id: String,
     pub plugin_name: String,
     pub description: String,
@@ -555,6 +565,7 @@ pub struct UiAssemblySettingsSectionDto {
 impl From<UiAssemblySettingsSection> for UiAssemblySettingsSectionDto {
     fn from(s: UiAssemblySettingsSection) -> Self {
         Self {
+            revision: Some(s.revision),
             plugin_id: s.plugin_id,
             plugin_name: s.plugin_name,
             description: s.description,

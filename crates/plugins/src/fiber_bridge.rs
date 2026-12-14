@@ -60,6 +60,7 @@ pub struct InstalledPluginView {
     pub ui_schema: Value,
     pub secret_fields: Vec<String>,
     pub config: Value,
+    pub config_revision: u64,
     pub compatibility: CompatibilityReport,
     pub can_uninstall: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,6 +123,7 @@ pub struct PluginToggleResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginConfigUpdateResult {
     pub plugin_id: String,
+    pub applied: bool,
     pub config: Value,
     pub revision: u64,
 }
@@ -160,6 +162,7 @@ pub struct UiAssemblyCommand {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiAssemblySettingsSection {
     pub plugin_id: String,
+    pub revision: u64,
     pub plugin_name: String,
     pub description: String,
     pub scope: SettingsScope,

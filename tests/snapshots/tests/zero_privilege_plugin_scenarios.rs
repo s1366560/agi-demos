@@ -305,8 +305,11 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
     pm.bootstrap_all(&["test.mutator".into(), "test.plan-todo".into()])
         .await;
 
+    // Plugin lifecycle requests require an authenticated operator.
+    let ipc = "in-process-plan-mode";
+    let headers = [("x-agistack-ipc-secret", ipc)];
     let app = build_router(
-        ApiState::new("test", kernel.clone(), Arc::clone(&pm), identity),
+        ApiState::new("test", kernel.clone(), Arc::clone(&pm), identity).with_ipc_secret(ipc),
         None,
     );
 
@@ -315,7 +318,7 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
         &app,
         Method::PUT,
         "/api/v1/p/test.plan-todo/sessions/s1/mode",
-        &[],
+        &headers,
         Some(json!({ "mode": "plan" })),
     )
     .await;
@@ -366,7 +369,7 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
         &app,
         Method::POST,
         "/api/v1/plugins/test.plan-todo/toggle",
-        &[],
+        &headers,
         Some(json!({ "enabled": false, "cascade": false })),
     )
     .await;
@@ -377,7 +380,7 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
         &app,
         Method::PUT,
         "/api/v1/p/test.plan-todo/sessions/s1/mode",
-        &[],
+        &headers,
         Some(json!({ "mode": "execute" })),
     )
     .await;

@@ -81,6 +81,9 @@ pub struct UpdateSessionMetaRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct SendMessageRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub operation_id: Option<String>,
     pub message: String,
     #[serde(default)]
     pub preset_id: Option<String>,
@@ -101,6 +104,12 @@ pub struct SendMessageResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct SteerRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expected_turn: Option<u32>,
     pub message: String,
 }
 
@@ -220,7 +229,16 @@ pub struct PendingApprovalDto {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct ResolveApprovalRequest {
-    /// `"approve_once" | "approve_session" | "deny" | "answer"`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expected_turn: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub expected_approval_ms: Option<i64>,
+    // `"approve_once" | "approve_session" | "deny" | "answer"`
     pub decision: String,
     #[serde(default)]
     pub text: Option<String>,

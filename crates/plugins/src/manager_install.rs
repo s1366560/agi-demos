@@ -510,7 +510,11 @@ impl PluginManager {
         );
         ctx.check_cancelled()?;
 
+        let _serial = self.config_serial.lock().await;
         let manifest_for_purge = self.manifest_for(plugin_id);
+        if let Some(manifest) = &manifest_for_purge {
+            self.recover_config(manifest).await?;
+        }
 
         if self.kernel.context().plugin_registry().is_active(plugin_id) {
             self.kernel
@@ -542,6 +546,7 @@ impl PluginManager {
             patch.remove_plugin(plugin_id);
             let _ = patch.save(&self.patch_path);
         }
+        drop(_serial);
         if let Ok(mut pr) = self.pending_restarts.write() {
             pr.retain(|item| item.plugin_id != plugin_id);
         }

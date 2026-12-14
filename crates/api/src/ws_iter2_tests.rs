@@ -175,6 +175,7 @@ async fn ws_rejects_traversal_and_oversized_session_ids_before_event_bus_dispatc
                 after_seq: None,
             },
             ClientWireCommand::SendMessage {
+                operation_id: None,
                 session_id: (*bad_id).to_string(),
                 message: "hello".into(),
                 preset_id: None,
@@ -186,7 +187,7 @@ async fn ws_rejects_traversal_and_oversized_session_ids_before_event_bus_dispatc
                 .unwrap();
             let frame = recv_wire_frame(&mut ws).await;
             match frame {
-                ServerWireFrame::Error { message } => {
+                ServerWireFrame::Error { message, .. } => {
                     assert!(
                         message.len() < 256,
                         "error must not echo oversized session_id: len={}",

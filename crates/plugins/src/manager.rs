@@ -45,6 +45,7 @@ pub struct PluginManager {
     pub(crate) native_factories: RwLock<BTreeMap<String, Arc<dyn PluginFactory>>>,
     pub(crate) default_enabled: RwLock<BTreeSet<String>>,
     pub(crate) patch: RwLock<ProfilePatchFile>,
+    pub(crate) config_serial: tokio::sync::Mutex<()>,
     pub(crate) compatibility: RwLock<CompatibilityStore>,
     pub(crate) ledger: RwLock<InstalledVersionsLedger>,
     pub(crate) packages: RwLock<BTreeMap<String, InstalledPackageState>>,
@@ -90,6 +91,7 @@ impl PluginManager {
             native_factories: RwLock::new(BTreeMap::new()),
             default_enabled: RwLock::new(BTreeSet::new()),
             patch: RwLock::new(patch),
+            config_serial: tokio::sync::Mutex::new(()),
             compatibility: RwLock::new(compatibility),
             ledger: RwLock::new(ledger),
             packages: RwLock::new(BTreeMap::new()),
@@ -125,6 +127,27 @@ impl PluginManager {
 
     pub fn profile_name(&self) -> &str {
         &self.profile_name
+    }
+
+    /// Translate a retired capability on a single packaged plugin only.
+    /// Keep an explicit deny list (including an empty grant list) intact.
+    pub fn rename_legacy_grant(&self, plugin: &str, old: &str, new: &str) {
+        let Ok(mut patch) = self.patch.write() else {
+            return;
+        };
+        let Some(grants) = patch
+            .plugins
+            .get_mut(plugin)
+            .and_then(|p| p.granted_permissions.as_mut())
+        else {
+            return;
+        };
+        if grants.iter().any(|g| g == old) {
+            grants.retain(|g| g != old);
+            if !grants.iter().any(|g| g == new) {
+                grants.push(new.into());
+            }
+        }
     }
 
     /// Register a statically packaged `native_module` plugin factory.
@@ -186,6 +209,8 @@ impl PluginManager {
         manifest: &PluginManifestV2,
         plugin: Arc<dyn ZeroPrivilegePlugin>,
     ) -> Result<(), String> {
+        let _serial = self.config_serial.lock().await;
+        self.recover_config(manifest).await?;
         // Drop RwLock guards strictly before awaiting secret hydration and plugin mount.
         let (mut initial_config, grants) = {
             let patch_guard = self.patch.read();
@@ -249,10 +274,11 @@ impl PluginManager {
                 .unwrap_or(FiberState::Disposed);
             let last_error = fiber.and_then(|f| f.last_error);
             let enabled = state == FiberState::Active;
-            let config = self
-                .get_plugin_config(&id)
+            let (config, config_revision) = self
+                .get_plugin_config_versioned(&id)
                 .await
-                .unwrap_or_else(|_| manifest.settings.defaults.clone());
+                .map(|snapshot| (snapshot.config, snapshot.revision))
+                .unwrap_or_else(|_| (serde_json::json!({}), 0));
             let grants = if enabled {
                 self.kernel.permissions().plugin_grants(&id)
             } else {
@@ -311,6 +337,7 @@ impl PluginManager {
                 ui_schema: manifest.settings.ui_schema.clone(),
                 secret_fields: manifest.settings.effective_secret_fields(),
                 config,
+                config_revision,
                 compatibility: self.evaluate_manifest_compat(&manifest),
                 can_uninstall: is_disk,
                 last_error,

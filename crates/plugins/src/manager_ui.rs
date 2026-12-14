@@ -128,12 +128,17 @@ impl PluginManager {
                 manifest.settings.schema.is_some() || manifest.ui.settings_view.is_some();
             if has_settings {
                 let ns = format!("plugin:{pid}");
+                let patch = self.patch.read().ok();
+                let revision = patch
+                    .as_ref()
+                    .map(|p| p.config_revision(&pid))
+                    .unwrap_or_default();
                 let value = self
                     .kernel
                     .context()
                     .settings()
                     .get_redacted(&ns)
-                    .unwrap_or_else(|| manifest.settings.defaults.clone());
+                    .unwrap_or_else(|| serde_json::json!({}));
                 let settings_asset_url = manifest.ui.settings_view.as_ref().and_then(|sv| {
                     if sv.renderer == PluginUiRenderer::SandboxIframe {
                         sv.entry.as_ref().map(|e| {
@@ -144,6 +149,7 @@ impl PluginManager {
                     }
                 });
                 settings_sections.push(UiAssemblySettingsSection {
+                    revision,
                     plugin_id: pid.clone(),
                     plugin_name: manifest.name.clone(),
                     description: manifest.description.clone(),

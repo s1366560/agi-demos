@@ -58,6 +58,15 @@ pub enum ServerWireFrame {
         snapshot: SessionSnapshotDto,
     },
     Error {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        operation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        failure: Option<crate::recovery::FailureInfo>,
         message: String,
     },
 }
@@ -74,6 +83,9 @@ pub enum ClientWireCommand {
         after_seq: Option<u64>,
     },
     SendMessage {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        operation_id: Option<String>,
         session_id: String,
         message: String,
         #[serde(default)]
@@ -82,19 +94,71 @@ pub enum ClientWireCommand {
         attachment_ids: Vec<String>,
     },
     Steer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        operation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        expected_turn: Option<u32>,
         session_id: String,
         message: String,
     },
     Cancel {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        operation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        expected_turn: Option<u32>,
         session_id: String,
     },
     ResolveApproval {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        operation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        expected_turn: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "number")]
+        expected_approval_ms: Option<i64>,
         session_id: String,
         call_id: String,
         decision: String,
         #[serde(default)]
         text: Option<String>,
     },
+}
+
+impl ClientWireCommand {
+    pub fn operation_id(&self) -> Option<&str> {
+        match self {
+            Self::Subscribe { .. } => None,
+            Self::SendMessage { operation_id, .. }
+            | Self::Steer { operation_id, .. }
+            | Self::Cancel { operation_id, .. }
+            | Self::ResolveApproval { operation_id, .. } => operation_id.as_deref(),
+        }
+    }
+
+    pub fn session_id(&self) -> &str {
+        match self {
+            Self::Subscribe { session_id, .. }
+            | Self::SendMessage { session_id, .. }
+            | Self::Steer { session_id, .. }
+            | Self::Cancel { session_id, .. }
+            | Self::ResolveApproval { session_id, .. } => session_id,
+        }
+    }
+}
+
+/// IDs are opaque and URL-safe. A malformed ID must never fall back to a
+/// legacy non-idempotent command.
+pub fn valid_operation_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

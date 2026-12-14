@@ -344,6 +344,27 @@ async fn get_plugin_config_redacts_secrets_and_scoped_ws_bridges_axum_end_to_end
     assert_eq!(get_resp["webhook_secret"], "[REDACTED]");
     assert!(!get_resp.to_string().contains("whsec_999"));
 
+    let (status, snapshot) = send_req(
+        &app,
+        "GET",
+        "/api/v1/plugins/ext.m3a.wsconfig/config?versioned=true",
+        Some(&sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(snapshot, put_resp);
+    assert_eq!(snapshot["applied"], true);
+    let (status, conflict) = send_req(
+        &app,
+        "PUT",
+        "/api/v1/plugins/ext.m3a.wsconfig/config",
+        Some(&sa_tok),
+        Some(json!({ "expected_revision": 0, "config": { "label": "stale", "webhook_secret": "private_stale" } })),
+    ).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(conflict["failure"]["code"], "CONFIG_CONFLICT");
+    assert!(!conflict.to_string().contains("private_stale"));
     // 404 on unknown plugin; 403 for non-superadmin.
     let (st_404, _) = send_req(
         &app,

@@ -180,24 +180,44 @@ async fn toggle_plugin(
     Ok(Json(res.into()))
 }
 
+#[derive(Deserialize)]
+struct PluginConfigQuery {
+    #[serde(default)]
+    versioned: bool,
+}
+
+fn config_error(message: String) -> (StatusCode, Json<Value>) {
+    use agistack_contracts::recovery::{FailureDomain, FailureInfo};
+    let (status, code) = match message.as_str() {
+        "CONFIG_CONFLICT" => (StatusCode::CONFLICT, "CONFIG_CONFLICT"),
+        "CONFIG_SAVE_FAILED" => (StatusCode::INTERNAL_SERVER_ERROR, "CONFIG_SAVE_FAILED"),
+        "CONFIG_VAULT_ERROR" => (StatusCode::SERVICE_UNAVAILABLE, "CONFIG_VAULT_ERROR"),
+        "CONFIG_RECOVERY_PENDING" => (StatusCode::SERVICE_UNAVAILABLE, "CONFIG_RECOVERY_PENDING"),
+        "CONFIG_APPLY_FAILED" => (StatusCode::BAD_REQUEST, "CONFIG_APPLY_FAILED"),
+        msg if msg.ends_with(" not found") => (StatusCode::NOT_FOUND, "PLUGIN_NOT_FOUND"),
+        _ => (StatusCode::BAD_REQUEST, "CONFIG_INVALID"),
+    };
+    let failure = FailureInfo::new(FailureDomain::Configuration, code);
+    (status, Json(json!({ "error": code, "failure": failure })))
+}
+
 async fn get_plugin_config(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
     Path(id): Path<String>,
+    Query(query): Query<PluginConfigQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
     let cfg = state
         .plugin_manager
-        .get_plugin_config(&id)
+        .get_plugin_config_versioned(&id)
         .await
-        .map_err(|msg| {
-            if msg.contains("not found") {
-                (StatusCode::NOT_FOUND, Json(json!({ "error": msg })))
-            } else {
-                bad_request(msg)
-            }
-        })?;
-    Ok(Json(cfg))
+        .map_err(config_error)?;
+    if query.versioned {
+        Ok(Json(json!(PluginConfigUpdateResponse::from(cfg))))
+    } else {
+        Ok(Json(cfg.config))
+    }
 }
 
 async fn update_plugin_config(
@@ -209,9 +229,9 @@ async fn update_plugin_config(
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let res = state
         .plugin_manager
-        .update_plugin_config(&id, req.config)
+        .update_plugin_config_checked(&id, req.config, req.expected_revision)
         .await
-        .map_err(bad_request)?;
+        .map_err(config_error)?;
     Ok(Json(res.into()))
 }
 

@@ -4,6 +4,7 @@
 pub mod contracts_host;
 pub mod contracts_plugins;
 pub mod dynamic_router;
+mod recovery;
 pub mod routes;
 pub mod routes_events_sse;
 pub mod routes_host_admin;

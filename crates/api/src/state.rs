@@ -128,6 +128,7 @@ impl HostWsRegistry {
 /// Pure Host Axum application state (zero business domain service fields).
 #[derive(Clone)]
 pub struct ApiState {
+    pub project_id: String,
     pub profile: String,
     pub kernel: HostKernel,
     pub plugin_manager: Arc<PluginManager>,
@@ -172,6 +173,7 @@ impl ApiState {
     ) -> Self {
         Self {
             profile: profile.into(),
+            project_id: "default".into(),
             kernel,
             plugin_manager,
             identity,
@@ -273,6 +275,18 @@ impl ApiState {
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
                 if let Ok(claims) = verify_session_token(token, &self.jwt_secret, now_secs) {
+                    // Host-wide grants must not survive a membership downgrade
+                    // until a previously issued platform session expires.
+                    if claims.role == agistack_vault_auth::TenantRole::Superadmin
+                        && self
+                            .identity
+                            .get_membership_role(&claims.tenant_id, &claims.user_id)
+                            .ok()
+                            .flatten()
+                            != Some(claims.role)
+                    {
+                        return None;
+                    }
                     let role = claims.role.as_str().to_string();
                     let perms = self
                         .kernel
@@ -307,8 +321,12 @@ impl ApiState {
             return None;
         }
 
-        // 4. Local/dev unauthenticated default falls back to local owner principal.
-        Some(PrincipalContext::local_desktop())
+        // Preserve local development permissions without attesting that
+        // this unauthenticated request passed Desktop's one-shot IPC check.
+        Some(PrincipalContext {
+            auth_method: "local_dev".into(),
+            ..PrincipalContext::local_desktop()
+        })
     }
 
     /// Resolve a WebSocket upgrade principal from a single-use `?ticket=` query parameter

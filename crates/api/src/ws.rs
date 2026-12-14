@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use agistack_contracts::recovery::{FailureDomain, FailureInfo};
 use agistack_contracts::{ClientWireCommand, ServerWireFrame, SessionEventDto};
 use agistack_runtime::{EffectStack, EventEnvelope, PrincipalContext};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -16,7 +17,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::sync::{mpsc, watch, Mutex, Notify};
 
 use crate::contracts_host::WsTicketResponse;
@@ -200,45 +201,44 @@ pub(crate) fn validate_ws_session_id(raw: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+mod commands;
+
 impl WsConnCtx {
-    fn send_error(&self, message: impl Into<String>) {
+    fn send_error(&self, session_id: Option<&str>, code: &str, message: impl Into<String>) {
+        let domain = match code {
+            "PERMISSION_DENIED" | "SESSION_UNAVAILABLE" => FailureDomain::Permission,
+            "INVALID_COMMAND" | "INVALID_SESSION" => FailureDomain::Client,
+            _ => FailureDomain::Transport,
+        };
         let _ = self
             .out_tx
             .try_send(OutboundWsMsg::Frame(ServerWireFrame::Error {
                 message: message.into(),
+                session_id: session_id.map(str::to_owned),
+                operation_id: None,
+                failure: Some(FailureInfo::new(domain, code)),
             }));
     }
 
-    fn require_perm(&self, permission: &str) -> bool {
-        if self.principal.is_platform_superadmin() {
-            return true;
-        }
-        if let Err(reason) = self
-            .state
-            .kernel
-            .permissions()
-            .check_principal_permission(&self.principal, permission)
-        {
-            self.send_error(format!("forbidden ({permission}): {reason}"));
-            return false;
-        }
-        true
-    }
-
-    fn validate_session_id(&self, raw: &str) -> bool {
-        if let Err(msg) = validate_ws_session_id(raw) {
-            self.send_error(msg);
-            return false;
-        }
-        true
-    }
-
     async fn subscribe_session(&self, session_id: String, after_seq: Option<u64>) {
-        if !self.validate_session_id(&session_id) || !self.require_perm(AGENT_READ_PERM) {
-            return;
+        if let Err(msg) = validate_ws_session_id(&session_id) {
+            return self.send_error(None, "INVALID_SESSION", msg);
         }
-
-        if let Err(err) = self
+        if !self.principal.is_platform_superadmin()
+            && self
+                .state
+                .kernel
+                .permissions()
+                .check_principal_permission(&self.principal, AGENT_READ_PERM)
+                .is_err()
+        {
+            return self.send_error(
+                Some(&session_id),
+                "PERMISSION_DENIED",
+                format!("forbidden ({AGENT_READ_PERM})"),
+            );
+        }
+        if self
             .state
             .kernel
             .events()
@@ -249,8 +249,13 @@ impl WsConnCtx {
                 json!({ "session_id": session_id, "create_if_missing": false }),
             ))
             .await
+            .is_err()
         {
-            self.send_error(err.to_string());
+            self.send_error(
+                Some(&session_id),
+                "SESSION_UNAVAILABLE",
+                "session unavailable or permission denied",
+            );
             return;
         }
 
@@ -286,9 +291,17 @@ impl WsConnCtx {
                 .await
             {
                 Ok(val) => {
-                    let raw_events = val.get("events").cloned().unwrap_or_else(|| json!([]));
-                    let mut events: Vec<SessionEventDto> =
-                        serde_json::from_value(raw_events).unwrap_or_default();
+                    let Ok(mut events) =
+                        serde_json::from_value::<Vec<SessionEventDto>>(val["events"].clone())
+                    else {
+                        let mut guard = self.subscribed.lock().await;
+                        restore_previous_sub(&mut guard, &session_id, was_live);
+                        return self.send_error(
+                            Some(&session_id),
+                            "REPLAY_INVALID",
+                            "session event replay unavailable",
+                        );
+                    };
                     events.retain(|ev| ev.seq > after);
                     events.sort_by_key(|ev| ev.seq);
                     for event in events {
@@ -311,10 +324,14 @@ impl WsConnCtx {
                         }
                     }
                 }
-                Err(err) => {
+                Err(_) => {
                     let mut guard = self.subscribed.lock().await;
                     restore_previous_sub(&mut guard, &session_id, was_live);
-                    self.send_error(err.to_string());
+                    self.send_error(
+                        Some(&session_id),
+                        "REPLAY_FAILED",
+                        "session event replay unavailable",
+                    );
                     return;
                 }
             }
@@ -334,17 +351,25 @@ impl WsConnCtx {
         {
             Ok(val) => match serde_json::from_value::<ServerWireFrame>(val) {
                 Ok(frame) => frame,
-                Err(err) => {
+                Err(_) => {
                     let mut guard = self.subscribed.lock().await;
                     restore_previous_sub(&mut guard, &session_id, was_live);
-                    self.send_error(format!("invalid snapshot frame: {err}"));
+                    self.send_error(
+                        Some(&session_id),
+                        "SNAPSHOT_INVALID",
+                        "invalid snapshot frame",
+                    );
                     return;
                 }
             },
-            Err(err) => {
+            Err(_) => {
                 let mut guard = self.subscribed.lock().await;
                 restore_previous_sub(&mut guard, &session_id, was_live);
-                self.send_error(err.to_string());
+                self.send_error(
+                    Some(&session_id),
+                    "SNAPSHOT_FAILED",
+                    "session snapshot unavailable",
+                );
                 return;
             }
         };
@@ -398,149 +423,21 @@ impl WsConnCtx {
     async fn handle_client_text(&self, text: &str) {
         let cmd: ClientWireCommand = match serde_json::from_str(text) {
             Ok(c) => c,
-            Err(err) => {
-                self.send_error(format!("invalid wire command: {err}"));
+            Err(_) => {
+                self.send_error(None, "INVALID_COMMAND", "invalid wire command");
                 return;
             }
         };
 
-        match cmd {
-            ClientWireCommand::Subscribe {
-                session_id,
-                after_seq,
-            } => {
-                self.subscribe_session(session_id, after_seq).await;
-            }
-            ClientWireCommand::SendMessage {
-                session_id,
-                message,
-                preset_id,
-                attachment_ids,
-            } => {
-                self.dispatch_authorized_write(
-                    session_id,
-                    true,
-                    "agent.command.send_message",
-                    move |sid| {
-                        json!({
-                            "session_id": sid,
-                            "message": message,
-                            "preset_id": preset_id,
-                            "attachment_ids": attachment_ids,
-                        })
-                    },
-                )
-                .await;
-            }
-            ClientWireCommand::Steer {
-                session_id,
-                message,
-            } => {
-                if !self.validate_session_id(&session_id) || !self.require_perm(AGENT_WRITE_PERM) {
-                    return;
-                }
-                if let Err(err) = self
-                    .state
-                    .kernel
-                    .events()
-                    .request(EventEnvelope::new(
-                        "agent.command.steer",
-                        "host.ws",
-                        &self.principal,
-                        json!({ "session_id": session_id, "message": message }),
-                    ))
-                    .await
-                {
-                    self.send_error(err.to_string());
-                }
-            }
-            ClientWireCommand::Cancel { session_id } => {
-                if !self.validate_session_id(&session_id) || !self.require_perm(AGENT_WRITE_PERM) {
-                    return;
-                }
-                if let Err(err) = self
-                    .state
-                    .kernel
-                    .events()
-                    .request(EventEnvelope::new(
-                        "agent.command.cancel",
-                        "host.ws",
-                        &self.principal,
-                        json!({ "session_id": session_id }),
-                    ))
-                    .await
-                {
-                    self.send_error(err.to_string());
-                }
-            }
-            ClientWireCommand::ResolveApproval {
-                session_id,
-                call_id,
-                decision,
-                text,
-            } => {
-                self.dispatch_authorized_write(
-                    session_id,
-                    false,
-                    "agent.command.resolve_approval",
-                    move |sid| {
-                        json!({
-                            "session_id": sid,
-                            "call_id": call_id,
-                            "decision": decision,
-                            "text": text,
-                        })
-                    },
-                )
-                .await;
-            }
-        }
-    }
-
-    async fn dispatch_authorized_write(
-        &self,
-        session_id: String,
-        create_if_missing: bool,
-        command_topic: &'static str,
-        build_payload: impl FnOnce(String) -> Value + Send + 'static,
-    ) {
-        if !self.validate_session_id(&session_id) || !self.require_perm(AGENT_WRITE_PERM) {
-            return;
-        }
-        if let Err(err) = self
-            .state
-            .kernel
-            .events()
-            .request(EventEnvelope::new(
-                "agent.command.authorize",
-                "host.ws",
-                &self.principal,
-                json!({ "session_id": session_id, "create_if_missing": create_if_missing }),
-            ))
-            .await
+        if let ClientWireCommand::Subscribe {
+            session_id,
+            after_seq,
+        } = cmd
         {
-            self.send_error(err.to_string());
+            self.subscribe_session(session_id, after_seq).await;
             return;
         }
-        self.subscribed
-            .lock()
-            .await
-            .entry(session_id.clone())
-            .or_insert(SubState::Live);
-        let events = self.state.kernel.events().clone();
-        let p = self.principal.clone();
-        let err_tx = self.out_tx.clone();
-        tokio::spawn(async move {
-            let payload = build_payload(session_id);
-            if let Err(err) = events
-                .request(EventEnvelope::new(command_topic, "host.ws", &p, payload))
-                .await
-            {
-                let _ = err_tx.try_send(OutboundWsMsg::Frame(ServerWireFrame::Error {
-                    message: err.to_string(),
-                }));
-            }
-        });
+        self.dispatch_authorized_write(cmd).await
     }
 }
 

@@ -100,6 +100,9 @@ pub struct InstalledPluginDto {
     pub secret_fields: Vec<String>,
     #[ts(type = "Record<string, unknown>")]
     pub config: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub config_revision: Option<u64>,
     pub compatibility: CompatibilityReportDto,
     pub can_uninstall: bool,
     pub last_error: Option<String>,
@@ -133,6 +136,7 @@ impl From<InstalledPluginView> for InstalledPluginDto {
             ui_schema: v.ui_schema,
             secret_fields: v.secret_fields,
             config: v.config,
+            config_revision: Some(v.config_revision),
             compatibility: v.compatibility.into(),
             can_uninstall: v.can_uninstall,
             last_error: v.last_error,
@@ -254,6 +258,9 @@ impl From<PluginToggleResult> for PluginToggleResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct PluginConfigUpdateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub expected_revision: Option<u64>,
     #[ts(type = "Record<string, unknown>")]
     pub config: Value,
 }
@@ -261,6 +268,9 @@ pub struct PluginConfigUpdateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct PluginConfigUpdateResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub applied: Option<bool>,
     pub plugin_id: String,
     #[ts(type = "Record<string, unknown>")]
     pub config: Value,
@@ -271,6 +281,7 @@ pub struct PluginConfigUpdateResponse {
 impl From<PluginConfigUpdateResult> for PluginConfigUpdateResponse {
     fn from(r: PluginConfigUpdateResult) -> Self {
         Self {
+            applied: Some(r.applied),
             plugin_id: r.plugin_id,
             config: r.config,
             revision: r.revision,

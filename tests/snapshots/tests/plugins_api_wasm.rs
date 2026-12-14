@@ -16,13 +16,20 @@ use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+// In-process fixture for an authenticated Desktop transport. The
+// unauthenticated development fallback cannot administer the marketplace.
+const IPC_FIXTURE: &str = "in-process-wasm-roundtrip";
+
 async fn send_json(
     app: &axum::Router,
     method: &str,
     uri: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let mut builder = Request::builder().method(method).uri(uri);
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-agistack-ipc-secret", IPC_FIXTURE);
     let payload = if let Some(v) = body {
         builder = builder.header("content-type", "application/json");
         Body::from(v.to_string())
@@ -53,7 +60,8 @@ async fn zero_privilege_wasm_plugin_full_http_route_ui_asset_and_lifecycle_round
         Arc::new(WasmtimePtcRuntime::new()),
     );
     let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
-    let state = ApiState::new("desktop", kernel, Arc::clone(&pm), identity);
+    let state =
+        ApiState::new("desktop", kernel, Arc::clone(&pm), identity).with_ipc_secret(IPC_FIXTURE);
     let app = build_router(state, None);
 
     // 1. Search official catalog for json-tools.
@@ -120,6 +128,7 @@ async fn zero_privilege_wasm_plugin_full_http_route_ui_asset_and_lifecycle_round
         .oneshot(
             Request::builder()
                 .uri(&asset_url)
+                .header("x-agistack-ipc-secret", IPC_FIXTURE)
                 .body(Body::empty())
                 .unwrap(),
         )

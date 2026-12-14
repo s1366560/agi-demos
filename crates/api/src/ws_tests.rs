@@ -748,3 +748,6 @@ async fn plugin_asset_client_module_rev_caching_and_sandbox_iframe_csp() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[path = "principal_tests.rs"]
+mod principal_tests;

@@ -212,7 +212,7 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
     .await;
     let frame = ws_b_query.recv_frame(2000).await.unwrap();
     assert!(
-        matches!(frame, ServerWireFrame::Error { ref message } if message.contains("cross-tenant") || message.contains("permission denied")),
+        matches!(frame, ServerWireFrame::Error { ref message, .. } if message.contains("cross-tenant") || message.contains("permission denied")),
         "expected cross-tenant Error on ?session_id=, got {frame:?}"
     );
 
@@ -224,19 +224,27 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
             after_seq: None,
         },
         ClientWireCommand::SendMessage {
+            operation_id: None,
             session_id: sess_a.into(),
             message: "hijack".into(),
             preset_id: None,
             attachment_ids: vec![],
         },
         ClientWireCommand::Steer {
+            operation_id: None,
+            expected_turn: None,
             session_id: sess_a.into(),
             message: "hijack".into(),
         },
         ClientWireCommand::Cancel {
+            operation_id: None,
+            expected_turn: None,
             session_id: sess_a.into(),
         },
         ClientWireCommand::ResolveApproval {
+            operation_id: None,
+            expected_turn: None,
+            expected_approval_ms: None,
             session_id: sess_a.into(),
             call_id: "c1".into(),
             decision: "deny".into(),
@@ -256,6 +264,7 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
         RawWsClient::connect(addr, "/api/v1/ws", &key_viewer_a.plaintext_once).await;
     ws_viewer
         .send_cmd(&ClientWireCommand::SendMessage {
+            operation_id: Some("denied-op".into()),
             session_id: sess_a.into(),
             message: "nope".into(),
             preset_id: None,
@@ -264,7 +273,7 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
         .await;
     let resp = ws_viewer.recv_frame(2000).await.unwrap();
     assert!(
-        matches!(resp, ServerWireFrame::Error { ref message } if message.contains("agistack.agent-runtime:write")),
+        matches!(&resp, ServerWireFrame::Error { message, operation_id:Some(op), session_id:Some(sid), failure:Some(f) } if message.contains("agistack.agent-runtime:write") && op=="denied-op" && sid==sess_a && f.operation_id.as_ref()==Some(op)),
         "viewer must be forbidden from SendMessage, got {resp:?}"
     );
 
@@ -283,6 +292,7 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
     ));
 
     ws_a.send_cmd(&ClientWireCommand::SendMessage {
+        operation_id: Some("live-ack".into()),
         session_id: sess_a.into(),
         message: "hello from tenant a".into(),
         preset_id: None,
@@ -340,7 +350,7 @@ async fn real_websocket_enforces_read_perm_and_session_tenant_isolation() {
         .await;
     let no_read = ws_viewer_no_read.recv_frame(2000).await.unwrap();
     assert!(
-        matches!(no_read, ServerWireFrame::Error { ref message } if message.contains("agistack.agent-runtime:read")),
+        matches!(no_read, ServerWireFrame::Error { ref message, .. } if message.contains("agistack.agent-runtime:read")),
         "expected forbidden (agistack.agent-runtime:read), got {no_read:?}"
     );
 
@@ -390,7 +400,7 @@ async fn real_websocket_rejects_whitespace_padded_and_control_session_ids() {
     .await;
     let err = ws_q.recv_frame(2000).await.unwrap();
     assert!(
-        matches!(err, ServerWireFrame::Error { ref message } if message.contains("session_id")),
+        matches!(err, ServerWireFrame::Error { ref message, .. } if message.contains("session_id")),
         "expected invalid session_id Error on query param, got {err:?}"
     );
 
@@ -403,19 +413,27 @@ async fn real_websocket_rejects_whitespace_padded_and_control_session_ids() {
                 after_seq: None,
             },
             ClientWireCommand::SendMessage {
+                operation_id: None,
                 session_id: bad.into(),
                 message: "secret".into(),
                 preset_id: None,
                 attachment_ids: vec![],
             },
             ClientWireCommand::Steer {
+                operation_id: None,
+                expected_turn: None,
                 session_id: bad.into(),
                 message: "steer".into(),
             },
             ClientWireCommand::Cancel {
+                operation_id: None,
+                expected_turn: None,
                 session_id: bad.into(),
             },
             ClientWireCommand::ResolveApproval {
+                operation_id: None,
+                expected_turn: None,
+                expected_approval_ms: None,
                 session_id: bad.into(),
                 call_id: "c1".into(),
                 decision: "deny".into(),
@@ -425,7 +443,7 @@ async fn real_websocket_rejects_whitespace_padded_and_control_session_ids() {
             ws.send_cmd(&cmd).await;
             let resp = ws.recv_frame(2000).await.unwrap();
             assert!(
-                matches!(resp, ServerWireFrame::Error { ref message } if message.contains("session_id")),
+                matches!(resp, ServerWireFrame::Error { ref message, .. } if message.contains("session_id")),
                 "command {cmd:?} must return session_id Error, got {resp:?}"
             );
         }

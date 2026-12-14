@@ -109,7 +109,7 @@ async fn trace_layer(mut request: axum::extract::Request, next: Next) -> Respons
             let tid = tp
                 .split('-')
                 .nth(1)
-                .filter(|s| s.len() == 32)
+                .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                 .map(str::to_string)
                 .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
             (tp, tid)
@@ -127,7 +127,7 @@ async fn trace_layer(mut request: axum::extract::Request, next: Next) -> Respons
             .insert(HeaderName::from_static("x-trace-id"), val);
     }
 
-    let mut response = next.run(request).await;
+    let mut response = crate::recovery::annotate(next.run(request).await, &trace_id).await;
     let latency_ms = started.elapsed().as_millis() as u64;
     tracing::debug!(
         target: "agistack.http.trace",

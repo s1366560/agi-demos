@@ -306,6 +306,8 @@ pub struct PluginPatchOverride {
     pub enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_revision: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub granted_permissions: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -345,8 +347,29 @@ impl ProfilePatchFile {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("create dir: {e}"))?;
         }
-        let body = serde_yaml::to_string(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, body).map_err(|e| format!("write {}: {e}", path.display()))
+        let body = serde_yaml::to_string(self).map_err(|_| "encode profile settings")?;
+        // Publish only complete snapshots in the same directory and filesystem.
+        let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let mut file = std::fs::File::create_new(&tmp).map_err(|_| "prepare profile settings")?;
+        let publish = || -> std::io::Result<()> {
+            use std::io::Write;
+            file.write_all(body.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, path)
+        };
+        if publish().is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("publish profile settings".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn config_revision(&self, id: &str) -> u64 {
+        self.plugins
+            .get(id)
+            .and_then(|v| v.config_revision)
+            .unwrap_or(1)
     }
 
     pub fn is_enabled(&self, plugin_id: &str, default_enabled: bool) -> bool {
@@ -422,6 +445,7 @@ impl ProfilePatchFile {
         let should_remove = self.plugins.get(plugin_id).is_some_and(|o| {
             o.enabled.is_none()
                 && o.config.is_none()
+                && o.config_revision.is_none()
                 && o.granted_permissions.is_none()
                 && o.source.is_none()
         });

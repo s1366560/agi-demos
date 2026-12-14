@@ -107,8 +107,13 @@ async fn auth_login(
     }))
 }
 
-async fn auth_me(Extension(principal): Extension<PrincipalContext>) -> Json<PrincipalDto> {
-    Json(principal.into())
+async fn auth_me(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Json<PrincipalDto> {
+    let mut user = PrincipalDto::from(principal);
+    user.project_id = Some(state.project_id);
+    Json(user)
 }
 
 fn ensure_tenant_access(

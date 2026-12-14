@@ -8,10 +8,11 @@ use agistack_runtime::{
 };
 use serde_json::{json, Value};
 
+use crate::config_commit::{ConfigCommit, CONFLICT};
 use crate::fiber_bridge::PluginConfigUpdateResult;
 use crate::manager::PluginManager;
 
-const CONFIG_SECRET_TENANT: &str = "default";
+pub(crate) const CONFIG_SECRET_TENANT: &str = "default";
 
 /// Build a colon-free, slash-free, dotdot-free vault key for a plugin config secret field.
 ///
@@ -33,7 +34,7 @@ pub(crate) fn config_secret_key(field_path: &str) -> String {
     encoded
 }
 
-enum SecretVaultOp {
+pub(crate) enum SecretVaultOp {
     Set(String, String),
     Delete(String),
 }
@@ -43,6 +44,32 @@ impl PluginManager {
     ///
     /// Never holds any `RwLock` guard across `.await`.
     pub async fn get_plugin_config(&self, plugin_id: &str) -> Result<Value, String> {
+        Ok(self.get_plugin_config_versioned(plugin_id).await?.config)
+    }
+
+    pub async fn get_plugin_config_versioned(
+        &self,
+        plugin_id: &str,
+    ) -> Result<PluginConfigUpdateResult, String> {
+        let _serial = self.config_serial.lock().await;
+        let manifest = self
+            .manifest_for(plugin_id)
+            .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
+        self.recover_config(&manifest).await?;
+        Ok(PluginConfigUpdateResult {
+            plugin_id: plugin_id.into(),
+            config: self.redacted_settings(plugin_id).await?,
+            revision: self.config_revision(plugin_id)?,
+            applied: self
+                .kernel
+                .context()
+                .settings()
+                .revision(&format!("plugin:{plugin_id}"))
+                .is_some(),
+        })
+    }
+
+    async fn redacted_settings(&self, plugin_id: &str) -> Result<Value, String> {
         let manifest = self
             .manifest_for(plugin_id)
             .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
@@ -70,13 +97,30 @@ impl PluginManager {
     pub async fn update_plugin_config(
         &self,
         plugin_id: &str,
-        mut next_config: Value,
+        next_config: Value,
     ) -> Result<PluginConfigUpdateResult, String> {
+        self.update_plugin_config_checked(plugin_id, next_config, None)
+            .await
+    }
+
+    pub async fn update_plugin_config_checked(
+        &self,
+        plugin_id: &str,
+        mut next_config: Value,
+        expected_revision: Option<u64>,
+    ) -> Result<PluginConfigUpdateResult, String> {
+        let _serial = self.config_serial.lock().await;
         let manifest = self
             .manifest_for(plugin_id)
             .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
         let secret_fields = collect_secret_field_names(&manifest);
         let ns = format!("plugin:{plugin_id}");
+        self.recover_config(&manifest).await?;
+        let previous_revision = self.config_revision(plugin_id)?;
+        if expected_revision.is_some_and(|expected| expected != previous_revision) {
+            return Err(CONFLICT.into());
+        }
+        let previous_live = self.kernel.context().settings().revision(&ns);
         let live_raw = self.kernel.context().settings().get_raw(&ns);
         let has_vault = self.kernel.secret_port().is_some();
 
@@ -106,9 +150,10 @@ impl PluginManager {
                     }
                 }
                 Some(Value::String(s)) if !s.is_empty() => {
-                    if has_vault {
-                        vault_ops.push(SecretVaultOp::Set(vault_key, s));
+                    if !has_vault {
+                        return Err("CONFIG_VAULT_ERROR".into());
                     }
+                    vault_ops.push(SecretVaultOp::Set(vault_key, s));
                 }
                 Some(Value::String(_)) | Some(Value::Null) => {
                     // Empty string or null clears the secret from the vault; never pass "" to put().
@@ -138,41 +183,6 @@ impl PluginManager {
             .settings()
             .validate_candidate(&ns, &next_config)?;
 
-        // Persist or clear secrets in the Host ScopedSecretPort (fail-closed on vault errors).
-        for op in vault_ops {
-            match op {
-                SecretVaultOp::Set(key, value) => {
-                    self.kernel
-                        .set_plugin_secret(CONFIG_SECRET_TENANT, plugin_id, &key, &value)
-                        .await
-                        .map_err(|e| format!("persist secret for '{plugin_id}': {e}"))?;
-                }
-                SecretVaultOp::Delete(key) => {
-                    self.kernel
-                        .delete_plugin_secret(CONFIG_SECRET_TENANT, plugin_id, &key)
-                        .await
-                        .map_err(|e| format!("clear secret for '{plugin_id}': {e}"))?;
-                }
-            }
-        }
-
-        let revision = if self.kernel.context().settings().get_redacted(&ns).is_some() {
-            self.kernel
-                .context()
-                .settings()
-                .update_checked(&ns, next_config.clone(), None)?
-        } else {
-            1
-        };
-
-        let secret_refs: BTreeSet<&str> = secret_fields.iter().map(String::as_str).collect();
-        let redacted = self
-            .kernel
-            .context()
-            .settings()
-            .get_redacted(&ns)
-            .unwrap_or_else(|| redact_value(&next_config, &secret_refs));
-
         // Strip every detected secret path from both persist_cfg and persist_defaults so
         // profile.patch.yaml contains neither plaintext secrets nor "[REDACTED]".
         let mut persist_cfg = next_config.clone();
@@ -182,10 +192,22 @@ impl PluginManager {
             remove_json_path(&mut persist_defaults, field_path);
         }
 
-        if let Ok(mut patch) = self.patch.write() {
-            patch.set_config(plugin_id, persist_cfg, &persist_defaults);
-            patch.save(&self.patch_path)?;
-        }
+        let revision = self
+            .commit_config(
+                &manifest,
+                ConfigCommit {
+                    plugin_id,
+                    candidate: &next_config,
+                    persisted: persist_cfg,
+                    defaults: persist_defaults,
+                    previous_revision,
+                    previous_live,
+                    operations: vault_ops,
+                },
+            )
+            .await?;
+        let secret_refs: BTreeSet<&str> = secret_fields.iter().map(String::as_str).collect();
+        let redacted = redact_value(&next_config, &secret_refs);
 
         self.logs.record(
             "info",
@@ -200,6 +222,7 @@ impl PluginManager {
             plugin_id: plugin_id.to_string(),
             config: redacted,
             revision,
+            applied: previous_live.is_some(),
         })
     }
 
@@ -225,11 +248,10 @@ impl PluginManager {
                     set_json_path(cfg, &field_path, Value::String(secret));
                 }
                 Ok(_) => {}
-                Err(err) => {
+                Err(_) => {
                     tracing::warn!(
                         plugin = %plugin_id,
                         field = %field_path,
-                        error = %err,
                         "failed to hydrate plugin config secret from vault"
                     );
                 }
@@ -245,15 +267,15 @@ impl PluginManager {
         let secret_fields = collect_secret_field_names(manifest);
         for field_path in secret_fields {
             let key = config_secret_key(&field_path);
-            if let Err(err) = self
+            if self
                 .kernel
                 .delete_plugin_secret(CONFIG_SECRET_TENANT, plugin_id, &key)
                 .await
+                .is_err()
             {
                 tracing::warn!(
                     plugin = %plugin_id,
                     field = %field_path,
-                    error = %err,
                     "failed to purge uninstalled plugin config secret from vault"
                 );
             }
@@ -281,7 +303,7 @@ async fn resolve_existing_secret(
             .kernel
             .get_plugin_secret(CONFIG_SECRET_TENANT, plugin_id, vault_key)
             .await
-            .map_err(|e| format!("read existing secret for '{plugin_id}': {e}"));
+            .map_err(|_| "CONFIG_VAULT_ERROR".to_string());
     }
     Ok(None)
 }
