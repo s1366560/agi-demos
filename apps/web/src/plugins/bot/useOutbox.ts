@@ -1,0 +1,142 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { useRecoveryStore } from '@/host/useRecoveryStore';
+import type { BotEnvelope } from '@/generated/BotEnvelope';
+import type { BotMessage } from '@/generated/BotMessage';
+import type { BotClient } from './client';
+
+export type Draft = { text: string; reply?: string; nonce?: string; remember?: string };
+type Pending = { message: BotMessage; status: 'sending' | 'delivered' | 'checking' | 'unknown' | 'absent' };
+
+// An operation keeps its exact payload until a durable receipt or authoritative
+// echo is seen. Reading a missing receipt never automatically issues a POST.
+export function useOutbox(client: BotClient, conversation: string, events?: BotEnvelope[]) {
+  const store = useRecoveryStore('agistack.bot', conversation);
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [pending, setPending] = useState<Pending[]>([]);
+  const draft = drafts[conversation] ?? { text: '' };
+  const { operation, refresh } = client;
+  const sending = useRef(new Set<string>());
+  const lastSubmitted = useRef<Draft | undefined>(undefined);
+  const known = useRef(new Set<string>());
+
+  function setDraft(change: Partial<Draft>) {
+    if (change.text != null) void store.saveDraft(change.text);
+    // Consent is ephemeral and specific to this exact draft. An edit, reply,
+    // account change or recovered draft always needs a new selection.
+    setDrafts(prev => ({ ...prev, [conversation]: { ...prev[conversation], nonce: undefined, remember: undefined, ...change } }));
+  }
+
+  const settle = useCallback((message: BotMessage, status: Pending['status']) => {
+    const id = message.message_id;
+    setPending(list => list.map(item => item.message.message_id === id ? { message, status } : item));
+    if (status === 'delivered') {
+      void store.forget(id);
+      setDrafts(prev => prev[conversation]?.nonce === id ? { ...prev, [conversation]: { text: '' } } : prev);
+    }
+  }, [conversation, store]);
+
+  const check = useCallback(async (message: BotMessage) => {
+    const id = message.message_id;
+    if (known.current.has(id)) return;
+    settle(message, 'checking');
+    try {
+      const receipt = await operation(id);
+      if (receipt.status === 'not_found') {
+        settle(message, 'absent');
+        setDrafts(prev => prev[conversation]?.nonce !== id ? prev : {
+          ...prev, [conversation]: { text: message.text, reply: message.reply_to, nonce: id },
+        });
+      } else if (receipt.message_id === id && receipt.session_id === conversation) {
+        settle(message, 'delivered');
+        void refresh();
+      } else settle(message, 'unknown');
+    } catch { settle(message, 'unknown'); }
+  }, [operation, refresh, conversation, settle]);
+
+  useEffect(() => {
+    if (!conversation) return;
+    let active = true;
+    void store.load().then(({ draft: text, operations }) => {
+      if (!active) return;
+      if (text) setDrafts(prev => prev[conversation] ? prev : { ...prev, [conversation]: { text } });
+      for (const op of operations) {
+        if (op.kind !== 'message' || !op.text || sending.current.has(op.id)) continue;
+        if (known.current.has(op.id)) { void store.forget(op.id); continue; }
+        const message: BotMessage = {
+          message_id: op.id, conversation_id: conversation, text: op.text, reply_to: op.reply, mentions: op.mentions,
+        };
+        setPending(prev => prev.some(x => x.message.message_id === op.id) ? prev : [...prev, { message, status: 'checking' }]);
+        void check(message);
+      }
+    });
+    return () => { active = false; };
+  }, [conversation, store, check, client.reconnected]);
+
+  useEffect(() => {
+    const received = new Set(events?.filter(e => e.from === 'user').map(e => e.message_id));
+    known.current = received;
+    if (!received.size) return;
+    setPending(list => list.some(item => received.has(item.message.message_id))
+      ? list.filter(item => !received.has(item.message.message_id)) : list);
+    setDrafts(prev => {
+      const stale = Object.keys(prev).filter(key => prev[key].nonce && received.has(prev[key].nonce!));
+      if (!stale.length) return prev;
+      const updated = { ...prev };
+      for (const key of stale) delete updated[key];
+      return updated;
+    });
+  }, [events]);
+
+  function discard(id: string) {
+    void store.forget(id);
+    setPending(list => list.filter(item => item.message.message_id !== id));
+    if (draft.nonce === id) setDraft({ text: '', reply: undefined });
+  }
+
+  async function submit(message: BotMessage, clear: boolean) {
+    const { message_id: id } = message;
+    if (sending.current.has(id) || known.current.has(id)) return;
+    sending.current.add(id);
+    const persisted = store.remember({
+      id, text: message.text, reply: message.reply_to, kind: 'message', mentions: message.mentions,
+    }, clear);
+    if (clear) setDrafts(prev => ({ ...prev, [conversation]: { text: '', nonce: id } }));
+    setPending(list => [...list.filter(item => item.message.message_id !== id), { message, status: 'sending' }]);
+    await persisted;
+    try {
+      const receipt = await client.send(message);
+      if (receipt.message_id !== id || !receipt.task_id) throw new Error('Invalid message receipt');
+      settle(message, 'delivered');
+    } catch {
+      if (known.current.has(id)) await store.forget(id);
+      else await check(message);
+    } finally {
+      sending.current.delete(id);
+    }
+  }
+
+  function send(mentions: string[]) {
+    if (!draft.text.trim() || draft === lastSubmitted.current) return;
+    const original = pending.find(item => item.message.message_id === draft.nonce);
+    if (original && original.status !== 'absent') return;
+    // Suppress two submissions before React commits the cleared composer.
+    // A new draft, even with identical text, has its own operation ID.
+    lastSubmitted.current = draft;
+    void submit(original?.message ?? {
+      message_id: crypto.randomUUID(), conversation_id: conversation, text: draft.text.trim(),
+      reply_to: draft.reply, mentions, remember: draft.remember,
+    }, true);
+  }
+
+  const delivered = new Set(events?.map(e => e.message_id));
+  return {
+    draft, setDraft, send, discard,
+    retry: (item: Pending) => item.status === 'absent'
+      ? void submit(item.message, item.message.message_id === draft.nonce)
+      : void check(item.message),
+    items: pending.filter(item => item.message.conversation_id === conversation && !delivered.has(item.message.message_id)),
+  };
+}
+
+export type Outbox = ReturnType<typeof useOutbox>;

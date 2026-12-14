@@ -1,0 +1,7 @@
+.bot-routine-preview { margin-block: 4px; }
+.bot-routine-card { padding-block: 14px; border-top: 1px solid var(--border-subtle); gap: 9px; }
+.bot-routine-card strong { flex: 1; }
+.bot-routine-card summary { font-size: 12px; }
+.bot-routine-card time { flex: 1; }
+.bot-run-detail { padding: 8px 12px; border-left: 2px solid var(--border-subtle); }
+.bot-modal .bot-routine-actions { justify-content: flex-end; margin-top: 6px; }

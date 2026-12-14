@@ -12,12 +12,14 @@ import {
   useAgentRuntime,
 } from '@/plugins/agent-runtime/AgentRuntimeContext';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { BotHeaderAction } from '@/plugins/bot/BotHeaderAction';
 
 import { WorkspaceProvider, useWorkspaceRuntime } from '@/plugins/dev-workspace/WorkspaceProvider';
 import { WorkflowProvider } from '@/plugins/workflows/WorkflowProvider';
 import { SkillsProvider } from '@/plugins/skills-rules/SkillsProvider';
 import { McpProvider } from '@/plugins/mcp/McpProvider';
 
+const LazyBotWorkspace = React.lazy(() => import('@/plugins/bot/BotWorkspace'));
 const LazyChatWorkbench = React.lazy(() =>
   import('@/components/ChatWorkbench').then((mod) => ({ default: mod.ChatWorkbench })),
 );
@@ -258,6 +260,9 @@ let registered = false;
 export function registerPackagedClientPlugins(): void {
   if (registered) return;
   registered = true;
+
+  clientPluginRegistry.registerHeaderAction('agistack.bot:workspace', BotHeaderAction);
+  clientPluginRegistry.registerView('agistack.bot:workspace', LazyBotWorkspace);
 
   clientPluginRegistry.registerProvider({
     pluginId: 'agistack.dev-workspace',
