@@ -350,3 +350,61 @@ async fn event_bus_policy_orders_before_permission_and_fs_observation() {
     assert!(res.is_error);
     assert_eq!(res.error.unwrap().code, "PLAN_MODE_ACTIVE");
 }
+
+#[tokio::test]
+async fn default_agent_can_run_past_the_legacy_step_limits() {
+    struct LongModel(AtomicUsize);
+    #[async_trait]
+    impl SurfaceModelPort for LongModel {
+        async fn generate_step(
+            &self,
+            _: &EpochHeader,
+            _: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            let n = self.0.fetch_add(1, Ordering::Relaxed);
+            let done = n >= 33;
+            Ok(ModelStepOutput {
+                content: if done {
+                    vec![ContentBlock::Text {
+                        text: "done".into(),
+                    }]
+                } else {
+                    vec![]
+                },
+                tool_calls: if done {
+                    vec![]
+                } else {
+                    vec![ToolCallSpec {
+                        call_id: format!("call-{n}"),
+                        name: "echo".into(),
+                        raw_arguments: json!({"msg":format!("sample {n}")}).to_string(),
+                    }]
+                },
+                usage: None,
+                stream: vec![],
+                stop_reason: Some(if done {
+                    StopReason::EndTurn
+                } else {
+                    StopReason::ToolUse
+                }),
+                resolved_route: None,
+            })
+        }
+    }
+    let model = Arc::new(LongModel(AtomicUsize::new(0)));
+    let harness = HarnessRuntime::new(
+        HarnessConfig::default(),
+        Arc::new(InMemorySessionPersistence::new()),
+        model.clone(),
+    )
+    .with_presets(Arc::new(
+        crate::preset::PresetCatalog::from_yaml_str(include_str!(
+            "../../../../profiles/presets/builtins.yaml"
+        ))
+        .unwrap(),
+    ))
+    .with_tool_provider(Arc::new(EchoToolHost));
+    let result = harness.send_message("steps", "count", None).await.unwrap();
+    assert_eq!(result.reason, TurnEndReason::Completed);
+    assert_eq!(model.0.load(Ordering::Relaxed), 34);
+}

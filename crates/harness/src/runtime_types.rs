@@ -71,7 +71,7 @@ impl Default for HarnessConfig {
             default_preset_id: "builtin:all-access".into(),
             default_permission_preset: PermissionPreset::FullAccess,
             default_tool_timeout_ms: 30_000,
-            max_steps_per_turn: 32,
+            max_steps_per_turn: 99_999,
             max_parallel_tool_calls: 8,
             max_active_subagents:
                 agistack_core::agent::subagent::SubagentTree::DEFAULT_CAPACITY_LIMIT,
