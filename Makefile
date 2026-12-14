@@ -24,7 +24,7 @@ build:
 	pnpm --filter @agistack/desktop build
 
 dev:
-	cargo run -p agistack-host -- --profile cloud --bind 127.0.0.1:8000
+	cargo run -p agistack-host -- --profile cloud --bind 127.0.0.1:8000 $(DEV_HOST_ARGS)
 
 dev-web:
 	pnpm --filter @agistack/web dev
