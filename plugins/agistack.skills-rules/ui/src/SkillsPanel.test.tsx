@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { expect, it, vi } from 'vitest';
 import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { SkillsPanel } from './SkillsPanel';
 import { SkillsProvider } from './SkillsProvider';
 
@@ -21,6 +21,7 @@ it('renders rules only while mounted and cannot rescan without an active workspa
   expect(await screen.findByText('AGENTS.md (14 B)')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Rescan Workspace' })).toBeDisabled();
   expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/skills', '/rules']);
-  rerender(resources);
+  await act(async () => rerender(resources));
   expect(screen.queryByText('AGENTS.md (14 B)')).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

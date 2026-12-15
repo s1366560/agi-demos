@@ -1,6 +1,6 @@
 import { render } from '@/integration/render';
 import { createPluginUiSdk } from '../../host/PluginUiSdk';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { LlmModelsSettingsPanel } from '@agistack/llm-router-ui';
@@ -233,6 +233,7 @@ function createMockSdk(fetchImpl: (path: string, init?: RequestInit) => Promise<
 
 describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () => {
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
     localeRuntime.setLocale('en');
   });

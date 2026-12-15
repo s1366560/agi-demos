@@ -578,22 +578,28 @@ describe('Bot recovery scopes', () => {
   it('checks a restored operation without replay and isolates drafts when the account changes', async () => {
     const { sdk, fetch, sent } = setup({});
     const store = recoveryStore('scope-first', 'agistack.bot', 'bot:host');
+    const second = recoveryStore('scope-second', 'agistack.bot', 'bot:host');
     await store.remember({id:'restored', kind:'message', text:'Waiting for receipt'});
     await store.saveDraft('Unsent private draft');
+    await second.saveDraft('Second account draft');
     const mount = (owner: string) => <RecoveryProvider key={owner} owner={owner}>
       <BotWorkspace sdk={sdk} host={{}} />
     </RecoveryProvider>;
-    const { rerender } = render(mount('scope-first'));
+    const { rerender, unmount } = render(mount('scope-first'));
     await screen.findByDisplayValue('Unsent private draft');
     await screen.findByRole('button', {name: 'Retry'});
     expect(fetch.mock.calls.some(([path]) => path === '/operations/restored')).toBe(true);
     expect(sent).toEqual([]);
     rerender(mount('scope-second'));
-    await screen.findByRole('button', {name:'Bot settings'});
+    await screen.findByDisplayValue('Second account draft');
+    expect(screen.getByRole('button', {name:'Bot settings'})).toBeVisible();
     expect(screen.queryByDisplayValue('Unsent private draft')).toBeNull();
     expect(screen.queryByText('Waiting for receipt')).toBeNull();
+    expect(sent).toEqual([]);
+    unmount();
     await store.forget('restored');
     await store.saveDraft('');
+    await second.saveDraft('');
   });
 });
 

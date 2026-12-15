@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SettingsModal } from '@/host/SettingsModal';
@@ -32,6 +32,7 @@ const sampleSections: UiAssemblySettingsSectionDto[] = [
 
 describe('SettingsModal (824px Two-Pane)', () => {
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
     themeRuntime.resetDefaults();
     localeRuntime.setLocale('en');
