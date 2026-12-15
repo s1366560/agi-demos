@@ -1,0 +1,270 @@
+//! Installation and boot both verify the staged bytes. Compatibility overrides
+//! never confer publisher trust, and the embedded public key cannot grant it.
+use std::{fs, path::Path, sync::atomic::Ordering};
+
+use agistack_runtime::PluginManifestV2;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::{codec, err, verified_directory, CHECKSUMS, MANIFEST, SIGNATURE};
+use crate::{
+    diagnostics::compute_dir_sha256, load_package_manifest, PluginManager, ResolvedRemotePackage,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageTrust {
+    pub portable: bool,
+    pub signer_key_id: Option<String>,
+    pub trusted: bool,
+    pub risk_accepted: bool,
+    pub curated: bool,
+}
+
+pub(crate) fn is_package(path: &str) -> bool {
+    path.split(['?', '#'])
+        .next()
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".agipkg"))
+}
+
+pub(crate) fn has_metadata(document: &Value) -> bool {
+    document.get("sdk_api_version").is_some() || document.get("artifact_hashes").is_some()
+}
+
+fn has_markers(dir: &Path) -> Result<bool, String> {
+    if dir.join(CHECKSUMS).try_exists().map_err(err)?
+        || dir.join(SIGNATURE).try_exists().map_err(err)?
+    {
+        return Ok(true);
+    }
+    let path = dir.join(MANIFEST);
+    if !path.try_exists().map_err(err)? {
+        return Ok(false);
+    }
+    let data = codec::read_file(&path, crate::archive::MAX_ARCHIVE_FILE_BYTES)?;
+    Ok(has_metadata(&serde_json::from_slice(&data).map_err(err)?))
+}
+
+pub(crate) fn copy_source(source: &Path, stage: &Path) -> Result<(), String> {
+    if has_markers(source)? {
+        codec::materialize(&codec::read_dir(source)?, stage)
+    } else {
+        crate::diagnostics::copy_dir_safe(source, stage)
+    }
+}
+
+/// Keep legacy import compatibility, but a renamed signed package must still
+/// have a unique, canonical TAR representation (no duplicate or hidden files).
+pub(crate) fn extract(bytes: &[u8], dest: &Path, portable: bool) -> Result<(), String> {
+    if portable {
+        return codec::materialize(&super::verify(bytes, None)?.files, dest);
+    }
+    crate::extract_archive_safe(bytes, dest)?;
+    if has_markers(dest)? {
+        super::verify(bytes, None)?;
+    }
+    Ok(())
+}
+
+fn unchanged(root: &Path, digest: &str) -> Result<(), String> {
+    fn regular(path: &Path, depth: usize) -> Result<(), String> {
+        let stat = fs::symlink_metadata(path).map_err(err)?;
+        if stat.is_file() {
+            return Ok(());
+        }
+        if !stat.is_dir() || depth > crate::archive::MAX_ARCHIVE_DEPTH {
+            return Err("unsafe installed package tree".into());
+        }
+        for item in fs::read_dir(path).map_err(err)? {
+            regular(&item.map_err(err)?.path(), depth + 1)?;
+        }
+        Ok(())
+    }
+    regular(root, 0)?;
+    if compute_dir_sha256(root)? != digest {
+        return Err("installed package was modified".into());
+    }
+    Ok(())
+}
+
+impl PluginManager {
+    pub(crate) fn read_candidate(
+        &self,
+        dir: &Path,
+    ) -> Result<(PluginManifestV2, PackageTrust), String> {
+        let portable = has_markers(dir)?;
+        let (manifest, signer_key_id, trusted) = if portable {
+            let verified = verified_directory(dir, &self.profile_dir)?;
+            (verified.manifest, verified.signer_key_id, verified.trusted)
+        } else {
+            (load_package_manifest(dir)?, None, false)
+        };
+        Ok((
+            manifest,
+            PackageTrust {
+                portable,
+                signer_key_id,
+                trusted,
+                risk_accepted: false,
+                curated: false,
+            },
+        ))
+    }
+
+    pub(crate) fn requires_publisher_trust(
+        &self,
+        trust: &PackageTrust,
+        remote: Option<&ResolvedRemotePackage>,
+    ) -> bool {
+        !trust.curated
+            && (trust.portable || remote.is_some() || self.strict_packages.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn authorize_install(
+        &self,
+        dir: &Path,
+        remote: Option<&ResolvedRemotePackage>,
+        curated: bool,
+        accept_risk: bool,
+        update_id: Option<&str>,
+    ) -> Result<(PluginManifestV2, PackageTrust), String> {
+        let (manifest, mut trust) = self.read_candidate(dir)?;
+        if update_id.is_some_and(|id| id != manifest.id) {
+            return Err("update changed plugin identity".into());
+        }
+        trust.check_binding(&manifest, remote)?;
+        trust.curated = curated;
+        if self.requires_publisher_trust(&trust, remote) && !trust.trusted {
+            // A global mounted package cannot be exempted for just one tenant.
+            if !matches!(self.profile_name.as_str(), "desktop" | "headless") || !accept_risk {
+                return Err("untrusted publisher: configure trusted_publishers.json or explicitly accept risk in a local development profile".into());
+            }
+            trust.risk_accepted = true;
+            self.logs.record(
+                "warn",
+                "install",
+                Some(&manifest.id),
+                None,
+                "Explicit risk accepted for an untrusted publisher",
+                json!({"signer_key_id":trust.signer_key_id,"version":manifest.version}),
+            );
+        }
+        self.prevent_downgrade(&manifest.id, &trust)?;
+        Ok((manifest, trust))
+    }
+
+    pub(crate) fn prevent_downgrade(&self, id: &str, trust: &PackageTrust) -> Result<(), String> {
+        let ledger = self
+            .ledger
+            .read()
+            .map_err(|_| "package ledger unavailable")?;
+        if let Some(previous) = ledger
+            .packages
+            .get(id)
+            .and_then(|p| p.package_trust.as_ref())
+        {
+            if (previous.portable && !trust.portable)
+                || (previous.trusted && !trust.trusted)
+                || (previous.signer_key_id.is_some()
+                    && previous.signer_key_id != trust.signer_key_id
+                    && !trust.trusted)
+            {
+                return Err("publisher trust downgrade rejected".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Installed legacy packages predating signature support can migrate only
+    /// when the previous installation record still matches their exact bytes.
+    pub(crate) fn read_installed(
+        &self,
+        dir: &Path,
+    ) -> Result<(PluginManifestV2, Option<String>), String> {
+        let (manifest, current) = self.read_candidate(dir)?;
+        let ledger = self
+            .ledger
+            .read()
+            .map_err(|_| "package ledger unavailable")?;
+        let previous = ledger.packages.get(&manifest.id);
+        let strict = self.strict_packages.load(Ordering::Acquire);
+        if current.portable
+            || strict
+            || previous
+                .and_then(|p| p.package_trust.as_ref())
+                .is_some_and(|p| p.portable)
+        {
+            let previous = previous.ok_or("missing package installation record")?;
+            if dir != self.installed_dir.join(&manifest.id) || previous.version != manifest.version
+            {
+                return Err("installed package identity changed".into());
+            }
+            unchanged(dir, &previous.sha256)?;
+            if let Some(record) = &previous.package_trust {
+                if current.portable != record.portable
+                    || current.signer_key_id != record.signer_key_id
+                    || (record.trusted && !current.trusted)
+                    || !(record.curated
+                        || current.trusted
+                        || (record.risk_accepted
+                            && matches!(self.profile_name.as_str(), "desktop" | "headless")))
+                {
+                    return Err("installed package trust revoked".into());
+                }
+            } else if current.portable {
+                return Err("missing verified package provenance".into());
+            }
+        }
+        let binding = (current.portable || strict)
+            .then(|| current.binding(dir))
+            .transpose()?;
+        Ok((manifest, binding))
+    }
+
+    pub(crate) async fn inspect_entries(
+        &self,
+        dir: &Path,
+        manifest: &PluginManifestV2,
+        allow_legacy_runtime: bool,
+    ) -> Result<(), String> {
+        crate::verify_package_entries(dir, manifest)?;
+        if allow_legacy_runtime && !self.strict_packages.load(Ordering::Acquire) {
+            self.validate_package_runtime(dir, manifest).await?;
+        }
+        Ok(())
+    }
+}
+
+impl PackageTrust {
+    pub(crate) fn check_binding(
+        &self,
+        manifest: &PluginManifestV2,
+        remote: Option<&ResolvedRemotePackage>,
+    ) -> Result<(), String> {
+        if let Some(download) = remote {
+            if download
+                .expected_plugin_id
+                .as_ref()
+                .is_some_and(|id| id != &manifest.id)
+                || download
+                    .expected_version
+                    .as_ref()
+                    .is_some_and(|version| version != &manifest.version)
+                || download
+                    .expected_signer_key_id
+                    .as_ref()
+                    .is_some_and(|id| Some(id) != self.signer_key_id.as_ref())
+            {
+                return Err("package does not match market identity, version or signer".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ResolvedRemotePackage {
+    pub(crate) fn requires_portable_package(&self) -> bool {
+        is_package(&self.url)
+            || self.expected_signer_key_id.is_some()
+            || self.url.starts_with("oci://")
+    }
+}

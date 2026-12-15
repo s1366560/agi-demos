@@ -1,0 +1,198 @@
+schema_version = "2.0"
+id = "agistack.orchestration"
+name = "Goals, Jobs & Schedules"
+version = "0.2.0"
+description = "Session goals, background job tracking, and DST-safe civil-time recurring schedules."
+category = "automation"
+keywords = []
+listed_by_default = true
+provides = [
+    "capability:orchestration",
+    "tool:goal_set",
+    "tool:goal_get",
+    "tool:jobs_list",
+    "tool:schedule_create",
+    "tool:schedule_list",
+    "tool:schedule_cancel",
+]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[[dependencies]]
+target = "capability:agent-runtime"
+optional = false
+
+[permissions]
+required = [
+    "event:intercept:prompt.assemble",
+    "event:intercept:tools.catalog",
+    "event:handle:tools.invoke.*",
+    "event:publish:schedule.fired",
+    "event:subscribe:agent.session.deleted",
+    "event:request:agent.command.authorize",
+    "event:request:agent.command.send_message",
+    "storage:kv:self",
+    "route:register:/schedules*",
+    "route:register:/goals*",
+    "route:register:/jobs*",
+    "ui:view",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.orchestration:read"
+description = "View schedules, jobs, and session goals"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+    "viewer",
+]
+
+[[permissions.declares]]
+id = "agistack.orchestration:write"
+description = "Create or cancel schedules and session goals"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+]
+
+[[events.publishes]]
+client_visible = false
+topic = "schedule.fired"
+description = "Emitted whenever a civil-time schedule triggers"
+
+[[events.subscribes]]
+topic = "agent.session.deleted"
+description = "Evict session goals, jobs, and scoped schedules on session delete"
+
+[[events.handles]]
+topic = "tools.invoke.goal_set"
+description = "Execute goal_set"
+
+[[events.handles]]
+topic = "tools.invoke.goal_get"
+description = "Execute goal_get"
+
+[[events.handles]]
+topic = "tools.invoke.jobs_list"
+description = "Execute jobs_list"
+
+[[events.handles]]
+topic = "tools.invoke.schedule_create"
+description = "Execute schedule_create"
+
+[[events.handles]]
+topic = "tools.invoke.schedule_list"
+description = "Execute schedule_list"
+
+[[events.handles]]
+topic = "tools.invoke.schedule_cancel"
+description = "Execute schedule_cancel"
+
+[[events.intercepts]]
+topic = "prompt.assemble"
+priority = 30
+description = "Inject active session Goal into runtime reminders"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 30
+description = "Advertise goal/job/schedule tools"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/schedules"
+auth = "required"
+permission = "agistack.orchestration:read"
+description = "List scheduled triggers"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/schedules"
+auth = "required"
+permission = "agistack.orchestration:write"
+description = "Create a civil-time schedule"
+
+[[routes]]
+response_mode = "unary"
+method = "DELETE"
+path = "/schedules/{id}"
+auth = "required"
+permission = "agistack.orchestration:write"
+description = "Cancel a schedule"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/jobs"
+auth = "required"
+permission = "agistack.orchestration:read"
+description = "List background jobs"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/goals/{session_id}"
+auth = "required"
+permission = "agistack.orchestration:read"
+description = "Read active goal for session"
+
+[settings]
+scope = "tenant"
+category = "extensions"
+secret_fields = []
+
+[settings.schema]
+type = "object"
+
+[settings.schema.properties.poll_interval_secs]
+maximum = 300
+minimum = 1
+title = "Scheduler Tick (seconds)"
+type = "integer"
+
+[settings.defaults]
+poll_interval_secs = 1
+
+[settings.ui_schema]
+
+[ui]
+slots = []
+external_imports = []
+
+[[ui.views]]
+id = "schedules"
+title = "Schedules"
+description = "Civil-time recurring schedules and background jobs"
+icon = "calendar-clock"
+nav_group = "workspace"
+order = 60
+chrome = "standard"
+renderer = "client_module"
+
+[[ui.commands]]
+id = "open-schedules"
+title = "Open Schedules & Jobs"
+keywords = [
+    "cron",
+    "schedule",
+    "timer",
+    "jobs",
+]
+view_id = "agistack.orchestration:schedules"
+
+[assets]

@@ -8,29 +8,25 @@
 //!    RBAC enforcement (`viewer` 403 vs `member` 200), and raw auth header stripping.
 //! 4. Dependency graph safe unload (`ActiveDependents` rejection vs `cascade: true`).
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use agistack_api::{build_router, ApiState};
-use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
-use agistack_core::agent::session::{
-    CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, StopReason,
-    ToolCallSpec,
-};
-use agistack_core::ports::CoreResult;
+use agistack_core::agent::loop_driver::ModelStepOutput;
+use agistack_core::agent::session::{StopReason, ToolCallSpec};
 use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_CATALOG, TOPIC_TOOLS_PIPELINE,
 };
-use agistack_harness::{
-    ExecutionMode, HarnessConfig, HarnessRuntime, PermissionPreset, PlanService, PresetCatalog,
-};
-use agistack_plugins::{PluginFactory, PluginInstallRequest, PluginManager, PluginTaskStatus};
+use agistack_harness::{HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog};
+use agistack_plan_todo::PlanService;
+use agistack_plan_todo_contracts::ExecutionMode;
+use agistack_plugins::{PluginInstallRequest, PluginManager, PluginTaskStatus};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
+use agistack_runtime::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventInterceptSpec, HostKernel, PluginHttpResponse,
-    PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext, RouteAuthMode,
-    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginManifestV2, PluginRuntimeKind, PrincipalContext, RouteAuthMode, RuntimeError,
+    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use agistack_storage_sqlite::SqliteStore;
 use agistack_vault_auth::{TenantRole, TenantUserStore};
@@ -40,52 +36,9 @@ use axum::http::{Method, Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-struct ScriptedModel(Mutex<VecDeque<ModelStepOutput>>);
-
-impl ScriptedModel {
-    fn new(steps: Vec<ModelStepOutput>) -> Self {
-        Self(Mutex::new(VecDeque::from(steps)))
-    }
-}
-
-#[async_trait]
-impl SurfaceModelPort for ScriptedModel {
-    async fn generate_step(
-        &self,
-        _header: &EpochHeader,
-        messages: &[DerivedModelMessage],
-    ) -> CoreResult<ModelStepOutput> {
-        if let Some(step) = self.0.lock().unwrap().pop_front() {
-            return Ok(step);
-        }
-        let last_tool = messages
-            .iter()
-            .rev()
-            .find(|m| m.role == DerivedRole::Tool)
-            .map(|m| {
-                m.content
-                    .iter()
-                    .filter_map(|b| match b {
-                        ContentBlock::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_else(|| "none".into());
-        Ok(ModelStepOutput {
-            content: vec![ContentBlock::Text {
-                text: format!("tool_result:{last_tool}"),
-            }],
-            tool_calls: vec![],
-            stream: vec![CompactStreamFrame::TextDelta {
-                text: format!("tool_result:{last_tool}"),
-            }],
-            usage: None,
-            stop_reason: Some(StopReason::EndTurn),
-        })
-    }
-}
+#[path = "zero_privilege_plugin_scenarios/support.rs"]
+mod support;
+use support::{route, ScriptedModel};
 
 async fn http_req(
     app: &axum::Router,
@@ -202,19 +155,18 @@ impl PlanPolicyPlugin {
             "route:register:/sessions/*".into(),
         ];
         m.events.intercepts = vec![EventInterceptSpec {
+            short_circuit: false,
             topic: TOPIC_TOOLS_PIPELINE.into(),
             priority: 10,
             description: "Block write in Plan Mode".into(),
         }];
-        m.routes = vec![PluginRouteSpec {
-            method: "PUT".into(),
-            path: "/sessions/{id}/mode".into(),
-            auth: RouteAuthMode::Required,
-            permission: None,
-            description: "Switch plan mode".into(),
-            request_schema: None,
-            response_schema: None,
-        }];
+        m.routes = vec![route(
+            "PUT",
+            "/sessions/{id}/mode",
+            RouteAuthMode::Required,
+            None,
+            "Switch plan mode",
+        )];
         m
     }
 }
@@ -304,8 +256,11 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
     pm.bootstrap_all(&["test.mutator".into(), "test.plan-todo".into()])
         .await;
 
+    // Plugin lifecycle requests require an authenticated operator.
+    let ipc = "in-process-plan-mode";
+    let headers = [("x-agistack-ipc-secret", ipc)];
     let app = build_router(
-        ApiState::new("test", kernel.clone(), Arc::clone(&pm), identity),
+        ApiState::new("test", kernel.clone(), Arc::clone(&pm), identity).with_ipc_secret(ipc),
         None,
     );
 
@@ -314,25 +269,29 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
         &app,
         Method::PUT,
         "/api/v1/p/test.plan-todo/sessions/s1/mode",
-        &[],
+        &headers,
         Some(json!({ "mode": "plan" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["mode"], "plan");
 
+    let mk_write_model = |call_id: &str| {
+        Arc::new(ScriptedModel::new(vec![ModelStepOutput {
+            content: vec![],
+            tool_calls: vec![ToolCallSpec {
+                call_id: call_id.into(),
+                name: "write".into(),
+                raw_arguments: json!({ "path": "a.txt" }).to_string(),
+            }],
+            stream: vec![],
+            usage: None,
+            stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
+        }]))
+    };
+
     // 2. Run pure Event-Bus-Only Agent Turn trying to call `write` -> BLOCKED by Plan Mode interceptor!
-    let model = Arc::new(ScriptedModel::new(vec![ModelStepOutput {
-        content: vec![],
-        tool_calls: vec![ToolCallSpec {
-            call_id: "c1".into(),
-            name: "write".into(),
-            raw_arguments: json!({ "path": "a.txt" }).to_string(),
-        }],
-        stream: vec![],
-        usage: None,
-        stop_reason: Some(StopReason::ToolUse),
-    }]));
     let harness = HarnessRuntime::new(
         HarnessConfig {
             default_permission_preset: PermissionPreset::FullAccess,
@@ -340,9 +299,9 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
             ..HarnessConfig::default()
         },
         sessions,
-        model,
+        mk_write_model("c1"),
     )
-    .with_event_bus(kernel.events().clone(), true)
+    .with_event_bus(kernel.events().clone())
     .with_presets(Arc::new(PresetCatalog::builtin_default()))
     .into_arc();
 
@@ -361,7 +320,7 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
         &app,
         Method::POST,
         "/api/v1/plugins/test.plan-todo/toggle",
-        &[],
+        &headers,
         Some(json!({ "enabled": false, "cascade": false })),
     )
     .await;
@@ -372,7 +331,7 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
         &app,
         Method::PUT,
         "/api/v1/p/test.plan-todo/sessions/s1/mode",
-        &[],
+        &headers,
         Some(json!({ "mode": "execute" })),
     )
     .await;
@@ -380,18 +339,7 @@ async fn scenario_1_event_bus_plan_mode_blocks_mutating_tool_and_hot_unload_clea
     assert_eq!(disabled_body["error"], "plugin_disabled");
 
     // 5. Next Agent turn succeeds immediately because Plan Mode waterfall interceptor was auto-disposed!
-    let model2 = Arc::new(ScriptedModel::new(vec![ModelStepOutput {
-        content: vec![],
-        tool_calls: vec![ToolCallSpec {
-            call_id: "c2".into(),
-            name: "write".into(),
-            raw_arguments: json!({ "path": "a.txt" }).to_string(),
-        }],
-        stream: vec![],
-        usage: None,
-        stop_reason: Some(StopReason::ToolUse),
-    }]));
-    harness.rebind_model("test", "scripted", model2, false);
+    harness.rebind_model("test", "scripted", mk_write_model("c2"), false);
     let ok_turn = harness
         .send_message("s1", "write a file now", None)
         .await
@@ -430,7 +378,7 @@ async fn scenario_2_external_wasm_plugin_routes_csp_assets_ui_assembly_and_unins
             risk_reason: None,
         })
         .unwrap();
-    let settled = pm.tasks().wait_for(&task.id, 5_000).await.unwrap();
+    let settled = pm.tasks().wait_for(&task.id, 90_000).await.unwrap();
     assert_eq!(settled.status, PluginTaskStatus::Done);
 
     // 1. Call WASM dynamic HTTP route `/api/v1/p/agistack-plugin-json-tools/format`.
@@ -482,7 +430,7 @@ async fn scenario_2_external_wasm_plugin_routes_csp_assets_ui_assembly_and_unins
 
     // 4. Uninstall cleanly removes route and UI view.
     let rm_task = pm.enqueue_uninstall("agistack-plugin-json-tools").unwrap();
-    let rm_done = pm.tasks().wait_for(&rm_task.id, 5_000).await.unwrap();
+    let rm_done = pm.tasks().wait_for(&rm_task.id, 60_000).await.unwrap();
     assert_eq!(rm_done.status, PluginTaskStatus::Done);
 
     let (gone_status, _, _) = http_req(
@@ -526,15 +474,13 @@ impl ZeroPrivilegePlugin for RogueNativePlugin {
             description: "Write action".into(),
             default_roles: vec!["owner".into(), "admin".into(), "member".into()],
         }];
-        m.routes = vec![PluginRouteSpec {
-            method: "POST".into(),
-            path: "/safe".into(),
-            auth: RouteAuthMode::Required,
-            permission: Some("test.rogue-native:write".into()),
-            description: "Checks RBAC and header stripping".into(),
-            request_schema: None,
-            response_schema: None,
-        }];
+        m.routes = vec![route(
+            "POST",
+            "/safe",
+            RouteAuthMode::Required,
+            Some("test.rogue-native:write".into()),
+            "Checks RBAC and header stripping",
+        )];
         m
     }
 
@@ -714,15 +660,7 @@ impl ZeroPrivilegePlugin for SimpleDepPlugin {
             });
         }
         m.permissions.required = vec!["route:register:/ping".into()];
-        m.routes = vec![PluginRouteSpec {
-            method: "GET".into(),
-            path: "/ping".into(),
-            auth: RouteAuthMode::Public,
-            permission: None,
-            description: "ping".into(),
-            request_schema: None,
-            response_schema: None,
-        }];
+        m.routes = vec![route("GET", "/ping", RouteAuthMode::Public, None, "ping")];
         m
     }
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {

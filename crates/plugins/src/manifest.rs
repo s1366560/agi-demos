@@ -23,15 +23,21 @@ pub use crate::compat::{
 };
 
 const MAX_PLUGIN_ASSET_BYTES: u64 = 2 * 1024 * 1024;
+const PLUGIN_MANIFEST_FILENAME: &str = "agistack-plugin.json";
 
 /// Parse a plugin package directory into canonical Schema v2 [`PluginManifestV2`].
 pub fn load_package_manifest(package_dir: &Path) -> Result<PluginManifestV2, String> {
-    let native_path = package_dir.join("agistack-plugin.json");
+    let native_path = package_dir.join(PLUGIN_MANIFEST_FILENAME);
     if native_path.is_file() {
         let raw = std::fs::read_to_string(&native_path)
             .map_err(|e| format!("read {}: {e}", native_path.display()))?;
         let value: Value = serde_json::from_str(&raw)
             .map_err(|e| format!("parse {}: {e}", native_path.display()))?;
+        // Signed declarations are exact. Auto-discovering assets or permissions
+        // would widen a package beyond the publisher's signed manifest.
+        if crate::agipkg::has_metadata(&value) {
+            return parse_manifest_value(value);
+        }
         let mut manifest = parse_manifest_value(value)?;
         normalize_manifest_defaults(package_dir, &mut manifest)?;
         return Ok(manifest);
@@ -41,9 +47,8 @@ pub fn load_package_manifest(package_dir: &Path) -> Result<PluginManifestV2, Str
     if pkg_json_path.is_file() {
         let raw = std::fs::read_to_string(&pkg_json_path)
             .map_err(|e| format!("read {}: {e}", pkg_json_path.display()))?;
-        let pkg: DshPackageJson = serde_json::from_str(&raw)
+        let mut manifest = parse_package_json(raw.as_bytes())
             .map_err(|e| format!("parse {}: {e}", pkg_json_path.display()))?;
-        let mut manifest = convert_dsh_package_json(pkg)?;
         normalize_manifest_defaults(package_dir, &mut manifest)?;
         return Ok(manifest);
     }
@@ -185,6 +190,7 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
     let mut handles = Vec::new();
     let mut intercepts = Vec::new();
     let mut runtime = PluginRuntimeSpec {
+        bytecode_entry: None,
         kind,
         entry: None,
         tools: Vec::new(),
@@ -199,10 +205,12 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
         runtime.limits = PluginRuntimeLimits {
             max_fuel: wasm.max_fuel,
             max_wall_ms: wasm.max_wall_ms,
+            max_memory_bytes: None,
         };
         if !wasm.tools.is_empty() {
             required_perms.push("event:intercept:tools.catalog".into());
             intercepts.push(EventInterceptSpec {
+                short_circuit: false,
                 topic: "tools.catalog".into(),
                 priority: 50,
                 description: "Advertise plugin WASM tools".into(),
@@ -247,6 +255,10 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
             renderer: PluginUiRenderer::Declarative,
             action_view: slot.action_tab,
             action_event: None,
+            scope: Default::default(),
+            entry: None,
+            export_name: None,
+            match_key: None,
         });
     }
 
@@ -263,6 +275,7 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
 
     let manifest = PluginManifestV2 {
         schema_version: PLUGIN_SCHEMA_VERSION_V2.to_string(),
+        multi_instance: false,
         id,
         name: v1.name,
         version: v1.version,
@@ -291,14 +304,17 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
             declares: Vec::new(),
         },
         events: agistack_runtime::PluginEventsSpec {
+            metadata_only_topics: Vec::new(),
             publishes: Vec::new(),
             subscribes: Vec::new(),
             handles,
             intercepts,
         },
         routes: Vec::new(),
+        projections: Vec::new(),
         settings: PluginSettingsSpec {
             scope: agistack_runtime::SettingsScope::Tenant,
+            category: None,
             schema: v1.config_schema,
             defaults: v1.default_config,
             secret_fields: v1.secret_fields,
@@ -307,6 +323,7 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
         ui: PluginUiSpec {
             views: Vec::new(),
             slots: ui_slots,
+            external_imports: Vec::new(),
             settings_view: None,
             commands: Vec::new(),
         },
@@ -377,7 +394,8 @@ struct DshClientBlock {
     inject: Vec<String>,
 }
 
-fn convert_dsh_package_json(pkg: DshPackageJson) -> Result<PluginManifestV2, String> {
+pub(crate) fn parse_package_json(raw: &[u8]) -> Result<PluginManifestV2, String> {
+    let pkg: DshPackageJson = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
     if let Some(dsh) = &pkg.dsh {
         if let Some(mv) = dsh.manifest_version {
             if mv != 1 {
@@ -454,6 +472,11 @@ fn normalize_manifest_defaults(
     SemVer::parse(&manifest.version)?;
     manifest.validate()?;
 
+    // Compiled guests must match the declared manifest exactly. Do not
+    // implicitly publish extra asset directories from an external package.
+    if manifest.runtime.kind == PluginRuntimeKind::WasmModule {
+        return Ok(());
+    }
     if manifest.assets.ui_dir.is_none() && package_dir.join("ui").is_dir() {
         manifest.assets.ui_dir = Some("ui".to_string());
     }
@@ -578,7 +601,10 @@ pub fn verify_package_entries(
         Ok(resolved)
     };
 
-    if manifest.runtime.kind == PluginRuntimeKind::WasmJs {
+    if matches!(
+        manifest.runtime.kind,
+        PluginRuntimeKind::WasmJs | PluginRuntimeKind::WasmModule
+    ) {
         let entry = manifest
             .runtime
             .entry
@@ -608,6 +634,15 @@ pub fn verify_package_entries(
                 .as_deref()
                 .ok_or_else(|| format!("sandbox_iframe view '{}' requires entry path", view.id))?;
             check_file(entry, "ui.views[].entry")?;
+        } else if view.renderer == PluginUiRenderer::ClientModule {
+            if let Some(entry) = view.entry.as_deref() {
+                check_file(entry, "ui.views[].entry")?;
+            }
+        }
+    }
+    for slot in &manifest.ui.slots {
+        if let Some(entry) = &slot.entry {
+            check_file(entry, "ui.slots[].entry")?;
         }
     }
     if let Some(sv) = &manifest.ui.settings_view {
@@ -617,17 +652,45 @@ pub fn verify_package_entries(
                 .as_deref()
                 .ok_or_else(|| "sandbox_iframe settings_view requires entry path".to_string())?;
             check_file(entry, "ui.settings_view.entry")?;
+        } else if sv.renderer == PluginUiRenderer::ClientModule {
+            if let Some(entry) = sv.entry.as_deref() {
+                check_file(entry, "ui.settings_view.entry")?;
+            }
         }
     }
     Ok(())
 }
 
 /// Read a static UI asset file from a plugin package with strict containment & MIME detection.
+///
+/// Always blocks serving `agistack-plugin.json` and the plugin's backend server
+/// entrypoint (`runtime.entry`) unless explicitly declared as a UI view entry.
 pub fn read_package_asset(package_dir: &Path, rel_path: &str) -> Result<(String, Vec<u8>), String> {
     let canonical_root =
         std::fs::canonicalize(package_dir).map_err(|e| format!("canonicalize package dir: {e}"))?;
     let trimmed = rel_path.trim_start_matches('/');
     let resolved = safe_join(&canonical_root, trimmed, "plugin asset")?;
+    if resolved == canonical_root.join(PLUGIN_MANIFEST_FILENAME) {
+        return Err(format!(
+            "asset '{trimmed}' is a protected plugin manifest file"
+        ));
+    }
+    if let Ok(manifest) = load_package_manifest(&canonical_root) {
+        if let Some(server_entry) = manifest.runtime.entry.as_deref() {
+            let server_rel = server_entry.trim_start_matches('/');
+            if let Ok(canonical_server) =
+                safe_join(&canonical_root, server_rel, "plugin runtime entry")
+            {
+                if resolved == canonical_server
+                    && !is_declared_ui_entry(&canonical_root, &manifest, &resolved)
+                {
+                    return Err(format!(
+                        "asset '{trimmed}' is a protected plugin runtime entry"
+                    ));
+                }
+            }
+        }
+    }
     let meta = std::fs::metadata(&resolved).map_err(|e| format!("stat asset '{trimmed}': {e}"))?;
     if !meta.is_file() {
         return Err(format!("asset '{trimmed}' is not a file"));
@@ -638,6 +701,25 @@ pub fn read_package_asset(package_dir: &Path, rel_path: &str) -> Result<(String,
     let bytes = std::fs::read(&resolved).map_err(|e| format!("read asset '{trimmed}': {e}"))?;
     let mime = guess_mime(&resolved);
     Ok((mime.to_string(), bytes))
+}
+
+fn is_declared_ui_entry(canonical_root: &Path, manifest: &PluginManifestV2, target: &Path) -> bool {
+    let view_matches = |entry: Option<&str>| {
+        entry
+            .map(|e| e.trim_start_matches('/'))
+            .and_then(|rel| safe_join(canonical_root, rel, "ui entry").ok())
+            .is_some_and(|p| p == target)
+    };
+    manifest
+        .ui
+        .views
+        .iter()
+        .any(|v| view_matches(v.entry.as_deref()))
+        || manifest
+            .ui
+            .settings_view
+            .as_ref()
+            .is_some_and(|sv| view_matches(sv.entry.as_deref()))
 }
 
 fn guess_mime(path: &Path) -> &'static str {
@@ -654,12 +736,16 @@ fn guess_mime(path: &Path) -> &'static str {
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("webp") => "image/webp",
+        Some("map") => "application/json; charset=utf-8",
         Some("wasm") => "application/wasm",
         _ => "application/octet-stream",
     }
 }
 
-fn safe_join(canonical_root: &Path, rel: &str, label: &str) -> Result<PathBuf, String> {
+pub(crate) fn safe_join(canonical_root: &Path, rel: &str, label: &str) -> Result<PathBuf, String> {
     if rel.is_empty() || rel.starts_with('/') || rel.contains("..") {
         return Err(format!(
             "declared {label} '{rel}' must be a relative path inside the package"
@@ -687,35 +773,5 @@ fn dedup_strings(items: Vec<String>) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loads_dsh_v1_package_json_and_lifts_to_schema_v2() {
-        let dir = std::env::temp_dir().join(format!("agistack-dsh-lift-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("skills/hello")).unwrap();
-        std::fs::write(
-            dir.join("package.json"),
-            r#"{
-              "name": "@demo/dsh-pack",
-              "version": "1.2.3",
-              "description": "DSH compatible bundle",
-              "engines": { "dsh": "^0.2.0" },
-              "dsh": { "manifestVersion": 1, "bundle": { "platforms": ["linux", "macos"] } }
-            }"#,
-        )
-        .unwrap();
-
-        let manifest = load_package_manifest(&dir).unwrap();
-        assert_eq!(manifest.schema_version, "2.0");
-        assert_eq!(manifest.id, "demo-dsh-pack");
-        assert_eq!(manifest.assets.skills_dir.as_deref(), Some("skills"));
-        assert!(manifest
-            .permissions
-            .required
-            .contains(&"event:request:skills.*".to_string()));
-        assert!(verify_package_entries(&dir, &manifest).is_ok());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "manifest_tests.rs"]
+mod tests;

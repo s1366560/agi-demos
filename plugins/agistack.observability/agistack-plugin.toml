@@ -1,0 +1,50 @@
+schema_version = "2.0"
+id = "agistack.observability"
+name = "Observability & Audit"
+version = "0.2.0"
+description = "Aggregated token/cache telemetry and Agent-First supervisor/routing audit trail."
+category = "observability"
+provides = ["capability:observability"]
+
+[runtime]
+kind = "native_module"
+
+[[dependencies]]
+target = "capability:agent-runtime"
+
+[permissions]
+required = [
+  "event:request:agent.telemetry.summary",
+  "event:request:agent.audit.list",
+  "route:register:/summary",
+  "route:register:/audit",
+  "ui:view"
+]
+
+[[routes]]
+method = "GET"
+path = "/summary"
+auth = "required"
+description = "Fetch aggregated token and cache telemetry"
+
+[[routes]]
+method = "GET"
+path = "/audit"
+auth = "required"
+description = "Fetch recent Agent-First decision audit entries"
+
+[[ui.views]]
+id = "observability"
+title = "Observability"
+description = "Token usage, prompt-cache hit rates, and supervisor decision audit"
+icon = "activity"
+nav_group = "workspace"
+order = 70
+chrome = "standard"
+renderer = "client_module"
+
+[[ui.commands]]
+id = "open-observability"
+title = "Open Observability & Audit"
+keywords = ["telemetry", "tokens", "audit", "cost"]
+view_id = "agistack.observability:observability"

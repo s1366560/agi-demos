@@ -5,9 +5,14 @@ export interface DesktopInfo {
   appVersion: string;
   hostUrl: string;
   profile: string;
+  safeMode?: boolean;
 }
 
 contextBridge.exposeInMainWorld('agistackDesktop', {
+  reportRestore: (stage: string, result: string, elapsed: number) =>
+    ipcRenderer.invoke('desktop:restore-stage', stage, result, elapsed),
+  startupRecovery: () => ipcRenderer.invoke('desktop:startup-recovery'),
+  recovery: (key: string, update?: unknown) => ipcRenderer.invoke('desktop:recovery', key, update),
   getInfo: (): Promise<DesktopInfo> => ipcRenderer.invoke('desktop:get-info'),
   openExternal: (url: string): Promise<boolean> =>
     ipcRenderer.invoke('desktop:open-external', url),

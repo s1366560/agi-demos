@@ -1,0 +1,46 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { comboUrls, loadClientEntry, resolveClientEntry } from './clientBootGraph';
+import { setHostAuthToken } from '@/services/httpBase';
+
+const rev = 'a'.repeat(64);
+const entry = (id: string) => `/api/v1/plugins/${id}/modules/${rev}/ui/client.mjs`;
+const legacy = `/api/v1/plugins/demo/assets/ui/client.mjs?rev=${rev}`;
+const row = (id: string, external_imports: string[] = []) => ({
+  plugin_id: id, rev, entries: [entry(id)], external_imports, config: { visible: true },
+});
+
+describe('authorized module graph', () => {
+  afterEach(() => { setHostAuthToken(null); vi.unstubAllGlobals(); });
+
+  it('resolves only exact owner, authorized path and revision, and sorts declared dependencies', () => {
+    const plugins = [row('demo', ['react', 'base']), row('base')];
+    const plan = resolveClientEntry({ plugins }, 'demo', legacy);
+    expect(plan.url).toBe(entry('demo'));
+    expect(plan.ordered.map(p => p.plugin_id)).toEqual(['base', 'demo']);
+    for (const invalid of [
+      legacy.replace('demo', 'other'), legacy.replace('client', 'hidden'),
+      legacy.replace(rev, 'b'.repeat(64)), legacy.replace('ui/', '../'),
+    ]) expect(() => resolveClientEntry({ plugins }, 'demo', invalid)).toThrow();
+    for (const graph of [
+      [row('demo', ['missing'])], [row('demo', ['base']), row('base', ['demo'])],
+      [{ ...row('demo'), entries: [entry('other')] }], [row('demo'), row('demo')],
+    ]) expect(() => resolveClientEntry({plugins: graph}, 'demo', legacy)).toThrow();
+  });
+
+  it('splits combo URLs on complete entries at the 3 KiB limit', () => {
+    const plugins = Array.from({ length: 90 }, (_, i) => row('demo.' + i));
+    const urls = comboUrls(plugins);
+    expect(urls.length).toBeGreaterThan(1);
+    expect(urls.every(url => url.length <= 3072)).toBe(true);
+    expect(urls.flatMap(url => url.split('=')[1].split(','))).toEqual(plugins.map(p => p.plugin_id + '@' + rev));
+  });
+
+  it('cancels before evaluating a module after account changes', async () => {
+    const load = vi.fn();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({plugins:[row('demo')]})));
+    const request = loadClientEntry('demo', legacy, load);
+    setHostAuthToken('new-test-identity');
+    await expect(request).rejects.toThrow();
+    expect(load).not.toHaveBeenCalled();
+  });
+});

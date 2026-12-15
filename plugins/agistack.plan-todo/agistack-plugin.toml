@@ -1,0 +1,156 @@
+schema_version = "2.0"
+id = "agistack.plan-todo"
+name = "Plan Mode & Todo Checklist"
+version = "0.2.0"
+description = "Structured execution planning, plan approval workflow, todo tracking, and Plan Mode tool policy."
+category = "workflow"
+provides = ["capability:plan-mode", "tool:submit_plan", "tool:todo_read", "tool:todo_write"]
+
+[runtime]
+kind = "native_module"
+
+[[dependencies]]
+target = "capability:agent-runtime"
+
+[permissions]
+required = [
+  "event:intercept:prompt.assemble",
+  "event:intercept:tools.catalog",
+  "event:intercept:tools.pipeline",
+  "event:handle:tools.invoke.submit_plan",
+  "event:handle:tools.invoke.todo_read",
+  "event:handle:tools.invoke.todo_write",
+  "event:handle:plan.mode.get",
+  "event:handle:plan.mode.set",
+  "event:handle:plan.get",
+  "event:publish:plan.updated",
+  "event:publish:plan.approved",
+  "event:subscribe:agent.session.deleted",
+  "event:request:agent.command.authorize",
+  "event:request:agent.command.send_message",
+  "route:register:/sessions/*",
+  "ui:slot:composer.toolbar"
+]
+
+[[permissions.declares]]
+id = "agistack.plan-todo:read"
+description = "Read session execution mode, plan, and todos"
+default_roles = ["owner", "admin", "member", "viewer"]
+
+[[permissions.declares]]
+id = "agistack.plan-todo:write"
+description = "Change session execution mode or approve/reject plans"
+default_roles = ["owner", "admin", "member"]
+
+[[events.publishes]]
+client_visible = true
+topic = "plan.updated"
+description = "Emitted when a session plan or mode changes"
+
+[[events.publishes]]
+client_visible = true
+topic = "plan.approved"
+description = "Emitted when a user approves or rejects a submitted plan"
+
+[[events.subscribes]]
+topic = "agent.session.deleted"
+description = "Evict cached mode, plan, and todo state when a session is deleted"
+
+[[events.intercepts]]
+topic = "prompt.assemble"
+priority = 25
+description = "Inject active Plan Mode instructions into runtime reminders"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 25
+description = "Advertise submit_plan, todo_read, and todo_write tools"
+
+[[events.intercepts]]
+topic = "tools.pipeline"
+priority = 10
+description = "Block mutating tools while session is in Plan Mode"
+
+[[events.handles]]
+topic = "tools.invoke.submit_plan"
+description = "Execute submit_plan"
+
+[[events.handles]]
+topic = "tools.invoke.todo_read"
+description = "Execute todo_read"
+
+[[events.handles]]
+topic = "tools.invoke.todo_write"
+description = "Execute todo_write"
+
+[[events.handles]]
+topic = "plan.mode.get"
+description = "Read session execution mode"
+
+[[events.handles]]
+topic = "plan.mode.set"
+description = "Set session execution mode"
+
+[[events.handles]]
+topic = "plan.get"
+description = "Read session plan document"
+
+[[routes]]
+method = "GET"
+path = "/sessions/{id}/mode"
+auth = "required"
+permission = "agistack.plan-todo:read"
+description = "Get session execution mode (execute|plan)"
+
+[[routes]]
+method = "PUT"
+path = "/sessions/{id}/mode"
+auth = "required"
+permission = "agistack.plan-todo:write"
+description = "Set session execution mode (execute|plan)"
+
+[[routes]]
+method = "GET"
+path = "/sessions/{id}/plan"
+auth = "required"
+permission = "agistack.plan-todo:read"
+description = "Read current plan document for session"
+
+[[routes]]
+method = "POST"
+path = "/sessions/{id}/plan/approve"
+auth = "required"
+permission = "agistack.plan-todo:write"
+description = "Approve or reject plan and resume execution via Host Event Bus"
+
+[[routes]]
+method = "GET"
+path = "/sessions/{id}/todos"
+auth = "required"
+permission = "agistack.plan-todo:read"
+description = "List todos for session"
+
+[settings]
+category = "agent-loop"
+defaults = { auto_enter_plan_mode = false }
+
+[settings.schema]
+type = "object"
+
+[settings.schema.properties.auto_enter_plan_mode]
+type = "boolean"
+title = "Auto Enter Plan Mode"
+
+[settings.ui_schema.auto_enter_plan_mode]
+label = "Auto Enter Plan Mode"
+widget = "toggle"
+help = "Start new sessions in read-only planning mode."
+
+[[ui.slots]]
+slot = "composer.toolbar"
+id = "plan-mode-badge"
+title = "Plan Mode"
+description = "Plan & Todo checklist active"
+order = 10
+badge = "Plan"
+renderer = "declarative"

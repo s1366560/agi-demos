@@ -1,0 +1,17 @@
+[package]
+name = "agistack-workspace-policy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+in-host = ["dep:agistack-plugin-sdk"]
+
+[dependencies]
+agistack-core = { path = "../core" }
+agistack-plugin-sdk = { path = "../plugin-sdk", optional = true, features = ["in-host"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -23,6 +23,7 @@ license.workspace = true
 agistack-core = { path = "../core" }
 async-trait.workspace = true
 neo4rs = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

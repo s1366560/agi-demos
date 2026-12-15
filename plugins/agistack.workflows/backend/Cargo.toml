@@ -1,0 +1,31 @@
+[package]
+name = "agistack-workflows-plugin"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[features]
+default = ["in-host"]
+in-host = [
+    "agistack-dev-workspace-contracts/in-host",
+    "agistack-plugin-sdk/in-host",
+    "dep:agistack-agent-runtime-contracts",
+    "dep:agistack-dev-workspace-contracts",
+]
+
+[dependencies]
+agistack-agent-runtime-contracts = { version = "0.2.0", path = "../../agistack.agent-runtime/contracts", optional = true }
+agistack-core = { version = "0.2.0", path = "../../../crates/core" }
+agistack-dev-workspace-contracts = { version = "0.2.0", path = "../../agistack.dev-workspace/contracts", optional = true }
+agistack-plugin-sdk = { version = "0.2.0", path = "../../../crates/plugin-sdk" }
+agistack-workflows-contracts = { version = "0.2.0", path = "../contracts", features = ["services"] }
+async-trait = { version = "0.1" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures = { version = "0.3" }
+serde_json = { version = "1" }
+serde_yaml = { version = "0.9" }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }

@@ -1,3 +1,5 @@
+:root { --mask-opaque: #000; }
+
 :root,
 :root[data-theme='dark'] {
   color-scheme: dark;

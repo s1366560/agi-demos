@@ -30,6 +30,7 @@ pub enum TenantRole {
     Member,
     Admin,
     Owner,
+    Superadmin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +47,7 @@ pub enum Permission {
 impl TenantRole {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Superadmin => "superadmin",
             Self::Owner => "owner",
             Self::Admin => "admin",
             Self::Member => "member",
@@ -55,6 +57,7 @@ impl TenantRole {
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "superadmin" => Some(Self::Superadmin),
             "owner" => Some(Self::Owner),
             "admin" => Some(Self::Admin),
             "member" => Some(Self::Member),
@@ -66,7 +69,7 @@ impl TenantRole {
     /// Deterministic structural RBAC allowlist check (not a subjective judgment).
     pub fn permits(self, perm: Permission) -> bool {
         match self {
-            Self::Owner | Self::Admin => true,
+            Self::Superadmin | Self::Owner | Self::Admin => true,
             Self::Member => matches!(
                 perm,
                 Permission::SessionRead
@@ -233,5 +236,39 @@ mod tests {
         let (verifier, challenge) = generate_pkce_pair();
         assert!(verify_pkce_s256(&verifier, &challenge));
         assert!(!verify_pkce_s256("wrong", &challenge));
+    }
+
+    #[test]
+    fn superadmin_role_ordering_parsing_permissions_and_jwt_roundtrip() {
+        assert_eq!(
+            TenantRole::parse("superadmin"),
+            Some(TenantRole::Superadmin)
+        );
+        assert_eq!(
+            TenantRole::parse(" SUPERADMIN "),
+            Some(TenantRole::Superadmin)
+        );
+        assert_eq!(TenantRole::Superadmin.as_str(), "superadmin");
+        assert!(TenantRole::Superadmin > TenantRole::Owner);
+        assert!(TenantRole::Owner > TenantRole::Admin);
+        assert!(TenantRole::Admin > TenantRole::Member);
+        assert!(TenantRole::Member > TenantRole::Viewer);
+        assert!(TenantRole::Superadmin.permits(Permission::TenantAdmin));
+        assert!(TenantRole::Superadmin.permits(Permission::SettingsManage));
+
+        let secret = b"test-signing-secret-32-bytes-long";
+        let claims = AuthClaims {
+            user_id: "usr-sa".into(),
+            tenant_id: "default".into(),
+            email: "root@agistack.ai".into(),
+            role: TenantRole::Superadmin,
+            session_id: "us-sa".into(),
+            issued_at_secs: 1000,
+            expires_at_secs: 2000,
+        };
+        let token = sign_session_token(&claims, secret).unwrap();
+        let verified = verify_session_token(&token, secret, 1500).unwrap();
+        assert_eq!(verified.role, TenantRole::Superadmin);
+        assert!(verified.require_permission(Permission::TenantAdmin).is_ok());
     }
 }

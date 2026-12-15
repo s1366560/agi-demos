@@ -1,0 +1,339 @@
+//! Recovery commands commit the transition and its receipt in one journal CAS.
+use super::*;
+use agistack_contracts::recovery::{OperationReceipt, OperationStatus};
+use sha2::{Digest, Sha256};
+
+fn check(ok: bool, message: &str) -> Result<()> {
+    ok.then_some(()).ok_or_else(|| message.into())
+}
+
+impl Runtime {
+    pub async fn control(&self, c: &Caller, cmd: BotControl) -> Result<()> {
+        self.submit_control(c, cmd).await.map(|_| ())
+    }
+
+    pub async fn submit_control(&self, c: &Caller, cmd: BotControl) -> Result<Option<BotReceipt>> {
+        let op = cmd.operation_id.as_deref();
+        if let Some(id) = op {
+            check(
+                !id.is_empty()
+                    && id.len() <= 128
+                    && id
+                        .bytes()
+                        .all(|x| x.is_ascii_alphanumeric() || b"-_.".contains(&x)),
+                "invalid operation id",
+            )?;
+        }
+        check(
+            cmd.text.as_ref().is_none_or(|text| text.len() <= 65536),
+            "control text too long",
+        )?;
+        let digest = format!(
+            "control:{:x}",
+            Sha256::digest(serde_json::to_vec(&cmd).map_err(|_| "invalid control")?)
+        );
+        let receipt = self
+            .store
+            .update_for(&c.owner, op, Some(&cmd.task_id), |a| {
+                if let Some((saved, receipt)) = op.and_then(|id| a.receipts.get(id)) {
+                    check(saved == &digest, "operation id conflict")?;
+                    return Ok(Some(receipt.clone()));
+                }
+                if cmd.action == "read" {
+                    if let (Some(channel), Some(through)) = (&cmd.text, cmd.through_seq) {
+                        check(through >= 0 && through <= a.seq, "invalid read cursor")?;
+                        check(
+                            !channel.is_empty() && channel.len() <= 256,
+                            "invalid conversation",
+                        )?;
+                        let read = a.read.entry(channel.clone()).or_default();
+                        *read = (*read).max(through);
+                    }
+                    return Ok(None);
+                }
+                let receipt = a.apply_control(c, &cmd)?;
+                if let Some(id) = op {
+                    let seq = a.tick();
+                    a.additions.push(store::Entry {
+                        category: "receipt",
+                        seq,
+                        channel: String::new(),
+                        item: id.into(),
+                        body: serde_json::to_string(&(&digest, &receipt))
+                            .map_err(|_| "invalid receipt")?,
+                    });
+                }
+                Ok(Some(receipt))
+            })
+            .await?;
+        self.notify.notify_one();
+        Ok(receipt)
+    }
+
+    pub async fn operation(&self, key: &Owner, id: &str) -> Result<OperationReceipt> {
+        check(!id.is_empty() && id.len() <= 128, "invalid operation id")?;
+        let a = self.store.read(key).await?;
+        let before = a.seq.saturating_add(1);
+        let saved = match self
+            .store
+            .page(key, "receipt", "", id, before, 1)
+            .await?
+            .pop()
+        {
+            Some(row) => {
+                // A reserved historical ID with no recorded receipt cannot be
+                // treated as safe to resend.
+                let saved = serde_json::from_str::<Option<(String, BotReceipt)>>(&row)
+                    .map_err(|_| "storage unavailable")?;
+                if saved.is_none() {
+                    return Ok(OperationReceipt::new(id, OperationStatus::Unknown));
+                }
+                saved
+            }
+            None => a.receipts.get(id).cloned(),
+        };
+        let Some((digest, r)) = saved else {
+            return Ok(OperationReceipt::new(id, OperationStatus::NotFound));
+        };
+        let task = if let Some(job) = a.jobs.get(&r.task_id) {
+            Some(job.task.clone())
+        } else {
+            self.store
+                .page(key, "summary", "", &r.task_id, before, 1)
+                .await?
+                .pop()
+                .map(|body| {
+                    serde_json::from_str::<BotTask>(&body).map_err(|_| "storage unavailable")
+                })
+                .transpose()?
+        };
+        let mut result = OperationReceipt::new(id, OperationStatus::Unknown);
+        if !digest.starts_with("control:") {
+            result.message_id = Some(id.into())
+        }
+        result.task_id = Some(r.task_id);
+        result.request_id = Some(r.request_id);
+        if let Some(task) = task {
+            result.revision = task.revision.and_then(|n| u64::try_from(n).ok());
+            result.session_id = Some(task.conversation_id);
+            result.failure = task.failure;
+            result.successor_id = task.successor_id;
+            result.status = match task.state {
+                BotState::Accepted => OperationStatus::Accepted,
+                BotState::Planning
+                | BotState::Running
+                | BotState::Reviewing
+                | BotState::WaitingChildren => OperationStatus::Running,
+                BotState::WaitingInput | BotState::WaitingApproval => OperationStatus::AwaitingUser,
+                BotState::Unknown => OperationStatus::Unknown,
+                BotState::Cancelled => OperationStatus::Cancelled,
+                BotState::Cancelling => OperationStatus::Cancelling,
+                BotState::Completed => OperationStatus::Completed,
+                BotState::Failed => OperationStatus::Failed,
+            }
+        }
+        Ok(result)
+    }
+}
+impl Account {
+    fn apply_control(&mut self, c: &Caller, cmd: &BotControl) -> Result<BotReceipt> {
+        let mut j = self.jobs.remove(&cmd.task_id).ok_or("unknown task")?;
+        let mut receipt = BotReceipt {
+            message_id: cmd.operation_id.clone().unwrap_or_else(id),
+            request_id: j.task.request_id.clone(),
+            task_id: j.task.task_id.clone(),
+        };
+        if cmd.action == "retry" {
+            if let Some(successor) = &j.task.successor_id {
+                receipt.task_id = successor.clone();
+                receipt.request_id = j
+                    .retry_request_id
+                    .clone()
+                    .ok_or("missing successor request")?;
+                self.jobs.insert(cmd.task_id.clone(), j);
+                return Ok(receipt);
+            }
+        }
+        check(
+            cmd.expected_revision
+                .is_none_or(|expected| Some(expected) == j.task.revision),
+            "stale task revision",
+        )?;
+        let text = cmd.text.as_deref().unwrap_or_default();
+        let a = self;
+        match cmd.action.as_str() {
+            "cancel" if !j.task.state.terminal() && j.task.state != BotState::Unknown => {
+                a.jobs.insert(cmd.task_id.clone(), j);
+                a.cancel(&cmd.task_id);
+                return Ok(receipt);
+            }
+            "approve" | "deny" if j.task.state == BotState::WaitingApproval => {
+                check(
+                    cmd.approval_id.is_some() && cmd.approval_id == j.task.approval_id,
+                    "stale approval",
+                )?;
+                let allow = cmd.action == "approve";
+                if allow {
+                    if let Some(details) = &j.task.approval {
+                        check(
+                            details.target == j.task.target
+                                && details.kind != BotApprovalKind::Unknown,
+                            "unsupported approval",
+                        )?;
+                        if details.kind == BotApprovalKind::Question {
+                            check(!text.trim().is_empty(), "answer required")?;
+                        } else {
+                            check(text.trim().is_empty(), "unexpected approval answer")?;
+                        }
+                    }
+                    check(
+                        j.grants_still_valid(a.active(&j.task.bot_id)?),
+                        "approval grant changed",
+                    )?;
+                }
+                j.audit
+                    .push(json!({"approval":j.task.approval_id,"allowed":allow,"at":now()}));
+                if j.task.changes.is_some() {
+                    if allow {
+                        j.set(BotState::Running, j.phase.clone())
+                    } else {
+                        a.change_done(&mut j, "rejected");
+                    }
+                } else if !j.task.target.starts_with("bot:") {
+                    j.answer = cmd.text.clone();
+                    j.set(BotState::Running, Phase::Bridge(cmd.action.clone()))
+                } else if allow {
+                    j.set(BotState::Running, j.phase.clone())
+                } else {
+                    j.record(
+                        context::Kind::Approval,
+                        None,
+                        "Tool permission denied by user".into(),
+                    );
+                    j.set(BotState::Planning, Phase::Decide)
+                }
+            }
+
+            "select_target" => a.select_target(&mut j, cmd)?,
+            "retry_review" => a.retry_review(&mut j, cmd)?,
+            "resume_budget" if j.task.state == BotState::WaitingInput => j.resume_budget(a)?,
+            "stop_tracking" if j.task.state == BotState::Unknown => {
+                j.task.tracking_stopped = Some(true);
+                if let Some(failure) = &mut j.task.failure {
+                    failure.actions.retain(|a| {
+                        *a != agistack_contracts::recovery::RecoveryAction::StopTracking
+                    });
+                }
+                j.audit.push(json!({"action":"stop_tracking","at":now()}));
+            }
+            "resolve" if j.task.state == BotState::Unknown => {
+                a.reconcile(&mut j, cmd.outcome, text)?
+            }
+            "retry" if j.task.state == BotState::Failed && j.task.control != Some(true) => {
+                check(j.task.parent_task_id.is_none(), "retry via root task")?;
+                check(
+                    !j.once_workspace,
+                    "Start a new request to confirm temporary workspace access",
+                )?;
+                check(
+                    j.config.workspace == a.active(&j.task.bot_id)?.workspace && a.valid(&j),
+                    "workspace or grant changed",
+                )?;
+                check(
+                    !a.jobs.values().any(|other| {
+                        other.task.root_task_id == j.task.task_id && !other.task.state.terminal()
+                    }),
+                    "reconcile child outcomes first",
+                )?;
+                let mut next = Job::new(
+                    j.config.clone(),
+                    c.auth.clone(),
+                    j.task.conversation_id.clone(),
+                    j.task.objective.clone(),
+                );
+                next.approval_bindings = j.approval_bindings.clone();
+                next.acp_selection = j.acp_selection.clone();
+                next.mentions = j.mentions.clone();
+                check(
+                    j.history_before == 0 && a.memory_cutoff(&j.config.id) == 0
+                        || j.history_before > a.memory_cutoff(&j.config.id),
+                    "private context changed, start a new request",
+                )?;
+                next.context = j.context.retry();
+                next.inherit_read_index(&j);
+                next.memory_pins = j.memory_pins.clone();
+                next.task.memory_receipt = j.task.memory_receipt.clone();
+                next.input = j.input.clone();
+                a.inherit_reviews(&mut j, &mut next)?;
+                // A previous coordinator's optional progress, peer excerpts
+                // and model claims are never proof of a new review.
+                if !next.reviews.is_empty() {
+                    for (&index, source) in &next.context.sources {
+                        if source.peer_or_status() {
+                            if let Some(row) = next.input.get_mut(index) {
+                                row.clear();
+                            }
+                        }
+                    }
+                }
+                next.record(context::Kind::Reconciliation, Some(j.task.task_id.clone()), format!("Explicit retry of {}. Prior result: {}. Check prior effects before acting. Never repeat completed actions.",j.task.task_id,clip(&j.task.result,2048)));
+                next.task.retry_of = Some(j.task.task_id.clone());
+                j.task.successor_id = Some(next.task.task_id.clone());
+                j.retry_request_id = Some(next.task.request_id.clone());
+                receipt.task_id = next.task.task_id.clone();
+                receipt.request_id = next.task.request_id.clone();
+                a.emit(&mut next, BotKind::Accepted, "");
+                if a.missing_inherited_review(&next) {
+                    a.await_review_confirmation(&mut next);
+                }
+                a.save(next);
+            }
+            _ => return Err("invalid control or task state".into()),
+        }
+        a.save(j);
+        Ok(receipt)
+    }
+
+    fn reconcile(&mut self, j: &mut Job, outcome: Option<BotOutcome>, text: &str) -> Result<()> {
+        let outcome = outcome.unwrap_or(BotOutcome::Uncertain);
+        check(
+            !text.trim().is_empty() || outcome == BotOutcome::Uncertain,
+            "evidence required",
+        )?;
+        j.task.outcome = Some(outcome);
+        j.task.evidence = Some(text.into());
+        j.audit
+            .push(json!({"action":"reconcile","outcome":outcome,"at":now()}));
+        j.record(
+            context::Kind::Reconciliation,
+            None,
+            format!("User evidence ({outcome:?}): {text}"),
+        );
+        if outcome == BotOutcome::Uncertain {
+            return Ok(());
+        }
+        check(
+            !self.jobs.values().any(|other| {
+                other.task.parent_task_id.as_ref() == Some(&j.task.task_id)
+                    && !other.task.state.terminal()
+            }),
+            "reconcile child outcomes first",
+        )?;
+        j.task.tracking_stopped = None;
+        j.task.failure = None;
+        match outcome {
+            BotOutcome::Verified if !j.external() => {
+                self.active(&j.task.bot_id)?;
+                j.set(BotState::Reviewing, Phase::Review)
+            }
+            // Peer evidence wakes the coordinator. Only its own structured review
+            // can produce a final delivery for the user's request.
+            BotOutcome::Verified => self.finish(j, BotState::Completed, text),
+            BotOutcome::Unsatisfactory | BotOutcome::NotExecuted => {
+                self.finish(j, BotState::Failed, text)
+            }
+            BotOutcome::Uncertain => unreachable!(),
+        }
+        Ok(())
+    }
+}

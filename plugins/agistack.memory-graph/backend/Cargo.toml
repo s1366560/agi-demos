@@ -1,0 +1,31 @@
+[package]
+name = "agistack-memory-graph-plugin"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[features]
+default = ["in-host"]
+in-host = [
+    "agistack-plugin-sdk/in-host",
+    "dep:agistack-agent-runtime-contracts",
+    "dep:agistack-memory-graph-contracts",
+    "dep:agistack-tools-builtin",
+    "dep:chrono",
+    "dep:uuid",
+]
+
+[dependencies]
+agistack-agent-runtime-contracts = { version = "0.2.0", path = "../../agistack.agent-runtime/contracts", optional = true }
+agistack-core = { version = "0.2.0", path = "../../../crates/core" }
+agistack-memory-graph-contracts = { version = "0.2.0", path = "../contracts", optional = true }
+agistack-plugin-sdk = { version = "0.2.0", path = "../../../crates/plugin-sdk" }
+agistack-tools-builtin = { version = "0.2.0", path = "../../../crates/tools-builtin", optional = true }
+async-trait = { version = "0.1" }
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
+serde_json = { version = "1" }
+uuid = { version = "1", features = ["v4"], optional = true }
+
+[dev-dependencies]
+agistack-storage-sqlite = { version = "0.2.0", path = "../../../crates/storage-sqlite" }

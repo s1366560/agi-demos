@@ -1,8 +1,7 @@
 //! Production tool pipeline guardrails, live `Volatile<T>` permission presets,
-//! HITL `ApprovalLedger`, async timeout middleware, and non-blocking repeat-tool
-//! reminder policy (matching DeepSeek Harness `guard` + `interaction` seams).
+//! async timeout + cancellation middleware, and cleanable repeat-tool reminder policy.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -17,18 +16,14 @@ use async_trait::async_trait;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+pub use crate::runtime::approval_broker::{
+    canonical_fingerprint, canonical_fingerprint_value, ApprovalBroker, ApprovalDecision,
+    ApprovalLedger, ApprovalProjectionNotifier, PendingApproval,
+};
 
 pub const ASK_USER_TOOL: &str = "ask_user";
-
-const MUTATING_TOOLS: &[&str] = &[
-    "write",
-    "edit",
-    "patch",
-    "bash",
-    "worktree",
-    "plugin_manager",
-];
-const ELEVATED_TOOLS: &[&str] = &["bash", "worktree", "plugin_manager"];
 
 /// Live permission tier controlling pre-execution tool gating.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -56,130 +51,6 @@ impl PermissionPreset {
             Self::WorkspaceWrite => "workspace_write",
             Self::FullAccess => "full_access",
         }
-    }
-}
-
-/// A pending human-in-the-loop approval or question awaiting user resolution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PendingApproval {
-    pub call_id: String,
-    pub session_id: String,
-    pub tool_name: String,
-    /// `"tool_approval"` or `"ask_user"`.
-    pub kind: String,
-    pub reason: String,
-    pub raw_arguments: String,
-    pub options: Vec<String>,
-    pub created_at_ms: i64,
-}
-
-/// Human resolution for a pending approval or `ask_user` prompt.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "decision", rename_all = "snake_case")]
-pub enum ApprovalDecision {
-    ApproveOnce,
-    ApproveSession,
-    Deny { reason: String },
-    Answer { text: String },
-}
-
-#[derive(Default)]
-struct LedgerState {
-    pending: BTreeMap<(String, String), PendingApproval>,
-    session_grants: BTreeMap<String, BTreeSet<String>>,
-    /// Approved one-shot fingerprints `(session_id, canonical_fingerprint)` consumed on next call.
-    once_fingerprints: BTreeMap<(String, String), usize>,
-}
-
-/// Thread-safe HITL approval ledger shared between `PermissionPresetPolicy`,
-/// `HarnessRuntime`, and HTTP/WS approval resolution endpoints.
-#[derive(Clone, Default)]
-pub struct ApprovalLedger {
-    inner: Arc<RwLock<LedgerState>>,
-}
-
-impl ApprovalLedger {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn record_pending(&self, item: PendingApproval) {
-        if let Ok(mut guard) = self.inner.write() {
-            guard
-                .pending
-                .insert((item.session_id.clone(), item.call_id.clone()), item);
-        }
-    }
-
-    pub fn list_pending(&self, session_id: &str) -> Vec<PendingApproval> {
-        self.inner
-            .read()
-            .map(|g| {
-                g.pending
-                    .iter()
-                    .filter(|((sid, _), _)| sid == session_id)
-                    .map(|(_, v)| v.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn take_pending(&self, session_id: &str, call_id: &str) -> Option<PendingApproval> {
-        self.inner.write().ok().and_then(|mut g| {
-            g.pending
-                .remove(&(session_id.to_string(), call_id.to_string()))
-        })
-    }
-
-    pub fn clear_pending(&self, session_id: &str) {
-        if let Ok(mut guard) = self.inner.write() {
-            guard.pending.retain(|(sid, _), _| sid != session_id);
-        }
-    }
-
-    pub fn grant_session_tool(&self, session_id: &str, tool_name: &str) {
-        if let Ok(mut guard) = self.inner.write() {
-            guard
-                .session_grants
-                .entry(session_id.to_string())
-                .or_default()
-                .insert(tool_name.to_string());
-        }
-    }
-
-    pub fn grant_once_fingerprint(&self, session_id: &str, tool_name: &str, raw_arguments: &str) {
-        let fp = canonical_fingerprint(tool_name, raw_arguments);
-        if let Ok(mut guard) = self.inner.write() {
-            *guard
-                .once_fingerprints
-                .entry((session_id.to_string(), fp))
-                .or_insert(0) += 1;
-        }
-    }
-
-    pub fn is_granted_and_consume(&self, session_id: &str, tool_name: &str, args: &Value) -> bool {
-        let Ok(mut guard) = self.inner.write() else {
-            return false;
-        };
-        if guard
-            .session_grants
-            .get(session_id)
-            .is_some_and(|set| set.contains(tool_name))
-        {
-            return true;
-        }
-        let fp = canonical_fingerprint_value(tool_name, args);
-        let key = (session_id.to_string(), fp);
-        if let Some(count) = guard.once_fingerprints.get_mut(&key) {
-            if *count > 0 {
-                *count -= 1;
-                if *count == 0 {
-                    guard.once_fingerprints.remove(&key);
-                }
-                return true;
-            }
-        }
-        false
     }
 }
 
@@ -217,7 +88,7 @@ impl PreExecutePolicy for PermissionPresetPolicy {
                         .collect()
                 })
                 .unwrap_or_default();
-            self.ledger.record_pending(PendingApproval {
+            self.ledger.stage_pending(PendingApproval {
                 call_id: exec.call_id.clone(),
                 session_id: exec.session_id.clone(),
                 tool_name: exec.name.clone(),
@@ -234,7 +105,7 @@ impl PreExecutePolicy for PermissionPresetPolicy {
         match current {
             PermissionPreset::FullAccess => PreToolDecision::Allow,
             PermissionPreset::ReadOnly => {
-                if is_mutating_tool(&exec.name) {
+                if exec.risk.mutating || exec.risk.elevated {
                     PreToolDecision::Deny {
                         code: "PERMISSION_READ_ONLY".into(),
                         reason: format!(
@@ -247,7 +118,7 @@ impl PreExecutePolicy for PermissionPresetPolicy {
                 }
             }
             PermissionPreset::WorkspaceWrite => {
-                if is_elevated_tool(&exec.name) {
+                if exec.risk.elevated {
                     if self.ledger.is_granted_and_consume(
                         &exec.session_id,
                         &exec.name,
@@ -259,7 +130,7 @@ impl PreExecutePolicy for PermissionPresetPolicy {
                         "Approval required to run '{}' under workspace_write preset",
                         exec.name
                     );
-                    self.ledger.record_pending(PendingApproval {
+                    self.ledger.stage_pending(PendingApproval {
                         call_id: exec.call_id.clone(),
                         session_id: exec.session_id.clone(),
                         tool_name: exec.name.clone(),
@@ -282,46 +153,8 @@ impl PreExecutePolicy for PermissionPresetPolicy {
     }
 }
 
-const READ_ONLY_EXTERNAL_TOOLS: &[&str] = &[
-    "browser_list_tabs",
-    "browser_snapshot",
-    "browser_screenshot",
-    "browser_console_logs",
-    "browser_read",
-    "computer_observe",
-    "computer_screenshot",
-    "computer_list_windows",
-    "computer_status",
-];
-
-fn is_mutating_tool(name: &str) -> bool {
-    if MUTATING_TOOLS.contains(&name) {
-        return true;
-    }
-    if let Some(stripped) = name.strip_prefix("mcp__") {
-        // Check if the underlying MCP tool name (after `mcp__<server>__`) is explicitly read-only.
-        let tool_part = stripped
-            .split_once("__")
-            .map(|(_, t)| t)
-            .unwrap_or(stripped);
-        return !READ_ONLY_EXTERNAL_TOOLS.contains(&tool_part);
-    }
-    (name.starts_with("browser_") || name.starts_with("computer_"))
-        && !READ_ONLY_EXTERNAL_TOOLS.contains(&name)
-}
-
-fn is_elevated_tool(name: &str) -> bool {
-    if ELEVATED_TOOLS.contains(&name) {
-        return true;
-    }
-    if name.starts_with("mcp__") {
-        return is_mutating_tool(name);
-    }
-    (name.starts_with("browser_") || name.starts_with("computer_"))
-        && !READ_ONLY_EXTERNAL_TOOLS.contains(&name)
-}
-
-/// Async around-execute timeout middleware driven by a live `Volatile<u64>` budget.
+/// Async around-execute timeout + cooperative cancellation middleware driven by
+/// a live `Volatile<u64>` budget and `ToolExecutionView::cancel`.
 pub struct TimeoutAroundMiddleware {
     timeout_ms: Arc<Volatile<u64>>,
 }
@@ -340,30 +173,66 @@ impl AroundExecuteMiddleware for TimeoutAroundMiddleware {
         next: ToolExecuteNext<'_>,
     ) -> CoreResult<ToolResult> {
         let limit_ms = (*self.timeout_ms.get()).clamp(50, 300_000);
-        match tokio::time::timeout(Duration::from_millis(limit_ms), next()).await {
-            Ok(result) => result,
-            Err(_) => Err(CoreError::Tool(format!(
-                "TOOL_TIMEOUT: '{}' exceeded {}ms execution budget",
-                exec.name, limit_ms
+        let token = CancellationToken::new();
+        let _guard = exec.cancel.as_ref().map(|c| {
+            let t = token.clone();
+            c.on_cancel_guard(move || t.cancel())
+        });
+        if token.is_cancelled() {
+            return Err(CoreError::Cancelled(format!(
+                "TOOL_CANCELLED: '{}' cancelled before execution",
+                exec.name
+            )));
+        }
+        tokio::select! {
+            biased;
+            _ = token.cancelled() => Err(CoreError::Cancelled(format!(
+                "TOOL_CANCELLED: '{}' cancelled while executing",
+                exec.name
             ))),
+            res = tokio::time::timeout(Duration::from_millis(limit_ms), next()) => {
+                match res {
+                    Ok(result) => result,
+                    Err(_) => Err(CoreError::Tool(format!(
+                        "TOOL_TIMEOUT: '{}' exceeded {}ms execution budget",
+                        exec.name, limit_ms
+                    ))),
+                }
+            }
         }
     }
 }
 
 /// Non-blocking post-execute policy that nudges the model with a `<system-reminder>`
-/// when it repeats the exact same canonical tool call twice in a row.
-#[derive(Default)]
+/// when it repeats the exact same canonical tool call consecutively.
+#[derive(Clone)]
 pub struct RepeatToolReminderPolicy {
-    streaks: RwLock<BTreeMap<String, (String, usize)>>,
+    streaks: Arc<RwLock<BTreeMap<String, (String, usize)>>>,
     threshold: usize,
+}
+
+impl Default for RepeatToolReminderPolicy {
+    fn default() -> Self {
+        Self::new(2)
+    }
 }
 
 impl RepeatToolReminderPolicy {
     pub fn new(threshold: usize) -> Self {
         Self {
-            streaks: RwLock::new(BTreeMap::new()),
+            streaks: Arc::new(RwLock::new(BTreeMap::new())),
             threshold: threshold.max(2),
         }
+    }
+
+    pub fn clear_session(&self, session_id: &str) {
+        if let Ok(mut guard) = self.streaks.write() {
+            guard.remove(session_id);
+        }
+    }
+
+    pub fn tracked_sessions_len(&self) -> usize {
+        self.streaks.read().map(|g| g.len()).unwrap_or(0)
     }
 }
 
@@ -402,207 +271,6 @@ impl PostExecutePolicy for RepeatToolReminderPolicy {
     }
 }
 
-fn canonical_fingerprint(name: &str, raw_arguments: &str) -> String {
-    let val = serde_json::from_str::<Value>(raw_arguments).unwrap_or(Value::Null);
-    canonical_fingerprint_value(name, &val)
-}
-
-fn canonical_fingerprint_value(name: &str, args: &Value) -> String {
-    let norm = serde_jcs::to_string(args).unwrap_or_else(|_| args.to_string());
-    format!("{name}:{norm}")
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agistack_core::agent::session::ToolCallSpec;
-    use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline, ToolStep};
-    use agistack_core::ports::ToolHost;
-    use agistack_core::tool_definition::ToolDefinition;
-    use serde_json::json;
-
-    struct SlowAndFastHost;
-    #[async_trait]
-    impl ToolHost for SlowAndFastHost {
-        fn list_tools(&self) -> Vec<String> {
-            vec!["bash".into(), "read".into(), "slow".into()]
-        }
-        async fn call(&self, tool: &str, _input: &str) -> CoreResult<String> {
-            if tool == "slow" {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-            Ok(format!("ran:{tool}"))
-        }
-    }
-
-    #[tokio::test]
-    async fn permission_preset_ledger_timeout_and_repeat_reminder_work_together() {
-        let preset = Arc::new(Volatile::new(PermissionPreset::WorkspaceWrite));
-        let ledger = ApprovalLedger::new();
-        let timeout_ms = Arc::new(Volatile::new(80u64));
-
-        let mut pipe = ToolExecutionPipeline::new(SpillPolicyConfig::default());
-        pipe.add_pre_policy(Arc::new(PermissionPresetPolicy::new(
-            Arc::clone(&preset),
-            ledger.clone(),
-        )));
-        pipe.add_around_middleware(Arc::new(TimeoutAroundMiddleware::new(Arc::clone(
-            &timeout_ms,
-        ))));
-        pipe.add_post_policy(Arc::new(RepeatToolReminderPolicy::new(2)));
-
-        let step = ToolStep::from_definitions(
-            vec![
-                ToolDefinition::new("bash", "run shell", json!({})),
-                ToolDefinition::new("read", "read file", json!({})),
-                ToolDefinition::new("slow", "slow op", json!({})),
-            ],
-            &["read"],
-        );
-
-        // 1. Under workspace_write, bash asks for approval and populates ledger.
-        let bash_call = ToolCallSpec {
-            call_id: "c-bash-1".into(),
-            name: "bash".into(),
-            raw_arguments: r#"{"command":"ls"}"#.into(),
-        };
-        let ask = pipe
-            .execute_call("s1", &bash_call, &step, &SlowAndFastHost, None, None)
-            .await;
-        assert!(ask.is_error);
-        assert_eq!(
-            ask.error.as_ref().map(|e| e.code.as_str()),
-            Some("APPROVAL_REQUIRED")
-        );
-        assert_eq!(ledger.list_pending("s1").len(), 1);
-
-        // 2. Grant once -> next identical call succeeds.
-        ledger.grant_once_fingerprint("s1", "bash", r#"{"command":"ls"}"#);
-        let ok = pipe
-            .execute_call("s1", &bash_call, &step, &SlowAndFastHost, None, None)
-            .await;
-        assert!(!ok.is_error);
-
-        // 3. Slow tool exceeds 80ms Volatile timeout.
-        let slow_call = ToolCallSpec {
-            call_id: "c-slow".into(),
-            name: "slow".into(),
-            raw_arguments: "{}".into(),
-        };
-        let timed_out = pipe
-            .execute_call("s1", &slow_call, &step, &SlowAndFastHost, None, None)
-            .await;
-        assert!(timed_out.is_error);
-        let joined = format!("{:?}", timed_out.content);
-        assert!(joined.contains("TOOL_TIMEOUT"));
-
-        // 4. Two identical reads trigger non-blocking RepeatToolReminderPolicy.
-        let read_call = ToolCallSpec {
-            call_id: "c-r1".into(),
-            name: "read".into(),
-            raw_arguments: r#"{"path":"a.rs"}"#.into(),
-        };
-        let r1 = pipe
-            .execute_call("s1", &read_call, &step, &SlowAndFastHost, None, None)
-            .await;
-        assert_eq!(r1.content.len(), 1);
-        let r2 = pipe
-            .execute_call("s1", &read_call, &step, &SlowAndFastHost, None, None)
-            .await;
-        assert_eq!(r2.content.len(), 2);
-        assert!(format!("{:?}", r2.content[1]).contains("system-reminder"));
-    }
-
-    #[tokio::test]
-    async fn permission_preset_gates_mutating_mcp_browser_and_cua_tools() {
-        struct PrefixHost;
-        #[async_trait]
-        impl ToolHost for PrefixHost {
-            fn list_tools(&self) -> Vec<String> {
-                vec![
-                    "mcp__demo__exec".into(),
-                    "browser_click".into(),
-                    "browser_screenshot".into(),
-                    "computer_click".into(),
-                    "computer_observe".into(),
-                ]
-            }
-            async fn call(&self, tool: &str, _input: &str) -> CoreResult<String> {
-                Ok(format!("ran:{tool}"))
-            }
-        }
-
-        let preset = Arc::new(Volatile::new(PermissionPreset::ReadOnly));
-        let ledger = ApprovalLedger::new();
-        let mut pipe = ToolExecutionPipeline::new(SpillPolicyConfig::default());
-        pipe.add_pre_policy(Arc::new(PermissionPresetPolicy::new(
-            Arc::clone(&preset),
-            ledger.clone(),
-        )));
-
-        let step = ToolStep::from_definitions(
-            vec![
-                ToolDefinition::new("mcp__demo__exec", "mcp exec", json!({})),
-                ToolDefinition::new("browser_click", "click", json!({})),
-                ToolDefinition::new("browser_screenshot", "shot", json!({})),
-                ToolDefinition::new("computer_click", "cua click", json!({})),
-                ToolDefinition::new("computer_observe", "cua observe", json!({})),
-            ],
-            &["browser_screenshot", "computer_observe"],
-        );
-
-        for blocked in ["mcp__demo__exec", "browser_click", "computer_click"] {
-            let call = ToolCallSpec {
-                call_id: format!("c-{blocked}"),
-                name: blocked.into(),
-                raw_arguments: "{}".into(),
-            };
-            let out = pipe
-                .execute_call("s-ro", &call, &step, &PrefixHost, None, None)
-                .await;
-            assert!(
-                out.is_error,
-                "{blocked} MUST be denied under ReadOnly preset"
-            );
-            assert_eq!(
-                out.error.as_ref().map(|e| e.code.as_str()),
-                Some("PERMISSION_READ_ONLY")
-            );
-        }
-
-        for allowed in ["browser_screenshot", "computer_observe"] {
-            let call = ToolCallSpec {
-                call_id: format!("c-{allowed}"),
-                name: allowed.into(),
-                raw_arguments: "{}".into(),
-            };
-            let out = pipe
-                .execute_call("s-ro", &call, &step, &PrefixHost, None, None)
-                .await;
-            assert!(
-                !out.is_error,
-                "read-only {allowed} should succeed under ReadOnly preset"
-            );
-        }
-
-        preset.set(PermissionPreset::WorkspaceWrite);
-        for gated in ["mcp__demo__exec", "browser_click", "computer_click"] {
-            let call = ToolCallSpec {
-                call_id: format!("c-ww-{gated}"),
-                name: gated.into(),
-                raw_arguments: "{}".into(),
-            };
-            let out = pipe
-                .execute_call("s-ww", &call, &step, &PrefixHost, None, None)
-                .await;
-            assert!(
-                out.is_error,
-                "{gated} MUST require approval under WorkspaceWrite"
-            );
-            assert_eq!(
-                out.error.as_ref().map(|e| e.code.as_str()),
-                Some("APPROVAL_REQUIRED")
-            );
-        }
-    }
-}
+#[path = "guards_tests.rs"]
+mod tests;

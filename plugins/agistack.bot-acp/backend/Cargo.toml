@@ -1,0 +1,34 @@
+[package]
+name = "agistack-bot-acp"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[features]
+default = ["in-host"]
+in-host = [
+    "agistack-plugin-sdk/in-host",
+    "dep:agistack-bot-bridge",
+    "dep:async-trait",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:tokio",
+    "dep:uuid",
+]
+
+[dependencies]
+agistack-plugin-sdk = { path = "../../../crates/plugin-sdk", version = "0.2.0" }
+agistack-bot-bridge = { version = "0.2.0", path = "../../../crates/bot-bridge", optional = true }
+async-trait = { version = "0.1", optional = true }
+serde_json = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+tokio = { version = "1", features = ["macros", "rt", "time", "sync", "io-util"], optional = true }
+uuid = { version = "1", features = ["v4", "v5"], optional = true }
+
+[dev-dependencies]
+agistack-core = { path = "../../../crates/core" }
+agistack-runtime = { path = "../../../crates/runtime" }
+agistack-storage-sqlite = { path = "../../../crates/storage-sqlite" }
+agistack-harness = { path = "../../../crates/harness" }
+tempfile = "3"

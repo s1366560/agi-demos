@@ -2,10 +2,55 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/workspace-policy",
+    "plugins/agistack.agent-runtime/backend",
+    "plugins/agistack.agent-runtime/contracts",
+    "plugins/agistack.bot/backend",
+    "plugins/agistack.bot/contracts",
+    "plugins/agistack.bot-acp/backend",
+    "plugins/agistack.bot-agent-bridge/backend",
+    "plugins/agistack.browser/backend",
+    "plugins/agistack.cua/backend",
+    "plugins/agistack.deliverables/backend",
+    "plugins/agistack.deliverables/contracts",
+    "plugins/agistack.dev-workspace/backend",
+    "plugins/agistack.dev-workspace/contracts",
+    "plugins/agistack.llm-router/backend",
+    "plugins/agistack.llm-router/contracts",
+    "plugins/agistack.lsp/backend",
+    "plugins/agistack.mcp/backend",
+    "plugins/agistack.mcp/contracts",
+    "plugins/agistack.memory-graph/backend",
+    "plugins/agistack.memory-graph/contracts",
+    "plugins/agistack.observability/backend",
+    "plugins/agistack.observability/contracts",
+    "plugins/agistack.orchestration/backend",
+    "plugins/agistack.orchestration/contracts",
+    "plugins/agistack.plan-todo/backend",
+    "plugins/agistack.plan-todo/contracts",
+    "plugins/agistack.plugin-tools/backend",
+    "plugins/agistack.ptc-wasm/backend",
+    "plugins/agistack.ptc-wasm/contracts",
+    "plugins/agistack.skills-rules/backend",
+    "plugins/agistack.skills-rules/contracts",
+    "plugins/agistack.subagent-team/backend",
+    "plugins/agistack.subagent-team/contracts",
+    "plugins/agistack.tools-workspace/backend",
+    "plugins/agistack.workflows/backend",
+    "plugins/agistack.workflows/contracts",
+    "crates/bot-protocol",
+    "crates/bot-runtime",
+    "crates/bot-bridge",
+    "crates/plugin-abi",
+    "crates/plugin-sdk",
+    "crates/plugin-sdk-macros",
     "crates/runtime",
+    "crates/contracts",
+    "crates/net-guard",
     "crates/llm",
     "crates/harness",
     "crates/storage-sqlite",
+    "crates/storage-migrations",
     "crates/storage-pg",
     "crates/storage-s3",
     "crates/storage-graph",
@@ -28,6 +73,7 @@ members = [
     "apps/host",
     "tests/snapshots",
     "tests/bench",
+    "tests/bench/guest/backend",
 ]
 
 [workspace.package]
@@ -47,6 +93,7 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "v5"] }
 tracing = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "io-std", "process", "fs", "signal"] }
+tokio-util = "0.7"
 
 [profile.dev]
 debug = 1

@@ -5,15 +5,20 @@
 
 use std::collections::BTreeMap;
 
-use agistack_runtime::{PluginHttpRequest, RouteAuthMode};
+use agistack_runtime::{
+    ws_channel_pair, PluginHttpRequest, PluginWsSession, RouteAuthMode, ScopedWsPort, WsFrame,
+    WsSink, WsStream, DEFAULT_WS_CHANNEL_CAPACITY,
+};
 use axum::body::Body;
+use axum::extract::ws::{Message as AxumWsMessage, WebSocket};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use futures::{SinkExt, StreamExt};
 use serde_json::json;
 
-use crate::state::ApiState;
+use crate::state::{ApiState, WsAuthOutcome};
 
 const MAX_PLUGIN_BODY_BYTES: usize = 32 * 1024 * 1024;
 
@@ -57,14 +62,57 @@ pub async fn dispatch_plugin_ws(
     Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
     let relative = format!("/{}", rest.trim_start_matches('/'));
+    let full_path = format!("/api/v1/p/{plugin_id}/ws{relative}");
+
+    // 1. Primary path: wasm32-clean `ScopedWsPort` (`HostKernel::ws_routes`).
+    if let Some(matched) = state.kernel.ws_routes().match_ws(&plugin_id, &relative) {
+        let principal =
+            match authenticate_ws_for_mode(&state, &headers, &query, matched.info.auth, &full_path)
+            {
+                Ok(p) => p,
+                Err(resp) => return resp,
+            };
+        if let Some(perm) = &matched.info.permission {
+            if let Err(reason) = state
+                .kernel
+                .permissions()
+                .check_principal_permission(&principal, perm)
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": "forbidden", "detail": reason })),
+                )
+                    .into_response();
+            }
+        }
+        let sanitized_query = sanitize_query_params(query);
+        let handler = matched.handler;
+        let params = matched.path_params;
+        return ws
+            .on_upgrade(move |socket| async move {
+                bridge_axum_socket_to_scoped_ws(
+                    socket,
+                    plugin_id,
+                    relative,
+                    params,
+                    sanitized_query,
+                    principal,
+                    handler,
+                )
+                .await;
+            })
+            .into_response();
+    }
+
+    // 2. Fallback path: legacy Axum `HostWsRegistry` (retained strictly for existing API tests).
     let Some(matched) = state.ws_registry.match_ws(&plugin_id, &relative) else {
         // Authenticate before revealing plugin/route existence to unauthenticated callers.
-        if let Err(resp) = authenticate_for_mode(
+        if let Err(resp) = authenticate_ws_for_mode(
             &state,
             &headers,
             &query,
             RouteAuthMode::Required,
-            &format!("/api/v1/p/{plugin_id}/ws{relative}"),
+            &full_path,
         ) {
             return resp;
         }
@@ -87,10 +135,11 @@ pub async fn dispatch_plugin_ws(
             .into_response();
     };
 
-    let principal = match authenticate_for_mode(&state, &headers, &query, matched.auth, &relative) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
+    let principal =
+        match authenticate_ws_for_mode(&state, &headers, &query, matched.auth, &full_path) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
 
     if let Some(perm) = &matched.permission {
         if let Err(reason) = state
@@ -114,6 +163,88 @@ pub async fn dispatch_plugin_ws(
     .into_response()
 }
 
+async fn bridge_axum_socket_to_scoped_ws(
+    socket: WebSocket,
+    plugin_id: String,
+    relative_path: String,
+    path_params: BTreeMap<String, String>,
+    query: BTreeMap<String, String>,
+    principal: agistack_runtime::PrincipalContext,
+    handler: agistack_runtime::ScopedWsHandler,
+) {
+    let ((mut transport_sink, mut transport_stream), (plugin_sink, plugin_stream)) =
+        ws_channel_pair(DEFAULT_WS_CHANNEL_CAPACITY);
+    let session = PluginWsSession {
+        plugin_id,
+        relative_path,
+        path_params,
+        query,
+        principal,
+        stream: Box::new(plugin_stream),
+        sink: Box::new(plugin_sink),
+    };
+    let plugin_task = tokio::spawn(handler(session));
+
+    let (mut axum_tx, mut axum_rx) = socket.split();
+    let mut outbound = tokio::spawn(async move {
+        while let Some(frame) = transport_stream.next_frame().await {
+            let msg = match frame {
+                WsFrame::Text(txt) => AxumWsMessage::Text(txt.into()),
+                WsFrame::Binary(bin) => AxumWsMessage::Binary(bin.into()),
+                WsFrame::Close => {
+                    let _ = axum_tx.send(AxumWsMessage::Close(None)).await;
+                    break;
+                }
+            };
+            if axum_tx.send(msg).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut inbound = tokio::spawn(async move {
+        while let Some(Ok(msg)) = axum_rx.next().await {
+            let frame = match msg {
+                AxumWsMessage::Text(txt) => WsFrame::Text(txt.to_string()),
+                AxumWsMessage::Binary(bin) => WsFrame::Binary(bin.to_vec()),
+                AxumWsMessage::Close(_) => {
+                    let _ = transport_sink.send_frame(WsFrame::Close).await;
+                    break;
+                }
+                AxumWsMessage::Ping(_) | AxumWsMessage::Pong(_) => continue,
+            };
+            if transport_sink.send_frame(frame).await.is_err() {
+                break;
+            }
+        }
+        let _ = transport_sink.close().await;
+    });
+
+    tokio::select! {
+        _ = &mut outbound => {
+            inbound.abort();
+            let _ = inbound.await;
+        }
+        _ = &mut inbound => {
+            outbound.abort();
+            let _ = outbound.await;
+        }
+    }
+    let _ = plugin_task.await;
+}
+
+fn sanitize_query_params(query: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    query
+        .into_iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.to_ascii_lowercase().as_str(),
+                "ticket" | "token" | "api_key" | "access_token"
+            )
+        })
+        .collect()
+}
+
 async fn dispatch_plugin_route_inner(
     state: ApiState,
     plugin_id: String,
@@ -130,10 +261,9 @@ async fn dispatch_plugin_route_inner(
         .match_route(&plugin_id, &method_str, &relative_path)
     else {
         // Authenticate before revealing plugin/route existence to unauthenticated callers.
-        if let Err(resp) = authenticate_for_mode(
+        if let Err(resp) = authenticate_http_for_mode(
             &state,
             &headers,
-            &query,
             RouteAuthMode::Required,
             &format!("/api/v1/p/{plugin_id}{relative_path}"),
         ) {
@@ -167,10 +297,9 @@ async fn dispatch_plugin_route_inner(
             .into_response();
     };
 
-    let principal = match authenticate_for_mode(
+    let principal = match authenticate_http_for_mode(
         &state,
         &headers,
-        &query,
         matched.info.auth,
         &matched.info.full_path,
     ) {
@@ -217,6 +346,15 @@ async fn dispatch_plugin_route_inner(
             header_map.insert(key, val.to_string());
         }
     }
+    let sanitized_query: BTreeMap<String, String> = query
+        .into_iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.to_ascii_lowercase().as_str(),
+                "ticket" | "token" | "api_key" | "access_token"
+            )
+        })
+        .collect();
     let trace_id = headers
         .get("x-trace-id")
         .and_then(|v| v.to_str().ok())
@@ -229,7 +367,7 @@ async fn dispatch_plugin_route_inner(
         relative_path: relative_path.clone(),
         full_path: matched.info.full_path.clone(),
         path_params: matched.path_params,
-        query,
+        query: sanitized_query,
         headers: header_map,
         body: bytes,
         principal,
@@ -238,8 +376,38 @@ async fn dispatch_plugin_route_inner(
 
     let resp = (matched.handler)(req).await;
     let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let is_stream = resp.body.is_stream();
+    if status.is_success() {
+        let sse = resp.headers.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case("content-type")
+                && value
+                    .split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+        });
+        let valid = match matched.info.response_mode {
+            agistack_runtime::RouteResponseMode::Unary => !is_stream && !sse,
+            agistack_runtime::RouteResponseMode::SseStream => is_stream && sse,
+            agistack_runtime::RouteResponseMode::DuplexWs => false,
+        };
+        if !valid {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error":"plugin response mode mismatch"})),
+            )
+                .into_response();
+        }
+    }
     let mut builder = Response::builder().status(status);
     for (k, v) in resp.headers {
+        if is_stream
+            && matches!(
+                k.to_ascii_lowercase().as_str(),
+                "content-length" | "transfer-encoding" | "connection"
+            )
+        {
+            continue;
+        }
         if let (Ok(name), Ok(val)) = (
             HeaderName::from_bytes(k.as_bytes()),
             HeaderValue::from_str(&v),
@@ -247,12 +415,50 @@ async fn dispatch_plugin_route_inner(
             builder = builder.header(name, val);
         }
     }
+    let body = match resp.body {
+        agistack_runtime::PluginHttpBody::Bytes(bytes) => Body::from(bytes),
+        agistack_runtime::PluginHttpBody::Stream(stream) => Body::from_stream(stream.map(|r| {
+            r.map(axum::body::Bytes::from)
+                .map_err(std::io::Error::other)
+        })),
+    };
     builder
-        .body(Body::from(resp.body))
+        .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-fn authenticate_for_mode(
+/// Authenticate regular plugin HTTP routes via headers ONLY (never accepts `?token=`
+/// and never accepts or consumes `?ticket=`).
+fn authenticate_http_for_mode(
+    state: &ApiState,
+    headers: &HeaderMap,
+    auth_mode: RouteAuthMode,
+    path: &str,
+) -> Result<agistack_runtime::PrincipalContext, Response> {
+    let auth_hdr = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let ipc_hdr = headers
+        .get("x-agistack-ipc-secret")
+        .and_then(|v| v.to_str().ok());
+    let api_key_hdr = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+
+    match state.resolve_principal(auth_hdr, ipc_hdr, api_key_hdr, path) {
+        Some(principal) => Ok(principal),
+        None if matches!(auth_mode, RouteAuthMode::Public | RouteAuthMode::Optional) => {
+            Ok(agistack_runtime::PrincipalContext::anonymous("default"))
+        }
+        None => Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing or invalid credentials" })),
+        )
+            .into_response()),
+    }
+}
+
+/// Authenticate plugin WebSocket upgrades via one-time `?ticket=` or standard auth headers.
+///
+/// Fail-closed: an invalid, empty, expired, or replayed `?ticket=` ALWAYS yields `401`
+/// even on `RouteAuthMode::Public` or `RouteAuthMode::Optional` routes.
+fn authenticate_ws_for_mode(
     state: &ApiState,
     headers: &HeaderMap,
     query: &BTreeMap<String, String>,
@@ -264,17 +470,21 @@ fn authenticate_for_mode(
         .get("x-agistack-ipc-secret")
         .and_then(|v| v.to_str().ok());
     let api_key_hdr = headers.get("x-api-key").and_then(|v| v.to_str().ok());
-    let q_tok = query.get("token").map(String::as_str);
+    let q_ticket = query.get("ticket").map(String::as_str);
 
-    match state.resolve_principal(auth_hdr, ipc_hdr, api_key_hdr, q_tok, path) {
-        Some(principal) => Ok(principal),
-        None if auth_mode == RouteAuthMode::Public => {
+    match state.resolve_ws_principal(auth_hdr, ipc_hdr, api_key_hdr, q_ticket, path) {
+        WsAuthOutcome::Authenticated(principal) => Ok(principal),
+        WsAuthOutcome::InvalidTicket => Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing or invalid credentials" })),
+        )
+            .into_response()),
+        WsAuthOutcome::Unauthenticated
+            if matches!(auth_mode, RouteAuthMode::Public | RouteAuthMode::Optional) =>
+        {
             Ok(agistack_runtime::PrincipalContext::anonymous("default"))
         }
-        None if auth_mode == RouteAuthMode::Optional => {
-            Ok(agistack_runtime::PrincipalContext::anonymous("default"))
-        }
-        None => Err((
+        WsAuthOutcome::Unauthenticated => Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "missing or invalid credentials" })),
         )

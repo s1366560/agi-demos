@@ -12,9 +12,12 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::agent::loop_driver::LoopCancellation;
 use crate::agent::session::{ContentBlock, SessionEventPayload, SessionLog, ToolCallSpec};
 use crate::agent::spill::SpillStorePort;
-use crate::agent::tool_pipeline::{ToolExecutionPipeline, ToolExecutionToken, ToolStep};
+use crate::agent::tool_pipeline::{
+    ToolCallContext, ToolExecutionPipeline, ToolExecutionToken, ToolStep,
+};
 use crate::ports::{CoreError, CoreResult, ToolHost};
 
 const fn default_max_wall_ms() -> u64 {
@@ -127,6 +130,7 @@ pub struct ToolPtcDispatch<'a> {
     allowed_tools: BTreeSet<String>,
     max_tool_calls: usize,
     parent_token: Option<ToolExecutionToken>,
+    cancel: Option<&'a LoopCancellation>,
     calls_used: AtomicUsize,
     seq: AtomicU64,
 }
@@ -150,6 +154,7 @@ impl<'a> ToolPtcDispatch<'a> {
             allowed_tools: allowed_tools.iter().cloned().collect(),
             max_tool_calls,
             parent_token: None,
+            cancel: None,
             calls_used: AtomicUsize::new(0),
             seq: AtomicU64::new(1),
         }
@@ -157,6 +162,11 @@ impl<'a> ToolPtcDispatch<'a> {
 
     pub fn with_parent_token(mut self, token: ToolExecutionToken) -> Self {
         self.parent_token = Some(token);
+        self
+    }
+
+    pub fn with_cancel(mut self, cancel: Option<&'a LoopCancellation>) -> Self {
+        self.cancel = cancel;
         self
     }
 
@@ -197,13 +207,16 @@ impl<'a> PtcToolInvoker for ToolPtcDispatch<'a> {
         };
         let outcome = self
             .pipeline
-            .execute_call(
-                self.session_id,
+            .execute_call_with_context(
+                ToolCallContext {
+                    session_id: self.session_id,
+                    step: self.step,
+                    host: self.host,
+                    spill: self.spill,
+                    parent_token: self.parent_token,
+                    cancel: self.cancel,
+                },
                 &spec,
-                self.step,
-                self.host,
-                self.spill,
-                self.parent_token,
             )
             .await;
 

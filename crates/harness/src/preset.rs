@@ -64,7 +64,7 @@ impl AgentPreset {
             model: "inherit".into(),
             temperature: Some(0.2),
             max_tokens: Some(8192),
-            max_iterations: 24,
+            max_iterations: 99_999,
             allowed_tools: vec!["*".into()],
             allowed_mcp_servers: vec!["*".into()],
             can_spawn: true,

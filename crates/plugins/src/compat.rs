@@ -5,8 +5,8 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+pub use crate::config::patch::{PluginPatchOverride, ProfilePatchFile};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 pub const AGISTACK_PLUGIN_API_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -295,134 +295,6 @@ pub fn current_host_platform() -> &'static str {
         "windows"
     } else {
         "linux"
-    }
-}
-
-/// Minimal user departure patch persisted per profile in `profile.patch.yaml`
-/// (inspired by DeepSeek Harness layered `cordis.patch.yml`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct PluginPatchOverride {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub config: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub granted_permissions: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ProfilePatchFile {
-    #[serde(default = "default_patch_version")]
-    pub version: u32,
-    #[serde(default)]
-    pub plugins: BTreeMap<String, PluginPatchOverride>,
-}
-
-fn default_patch_version() -> u32 {
-    1
-}
-
-impl Default for ProfilePatchFile {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            plugins: BTreeMap::new(),
-        }
-    }
-}
-
-impl ProfilePatchFile {
-    pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_yaml::from_str(&raw).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("create dir: {e}"))?;
-        }
-        let body = serde_yaml::to_string(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, body).map_err(|e| format!("write {}: {e}", path.display()))
-    }
-
-    pub fn is_enabled(&self, plugin_id: &str, default_enabled: bool) -> bool {
-        self.plugins
-            .get(plugin_id)
-            .and_then(|o| o.enabled)
-            .unwrap_or(default_enabled)
-    }
-
-    pub fn set_enabled(&mut self, plugin_id: &str, enabled: bool, default_enabled: bool) {
-        let entry = self.plugins.entry(plugin_id.to_string()).or_default();
-        if enabled == default_enabled {
-            entry.enabled = None;
-        } else {
-            entry.enabled = Some(enabled);
-        }
-        self.prune_if_empty(plugin_id);
-    }
-
-    pub fn set_config(&mut self, plugin_id: &str, config: Value, default_config: &Value) {
-        let entry = self.plugins.entry(plugin_id.to_string()).or_default();
-        if &config == default_config {
-            entry.config = None;
-        } else {
-            entry.config = Some(config);
-        }
-        self.prune_if_empty(plugin_id);
-    }
-
-    pub fn config_for(&self, plugin_id: &str, default_config: &Value) -> Value {
-        self.plugins
-            .get(plugin_id)
-            .and_then(|o| o.config.clone())
-            .unwrap_or_else(|| default_config.clone())
-    }
-
-    pub fn set_granted_permissions(
-        &mut self,
-        plugin_id: &str,
-        grants: Vec<String>,
-        default_grants: &[String],
-    ) {
-        let entry = self.plugins.entry(plugin_id.to_string()).or_default();
-        if grants == default_grants {
-            entry.granted_permissions = None;
-        } else {
-            entry.granted_permissions = Some(grants);
-        }
-        self.prune_if_empty(plugin_id);
-    }
-
-    pub fn granted_permissions_for(
-        &self,
-        plugin_id: &str,
-        default_grants: &[String],
-    ) -> Vec<String> {
-        self.plugins
-            .get(plugin_id)
-            .and_then(|o| o.granted_permissions.clone())
-            .unwrap_or_else(|| default_grants.to_vec())
-    }
-
-    pub fn remove_plugin(&mut self, plugin_id: &str) {
-        self.plugins.remove(plugin_id);
-    }
-
-    fn prune_if_empty(&mut self, plugin_id: &str) {
-        let should_remove = self.plugins.get(plugin_id).is_some_and(|o| {
-            o.enabled.is_none()
-                && o.config.is_none()
-                && o.granted_permissions.is_none()
-                && o.source.is_none()
-        });
-        if should_remove {
-            self.plugins.remove(plugin_id);
-        }
     }
 }
 

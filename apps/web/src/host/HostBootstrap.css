@@ -1,0 +1,66 @@
+.host-bootstrap {
+  display: grid;
+  height: 100dvh;
+  overflow: auto;
+  place-items: center;
+  padding: 24px 16px;
+  color: var(--text-secondary);
+  background: var(--bg-sidebar);
+}
+
+.host-login {
+  display: grid;
+  gap: 18px;
+  width: min(100%, 384px);
+  padding: clamp(18px, 5vw, 32px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-canvas);
+}
+
+.host-login header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.host-login header button {
+  margin-left: auto;
+}
+
+.host-login h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.host-login label {
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+}
+
+.host-login input,
+.host-login .btn.primary {
+  min-height: 38px;
+}
+
+.host-login [role='alert'] {
+  margin: 0;
+  color: var(--danger-text);
+}
+
+.host-login small {
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.host-stage {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}

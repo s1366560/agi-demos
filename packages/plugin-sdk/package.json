@@ -1,0 +1,26 @@
+{
+  "name": "@agistack/plugin-sdk",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./build": "./build.mjs"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node cli.mjs example ../../target/quickjs-example",
+    "test": "vitest run",
+    "test:quickjs": "cargo test -p agistack-plugins --test quickjs_sdk -- --ignored"
+  },
+  "dependencies": {
+    "@agistack/plugin-contracts": "workspace:*",
+    "esbuild": "^0.25.12",
+    "smol-toml": "^1.5.0",
+    "typescript": "^5.8.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.2",
+    "vitest": "^3.1.4"
+  }
+}

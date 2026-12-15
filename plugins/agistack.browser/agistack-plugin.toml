@@ -1,0 +1,76 @@
+schema_version = "2.0"
+id = "agistack.browser"
+name = "Browser Bridge Automation (MCP Sidecar)"
+version = "0.2.0"
+description = "Optional out-of-process MCP stdio sidecar (`agistack-browser-mcp`) for Chrome Browser Bridge automation."
+category = "automation"
+keywords = []
+listed_by_default = true
+provides = ["capability:browser"]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "mcp"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[[dependencies]]
+target = "agistack.mcp"
+optional = false
+
+[permissions]
+required = [
+    "event:request:mcp.server.*",
+    "route:register:/status",
+]
+optional = []
+declares = []
+
+[events]
+publishes = []
+subscribes = []
+handles = []
+intercepts = []
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/status"
+auth = "required"
+description = "Inspect browser MCP sidecar connection status"
+
+[settings]
+scope = "tenant"
+category = "skills-mcp"
+secret_fields = []
+
+[settings.schema]
+type = "object"
+
+[settings.schema.properties.bridge_url]
+title = "Browser Bridge WebSocket URL"
+type = "string"
+
+[settings.schema.properties.sidecar_bin]
+title = "agistack-browser-mcp Binary Path (Optional)"
+type = "string"
+
+[settings.defaults]
+bridge_url = "ws://127.0.0.1:9229/api/v1/browser-bridge/ws"
+sidecar_bin = ""
+
+[settings.ui_schema]
+
+[ui]
+views = []
+slots = []
+commands = []
+external_imports = []
+
+[assets]

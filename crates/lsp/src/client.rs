@@ -325,6 +325,14 @@ impl ToolHost for LspHost {
         (name == "lsp").then(Self::tool_definition)
     }
 
+    fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
+        if name == "lsp" {
+            agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
+        } else {
+            agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed()
+        }
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         if tool != "lsp" {
             return Err(CoreError::Tool(format!("unknown lsp tool: {tool}")));

@@ -1,0 +1,30 @@
+[package]
+name = "agistack-plan-todo"
+description = "Plan approvals, task lists and read-only planning policy"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[features]
+default = []
+in-host = [
+    "dep:agistack-plugin-sdk",
+    "agistack-plugin-sdk/in-host",
+    "dep:agistack-agent-runtime-contracts",
+    "agistack-agent-runtime-contracts/in-host",
+]
+
+[dependencies]
+agistack-agent-runtime-contracts = { path = "../../agistack.agent-runtime/contracts", version = "0.2.0", optional = true }
+agistack-core = { path = "../../../crates/core", version = "0.2.0" }
+agistack-plan-todo-contracts = { path = "../contracts", version = "0.2.0" }
+agistack-plugin-sdk = { path = "../../../crates/plugin-sdk", version = "0.2.0", optional = true }
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+agistack-runtime = { path = "../../../crates/runtime", version = "0.2.0" }
+tokio = { version = "1", features = ["rt", "macros"] }

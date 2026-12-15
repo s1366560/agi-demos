@@ -29,6 +29,23 @@ pub enum ProviderKind {
     OpenAiCompatible,
 }
 
+impl std::str::FromStr for ProviderKind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "openai" => Ok(Self::OpenAi),
+            "openai_responses" | "openai-responses" => Ok(Self::OpenAiResponses),
+            "anthropic" => Ok(Self::Anthropic),
+            "deepseek" => Ok(Self::DeepSeek),
+            "gemini" | "google" => Ok(Self::Gemini),
+            "ollama" => Ok(Self::Ollama),
+            "openai_compatible" | "openai-compatible" => Ok(Self::OpenAiCompatible),
+            other => Err(format!("unsupported provider kind '{other}'")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmProviderConfig {
     pub kind: ProviderKind,
@@ -43,6 +60,10 @@ pub struct LlmProviderConfig {
     pub stream_idle_timeout_secs: u64,
     #[serde(default)]
     pub extra_headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub allow_loopback: bool,
+    #[serde(skip)]
+    pub(crate) network: Option<crate::network::NetworkBinding>,
 }
 
 fn default_idle_timeout_secs() -> u64 {
@@ -60,6 +81,23 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
+            network: None,
+        }
+    }
+
+    pub fn openai_responses(api_key: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            kind: ProviderKind::OpenAiResponses,
+            base_url: "https://api.openai.com/v1".into(),
+            api_key: api_key.into(),
+            default_model: model.into(),
+            default_temperature: None,
+            default_max_tokens: Some(8192),
+            stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
+            extra_headers: Vec::new(),
+            allow_loopback: false,
+            network: None,
         }
     }
 
@@ -73,6 +111,8 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
+            network: None,
         }
     }
 
@@ -86,6 +126,8 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
+            network: None,
         }
     }
 
@@ -99,6 +141,8 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
+            network: None,
         }
     }
 
@@ -118,6 +162,8 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
+            network: None,
         }
     }
 
@@ -136,6 +182,8 @@ impl LlmProviderConfig {
             default_max_tokens: Some(8192),
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: Vec::new(),
+            allow_loopback: false,
+            network: None,
         }
     }
 
@@ -143,6 +191,11 @@ impl LlmProviderConfig {
         if let Some(url) = base_url.map(str::trim).filter(|s| !s.is_empty()) {
             self.base_url = url.to_string();
         }
+        self
+    }
+
+    pub fn with_allow_loopback(mut self, allow: bool) -> Self {
+        self.allow_loopback = allow;
         self
     }
 

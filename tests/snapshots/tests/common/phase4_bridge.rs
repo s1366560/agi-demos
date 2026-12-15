@@ -1,14 +1,17 @@
 //! Shared SQLite state persistence bridge for Stage 4 end-to-end snapshot tests.
 
 use agistack_core::ports::{CoreError, CoreResult};
-use agistack_harness::{
-    DeliverableItem, ExecutionMode, PersistedPlanState, PlanDocument, PlanStatus, SessionGoal,
-    StatePersistencePort, TodoItem, WorkflowDefinition, WorkflowRunResult,
+use agistack_deliverables_contracts::DeliverableDto;
+use agistack_harness::StatePersistencePort;
+use agistack_orchestration_contracts::SessionGoal;
+use agistack_plan_todo_contracts::{
+    ExecutionMode, PersistedPlanState, PlanDocument, PlanStatus, TodoItem,
 };
 use agistack_storage_sqlite::{
     SqliteStateStore, StoredDeliverableRow, StoredGoalRow, StoredPlanRow, StoredWorkflowRow,
     StoredWorkflowRunRow,
 };
+use agistack_workflows_contracts::{WorkflowDefinition, WorkflowRunResult};
 
 pub struct SqliteStateBridge(pub SqliteStateStore);
 
@@ -85,7 +88,7 @@ impl StatePersistencePort for SqliteStateBridge {
         Ok(out)
     }
 
-    fn save_deliverable(&self, item: &DeliverableItem) -> CoreResult<()> {
+    fn save_deliverable(&self, item: &DeliverableDto) -> CoreResult<()> {
         self.0.insert_deliverable(&StoredDeliverableRow {
             id: item.id.clone(),
             session_id: item.session_id.clone(),
@@ -97,12 +100,12 @@ impl StatePersistencePort for SqliteStateBridge {
         })
     }
 
-    fn load_deliverables(&self) -> CoreResult<Vec<DeliverableItem>> {
+    fn load_deliverables(&self) -> CoreResult<Vec<DeliverableDto>> {
         Ok(self
             .0
             .load_deliverables()?
             .into_iter()
-            .map(|r| DeliverableItem {
+            .map(|r| DeliverableDto {
                 id: r.id,
                 session_id: r.session_id,
                 title: r.title,

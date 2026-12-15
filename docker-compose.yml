@@ -60,6 +60,8 @@ services:
     environment:
       DATABASE_URL: postgres://agistack:agistack_dev_password@postgres:5432/agistack
       SECRET_KEY: ${SECRET_KEY:-dev-change-me-in-production}
+      AGISTACK_LLM_FAKE_DNS_HOST: ${AGISTACK_LLM_FAKE_DNS_HOST:-}
+      AGISTACK_BOT_REFERENCE_FAKE_DNS_HOSTS: ${AGISTACK_BOT_REFERENCE_FAKE_DNS_HOSTS:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-local}
       LLM_MODEL: ${LLM_MODEL:-gpt-4o}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

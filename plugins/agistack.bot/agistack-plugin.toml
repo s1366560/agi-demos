@@ -1,0 +1,360 @@
+schema_version = "2.0"
+id = "agistack.bot"
+name = "Bot"
+version = "0.2.0"
+description = "Independent personal Bots, conversations and delegated tasks"
+category = "productivity"
+keywords = []
+listed_by_default = true
+provides = []
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[[dependencies]]
+target = "capability:llm"
+optional = false
+
+[[dependencies]]
+target = "capability:workspace-tools"
+optional = true
+
+[[dependencies]]
+target = "capability:mcp"
+optional = true
+
+[[dependencies]]
+target = "capability:bot.agent.v1"
+optional = true
+
+[[dependencies]]
+target = "capability:bot.acp.v1"
+optional = true
+
+[permissions]
+required = [
+    "event:publish:bot.v1.changed",
+    "storage:journal:self",
+    "event:subscribe:host.plugin.activated",
+    "ui:view",
+    "ui:slot:header.actions",
+    "event:request:llm.bot.generate",
+    "event:request:llm.bot.models",
+    "event:request:tools.catalog",
+    "event:request:tools.pipeline",
+    "event:request:tools.bot.root",
+    "event:request:tools.invoke.bot_workspace",
+    "event:request:tools.invoke.bot_reference",
+    "event:request:tools.invoke.bot_mcp",
+    "event:request:bot.agent.v1",
+    "event:request:bot.acp.v1",
+    "route:register:/acp/files",
+    "route:register:/acp/preview",
+    "route:register:/acp/messages",
+    "route:register:/memories",
+    "route:register:/memories/control",
+    "route:register:/operations/{id}",
+    "route:register:/runs",
+    "route:register:/routines",
+    "route:register:/routines/save",
+    "route:register:/routines/control",
+    "route:register:/suggest",
+    "route:register:/materials",
+    "route:register:/material",
+    "route:register:/materials/save",
+    "route:register:/deliveries",
+    "route:register:/history",
+    "route:register:/exchange",
+    "route:register:/directories",
+    "route:register:/snapshot",
+    "route:register:/events",
+    "route:register:/status",
+    "route:register:/capabilities",
+    "route:register:/bots",
+    "route:register:/rooms",
+    "route:register:/messages",
+    "route:register:/control",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.bot:use"
+description = "Manage your own Bots and tasks"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+]
+
+[events]
+metadata_only_topics = ["*"]
+handles = []
+intercepts = []
+
+[[events.publishes]]
+client_visible = false
+topic = "bot.v1.changed"
+description = "Notify subscribers after a durable Bot delivery"
+
+[[events.subscribes]]
+topic = "host.plugin.activated"
+description = "Wake pending work when a provider starts"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/acp/files"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /acp/files"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/acp/preview"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /acp/preview"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/acp/messages"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /acp/messages"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/memories"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /memories"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/memories/control"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /memories/control"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/operations/{id}"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /operations/{id}"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/runs"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /runs"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/routines"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /routines"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/routines/save"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /routines/save"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/routines/control"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /routines/control"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/suggest"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /suggest"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/materials"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /materials"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/material"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /material"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/materials/save"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /materials/save"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/deliveries"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /deliveries"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/history"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /history"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/exchange"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /exchange"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/directories"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /directories"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/snapshot"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /snapshot"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/events"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /events"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/status"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /status"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/capabilities"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /capabilities"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/bots"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /bots"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/rooms"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /rooms"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/messages"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /messages"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/control"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /control"
+
+[settings]
+scope = "tenant"
+secret_fields = []
+
+[settings.defaults]
+
+[settings.ui_schema]
+
+[ui]
+external_imports = []
+
+[[ui.views]]
+id = "workspace"
+title = "Bot"
+description = "Independent personal Bots, conversations and delegated tasks"
+icon = "bot"
+nav_group = "standalone"
+order = 15
+chrome = "fullscreen"
+renderer = "client_module"
+
+[[ui.slots]]
+slot = "header.actions"
+id = "open-bot"
+title = "Bot"
+description = "Independent personal Bots, conversations and delegated tasks"
+order = 10
+renderer = "client_module"
+action_view = "agistack.bot:workspace"
+scope = "root"
+
+[[ui.commands]]
+id = "open-bot"
+title = "Bot"
+keywords = [
+    "bots",
+    "assistant",
+]
+view_id = "agistack.bot:workspace"
+
+[assets]

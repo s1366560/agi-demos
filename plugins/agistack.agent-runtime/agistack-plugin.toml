@@ -1,0 +1,453 @@
+schema_version = "2.0"
+id = "agistack.agent-runtime"
+name = "Agent Loop & Sessions"
+version = "0.2.0"
+description = "Event-sourced SessionLog, AgentLoopDriver, CompactionSeam, HITL approvals, and attachments."
+category = "runtime"
+keywords = []
+listed_by_default = true
+provides = ["capability:agent-runtime"]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[[dependencies]]
+target = "capability:llm"
+optional = true
+
+[[dependencies]]
+target = "capability:workspace-tools"
+optional = true
+
+[[dependencies]]
+target = "capability:dev-workspace"
+optional = true
+
+[permissions]
+required = [
+    "event:publish:wire.session_event",
+    "event:publish:wire.stream_frame",
+    "event:publish:wire.projection",
+    "event:publish:agent.session.deleted",
+    "event:handle:agent.*",
+    "event:subscribe:llm.model.rebound",
+    "event:subscribe:sandbox.config.updated",
+    "event:subscribe:workspace.switched",
+    "event:subscribe:workspace.reload",
+    "llm:use",
+    "route:register:/presets",
+    "route:register:/permissions",
+    "route:register:/sessions*",
+    "route:register:/operations/*",
+    "storage:journal:self",
+    "route:register:/attachments/*",
+    "ui:view",
+    "event:request:workspace.snapshot",
+    "event:subscribe:host.plugin.activated",
+    "event:subscribe:host.plugin.deactivated",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.agent-runtime:read"
+description = "Read sessions, transcripts, presets, and attachments"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+    "viewer",
+]
+
+[[permissions.declares]]
+id = "agistack.agent-runtime:write"
+description = "Create sessions, send prompts, fork, steer, and resolve approvals"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+]
+
+[events]
+metadata_only_topics = [
+    "agent.*",
+    "tools.*",
+    "wire.*",
+    "llm.*",
+    "prompt.assemble",
+]
+intercepts = []
+
+[[events.publishes]]
+client_visible = false
+topic = "wire.session_event"
+description = "Canonical session_event wire frame"
+
+[[events.publishes]]
+client_visible = false
+topic = "wire.stream_frame"
+description = "Canonical stream_frame wire frame"
+
+[[events.publishes]]
+client_visible = false
+topic = "wire.projection"
+description = "Canonical projection wire frame"
+
+[[events.publishes]]
+client_visible = false
+topic = "agent.session.deleted"
+description = "Emitted when a session is permanently deleted"
+
+[[events.subscribes]]
+topic = "llm.model.rebound"
+description = "Hot-rebind active LLM provider/model on HarnessRuntime"
+
+[[events.subscribes]]
+topic = "sandbox.config.updated"
+description = "Update live tool timeout budget"
+
+[[events.subscribes]]
+topic = "workspace.switched"
+description = "Update active host-default workspace root on HarnessRuntime"
+
+[[events.subscribes]]
+topic = "workspace.reload"
+description = "Revalidate mounted folders against the current workspace snapshot"
+
+[[events.subscribes]]
+topic = "host.plugin.activated"
+description = "Reconcile the workspace provider lifecycle"
+
+[[events.subscribes]]
+topic = "host.plugin.deactivated"
+description = "Reconcile the workspace provider lifecycle"
+
+[[events.handles]]
+topic = "agent.command.plugin_event"
+description = "Agent runtime handler for agent.command.plugin_event"
+
+[[events.handles]]
+topic = "agent.command.targets"
+description = "Agent runtime handler for agent.command.targets"
+
+[[events.handles]]
+topic = "agent.command.open_private"
+description = "Agent runtime handler for agent.command.open_private"
+
+[[events.handles]]
+topic = "agent.command.steer_private"
+description = "Agent runtime handler for agent.command.steer_private"
+
+[[events.handles]]
+topic = "agent.command.authorize"
+description = "Agent runtime handler for agent.command.authorize"
+
+[[events.handles]]
+topic = "agent.command.snapshot"
+description = "Agent runtime handler for agent.command.snapshot"
+
+[[events.handles]]
+topic = "agent.command.send_message"
+description = "Agent runtime handler for agent.command.send_message"
+
+[[events.handles]]
+topic = "agent.command.steer"
+description = "Agent runtime handler for agent.command.steer"
+
+[[events.handles]]
+topic = "agent.command.cancel"
+description = "Agent runtime handler for agent.command.cancel"
+
+[[events.handles]]
+topic = "agent.command.resolve_approval"
+description = "Agent runtime handler for agent.command.resolve_approval"
+
+[[events.handles]]
+topic = "agent.command.approvals.list"
+description = "Agent runtime handler for agent.command.approvals.list"
+
+[[events.handles]]
+topic = "agent.subagent.spawn"
+description = "Agent runtime handler for agent.subagent.spawn"
+
+[[events.handles]]
+topic = "agent.subagent.list"
+description = "Agent runtime handler for agent.subagent.list"
+
+[[events.handles]]
+topic = "agent.subagent.wait"
+description = "Agent runtime handler for agent.subagent.wait"
+
+[[events.handles]]
+topic = "agent.subagent.cancel"
+description = "Agent runtime handler for agent.subagent.cancel"
+
+[[events.handles]]
+topic = "agent.audit.record"
+description = "Agent runtime handler for agent.audit.record"
+
+[[events.handles]]
+topic = "agent.audit.list"
+description = "Agent runtime handler for agent.audit.list"
+
+[[events.handles]]
+topic = "agent.telemetry.summary"
+description = "Agent runtime handler for agent.telemetry.summary"
+
+[[events.handles]]
+topic = "agent.session.events"
+description = "Agent runtime handler for agent.session.events"
+
+[[events.handles]]
+topic = "agent.session.distill"
+description = "Agent runtime handler for agent.session.distill"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/operations/{id}"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "Read an authenticated operation receipt"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/operations/{id}/review"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Review an unconfirmed tool outcome or stop tracking it"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/presets"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "List agent presets"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/permissions"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "Get permission preset"
+
+[[routes]]
+response_mode = "unary"
+method = "PUT"
+path = "/permissions"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Update permission preset"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/sessions"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "List sessions"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/sessions"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Create a session"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/sessions/search"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "Full-text search sessions"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/sessions/{id}"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "Get session snapshot"
+
+[[routes]]
+response_mode = "unary"
+method = "DELETE"
+path = "/sessions/{id}"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Delete a session"
+
+[[routes]]
+response_mode = "unary"
+method = "PUT"
+path = "/sessions/{id}/title"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Rename a session"
+
+[[routes]]
+response_mode = "unary"
+method = "PUT"
+path = "/sessions/{id}/meta"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Update session workspace, pin, archive, or title metadata"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/sessions/{id}/events"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "List session events"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/sessions/{id}/lineage"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "Get session fork lineage"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/sessions/{id}/export"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "Export session as md or jsonl"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/sessions/{id}/messages"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Send message and run turn"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/sessions/{id}/steer"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Enqueue mid-turn steer"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/sessions/{id}/cancel"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Cancel active turn"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/sessions/{id}/fork"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Fork session"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/sessions/{id}/approvals"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "List pending approvals"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/sessions/{id}/approvals/{call_id}"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Resolve pending approval"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/sessions/{id}/attachments"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "List session attachments"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/sessions/{id}/attachments"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Upload local attachment"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/attachments/{id}"
+auth = "required"
+permission = "agistack.agent-runtime:read"
+description = "Download local attachment bytes"
+
+[settings]
+scope = "tenant"
+category = "agent-loop"
+secret_fields = []
+
+[settings.schema]
+type = "object"
+
+[settings.schema.properties.preset]
+enum = [
+    "read_only",
+    "workspace_write",
+    "full_access",
+]
+title = "Tool Permission Preset"
+type = "string"
+
+[settings.defaults]
+preset = "full_access"
+
+[settings.ui_schema.preset]
+help = "Controls live approval gating for mutating and elevated tools."
+label = "Tool Permission Preset"
+
+[ui]
+slots = []
+external_imports = []
+
+[[ui.views]]
+id = "chat"
+title = "Agent Chat"
+description = "Streaming agent sessions, tool cards, plan approvals, and attachments"
+icon = "message-square"
+nav_group = "workspace"
+order = 10
+chrome = "fullscreen"
+renderer = "client_module"
+
+[[ui.commands]]
+id = "open-chat"
+title = "Open Agent Chat"
+keywords = [
+    "chat",
+    "agent",
+    "sessions",
+]
+view_id = "agistack.agent-runtime:chat"
+
+[assets]

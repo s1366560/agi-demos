@@ -1,0 +1,11 @@
+[package]
+name = "agistack-storage-migrations"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agistack-core = { path = "../core" }
+serde_json.workspace = true
+uuid.workspace = true

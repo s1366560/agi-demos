@@ -7,6 +7,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+agistack-core = { path = "../core" }
+async-trait.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -15,4 +17,5 @@ tokio.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile = "3"

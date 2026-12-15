@@ -1,0 +1,44 @@
+{
+  "name": "@agistack/llm-router-ui",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./selector": "./src/composer/ModelSelector.tsx",
+    "./provider": "./src/provider.tsx",
+    "./action": "./src/SettingsAction.tsx",
+    "./locale": "./src/locale.ts",
+    "./styles.css": "./src/styles.css",
+    "./testing": "./src/llmStore.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "@agistack/llm-router-contracts": "workspace:*",
+    "@agistack/plugin-ui-sdk": "workspace:*",
+    "lucide-react": "^0.511.0"
+  },
+  "peerDependencies": {
+    "react": "^19.1.0",
+    "zustand": "^5.0.5"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "jsdom": "^26.1.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.4",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "@agistack/plugin-testkit": "workspace:*",
+    "@agistack/plugin-bundler": "workspace:*",
+    "vite": "^6.3.5",
+    "zustand": "^5.0.5"
+  }
+}

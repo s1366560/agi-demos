@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Download, Eye, RefreshCw, Search, ShieldAlert, Star } from 'lucide-react';
+import { Download, Eye, RefreshCw, Search, Star } from 'lucide-react';
 
-import type { MarketPluginSummaryDto } from '@/generated/MarketPluginSummaryDto';
+import { PluginInstallReview, PluginPublisher, type InstallPlugin } from './PluginInstallReview';
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
 
@@ -15,13 +15,15 @@ export interface PluginMarketTabProps {
   onCategoryChange: (cat: string) => void;
   onSortChange: (sort: string) => void;
   onSearch: () => void;
-  onInstall: (spec: string, allowIncompatible?: boolean) => Promise<void>;
+  onInstall: InstallPlugin;
+  profile?: string;
   onUpdate: (pluginId: string) => Promise<void>;
   onInspect: (spec: string) => Promise<PluginInspectDto | null>;
 }
 
 export function PluginMarketTab({
   market,
+  profile,
   loading,
   query,
   category,
@@ -36,26 +38,16 @@ export function PluginMarketTab({
 }: PluginMarketTabProps): React.JSX.Element {
   const [detail, setDetail] = useState<PluginInspectDto | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [riskPending, setRiskPending] = useState<MarketPluginSummaryDto | null>(null);
+  const [pending, setPending] = useState<{ spec: string; report: PluginInspectDto } | null>(null);
 
-  const handleInspect = async (spec: string): Promise<void> => {
+  const handleInspect = async (spec: string, install = false): Promise<void> => {
     setBusyId(spec);
+    setPending(null);
+    setDetail(null);
     try {
-      const res = await onInspect(spec);
-      setDetail(res);
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleInstallClick = async (item: MarketPluginSummaryDto): Promise<void> => {
-    if (item.compatibility?.state === 'incompatible') {
-      setRiskPending(item);
-      return;
-    }
-    setBusyId(item.id);
-    try {
-      await onInstall(item.install_spec, false);
+      const report = await onInspect(spec);
+      if (report && install) setPending({ spec, report });
+      else setDetail(report);
     } finally {
       setBusyId(null);
     }
@@ -124,34 +116,19 @@ export function PluginMarketTab({
         </div>
       )}
 
-      {riskPending && (
-        <div className="card" data-testid="compat-risk-confirm">
+      {pending && (
+        <div className="card">
           <div className="card-title">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <ShieldAlert size={15} />
-              Incompatible Plugin Version ({riskPending.id} v{riskPending.version})
-            </span>
+            Install {pending.report.name} ({pending.report.id} v{pending.report.version})
           </div>
-          <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '4px 0 10px' }}>
-            {riskPending.compatibility?.reason ?? 'Engine version mismatch.'} Installing grants an
-            explicit per-profile compatibility exemption.
-          </p>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              type="button"
-              className="btn primary sm"
-              onClick={() => {
-                const target = riskPending;
-                setRiskPending(null);
-                void onInstall(target.install_spec, true);
-              }}
-            >
-              Accept Risk &amp; Install
-            </button>
-            <button type="button" className="btn ghost sm" onClick={() => setRiskPending(null)}>
-              Cancel
-            </button>
-          </div>
+          {pending.report.entry_error && <p role="alert">{pending.report.entry_error}</p>}
+          <PluginInstallReview
+            spec={pending.spec}
+            report={pending.report}
+            profile={profile}
+            onInstall={onInstall}
+            onCancel={() => setPending(null)}
+          />
         </div>
       )}
 
@@ -193,7 +170,7 @@ export function PluginMarketTab({
                   <button
                     type="button"
                     className="btn primary sm"
-                    disabled={busyId === item.id}
+                    disabled={busyId !== null}
                     onClick={() => void onUpdate(item.id)}
                   >
                     Update
@@ -202,8 +179,8 @@ export function PluginMarketTab({
                   <button
                     type="button"
                     className={item.installed ? 'btn sm' : 'btn primary sm'}
-                    disabled={busyId === item.id}
-                    onClick={() => void handleInstallClick(item)}
+                    disabled={busyId !== null}
+                    onClick={() => void handleInspect(item.install_spec, true)}
                   >
                     <Download size={12} />
                     {item.installed ? 'Reinstall' : 'Install'}
@@ -212,7 +189,7 @@ export function PluginMarketTab({
                 <button
                   type="button"
                   className="btn ghost sm"
-                  disabled={busyId === item.install_spec}
+                  disabled={busyId !== null}
                   onClick={() => void handleInspect(item.install_spec)}
                 >
                   <Eye size={12} />
@@ -235,6 +212,7 @@ export function PluginMarketTab({
             </button>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+            <PluginPublisher report={detail} />
             <span className="pill">{detail.kind}</span>
             {detail.engine_range && <span className="pill mono">engine {detail.engine_range}</span>}
             {detail.declared_tools.map((t) => (

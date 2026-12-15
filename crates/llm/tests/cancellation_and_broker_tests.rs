@@ -1,0 +1,363 @@
+//! Integration tests for live CancellationToken racing across OpenAI Chat,
+//! OpenAI Responses, and Anthropic streaming HTTP adapters plus AutoBroker
+//! cancellation and `resolved_route` stamping.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use agistack_core::agent::loop_driver::{
+    LoopCancellation, ModelStepOutput, ModelStepRequest, ResolvedModelRoute, SurfaceModelPort,
+};
+use agistack_core::agent::session::{
+    ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, StopReason, ToolCallSpec,
+};
+use agistack_core::ports::CoreResult;
+use agistack_llm::{
+    AnthropicClient, AutoBroker, LlmProviderConfig, ModelTarget, ModelTargetMeta,
+    OpenAiCompatibleClient, OpenAiResponsesClient,
+};
+use async_trait::async_trait;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+async fn spawn_stalling_server(
+    send_headers_and_partial_sse: bool,
+) -> (String, tokio::sync::oneshot::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let Ok((mut sock, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        if send_headers_and_partial_sse {
+            let headers = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/event-stream\r\n",
+                "Cache-Control: no-cache\r\n",
+                "Transfer-Encoding: chunked\r\n\r\n"
+            );
+            let _ = sock.write_all(headers.as_bytes()).await;
+            let _ = sock.flush().await;
+        }
+        // Hold socket open until test signals shutdown (simulating stalled LLM server).
+        let _ = tokio::time::timeout(Duration::from_secs(10), &mut stop_rx).await;
+    });
+    (format!("http://127.0.0.1:{}", addr.port()), stop_tx)
+}
+
+fn sample_messages() -> Vec<DerivedModelMessage> {
+    vec![DerivedModelMessage {
+        seq: 0,
+        role: DerivedRole::User,
+        content: vec![ContentBlock::Text {
+            text: "hello".into(),
+        }],
+        tool_calls: vec![],
+        call_id: None,
+        is_error: false,
+    }]
+}
+
+async fn assert_adapter_aborts_promptly(
+    adapter: &dyn SurfaceModelPort,
+    provider: &str,
+    model: &str,
+) {
+    let header = EpochHeader {
+        provider: provider.into(),
+        model: model.into(),
+        reasoning_effort: None,
+        max_tokens: Some(128),
+        tool_names: vec![],
+    };
+    let msgs = sample_messages();
+    let req = ModelStepRequest {
+        header: &header,
+        messages: &msgs,
+        tools: &[],
+        cache_hints: vec![],
+        turn: 1,
+        step: 1,
+    };
+    let cancel = LoopCancellation::new();
+    let cancel_bg = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        cancel_bg.cancel();
+    });
+
+    let started = Instant::now();
+    let err = adapter
+        .stream_step(&req, &|_| {}, Some(&cancel))
+        .await
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(
+        err.is_cancelled(),
+        "expected cancelled error for {provider}, got: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "cancellation took too long ({elapsed:?}) for {provider}"
+    );
+}
+
+#[tokio::test]
+async fn all_streaming_adapters_abort_on_stalled_headers_and_stalled_sse() {
+    for send_headers in [false, true] {
+        // 1. OpenAI Chat Completions
+        let (base_url, _stop1) = spawn_stalling_server(send_headers).await;
+        let mut cfg = LlmProviderConfig::openai("test-key", "gpt-4o");
+        cfg.base_url = format!("{base_url}/v1");
+        cfg.allow_loopback = true;
+        cfg.stream_idle_timeout_secs = 30;
+        let client = OpenAiCompatibleClient::new(cfg).unwrap();
+        assert_adapter_aborts_promptly(&client, "openai", "gpt-4o").await;
+
+        // 2. OpenAI Responses API
+        let (base_url, _stop2) = spawn_stalling_server(send_headers).await;
+        let mut cfg = LlmProviderConfig::openai_responses("test-key", "gpt-4o");
+        cfg.base_url = format!("{base_url}/v1");
+        cfg.allow_loopback = true;
+        cfg.stream_idle_timeout_secs = 30;
+        let client = OpenAiResponsesClient::new(cfg).unwrap();
+        assert_adapter_aborts_promptly(&client, "openai_responses", "gpt-4o").await;
+
+        // 3. Anthropic Messages API
+        let (base_url, _stop3) = spawn_stalling_server(send_headers).await;
+        let mut cfg = LlmProviderConfig::anthropic("test-key", "claude-sonnet-4");
+        cfg.base_url = base_url;
+        cfg.allow_loopback = true;
+        cfg.stream_idle_timeout_secs = 30;
+        let client = AnthropicClient::new(cfg).unwrap();
+        assert_adapter_aborts_promptly(&client, "anthropic", "claude-sonnet-4").await;
+    }
+}
+
+#[tokio::test]
+async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
+    struct TargetModel {
+        calls: Arc<AtomicUsize>,
+    }
+    #[async_trait]
+    impl SurfaceModelPort for TargetModel {
+        async fn generate_step(
+            &self,
+            _h: &EpochHeader,
+            _m: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ModelStepOutput {
+                content: vec![ContentBlock::Text {
+                    text: "routed ok".into(),
+                }],
+                tool_calls: vec![],
+                stream: vec![],
+                usage: None,
+                stop_reason: Some(StopReason::EndTurn),
+                resolved_route: None,
+            })
+        }
+    }
+
+    struct RouterModel {
+        delay_ms: u64,
+        chosen_id: String,
+    }
+    #[async_trait]
+    impl SurfaceModelPort for RouterModel {
+        async fn generate_step(
+            &self,
+            _h: &EpochHeader,
+            _m: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            unreachable!()
+        }
+        async fn stream_step(
+            &self,
+            _req: &ModelStepRequest<'_>,
+            _on_frame: &(dyn Fn(agistack_core::CompactStreamFrame) + Send + Sync),
+            cancel: Option<&LoopCancellation>,
+        ) -> CoreResult<ModelStepOutput> {
+            let token = tokio_util::sync::CancellationToken::new();
+            let _guard = cancel.map(|c| {
+                let t = token.clone();
+                c.on_cancel_guard(move || t.cancel())
+            });
+            tokio::select! {
+                _ = token.cancelled() => {
+                    return Err(agistack_core::CoreError::Cancelled("ABORTED: router cancelled".into()));
+                }
+                _ = tokio::time::sleep(Duration::from_millis(self.delay_ms)) => {}
+            }
+            Ok(ModelStepOutput {
+                content: vec![],
+                tool_calls: vec![ToolCallSpec {
+                    call_id: "route-1".into(),
+                    name: "route_request".into(),
+                    raw_arguments: serde_json::json!({
+                        "target_id": self.chosen_id,
+                        "rationale": "best fit"
+                    })
+                    .to_string(),
+                }],
+                stream: vec![],
+                usage: None,
+                stop_reason: Some(StopReason::ToolUse),
+                resolved_route: None,
+            })
+        }
+    }
+
+    let target_a_calls = Arc::new(AtomicUsize::new(0));
+    let target_b_calls = Arc::new(AtomicUsize::new(0));
+    let router_header = EpochHeader {
+        provider: "openai".into(),
+        model: "gpt-4o-mini".into(),
+        reasoning_effort: None,
+        max_tokens: Some(128),
+        tool_names: vec![],
+    };
+
+    let broker = AutoBroker::new(
+        vec![
+            ModelTarget {
+                meta: ModelTargetMeta {
+                    id: "fast".into(),
+                    provider: "openai".into(),
+                    model: "gpt-4o-mini".into(),
+                    description: "fast".into(),
+                    supports_vision: true,
+                    supports_tools: true,
+                    max_context_tokens: 128_000,
+                },
+                port: Arc::new(TargetModel {
+                    calls: Arc::clone(&target_a_calls),
+                }),
+            },
+            ModelTarget {
+                meta: ModelTargetMeta {
+                    id: "deep".into(),
+                    provider: "anthropic".into(),
+                    model: "claude-sonnet-4".into(),
+                    description: "deep".into(),
+                    supports_vision: true,
+                    supports_tools: true,
+                    max_context_tokens: 200_000,
+                },
+                port: Arc::new(TargetModel {
+                    calls: Arc::clone(&target_b_calls),
+                }),
+            },
+        ],
+        "fast",
+    )
+    .unwrap()
+    .with_router_agent(
+        Arc::new(RouterModel {
+            delay_ms: 10,
+            chosen_id: "deep".into(),
+        }),
+        router_header.clone(),
+    );
+
+    let header = EpochHeader {
+        provider: "auto".into(),
+        model: "auto".into(),
+        reasoning_effort: None,
+        max_tokens: Some(256),
+        tool_names: vec![],
+    };
+    let msgs = sample_messages();
+    let req = ModelStepRequest {
+        header: &header,
+        messages: &msgs,
+        tools: &[],
+        cache_hints: vec![],
+        turn: 1,
+        step: 1,
+    };
+
+    // 1. Happy path stamps real resolved_route from selected target.
+    let out = broker.stream_step(&req, &|_| {}, None).await.unwrap();
+    assert_eq!(
+        out.resolved_route,
+        Some(ResolvedModelRoute {
+            provider: "anthropic".into(),
+            model: "claude-sonnet-4".into(),
+            context_window: Some(200_000),
+        })
+    );
+    assert_eq!(target_b_calls.load(Ordering::SeqCst), 1);
+
+    // 2. Pre-cancelled token aborts before invoking router or target.
+    let pre_cancel = LoopCancellation::new();
+    pre_cancel.cancel();
+    let err = broker
+        .stream_step(&req, &|_| {}, Some(&pre_cancel))
+        .await
+        .unwrap_err();
+    assert!(err.is_cancelled());
+    assert_eq!(target_b_calls.load(Ordering::SeqCst), 1);
+
+    // 3. Mid-flight cancel during slow router-agent call aborts immediately without calling target.
+    let slow_broker = AutoBroker::new(
+        vec![
+            ModelTarget {
+                meta: ModelTargetMeta {
+                    id: "fast".into(),
+                    provider: "openai".into(),
+                    model: "gpt-4o-mini".into(),
+                    description: "fast".into(),
+                    supports_vision: true,
+                    supports_tools: true,
+                    max_context_tokens: 128_000,
+                },
+                port: Arc::new(TargetModel {
+                    calls: Arc::clone(&target_a_calls),
+                }),
+            },
+            ModelTarget {
+                meta: ModelTargetMeta {
+                    id: "deep".into(),
+                    provider: "anthropic".into(),
+                    model: "claude-sonnet-4".into(),
+                    description: "deep".into(),
+                    supports_vision: true,
+                    supports_tools: true,
+                    max_context_tokens: 200_000,
+                },
+                port: Arc::new(TargetModel {
+                    calls: Arc::clone(&target_b_calls),
+                }),
+            },
+        ],
+        "fast",
+    )
+    .unwrap()
+    .with_router_agent(
+        Arc::new(RouterModel {
+            delay_ms: 5_000,
+            chosen_id: "deep".into(),
+        }),
+        router_header,
+    );
+    let mid_cancel = LoopCancellation::new();
+    let mid_cancel_bg = mid_cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        mid_cancel_bg.cancel();
+    });
+    let started = Instant::now();
+    let err = slow_broker
+        .stream_step(&req, &|_| {}, Some(&mid_cancel))
+        .await
+        .unwrap_err();
+    assert!(err.is_cancelled());
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert_eq!(target_b_calls.load(Ordering::SeqCst), 1);
+}

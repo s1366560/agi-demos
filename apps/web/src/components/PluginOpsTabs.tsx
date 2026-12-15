@@ -10,6 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 
+import { PluginInstallReview, type InstallPlugin } from './PluginInstallReview';
 import type { CompatibilityExemptionDto } from '@/generated/CompatibilityExemptionDto';
 import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
 import type { PendingRestartItemDto } from '@/generated/PendingRestartItemDto';
@@ -21,38 +22,23 @@ import type { PluginTaskDto } from '@/generated/PluginTaskDto';
 export function PluginCustomInstallTab({
   onInspect,
   onInstall,
+  profile,
 }: {
+  profile?: string;
   onInspect: (spec: string) => Promise<PluginInspectDto | null>;
-  onInstall: (
-    spec: string,
-    allowIncompatible: boolean,
-    acceptRisk: boolean,
-    reason?: string,
-  ) => Promise<void>;
+  onInstall: InstallPlugin;
 }): React.JSX.Element {
   const [spec, setSpec] = useState('');
   const [preview, setPreview] = useState<PluginInspectDto | null>(null);
-  const [acceptRisk, setAcceptRisk] = useState(false);
-  const [riskReason, setRiskReason] = useState('');
   const [busy, setBusy] = useState(false);
 
   const handlePreview = async (): Promise<void> => {
     if (!spec.trim()) return;
+    setPreview(null);
     setBusy(true);
     try {
       const res = await onInspect(spec.trim());
       setPreview(res);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleInstall = async (): Promise<void> => {
-    if (!spec.trim()) return;
-    setBusy(true);
-    try {
-      const incompatible = preview?.compatibility.state === 'incompatible';
-      await onInstall(spec.trim(), incompatible, acceptRisk, riskReason || undefined);
     } finally {
       setBusy(false);
     }
@@ -63,52 +49,26 @@ export function PluginCustomInstallTab({
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div className="card-title">Install Local Package or Custom Spec</div>
         <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-          Provide a local package directory path (containing <code>agistack-plugin.json</code> or
-          DSH <code>package.json</code>) or an official catalog ID.
+          Inspect a local <code>.agipkg</code> file, plugin directory or catalog ID before installing.
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <input
             aria-label="Custom plugin spec or local path"
             className="text-input mono"
             style={{ flex: 1 }}
-            placeholder="/path/to/my-plugin or agistack-plugin-json-tools"
+            placeholder="/path/to/plugin.agipkg or a catalog ID"
             value={spec}
-            onChange={(e) => setSpec(e.target.value)}
+            disabled={busy}
+            onChange={(e) => {
+              setPreview(null);
+              setSpec(e.target.value);
+            }}
           />
           <button type="button" className="btn" disabled={busy} onClick={() => void handlePreview()}>
             <FileSearch size={13} />
             Preflight Inspect
           </button>
-          <button
-            type="button"
-            className="btn primary"
-            disabled={busy || !spec.trim()}
-            onClick={() => void handleInstall()}
-          >
-            Install
-          </button>
         </div>
-
-        {preview?.compatibility.state === 'incompatible' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-              <input
-                type="checkbox"
-                checked={acceptRisk}
-                onChange={(e) => setAcceptRisk(e.target.checked)}
-              />
-              Accept compatibility risk ({preview.compatibility.reason})
-            </label>
-            {acceptRisk && (
-              <input
-                className="text-input"
-                placeholder="Reason for granting compatibility exemption..."
-                value={riskReason}
-                onChange={(e) => setRiskReason(e.target.value)}
-              />
-            )}
-          </div>
-        )}
       </div>
 
       {preview && (
@@ -154,6 +114,12 @@ export function PluginCustomInstallTab({
               </span>
             ))}
           </div>
+          <PluginInstallReview
+            spec={spec.trim()}
+            report={preview}
+            profile={profile}
+            onInstall={onInstall}
+          />
         </div>
       )}
     </div>

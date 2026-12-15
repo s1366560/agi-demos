@@ -361,6 +361,13 @@ impl ToolHost for SessionSpillTools<'_> {
         }
     }
 
+    fn tool_risk(&self, name: &str) -> crate::agent::tool_pipeline::ToolRiskMetadata {
+        match name {
+            READ | GREP => crate::agent::tool_pipeline::ToolRiskMetadata::read_only(),
+            _ => crate::agent::tool_pipeline::ToolRiskMetadata::fail_closed(),
+        }
+    }
+
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         if input_json.len() > MAX_ARGUMENT_BYTES {
             return Err(invalid_input());

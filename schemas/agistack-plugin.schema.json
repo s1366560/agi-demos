@@ -2,20 +2,47 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://agistack.dev/schemas/agistack-plugin.schema.json",
   "title": "AGI Stack Zero-Privilege Plugin Manifest v2",
-  "description": "Complete self-describing manifest for every AGI Stack plugin (native_module, wasm_js, mcp, or declarative). There are no privileged or built-in plugins: every plugin declares its permissions, event contracts, isolated routes, settings schema, and self-contained UI.",
+  "description": "Complete self-describing manifest for every AGI Stack plugin (native_module, wasm_js, wasm_module, mcp, or declarative). There are no privileged or built-in plugins: every plugin declares its permissions, event contracts, isolated routes, settings schema, and self-contained UI.",
   "type": "object",
   "required": ["schema_version", "id", "name", "version", "runtime"],
   "additionalProperties": false,
+  "dependentRequired": { "artifact_hashes": ["sdk_api_version"], "sdk_api_version": ["artifact_hashes"] },
+  "if": { "properties": { "schema_version": { "const": "2.0" } } },
+  "then": {
+    "properties": {
+      "sdk_api_version": false,
+      "artifact_hashes": false,
+      "multi_instance": { "const": false },
+      "runtime": {
+        "properties": {
+          "kind": { "not": { "const": "wasm_module" } },
+          "bytecode_entry": { "type": "null" },
+          "limits": { "properties": { "max_memory_bytes": { "type": "null" } } }
+        }
+      }
+    }
+  },
   "properties": {
+    "sdk_api_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+].+)?$"
+    },
+    "artifact_hashes": {
+      "type": "object",
+      "propertyNames": { "not": { "enum": ["agistack-plugin.json", "SIGNATURE.ed25519", "CHECKSUMS.sha256"] } },
+      "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+    },
+    "multi_instance": { "type": "boolean", "default": false },
     "schema_version": {
       "type": "string",
-      "const": "2.0",
+      "enum": ["2.0", "2.1"],
       "description": "Manifest schema version."
     },
     "id": {
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
+      "not": { "const": "host" },
       "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$",
       "description": "Globally unique, URL-safe plugin identifier (also determines /api/v1/p/{id}/* route namespace and isolated storage/vault namespace)."
     },
@@ -68,16 +95,29 @@
     "runtime": {
       "type": "object",
       "required": ["kind"],
+      "allOf": [{
+        "if": { "required": ["bytecode_entry"], "properties": { "bytecode_entry": { "type": "string" } } },
+        "then": { "required": ["entry"], "properties": { "kind": { "const": "wasm_js" }, "entry": { "type": "string", "minLength": 1 } } }
+      }],
+      "if": { "properties": { "kind": { "const": "wasm_module" } } },
+      "then": {
+        "required": ["entry"],
+        "properties": { "entry": { "type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^:\\\\]+\\.wasm$" } }
+      },
       "additionalProperties": false,
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["native_module", "wasm_js", "mcp", "declarative"],
+          "enum": ["native_module", "wasm_js", "wasm_module", "mcp", "declarative"],
           "description": "Execution packaging format. All runtime kinds share identical zero-privilege security boundaries."
+        },
+        "bytecode_entry": {
+          "type": ["string", "null"],
+          "pattern": "^(?!.*\\.\\.)(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.qjsc$"
         },
         "entry": {
           "type": ["string", "null"],
-          "description": "Relative entry file path for wasm_js plugins (e.g. 'index.js')."
+          "description": "Relative entry file path for wasm_js or wasm_module plugins (e.g. 'index.js')."
         },
         "tools": {
           "type": "array",
@@ -110,7 +150,13 @@
           "additionalProperties": false,
           "properties": {
             "max_fuel": { "type": ["integer", "null"], "minimum": 100000 },
-            "max_wall_ms": { "type": ["integer", "null"], "minimum": 100, "maximum": 30000 }
+            "max_wall_ms": { "type": ["integer", "null"], "minimum": 100, "maximum": 30000 },
+            "max_memory_bytes": {
+              "type": ["integer", "null"],
+              "minimum": 1048576,
+              "maximum": 268435456,
+              "description": "Schema 2.1 WASM linear memory limit in bytes. Defaults to 16777216."
+            }
           }
         }
       }
@@ -179,6 +225,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "metadata_only_topics": {
+          "type": "array",
+          "default": [],
+          "items": { "type": "string", "minLength": 1 }
+        },
         "publishes": {
           "type": "array",
           "default": [],
@@ -188,6 +239,11 @@
             "properties": {
               "topic": { "type": "string" },
               "description": { "type": "string", "default": "" },
+              "client_visible": { "type": "boolean", "default": false },
+              "mode": {
+                "enum": ["emit", "parallel", "serial", "bail", "waterfall"],
+                "description": "2.1 defaults to emit. 2.0 retains legacy delivery."
+              },
               "payload_schema": { "type": ["object", "null"] }
             }
           }
@@ -226,10 +282,25 @@
             "required": ["topic"],
             "properties": {
               "topic": { "type": "string" },
+              "short_circuit": { "type": "boolean", "default": false },
               "priority": { "type": "integer", "default": 0 },
               "description": { "type": "string", "default": "" }
             }
           }
+        }
+      }
+    },
+    "projections": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["id", "event_types"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+          "event_types": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+          "initial_state": { "type": "object", "default": {} }
         }
       }
     },
@@ -242,6 +313,7 @@
         "required": ["method", "path"],
         "additionalProperties": false,
         "properties": {
+          "response_mode": { "enum": ["unary", "sse_stream", "duplex_ws"], "default": "unary" },
           "method": {
             "type": "string",
             "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "WS"]
@@ -275,6 +347,10 @@
           "enum": ["global", "tenant", "user", "workspace"],
           "default": "tenant"
         },
+        "category": {
+          "type": ["string", "null"],
+          "description": "Optional settings UI section grouping category (e.g. 'models', 'agent-loop', 'workspace', 'skills-mcp', 'extensions')."
+        },
         "schema": { "type": ["object", "null"] },
         "defaults": { "type": "object", "default": {} },
         "secret_fields": {
@@ -289,6 +365,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "external_imports": {
+          "type": "array", "default": [], "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
         "views": {
           "type": "array",
           "default": [],
@@ -303,6 +383,11 @@
               "icon": { "type": "string", "default": "box" },
               "nav_group": { "type": "string", "default": "workspace" },
               "order": { "type": "integer", "default": 100 },
+              "chrome": {
+                "type": "string",
+                "enum": ["standard", "fullscreen"],
+                "default": "standard"
+              },
               "renderer": {
                 "type": "string",
                 "enum": ["client_module", "sandbox_iframe", "declarative"]
@@ -331,6 +416,10 @@
                 "enum": ["client_module", "sandbox_iframe", "declarative"],
                 "default": "declarative"
               },
+              "scope": { "enum": ["root", "session", "session_maybe"], "default": "root" },
+              "entry": { "type": ["string", "null"] },
+              "export_name": { "type": ["string", "null"] },
+              "match_key": { "type": ["string", "null"] },
               "action_view": { "type": ["string", "null"] },
               "action_event": { "type": ["string", "null"] }
             }

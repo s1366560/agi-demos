@@ -1,9 +1,9 @@
 //! Pure Zero-Privilege Host Axum HTTP + WebSocket transport router.
 //!
 //! Host owns strictly system routes (`/health`, `/api/v1/profile`, `/api/v1/ws`,
-//! `/api/v1/auth/*`, `/api/v1/tenants/*`, `/api/v1/users/*`, `/api/v1/permissions/*`,
-//! `/api/v1/plugins/*`, `/api/v1/events/*`, `/api/v1/routes`, `/api/v1/ui/assembly`)
-//! plus the dynamic isolated plugin router `/api/v1/p/{plugin_id}/*`.
+//! `/api/v1/ws/ticket`, `/api/v1/auth/*`, `/api/v1/tenants/*`, `/api/v1/users/*`,
+//! `/api/v1/permissions/*`, `/api/v1/plugins/*`, `/api/v1/events/*`, `/api/v1/routes`,
+//! `/api/v1/ui/assembly`) plus the dynamic isolated plugin router `/api/v1/p/{plugin_id}/*`.
 
 use std::time::Instant;
 
@@ -11,23 +11,26 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde_json::json;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
-use crate::contracts::HealthResponse;
+use crate::contracts_host::HealthResponse;
 use crate::dynamic_router::{dispatch_plugin_root, dispatch_plugin_subpath, dispatch_plugin_ws};
+use crate::routes_events_sse::stream_events;
 use crate::routes_host_admin::host_admin_routes;
-use crate::routes_plugins::plugin_api_routes;
+use crate::routes_plugins::{plugin_api_routes, PATCH_REVISION_HEADER};
 use crate::state::ApiState;
-use crate::ws::ws_handler;
+use crate::ws::{mint_ws_ticket, ws_handler};
 
 pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>) -> Router {
     let host_api_routes = Router::new()
         .route("/profile", get(get_profile))
+        .route("/ws/ticket", post(mint_ws_ticket))
+        .route("/ui/boot-graph", get(crate::client_assets::boot_graph))
         .merge(host_admin_routes())
         .merge(plugin_api_routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth_guard));
@@ -36,7 +39,13 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
 
     let mut router = Router::new()
         .route("/health", get(health))
+        .merge(crate::client_assets::resource_routes())
         .route("/api/v1/ws", get(ws_handler))
+        .route("/api/v1/events/stream", get(stream_events))
+        .route(
+            "/api/v1/p/{plugin_id}/events/stream",
+            get(crate::plugin_events::stream),
+        )
         // Dynamic isolated plugin WebSocket upgrades (WS routes end with `/ws`) and HTTP dispatch.
         .route("/api/v1/p/{plugin_id}/ws/{*rest}", get(dispatch_plugin_ws))
         .route("/api/v1/p/{plugin_id}", any(dispatch_plugin_root))
@@ -59,7 +68,15 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
 }
 
 fn build_cors_layer(origins: &[String]) -> CorsLayer {
-    let base = CorsLayer::new().allow_methods(Any).allow_headers(Any);
+    let base = CorsLayer::new()
+        .allow_methods(Any)
+        .allow_headers(Any)
+        .expose_headers([
+            HeaderName::from_static("x-has-more"),
+            HeaderName::from_static("x-oldest-seq"),
+            HeaderName::from_static("x-trace-id"),
+            HeaderName::from_static(PATCH_REVISION_HEADER),
+        ]);
     if origins.iter().any(|o| o.trim() == "*") {
         return base.allow_origin(Any);
     }
@@ -99,7 +116,7 @@ async fn trace_layer(mut request: axum::extract::Request, next: Next) -> Respons
             let tid = tp
                 .split('-')
                 .nth(1)
-                .filter(|s| s.len() == 32)
+                .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                 .map(str::to_string)
                 .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
             (tp, tid)
@@ -117,7 +134,7 @@ async fn trace_layer(mut request: axum::extract::Request, next: Next) -> Respons
             .insert(HeaderName::from_static("x-trace-id"), val);
     }
 
-    let mut response = next.run(request).await;
+    let mut response = crate::recovery::annotate(next.run(request).await, &trace_id).await;
     let latency_ms = started.elapsed().as_millis() as u64;
     tracing::debug!(
         target: "agistack.http.trace",
@@ -155,8 +172,7 @@ async fn auth_guard(
     let api_key_hdr = headers.get("x-api-key").and_then(|v| v.to_str().ok());
     let path = request.uri().path().to_string();
 
-    let Some(principal) = state.resolve_principal(auth_hdr, ipc_hdr, api_key_hdr, None, &path)
-    else {
+    let Some(principal) = state.resolve_principal(auth_hdr, ipc_hdr, api_key_hdr, &path) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "missing or invalid credentials" })),

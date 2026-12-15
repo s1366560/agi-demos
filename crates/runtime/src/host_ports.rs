@@ -1,0 +1,459 @@
+//! Host-owned scoped service ports and zero-copy model binding (`wasm32-clean`).
+
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::context::{RuntimeError, RuntimeResult};
+use crate::security::PrincipalContext;
+
+/// Host-provided tenant-and-plugin-isolated encrypted secret store port.
+#[async_trait]
+pub trait ScopedSecretPort: Send + Sync {
+    async fn get_secret(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+    ) -> RuntimeResult<Option<String>>;
+    async fn set_secret(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+        value: &str,
+    ) -> RuntimeResult<()>;
+    async fn delete_secret(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+    ) -> RuntimeResult<bool>;
+}
+
+/// Host-provided tenant-and-plugin-isolated KV storage port.
+#[async_trait]
+pub trait ScopedStoragePort: Send + Sync {
+    async fn get_value(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+    ) -> RuntimeResult<Option<Value>>;
+    async fn set_value(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+        value: Value,
+    ) -> RuntimeResult<()>;
+    async fn delete_value(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+    ) -> RuntimeResult<bool>;
+    async fn list_keys(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        prefix: &str,
+    ) -> RuntimeResult<Vec<String>>;
+}
+
+/// Structured command execution request passed across [`ScopedSandboxPort`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SandboxExecRequest {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub allow_network: bool,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub sandbox_mode: Option<String>,
+    #[serde(default)]
+    pub backend: Option<String>,
+    #[serde(default)]
+    pub docker_image: Option<String>,
+    #[serde(default)]
+    pub max_output_bytes: Option<usize>,
+    #[serde(default)]
+    pub writable_paths: Vec<String>,
+    #[serde(default)]
+    pub env_allowlist: Vec<String>,
+    #[serde(default)]
+    pub extra_env: BTreeMap<String, String>,
+}
+
+/// Structured execution result returned by [`ScopedSandboxPort`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SandboxExecResult {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+    #[serde(default)]
+    pub stdout_truncated: bool,
+    #[serde(default)]
+    pub stderr_truncated: bool,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub backend: Option<String>,
+    #[serde(default)]
+    pub denial: Option<Value>,
+}
+
+/// Availability snapshot for host-owned confinement backends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxAvailability {
+    pub os_confinement_available: bool,
+    pub docker_available: bool,
+}
+
+/// Host-owned execution confinement port (OS bwrap/Landlock/Seatbelt or Docker).
+#[async_trait]
+pub trait ScopedSandboxPort: Send + Sync {
+    /// Readiness only. Never pull an image or start a container for discovery.
+    async fn docker_image_available(&self, _image: &str) -> RuntimeResult<bool> {
+        Ok(false)
+    }
+
+    /// Only endpoints provisioned for this plugin and this authenticated subject.
+    async fn endpoints(
+        &self,
+        _host: &crate::ScopedHostApi,
+        _principal: &PrincipalContext,
+    ) -> RuntimeResult<Vec<crate::sandbox_duplex::SandboxEndpoint>> {
+        Ok(Vec::new())
+    }
+
+    async fn open(
+        &self,
+        _host: &crate::ScopedHostApi,
+        _principal: &PrincipalContext,
+        _request: crate::sandbox_duplex::SandboxOpen,
+    ) -> RuntimeResult<Box<dyn crate::sandbox_duplex::SandboxSession>> {
+        Err(crate::RuntimeError::Other(
+            "duplex execution unavailable".into(),
+        ))
+    }
+
+    async fn exec(
+        &self,
+        principal: &PrincipalContext,
+        plugin_id: &str,
+        request: SandboxExecRequest,
+    ) -> RuntimeResult<SandboxExecResult>;
+
+    async fn availability(&self) -> RuntimeResult<SandboxAvailability> {
+        Ok(SandboxAvailability::default())
+    }
+}
+
+/// Serializable metadata describing the currently bound active LLM handle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostModelMetadata {
+    pub owner_plugin: String,
+    pub provider: String,
+    pub model: String,
+    pub llm_intelligence: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_limit: Option<usize>,
+}
+
+/// Zero-copy capability-gated active model binding stored inside [`crate::HostKernel`].
+///
+/// The concrete runtime port type (e.g. `BoundModelHandle(Arc<dyn SurfaceModelPort>)`)
+/// stays erased as `Arc<dyn Any + Send + Sync>` so `agistack-runtime` remains strictly
+/// independent of `agistack-core` and 100% `wasm32-unknown-unknown` clean.
+#[derive(Clone)]
+pub struct HostModelBinding {
+    pub metadata: HostModelMetadata,
+    handle: Arc<dyn Any + Send + Sync>,
+}
+
+impl std::fmt::Debug for HostModelBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostModelBinding")
+            .field("metadata", &self.metadata)
+            .finish()
+    }
+}
+
+impl HostModelBinding {
+    pub fn new<T: Send + Sync + 'static>(
+        owner_plugin: impl Into<String>,
+        provider: impl Into<String>,
+        model: impl Into<String>,
+        llm_intelligence: bool,
+        context_limit: Option<usize>,
+        handle: Arc<T>,
+    ) -> Self {
+        Self {
+            metadata: HostModelMetadata {
+                owner_plugin: owner_plugin.into(),
+                provider: provider.into(),
+                model: model.into(),
+                llm_intelligence,
+                context_limit,
+            },
+            handle,
+        }
+    }
+
+    pub fn downcast<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        Arc::clone(&self.handle).downcast::<T>().ok()
+    }
+}
+
+type ScopedKvMap = BTreeMap<(String, String, String), Value>;
+
+/// Pure in-memory default [`ScopedStoragePort`] (wasm32-clean).
+#[derive(Clone, Default)]
+pub struct InMemoryScopedStorage {
+    data: Arc<RwLock<ScopedKvMap>>,
+}
+
+impl InMemoryScopedStorage {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl ScopedStoragePort for InMemoryScopedStorage {
+    async fn get_value(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+    ) -> RuntimeResult<Option<Value>> {
+        let guard = self
+            .data
+            .read()
+            .map_err(|_| RuntimeError::Other("kv store lock poisoned".into()))?;
+        Ok(guard
+            .get(&(
+                tenant_id.to_string(),
+                plugin_id.to_string(),
+                key.to_string(),
+            ))
+            .cloned())
+    }
+
+    async fn set_value(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+        value: Value,
+    ) -> RuntimeResult<()> {
+        let mut guard = self
+            .data
+            .write()
+            .map_err(|_| RuntimeError::Other("kv store lock poisoned".into()))?;
+        guard.insert(
+            (
+                tenant_id.to_string(),
+                plugin_id.to_string(),
+                key.to_string(),
+            ),
+            value,
+        );
+        Ok(())
+    }
+
+    async fn delete_value(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        key: &str,
+    ) -> RuntimeResult<bool> {
+        let mut guard = self
+            .data
+            .write()
+            .map_err(|_| RuntimeError::Other("kv store lock poisoned".into()))?;
+        Ok(guard
+            .remove(&(
+                tenant_id.to_string(),
+                plugin_id.to_string(),
+                key.to_string(),
+            ))
+            .is_some())
+    }
+
+    async fn list_keys(
+        &self,
+        tenant_id: &str,
+        plugin_id: &str,
+        prefix: &str,
+    ) -> RuntimeResult<Vec<String>> {
+        let guard = self
+            .data
+            .read()
+            .map_err(|_| RuntimeError::Other("kv store lock poisoned".into()))?;
+        Ok(guard
+            .keys()
+            .filter(|(t, p, k)| t == tenant_id && p == plugin_id && k.starts_with(prefix))
+            .map(|(_, _, k)| k.clone())
+            .collect())
+    }
+}
+
+const fn default_js_max_wall_ms() -> u64 {
+    15_000
+}
+
+/// Resource quota enforced by a [`WasmJsExecutorPort`] implementation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsExecQuota {
+    pub max_fuel: u64,
+    pub max_tool_calls: usize,
+    pub max_memory_bytes: usize,
+    pub max_output_bytes: usize,
+    #[serde(default = "default_js_max_wall_ms")]
+    pub max_wall_ms: u64,
+}
+
+impl Default for JsExecQuota {
+    fn default() -> Self {
+        Self {
+            max_fuel: 100_000_000,
+            max_tool_calls: 32,
+            max_memory_bytes: 16 * 1024 * 1024,
+            max_output_bytes: 64 * 1024,
+            max_wall_ms: default_js_max_wall_ms(),
+        }
+    }
+}
+
+/// Request envelope dispatched to a sandboxed JS/WASM executor (`wasm32-clean`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JsExecRequest {
+    pub program_id: String,
+    pub source: String,
+    #[serde(default)]
+    pub input: Value,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub quota: JsExecQuota,
+}
+
+/// Result returned by a host tool callback invoked from inside a sandboxed JS guest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JsToolCallOutcome {
+    pub call_id: String,
+    pub tool: String,
+    pub arguments: Value,
+    pub output: Value,
+    pub is_error: bool,
+    pub result_preview: String,
+}
+
+/// Result returned after executing a sandboxed JS guest program.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JsExecOutcome {
+    pub output: Value,
+    pub output_truncated: bool,
+    pub tool_calls_used: usize,
+    pub fuel_used: u64,
+}
+
+/// Host callback bridge allowing a sandboxed JS guest to invoke permitted tools.
+#[async_trait]
+pub trait JsToolInvoker: Send + Sync {
+    async fn invoke_tool(
+        &self,
+        call_id: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> RuntimeResult<JsToolCallOutcome>;
+}
+
+/// Per-mount counters for the resident JavaScript execution path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JsWarmStats {
+    pub created: u64,
+    pub reused: u64,
+    pub discarded: u64,
+    pub disposed: u64,
+    pub peak_memory_bytes: usize,
+    pub max_memory_bytes: usize,
+}
+
+/// The executor owns all engine state. Each invocation receives a fresh
+/// request-bound bridge and the authenticated principal used for isolation.
+#[async_trait]
+pub trait PreparedJsPlugin: Send + Sync {
+    async fn invoke(
+        &self,
+        kind: &'static str,
+        request: &JsExecRequest,
+        principal: &PrincipalContext,
+        invoker: &dyn JsToolInvoker,
+    ) -> RuntimeResult<JsExecOutcome>;
+
+    async fn dispose(&self);
+    fn stats(&self) -> JsWarmStats;
+}
+
+/// Host-injected sandboxed JS/WASM execution port decoupling `agistack-plugins`
+/// and `agistack-api` from concrete Wasmtime / `agistack-core` PTC dependencies.
+#[async_trait]
+pub trait WasmJsExecutorPort: Send + Sync {
+    /// Optional optimization. Executors returning None retain one-shot source execution.
+    fn prepare_js_plugin(
+        &self,
+        _source: &str,
+        _wrapped_source: &str,
+        _quota: &JsExecQuota,
+        _cache_dir: Option<&std::path::Path>,
+    ) -> RuntimeResult<Option<Arc<dyn PreparedJsPlugin>>> {
+        Ok(None)
+    }
+
+    /// Only invoked for bytes taken from a verified, trusted publisher.
+    /// Executors without a compatible bytecode format use the signed source.
+    fn prepare_signed_js_plugin(
+        &self,
+        source: &str,
+        wrapped_source: &str,
+        quota: &JsExecQuota,
+        _verified: &[u8],
+    ) -> RuntimeResult<Option<Arc<dyn PreparedJsPlugin>>> {
+        self.prepare_js_plugin(source, wrapped_source, quota, None)
+    }
+
+    /// Compiled guests are opt-in. A JS-only host cannot silently activate one.
+    fn compile_wasm_module(
+        &self,
+        _bytes: &[u8],
+        _expected: crate::PluginManifestV2,
+    ) -> RuntimeResult<Arc<dyn crate::ZeroPrivilegePlugin>> {
+        Err(RuntimeError::Other(
+            "compiled wasm plugins are unavailable".into(),
+        ))
+    }
+
+    async fn execute(
+        &self,
+        request: &JsExecRequest,
+        invoker: &dyn JsToolInvoker,
+    ) -> RuntimeResult<JsExecOutcome>;
+
+    fn validate_js_syntax(&self, source: &str) -> RuntimeResult<()>;
+}

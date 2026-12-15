@@ -153,6 +153,16 @@
       "modalities": { "input": ["text"], "output": ["text"] },
       "limit": { "context": 128000, "output": 8192 }
     },
+    "deepseek/deepseek-v4.1-flash-1017": {
+      "id": "deepseek/deepseek-v4.1-flash-1017",
+      "name": "DeepSeek V4.1 Flash",
+      "family": "deepseek-flash",
+      "reasoning": true,
+      "tool_call": true,
+      "structured_output": true,
+      "modalities": { "input": ["text"], "output": ["text"] },
+      "limit": { "context": 1048576, "output": 393216 }
+    },
     "deepseek/deepseek-v4-pro": {
       "id": "deepseek/deepseek-v4-pro",
       "name": "DeepSeek V4 Pro",
@@ -481,6 +491,17 @@
       "env": ["DEEPSEEK_API_KEY"],
       "doc": "https://api-docs.deepseek.com/quick_start/pricing",
       "models": {
+        "deepseek-flash": {
+          "id": "deepseek-flash",
+          "name": "DeepSeek V4.1 Flash",
+          "family": "deepseek-flash",
+          "canonical_model_id": "deepseek/deepseek-v4.1-flash-1017",
+          "reasoning": true,
+          "tool_call": true,
+          "structured_output": true,
+          "limit": { "context": 1048576, "output": 393216 },
+          "modalities": { "input": ["text"], "output": ["text"] }
+        },
         "deepseek-v4-pro": {
           "id": "deepseek-v4-pro",
           "name": "DeepSeek V4 Pro",

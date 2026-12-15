@@ -11,12 +11,41 @@ name = "agistack-host"
 path = "src/main.rs"
 
 [dependencies]
+agistack-bot-acp = { path = "../../plugins/agistack.bot-acp/backend", features = ["in-host"] }
+agistack-bot-agent-bridge = { path = "../../plugins/agistack.bot-agent-bridge/backend", features = ["in-host"] }
+agistack-tools-workspace = { path = "../../plugins/agistack.tools-workspace/backend", features = ["in-host"] }
+agistack-bot = { path = "../../plugins/agistack.bot/backend", features = ["in-host"] }
+agistack-llm-router = { path = "../../plugins/agistack.llm-router/backend", features = ["in-host"] }
+agistack-agent-runtime = { path = "../../plugins/agistack.agent-runtime/backend", features = ["in-host"] }
+agistack-browser-plugin = { path = "../../plugins/agistack.browser/backend", features = ["in-host"] }
+agistack-cua-plugin = { path = "../../plugins/agistack.cua/backend", features = ["in-host"] }
+agistack-lsp-plugin = { path = "../../plugins/agistack.lsp/backend", features = ["in-host"] }
+agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"] }
+agistack-memory-graph-plugin = { path = "../../plugins/agistack.memory-graph/backend", features = ["in-host"] }
+agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", features = ["in-host"] }
+agistack-plugin-tools = { path = "../../plugins/agistack.plugin-tools/backend", features = ["in-host"] }
+agistack-ptc-wasm-plugin = { path = "../../plugins/agistack.ptc-wasm/backend", features = ["in-host"] }
+agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", features = ["in-host"] }
+agistack-subagent-team-plugin = { path = "../../plugins/agistack.subagent-team/backend", features = ["in-host"] }
+agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", features = ["in-host"] }
+agistack-workspace-policy = { path = "../../crates/workspace-policy" }
+agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", features = ["in-host"] }
+agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", features = ["in-host"] }
+agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/contracts" }
+agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend", features = ["in-host"] }
+agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts", features = ["in-host"] }
+agistack-agent-runtime-contracts = { path = "../../plugins/agistack.agent-runtime/contracts", features = ["in-host"] }
+sha2.workspace = true
 agistack-api = { path = "../../crates/api" }
+agistack-contracts = { path = "../../crates/contracts", features = ["core-conversions"] }
 agistack-core = { path = "../../crates/core" }
+agistack-orchestration-contracts = { path = "../../plugins/agistack.orchestration/contracts", features = ["services"] }
+agistack-plan-todo-contracts = { path = "../../plugins/agistack.plan-todo/contracts" }
+agistack-workflows-contracts = { path = "../../plugins/agistack.workflows/contracts", features = ["services"] }
 agistack-harness = { path = "../../crates/harness" }
+agistack-net-guard = { path = "../../crates/net-guard" }
 agistack-llm = { path = "../../crates/llm" }
-agistack-lsp = { path = "../../crates/lsp" }
-agistack-mcp = { path = "../../crates/mcp" }
+agistack-observability = { path = "../../plugins/agistack.observability/backend", features = ["in-host"] }
 agistack-plugins = { path = "../../crates/plugins" }
 agistack-ptc-wasm = { path = "../../crates/ptc-wasm" }
 agistack-runtime = { path = "../../crates/runtime" }
@@ -25,6 +54,7 @@ agistack-sandbox-local = { path = "../../crates/sandbox-local" }
 agistack-schedule = { path = "../../crates/schedule" }
 agistack-storage-graph = { path = "../../crates/storage-graph" }
 agistack-storage-pg = { path = "../../crates/storage-pg" }
+agistack-storage-s3 = { path = "../../crates/storage-s3" }
 agistack-storage-sqlite = { path = "../../crates/storage-sqlite" }
 agistack-tools-builtin = { path = "../../crates/tools-builtin" }
 agistack-vault-auth = { path = "../../crates/vault-auth" }
@@ -33,9 +63,24 @@ axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 chrono = "0.4"
 futures.workspace = true
+jsonschema = { version = "0.33", default-features = false }
+tempfile = "3"
+toml = "0.9"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+agistack-bot-protocol = { path = "../../crates/bot-protocol" }
+agistack-bot-contracts = { path = "../../plugins/agistack.bot/contracts", features = ["in-host"] }
+agistack-mcp = { path = "../../crates/mcp" }
+agistack-bot-bridge = { path = "../../crates/bot-bridge" }
+agistack-llm-router-contracts = { path = "../../plugins/agistack.llm-router/contracts", features = ["in-host"] }
+agistack-tools-workspace = { path = "../../plugins/agistack.tools-workspace/backend", features = ["test-support"] }

@@ -20,6 +20,63 @@ importers:
 
   apps/web:
     dependencies:
+      '@agistack/agent-runtime-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.agent-runtime/ui
+      '@agistack/bot-contracts':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.bot/contracts
+      '@agistack/bot-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.bot/ui
+      '@agistack/deliverables-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.deliverables/ui
+      '@agistack/dev-workspace-contracts':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.dev-workspace/contracts
+      '@agistack/dev-workspace-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.dev-workspace/ui
+      '@agistack/llm-router-contracts':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.llm-router/contracts
+      '@agistack/llm-router-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.llm-router/ui
+      '@agistack/mcp-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.mcp/ui
+      '@agistack/memory-graph-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.memory-graph/ui
+      '@agistack/observability-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.observability/ui
+      '@agistack/orchestration-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.orchestration/ui
+      '@agistack/plan-todo-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.plan-todo/ui
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../packages/plugin-contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-ui-sdk
+      '@agistack/skills-rules-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.skills-rules/ui
+      '@agistack/subagent-team-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.subagent-team/ui
+      '@agistack/ui-primitives':
+        specifier: workspace:*
+        version: link:../../packages/ui-primitives
+      '@agistack/workflows-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.workflows/ui
       lucide-react:
         specifier: ^0.511.0
         version: 0.511.0(react@19.3.1)
@@ -33,6 +90,114 @@ importers:
         specifier: ^5.0.5
         version: 5.1.0(@types/react@19.3.3)(react@19.3.1)
     devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../packages/plugin-bundler
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/node':
+        specifier: ^22.15.2
+        version: 22.20.7
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      '@vitejs/plugin-react':
+        specifier: ^4.5.0
+        version: 4.7.0(vite@6.4.6(@types/node@22.20.7))
+      fake-indexeddb:
+        specifier: ^6.2.9
+        version: 6.2.9
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      playwright-core:
+        specifier: ^1.66.0
+        version: 1.66.0
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  packages/plugin-bundler:
+    dependencies:
+      color-name:
+        specifier: ^2.0.0
+        version: 2.1.1
+      postcss:
+        specifier: ^8.5.0
+        version: 8.5.34
+      postcss-value-parser:
+        specifier: ^4.2.0
+        version: 4.2.0
+    devDependencies:
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+
+  packages/plugin-contracts: {}
+
+  packages/plugin-sdk:
+    dependencies:
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../plugin-contracts
+      esbuild:
+        specifier: ^0.25.12
+        version: 0.25.12
+      smol-toml:
+        specifier: ^1.5.0
+        version: 1.9.1
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.2
+        version: 22.20.7
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  packages/plugin-testkit:
+    dependencies:
+      '@agistack/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../plugin-ui-sdk
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.2
+        version: 22.20.7
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  packages/plugin-ui-sdk:
+    dependencies:
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../plugin-contracts
+    devDependencies:
       '@testing-library/jest-dom':
         specifier: ^6.6.3
         version: 6.9.1
@@ -45,12 +210,766 @@ importers:
       '@types/react-dom':
         specifier: ^19.1.2
         version: 19.3.0(@types/react@19.3.3)
-      '@vitejs/plugin-react':
-        specifier: ^4.5.0
-        version: 4.7.0(vite@6.4.6(@types/node@22.20.7))
       jsdom:
         specifier: ^26.1.0
         version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  packages/ui-primitives:
+    dependencies:
+      katex:
+        specifier: 0.16.47
+        version: 0.16.47
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  plugins/agistack.agent-runtime/ui:
+    dependencies:
+      '@agistack/dev-workspace-contracts':
+        specifier: workspace:*
+        version: link:../../agistack.dev-workspace/contracts
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      '@agistack/skills-rules-contracts':
+        specifier: workspace:*
+        version: link:../../agistack.skills-rules/contracts
+      '@agistack/ui-primitives':
+        specifier: workspace:*
+        version: link:../../../packages/ui-primitives
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+      zustand:
+        specifier: ^5.0.5
+        version: 5.1.0(@types/react@19.3.3)(react@19.3.1)
+
+  plugins/agistack.bot/contracts:
+    dependencies:
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-contracts
+
+  plugins/agistack.bot/ui:
+    dependencies:
+      '@agistack/bot-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      '@agistack/ui-primitives':
+        specifier: workspace:*
+        version: link:../../../packages/ui-primitives
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  plugins/agistack.deliverables/contracts: {}
+
+  plugins/agistack.deliverables/ui:
+    dependencies:
+      '@agistack/deliverables-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agistack/dev-workspace-contracts':
+        specifier: workspace:*
+        version: link:../../agistack.dev-workspace/contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      '@agistack/ui-primitives':
+        specifier: workspace:*
+        version: link:../../../packages/ui-primitives
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  plugins/agistack.dev-workspace/contracts: {}
+
+  plugins/agistack.dev-workspace/ui:
+    dependencies:
+      '@agistack/dev-workspace-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agistack/mcp-contracts':
+        specifier: workspace:*
+        version: link:../../agistack.mcp/contracts
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      '@agistack/ui-primitives':
+        specifier: workspace:*
+        version: link:../../../packages/ui-primitives
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+      zustand:
+        specifier: ^5.0.5
+        version: 5.1.0(@types/react@19.3.3)(react@19.3.1)
+
+  plugins/agistack.llm-router/contracts: {}
+
+  plugins/agistack.llm-router/ui:
+    dependencies:
+      '@agistack/llm-router-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+      zustand:
+        specifier: ^5.0.5
+        version: 5.1.0(@types/react@19.3.3)(react@19.3.1)
+
+  plugins/agistack.mcp/contracts: {}
+
+  plugins/agistack.mcp/ui:
+    dependencies:
+      '@agistack/mcp-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  plugins/agistack.memory-graph/contracts: {}
+
+  plugins/agistack.memory-graph/ui:
+    dependencies:
+      '@agistack/memory-graph-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  plugins/agistack.observability/contracts: {}
+
+  plugins/agistack.observability/ui:
+    dependencies:
+      '@agistack/observability-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      '@agistack/ui-primitives':
+        specifier: workspace:*
+        version: link:../../../packages/ui-primitives
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  plugins/agistack.orchestration/contracts: {}
+
+  plugins/agistack.orchestration/ui:
+    dependencies:
+      '@agistack/orchestration-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  plugins/agistack.plan-todo/contracts: {}
+
+  plugins/agistack.plan-todo/ui:
+    dependencies:
+      '@agistack/plan-todo-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      '@agistack/ui-primitives':
+        specifier: workspace:*
+        version: link:../../../packages/ui-primitives
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  plugins/agistack.skills-rules/contracts: {}
+
+  plugins/agistack.skills-rules/ui:
+    dependencies:
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      '@agistack/skills-rules-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  plugins/agistack.subagent-team/ui:
+    dependencies:
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+
+  plugins/agistack.workflows/contracts: {}
+
+  plugins/agistack.workflows/ui:
+    dependencies:
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      '@agistack/workflows-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
@@ -688,6 +1607,14 @@ packages:
   clone-response@1.0.3:
     resolution: {integrity: sha512-ROoL94jJH2dUVML2Y/5PEDNaSHgeOdSDicUyS7izcF63G6sTc/FTjLub4b8Il9S8S0beOfYt0TaA5qvFK+w0wA==}
 
+  color-name@2.1.1:
+    resolution: {integrity: sha512-p2FdgwVx1a9yWBHP2wI0VgShkDpgN4kZISkxdNipGBJWpa5G6b04OINlVWCyJj0JmfvcPrgqt95E9k8yvaOJFg==}
+    engines: {node: '>=12.20'}
+
+  commander@8.3.0:
+    resolution: {integrity: sha512-OkTL9umf+He2DZkUq8f8J9of7yL6RJKI24dVITBmNfZBmri9zYZQrKkuXiKhyfPSu8tUhnVBB1iKXevvnlR4Ww==}
+    engines: {node: '>= 12'}
+
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
 
@@ -808,6 +1735,10 @@ packages:
     engines: {node: '>= 10.17.0'}
     hasBin: true
 
+  fake-indexeddb@6.2.9:
+    resolution: {integrity: sha512-riYRHgdGy2MzV5yqahreP5RmPUFNSQqQvJo1NfJri+p3OjBE9x1wF4xx1Ibvr47AZEjHOsBUVSLl5ihaGkmEWg==}
+    engines: {node: '>=18'}
+
   fd-slicer@1.1.0:
     resolution: {integrity: sha512-cE1qsB/VwyQozZ+q1dGxR8LBYNZeofhEdUNGSMbQD3Gw2lAzX9Zb3uIU6Ebc/Fmyjo9AWWfnn0AUCHqtevs/8g==}
 
@@ -923,6 +1854,10 @@ packages:
   jsonfile@4.0.0:
     resolution: {integrity: sha512-m6F1R3z8jjlf2imQHS2Qez5sjKWQzbuuhuJ/FKYFRZvPE3PuHcSMVZzfsLhGVOkfd20obL5SWEBew5ShlquNxg==}
 
+  katex@0.16.47:
+    resolution: {integrity: sha512-Eeo8Ys1doU1z+x8AZsPpQu+p/QcZBI5PeOo7QGQdy2x2m0MU/hYagBbGOmXwr5KVbEfVuWv9LpnQWeehogurjg==}
+    hasBin: true
+
   keyv@4.5.4:
     resolution: {integrity: sha512-oxVHkHR/EJf2CNXnWxRLW6mg7JyCCUcG0DtEGmL2ctUo1PNTin1PUil+r/+4r5MpVgC/fn1kjsx7mjSujKqIpw==}
 
@@ -1017,6 +1952,14 @@ packages:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
 
+  playwright-core@1.66.0:
+    resolution: {integrity: sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA==}
+    engines: {node: '>=20'}
+    hasBin: true
+
+  postcss-value-parser@4.2.0:
+    resolution: {integrity: sha512-1NNCs6uurfkVbeXG4S8JFT9t19m45ICnif8zWLd5oPSZ50QnwMfK+H3jv408d4jw/7Bttv5axS5IiHoLaVNHeQ==}
+
   postcss@8.5.34:
     resolution: {integrity: sha512-P1Qzj0XXZjMda74C7qiVnBG90UKNbyNUAOeQRBW8X63RsIMV57gevRqjnkELdwtZ/S2/uQFksJhmwuN8xShLPw==}
     engines: {node: ^10 || ^12 || >=14}
@@ -1106,6 +2049,10 @@ packages:
 
   siginfo@2.0.0:
     resolution: {integrity: sha512-ybx0WO1/8bSBLEWXZvEd7gMW3Sn3JFlW3TvX1nREbDLRNQNaeNN8WK0meBwPdAaOI7TtRRRJn/Es1zhrrCHu7g==}
+
+  smol-toml@1.9.1:
+    resolution: {integrity: sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ==}
+    engines: {node: '>= 18'}
 
   source-map-js@1.3.0:
     resolution: {integrity: sha512-pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q==}
@@ -1890,6 +2837,10 @@ snapshots:
     dependencies:
       mimic-response: 1.0.1
 
+  color-name@2.1.1: {}
+
+  commander@8.3.0: {}
+
   convert-source-map@2.0.0: {}
 
   css.escape@1.5.1: {}
@@ -2021,6 +2972,8 @@ snapshots:
       '@types/yauzl': 2.10.3
     transitivePeerDependencies:
       - supports-color
+
+  fake-indexeddb@6.2.9: {}
 
   fd-slicer@1.1.0:
     dependencies:
@@ -2162,6 +3115,10 @@ snapshots:
     optionalDependencies:
       graceful-fs: 4.2.12
 
+  katex@0.16.47:
+    dependencies:
+      commander: 8.3.0
+
   keyv@4.5.4:
     dependencies:
       json-buffer: 3.0.1
@@ -2229,6 +3186,10 @@ snapshots:
   picocolors@1.1.1: {}
 
   picomatch@4.0.7: {}
+
+  playwright-core@1.66.0: {}
+
+  postcss-value-parser@4.2.0: {}
 
   postcss@8.5.34:
     dependencies:
@@ -2341,6 +3302,8 @@ snapshots:
     optional: true
 
   siginfo@2.0.0: {}
+
+  smol-toml@1.9.1: {}
 
   source-map-js@1.3.0: {}
 

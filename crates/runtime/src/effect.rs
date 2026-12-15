@@ -31,6 +31,7 @@ pub enum EffectState {
 }
 
 enum Disposer {
+    Registration(Arc<dyn Fn() + Send + Sync>),
     Sync(SyncDisposer),
     Async(AsyncDisposer),
 }
@@ -136,6 +137,55 @@ impl std::fmt::Debug for EffectStack {
 }
 
 impl EffectStack {
+    pub(crate) fn same_stack(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Only registry-owned, repeatable removals can run on a private draft.
+    /// Plugin cleanup stays on the live stack until publication succeeds.
+    pub(crate) fn push_registration(&self, remove: impl Fn() + Send + Sync + 'static) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.state != EffectState::Active {
+            drop(inner);
+            remove();
+            return;
+        }
+        let id = inner.next_id;
+        inner.next_id = id.saturating_add(1);
+        inner.entries.push(DisposerEntry {
+            id,
+            disposer: Disposer::Registration(Arc::new(remove)),
+        });
+    }
+
+    pub(crate) fn detach_registrations(&self) {
+        let removals: Vec<_> = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .iter()
+            .rev()
+            .filter_map(|entry| match &entry.disposer {
+                Disposer::Registration(remove) => Some(Arc::clone(remove)),
+                _ => None,
+            })
+            .collect();
+        for remove in removals {
+            remove();
+        }
+    }
+
+    /// This stack's registry tables were discarded. Never replay its
+    /// removals against a later registration of the same row.
+    pub(crate) fn forget_registrations(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .retain(|entry| !matches!(entry.disposer, Disposer::Registration(_)));
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -285,6 +335,7 @@ impl EffectStack {
 
         for entry in items.into_iter().rev() {
             match entry.disposer {
+                Disposer::Registration(remove) => remove(),
                 Disposer::Sync(f) => f(),
                 Disposer::Async(f) => f().await,
             }
@@ -301,6 +352,58 @@ impl EffectStack {
         for tx in waiters {
             let _ = tx.send(());
         }
+    }
+
+    /// Synchronously unwind all registered disposers in strict LIFO order when the stack
+    /// contains exclusively synchronous disposers (e.g. `HostEventBus::subscribe` handles).
+    ///
+    /// Returns `true` if the stack is now `Disposed` (either synchronously unwound here or
+    /// already disposed). Returns `false` if async disposal is already in flight or if any
+    /// registered disposer is asynchronous (in which case the caller should fall back to
+    /// [`Self::dispose`], preserving strict LIFO ordering across sync and async disposers).
+    pub fn dispose_sync(&self) -> bool {
+        let items = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            match guard.state {
+                EffectState::Disposed => return true,
+                EffectState::Disposing => return false,
+                EffectState::Active => {
+                    if guard
+                        .entries
+                        .iter()
+                        .any(|e| matches!(e.disposer, Disposer::Async(_)))
+                    {
+                        return false;
+                    }
+                    guard.state = EffectState::Disposing;
+                    std::mem::take(&mut guard.entries)
+                }
+            }
+        };
+
+        for entry in items.into_iter().rev() {
+            match entry.disposer {
+                Disposer::Registration(remove) => remove(),
+                Disposer::Sync(f) => f(),
+                Disposer::Async(_) => unreachable!("checked before synchronous disposal"),
+            }
+        }
+
+        let waiters = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.state = EffectState::Disposed;
+            std::mem::take(&mut guard.waiters)
+        };
+        for tx in waiters {
+            let _ = tx.send(());
+        }
+        true
     }
 }
 
@@ -406,5 +509,35 @@ mod tests {
             futures::join!(first, second);
         });
         assert!(stack.is_disposed());
+    }
+
+    #[test]
+    fn dispose_sync_unwinds_sync_disposers_in_lifo_and_defers_async() {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let sync_stack = EffectStack::new();
+        {
+            let o = Arc::clone(&order);
+            sync_stack.push_sync(move || o.lock().unwrap().push("first"));
+        }
+        {
+            let o = Arc::clone(&order);
+            sync_stack.push_sync(move || o.lock().unwrap().push("second"));
+        }
+        assert!(sync_stack.dispose_sync());
+        assert!(sync_stack.is_disposed());
+        assert!(sync_stack.dispose_sync());
+        assert_eq!(*order.lock().unwrap(), vec!["second", "first"]);
+
+        let mixed = EffectStack::new();
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_c = Arc::clone(&ran);
+        mixed.push_sync(move || ran_c.store(true, Ordering::SeqCst));
+        mixed.push_async(|| async {});
+        assert!(!mixed.dispose_sync());
+        assert_eq!(mixed.state(), EffectState::Active);
+        assert!(!ran.load(Ordering::SeqCst));
+        futures::executor::block_on(mixed.dispose());
+        assert!(mixed.is_disposed());
+        assert!(ran.load(Ordering::SeqCst));
     }
 }

@@ -1,0 +1,258 @@
+schema_version = "2.0"
+id = "agistack.llm-router"
+name = "LLM Providers & Models.dev Catalog"
+version = "0.2.0"
+description = "Configure any models.dev provider with just an API key, plus Ollama, custom gateways, and Agent-First AutoBroker."
+category = "models"
+keywords = []
+listed_by_default = true
+dependencies = []
+provides = ["capability:llm"]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[permissions]
+required = [
+    "event:publish:llm.model.rebound",
+    "llm:bind",
+    "llm:use",
+    "route:register:/status",
+    "route:register:/test",
+    "route:register:/catalog",
+    "route:register:/catalog/providers/{provider_id}",
+    "route:register:/catalog/models",
+    "route:register:/catalog/refresh",
+    "route:register:/configure",
+    "route:register:/providers/{provider_id}/key",
+    "secret:self",
+    "storage:kv:self",
+    "route:register:/network-policy",
+    "route:register:/network-policy/check",
+    "event:handle:llm.bot.generate",
+    "event:handle:llm.bot.models",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.llm-router:read"
+description = "Inspect active LLM configuration and models.dev catalog"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+    "viewer",
+]
+
+[[permissions.declares]]
+id = "agistack.llm-router:configure"
+description = "Test LLM connectivity, refresh catalog, and update provider API keys"
+default_roles = [
+    "owner",
+    "admin",
+]
+
+[[permissions.declares]]
+id = "agistack.llm-router:generate"
+description = "Use configured models for Bot decisions"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+]
+
+[events]
+metadata_only_topics = [
+    "llm.*",
+    "tools.*",
+]
+subscribes = []
+intercepts = []
+
+[[events.publishes]]
+client_visible = false
+topic = "llm.model.rebound"
+description = "Published whenever active LLM provider/model is hot-reloaded"
+
+[[events.handles]]
+topic = "llm.bot.generate"
+description = "Handle authorized Bot requests"
+
+[[events.handles]]
+topic = "llm.bot.models"
+description = "Handle authorized Bot requests"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/status"
+auth = "required"
+permission = "agistack.llm-router:read"
+description = "Inspect active LLM provider, model capabilities, and configured keys"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/test"
+auth = "required"
+permission = "agistack.llm-router:configure"
+description = "Test LLM provider connectivity, auth, and latency"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/catalog"
+auth = "required"
+permission = "agistack.llm-router:read"
+description = "List models.dev providers with logos, env vars, and key status"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/catalog/providers/{provider_id}"
+auth = "required"
+permission = "agistack.llm-router:read"
+description = "List models, pricing, limits, and modalities for a provider"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/catalog/models"
+auth = "required"
+permission = "agistack.llm-router:read"
+description = "Search provider-agnostic canonical models across all providers"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/catalog/refresh"
+auth = "required"
+permission = "agistack.llm-router:configure"
+description = "Fetch and cache latest provider/model metadata from models.dev"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/configure"
+auth = "required"
+permission = "agistack.llm-router:configure"
+description = "Configure and activate any models.dev provider with just an API key"
+
+[[routes]]
+response_mode = "unary"
+method = "DELETE"
+path = "/providers/{provider_id}/key"
+auth = "required"
+permission = "agistack.llm-router:configure"
+description = "Remove a provider API key from the encrypted credential vault"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/network-policy"
+auth = "required"
+permission = "agistack.llm-router:read"
+description = "Inspect model network policy"
+
+[[routes]]
+response_mode = "unary"
+method = "PUT"
+path = "/network-policy"
+auth = "required"
+permission = "agistack.llm-router:configure"
+description = "Grant or revoke a saved model endpoint's synthetic DNS permission"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/network-policy/check"
+auth = "required"
+permission = "agistack.llm-router:configure"
+description = "Diagnose a saved model endpoint"
+
+[settings]
+scope = "tenant"
+category = "models"
+secret_fields = ["api_key"]
+
+[settings.schema]
+type = "object"
+
+[settings.schema.properties.api_key]
+title = "API Key"
+type = "string"
+
+[settings.schema.properties.auto_sync_catalog]
+title = "Auto-sync models.dev Catalog"
+type = "boolean"
+
+[settings.schema.properties.base_url]
+title = "Base URL (Optional)"
+type = "string"
+
+[settings.schema.properties.catalog_url]
+title = "Models.dev Catalog URL"
+type = "string"
+
+[settings.schema.properties.model]
+title = "Model Name (Optional)"
+type = "string"
+
+[settings.schema.properties.provider]
+minLength = 1
+title = "Provider"
+type = "string"
+
+[settings.defaults]
+api_key = ""
+auto_sync_catalog = true
+base_url = ""
+catalog_url = "https://models.dev"
+model = "echo"
+provider = "local"
+
+[settings.ui_schema.api_key]
+label = "API Key"
+widget = "password"
+
+[settings.ui_schema.auto_sync_catalog]
+label = "Auto-sync models.dev Metadata"
+
+[settings.ui_schema.base_url]
+label = "Custom Base URL (Optional)"
+
+[settings.ui_schema.catalog_url]
+label = "Models.dev Data Source URL"
+
+[settings.ui_schema.model]
+label = "Model (Auto-selected from models.dev if empty)"
+
+[settings.ui_schema.provider]
+label = "Provider"
+
+[ui]
+views = []
+slots = []
+commands = []
+external_imports = []
+
+[ui.settings_view]
+id = "models-config"
+title = "Models & Providers"
+description = "Browse models.dev providers and models, and connect with just an API key."
+icon = "cpu"
+nav_group = "settings"
+order = 10
+chrome = "standard"
+renderer = "client_module"
+
+[assets]

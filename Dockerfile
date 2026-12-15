@@ -4,20 +4,29 @@ FROM node:22-slim AS web-builder
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
 COPY pnpm-workspace.yaml pnpm-lock.yaml ./
-COPY apps/web/package.json apps/web/package.json
-COPY apps/desktop/package.json apps/desktop/package.json
+# Preserve workspace-relative paths for optional UI, QuickJS and contract packages.
+RUN --mount=type=bind,target=/source \
+    cd /source && find apps/web apps/desktop packages plugins -name package.json \
+        -exec cp --parents -t /app/ '{}' +
 RUN ELECTRON_SKIP_BINARY_DOWNLOAD=1 pnpm install --frozen-lockfile
 COPY apps/web apps/web
+COPY packages packages
+COPY plugins plugins
 RUN pnpm --filter @agistack/web build
 
-FROM rust:1.85-bookworm AS rust-builder
+FROM rust:1.96-bookworm AS rust-builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY apps/host apps/host
 COPY apps/execd apps/execd
+COPY apps/browser-mcp apps/browser-mcp
+COPY apps/cua-mcp apps/cua-mcp
+COPY tests tests
+COPY plugins plugins
+COPY schemas schemas
 COPY profiles profiles
-RUN cargo build --release -p agistack-host -p agistack-execd
+RUN cargo build --locked --release -p agistack-host -p agistack-execd
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates bubblewrap git curl \

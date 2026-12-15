@@ -3,62 +3,49 @@
 //! full workbench state persistence), live LLM / Ollama / custom endpoint
 //! resolution (with encrypted vault persistence), and optional seams (LSP, Neo4j).
 
-use std::sync::Arc;
-
-use agistack_core::agent::loop_driver::SurfaceModelPort;
-use agistack_core::agent::session::EpochHeader;
-use agistack_core::ports::{CoreError, CoreResult, EmbeddingPort, GraphStore};
+use agistack_core::ports::{CoreError, CoreResult};
+use agistack_deliverables_contracts::DeliverableDto;
 use agistack_harness::{
-    AttachmentMeta, AttachmentStorePort, AuditEntry, AuditLogService, AuditPersistencePort,
-    DeliverableItem, ExecutionMode, ManagedSchedule, PersistedPlanState, PlanDocument, PlanStatus,
-    RuntimeProfileConfig, SchedulePersistencePort, SessionGoal, StatePersistencePort, TodoItem,
-    WorkflowDefinition, WorkflowRunResult,
+    session_durable_inbox_prefix, AttachmentMeta, AttachmentStorePort, AuditEntry,
+    AuditPersistencePort, DurableInboxEntry, DurableInboxPort, RuntimeProfileConfig,
+    StatePersistencePort, DURABLE_INBOX_KEY_PREFIX,
 };
-use agistack_llm::{
-    build_surface_model_with_media, find_env_key_for_provider, AutoBroker, HttpEmbeddingClient,
-    ImageBlobResolver, LlmProviderConfig, LocalHashEmbedder, ModelTarget, ModelTargetMeta,
-    ModelsDevCatalog, ModelsDevModel,
+use agistack_llm::ImageBlobResolver;
+use agistack_orchestration_contracts::{ManagedSchedule, SchedulePersistencePort, SessionGoal};
+use agistack_plan_todo_contracts::{
+    ExecutionMode, PersistedPlanState, PlanDocument, PlanStatus, TodoItem,
 };
 use agistack_schedule::ScheduleSpec;
-use agistack_storage_graph::Neo4jGraphStore;
 use agistack_storage_sqlite::{
     SqliteAttachmentStore, SqliteScheduleStore, SqliteStateStore, StoredAttachment, StoredAuditRow,
     StoredDeliverableRow, StoredGoalRow, StoredPlanRow, StoredScheduleRow, StoredWorkflowRow,
     StoredWorkflowRunRow,
 };
-use agistack_vault_auth::ApplicationCredentialVault;
+use agistack_workflows_contracts::{WorkflowDefinition, WorkflowRunResult};
 use base64::Engine;
 
 use crate::cli::HostProfile;
-use crate::mock_model::LocalEchoModel;
+pub use crate::wiring_llm::*;
 
 const CLOUD_PROFILE_YAML: &str = include_str!("../../../profiles/cloud.yaml");
 const DESKTOP_PROFILE_YAML: &str = include_str!("../../../profiles/desktop.yaml");
 const HEADLESS_PROFILE_YAML: &str = include_str!("../../../profiles/headless.yaml");
 
-pub type ModelSelection = (String, String, Arc<dyn SurfaceModelPort>, bool);
-
-pub fn load_runtime_profile(profile: HostProfile) -> RuntimeProfileConfig {
+pub fn load_runtime_profile(profile: HostProfile) -> Result<RuntimeProfileConfig, String> {
     let raw = match profile {
         HostProfile::Cloud => CLOUD_PROFILE_YAML,
         HostProfile::Desktop => DESKTOP_PROFILE_YAML,
         HostProfile::Headless | HostProfile::Acp => HEADLESS_PROFILE_YAML,
     };
-    RuntimeProfileConfig::from_yaml_str(raw).unwrap_or_else(|err| {
-        tracing::warn!(error = %err, "failed to parse embedded runtime profile; using defaults");
-        RuntimeProfileConfig {
-            profile: profile.as_str().into(),
-            plugins: Vec::new(),
-            host: Default::default(),
-            storage: Default::default(),
-            sandbox: Default::default(),
-            auth: Default::default(),
-            harness: Default::default(),
-        }
+    RuntimeProfileConfig::from_yaml_str(raw).map_err(|err| {
+        format!(
+            "invalid embedded runtime profile '{}': {err}",
+            profile.as_str()
+        )
     })
 }
 
-/// Bridges `SqliteScheduleStore` into `agistack_harness::SchedulePersistencePort`.
+/// Bridges `SqliteScheduleStore` into `agistack_orchestration_contracts::SchedulePersistencePort`.
 pub struct SqliteScheduleAdapter(pub SqliteScheduleStore);
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -200,8 +187,8 @@ impl ImageBlobResolver for SqliteAttachmentAdapter {
 /// so Plans, Todos, Deliverables, Goals, and Workflows survive restarts cleanly.
 pub struct SqliteStateAdapter(pub SqliteStateStore);
 
-impl StatePersistencePort for SqliteStateAdapter {
-    fn save_plan_state(&self, state: &PersistedPlanState) -> CoreResult<()> {
+impl SqliteStateAdapter {
+    fn plan_row(state: &PersistedPlanState) -> StoredPlanRow {
         let (version, title, content_markdown, status) = match &state.plan {
             Some(doc) => (
                 doc.version,
@@ -211,7 +198,7 @@ impl StatePersistencePort for SqliteStateAdapter {
             ),
             None => (0, None, None, None),
         };
-        self.0.save_plan(&StoredPlanRow {
+        StoredPlanRow {
             session_id: state.session_id.clone(),
             mode: state.mode.as_str().to_string(),
             version,
@@ -219,7 +206,38 @@ impl StatePersistencePort for SqliteStateAdapter {
             content_markdown,
             status,
             updated_at_ms: state.updated_at_ms,
-        })
+        }
+    }
+
+    fn deliverable_row(item: &DeliverableDto) -> StoredDeliverableRow {
+        StoredDeliverableRow {
+            id: item.id.clone(),
+            session_id: item.session_id.clone(),
+            title: item.title.clone(),
+            kind: item.kind.clone(),
+            content: item.content.clone(),
+            path: item.path.clone(),
+            created_at_ms: item.created_at_ms,
+        }
+    }
+}
+
+impl StatePersistencePort for SqliteStateAdapter {
+    fn save_plan_state(&self, state: &PersistedPlanState) -> CoreResult<()> {
+        self.0.save_plan(&Self::plan_row(state))
+    }
+
+    fn save_plan_state_for_tenant(
+        &self,
+        state: &PersistedPlanState,
+        expected_tenant: &str,
+    ) -> CoreResult<bool> {
+        self.0
+            .save_plan_for_tenant(&Self::plan_row(state), expected_tenant)
+    }
+
+    fn delete_plan_state(&self, session_id: &str) -> CoreResult<()> {
+        self.0.delete_plan(session_id)
     }
 
     fn load_plan_states(&self) -> CoreResult<Vec<PersistedPlanState>> {
@@ -263,6 +281,26 @@ impl StatePersistencePort for SqliteStateAdapter {
             .save_todos(session_id, &json, chrono::Utc::now().timestamp_millis())
     }
 
+    fn save_todos_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        items: &[TodoItem],
+    ) -> CoreResult<bool> {
+        let json = serde_json::to_string(items)
+            .map_err(|e| CoreError::Storage(format!("serialize todos: {e}")))?;
+        self.0.save_todos_for_tenant(
+            session_id,
+            expected_tenant,
+            &json,
+            chrono::Utc::now().timestamp_millis(),
+        )
+    }
+
+    fn delete_todos(&self, session_id: &str) -> CoreResult<()> {
+        self.0.delete_todos(session_id)
+    }
+
     fn load_todos(&self) -> CoreResult<Vec<(String, Vec<TodoItem>)>> {
         let rows = self.0.load_todos()?;
         let mut out = Vec::with_capacity(rows.len());
@@ -274,24 +312,29 @@ impl StatePersistencePort for SqliteStateAdapter {
         Ok(out)
     }
 
-    fn save_deliverable(&self, item: &DeliverableItem) -> CoreResult<()> {
-        self.0.insert_deliverable(&StoredDeliverableRow {
-            id: item.id.clone(),
-            session_id: item.session_id.clone(),
-            title: item.title.clone(),
-            kind: item.kind.clone(),
-            content: item.content.clone(),
-            path: item.path.clone(),
-            created_at_ms: item.created_at_ms,
-        })
+    fn save_deliverable(&self, item: &DeliverableDto) -> CoreResult<()> {
+        self.0.insert_deliverable(&Self::deliverable_row(item))
     }
 
-    fn load_deliverables(&self) -> CoreResult<Vec<DeliverableItem>> {
+    fn save_deliverable_for_tenant(
+        &self,
+        item: &DeliverableDto,
+        expected_tenant: &str,
+    ) -> CoreResult<bool> {
+        self.0
+            .insert_deliverable_for_tenant(&Self::deliverable_row(item), expected_tenant)
+    }
+
+    fn delete_deliverables(&self, session_id: &str) -> CoreResult<()> {
+        self.0.delete_deliverables(session_id)
+    }
+
+    fn load_deliverables(&self) -> CoreResult<Vec<DeliverableDto>> {
         Ok(self
             .0
             .load_deliverables()?
             .into_iter()
-            .map(|r| DeliverableItem {
+            .map(|r| DeliverableDto {
                 id: r.id,
                 session_id: r.session_id,
                 title: r.title,
@@ -312,6 +355,25 @@ impl StatePersistencePort for SqliteStateAdapter {
             criteria_json,
             updated_at_ms: goal.updated_at_ms,
         })
+    }
+
+    fn save_goal_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        goal: &SessionGoal,
+    ) -> CoreResult<bool> {
+        let criteria_json = serde_json::to_string(&goal.acceptance_criteria)
+            .map_err(|e| CoreError::Storage(format!("serialize goal criteria: {e}")))?;
+        self.0.save_goal_for_tenant(
+            &StoredGoalRow {
+                session_id: session_id.to_string(),
+                title: goal.title.clone(),
+                criteria_json,
+                updated_at_ms: goal.updated_at_ms,
+            },
+            expected_tenant,
+        )
     }
 
     fn delete_goal(&self, session_id: &str) -> CoreResult<()> {
@@ -395,364 +457,6 @@ impl StatePersistencePort for SqliteStateAdapter {
     }
 }
 
-pub const PRIORITY_PROVIDERS: &[&str] = &[
-    "anthropic",
-    "openai",
-    "deepseek",
-    "google",
-    "openrouter",
-    "moonshotai",
-    "zhipuai",
-    "alibaba",
-    "minimax",
-    "groq",
-    "xai",
-    "mistral",
-    "togetherai",
-    "fireworks-ai",
-    "siliconflow",
-    "cerebras",
-    "deepinfra",
-    "perplexity",
-    "cohere",
-    "volcengine",
-];
-
-pub fn vault_key_for_provider(provider_id: &str) -> String {
-    let canonical = ModelsDevCatalog::canonical_provider_id(provider_id);
-    format!("provider:{canonical}:api_key")
-}
-
-/// Resolve a provider's API key from encrypted `ApplicationCredentialVault` first,
-/// falling back to any environment variable declared in the provider's `models.dev` `env` list.
-/// Returns `(api_key, key_source, matched_env_var)` where `key_source` is `"vault"` or `"env"`.
-pub fn resolve_provider_api_key(
-    provider_id: &str,
-    catalog: &ModelsDevCatalog,
-    vault: Option<&ApplicationCredentialVault>,
-) -> Option<(String, &'static str, Option<String>)> {
-    let canonical = ModelsDevCatalog::canonical_provider_id(provider_id);
-    if let Some(v) = vault {
-        if let Ok(Some(key)) = v.get(&format!("provider:{canonical}:api_key")) {
-            if !key.trim().is_empty() {
-                return Some((key, "vault", None));
-            }
-        }
-        // Backwards compatibility with pre-models.dev `provider:gemini:api_key` vault entries.
-        if canonical == "google" {
-            if let Ok(Some(key)) = v.get("provider:gemini:api_key") {
-                if !key.trim().is_empty() {
-                    return Some((key, "vault", None));
-                }
-            }
-        }
-    }
-
-    if let Some(prov) = catalog.provider(&canonical) {
-        if let Some((env_name, val)) = find_env_key_for_provider(prov) {
-            return Some((val, "env", Some(env_name)));
-        }
-    }
-
-    if canonical == "openai_compatible" {
-        if let Ok(val) = std::env::var("OPENAI_COMPATIBLE_API_KEY") {
-            if !val.trim().is_empty() {
-                return Some((val, "env", Some("OPENAI_COMPATIBLE_API_KEY".into())));
-            }
-        }
-    }
-
-    None
-}
-
-/// List every runtime-supported `models.dev` provider that currently has a valid API key
-/// in either `ApplicationCredentialVault` or process environment variables.
-pub fn list_configured_providers(
-    catalog: &ModelsDevCatalog,
-    vault: Option<&ApplicationCredentialVault>,
-) -> Vec<String> {
-    let mut configured = Vec::new();
-    for id in ordered_catalog_provider_ids(catalog) {
-        if let Some(prov) = catalog.provider(&id) {
-            if prov.is_runtime_supported()
-                && resolve_provider_api_key(&prov.id, catalog, vault).is_some()
-            {
-                configured.push(prov.id.clone());
-            }
-        }
-    }
-    configured
-}
-
-pub fn ordered_catalog_provider_ids(catalog: &ModelsDevCatalog) -> Vec<String> {
-    let mut out = Vec::with_capacity(catalog.providers.len());
-    for &pid in PRIORITY_PROVIDERS {
-        if catalog.providers.contains_key(pid) {
-            out.push(pid.to_string());
-        }
-    }
-    for pid in catalog.providers.keys() {
-        if !PRIORITY_PROVIDERS.contains(&pid.as_str()) {
-            out.push(pid.clone());
-        }
-    }
-    out
-}
-
-pub fn resolve_initial_model_with_catalog(
-    vault: Option<&ApplicationCredentialVault>,
-    image_resolver: Option<Arc<dyn ImageBlobResolver>>,
-    catalog: &ModelsDevCatalog,
-) -> ModelSelection {
-    let explicit_provider = std::env::var("LLM_PROVIDER").ok();
-    let explicit_model = std::env::var("LLM_MODEL").ok();
-    let explicit_base_url = std::env::var("LLM_BASE_URL").ok();
-
-    if let Some(provider) = explicit_provider.as_deref() {
-        if let Ok(sel) = build_model_from_settings_with_catalog(
-            provider,
-            explicit_model.as_deref().unwrap_or(""),
-            explicit_base_url.as_deref(),
-            None,
-            ModelBuildContext {
-                vault,
-                image_resolver: image_resolver.clone(),
-                audit_log: None,
-                catalog,
-            },
-        ) {
-            return sel;
-        }
-    }
-
-    for pid in ordered_catalog_provider_ids(catalog) {
-        let Some(prov) = catalog.provider(&pid) else {
-            continue;
-        };
-        if !prov.is_runtime_supported() || prov.needs_base_url() {
-            continue;
-        }
-        if let Some((key, _, _)) = resolve_provider_api_key(&prov.id, catalog, vault) {
-            if let Ok(resolved) = prov.build_provider_config(
-                key,
-                explicit_model.as_deref(),
-                explicit_base_url.as_deref(),
-            ) {
-                if let Ok(port) =
-                    build_surface_model_with_media(resolved.config, image_resolver.clone())
-                {
-                    return (resolved.provider_id, resolved.model_id, port, true);
-                }
-            }
-        }
-    }
-
-    (
-        "local".into(),
-        "echo".into(),
-        Arc::new(LocalEchoModel),
-        false,
-    )
-}
-
-/// Resolve concrete `LlmProviderConfig` + metadata for any `models.dev` provider,
-/// Ollama, or custom OpenAI-compatible gateway without mutating the vault.
-pub fn resolve_provider_config_for_probe(
-    provider: &str,
-    model_override: &str,
-    base_url_override: Option<&str>,
-    supplied_api_key: Option<&str>,
-    vault: Option<&ApplicationCredentialVault>,
-    catalog: &ModelsDevCatalog,
-) -> Result<(LlmProviderConfig, String, String, Option<ModelsDevModel>), String> {
-    let provider_norm = provider.trim().to_ascii_lowercase();
-    let fresh_key = supplied_api_key
-        .map(str::trim)
-        .filter(|k| !k.is_empty() && *k != "[REDACTED]");
-    let model_opt = (!model_override.trim().is_empty()).then_some(model_override.trim());
-
-    match provider_norm.as_str() {
-        "ollama" => {
-            let model = model_opt.unwrap_or("llama3.2").to_string();
-            let cfg = LlmProviderConfig::ollama(base_url_override, &model);
-            Ok((cfg, "ollama".into(), model, None))
-        }
-        "openai_compatible" => {
-            let base = base_url_override
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "openai_compatible provider requires base_url".to_string())?;
-            let key = fresh_key
-                .map(str::to_string)
-                .or_else(|| {
-                    resolve_provider_api_key("openai_compatible", catalog, vault).map(|(k, _, _)| k)
-                })
-                .unwrap_or_default();
-            let model = model_opt.unwrap_or("default").to_string();
-            let cfg = LlmProviderConfig::openai_compatible(base, key, &model);
-            Ok((cfg, "openai_compatible".into(), model, None))
-        }
-        _ => {
-            let prov = catalog
-                .provider(&provider_norm)
-                .ok_or_else(|| format!("unsupported provider '{provider_norm}'"))?;
-            let key = fresh_key
-                .map(str::to_string)
-                .or_else(|| resolve_provider_api_key(&prov.id, catalog, vault).map(|(k, _, _)| k))
-                .unwrap_or_default();
-            let resolved = prov.build_provider_config(key, model_opt, base_url_override)?;
-            Ok((
-                resolved.config,
-                resolved.provider_id,
-                resolved.model_id,
-                resolved.model_meta,
-            ))
-        }
-    }
-}
-
-/// Runtime dependencies used when resolving and constructing a `SurfaceModelPort`.
-pub struct ModelBuildContext<'a> {
-    pub vault: Option<&'a ApplicationCredentialVault>,
-    pub image_resolver: Option<Arc<dyn ImageBlobResolver>>,
-    pub audit_log: Option<AuditLogService>,
-    pub catalog: &'a ModelsDevCatalog,
-}
-
-/// Build or hot-swap a concrete `SurfaceModelPort` from live UI settings backed by
-/// the live/cached `models.dev` catalog (supporting any `models.dev` provider with
-/// API-key-only setup, local Ollama, custom `openai_compatible`, AutoBroker, and local echo).
-pub fn build_model_from_settings_with_catalog(
-    provider: &str,
-    model_override: &str,
-    base_url_override: Option<&str>,
-    supplied_api_key: Option<&str>,
-    ctx: ModelBuildContext<'_>,
-) -> Result<ModelSelection, String> {
-    let provider_norm = provider.trim().to_ascii_lowercase();
-    let fresh_key = supplied_api_key
-        .map(str::trim)
-        .filter(|k| !k.is_empty() && *k != "[REDACTED]");
-
-    if let (Some(v), Some(key)) = (ctx.vault, fresh_key) {
-        if !matches!(provider_norm.as_str(), "" | "local" | "ollama" | "auto") {
-            let _ = v.put(&vault_key_for_provider(&provider_norm), key);
-        }
-    }
-
-    match provider_norm.as_str() {
-        "local" => Ok((
-            "local".into(),
-            "echo".into(),
-            Arc::new(LocalEchoModel),
-            false,
-        )),
-        "auto" => build_auto_broker_with_catalog(
-            ctx.vault,
-            ctx.image_resolver,
-            ctx.audit_log,
-            ctx.catalog,
-        ),
-        _ => {
-            let (cfg, prov_id, model_id, _) = resolve_provider_config_for_probe(
-                &provider_norm,
-                model_override,
-                base_url_override,
-                fresh_key,
-                ctx.vault,
-                ctx.catalog,
-            )?;
-            let port = build_surface_model_with_media(cfg, ctx.image_resolver)
-                .map_err(|e| e.to_string())?;
-            Ok((prov_id, model_id, port, true))
-        }
-    }
-}
-
-fn build_auto_broker_with_catalog(
-    vault: Option<&ApplicationCredentialVault>,
-    image_resolver: Option<Arc<dyn ImageBlobResolver>>,
-    audit_log: Option<AuditLogService>,
-    catalog: &ModelsDevCatalog,
-) -> Result<ModelSelection, String> {
-    let mut targets = Vec::new();
-    for pid in ordered_catalog_provider_ids(catalog) {
-        let Some(prov) = catalog.provider(&pid) else {
-            continue;
-        };
-        if !prov.is_runtime_supported() || prov.needs_base_url() {
-            continue;
-        }
-        let Some((key, _, _)) = resolve_provider_api_key(&prov.id, catalog, vault) else {
-            continue;
-        };
-        let Ok(resolved) = prov.build_provider_config(key, None, None) else {
-            continue;
-        };
-        let supports_vision = resolved
-            .model_meta
-            .as_ref()
-            .is_some_and(ModelsDevModel::supports_vision);
-        let supports_tools = resolved
-            .model_meta
-            .as_ref()
-            .map(|m| m.tool_call)
-            .unwrap_or(true);
-        let max_context_tokens = resolved
-            .model_meta
-            .as_ref()
-            .map(ModelsDevModel::context_limit)
-            .filter(|&c| c > 0)
-            .unwrap_or(128_000);
-        let description = resolved
-            .model_meta
-            .as_ref()
-            .and_then(|m| m.description.clone())
-            .unwrap_or_else(|| format!("{} {}", resolved.provider_name, resolved.model_name));
-
-        if let Ok(port) = build_surface_model_with_media(resolved.config, image_resolver.clone()) {
-            targets.push(ModelTarget {
-                meta: ModelTargetMeta {
-                    id: format!("{}:{}", resolved.provider_id, resolved.model_id),
-                    provider: resolved.provider_id,
-                    model: resolved.model_id,
-                    description,
-                    supports_vision,
-                    supports_tools,
-                    max_context_tokens,
-                },
-                port,
-            });
-        }
-    }
-    if targets.is_empty() {
-        return Err("auto broker requires at least one configured LLM provider key".into());
-    }
-    let default_id = targets[0].meta.id.clone();
-    let router_port = Arc::clone(&targets[0].port);
-    let router_header = EpochHeader {
-        provider: targets[0].meta.provider.clone(),
-        model: targets[0].meta.model.clone(),
-        reasoning_effort: None,
-        max_tokens: Some(256),
-        tool_names: vec!["route_request".into()],
-    };
-    let mut broker = AutoBroker::new(targets, default_id)
-        .map_err(|e| e.to_string())?
-        .with_router_agent(router_port, router_header);
-    if let Some(audit) = audit_log {
-        broker = broker.with_audit_hook(Arc::new(move |rec| {
-            audit.record_routing(
-                &rec.chosen_target_id,
-                &rec.rationale,
-                rec.delegated_to_router_agent,
-                rec.latency_ms,
-            );
-        }));
-    }
-    Ok(("auto".into(), "auto-broker".into(), Arc::new(broker), true))
-}
-
 /// Bridges `SqliteStateStore::insert_audit_event/load_audit_events` into
 /// `agistack_harness::AuditPersistencePort`.
 pub struct SqliteAuditAdapter(pub SqliteStateStore);
@@ -794,48 +498,52 @@ impl AuditPersistencePort for SqliteAuditAdapter {
     }
 }
 
-/// Construct the local-first `EmbeddingPort`: uses Ollama/OpenAI HTTP embeddings
-/// when `AGISTACK_EMBED_URL` or `OLLAMA_EMBED_MODEL` is configured (falling back
-/// seamlessly to `LocalHashEmbedder`), or pure offline `LocalHashEmbedder` by default.
-pub fn build_local_embedder() -> Arc<dyn EmbeddingPort> {
-    let local: Arc<dyn EmbeddingPort> = Arc::new(LocalHashEmbedder::default());
-    if let Ok(model) = std::env::var("OLLAMA_EMBED_MODEL") {
-        if !model.trim().is_empty() {
-            let base = std::env::var("OLLAMA_BASE_URL").ok();
-            if let Ok(client) = HttpEmbeddingClient::ollama(base.as_deref(), model) {
-                return Arc::new(client.with_fallback(local));
-            }
-        }
-    }
-    if let Ok(url) = std::env::var("AGISTACK_EMBED_URL") {
-        if !url.trim().is_empty() {
-            let key = std::env::var("AGISTACK_EMBED_API_KEY")
-                .or_else(|_| std::env::var("OPENAI_API_KEY"))
-                .unwrap_or_default();
-            let model = std::env::var("AGISTACK_EMBED_MODEL")
-                .unwrap_or_else(|_| "text-embedding-3-small".into());
-            if let Ok(client) = HttpEmbeddingClient::openai_compatible(url, key, model) {
-                return Arc::new(client.with_fallback(local));
-            }
-        }
-    }
-    local
-}
+/// Bridges `SqliteStateStore` indexed `runtime_settings` KV into
+/// `agistack_harness::DurableInboxPort` (`inbox-wal:` prefix, zero schema migration).
+#[derive(Clone)]
+pub struct SqliteDurableInboxAdapter(pub SqliteStateStore);
 
-pub async fn maybe_connect_neo4j() -> Option<Arc<dyn GraphStore>> {
-    let uri = std::env::var("NEO4J_URI")
-        .ok()
-        .filter(|s| !s.trim().is_empty())?;
-    let user = std::env::var("NEO4J_USER").unwrap_or_else(|_| "neo4j".into());
-    let password = std::env::var("NEO4J_PASSWORD").unwrap_or_default();
-    match agistack_storage_graph::connect(&uri, &user, &password).await {
-        Ok(graph) => {
-            tracing::info!(uri = %uri, "connected Neo4j knowledge graph seam");
-            Some(Arc::new(Neo4jGraphStore::new(graph)) as Arc<dyn GraphStore>)
+#[async_trait::async_trait]
+impl DurableInboxPort for SqliteDurableInboxAdapter {
+    async fn put(&self, entry: &DurableInboxEntry) -> CoreResult<()> {
+        let json = serde_json::to_string(entry)
+            .map_err(|e| CoreError::Storage(format!("serialize durable inbox entry: {e}")))?;
+        self.0
+            .save_setting_async(entry.key.clone(), json, entry.created_at_ms as i64)
+            .await
+    }
+
+    async fn delete(&self, key: &str) -> CoreResult<bool> {
+        self.0.delete_setting_async(key.to_string()).await
+    }
+
+    async fn delete_session(&self, session_id: &str) -> CoreResult<()> {
+        let prefix = session_durable_inbox_prefix(session_id);
+        let rows = self.0.list_settings_prefix_async(prefix).await?;
+        for row in rows {
+            let _ = self.0.delete_setting_async(row.namespace).await?;
         }
-        Err(err) => {
-            tracing::warn!(uri = %uri, error = %err, "Neo4j connection failed; falling back to SQLite graph");
-            None
+        Ok(())
+    }
+
+    async fn list_all(&self) -> CoreResult<Vec<DurableInboxEntry>> {
+        let rows = self
+            .0
+            .list_settings_prefix_async(DURABLE_INBOX_KEY_PREFIX.to_string())
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            match serde_json::from_str::<DurableInboxEntry>(&row.value_json) {
+                Ok(entry) => out.push(entry),
+                Err(err) => {
+                    tracing::warn!(
+                        namespace = %row.namespace,
+                        error = %err,
+                        "skipping corrupt durable inbox WAL row during recovery"
+                    );
+                }
+            }
         }
+        Ok(out)
     }
 }

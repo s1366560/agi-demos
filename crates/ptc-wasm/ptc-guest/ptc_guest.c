@@ -194,15 +194,15 @@ static int write_out_string(const char *s, size_t len, int32_t out_ptr_ptr, int3
     return 0;
 }
 
-static int emit_formatted(
+static int format_result(
     JSContext *ctx,
+    JSValueConst global,
     int is_ok,
     const char *kind,
     JSValueConst val_or_err,
     int32_t out_ptr_ptr,
     int32_t out_len_ptr
 ) {
-    JSValue global = JS_GetGlobalObject(ctx);
     JSValue fn = JS_GetPropertyStr(ctx, global, "__ptc_format_result");
     JSValue argv[3];
     argv[0] = JS_NewBool(ctx, is_ok);
@@ -213,7 +213,6 @@ static int emit_formatted(
     JS_FreeValue(ctx, argv[1]);
     JS_FreeValue(ctx, argv[2]);
     JS_FreeValue(ctx, fn);
-    JS_FreeValue(ctx, global);
 
     if (JS_IsException(json_val)) {
         const char *fallback = "{\"ok\":false,\"kind\":\"exception\",\"message\":\"out of memory or serialization failure\",\"output\":[]}";
@@ -247,6 +246,89 @@ static int emit_static_error(const char *kind, const char *msg, int32_t out_ptr_
     return 1;
 }
 
+// Shared by one-shot run_code and reusable plugin reactors. The plugin
+// bootstrap keeps its raw tool and promise bookkeeping out of guest globals.
+static int settle(JSContext *ctx, JSValueConst helpers, JSValueConst root_promise,
+                  int32_t out_ptr_ptr, int32_t out_len_ptr) {
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    int rc = 0;
+    if (JS_IsException(root_promise)) {
+        JSValue exc = JS_GetException(ctx);
+        rc = format_result(ctx, helpers, 0, "exception", exc, out_ptr_ptr, out_len_ptr);
+        JS_FreeValue(ctx, exc);
+    } else {
+        for (;;) {
+            JSContext *job_ctx = NULL;
+            int job_err = 0;
+            while ((job_err = JS_ExecutePendingJob(rt, &job_ctx)) > 0) {
+                /* keep draining microtasks */
+            }
+            if (job_err < 0) {
+                JSValue exc = JS_GetException(job_ctx ? job_ctx : ctx);
+                rc = format_result(ctx, helpers, 0, "exception", exc, out_ptr_ptr, out_len_ptr);
+                JS_FreeValue(ctx, exc);
+                goto done;
+            }
+
+            JSPromiseStateEnum state = JS_PromiseState(ctx, root_promise);
+            if (state == JS_PROMISE_FULFILLED) {
+                JSValue res = JS_PromiseResult(ctx, root_promise);
+                rc = format_result(ctx, helpers, 1, NULL, res, out_ptr_ptr, out_len_ptr);
+                JS_FreeValue(ctx, res);
+                goto done;
+            }
+            if (state == JS_PROMISE_REJECTED) {
+                JSValue err = JS_PromiseResult(ctx, root_promise);
+                rc = format_result(ctx, helpers, 0, "exception", err, out_ptr_ptr, out_len_ptr);
+                JS_FreeValue(ctx, err);
+                goto done;
+            }
+
+            JSValue has_pending_fn = JS_GetPropertyStr(ctx, helpers, "__ptc_has_pending");
+            JSValue has_pending_val = JS_Call(ctx, has_pending_fn, helpers, 0, NULL);
+            int has_pending = JS_ToBool(ctx, has_pending_val);
+            JS_FreeValue(ctx, has_pending_val);
+            JS_FreeValue(ctx, has_pending_fn);
+            if (!has_pending) {
+                JSValue msg = JS_NewString(ctx, "PTC program returned an unresolved Promise");
+                rc = format_result(ctx, helpers, 0, "exception", msg, out_ptr_ptr, out_len_ptr);
+                JS_FreeValue(ctx, msg);
+                goto done;
+            }
+
+            int32_t batch_ptr = 0;
+            int32_t batch_len = 0;
+            int32_t polled = host_poll_tools(
+                (int32_t)(uintptr_t)&batch_ptr,
+                (int32_t)(uintptr_t)&batch_len
+            );
+            if (polled <= 0 || batch_ptr == 0 || batch_len <= 0) {
+                JSValue msg = JS_NewString(ctx, "PTC host tool polling terminated unexpectedly");
+                rc = format_result(ctx, helpers, 0, "protocol", msg, out_ptr_ptr, out_len_ptr);
+                JS_FreeValue(ctx, msg);
+                goto done;
+            }
+
+            JSValue batch_str = JS_NewStringLen(ctx, (const char *)(uintptr_t)batch_ptr, (size_t)batch_len);
+            free((void *)(uintptr_t)batch_ptr);
+            JSValue settle_fn = JS_GetPropertyStr(ctx, helpers, "__ptc_settle_batch");
+            JSValue settle_res = JS_Call(ctx, settle_fn, helpers, 1, &batch_str);
+            JS_FreeValue(ctx, batch_str);
+            JS_FreeValue(ctx, settle_fn);
+            if (JS_IsException(settle_res)) {
+                JSValue exc = JS_GetException(ctx);
+                rc = format_result(ctx, helpers, 0, "protocol", exc, out_ptr_ptr, out_len_ptr);
+                JS_FreeValue(ctx, exc);
+                goto done;
+            }
+            JS_FreeValue(ctx, settle_res);
+        }
+    }
+
+done:
+    return rc;
+}
+
 __attribute__((export_name("ptc_eval")))
 int32_t ptc_eval(int32_t req_ptr, int32_t req_len, int32_t out_ptr_ptr, int32_t out_len_ptr) {
     if (req_ptr == 0 || req_len <= 0) {
@@ -272,7 +354,7 @@ int32_t ptc_eval(int32_t req_ptr, int32_t req_len, int32_t out_ptr_ptr, int32_t 
     JSValue boot = JS_Eval(ctx, BOOTSTRAP_JS, strlen(BOOTSTRAP_JS), "<ptc-bootstrap>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(boot)) {
         JSValue exc = JS_GetException(ctx);
-        int rc = emit_formatted(ctx, 0, "worker_exit", exc, out_ptr_ptr, out_len_ptr);
+        int rc = format_result(ctx, global, 0, "worker_exit", exc, out_ptr_ptr, out_len_ptr);
         JS_FreeValue(ctx, exc);
         JS_FreeValue(ctx, global);
         JS_FreeContext(ctx);
@@ -284,7 +366,7 @@ int32_t ptc_eval(int32_t req_ptr, int32_t req_len, int32_t out_ptr_ptr, int32_t 
     JSValue req = JS_ParseJSON(ctx, req_str, (size_t)req_len, "<ptc-request>");
     if (JS_IsException(req)) {
         JSValue exc = JS_GetException(ctx);
-        int rc = emit_formatted(ctx, 0, "protocol", exc, out_ptr_ptr, out_len_ptr);
+        int rc = format_result(ctx, global, 0, "protocol", exc, out_ptr_ptr, out_len_ptr);
         JS_FreeValue(ctx, exc);
         JS_FreeValue(ctx, global);
         JS_FreeContext(ctx);
@@ -314,7 +396,7 @@ int32_t ptc_eval(int32_t req_ptr, int32_t req_len, int32_t out_ptr_ptr, int32_t 
     const char *src = JS_ToCStringLen(ctx, &src_len, source_val);
     if (!src) {
         JSValue exc = JS_GetException(ctx);
-        int rc = emit_formatted(ctx, 0, "protocol", exc, out_ptr_ptr, out_len_ptr);
+        int rc = format_result(ctx, global, 0, "protocol", exc, out_ptr_ptr, out_len_ptr);
         JS_FreeValue(ctx, exc);
         JS_FreeValue(ctx, source_val);
         JS_FreeValue(ctx, req);
@@ -349,84 +431,12 @@ int32_t ptc_eval(int32_t req_ptr, int32_t req_len, int32_t out_ptr_ptr, int32_t 
     JSValue root_promise = JS_Eval(ctx, wrapped, wrapped_len, "<ptc-program>", JS_EVAL_TYPE_GLOBAL);
     free(wrapped);
 
-    int rc = 0;
-    if (JS_IsException(root_promise)) {
-        JSValue exc = JS_GetException(ctx);
-        rc = emit_formatted(ctx, 0, "exception", exc, out_ptr_ptr, out_len_ptr);
-        JS_FreeValue(ctx, exc);
-    } else {
-        for (;;) {
-            JSContext *job_ctx = NULL;
-            int job_err = 0;
-            while ((job_err = JS_ExecutePendingJob(rt, &job_ctx)) > 0) {
-                /* keep draining microtasks */
-            }
-            if (job_err < 0) {
-                JSValue exc = JS_GetException(job_ctx ? job_ctx : ctx);
-                rc = emit_formatted(ctx, 0, "exception", exc, out_ptr_ptr, out_len_ptr);
-                JS_FreeValue(ctx, exc);
-                goto done;
-            }
-
-            JSPromiseStateEnum state = JS_PromiseState(ctx, root_promise);
-            if (state == JS_PROMISE_FULFILLED) {
-                JSValue res = JS_PromiseResult(ctx, root_promise);
-                rc = emit_formatted(ctx, 1, NULL, res, out_ptr_ptr, out_len_ptr);
-                JS_FreeValue(ctx, res);
-                goto done;
-            }
-            if (state == JS_PROMISE_REJECTED) {
-                JSValue err = JS_PromiseResult(ctx, root_promise);
-                rc = emit_formatted(ctx, 0, "exception", err, out_ptr_ptr, out_len_ptr);
-                JS_FreeValue(ctx, err);
-                goto done;
-            }
-
-            JSValue has_pending_fn = JS_GetPropertyStr(ctx, global, "__ptc_has_pending");
-            JSValue has_pending_val = JS_Call(ctx, has_pending_fn, global, 0, NULL);
-            int has_pending = JS_ToBool(ctx, has_pending_val);
-            JS_FreeValue(ctx, has_pending_val);
-            JS_FreeValue(ctx, has_pending_fn);
-            if (!has_pending) {
-                JSValue msg = JS_NewString(ctx, "PTC program returned an unresolved Promise");
-                rc = emit_formatted(ctx, 0, "exception", msg, out_ptr_ptr, out_len_ptr);
-                JS_FreeValue(ctx, msg);
-                goto done;
-            }
-
-            int32_t batch_ptr = 0;
-            int32_t batch_len = 0;
-            int32_t polled = host_poll_tools(
-                (int32_t)(uintptr_t)&batch_ptr,
-                (int32_t)(uintptr_t)&batch_len
-            );
-            if (polled <= 0 || batch_ptr == 0 || batch_len <= 0) {
-                JSValue msg = JS_NewString(ctx, "PTC host tool polling terminated unexpectedly");
-                rc = emit_formatted(ctx, 0, "protocol", msg, out_ptr_ptr, out_len_ptr);
-                JS_FreeValue(ctx, msg);
-                goto done;
-            }
-
-            JSValue batch_str = JS_NewStringLen(ctx, (const char *)(uintptr_t)batch_ptr, (size_t)batch_len);
-            free((void *)(uintptr_t)batch_ptr);
-            JSValue settle_fn = JS_GetPropertyStr(ctx, global, "__ptc_settle_batch");
-            JSValue settle_res = JS_Call(ctx, settle_fn, global, 1, &batch_str);
-            JS_FreeValue(ctx, batch_str);
-            JS_FreeValue(ctx, settle_fn);
-            if (JS_IsException(settle_res)) {
-                JSValue exc = JS_GetException(ctx);
-                rc = emit_formatted(ctx, 0, "protocol", exc, out_ptr_ptr, out_len_ptr);
-                JS_FreeValue(ctx, exc);
-                goto done;
-            }
-            JS_FreeValue(ctx, settle_res);
-        }
-    }
-
-done:
+    int rc = settle(ctx, global, root_promise, out_ptr_ptr, out_len_ptr);
     JS_FreeValue(ctx, root_promise);
     JS_FreeValue(ctx, global);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
     return rc;
 }
+
+#include "ptc_plugin.h"

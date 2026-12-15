@@ -2,9 +2,6 @@ import { useSyncExternalStore } from 'react';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
-export type TimelineDensity = 'compact' | 'standard' | 'detailed' | 'verbose';
-export type CollapseTiming = 'on_completion' | 'on_next_input';
-export type FoldedRepliesMode = 'all' | 'final';
 
 export interface FontSizes {
   text: number;
@@ -16,10 +13,6 @@ export interface HostUiPreferencesSnapshot {
   preference: ThemePreference;
   resolved: ResolvedTheme;
   fontSizes: FontSizes;
-  timelineDensity: TimelineDensity;
-  collapseTiming: CollapseTiming;
-  autoCollapseTurns: boolean;
-  foldedReplies: FoldedRepliesMode;
   revision: number;
 }
 
@@ -28,10 +21,6 @@ const STORAGE_KEYS = {
   textSize: 'agistack.font.text',
   codeSize: 'agistack.font.code',
   terminalSize: 'agistack.font.terminal',
-  density: 'agistack.timeline.density',
-  collapseTiming: 'agistack.timeline.collapseTiming',
-  autoCollapse: 'agistack.timeline.autoCollapse',
-  foldedReplies: 'agistack.timeline.foldedReplies',
 } as const;
 
 function readStorage(key: string): string | null {
@@ -74,28 +63,11 @@ function parsePreference(raw: string | null): ThemePreference {
   return 'dark';
 }
 
-function parseDensity(raw: string | null): TimelineDensity {
-  if (raw === 'compact' || raw === 'standard' || raw === 'detailed' || raw === 'verbose') {
-    return raw;
-  }
-  return 'standard';
-}
-
-function parseCollapseTiming(raw: string | null): CollapseTiming {
-  if (raw === 'on_completion' || raw === 'on_next_input') return raw;
-  return 'on_completion';
-}
-
-function parseFoldedReplies(raw: string | null): FoldedRepliesMode {
-  if (raw === 'all' || raw === 'final') return raw;
-  return 'all';
-}
-
 /**
  * Host Theme & UI Preferences Runtime.
  *
  * Manages Light/Dark/System theme mode, three independent typography roles
- * (`text`, `code`, `terminal`), and timeline folding preferences. Synchronizes
+ * (`text`, `code`, `terminal`). Synchronizes
  * DOM attributes/CSS custom properties, Electron nativeTheme, and notifies
  * subscribers (including `SandboxIframeHost`) without FOUC.
  */
@@ -114,20 +86,11 @@ export class ThemeRuntime {
       code: clampFont(Number(readStorage(STORAGE_KEYS.codeSize) ?? 12.5), 11, 16, 12.5),
       terminal: clampFont(Number(readStorage(STORAGE_KEYS.terminalSize) ?? 12.5), 11, 16, 12.5),
     };
-    const timelineDensity = parseDensity(readStorage(STORAGE_KEYS.density));
-    const collapseTiming = parseCollapseTiming(readStorage(STORAGE_KEYS.collapseTiming));
-    const autoCollapseRaw = readStorage(STORAGE_KEYS.autoCollapse);
-    const autoCollapseTurns = autoCollapseRaw === null ? true : autoCollapseRaw !== 'false';
-    const foldedReplies = parseFoldedReplies(readStorage(STORAGE_KEYS.foldedReplies));
 
     this.snapshot = {
       preference,
       resolved: resolveTheme(preference, this.systemDark),
       fontSizes,
-      timelineDensity,
-      collapseTiming,
-      autoCollapseTurns,
-      foldedReplies,
       revision: 0,
     };
 
@@ -195,35 +158,11 @@ export class ThemeRuntime {
     });
   }
 
-  setTimelineDensity(timelineDensity: TimelineDensity): void {
-    writeStorage(STORAGE_KEYS.density, timelineDensity);
-    this.commit({ ...this.snapshot, timelineDensity });
-  }
-
-  setCollapseTiming(collapseTiming: CollapseTiming): void {
-    writeStorage(STORAGE_KEYS.collapseTiming, collapseTiming);
-    this.commit({ ...this.snapshot, collapseTiming });
-  }
-
-  setAutoCollapseTurns(autoCollapseTurns: boolean): void {
-    writeStorage(STORAGE_KEYS.autoCollapse, String(autoCollapseTurns));
-    this.commit({ ...this.snapshot, autoCollapseTurns });
-  }
-
-  setFoldedReplies(foldedReplies: FoldedRepliesMode): void {
-    writeStorage(STORAGE_KEYS.foldedReplies, foldedReplies);
-    this.commit({ ...this.snapshot, foldedReplies });
-  }
-
   resetDefaults(): void {
     this.setPreference('dark');
     this.setFontSize('text', 14);
     this.setFontSize('code', 12.5);
     this.setFontSize('terminal', 12.5);
-    this.setTimelineDensity('standard');
-    this.setCollapseTiming('on_completion');
-    this.setAutoCollapseTurns(true);
-    this.setFoldedReplies('all');
   }
 
   private commit(next: HostUiPreferencesSnapshot): void {

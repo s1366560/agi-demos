@@ -126,6 +126,16 @@ impl AuditLogService {
         self.inner.read().map(|g| g.entries.len()).unwrap_or(0)
     }
 
+    /// Evict all in-memory audit records belonging to `session_id`, keeping
+    /// sibling sessions and global (`session_id == None`) records intact.
+    pub fn remove_session(&self, session_id: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard
+                .entries
+                .retain(|e| e.session_id.as_deref() != Some(session_id));
+        }
+    }
+
     pub fn record_routing(
         &self,
         chosen_target_id: &str,
@@ -147,5 +157,48 @@ impl AuditLogService {
             latency_ms,
             payload: json!({ "delegated_to_router_agent": delegated }),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_session_evicts_only_target_session_entries() {
+        let audit = AuditLogService::new();
+        audit.record(AuditRecordInput {
+            kind: "memory_distill".into(),
+            session_id: Some("sess-del".into()),
+            agent_id: "memory-distiller".into(),
+            tool_name: "skip_distillation".into(),
+            verdict: "skipped".into(),
+            rationale: "SECRET_TO_WIPE".into(),
+            latency_ms: 4,
+            payload: json!({}),
+        });
+        audit.record(AuditRecordInput {
+            kind: "memory_distill".into(),
+            session_id: Some("sess-keep".into()),
+            agent_id: "memory-distiller".into(),
+            tool_name: "skip_distillation".into(),
+            verdict: "skipped".into(),
+            rationale: "SIBLING_KEEP".into(),
+            latency_ms: 5,
+            payload: json!({}),
+        });
+        audit.record_routing("primary", "GLOBAL_KEEP", false, 1);
+
+        assert_eq!(audit.count(), 3);
+        audit.remove_session("sess-del");
+
+        assert_eq!(audit.count(), 2);
+        assert!(audit.list(None, Some("sess-del"), 10).is_empty());
+        let sibling = audit.list(None, Some("sess-keep"), 10);
+        assert_eq!(sibling.len(), 1);
+        assert_eq!(sibling[0].rationale, "SIBLING_KEEP");
+        let global = audit.list(Some("model_route"), None, 10);
+        assert_eq!(global.len(), 1);
+        assert_eq!(global[0].rationale, "GLOBAL_KEEP");
     }
 }

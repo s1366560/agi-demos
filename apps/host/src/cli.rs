@@ -37,24 +37,36 @@ pub struct HostCli {
     pub bind: Option<String>,
     pub workspace: PathBuf,
     pub data_dir: PathBuf,
+    pub data_dir_explicit: bool,
     pub web_dist: Option<PathBuf>,
     pub prompt: Option<String>,
     pub session_id: String,
     pub preset: Option<String>,
+    pub disable_external_plugins: bool,
 }
 
 impl HostCli {
     pub fn from_env_and_args() -> Self {
+        Self::parse_from_args(std::env::args().skip(1))
+    }
+
+    pub fn parse_from_args<I, S>(raw_args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
         let mut profile = HostProfile::Headless;
         let mut bind = None;
         let mut workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let mut data_dir = workspace.join(".agistack-data");
+        let mut data_dir_explicit = false;
         let mut web_dist = None;
         let mut prompt = None;
         let mut session_id = "default-session".to_string();
         let mut preset = None;
+        let mut disable_external_plugins = false;
 
-        let mut args = std::env::args().skip(1);
+        let mut args = raw_args.into_iter().map(Into::into);
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--profile" => {
@@ -71,6 +83,7 @@ impl HostCli {
                 "--data-dir" => {
                     if let Some(v) = args.next() {
                         data_dir = PathBuf::from(v);
+                        data_dir_explicit = true;
                     }
                 }
                 "--web-dist" => {
@@ -85,6 +98,7 @@ impl HostCli {
                     }
                 }
                 "--preset" => preset = args.next(),
+                "--disable-external-plugins" => disable_external_plugins = true,
                 _ => {}
             }
         }
@@ -94,10 +108,47 @@ impl HostCli {
             bind,
             workspace,
             data_dir,
+            data_dir_explicit,
             web_dist,
             prompt,
             session_id,
             preset,
+            disable_external_plugins,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_from_args_defaults_safe_mode_off() {
+        let cli = HostCli::parse_from_args(["--profile", "desktop", "--bind", "127.0.0.1:0"]);
+        assert_eq!(cli.profile, HostProfile::Desktop);
+        assert_eq!(cli.bind.as_deref(), Some("127.0.0.1:0"));
+        assert!(!cli.data_dir_explicit);
+        assert!(!cli.disable_external_plugins);
+    }
+
+    #[test]
+    fn parse_from_args_enables_disable_external_plugins() {
+        let cli = HostCli::parse_from_args([
+            "--disable-external-plugins",
+            "--profile",
+            "desktop",
+            "--bind",
+            "127.0.0.1:0",
+            "--workspace",
+            "/tmp/ws",
+            "--data-dir",
+            "/tmp/data",
+        ]);
+        assert_eq!(cli.profile, HostProfile::Desktop);
+        assert_eq!(cli.bind.as_deref(), Some("127.0.0.1:0"));
+        assert_eq!(cli.workspace, PathBuf::from("/tmp/ws"));
+        assert_eq!(cli.data_dir, PathBuf::from("/tmp/data"));
+        assert!(cli.data_dir_explicit);
+        assert!(cli.disable_external_plugins);
     }
 }

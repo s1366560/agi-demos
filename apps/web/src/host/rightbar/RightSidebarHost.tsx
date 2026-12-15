@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Columns2,
   FileCode2,
@@ -20,7 +20,7 @@ import {
 } from '@/host/PluginUiSdk';
 import { useRightbarStore, type RightbarTab } from '@/host/rightbar/dockStore';
 import { useI18n, type I18nKey } from '@/i18n/localeRuntime';
-import { SlotEntryBoundary } from '@/slots/SlotRegistry';
+import { SlotEntryBoundary, SlotHost } from '@/slots/SlotRegistry';
 
 export interface RightSidebarHostProps {
   sessionId: string;
@@ -105,7 +105,7 @@ export function RightSidebarHost({
     return tab.title;
   };
 
-  const renderTabBody = (tab: RightbarTab | undefined): React.ReactNode => {
+  const builtInTabBody = (tab: RightbarTab | undefined): React.ReactNode => {
     if (!tab || tab.kind === 'guide') {
       return (
         <div className="rightbar-guide" data-testid="rightbar-guide">
@@ -165,10 +165,25 @@ export function RightSidebarHost({
           </div>
         }
       >
-        <TabComp sdk={sdk} host={host} params={tab.params} revision={tab.revision} />
+        <Suspense
+          fallback={
+            <div className="rightbar-empty">
+              <p>{t('common.loading')}</p>
+            </div>
+          }
+        >
+          <TabComp sdk={sdk} host={host} params={tab.params} revision={tab.revision} />
+        </Suspense>
       </SlotEntryBoundary>
     );
   };
+
+  const renderTabBody = (tab: RightbarTab | undefined) => (
+    <SlotHost name="rightbar.tab.body" matchKey={tab?.kind ?? 'guide'}
+      props={{ tab, sessionId: sessionId === 'default' ? null : sessionId }}>
+      {builtInTabBody(tab)}
+    </SlotHost>
+  );
 
   return (
     <aside

@@ -1,0 +1,77 @@
+mod internal;
+mod steer;
+use agistack_bot_bridge::*;
+use agistack_plugin_sdk::native::{
+    PluginFactory, PluginManifestV2, PrincipalContext, RuntimeResult, ScopedHostApi,
+    ZeroPrivilegePlugin,
+};
+use async_trait::async_trait;
+pub use internal::TOPICS;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+pub const PLUGIN_ID: &str = "agistack.bot-agent-bridge";
+pub const TOPIC: &str = "bot.agent.v1";
+#[derive(Clone, Copy)]
+pub struct AgentBridge;
+
+impl PluginFactory for AgentBridge {
+    fn manifest(&self) -> PluginManifestV2 {
+        crate::manifest()
+    }
+    fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
+        Arc::new(*self)
+    }
+}
+
+#[async_trait]
+impl ZeroPrivilegePlugin for AgentBridge {
+    fn manifest(&self) -> PluginManifestV2 {
+        PluginFactory::manifest(self)
+    }
+    async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        agistack_bot_bridge::activate(*self, host)
+    }
+}
+
+#[async_trait]
+impl Transport for AgentBridge {
+    fn topic(&self) -> &'static str {
+        TOPIC
+    }
+    fn permission(&self) -> &'static str {
+        "agistack.agent-runtime:write"
+    }
+
+    fn dependency(&self) -> Option<&'static str> {
+        Some(internal::PROVIDER)
+    }
+    async fn list(&self, host: &ScopedHostApi, p: &PrincipalContext) -> RuntimeResult<Value> {
+        let targets = internal::targets(host, p).await;
+        Ok(json!({"status":"completed","text":"","targets":targets}))
+    }
+    async fn steer(
+        &self,
+        runtime: &Runtime,
+        p: &PrincipalContext,
+        req: Request,
+    ) -> RuntimeResult<Value> {
+        steer::steer_request(runtime, p, req).await
+    }
+    async fn recover(&self, host: &ScopedHostApi, p: &PrincipalContext, key: &str) -> Value {
+        internal::recover(host, p, key).await
+    }
+
+    async fn drive(
+        &self,
+        host: ScopedHostApi,
+        p: PrincipalContext,
+        req: Request,
+        worker: Worker,
+    ) -> Value {
+        internal::drive(host, p, req, worker).await
+    }
+}

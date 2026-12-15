@@ -1,0 +1,524 @@
+//! Fail-Closed `ScopedHostApi` handle passed to every `ZeroPrivilegePlugin` (`wasm32-clean`).
+
+use std::sync::Arc;
+
+mod events;
+pub mod guest;
+
+use serde_json::Value;
+
+use crate::context::{RuntimeError, RuntimeResult};
+use crate::effect::{EffectStack, EffectState};
+use crate::event_bus::{EventEnvelope, EventInterceptor, EventRequestHandler, EventSubscriber};
+use crate::host_api::HostKernel;
+use crate::host_ports::{
+    HostModelBinding, HostModelMetadata, SandboxAvailability, SandboxExecRequest,
+    SandboxExecResult, ScopedSecretPort,
+};
+use crate::manifest::{PluginManifestV2, PluginRouteSpec, RouteAuthMode};
+use crate::routes::{normalize_relative_path, PluginRouteHandler, RegisteredRouteInfo};
+use crate::security::PrincipalContext;
+use crate::volatile::{SettingsLookupContext, Volatile, VolatileReader};
+use crate::waterfall::WaterfallTerminal;
+use crate::ws_routes::{auth_mode_is_at_least_as_strict, ScopedWsHandler, ScopedWsPort};
+
+/// The ONLY Host handle exposed to plugins during `activate(&self, host)`.
+///
+/// Every method enforces Fail-Closed capability checks against
+/// [`crate::PermissionGrantTable`] and strict `(tenant_id, plugin_id)` isolation.
+#[derive(Clone)]
+pub struct ScopedHostApi {
+    pub(crate) package_id: String,
+    pub(crate) resource_id: String,
+    pub(crate) plugin_id: String,
+    pub(crate) manifest: PluginManifestV2,
+    pub(crate) effects: EffectStack,
+    pub(crate) config_cell: Arc<Volatile<Value>>,
+    pub(crate) kernel: HostKernel,
+}
+
+impl ScopedHostApi {
+    /// Factory identity remains stable even when the runtime ID is a profile row.
+    pub fn package_id(&self) -> &str {
+        &self.package_id
+    }
+
+    pub fn plugin_id(&self) -> &str {
+        &self.plugin_id
+    }
+
+    pub fn runtime_profile(&self) -> &str {
+        self.kernel.context().label()
+    }
+
+    pub fn manifest(&self) -> &PluginManifestV2 {
+        &self.manifest
+    }
+
+    pub fn effects(&self) -> &EffectStack {
+        &self.effects
+    }
+
+    pub fn scope(&self) -> &crate::ScopePath {
+        self.kernel.scope()
+    }
+
+    pub(crate) fn mount_tenant(&self) -> &str {
+        self.scope().tenant_id().unwrap_or("*")
+    }
+
+    fn check_scope(&self, tenant_id: &str, capability: &str) -> RuntimeResult<()> {
+        let reason = if self.effects.state() != EffectState::Active
+            || !self
+                .kernel
+                .context()
+                .settings()
+                .owns_cell(&format!("plugin:{}", self.plugin_id), &self.config_cell)
+        {
+            "plugin instance is no longer active"
+        } else if self
+            .scope()
+            .tenant_id()
+            .is_some_and(|bound| bound != tenant_id)
+        {
+            "caller tenant is outside the plugin scope"
+        } else {
+            return Ok(());
+        };
+        self.kernel.permissions().record_audit(
+            &self.plugin_id,
+            tenant_id,
+            capability,
+            false,
+            reason,
+        );
+        Err(RuntimeError::PermissionDenied {
+            plugin: self.plugin_id.clone(),
+            capability: capability.into(),
+            reason: reason.into(),
+        })
+    }
+
+    /// Validate a live grant before accessing a private native resource.
+    pub fn require_capability(&self, tenant_id: &str, capability: &str) -> RuntimeResult<()> {
+        self.check_scope(tenant_id, capability)?;
+        self.kernel
+            .permissions()
+            .check_plugin_capability(&self.plugin_id, tenant_id, capability)
+            .map_err(|reason| RuntimeError::PermissionDenied {
+                plugin: self.plugin_id.clone(),
+                capability: capability.to_string(),
+                reason,
+            })?;
+        // A concurrent publication can swap grants after the first ownership
+        // check. A previous row must never consume its successor's grant.
+        self.check_scope(tenant_id, capability)
+    }
+
+    // ---- Routes API ----
+
+    /// Register an HTTP handler for a route declared in `manifest.routes`.
+    /// Mounted strictly at `/api/v1/p/{plugin_id}{path}` and auto-unregistered on dispose.
+    pub fn routes_register(
+        &self,
+        method: &str,
+        relative_path: &str,
+        handler: PluginRouteHandler,
+    ) -> RuntimeResult<RegisteredRouteInfo> {
+        let method_upper = method.trim().to_ascii_uppercase();
+        let spec = self
+            .manifest
+            .routes
+            .iter()
+            .find(|r| {
+                r.method.eq_ignore_ascii_case(&method_upper) && r.path == relative_path
+            })
+            .ok_or_else(|| {
+                let cap = format!("route:register:{relative_path}");
+                let reason = format!(
+                    "route '{method_upper} {relative_path}' is not declared in plugin '{}' manifest",
+                    self.plugin_id
+                );
+                self.kernel
+                    .permissions()
+                    .record_audit(&self.plugin_id, self.mount_tenant(), &cap, false, &reason);
+                RuntimeError::PermissionDenied {
+                    plugin: self.plugin_id.clone(),
+                    capability: cap,
+                    reason,
+                }
+            })?;
+
+        let cap = format!("route:register:{relative_path}");
+        self.require_capability(self.mount_tenant(), &cap)?;
+        let api = self.clone();
+        let handler: PluginRouteHandler = Arc::new(move |req| {
+            if api
+                .require_capability(&req.principal.tenant_id, &cap)
+                .is_err()
+            {
+                return Box::pin(async { crate::PluginHttpResponse::error(403, "forbidden") });
+            }
+            handler(req)
+        });
+        self.kernel
+            .routes()
+            .register(&self.plugin_id, spec, handler, &self.effects)
+    }
+
+    /// Register a transport-agnostic WebSocket handler for a `WS` route declared
+    /// in `manifest.routes`. Enforces Fail-Closed `route:register:{path}`, prevents
+    /// auth/permission downgrade relative to the manifest, and unregisters on dispose.
+    pub fn ws_register(
+        &self,
+        relative_path: &str,
+        auth: RouteAuthMode,
+        permission: Option<String>,
+        handler: ScopedWsHandler,
+    ) -> RuntimeResult<RegisteredRouteInfo> {
+        let normalized_req = normalize_relative_path(relative_path)?;
+        let cap = format!("route:register:{normalized_req}");
+        let declared = self
+            .manifest
+            .routes
+            .iter()
+            .find(|r| {
+                r.method.eq_ignore_ascii_case("WS")
+                    && normalize_relative_path(&r.path).is_ok_and(|norm| norm == normalized_req)
+            })
+            .ok_or_else(|| {
+                let reason = format!(
+                    "WS route 'WS {normalized_req}' is not declared in plugin '{}' manifest",
+                    self.plugin_id
+                );
+                self.kernel.permissions().record_audit(
+                    &self.plugin_id,
+                    self.mount_tenant(),
+                    &cap,
+                    false,
+                    &reason,
+                );
+                RuntimeError::PermissionDenied {
+                    plugin: self.plugin_id.clone(),
+                    capability: cap.clone(),
+                    reason,
+                }
+            })?;
+
+        if !auth_mode_is_at_least_as_strict(declared.auth, auth) {
+            let reason = format!(
+                "WS route 'WS {normalized_req}' cannot weaken declared auth mode ({:?} -> {:?})",
+                declared.auth, auth
+            );
+            self.kernel.permissions().record_audit(
+                &self.plugin_id,
+                self.mount_tenant(),
+                &cap,
+                false,
+                &reason,
+            );
+            return Err(RuntimeError::PermissionDenied {
+                plugin: self.plugin_id.clone(),
+                capability: cap,
+                reason,
+            });
+        }
+
+        if let Some(declared_perm) = declared.permission.as_deref() {
+            if permission.as_deref() != Some(declared_perm) {
+                let reason = format!(
+                    "WS route 'WS {normalized_req}' cannot drop or alter declared permission '{declared_perm}'"
+                );
+                self.kernel.permissions().record_audit(
+                    &self.plugin_id,
+                    self.mount_tenant(),
+                    &cap,
+                    false,
+                    &reason,
+                );
+                return Err(RuntimeError::PermissionDenied {
+                    plugin: self.plugin_id.clone(),
+                    capability: cap,
+                    reason,
+                });
+            }
+        }
+
+        self.require_capability(self.mount_tenant(), &cap)?;
+
+        let api = self.clone();
+        let handler: ScopedWsHandler = Arc::new(move |session| {
+            if api
+                .require_capability(&session.principal.tenant_id, &cap)
+                .is_err()
+            {
+                return Box::pin(async {});
+            }
+            handler(session)
+        });
+        let effective_spec = PluginRouteSpec {
+            response_mode: crate::RouteResponseMode::DuplexWs,
+            method: "WS".to_string(),
+            path: normalized_req,
+            auth,
+            permission: permission.or_else(|| declared.permission.clone()),
+            description: declared.description.clone(),
+            request_schema: declared.request_schema.clone(),
+            response_schema: declared.response_schema.clone(),
+        };
+        self.kernel.ws_routes().register_ws(
+            &self.plugin_id,
+            &effective_spec,
+            handler,
+            &self.effects,
+        )
+    }
+
+    // ---- Isolated Settings API ----
+
+    /// Keep a live read handle for an executor. Changes go through
+    /// [`Self::settings_update`] for validation, ownership and lifecycle checks.
+    ///
+    /// ```compile_fail
+    /// fn bypass(api: &agistack_runtime::ScopedHostApi) {
+    ///     api.settings_cell().set(serde_json::json!({}));
+    /// }
+    /// ```
+    pub fn settings_cell(&self) -> VolatileReader<Value> {
+        Arc::clone(&self.config_cell).into()
+    }
+
+    pub fn settings_get(&self) -> Value {
+        (*self.config_cell.get()).clone()
+    }
+
+    pub fn settings_resolve(&self, ctx: &SettingsLookupContext) -> Value {
+        if self.effects.state() != EffectState::Active {
+            return Value::Null;
+        }
+        let mut ctx = ctx.clone();
+        if let Some(tenant) = self.scope().tenant_id() {
+            ctx.tenant_id = Some(tenant.into());
+        }
+        if let Some(workspace) = self.scope().workspace_id() {
+            ctx.workspace_id = Some(workspace.into());
+        }
+        let ns = format!("plugin:{}", self.plugin_id);
+        self.kernel
+            .context()
+            .settings()
+            .resolve_bound(&ns, &ctx, &self.config_cell)
+            .unwrap_or(Value::Null)
+    }
+
+    pub fn settings_update(&self, value: Value) -> RuntimeResult<u64> {
+        self.check_scope(self.mount_tenant(), "settings:update")?;
+        let ns = format!("plugin:{}", self.plugin_id);
+        self.kernel
+            .context()
+            .settings()
+            .update_bound(&ns, value, None, Some(&self.config_cell))
+            .map_err(RuntimeError::Other)
+    }
+
+    pub fn on_settings_change<F>(&self, cb: F)
+    where
+        F: Fn(&Value) + Send + Sync + 'static,
+    {
+        self.config_cell.subscribe(&self.effects, cb);
+    }
+
+    // ---- Isolated Secrets API ----
+
+    fn checked_secret_port(
+        &self,
+        tenant_id: &str,
+        key: &str,
+    ) -> RuntimeResult<Arc<dyn ScopedSecretPort>> {
+        const CAPABILITY: &str = "secret:self";
+        self.require_capability(tenant_id, CAPABILITY)?;
+        // Host configuration and rollback records share the row's resource
+        // ID. The vault uses the original key bytes as authenticated data.
+        if key.starts_with("__host_cfg") {
+            let reason = "secret key is reserved for host configuration";
+            self.kernel.permissions().record_audit(
+                &self.plugin_id,
+                tenant_id,
+                CAPABILITY,
+                false,
+                reason,
+            );
+            return Err(RuntimeError::PermissionDenied {
+                plugin: self.plugin_id.clone(),
+                capability: CAPABILITY.into(),
+                reason: reason.into(),
+            });
+        }
+        self.kernel
+            .secret_port()
+            .ok_or_else(|| RuntimeError::Other("host secret vault is not attached".into()))
+    }
+
+    pub async fn secret_get(&self, tenant_id: &str, key: &str) -> RuntimeResult<Option<String>> {
+        self.checked_secret_port(tenant_id, key)?
+            .get_secret(tenant_id, &self.resource_id, key)
+            .await
+    }
+
+    pub async fn secret_set(&self, tenant_id: &str, key: &str, value: &str) -> RuntimeResult<()> {
+        self.checked_secret_port(tenant_id, key)?
+            .set_secret(tenant_id, &self.resource_id, key, value)
+            .await
+    }
+
+    pub async fn secret_delete(&self, tenant_id: &str, key: &str) -> RuntimeResult<bool> {
+        self.checked_secret_port(tenant_id, key)?
+            .delete_secret(tenant_id, &self.resource_id, key)
+            .await
+    }
+
+    // ---- Isolated KV Storage API ----
+
+    pub async fn storage_get(&self, tenant_id: &str, key: &str) -> RuntimeResult<Option<Value>> {
+        self.require_capability(tenant_id, "storage:kv:self")?;
+        let port = self.kernel.storage_port()?;
+        port.get_value(tenant_id, &self.resource_id, key).await
+    }
+
+    pub async fn storage_set(&self, tenant_id: &str, key: &str, value: Value) -> RuntimeResult<()> {
+        self.require_capability(tenant_id, "storage:kv:self")?;
+        let port = self.kernel.storage_port()?;
+        port.set_value(tenant_id, &self.resource_id, key, value)
+            .await
+    }
+
+    pub async fn storage_delete(&self, tenant_id: &str, key: &str) -> RuntimeResult<bool> {
+        self.require_capability(tenant_id, "storage:kv:self")?;
+        let port = self.kernel.storage_port()?;
+        port.delete_value(tenant_id, &self.resource_id, key).await
+    }
+
+    pub async fn storage_list(&self, tenant_id: &str, prefix: &str) -> RuntimeResult<Vec<String>> {
+        self.require_capability(tenant_id, "storage:kv:self")?;
+        let port = self.kernel.storage_port()?;
+        port.list_keys(tenant_id, &self.resource_id, prefix).await
+    }
+
+    // ---- Capability-Gated Zero-Copy Active Model Binding ----
+
+    /// Bind the active zero-copy model handle inside the Host kernel (requires `"llm:bind"`).
+    /// Automatically cleared by the Host's O(1) `EffectStack` disposer when this plugin unloads.
+    pub fn model_bind<T: Send + Sync + 'static>(
+        &self,
+        provider: impl Into<String>,
+        model: impl Into<String>,
+        llm_intelligence: bool,
+        context_limit: Option<usize>,
+        handle: Arc<T>,
+    ) -> RuntimeResult<()> {
+        if self.effects.state() != EffectState::Active {
+            return Err(RuntimeError::Other(format!(
+                "plugin '{}' is disposing or disposed; cannot bind active model",
+                self.plugin_id
+            )));
+        }
+        self.require_capability(self.mount_tenant(), "llm:bind")?;
+        let binding = HostModelBinding::new(
+            self.plugin_id.clone(),
+            provider,
+            model,
+            llm_intelligence,
+            context_limit,
+            handle,
+        );
+        self.kernel.set_active_model(&self.effects, binding)
+    }
+
+    /// Read the currently bound active model handle from the Host kernel (requires `"llm:use"`).
+    pub fn model_current<T: Send + Sync + 'static>(
+        &self,
+    ) -> RuntimeResult<Option<(HostModelMetadata, Arc<T>)>> {
+        self.require_capability(self.mount_tenant(), "llm:use")?;
+        let Some(binding) = self.kernel.active_model_binding() else {
+            return Ok(None);
+        };
+        let handle = binding.downcast::<T>().ok_or_else(|| {
+            RuntimeError::Other(format!(
+                "bound model handle owned by '{}' does not match requested type",
+                binding.metadata.owner_plugin
+            ))
+        })?;
+        Ok(Some((binding.metadata, handle)))
+    }
+
+    // ---- Host Security & Sandbox Primitives ----
+
+    pub fn check_principal_permission(
+        &self,
+        principal: &PrincipalContext,
+        required_permission: &str,
+    ) -> RuntimeResult<()> {
+        self.check_scope(&principal.tenant_id, required_permission)?;
+        self.kernel
+            .permissions()
+            .check_principal_permission(principal, required_permission)
+            .map_err(|reason| RuntimeError::PermissionDenied {
+                plugin: self.plugin_id.clone(),
+                capability: required_permission.to_string(),
+                reason,
+            })
+    }
+
+    pub async fn sandbox_exec(
+        &self,
+        principal: &PrincipalContext,
+        request: SandboxExecRequest,
+    ) -> RuntimeResult<SandboxExecResult> {
+        self.require_capability(&principal.tenant_id, "sandbox:exec")?;
+        let port = self
+            .kernel
+            .sandbox_port()
+            .ok_or_else(|| RuntimeError::Other("host sandbox engine is not attached".into()))?;
+        port.exec(principal, &self.plugin_id, request).await
+    }
+
+    pub async fn sandbox_image_available(
+        &self,
+        principal: &PrincipalContext,
+        image: &str,
+    ) -> RuntimeResult<bool> {
+        self.require_capability(&principal.tenant_id, "sandbox:exec")?;
+        let Some(port) = self.kernel.sandbox_port() else {
+            return Ok(false);
+        };
+        port.docker_image_available(image).await
+    }
+
+    pub async fn sandbox_availability(
+        &self,
+        principal: &PrincipalContext,
+    ) -> RuntimeResult<SandboxAvailability> {
+        self.require_capability(&principal.tenant_id, "sandbox:exec")?;
+        let Some(port) = self.kernel.sandbox_port() else {
+            return Ok(SandboxAvailability::default());
+        };
+        port.availability().await
+    }
+
+    // ---- Lifecycle Cleanup ----
+
+    pub fn on_dispose_sync<F>(&self, f: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.effects.push_sync(f);
+    }
+
+    pub fn on_dispose_async<F, Fut>(&self, f: F)
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.effects.push_async(f);
+    }
+}

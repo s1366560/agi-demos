@@ -62,3 +62,19 @@ fn explicit_legacy_unknown_keeps_its_wire_discriminator() {
     assert!(matches!(event.payload, SessionEventPayload::Unknown { .. }));
     assert_eq!(serde_json::to_value(event).unwrap(), value);
 }
+
+#[test]
+fn plugin_custom_must_be_ignorable_and_off_surface() {
+    let mut raw = serde_json::json!({"seq":0,"timestamp_ms":1,"payload":{"type":"plugin_custom","data":{"plugin_id":"probe","event_type":"counter","payload":1}}});
+    assert!(serde_json::from_value::<agistack_core::SessionEventEnvelope>(raw.clone()).is_err());
+    raw["ignorable"] = true.into();
+    let event: agistack_core::SessionEventEnvelope = serde_json::from_value(raw.clone()).unwrap();
+    assert!(matches!(
+        event.payload,
+        SessionEventPayload::PluginCustom { .. }
+    ));
+    assert_eq!(
+        serde_json::to_value(event).unwrap()["payload"],
+        raw["payload"]
+    );
+}

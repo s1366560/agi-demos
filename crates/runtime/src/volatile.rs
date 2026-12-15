@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::effect::EffectStack;
+use crate::manifest::SettingsScope;
 
 type ChangeListener<T> = Arc<dyn Fn(&T) + Send + Sync>;
 type ListenerList<T> = Arc<RwLock<Vec<(u64, ChangeListener<T>)>>>;
@@ -47,13 +48,17 @@ impl<T: Send + Sync + 'static> Volatile<T> {
     pub fn set(&self, next: T) {
         let arc = Arc::new(next);
         self.value.store(Arc::clone(&arc));
+        self.notify(&arc);
+    }
+
+    fn notify(&self, value: &T) {
         let listeners: Vec<ChangeListener<T>> = self
             .listeners
             .read()
             .map(|g| g.iter().map(|(_, cb)| Arc::clone(cb)).collect())
             .unwrap_or_default();
         for cb in listeners {
-            cb(arc.as_ref());
+            cb(value);
         }
     }
 
@@ -72,6 +77,22 @@ impl<T: Send + Sync + 'static> Volatile<T> {
     }
 }
 
+/// A live reader without access to the underlying cell's mutation methods.
+#[derive(Clone)]
+pub struct VolatileReader<T>(Arc<Volatile<T>>);
+
+impl<T> From<Arc<Volatile<T>>> for VolatileReader<T> {
+    fn from(cell: Arc<Volatile<T>>) -> Self {
+        Self(cell)
+    }
+}
+
+impl<T: Send + Sync + 'static> VolatileReader<T> {
+    pub fn get(&self) -> Arc<T> {
+        self.0.get()
+    }
+}
+
 /// Declarative descriptor for a plugin/subsystem settings namespace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsNamespaceSpec {
@@ -84,18 +105,143 @@ pub struct SettingsNamespaceSpec {
     pub secret_fields: Vec<String>,
 }
 
-struct SettingsEntry {
+/// Scoped settings override key ordered by precedence (`Global < Tenant < User < Workspace`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+pub enum SettingsScopeKey {
+    Global,
+    Tenant {
+        tenant_id: String,
+    },
+    User {
+        tenant_id: String,
+        user_id: String,
+    },
+    Workspace {
+        tenant_id: String,
+        workspace_id: String,
+    },
+}
+
+impl SettingsScopeKey {
+    pub fn scope(&self) -> SettingsScope {
+        match self {
+            Self::Global => SettingsScope::Global,
+            Self::Tenant { .. } => SettingsScope::Tenant,
+            Self::User { .. } => SettingsScope::User,
+            Self::Workspace { .. } => SettingsScope::Workspace,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Global => Ok(()),
+            Self::Tenant { tenant_id } => validate_scope_segment("tenant_id", tenant_id),
+            Self::User { tenant_id, user_id } => {
+                validate_scope_segment("tenant_id", tenant_id)?;
+                validate_scope_segment("user_id", user_id)
+            }
+            Self::Workspace {
+                tenant_id,
+                workspace_id,
+            } => {
+                validate_scope_segment("tenant_id", tenant_id)?;
+                validate_scope_segment("workspace_id", workspace_id)
+            }
+        }
+    }
+
+    fn lookup_context(&self) -> SettingsLookupContext {
+        match self {
+            Self::Global => SettingsLookupContext::default(),
+            Self::Tenant { tenant_id } => SettingsLookupContext {
+                tenant_id: Some(tenant_id.clone()),
+                user_id: None,
+                workspace_id: None,
+            },
+            Self::User { tenant_id, user_id } => SettingsLookupContext {
+                tenant_id: Some(tenant_id.clone()),
+                user_id: Some(user_id.clone()),
+                workspace_id: None,
+            },
+            Self::Workspace {
+                tenant_id,
+                workspace_id,
+            } => SettingsLookupContext {
+                tenant_id: Some(tenant_id.clone()),
+                user_id: None,
+                workspace_id: Some(workspace_id.clone()),
+            },
+        }
+    }
+}
+
+fn validate_scope_segment(name: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("settings scope '{name}' must not be empty"));
+    }
+    if value.trim() != value {
+        return Err(format!(
+            "settings scope '{name}' must not have leading or trailing whitespace"
+        ));
+    }
+    Ok(())
+}
+
+/// Resolution context specifying which tenant/user/workspace scopes apply.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsLookupContext {
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub user_id: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+}
+
+/// Recursively merge `overlay` onto `base` (object keys merge deeply; non-objects replace).
+pub fn merge_json_overlay(base: &mut Value, overlay: &Value) {
+    match (base, overlay) {
+        (Value::Object(base_map), Value::Object(overlay_map)) => {
+            for (k, v) in overlay_map {
+                match base_map.get_mut(k) {
+                    Some(existing) => merge_json_overlay(existing, v),
+                    None => {
+                        base_map.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (target, replacement) => {
+            *target = replacement.clone();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SettingsEntry {
     spec: SettingsNamespaceSpec,
     cell: Arc<Volatile<Value>>,
     revision: Arc<AtomicU64>,
-    next_validator_id: AtomicU64,
+    next_validator_id: Arc<AtomicU64>,
     validators: ValidatorList,
+    scoped_overrides: Arc<RwLock<BTreeMap<SettingsScopeKey, Value>>>,
 }
 
+mod layers;
+mod live;
+mod update;
+
+pub use live::LiveSettings;
+
+type Entries = Arc<crate::registry::Registry<BTreeMap<String, SettingsEntry>>>;
+
 /// Central reactive registry of all live runtime settings namespaces.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct SettingsRegistry {
-    entries: Arc<RwLock<BTreeMap<String, SettingsEntry>>>,
+    pub(crate) entries: Entries,
+    root: Entries,
+    layers: Arc<RwLock<crate::ScopedLayers<Entries>>>,
 }
 
 impl SettingsRegistry {
@@ -118,15 +264,22 @@ impl SettingsRegistry {
                     spec,
                     cell: Arc::clone(&cell),
                     revision: Arc::new(AtomicU64::new(1)),
-                    next_validator_id: AtomicU64::new(1),
+                    next_validator_id: Arc::new(AtomicU64::new(1)),
                     validators: Arc::new(RwLock::new(Vec::new())),
+                    scoped_overrides: Arc::new(RwLock::new(BTreeMap::new())),
                 },
             );
         }
         let entries = Arc::clone(&self.entries);
-        effects.push_sync(move || {
+        let owner = Arc::downgrade(&cell);
+        effects.push_registration(move || {
             if let Ok(mut guard) = entries.write() {
-                guard.remove(&ns);
+                if guard
+                    .get(&ns)
+                    .is_some_and(|entry| owner.ptr_eq(&Arc::downgrade(&entry.cell)))
+                {
+                    guard.remove(&ns);
+                }
             }
         });
         cell
@@ -205,19 +358,44 @@ impl SettingsRegistry {
         self.update_checked(namespace, value, None).map(|_| ())
     }
 
-    /// Update a namespace with optional optimistic concurrency check (`expected_revision`).
-    /// Returns the new revision number on success.
-    pub fn update_checked(
-        &self,
-        namespace: &str,
-        value: Value,
-        expected_revision: Option<u64>,
-    ) -> Result<u64, String> {
-        let (schema, cell, revision, validators) = {
+    /// Validate `value` against JSON Schema and all registered pre-commit validators
+    /// without mutating live state (returns `Ok(())` when `namespace` is unmounted).
+    pub fn validate_candidate(&self, namespace: &str, value: &Value) -> Result<(), String> {
+        let maybe_entry = {
             let guard = self
                 .entries
                 .read()
                 .map_err(|_| "settings registry poisoned".to_string())?;
+            guard.get(namespace).map(|entry| {
+                let validators: Vec<PreCommitValidator> = entry
+                    .validators
+                    .read()
+                    .map(|v| v.iter().map(|(_, f)| Arc::clone(f)).collect())
+                    .unwrap_or_default();
+                (entry.spec.json_schema.clone(), validators)
+            })
+        };
+        let Some((schema, validators)) = maybe_entry else {
+            return Ok(());
+        };
+        validate_json_schema(&schema, value, "$")?;
+        for validator in validators {
+            validator(value)?;
+        }
+        Ok(())
+    }
+
+    /// Set a scoped override after validating the effective merged candidate against
+    /// JSON Schema and all registered pre-commit validators (fail-closed).
+    pub fn set_scoped_override(
+        &self,
+        namespace: &str,
+        key: SettingsScopeKey,
+        value: Value,
+    ) -> Result<u64, String> {
+        key.validate()?;
+        let (schema, base_val, overrides_ref, existing_overrides, revision, validators) = {
+            let guard = self.writable(namespace)?;
             let entry = guard
                 .get(namespace)
                 .ok_or_else(|| format!("unknown settings namespace: {namespace}"))?;
@@ -226,40 +404,188 @@ impl SettingsRegistry {
                 .read()
                 .map(|v| v.iter().map(|(_, f)| Arc::clone(f)).collect())
                 .unwrap_or_default();
+            let snapshot_overrides = entry
+                .scoped_overrides
+                .read()
+                .map(|m| m.clone())
+                .map_err(|_| "scoped overrides lock poisoned".to_string())?;
             (
                 entry.spec.json_schema.clone(),
-                Arc::clone(&entry.cell),
+                (*entry.cell.get()).clone(),
+                Arc::clone(&entry.scoped_overrides),
+                snapshot_overrides,
                 Arc::clone(&entry.revision),
                 snapshot_validators,
             )
         };
 
-        validate_json_schema(&schema, &value, "$")?;
+        let mut candidate_map = existing_overrides;
+        candidate_map.insert(key.clone(), value.clone());
+        let candidate = apply_scoped_layers(&base_val, &candidate_map, &key.lookup_context());
+        validate_json_schema(&schema, &candidate, "$")?;
         for validator in validators {
-            validator(&value)?;
+            validator(&candidate)?;
         }
 
-        let new_rev = if let Some(expected) = expected_revision {
-            match revision.compare_exchange(
-                expected,
-                expected.saturating_add(1),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => expected.saturating_add(1),
-                Err(actual) => {
-                    return Err(format!(
-                        "settings revision conflict for '{namespace}': expected {expected}, actual {actual}"
-                    ));
-                }
-            }
-        } else {
-            revision.fetch_add(1, Ordering::AcqRel).saturating_add(1)
-        };
-
-        cell.set(value);
-        Ok(new_rev)
+        // A validator can run concurrently with a lifecycle transaction.
+        // Recheck ownership under the same guard as the actual mutation.
+        let guard = self.writable(namespace)?;
+        if !guard
+            .get(namespace)
+            .is_some_and(|e| Arc::ptr_eq(&e.scoped_overrides, &overrides_ref))
+        {
+            return Err("settings instance has been replaced".into());
+        }
+        let mut map = overrides_ref
+            .write()
+            .map_err(|_| "scoped overrides lock poisoned".to_string())?;
+        map.insert(key, value);
+        Ok(revision.fetch_add(1, Ordering::AcqRel).saturating_add(1))
     }
+
+    /// Remove an existing scoped override, returning `true` if one was removed.
+    pub fn remove_scoped_override(
+        &self,
+        namespace: &str,
+        key: &SettingsScopeKey,
+    ) -> Result<bool, String> {
+        let guard = self.writable(namespace)?;
+        let entry = guard
+            .get(namespace)
+            .ok_or_else(|| format!("unknown settings namespace: {namespace}"))?;
+        let mut map = entry
+            .scoped_overrides
+            .write()
+            .map_err(|_| "scoped overrides lock poisoned")?;
+        let removed = map.remove(key).is_some();
+        if removed {
+            entry.revision.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(removed)
+    }
+
+    /// List all raw scoped overrides for `namespace`.
+    pub fn list_scoped_overrides(&self, namespace: &str) -> Vec<(SettingsScopeKey, Value)> {
+        let Ok(guard) = self.entries.read() else {
+            return Vec::new();
+        };
+        let Some(entry) = guard.get(namespace) else {
+            return Vec::new();
+        };
+        entry
+            .scoped_overrides
+            .read()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    /// List all scoped overrides for `namespace` with secret fields redacted.
+    pub fn list_scoped_overrides_redacted(
+        &self,
+        namespace: &str,
+    ) -> Vec<(SettingsScopeKey, Value)> {
+        let Ok(guard) = self.entries.read() else {
+            return Vec::new();
+        };
+        let Some(entry) = guard.get(namespace) else {
+            return Vec::new();
+        };
+        let secrets: BTreeSet<&str> = entry
+            .spec
+            .secret_fields
+            .iter()
+            .map(String::as_str)
+            .collect();
+        entry
+            .scoped_overrides
+            .read()
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.clone(), redact_value(v, &secrets)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Resolve effective settings applying strict precedence:
+    /// `base -> Global -> Tenant -> User -> Workspace` (strictly tenant-fenced).
+    pub fn resolve_scoped(&self, namespace: &str, ctx: &SettingsLookupContext) -> Option<Value> {
+        let guard = self.entries.read().ok()?;
+        let entry = guard.get(namespace)?;
+        let base = entry.cell.get();
+        let overrides = entry.scoped_overrides.read().ok()?;
+        Some(apply_scoped_layers(base.as_ref(), &overrides, ctx))
+    }
+
+    /// Resolve effective scoped settings with all declared secret fields redacted.
+    pub fn resolve_scoped_redacted(
+        &self,
+        namespace: &str,
+        ctx: &SettingsLookupContext,
+    ) -> Option<Value> {
+        let guard = self.entries.read().ok()?;
+        let entry = guard.get(namespace)?;
+        let base = entry.cell.get();
+        let overrides = entry.scoped_overrides.read().ok()?;
+        let resolved = apply_scoped_layers(base.as_ref(), &overrides, ctx);
+        let secrets: BTreeSet<&str> = entry
+            .spec
+            .secret_fields
+            .iter()
+            .map(String::as_str)
+            .collect();
+        Some(redact_value(&resolved, &secrets))
+    }
+}
+
+fn apply_scoped_layers(
+    base: &Value,
+    overrides: &BTreeMap<SettingsScopeKey, Value>,
+    ctx: &SettingsLookupContext,
+) -> Value {
+    let mut resolved = base.clone();
+    if let Some(overlay) = overrides.get(&SettingsScopeKey::Global) {
+        merge_json_overlay(&mut resolved, overlay);
+    }
+    if let Some(tenant_id) = ctx
+        .tenant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(overlay) = overrides.get(&SettingsScopeKey::Tenant {
+            tenant_id: tenant_id.to_string(),
+        }) {
+            merge_json_overlay(&mut resolved, overlay);
+        }
+        if let Some(user_id) = ctx
+            .user_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(overlay) = overrides.get(&SettingsScopeKey::User {
+                tenant_id: tenant_id.to_string(),
+                user_id: user_id.to_string(),
+            }) {
+                merge_json_overlay(&mut resolved, overlay);
+            }
+        }
+        if let Some(workspace_id) = ctx
+            .workspace_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(overlay) = overrides.get(&SettingsScopeKey::Workspace {
+                tenant_id: tenant_id.to_string(),
+                workspace_id: workspace_id.to_string(),
+            }) {
+                merge_json_overlay(&mut resolved, overlay);
+            }
+        }
+    }
+    resolved
 }
 
 /// Lightweight, zero-dependency, wasm32-clean JSON Schema Draft-07 subset validator.
@@ -390,22 +716,43 @@ fn value_matches_type(value: &Value, expected: &str) -> bool {
     }
 }
 
-fn redact_value(value: &Value, secret_fields: &BTreeSet<&str>) -> Value {
+/// Recursively redact configured secret fields (supporting both top-level keys
+/// and nested dot-paths like `"auth.client_secret"`), preserving empty strings
+/// and `null` defaults instead of turning unset secrets into `"[REDACTED]"`.
+pub fn redact_value(value: &Value, secret_fields: &BTreeSet<&str>) -> Value {
+    redact_value_at_path(value, secret_fields, "")
+}
+
+fn redact_value_at_path(value: &Value, secret_fields: &BTreeSet<&str>, prefix: &str) -> Value {
     match value {
         Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
-                if secret_fields.contains(k.as_str()) {
-                    out.insert(k.clone(), Value::String("[REDACTED]".into()));
+                let child_path = if prefix.is_empty() {
+                    k.clone()
                 } else {
-                    out.insert(k.clone(), redact_value(v, secret_fields));
+                    format!("{prefix}.{k}")
+                };
+                let matches_secret = secret_fields.contains(child_path.as_str())
+                    || (prefix.is_empty() && secret_fields.contains(k.as_str()));
+                if matches_secret {
+                    if v.is_null() || v.as_str() == Some("") {
+                        out.insert(k.clone(), v.clone());
+                    } else {
+                        out.insert(k.clone(), Value::String("[REDACTED]".into()));
+                    }
+                } else {
+                    out.insert(
+                        k.clone(),
+                        redact_value_at_path(v, secret_fields, &child_path),
+                    );
                 }
             }
             Value::Object(out)
         }
         Value::Array(arr) => Value::Array(
             arr.iter()
-                .map(|item| redact_value(item, secret_fields))
+                .map(|item| redact_value_at_path(item, secret_fields, prefix))
                 .collect(),
         ),
         other => other.clone(),
@@ -413,91 +760,5 @@ fn redact_value(value: &Value, secret_fields: &BTreeSet<&str>) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn volatile_notifies_and_cleans_up_on_effect_dispose() {
-        let effects = EffectStack::new();
-        let cell = Volatile::new(10u32);
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        {
-            let seen = Arc::clone(&seen);
-            cell.subscribe(&effects, move |v| seen.lock().unwrap().push(*v));
-        }
-        cell.set(20);
-        assert_eq!(*cell.get(), 20);
-        assert_eq!(*seen.lock().unwrap(), vec![20]);
-
-        futures::executor::block_on(effects.dispose());
-        cell.set(30);
-        assert_eq!(*cell.get(), 30);
-        assert_eq!(*seen.lock().unwrap(), vec![20]);
-    }
-
-    #[test]
-    fn settings_registry_validates_schema_revisions_and_redacts_secrets() {
-        let effects = EffectStack::new();
-        let registry = SettingsRegistry::new();
-        let cell = registry.register(
-            SettingsNamespaceSpec {
-                namespace: "llm".into(),
-                title: "LLM".into(),
-                description: "Provider settings".into(),
-                json_schema: json!({
-                    "type": "object",
-                    "required": ["model"],
-                    "properties": {
-                        "model": { "type": "string", "minLength": 1 },
-                        "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 300000 },
-                        "api_key": { "type": "string" }
-                    }
-                }),
-                default_value: json!({"model": "gpt-4o", "timeout_ms": 5000, "api_key": "sk-secret"}),
-                secret_fields: vec!["api_key".into()],
-            },
-            &effects,
-        );
-
-        let redacted = registry.get_redacted("llm").unwrap();
-        assert_eq!(redacted["model"], "gpt-4o");
-        assert_eq!(redacted["api_key"], "[REDACTED]");
-        assert_eq!(registry.revision("llm"), Some(1));
-
-        // Schema violation fails before mutating Volatile.
-        assert!(registry
-            .update("llm", json!({"model": "gpt-4o", "timeout_ms": 50}))
-            .is_err());
-        assert_eq!(cell.get()["timeout_ms"], 5000);
-        assert_eq!(registry.revision("llm"), Some(1));
-
-        // Pre-commit validator rejects bad update before mutation.
-        registry
-            .register_validator("llm", &effects, |val| {
-                if val["model"] == "forbidden" {
-                    Err("forbidden model".into())
-                } else {
-                    Ok(())
-                }
-            })
-            .unwrap();
-        assert!(registry
-            .update("llm", json!({"model": "forbidden"}))
-            .is_err());
-
-        // Optimistic concurrency check rejects stale revision and advances on match.
-        assert!(registry
-            .update_checked("llm", json!({"model": "claude-4"}), Some(99))
-            .is_err());
-        let rev2 = registry
-            .update_checked(
-                "llm",
-                json!({"model": "claude-4", "timeout_ms": 10000}),
-                Some(1),
-            )
-            .unwrap();
-        assert_eq!(rev2, 2);
-        assert_eq!(cell.get()["model"], "claude-4");
-    }
-}
+#[path = "volatile_tests.rs"]
+mod tests;

@@ -1,0 +1,72 @@
+schema_version = "2.0"
+id = "agistack.bot-acp"
+name = "Bot · ACP Client"
+version = "0.2.0"
+description = "Isolated Bot delegation and progress via bot.acp.v1"
+category = "integrations"
+keywords = []
+listed_by_default = true
+dependencies = []
+provides = ["capability:bot.acp.v1"]
+routes = []
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[permissions]
+required = [
+    "event:handle:bot.acp.v1",
+    "event:subscribe:host.plugin.deactivated",
+    "process:acp",
+    "storage:journal:self",
+    "sandbox:duplex",
+    "secret:self",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.bot-acp:use"
+description = "Delegate to operator-provisioned ACP endpoints assigned to this user"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+]
+
+[events]
+metadata_only_topics = ["*"]
+publishes = []
+intercepts = []
+
+[[events.subscribes]]
+topic = "host.plugin.deactivated"
+description = "Stop live delegations when the requester or provider unloads"
+
+[[events.handles]]
+topic = "bot.acp.v1"
+description = "Isolated Bot delegation and progress via bot.acp.v1"
+
+[settings]
+scope = "tenant"
+secret_fields = []
+
+[settings.defaults]
+
+[settings.ui_schema]
+
+[ui]
+views = []
+slots = []
+commands = []
+external_imports = []
+
+[assets]

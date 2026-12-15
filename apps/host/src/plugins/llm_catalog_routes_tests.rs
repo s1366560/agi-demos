@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use agistack_api::contracts_llm::{
+use agistack_llm::ModelsDevRegistry;
+use agistack_llm_router_contracts::{
     ConfigureLlmProviderResponse, LlmRouterStatusDto, ModelsDevCanonicalModelDto,
     ModelsDevCatalogResponseDto, ModelsDevCatalogStatusDto, ModelsDevProviderDetailDto,
 };
-use agistack_llm::ModelsDevRegistry;
 use agistack_plugins::PluginManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{HostKernel, PluginHttpRequest, PrincipalContext};
@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::mock_model::LocalEchoModel;
-use crate::plugins::llm_and_tools::{LlmRouterFactory, SharedModelSlot, LLM_PLUGIN_ID};
+use crate::adapters::VaultScopedSecretAdapter;
+use agistack_llm_router::{LlmRouterFactory, LLM_PLUGIN_ID};
 
 async fn call_plugin_route(
     kernel: &HostKernel,
@@ -23,6 +23,25 @@ async fn call_plugin_route(
     path: &str,
     query: BTreeMap<String, String>,
     body: Option<Value>,
+) -> (u16, Value) {
+    as_user(
+        kernel,
+        method,
+        path,
+        query,
+        body,
+        PrincipalContext::system(),
+    )
+    .await
+}
+
+async fn as_user(
+    kernel: &HostKernel,
+    method: &str,
+    path: &str,
+    query: BTreeMap<String, String>,
+    body: Option<Value>,
+    principal: PrincipalContext,
 ) -> (u16, Value) {
     let matched = kernel
         .routes()
@@ -40,11 +59,11 @@ async fn call_plugin_route(
         query,
         headers: BTreeMap::new(),
         body: bytes,
-        principal: PrincipalContext::system(),
+        principal,
         trace_id: "test-trace".to_string(),
     };
     let resp = (matched.handler)(req).await;
-    let json_body: Value = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+    let json_body: Value = serde_json::from_slice(resp.body_bytes()).unwrap_or(Value::Null);
     (resp.status, json_body)
 }
 
@@ -53,22 +72,16 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
     let dir = std::env::temp_dir().join(format!("agistack-llm-plugin-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let vault = Arc::new(ApplicationCredentialVault::open(&dir).unwrap());
-    let registry = Arc::new(ModelsDevRegistry::new(
-        Some(dir.join("models_dev_catalog.json")),
-        Some("https://models.dev".to_string()),
-    ));
-
-    let slot = SharedModelSlot {
-        inner: Arc::new(RwLock::new((
-            "local".to_string(),
-            "echo".to_string(),
-            Arc::new(LocalEchoModel)
-                as Arc<dyn agistack_core::agent::loop_driver::SurfaceModelPort>,
-            false,
-        ))),
-    };
+    let registry = Arc::new(
+        ModelsDevRegistry::new(
+            Some(dir.join("models_dev_catalog.json")),
+            Some("https://models.dev".to_string()),
+        )
+        .with_allow_loopback(true),
+    );
 
     let kernel = HostKernel::new("desktop");
+    kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(Arc::clone(&vault))));
     let pm = PluginManager::new(
         "desktop",
         &dir,
@@ -76,9 +89,7 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
         Arc::new(WasmtimePtcRuntime::new()),
     );
     pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
-        slot.clone(),
         Arc::clone(&registry),
-        Some(Arc::clone(&vault)),
         None,
         "local".into(),
         "echo".into(),
@@ -86,17 +97,19 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
     )));
 
     // Disable auto-sync in test environment to keep boot deterministic.
-    let _ = pm.update_plugin_config(
-        LLM_PLUGIN_ID,
-        json!({
-            "provider": "local",
-            "base_url": "",
-            "model": "echo",
-            "api_key": "",
-            "catalog_url": "https://models.dev",
-            "auto_sync_catalog": false
-        }),
-    );
+    let _ = pm
+        .update_plugin_config(
+            LLM_PLUGIN_ID,
+            json!({
+                "provider": "local",
+                "base_url": "",
+                "model": "echo",
+                "api_key": "",
+                "catalog_url": "https://models.dev",
+                "auto_sync_catalog": false
+            }),
+        )
+        .await;
     pm.bootstrap_all(&[LLM_PLUGIN_ID.to_string()]).await;
 
     // 1. Browse catalog providers.
@@ -167,9 +180,12 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
         "response must never echo raw API key"
     );
 
-    // Verify encrypted vault persisted the key and status reflects live active model.
+    // Verify encrypted vault persisted the key in llm-router's isolated plugin namespace.
     assert_eq!(
-        vault.get("provider:openrouter:api_key").unwrap().as_deref(),
+        vault
+            .get_scoped("default", LLM_PLUGIN_ID, "provider.openrouter.api_key")
+            .unwrap()
+            .as_deref(),
         Some("sk-or-secret-demo-key")
     );
     let (st, raw_status) =
@@ -266,8 +282,209 @@ async fn api_key_only_configure_catalog_refresh_and_vault_isolation() {
     )
     .await;
     assert_eq!(st, 200);
-    assert!(vault.get("provider:nova-cloud:api_key").unwrap().is_none());
+    assert!(vault
+        .get_scoped("default", LLM_PLUGIN_ID, "provider.nova-cloud.api_key")
+        .unwrap()
+        .is_none());
 
     mock_server.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn openai_responses_configure_status_and_test_roundtrip_on_desktop() {
+    let dir = std::env::temp_dir().join(format!(
+        "agistack-llm-responses-routes-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let registry = Arc::new(ModelsDevRegistry::new(Some(dir.clone()), None));
+    let vault = Arc::new(ApplicationCredentialVault::open(&dir).unwrap());
+    let kernel = HostKernel::new("desktop");
+    kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(vault)));
+    let pm = PluginManager::new(
+        "desktop",
+        &dir,
+        kernel.clone(),
+        Arc::new(WasmtimePtcRuntime::new()),
+    );
+    pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
+        registry,
+        None,
+        "local".into(),
+        "echo".into(),
+        String::new(),
+    )));
+    pm.bootstrap_all(&["agistack.llm-router".to_string()]).await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_srv = tokio::spawn(async move {
+        let body = r#"{"data":[{"id":"gpt-4.1"},{"id":"o4-mini"}]}"#;
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let base_url = format!("http://{addr}/v1/responses");
+    let (st, raw_test) = call_plugin_route(
+        &kernel,
+        "POST",
+        "/test",
+        BTreeMap::new(),
+        Some(json!({
+            "provider": "openai_responses",
+            "model": "gpt-4.1",
+            "base_url": base_url,
+            "api_key": "sk-resp-local"
+        })),
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert_eq!(raw_test["ok"], json!(true), "test failed: {raw_test}");
+    assert_eq!(raw_test["provider"], "openai_responses");
+    assert_eq!(raw_test["connection_verified"], true);
+
+    let (st, raw_cfg) = call_plugin_route(
+        &kernel,
+        "POST",
+        "/configure",
+        BTreeMap::new(),
+        Some(json!({
+            "provider_id": "openai_responses",
+            "model": "gpt-4.1",
+            "base_url": base_url,
+            "api_key": "sk-resp-local",
+            "activate": true
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "configure failed: {raw_cfg}");
+    assert_eq!(raw_cfg["provider_id"], "openai_responses");
+    assert_eq!(raw_cfg["provider_name"], "OpenAI Responses");
+    assert_eq!(raw_cfg["model_id"], "gpt-4.1");
+
+    let (st, raw_status) =
+        call_plugin_route(&kernel, "GET", "/status", BTreeMap::new(), None).await;
+    assert_eq!(st, 200);
+    assert_eq!(raw_status["provider"], "openai_responses");
+    assert_eq!(raw_status["provider_name"], "OpenAI Responses");
+    assert_eq!(raw_status["model"], "gpt-4.1");
+    assert_eq!(raw_status["base_url"], base_url);
+
+    mock_srv.abort();
+    kernel.dispose().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn model_network_routes_only_use_configured_endpoints() {
+    let kernel = HostKernel::new("desktop");
+    let registry = Arc::new(ModelsDevRegistry::new(None, None).with_allow_loopback(true));
+    let router = agistack_llm_router::LlmRouterPlugin::new(
+        registry,
+        None,
+        "openai_compatible".into(),
+        "fixture".into(),
+        "http://127.0.0.1:47912/v1".into(),
+    );
+    kernel
+        .mount_plugin(Arc::new(router), None, None)
+        .await
+        .unwrap();
+    let local = PrincipalContext::local_desktop();
+    let path = "/network-policy";
+    let (status, state) = as_user(&kernel, "GET", path, BTreeMap::new(), None, local.clone()).await;
+    assert_eq!(status, 200);
+    assert_eq!(state["can_manage"], true);
+    assert_eq!(state["revision"], 0);
+    let selected = state["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["active"] == true)
+        .unwrap();
+    assert_eq!(selected["host"], "127.0.0.1");
+    assert!(!state.to_string().contains("/v1"));
+    let id = &selected["id"];
+    let check = "/network-policy/check";
+    let (status, dns) = as_user(
+        &kernel,
+        "POST",
+        check,
+        BTreeMap::new(),
+        Some(json!({"endpoint_id":id,"kind":"dns"})),
+        local.clone(),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(dns["status"], "local");
+    for body in [
+        json!({"endpoint_id":id,"kind":"probe","base_url":"https://example.com"}),
+        json!({"endpoint_id":id,"kind":"probe","api_key":"arbitrary"}),
+        json!({"endpoint_id":id,"kind":"unknown"}),
+    ] {
+        assert_eq!(
+            as_user(
+                &kernel,
+                "POST",
+                check,
+                BTreeMap::new(),
+                Some(body),
+                local.clone()
+            )
+            .await
+            .0,
+            400
+        );
+    }
+    for (revision, confirmed, expected) in [(99, true, 409), (0, false, 400), (0, true, 422)] {
+        let body =
+            json!({"endpoint_id":id,"enabled":true,"confirmed":confirmed,"revision":revision});
+        let (status, _) = as_user(
+            &kernel,
+            "PUT",
+            path,
+            BTreeMap::new(),
+            Some(body),
+            local.clone(),
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+    let mut member = local;
+    member.auth_method = "jwt".into();
+    member.role = "member".into();
+    member.permissions.clear();
+    let (_, restricted) =
+        as_user(&kernel, "GET", path, BTreeMap::new(), None, member.clone()).await;
+    assert_eq!(restricted["can_manage"], false);
+    assert_eq!(restricted["endpoints"], json!([]));
+    for (method, target) in [("PUT", path), ("POST", check)] {
+        assert_eq!(
+            as_user(
+                &kernel,
+                method,
+                target,
+                BTreeMap::new(),
+                None,
+                member.clone()
+            )
+            .await
+            .0,
+            403
+        );
+    }
+    kernel.dispose().await;
+}
+
+#[path = "llm_network_tests.rs"]
+mod network_policy;

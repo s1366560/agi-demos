@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SettingsModal } from '@/host/SettingsModal';
 import { localeRuntime } from '@/i18n/localeRuntime';
-import { apiClient } from '@/services/apiClient';
+import { hostApiClient } from '@/services/hostApiClient';
 import { themeRuntime } from '@/theme/themeRuntime';
 
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
@@ -14,6 +14,7 @@ const sampleSections: UiAssemblySettingsSectionDto[] = [
     plugin_name: 'LLM Router',
     description: 'Model routing configuration',
     scope: 'tenant',
+    category: 'models',
     schema: {
       type: 'object',
       properties: {
@@ -38,7 +39,7 @@ describe('SettingsModal (824px Two-Pane)', () => {
   });
 
   it('switches themes, switches language live to zh-CN, and resets overridden plugin defaults', async () => {
-    const updateSpy = vi.spyOn(apiClient, 'updatePluginConfig').mockResolvedValue({
+    const updateSpy = vi.spyOn(hostApiClient, 'updatePluginConfig').mockResolvedValue({
       plugin_id: 'agistack.llm-router',
       config: { model: 'gpt-4o', streaming: true },
       revision: 1,

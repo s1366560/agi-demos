@@ -1,21 +1,24 @@
 [package]
 name = "agistack-storage-sqlite"
-description = "Single-file embedded SQLite storage for AGI Stack desktop/local profiles: zero-copy segment session forks, FTS5 search, SpillStore, MemoryRepository, VectorIndex, petgraph GraphStore, and Schedules."
+description = "Single-file embedded SQLite storage for AGI Stack desktop/local profiles: zero-copy segment session forks, FTS5 search, SpillStore, MemoryRepository, VectorIndex, SQL GraphStore, and Schedules."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+agistack-storage-migrations = { path = "../storage-migrations" }
+agistack-runtime = { path = "../runtime" }
 agistack-core = { path = "../core" }
 async-trait.workspace = true
 hex = "0.4"
-petgraph = "0.6"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

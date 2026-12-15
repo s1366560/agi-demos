@@ -5,6 +5,7 @@
 //! keyword heuristics — it is delegated to the active model via structured tool
 //! calls (`memory_save`, `graph_upsert`, `skip_distillation`) with full audit logging.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -12,13 +13,14 @@ use agistack_core::agent::loop_driver::ModelStepRequest;
 use agistack_core::agent::session::{
     ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, SessionEventPayload,
 };
-use agistack_core::ports::{CoreResult, ToolHost};
+use agistack_core::ports::{CoreError, CoreResult, ToolHost};
 use agistack_core::tool_definition::ToolDefinition;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::audit_log::AuditRecordInput;
 use crate::session_actor::HarnessRuntime;
+use crate::session_ops::normalize_tenant_id;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DistillOutcome {
@@ -63,61 +65,116 @@ impl HarnessRuntime {
     /// `skip_distillation` tools to distill durable facts from `session_id` into
     /// project memory & knowledge graph, recording an Agent-First audit entry.
     pub async fn distill_session_memory(&self, session_id: &str) -> CoreResult<DistillOutcome> {
-        let started = Instant::now();
-        let log = self.load_session(session_id).await?;
+        self.distill_session_memory_inner(session_id, None).await
+    }
 
-        let mut lines = Vec::new();
-        for ev in log.iter_events() {
-            match &ev.payload {
-                SessionEventPayload::UserMessage { content, .. } => {
-                    let txt = flatten_text(content);
-                    if !txt.is_empty() {
-                        lines.push(format!("[User #{}] {txt}", ev.seq));
-                    }
+    /// Tenant-fenced variant of [`Self::distill_session_memory`] rejecting concurrent
+    /// deletion or cross-tenant reclaim before loading the transcript and before
+    /// persisting distilled memories, graph edges, or audit entries.
+    pub async fn distill_session_memory_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+    ) -> CoreResult<DistillOutcome> {
+        self.distill_session_memory_inner(session_id, Some(expected_tenant))
+            .await
+    }
+
+    async fn distill_session_memory_inner(
+        &self,
+        session_id: &str,
+        expected_tenant: Option<&str>,
+    ) -> CoreResult<DistillOutcome> {
+        let started = Instant::now();
+
+        // Snapshot phase: hold the per-session turn slot ONLY while verifying
+        // ownership and reading the transcript so slow LLM calls never block
+        // turns or deletes.
+        let (session_tenant, lines) = {
+            let (slot, _turn_guard) = self.acquire_live_slot(session_id).await;
+            let session_tenant = match expected_tenant {
+                Some(exp) => {
+                    let _hdr = match self.verify_session_tenant(session_id, exp).await {
+                        Ok(h) => h,
+                        Err(e) => {
+                            if self.persistence.read_header(session_id).await?.is_none() {
+                                self.evict_slot_if_current(session_id, &slot).await;
+                            }
+                            return Err(e);
+                        }
+                    };
+                    normalize_tenant_id(exp)
                 }
-                SessionEventPayload::AssistantMessage { content, .. } => {
-                    let txt = flatten_text(content);
-                    if !txt.is_empty() {
-                        lines.push(format!("[Assistant #{}] {txt}", ev.seq));
-                    }
+                None => {
+                    let Some(hdr) = self.persistence.read_header(session_id).await? else {
+                        self.evict_slot_if_current(session_id, &slot).await;
+                        return Err(CoreError::Storage(format!(
+                            "session '{session_id}' was deleted"
+                        )));
+                    };
+                    normalize_tenant_id(&hdr.tenant_id)
                 }
-                _ => {}
-            }
-        }
-        if lines.len() > 24 {
-            let start = lines.len() - 24;
-            lines = lines.split_off(start);
-        }
-        if lines.is_empty() {
-            let outcome = DistillOutcome {
-                session_id: session_id.to_string(),
-                memories_saved: 0,
-                graph_edges_upserted: 0,
-                skipped: true,
-                rationale: "Session transcript has no user/assistant messages to distill.".into(),
-                latency_ms: started.elapsed().as_millis() as u64,
             };
-            self.audit.record(AuditRecordInput {
-                kind: "memory_distill".into(),
-                session_id: Some(session_id.to_string()),
-                agent_id: "memory-distiller".into(),
-                tool_name: "skip_distillation".into(),
-                verdict: "skipped_empty".into(),
-                rationale: outcome.rationale.clone(),
-                latency_ms: outcome.latency_ms,
-                payload: json!({ "memories_saved": 0, "graph_edges_upserted": 0 }),
-            });
-            return Ok(outcome);
-        }
+            let log = self.load_session(session_id).await?;
+
+            let mut lines = Vec::new();
+            for ev in log.iter_events() {
+                match &ev.payload {
+                    SessionEventPayload::UserMessage { content, .. } => {
+                        let txt = flatten_text(content);
+                        if !txt.is_empty() {
+                            lines.push(format!("[User #{}] {txt}", ev.seq));
+                        }
+                    }
+                    SessionEventPayload::AssistantMessage { content, .. } => {
+                        let txt = flatten_text(content);
+                        if !txt.is_empty() {
+                            lines.push(format!("[Assistant #{}] {txt}", ev.seq));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if lines.len() > 24 {
+                let start = lines.len() - 24;
+                lines = lines.split_off(start);
+            }
+            if lines.is_empty() {
+                let outcome = DistillOutcome {
+                    session_id: session_id.to_string(),
+                    memories_saved: 0,
+                    graph_edges_upserted: 0,
+                    skipped: true,
+                    rationale: "Session transcript has no user/assistant messages to distill."
+                        .into(),
+                    latency_ms: started.elapsed().as_millis() as u64,
+                };
+                self.audit.record(AuditRecordInput {
+                    kind: "memory_distill".into(),
+                    session_id: Some(session_id.to_string()),
+                    agent_id: "memory-distiller".into(),
+                    tool_name: "skip_distillation".into(),
+                    verdict: "skipped_empty".into(),
+                    rationale: outcome.rationale.clone(),
+                    latency_ms: outcome.latency_ms,
+                    payload: json!({ "memories_saved": 0, "graph_edges_upserted": 0 }),
+                });
+                return Ok(outcome);
+            }
+            (session_tenant, lines)
+        };
 
         // Gather real `memory_save` and `graph_upsert` definitions from mounted providers
-        // and active EventBus plugins.
+        // and active EventBus plugins strictly under the pinned `session_tenant`.
         let mut providers = self.all_tool_providers();
         if let Some(bus) = &self.event_bus {
+            let mut distill_principal =
+                crate::event_bridge::session_tool_principal(&session_tenant, session_id);
+            distill_principal.user_id = "session-distill".to_string();
             let eb_host = crate::event_bridge::EventBusToolHost::discover(
                 session_id,
                 bus.clone(),
-                agistack_runtime::PrincipalContext::system(),
+                distill_principal,
             )
             .await;
             providers.push(Arc::new(eb_host));
@@ -184,6 +241,19 @@ impl HarnessRuntime {
             step: 1,
         };
         let step_out = model.stream_step(&req, &|_| {}, None).await?;
+
+        // Commit phase: serialize briefly against concurrent session deletion or
+        // cross-tenant reclaim before persisting memories, graph edges, or audit rows.
+        let (slot, _commit_guard) = self.acquire_live_slot(session_id).await;
+        if let Err(e) = self
+            .verify_session_tenant(session_id, &session_tenant)
+            .await
+        {
+            if self.persistence.read_header(session_id).await?.is_none() {
+                self.evict_slot_if_current(session_id, &slot).await;
+            }
+            return Err(e);
+        }
 
         let mut memories_saved = 0usize;
         let mut graph_edges_upserted = 0usize;
@@ -309,6 +379,75 @@ impl HarnessRuntime {
             cache_write_tokens,
             kv_cache_hit_rate,
             audit_events_count: self.audit.count(),
+            dynamic_providers: self.list_dynamic_tool_providers(),
+        })
+    }
+
+    /// Aggregate KV-cache hit rate, token consumption, and audit count strictly
+    /// scoped to persisted sessions owned by `tenant_id`.
+    pub async fn telemetry_summary_for_tenant(
+        &self,
+        tenant_id: &str,
+    ) -> CoreResult<TelemetrySummary> {
+        let target = normalize_tenant_id(tenant_id);
+        let headers = self.list_session_headers().await?;
+        let owned_ids: Vec<String> = headers
+            .into_iter()
+            .filter(|h| normalize_tenant_id(&h.tenant_id) == target)
+            .map(|h| h.session_id)
+            .collect();
+        let owned_set: BTreeSet<&str> = owned_ids.iter().map(String::as_str).collect();
+
+        let mut total_turns = 0u32;
+        let mut prompt_tokens = 0u64;
+        let mut completion_tokens = 0u64;
+        let mut cached_tokens = 0u64;
+        let mut cache_write_tokens = 0u64;
+
+        for sid in owned_ids.iter().take(100) {
+            if let Ok(snap) = self.snapshot(sid).await {
+                total_turns = total_turns.saturating_add(snap.current_turn);
+                prompt_tokens = prompt_tokens.saturating_add(snap.total_usage.prompt_tokens);
+                completion_tokens =
+                    completion_tokens.saturating_add(snap.total_usage.completion_tokens);
+                cached_tokens = cached_tokens.saturating_add(snap.total_usage.cached_tokens);
+                cache_write_tokens =
+                    cache_write_tokens.saturating_add(snap.total_usage.cache_write_tokens);
+            }
+        }
+
+        let denom = if cached_tokens > prompt_tokens {
+            prompt_tokens.saturating_add(cached_tokens)
+        } else {
+            prompt_tokens
+        };
+        let kv_cache_hit_rate = if denom == 0 {
+            0.0
+        } else {
+            (cached_tokens as f64 / denom as f64).clamp(0.0, 1.0)
+        };
+
+        let audit_events_count = self
+            .audit
+            .list(None, None, 500)
+            .into_iter()
+            .filter(|entry| {
+                entry
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|sid| owned_set.contains(sid))
+            })
+            .count();
+
+        Ok(TelemetrySummary {
+            total_sessions: owned_ids.len(),
+            total_turns,
+            prompt_tokens,
+            completion_tokens,
+            cached_tokens,
+            cache_write_tokens,
+            kv_cache_hit_rate,
+            audit_events_count,
             dynamic_providers: self.list_dynamic_tool_providers(),
         })
     }

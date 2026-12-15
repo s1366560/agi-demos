@@ -5,8 +5,9 @@
 //! `Core` / `Bundle` tier. Unload safety is governed strictly by the active
 //! dependency graph.
 
+use crate::registry::Registry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -107,6 +108,7 @@ pub struct FiberInfo {
     pub last_error: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct RegisteredFiber {
     pub metadata: PluginMetadata,
     pub state: FiberState,
@@ -134,7 +136,7 @@ impl RegisteredFiber {
 /// Shared inventory of all plugin fibers mounted on a [`Context`](crate::Context) tree.
 #[derive(Clone, Default)]
 pub struct PluginRegistry {
-    inner: Arc<RwLock<PluginRegistryInner>>,
+    pub(crate) inner: Arc<Registry<PluginRegistryInner>>,
 }
 
 impl std::fmt::Debug for PluginRegistry {
@@ -146,8 +148,8 @@ impl std::fmt::Debug for PluginRegistry {
     }
 }
 
-#[derive(Default)]
-struct PluginRegistryInner {
+#[derive(Default, Clone)]
+pub(crate) struct PluginRegistryInner {
     next_seq: u64,
     fibers: BTreeMap<String, RegisteredFiber>,
 }
@@ -214,23 +216,63 @@ impl PluginRegistry {
         }
     }
 
-    pub(crate) fn mark_unloading(&self, plugin_id: &str) -> Option<EffectStack> {
+    pub(crate) fn mark_unloading(
+        &self,
+        plugin_id: &str,
+        owner: Option<&EffectStack>,
+    ) -> Option<EffectStack> {
         let mut guard = self.inner.write().ok()?;
         let entry = guard.fibers.get_mut(plugin_id)?;
-        if matches!(entry.state, FiberState::Disposed | FiberState::Failed) {
+        if owner.is_some_and(|expected| {
+            !entry
+                .effects
+                .as_ref()
+                .is_some_and(|current| current.same_stack(expected))
+        }) || matches!(entry.state, FiberState::Disposed | FiberState::Failed)
+        {
             return None;
         }
         entry.state = FiberState::Unloading;
         entry.effects.clone()
     }
 
-    pub(crate) fn mark_disposed(&self, plugin_id: &str) {
+    pub(crate) fn mark_disposed(&self, plugin_id: &str, owner: &EffectStack) {
         if let Ok(mut guard) = self.inner.write() {
-            if let Some(entry) = guard.fibers.get_mut(plugin_id) {
+            if let Some(entry) = guard.fibers.get_mut(plugin_id).filter(|entry| {
+                entry
+                    .effects
+                    .as_ref()
+                    .is_some_and(|current| current.same_stack(owner))
+            }) {
                 entry.state = FiberState::Disposed;
                 entry.effects = None;
             }
         }
+    }
+
+    /// Reset a `Failed` fiber cleanly back to `Disposed` (clearing `last_error`),
+    /// leaving `Active` or other states untouched.
+    pub fn mark_disposed_if_failed(&self, plugin_id: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            if let Some(entry) = guard.fibers.get_mut(plugin_id) {
+                if entry.state == FiberState::Failed {
+                    entry.state = FiberState::Disposed;
+                    entry.effects = None;
+                    entry.last_error = None;
+                }
+            }
+        }
+    }
+
+    /// Stable for the lifetime of this activation only. Reusing a row id
+    /// after an unload must not revive its open transports.
+    pub fn active_generation(&self, plugin_id: &str) -> Option<u64> {
+        let guard = self.inner.read().ok()?;
+        guard
+            .fibers
+            .get(plugin_id)
+            .filter(|f| f.state == FiberState::Active)
+            .map(|f| f.mount_seq)
     }
 
     pub fn is_active(&self, plugin_id: &str) -> bool {

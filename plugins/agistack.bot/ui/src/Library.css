@@ -1,0 +1,14 @@
+.bot-library > .bot-row .bot-search { flex: 1; min-width: 0; margin-bottom: 0; }
+.bot-library .select-input { flex: 1; min-width: 0; font-size: 12px; height: 30px; padding: 3px 9px; }
+.bot-library > .bot-row { justify-content: space-between; }
+.bot-library [role=alert] { color: var(--danger-text); overflow-wrap: anywhere; }
+.bot-library .bot-entry { border-bottom: 1px solid var(--border-hairline); border-radius: 0; padding: 12px 5px; }
+.bot-library .bot-entry > .bot-cut { max-height: 44px; }
+.bot-library .bot-entry > time { color: var(--text-muted); }
+.bot-modal .bot-material-text {
+  font: 13px/1.65 var(--font-sans); margin: 0; padding: 16px;
+  white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-surface);
+  border-radius: 10px; border: 1px solid var(--border-subtle);
+}
+.bot-modal input[type=file] { max-width: 100%; }
+.bot-modal-title strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }

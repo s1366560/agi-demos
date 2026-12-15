@@ -8,8 +8,21 @@ rust-version.workspace = true
 publish = false
 
 [dev-dependencies]
+agistack-lsp-plugin = { path = "../../plugins/agistack.lsp/backend", default-features = false }
+agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", default-features = false }
+agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", default-features = false }
+agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", default-features = false }
+agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", default-features = false }
+agistack-plugin-tools = { path = "../../plugins/agistack.plugin-tools/backend", features = ["in-host"] }
+agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", default-features = false }
+agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", default-features = false }
+agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend" }
 agistack-api = { path = "../../crates/api" }
 agistack-core = { path = "../../crates/core" }
+agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/contracts" }
+agistack-orchestration-contracts = { path = "../../plugins/agistack.orchestration/contracts", features = ["services"] }
+agistack-plan-todo-contracts = { path = "../../plugins/agistack.plan-todo/contracts" }
+agistack-workflows-contracts = { path = "../../plugins/agistack.workflows/contracts", features = ["services"] }
 agistack-harness = { path = "../../crates/harness" }
 agistack-llm = { path = "../../crates/llm" }
 agistack-mcp = { path = "../../crates/mcp" }

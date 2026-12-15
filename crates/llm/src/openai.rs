@@ -8,10 +8,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use agistack_core::agent::loop_driver::{
-    LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
+    LoopCancellation, ModelStepOutput, ModelStepRequest, ResolvedModelRoute, SurfaceModelPort,
 };
 use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, StopReason,
@@ -19,32 +18,27 @@ use agistack_core::agent::session::{
 };
 use agistack_core::ports::{CoreError, CoreResult};
 use agistack_core::tool_definition::ToolDefinition;
+use agistack_net_guard::read_response_json_strict;
 use async_trait::async_trait;
-use futures::StreamExt;
 use serde_json::{json, Value};
 
-use crate::config::{
-    ImageBlobResolver, LlmProviderConfig, ProviderKind, DEFAULT_CONNECT_TIMEOUT_SECS,
+use crate::config::{ImageBlobResolver, LlmProviderConfig, ProviderKind};
+use crate::error::{aborted_error, classify_http_error, empty_response_error};
+use crate::error::{stream_error, LlmErrorCode};
+use crate::http_guard::{
+    bridge_cancellation, read_error_snippet, send_model_request, validate_endpoint,
+    LLM_MODELS_MAX_BYTES,
 };
-use crate::error::{
-    aborted_error, classify_http_error, empty_response_error, stream_idle_timeout_error,
-};
-use crate::sse::SseParser;
 
 pub struct OpenAiCompatibleClient {
-    http: reqwest::Client,
     config: LlmProviderConfig,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
 }
 
 impl OpenAiCompatibleClient {
     pub fn new(config: LlmProviderConfig) -> CoreResult<Self> {
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
-            .build()
-            .map_err(|e| CoreError::Llm(format!("failed to build HTTP client: {e}")))?;
+        validate_endpoint(&config)?;
         Ok(Self {
-            http,
             config,
             image_resolver: None,
         })
@@ -61,49 +55,7 @@ impl OpenAiCompatibleClient {
 
     /// Probe `GET {base_url}/models` to verify connectivity and discover available model IDs.
     pub async fn list_models(&self) -> CoreResult<Vec<String>> {
-        let base = self.config.base_url.trim_end_matches('/');
-        let url = format!("{base}/models");
-        let mut req = self.http.get(&url).timeout(Duration::from_secs(8));
-        if !self.config.api_key.trim().is_empty() {
-            req = req.bearer_auth(&self.config.api_key);
-        }
-        for (k, v) in &self.config.extra_headers {
-            req = req.header(k, v);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| CoreError::Llm(format!("model probe failed: {e}")))?;
-        let status = resp.status().as_u16();
-        if !(200..300).contains(&status) {
-            let err_body = resp.text().await.unwrap_or_default();
-            return Err(classify_http_error(status, &err_body));
-        }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| CoreError::Llm(format!("invalid /models json: {e}")))?;
-        let mut models = Vec::new();
-        if let Some(arr) = body.get("data").and_then(Value::as_array) {
-            for item in arr {
-                if let Some(id) = item.get("id").and_then(Value::as_str) {
-                    models.push(id.to_string());
-                }
-            }
-        } else if let Some(arr) = body.get("models").and_then(Value::as_array) {
-            for item in arr {
-                if let Some(name) = item
-                    .get("name")
-                    .or_else(|| item.get("id"))
-                    .and_then(Value::as_str)
-                {
-                    models.push(name.to_string());
-                }
-            }
-        }
-        models.sort();
-        models.dedup();
-        Ok(models)
+        list_openai_models(&self.config).await
     }
 
     /// Encode `DerivedModelMessage`s and `ToolDefinition`s into the Chat Completions wire body.
@@ -135,13 +87,15 @@ impl OpenAiCompatibleClient {
             body["temperature"] = json!(temp);
         }
         if let Some(effort) = &req.header.reasoning_effort {
-            if !effort.trim().is_empty() {
+            if req.header.provider == "deepseek" && effort == "none" {
+                body["thinking"] = json!({"type":"disabled"});
+            } else if !effort.trim().is_empty() {
                 body["reasoning_effort"] = json!(effort);
             }
         }
         if !req.tools.is_empty() {
             body["tools"] = json!(req.tools.iter().map(encode_openai_tool).collect::<Vec<_>>());
-            body["parallel_tool_calls"] = json!(true);
+            body["parallel_tool_calls"] = json!(!req.tools.iter().any(|t| t.exclusive));
         }
         body
     }
@@ -150,11 +104,7 @@ impl OpenAiCompatibleClient {
         let base = self.config.base_url.trim().trim_end_matches('/');
         match self.config.kind {
             ProviderKind::OpenAiResponses => {
-                if base.ends_with("/responses") {
-                    base.to_string()
-                } else {
-                    format!("{base}/responses")
-                }
+                crate::openai_responses::responses_endpoint_url(&self.config.base_url)
             }
             _ => {
                 if base.ends_with("/chat/completions") {
@@ -164,6 +114,72 @@ impl OpenAiCompatibleClient {
                 }
             }
         }
+    }
+}
+
+pub(crate) fn models_url_for_openai_base(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.ends_with("/models") {
+        base.to_string()
+    } else if let Some(stripped) = base.strip_suffix("/responses") {
+        format!("{stripped}/models")
+    } else if let Some(stripped) = base.strip_suffix("/chat/completions") {
+        format!("{stripped}/models")
+    } else {
+        format!("{base}/models")
+    }
+}
+
+pub(crate) async fn list_openai_models(config: &LlmProviderConfig) -> CoreResult<Vec<String>> {
+    let url = models_url_for_openai_base(&config.base_url);
+    let resp = send_model_request(config, &url, None).await?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        let err_body = read_error_snippet(resp).await;
+        return Err(classify_http_error(status, &err_body));
+    }
+    let body: Value = read_response_json_strict(resp, LLM_MODELS_MAX_BYTES)
+        .await
+        .map_err(|_| CoreError::Llm("INVALID_STREAM: invalid model list".into()))?;
+    let mut models = Vec::new();
+    if let Some(arr) = body.get("data").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                models.push(id.to_string());
+            }
+        }
+    } else if let Some(arr) = body.get("models").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(name) = item
+                .get("name")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+            {
+                models.push(name.to_string());
+            }
+        }
+    }
+    models.sort();
+    models.dedup();
+    Ok(models)
+}
+
+pub(crate) fn resolve_openai_image_url(
+    media_id: &str,
+    mime_type: &str,
+    image_resolver: Option<&dyn ImageBlobResolver>,
+) -> String {
+    if media_id.starts_with("http://")
+        || media_id.starts_with("https://")
+        || media_id.starts_with("data:")
+    {
+        media_id.to_string()
+    } else if let Some((resolved_mime, b64)) =
+        image_resolver.and_then(|r| r.resolve_image_base64(media_id).ok().flatten())
+    {
+        format!("data:{resolved_mime};base64,{b64}")
+    } else {
+        format!("data:{mime_type};base64,{media_id}")
     }
 }
 
@@ -203,40 +219,27 @@ fn encode_openai_message(
         let parts: Vec<Value> = msg
             .content
             .iter()
-            .map(|block| match block {
-                ContentBlock::Text { text } => json!({ "type": "text", "text": text }),
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(json!({ "type": "text", "text": text })),
                 ContentBlock::SpillPreview {
                     spill_id, preview, ..
-                } => json!({
+                } => Some(json!({
                     "type": "text",
                     "text": format!("[spill:{spill_id}]\n{preview}")
-                }),
+                })),
                 ContentBlock::ImageRef {
                     media_id,
                     mime_type,
                     offloaded,
                 } => {
                     if *offloaded {
-                        json!({ "type": "text", "text": "[Earlier image omitted]" })
-                    } else if media_id.starts_with("http://")
-                        || media_id.starts_with("https://")
-                        || media_id.starts_with("data:")
-                    {
-                        json!({ "type": "image_url", "image_url": { "url": media_id } })
-                    } else if let Some((resolved_mime, b64)) =
-                        image_resolver.and_then(|r| r.resolve_image_base64(media_id).ok().flatten())
-                    {
-                        json!({
-                            "type": "image_url",
-                            "image_url": { "url": format!("data:{resolved_mime};base64,{b64}") }
-                        })
+                        Some(json!({ "type": "text", "text": "[Earlier image omitted]" }))
                     } else {
-                        json!({
-                            "type": "image_url",
-                            "image_url": { "url": format!("data:{mime_type};base64,{media_id}") }
-                        })
+                        let url = resolve_openai_image_url(media_id, mime_type, image_resolver);
+                        Some(json!({ "type": "image_url", "image_url": { "url": url } }))
                     }
                 }
+                ContentBlock::Thinking { .. } => None,
             })
             .collect();
         Value::Array(parts)
@@ -244,12 +247,13 @@ fn encode_openai_message(
         let joined = msg
             .content
             .iter()
-            .map(|block| match block {
-                ContentBlock::Text { text } => text.clone(),
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.clone()),
                 ContentBlock::SpillPreview {
                     spill_id, preview, ..
-                } => format!("[spill:{spill_id}]\n{preview}"),
-                ContentBlock::ImageRef { .. } => "[Earlier image omitted]".to_string(),
+                } => Some(format!("[spill:{spill_id}]\n{preview}")),
+                ContentBlock::ImageRef { .. } => Some("[Earlier image omitted]".to_string()),
+                ContentBlock::Thinking { .. } => None,
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -260,6 +264,25 @@ fn encode_openai_message(
         "role": role,
         "content": content_val,
     });
+
+    if msg.role == DerivedRole::Assistant {
+        let reasoning = msg
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Thinking {
+                    text,
+                    redacted: false,
+                    ..
+                } if !text.is_empty() => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !reasoning.is_empty() {
+            obj["reasoning_content"] = json!(reasoning);
+        }
+    }
 
     if let Some(call_id) = &msg.call_id {
         obj["tool_call_id"] = json!(call_id);
@@ -300,6 +323,21 @@ pub struct OpenAiStreamAccumulator {
     frames: Vec<CompactStreamFrame>,
     usage: Option<TokenUsage>,
     stop_reason: Option<StopReason>,
+    refused: bool,
+}
+
+fn chat_error(payload: &Value) -> CoreError {
+    let problem = payload.get("error").unwrap_or(payload);
+    crate::error::classify_stream_error(
+        problem
+            .get("code")
+            .or_else(|| problem.get("type"))
+            .and_then(Value::as_str),
+        problem
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )
 }
 
 impl OpenAiStreamAccumulator {
@@ -307,7 +345,10 @@ impl OpenAiStreamAccumulator {
         &mut self,
         payload: &Value,
         on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
-    ) {
+    ) -> CoreResult<()> {
+        if payload.get("error").is_some_and(|v| !v.is_null()) || payload["type"] == "error" {
+            return Err(chat_error(payload));
+        }
         if let Some(usage) = payload.get("usage").and_then(Value::as_object) {
             let prompt_tokens = usage
                 .get("prompt_tokens")
@@ -331,12 +372,16 @@ impl OpenAiStreamAccumulator {
             });
         }
 
-        let Some(choices) = payload.get("choices").and_then(Value::as_array) else {
-            return;
-        };
+        let choices = payload
+            .get("choices")
+            .and_then(Value::as_array)
+            .ok_or_else(|| stream_error(LlmErrorCode::InvalidStream))?;
         let Some(choice) = choices.first() else {
-            return;
+            return Ok(());
         };
+        if self.stop_reason.is_some() || !choice.is_object() {
+            return Err(stream_error(LlmErrorCode::InvalidStream));
+        }
 
         if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
             self.stop_reason = Some(match reason {
@@ -344,13 +389,26 @@ impl OpenAiStreamAccumulator {
                 "tool_calls" | "function_call" => StopReason::ToolUse,
                 "length" => StopReason::MaxTokens,
                 "content_filter" => StopReason::Refusal,
-                _ => StopReason::EndTurn,
+                _ => return Err(stream_error(LlmErrorCode::InvalidStream)),
             });
         }
 
         let Some(delta) = choice.get("delta") else {
-            return;
+            return if self.stop_reason.is_some() {
+                Ok(())
+            } else {
+                Err(stream_error(LlmErrorCode::InvalidStream))
+            };
         };
+        if let Some(refusal) = delta.get("refusal").and_then(Value::as_str) {
+            self.text.push_str(refusal);
+            self.refused = true;
+            let frame = CompactStreamFrame::TextDelta {
+                text: refusal.to_string(),
+            };
+            on_frame(frame.clone());
+            self.frames.push(frame);
+        }
 
         if let Some(reasoning) = delta
             .get("reasoning_content")
@@ -384,6 +442,9 @@ impl OpenAiStreamAccumulator {
                 let acc = self.tool_calls.entry(idx).or_default();
                 if let Some(id) = item.get("id").and_then(Value::as_str) {
                     if !id.is_empty() {
+                        if !acc.id.is_empty() && id != acc.id {
+                            return Err(stream_error(LlmErrorCode::IncompleteToolCall));
+                        }
                         acc.id = id.to_string();
                     }
                 }
@@ -423,47 +484,51 @@ impl OpenAiStreamAccumulator {
                 }
             }
         }
+        Ok(())
     }
 
     pub fn finalize(self, provider: &str, model: &str) -> CoreResult<ModelStepOutput> {
+        let reason = self
+            .stop_reason
+            .ok_or_else(|| stream_error(LlmErrorCode::Interrupted))?;
+        let reason = if self.refused {
+            StopReason::Refusal
+        } else {
+            reason
+        };
         let mut content = Vec::new();
+        if !self.thinking.is_empty() {
+            content.push(ContentBlock::Thinking {
+                text: self.thinking,
+                signature: None,
+                redacted: false,
+            });
+        }
         if !self.text.is_empty() {
             content.push(ContentBlock::Text { text: self.text });
         }
         let tool_calls: Vec<ToolCallSpec> = self
             .tool_calls
-            .into_iter()
-            .map(|(idx, acc)| ToolCallSpec {
-                call_id: if acc.id.is_empty() {
-                    format!("call_{idx}")
-                } else {
-                    acc.id
-                },
+            .into_values()
+            .map(|acc| ToolCallSpec {
+                call_id: acc.id,
                 name: acc.name,
-                raw_arguments: if acc.arguments.trim().is_empty() {
-                    "{}".to_string()
-                } else {
-                    acc.arguments
-                },
+                raw_arguments: acc.arguments,
             })
             .collect();
-
-        if content.is_empty() && tool_calls.is_empty() {
+        crate::stream::validate_calls(reason, &tool_calls)?;
+        if content.is_empty() && tool_calls.is_empty() && reason == StopReason::EndTurn {
             return Err(empty_response_error(provider, model));
         }
 
-        let stop_reason = self.stop_reason.or(Some(if tool_calls.is_empty() {
-            StopReason::EndTurn
-        } else {
-            StopReason::ToolUse
-        }));
-
+        let stop_reason = Some(reason);
         Ok(ModelStepOutput {
             content,
             tool_calls,
             stream: self.frames,
             usage: self.usage,
             stop_reason,
+            resolved_route: None,
         })
     }
 }
@@ -492,229 +557,56 @@ impl SurfaceModelPort for OpenAiCompatibleClient {
         on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
         cancel: Option<&LoopCancellation>,
     ) -> CoreResult<ModelStepOutput> {
-        if cancel.is_some_and(LoopCancellation::is_cancelled) {
+        let bridged = bridge_cancellation(cancel);
+        if bridged.token.is_cancelled() {
             return Err(aborted_error());
+        }
+
+        if self.config.kind == ProviderKind::OpenAiResponses {
+            return crate::openai_responses::stream_responses_step(
+                &self.config,
+                self.image_resolver.as_deref(),
+                request,
+                on_frame,
+                cancel,
+            )
+            .await;
         }
 
         let url = self.endpoint_url();
         let body = self.build_chat_request_body(request);
 
-        let mut req_builder = self.http.post(&url).json(&body);
-        if !self.config.api_key.trim().is_empty() {
-            req_builder = req_builder.bearer_auth(&self.config.api_key);
-        }
-
-        for (k, v) in &self.config.extra_headers {
-            req_builder = req_builder.header(k, v);
-        }
-
-        let resp = req_builder
-            .send()
-            .await
-            .map_err(|e| CoreError::Llm(format!("HTTP request failed: {e}")))?;
-
-        let status = resp.status().as_u16();
-        if !(200..300).contains(&status) {
-            let err_body = resp.text().await.unwrap_or_default();
-            return Err(classify_http_error(status, &err_body));
-        }
-
-        let mut parser = SseParser::new();
         let mut acc = OpenAiStreamAccumulator::default();
-        let mut stream = resp.bytes_stream();
-        let idle_timeout = self.config.idle_timeout();
-
-        loop {
-            if cancel.is_some_and(LoopCancellation::is_cancelled) {
-                return Err(aborted_error());
-            }
-
-            let next_chunk = tokio::time::timeout(idle_timeout, stream.next())
-                .await
-                .map_err(|_| stream_idle_timeout_error(idle_timeout.as_secs()))?;
-
-            let Some(chunk_res) = next_chunk else {
-                break;
-            };
-            let chunk = chunk_res.map_err(|e| CoreError::Llm(format!("stream read error: {e}")))?;
-
-            for ev in parser.push(&chunk) {
-                if ev.data.trim() == "[DONE]" {
-                    return acc.finalize(&request.header.provider, &request.header.model);
+        crate::stream::consume(
+            &self.config,
+            &url,
+            &body,
+            &bridged.token,
+            on_frame,
+            |event, payload, sink| {
+                if event == Some("error") {
+                    return Err(chat_error(payload));
                 }
-                if let Ok(payload) = serde_json::from_str::<Value>(&ev.data) {
-                    acc.apply_chunk(&payload, on_frame);
-                }
-            }
+                acc.apply_chunk(payload, sink)?;
+                Ok(false)
+            },
+        )
+        .await?;
+        let mut out = acc.finalize(&request.header.provider, &request.header.model)?;
+        if out.stop_reason == Some(StopReason::MaxTokens) {
+            return Err(stream_error(LlmErrorCode::OutputLimit));
         }
-
-        for ev in parser.finish() {
-            if ev.data.trim() != "[DONE]" {
-                if let Ok(payload) = serde_json::from_str::<Value>(&ev.data) {
-                    acc.apply_chunk(&payload, on_frame);
-                }
-            }
+        if request.header.model.trim().is_empty() && !self.config.default_model.trim().is_empty() {
+            out.resolved_route = Some(ResolvedModelRoute {
+                provider: request.header.provider.clone(),
+                model: self.config.default_model.clone(),
+                context_window: None,
+            });
         }
-
-        acc.finalize(&request.header.provider, &request.header.model)
+        Ok(out)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-
-    use super::*;
-
-    struct StaticBlobResolver;
-    impl ImageBlobResolver for StaticBlobResolver {
-        fn resolve_image_base64(&self, media_id: &str) -> CoreResult<Option<(String, String)>> {
-            if media_id == "att-local-1" {
-                Ok(Some(("image/png".into(), "iVBORw0KGgo=".into())))
-            } else {
-                Ok(None)
-            }
-        }
-    }
-
-    #[test]
-    fn openai_hydrates_local_image_blob_and_supports_ollama_config() {
-        let cfg = LlmProviderConfig::ollama(Some("http://127.0.0.1:11434/v1"), "qwen2.5-vl");
-        assert!(cfg.api_key.is_empty());
-        let client = OpenAiCompatibleClient::new(cfg)
-            .unwrap()
-            .with_image_resolver(Arc::new(StaticBlobResolver));
-        let header = EpochHeader {
-            provider: "ollama".into(),
-            model: "qwen2.5-vl".into(),
-            reasoning_effort: None,
-            max_tokens: Some(1024),
-            tool_names: vec![],
-        };
-        let messages = vec![DerivedModelMessage {
-            seq: 1,
-            role: DerivedRole::User,
-            content: vec![
-                ContentBlock::Text {
-                    text: "Describe screenshot".into(),
-                },
-                ContentBlock::ImageRef {
-                    media_id: "att-local-1".into(),
-                    mime_type: "image/png".into(),
-                    offloaded: false,
-                },
-                ContentBlock::ImageRef {
-                    media_id: "att-old".into(),
-                    mime_type: "image/png".into(),
-                    offloaded: true,
-                },
-            ],
-            tool_calls: vec![],
-            call_id: None,
-            is_error: false,
-        }];
-        let req = ModelStepRequest {
-            header: &header,
-            messages: &messages,
-            tools: &[],
-            cache_hints: vec![],
-            turn: 1,
-            step: 1,
-        };
-        let body = client.build_chat_request_body(&req);
-        assert_eq!(body["model"], "qwen2.5-vl");
-        assert_eq!(
-            body["messages"][0]["content"][1]["image_url"]["url"],
-            "data:image/png;base64,iVBORw0KGgo="
-        );
-        assert_eq!(
-            body["messages"][0]["content"][2]["text"],
-            "[Earlier image omitted]"
-        );
-    }
-
-    #[test]
-    fn openai_accumulator_merges_parallel_tool_calls_thinking_and_usage() {
-        let mut acc = OpenAiStreamAccumulator::default();
-        let seen = Mutex::new(Vec::new());
-        let cb = |frame: CompactStreamFrame| seen.lock().unwrap().push(frame);
-
-        acc.apply_chunk(
-            &json!({"choices":[{"delta":{"reasoning_content":"plan"}}]}),
-            &cb,
-        );
-        acc.apply_chunk(
-            &json!({"choices":[{"delta":{"content":"Checking files."}}]}),
-            &cb,
-        );
-        acc.apply_chunk(
-            &json!({"choices":[{"delta":{"tool_calls":[
-                {"index":0,"id":"c1","function":{"name":"read","arguments":"{\"path\":"}},
-                {"index":1,"id":"c2","function":{"name":"grep","arguments":"{\"pattern\":\"foo\"}"}}
-            ]}}]}),
-            &cb,
-        );
-        acc.apply_chunk(
-            &json!({"choices":[{"delta":{"tool_calls":[
-                {"index":0,"function":{"arguments":"\"a.rs\"}"}}
-            ]},"finish_reason":"tool_calls"}]}),
-            &cb,
-        );
-        acc.apply_chunk(
-            &json!({"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":45,"prompt_tokens_details":{"cached_tokens":90}}}),
-            &cb,
-        );
-
-        let out = acc.finalize("openai", "gpt-4o").unwrap();
-        assert_eq!(out.tool_calls.len(), 2);
-        assert_eq!(out.tool_calls[0].call_id, "c1");
-        assert_eq!(out.tool_calls[0].name, "read");
-        assert_eq!(out.tool_calls[0].raw_arguments, "{\"path\":\"a.rs\"}");
-        assert_eq!(out.tool_calls[1].call_id, "c2");
-        assert_eq!(out.stop_reason, Some(StopReason::ToolUse));
-        let usage = out.usage.unwrap();
-        assert_eq!(usage.prompt_tokens, 120);
-        assert_eq!(usage.completion_tokens, 45);
-        assert_eq!(usage.cached_tokens, 90);
-        assert!(seen.lock().unwrap().len() >= 5);
-    }
-
-    #[test]
-    fn openai_accumulator_emits_tool_name_before_and_with_argument_deltas() {
-        let mut acc = OpenAiStreamAccumulator::default();
-        let seen = Mutex::new(Vec::new());
-        let cb = |frame: CompactStreamFrame| seen.lock().unwrap().push(frame);
-
-        acc.apply_chunk(
-            &json!({"choices":[{"delta":{"tool_calls":[
-                {"index":0,"id":"call_read_1","function":{"name":"read","arguments":""}}
-            ]}}]}),
-            &cb,
-        );
-        acc.apply_chunk(
-            &json!({"choices":[{"delta":{"tool_calls":[
-                {"index":0,"function":{"arguments":"{\"path\":\"Cargo.toml\"}"}}
-            ]},"finish_reason":"tool_calls"}]}),
-            &cb,
-        );
-
-        let frames = seen.lock().unwrap().clone();
-        assert_eq!(frames.len(), 2);
-        assert_eq!(
-            frames[0],
-            CompactStreamFrame::ToolCallDelta {
-                call_id: "call_read_1".into(),
-                name: Some("read".into()),
-                delta: String::new(),
-            }
-        );
-        assert_eq!(
-            frames[1],
-            CompactStreamFrame::ToolCallDelta {
-                call_id: "call_read_1".into(),
-                name: Some("read".into()),
-                delta: "{\"path\":\"Cargo.toml\"}".into(),
-            }
-        );
-    }
-}
+#[path = "openai_tests.rs"]
+mod tests;

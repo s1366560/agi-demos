@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agistack-core = { path = "../core" }
+agistack-contracts = { path = "../contracts" }
 agistack-plugins = { path = "../plugins" }
 agistack-runtime = { path = "../runtime" }
 agistack-vault-auth = { path = "../vault-auth" }
@@ -20,9 +20,9 @@ thiserror.workspace = true
 tokio.workspace = true
 tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
 tracing.workspace = true
-ts-rs = { version = "10", features = ["serde-json-impl"] }
+ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }
 uuid.workspace = true
 
 [dev-dependencies]
-agistack-ptc-wasm = { path = "../ptc-wasm" }
+tokio-tungstenite = "0.24"
 tower = { version = "0.5", features = ["util"] }

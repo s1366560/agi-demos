@@ -1,0 +1,21 @@
+.bot-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  align-items: start;
+  gap: 10px;
+  margin-block: 8px;
+}
+.bot-compare section { min-width: 0; }
+.bot-compare :is(small, p) { color: var(--text-secondary); font-size: 12px; }
+.bot-compare pre {
+  font: 12px/1.55 var(--font-mono); margin: 5px 0 0; padding: 10px;
+  border: 1px solid var(--border-subtle); border-radius: 8px;
+  background: var(--bg-surface); color: var(--text-primary);
+  overflow: auto; max-height: 235px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.bot-compare section + section pre { border-inline-start: 2px solid var(--accent); }
+.bot-changes > strong { font-size: 13px; }
+.bot-changes > div { border-bottom: 1px solid var(--border-subtle); }
+.bot-changes .bot-entry > code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bot-changes .bot-entry > small { font-size: 12px; color: var(--text-secondary); }
+.bot-changes small:is([data-status=conflict], [data-status=unknown]) { color: var(--warning-text); }

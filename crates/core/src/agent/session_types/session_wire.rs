@@ -38,20 +38,51 @@ fn is_safe_future(
     ignorable && !has_surface_op && sources.iter().all(|&source| source < seq)
 }
 
+impl SessionEventEnvelope {
+    pub(crate) fn validate_for_replay(&self) -> crate::ports::CoreResult<()> {
+        use crate::ports::CoreError;
+        if matches!(self.payload, SessionEventPayload::PluginCustom { .. })
+            && (!self.ignorable || self.surface_op.is_some())
+        {
+            return Err(CoreError::Storage(
+                "plugin events must be ignorable and off surface".into(),
+            ));
+        }
+        if matches!(
+            self.payload,
+            SessionEventPayload::Unknown { .. } | SessionEventPayload::FutureWire(_)
+        ) && !self.ignorable
+        {
+            return Err(CoreError::Storage(format!(
+                "unrecognized required event at seq {}",
+                self.seq
+            )));
+        }
+        if let Some(cited) = self.source_event_seqs.iter().find(|&&seq| seq >= self.seq) {
+            return Err(CoreError::Storage(format!(
+                "source_event_seq {cited} must precede event seq {}",
+                self.seq
+            )));
+        }
+        Ok(())
+    }
+}
+
 impl Serialize for SessionEventEnvelope {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if matches!(
+            &self.payload,
+            SessionEventPayload::PluginCustom { .. } | SessionEventPayload::FutureWire(_)
+        ) && !is_safe_future(
+            self.seq,
+            self.ignorable,
+            self.surface_op.is_some(),
+            &self.source_event_seqs,
+        ) {
+            return Err(S::Error::custom(INVALID_FUTURE_EVENT));
+        }
         let payload = match &self.payload {
-            SessionEventPayload::FutureWire(opaque) => {
-                if !is_safe_future(
-                    self.seq,
-                    self.ignorable,
-                    self.surface_op.is_some(),
-                    &self.source_event_seqs,
-                ) {
-                    return Err(S::Error::custom(INVALID_FUTURE_EVENT));
-                }
-                PayloadRef::Future(opaque.wire())
-            }
+            SessionEventPayload::FutureWire(opaque) => PayloadRef::Future(opaque.wire()),
             known => PayloadRef::Known(known),
         };
         WireEnvelope {
@@ -76,6 +107,16 @@ impl<'de> Deserialize<'de> for SessionEventEnvelope {
             .and_then(Value::as_str)
             .filter(|tag| !tag.trim().is_empty())
             .ok_or_else(|| D::Error::custom("session payload requires a nonempty type"))?;
+        if tag == "plugin_custom"
+            && !is_safe_future(
+                wire.seq,
+                wire.ignorable,
+                wire.surface_op.is_some(),
+                &wire.source_event_seqs,
+            )
+        {
+            return Err(D::Error::custom(INVALID_FUTURE_EVENT));
+        }
         let payload = if known_payload_tag(tag) {
             serde_json::from_value(wire.payload).map_err(D::Error::custom)?
         } else {

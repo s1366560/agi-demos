@@ -1,0 +1,58 @@
+# 发布静态插件市场
+
+在发布机准备已签名的 `.agipkg` 和源列表。生成器只读取文件或发出 GET 请求，不上传制品，也不运行包内脚本、WASM 或 MCP 进程。将输出目录部署到静态站点即可。运行宿主只需要索引与包的读取权限。
+
+## 生成索引
+
+将下方示例保存为 `sources.yaml`，替换示例域名、文件和仓库。相对路径从源列表所在目录解析。只保留 `kind: package` 即可断网构建。此时 `url` 是发布后客户端下载的地址，发布者需要保证该地址提供与 `path` 完全相同的字节。
+
+```yaml
+trusted_keys: ./trusted-keys.json
+sources:
+  - kind: package
+    path: ./dist/demo-notes-1.0.0.agipkg
+    url: https://releases.example.org/demo-notes-1.0.0.agipkg
+  - kind: git
+    url: https://api.github.com/repos/example/demo-tools/releases?per_page=100
+  - kind: oci
+    url: oci://ghcr.io/example/demo-views:1.2.0
+```
+
+```sh
+agistack-host plugin index-gen --input ./sources.yaml --output ./site/index.json --title "AGI Stack Market"
+```
+
+`trusted_keys` 可省略，文件格式与 `plugin verify --trusted-keys` 一致。所有 `.agipkg` 都必须通过校验和与 Ed25519 验签。省略公钥表时可收录有效自签名包，指定公钥表时仅收录受信发布者的包。源没有可用版本、声明与包身份不一致、校验失败或同一插件的同一版本对应不同字节，都会中止生成。
+
+### Git Releases
+
+`git` 接受 GitHub、Gitea 或 GitLab 返回的单条 Release 或 Release 数组。为分页数据分别配置各页的 API URL。生成器跳过草稿，识别 `<plugin-id>@1.2.3` 或 `v1.2.3` 标签，从附件或 GitLab 的 `assets.links` 读取以 `.agipkg` 结尾的下载链接。包内版本必须与标签一致，含插件 ID 的标签还会校验 ID。
+
+### OCI
+
+`oci://<registry>/<repository>:<version>` 使用明确的 SemVer 标签。Registry 以 Distribution v2 提供单层制品，层类型为 `application/vnd.agistack.plugin.v2+tar+gzip`。生成器和安装端会核对层大小、SHA-256 及包版本，每个包上限为 64 MiB。
+
+如需私有仓库凭证，在需要拉取的机器上设置 `AGISTACK_OCI_AUTH_FILE` 指向只允许当前用户读取的 JSON 文件。键是含协议与非默认端口的 Registry 来源，例如 `https://registry.example.org`。值可用 `bearer` 字段，或 `username` 和 `password` 字段。Harbor 可使用只读机器人账号，ECR 可用用户名 `AWS` 与短期登录密码。凭证须由部署方刷新，不可写入索引、源列表或版本库。
+
+Bearer 质询只允许同源的 `/token`、`/service/token` 或 `/v2/token`，令牌请求限定为目标仓库的 `pull` 权限。制品地址使用无查询参数、无用户信息和片段的稳定 HTTPS 地址或 OCI 引用。网络请求使用宿主的 DNS 校验与连接固定策略，拒绝回环和私网目标。镜像服务需要提供符合该策略的可达端点。仅对 GitHub Release 附件、GHCR 层和 ECR 层允许向对应的 GitHub CDN 或同区域 S3 发起一次独立的下载请求，且不会转发仓库凭证。
+
+### 兼容旧索引和 npm
+
+迁移期可单独生成旧包索引。下面第一项指向 npm 的包元数据，第二项指向已有 DSH v1 索引。
+
+```yaml
+sources:
+  - kind: npm
+    url: https://registry.npmjs.org/example-dsh-plugin
+  - kind: dsh_v1
+    url: https://plugins.example.org/index.json
+```
+
+旧版 `.tgz` 或 `.tar.gz` 每包上限为 16 MiB。包内 `package/package.json` 应含 `dsh` 或 `agistack` 配置，仅允许声明式插件或 MCP。提供摘要时会检查 SHA-256 或 npm 的 SHA-256、SHA-512 SRI。无签名旧包的 `signer_key_id` 为 `null`，与要求受信发布者的 `trusted_keys` 配置不兼容。
+
+## 部署和安装
+
+- 将 `site/index.json` 与同级 `icons/` 一起发布。宿主的市场配置使用 `dsh_v1` 索引及该 JSON 的 HTTPS 地址。
+- 根对象包含 `version: 1`、`title` 和 `packages`。每个插件需至少一个稳定版，摘要取最高稳定版。各版本按 SemVer 降序写入 `versions`，包含预发布版本。每项提供 `version`、`compatibility.host_api`、`download_url`、`sha256` 和 `signer_key_id`。使用插件 ID 安装默认稳定版，使用 `<id>@<version>` 指定版本。
+- `locales` 按语言保存最高稳定版 `locale/*.json` 的 `meta` 对象。使用静态 SVG 图标，禁止脚本、事件属性和外部引用。最多 16 KiB 的 `icon.svg` 以 Base64 数据 URL 内联，较大的图标写入 `icons/<id>-<hash8>.svg`，最大 256 KiB。生成器先写图标再替换索引，清理上一版中已过期且内容匹配的图标。最终索引上限为 8 MiB。
+- 下载时使用索引的归档摘要校验字节，安装预览中的 `package_sha256` 绑定解包后的实际文件和发布者信任状态。提交安装时将该值原样传入 `expected_sha256`。宿主独立检查签名和发布者信任，市场提供的密钥 ID 不授予安装权限。

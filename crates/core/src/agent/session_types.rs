@@ -5,6 +5,15 @@ use serde_json::Value;
 
 pub type SessionSeq = u64;
 
+/// A local network-policy rejection, never an upstream message or URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("SSRF_DENIED: code={code}; provider={provider}; diag={diagnostic_id}")]
+pub struct ModelNetworkError {
+    pub code: String,
+    pub provider: String,
+    pub diagnostic_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SurfaceOp {
@@ -33,6 +42,13 @@ pub enum ContentBlock {
         preview: String,
         total_lines: usize,
         total_bytes: usize,
+    },
+    Thinking {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+        #[serde(default)]
+        redacted: bool,
     },
 }
 
@@ -101,9 +117,37 @@ pub enum CacheControlHint {
     LastUserTurn,
 }
 
+pub const DEFAULT_TENANT_ID: &str = "default";
+
+fn default_tenant_id() -> String {
+    DEFAULT_TENANT_ID.to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionVisibility {
+    #[default]
+    Tenant,
+    PluginPrivate {
+        plugin_id: String,
+        user_id: String,
+    },
+    LegacyUnresolved,
+}
+
+impl SessionVisibility {
+    pub fn is_public(&self) -> bool {
+        matches!(self, Self::Tenant)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionHeader {
+    #[serde(default, skip_serializing_if = "SessionVisibility::is_public")]
+    pub visibility: SessionVisibility,
     pub session_id: String,
+    #[serde(default = "default_tenant_id")]
+    pub tenant_id: String,
     pub format_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
@@ -143,11 +187,36 @@ pub struct ToolCallSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolEffect {
+    None,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolErrorInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<ToolEffect>,
     pub name: String,
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+impl ToolErrorInfo {
+    /// Old interruption records have no effect metadata and must stay isolated.
+    pub fn outcome_unknown(&self) -> bool {
+        self.effect == Some(ToolEffect::Unknown)
+            || matches!(
+                self.code.as_str(),
+                "TOOL_CALL_INTERRUPTED" | "TOOL_OUTCOME_UNKNOWN"
+            )
+            || (self.effect.is_none()
+                && matches!(
+                    self.code.as_str(),
+                    "TOOL_TIMEOUT" | "TOOL_CANCELLED" | "EXECUTION_FAILED"
+                ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +321,14 @@ macro_rules! session_payloads {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestContext {
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FutureSessionPayload(Value);
 
@@ -283,6 +360,12 @@ session_payloads! {
     #[serde(default)]
     starts_series: bool,
 },
+"request_context" => RequestContext {
+    provider: String,
+    model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_window: Option<u64>,
+},
 "system_message" => SystemMessage {
     turn: u32,
     step: u32,
@@ -310,6 +393,12 @@ session_payloads! {
     interrupted: bool,
 },
 "assistant_attempt" => AssistantAttempt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostic_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network_error: Option<ModelNetworkError>,
     turn: u32,
     step: u32,
     stream: Vec<CompactStreamFrame>,
@@ -377,6 +466,14 @@ session_payloads! {
 },
 "session_end_seed" => SessionEndSeed {
     inherited: bool,
+},
+"workspace_root_changed" => WorkspaceRootChanged {
+    workspace_root: String,
+},
+"plugin_custom" => PluginCustom {
+    plugin_id: String,
+    event_type: String,
+    payload: Value,
 },
 "unknown" => Unknown {
     event_type: String,
@@ -467,5 +564,54 @@ mod tests {
         assert!(encoded.contains(r#""name":"read""#));
         let decoded: CompactStreamFrame = serde_json::from_str(&encoded).expect("roundtrip");
         assert_eq!(decoded, named);
+    }
+
+    #[test]
+    fn content_block_thinking_serde_roundtrip_and_defaults() {
+        let signed = ContentBlock::Thinking {
+            text: "plan step 1".into(),
+            signature: Some("sig_1".into()),
+            redacted: false,
+        };
+        let signed_json = serde_json::to_string(&signed).expect("serialize signed thinking");
+        assert!(signed_json.contains(r#""kind":"thinking""#));
+        assert!(signed_json.contains(r#""signature":"sig_1""#));
+        assert!(signed_json.contains(r#""redacted":false"#));
+        let decoded_signed: ContentBlock =
+            serde_json::from_str(&signed_json).expect("deserialize signed thinking");
+        assert_eq!(decoded_signed, signed);
+
+        let unsigned = ContentBlock::Thinking {
+            text: "reasoning trace".into(),
+            signature: None,
+            redacted: false,
+        };
+        let unsigned_json = serde_json::to_string(&unsigned).expect("serialize unsigned thinking");
+        assert!(!unsigned_json.contains("signature"));
+        let decoded_unsigned: ContentBlock =
+            serde_json::from_str(&unsigned_json).expect("deserialize unsigned thinking");
+        assert_eq!(decoded_unsigned, unsigned);
+
+        let redacted = ContentBlock::Thinking {
+            text: "opaque_b64".into(),
+            signature: None,
+            redacted: true,
+        };
+        let redacted_json = serde_json::to_string(&redacted).expect("serialize redacted thinking");
+        assert!(redacted_json.contains(r#""redacted":true"#));
+        let decoded_redacted: ContentBlock =
+            serde_json::from_str(&redacted_json).expect("deserialize redacted thinking");
+        assert_eq!(decoded_redacted, redacted);
+
+        let minimal: ContentBlock = serde_json::from_str(r#"{"kind":"thinking","text":"legacy"}"#)
+            .expect("deserialize minimal thinking");
+        assert_eq!(
+            minimal,
+            ContentBlock::Thinking {
+                text: "legacy".into(),
+                signature: None,
+                redacted: false,
+            }
+        );
     }
 }

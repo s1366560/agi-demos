@@ -1,0 +1,199 @@
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {act, cleanup, fireEvent, render, renderHook, screen, waitFor} from '@testing-library/react';
+import {test, expect, vi, beforeEach, afterEach} from 'vitest';
+import {localRecovery} from '../../desktop/electron/recoveryStore';
+
+const owner = 'review-test-owner';
+const sid = 'review-test-session';
+const text = 'Synthetic review request';
+const agent = 'agistack.agent-runtime';
+const bot = 'agistack.bot';
+let root;
+let injectFailure;
+let failedWrites;
+let warnings;
+
+const warned = () => { warnings++; };
+beforeEach(async () => {
+  vi.resetModules();
+  root = await mkdtemp(join(tmpdir(), 'agistack-fake-profile-'));
+  injectFailure = false;
+  failedWrites = 0;
+  warnings = 0;
+  window.addEventListener('agistack:draft-unavailable', warned);
+  vi.stubGlobal('agistackDesktop', {
+    recovery(key, change) {
+      if (injectFailure && change?.put) {
+        injectFailure = false;
+        failedWrites++;
+        return Promise.reject(new Error('Injected single IPC write failure'));
+      }
+      return localRecovery(root, owner, key, change);
+    },
+  });
+});
+afterEach(async () => {
+  cleanup();
+  vi.useRealTimers();
+  window.removeEventListener('agistack:draft-unavailable', warned);
+  vi.unstubAllGlobals();
+  await rm(root, {recursive: true, force: true});
+});
+
+async function recovery(plugin) {
+  const {RecoveryProvider} = await import('./plugins/packages/RecoveryProvider');
+  const {recoveryStore} = await import('./host/useRecoveryStore');
+  const wrapper = ({children}) => <RecoveryProvider owner={owner}>{children}</RecoveryProvider>;
+  return {wrapper, store: recoveryStore(owner, plugin, sid)};
+}
+
+test('reselect a temporary workspace after reload without persisting its path or changing message ID', async () => {
+  const client = {
+    operation: vi.fn(async () => ({status:'not_found'})), refresh: vi.fn(),
+    send: vi.fn(async msg => ({message_id:msg.message_id, task_id:'task'})),
+  };
+  const {wrapper, store} = await recovery(bot);
+  const {useOutbox} = await import('@agistack/bot-ui/testing');
+  const mount = () => renderHook(() => useOutbox(client, sid), {wrapper});
+  const first = mount();
+  client.send.mockRejectedValueOnce(new Error('Transport unavailable'));
+  act(() => first.result.current.setDraft({text}));
+  act(() => first.result.current.send([], 'project-folder'));
+  await waitFor(() => expect(first.result.current.items[0]?.status).toBe('absent'));
+  const id = client.send.mock.calls[0][0].message_id;
+  expect(JSON.stringify(await store.load())).not.toContain('project-folder');
+  first.unmount();
+  const second = mount();
+  await waitFor(() => expect(second.result.current.items[0]?.status).toBe('absent'));
+  act(() => second.result.current.retry(second.result.current.items[0]));
+  expect(second.result.current.draft).toMatchObject({text, nonce:id});
+  expect(second.result.current.requiresWorkspace).toBe(true);
+  expect((await store.load()).draft).toBe('');
+  act(() => second.result.current.send([]));
+  expect(client.send).toHaveBeenCalledTimes(1);
+  act(() => second.result.current.send([], 'project-folder'));
+  await waitFor(() => expect(second.result.current.items[0]?.status).toBe('delivered'));
+  expect(client.send.mock.calls[1][0]).toMatchObject({message_id:id, workspace_once:'project-folder'});
+});
+
+for (const fail of [false,true]) {
+  test('Bot outbox preserves identity on cold reload, put failure = ' + fail, async () => {
+    const posted = [];
+    const client = {
+      send: vi.fn(async msg => {
+        posted.push(msg);
+        return {message_id:msg.message_id, request_id:'request', task_id:'task'};
+      }),
+      operation: vi.fn(), refresh: vi.fn(),
+    };
+    const mountBot = async () => {
+      const {wrapper, store} = await recovery(bot);
+      const {useOutbox} = await import('@agistack/bot-ui/testing');
+      const view = renderHook(() => useOutbox(client, sid), {wrapper});
+      let saved;
+      await act(async () => { saved = await store.load(); });
+      return {view, store, saved};
+    };
+    const first = await mountBot();
+    act(() => first.view.result.current.setDraft({text}));
+    expect(await first.store.load()).toEqual({draft:text,operations:[]});
+    injectFailure = fail;
+    act(() => first.view.result.current.send([]));
+    await waitFor(() => {
+      const status = first.view.result.current.items[0]?.status;
+      expect(status === 'delivered' || (fail && !posted.length && warnings > 0)).toBe(true);
+    });
+    await first.store.load();
+    const firstSent = posted.length === 1;
+    first.view.unmount();
+    vi.resetModules(); // Drop renderer state only. Same owner, session and private profile directory.
+    const second = await mountBot();
+    if (second.saved.draft) {
+      await waitFor(() => expect(second.view.result.current.draft.text).toBe(text));
+      // Explicit second user click. No automatic resubmission is assumed.
+      act(() => second.view.result.current.send([]));
+      await waitFor(() => expect(second.view.result.current.items[0]?.status).toBe('delivered'));
+      await second.store.load();
+    }
+    const duplicated = firstSent && posted.length > 1 && posted[0].text === posted[1].text &&
+      posted[0].message_id !== posted[1].message_id;
+
+    expect(failedWrites).toBe(Number(fail));
+    expect(firstSent).toBe(!fail);
+    expect(posted).toHaveLength(1);
+    expect(duplicated).toBe(false);
+  });
+
+  test('Agent keeps an operation id after dispatch without echo, put failure = ' + fail, async () => {
+    const {wrapper, store} = await recovery(agent);
+    const {useAgentDelivery} = await import('@agistack/agent-runtime-ui/testing');
+    const ws = {send:vi.fn(() => true)};
+    await store.saveDraft(text);
+    expect(await store.load()).toEqual({draft:text,operations:[]});
+    injectFailure = fail;
+    const hook = renderHook(() => useAgentDelivery({},{},{current:ws},sid,true),{wrapper});
+    await act(async () => { await store.load(); });
+    const op = {id:'agent-id',kind:'send',text};
+    await act(async () => { await hook.result.current.send(sid,op); });
+    const before = await store.load();
+    hook.unmount();
+    vi.resetModules();
+    const after = await (await recovery(agent)).store.load();
+    const sent = Boolean(ws.send.mock.calls.length);
+    const keptId = after.operations.some(x => x.id === op.id);
+
+    expect(failedWrites).toBe(Number(fail));
+    expect(before).toEqual(after);
+    expect(sent).toBe(!fail);
+    expect(keptId).toBe(!fail);
+    expect(after.draft).toBe(fail ? text : '');
+  });
+}
+
+for (const during of [false,true]) {
+  test('Stopping tracking is final, receipt query already in flight = ' + during, async () => {
+    const {wrapper, store} = await recovery(agent);
+    const {useAgentDelivery} = await import('@agistack/agent-runtime-ui/testing');
+    const {useSessionStore} = await import('@agistack/agent-runtime-ui/testing');
+    const {DeliveryNotice} = await import('@agistack/agent-runtime-ui/testing');
+    useSessionStore.setState({activeSessionId:sid});
+    const op = {id:'agent-stop',kind:'send',text};
+    const deferred = Promise.withResolvers();
+    const sdk = {routes:{fetch:vi.fn(() => deferred.promise)}};
+    const ws = {send:vi.fn(() => true)};
+    const hook = renderHook(() => useAgentDelivery(sdk,{},{current:ws},sid,true),{wrapper});
+    await act(async () => { await store.load(); });
+    function Notices() {
+      const pending = useSessionStore(state => state.pendingInputsBySession[sid]);
+      return (pending ?? []).filter(entry => entry.deferred).map(entry =>
+        <DeliveryNotice key={entry.id} sid={sid} input={entry} routes={sdk.routes} restore={() => {}} />);
+    }
+    render(<Notices/>,{wrapper});
+    vi.useFakeTimers();
+    await act(async () => { await hook.result.current.send(sid,op); });
+    act(() => hook.result.current.ingest({
+      wire:'error',session_id:sid,operation_id:op.id,message:'Synthetic transport error',
+    }));
+    const stop = () => screen.queryByRole('button',{name:/Stop tracking|停止跟进/});
+    expect(stop()).not.toBeNull();
+    if (during) await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000);
+      await store.load();
+    });
+    await act(async () => {
+      fireEvent.click(stop());
+      expect((await store.load()).operations).toHaveLength(0);
+    });
+    expect(stop()).toBeNull();
+    await act(async () => {
+      if (!during) await vi.advanceTimersByTimeAsync(10000);
+      deferred.resolve({operation_id:op.id,session_id:sid,status:'not_found'});
+      await Promise.resolve();
+    });
+
+    expect(sdk.routes.fetch).toHaveBeenCalledTimes(Number(during));
+    expect(Boolean(stop())).toBe(false);
+  });
+}

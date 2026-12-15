@@ -1,0 +1,14 @@
+{
+  "name": "@agistack/bot-contracts",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./generated/*": {
+      "types": "./src/generated/*.ts"
+    }
+  },
+  "dependencies": {
+    "@agistack/plugin-contracts": "workspace:*"
+  }
+}

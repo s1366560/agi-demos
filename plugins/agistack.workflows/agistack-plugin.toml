@@ -1,0 +1,136 @@
+schema_version = "2.0"
+id = "agistack.workflows"
+name = "Declarative Workflows"
+version = "0.2.0"
+description = "Discover, register, and run multi-step YAML workflows over the Host Event Bus."
+category = "automation"
+keywords = []
+listed_by_default = true
+provides = ["capability:workflows"]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[[dependencies]]
+target = "capability:agent-runtime"
+optional = false
+
+[[dependencies]]
+target = "capability:ptc-wasm"
+optional = true
+
+[[dependencies]]
+target = "capability:dev-workspace"
+optional = true
+
+[permissions]
+required = [
+    "event:handle:workflows.mount_dir",
+    "event:handle:workflows.unmount_dir",
+    "event:subscribe:workspace.switched",
+    "event:subscribe:workspace.reload",
+    "event:request:agent.command.authorize",
+    "event:request:agent.command.send_message",
+    "event:request:tools.invoke.run_code",
+    "route:register:/workflows*",
+    "event:request:workspace.snapshot",
+    "event:subscribe:host.plugin.activated",
+    "event:subscribe:host.plugin.deactivated",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.workflows:read"
+description = "List available declarative workflows"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+    "viewer",
+]
+
+[[permissions.declares]]
+id = "agistack.workflows:write"
+description = "Register or execute declarative workflows"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+]
+
+[events]
+publishes = []
+intercepts = []
+
+[[events.subscribes]]
+topic = "workspace.switched"
+description = "Re-discover workspace workflows"
+
+[[events.subscribes]]
+topic = "workspace.reload"
+description = "Reload workflows"
+
+[[events.subscribes]]
+topic = "host.plugin.activated"
+description = "Reconcile the workspace provider lifecycle"
+
+[[events.subscribes]]
+topic = "host.plugin.deactivated"
+description = "Reconcile the workspace provider lifecycle"
+
+[[events.handles]]
+topic = "workflows.mount_dir"
+description = "Mount plugin workflow directory"
+
+[[events.handles]]
+topic = "workflows.unmount_dir"
+description = "Unmount plugin workflow directory"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/workflows"
+auth = "required"
+permission = "agistack.workflows:read"
+description = "List available workflows"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/workflows"
+auth = "required"
+permission = "agistack.workflows:write"
+description = "Register a workflow definition"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/workflows/{id}/run"
+auth = "required"
+permission = "agistack.workflows:write"
+description = "Execute a workflow via Host Event Bus"
+
+[settings]
+scope = "tenant"
+secret_fields = []
+
+[settings.defaults]
+
+[settings.ui_schema]
+
+[ui]
+views = []
+slots = []
+commands = []
+external_imports = []
+
+[assets]

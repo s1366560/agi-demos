@@ -4,7 +4,7 @@
 //! - [`Context`], [`Fiber`], [`Plugin`], [`PluginMetadata`], [`PluginRegistry`]
 //! - [`PluginManifestV2`], [`PluginRuntimeKind`] (complete self-describing Schema v2)
 //! - [`HostEventBus`], [`EventEnvelope`] (tenant-isolated Pub/Sub, Request/Reply, Waterfall intercept)
-//! - [`HostRouteRegistry`], [`PluginHttpRequest`], [`PluginHttpResponse`] (`/api/v1/p/{plugin_id}/*`)
+//! - [`HostRouteRegistry`], [`HostWsRouteRegistry`], [`PluginHttpRequest`], [`PluginHttpResponse`] (`/api/v1/p/{plugin_id}/*`)
 //! - [`PermissionGrantTable`], [`PrincipalContext`] (Fail-Closed capability & open RBAC enforcement)
 //! - [`HostKernel`], [`ScopedHostApi`], [`ZeroPrivilegePlugin`]
 //! - [`EffectStack`], [`Waterfall`], [`Volatile`], [`SettingsRegistry`]
@@ -13,41 +13,65 @@ pub mod context;
 pub mod effect;
 pub mod event_bus;
 pub mod host_api;
-pub mod manifest;
+pub mod host_ports;
+pub mod journal;
+pub use agistack_plugin_abi::management;
+mod registry;
+pub use agistack_plugin_abi::{manifest, DispatchMode};
+pub mod scope;
+pub use scope::{ScopePath, ScopedLayers};
 pub mod plugin;
 pub mod routes;
+pub mod sandbox_duplex;
+pub mod scoped_api;
 pub mod security;
 pub mod volatile;
 pub mod waterfall;
+pub mod ws_routes;
 
 pub use context::{Context, Fiber, Plugin, RuntimeError, RuntimeResult};
 pub use effect::{EffectHandle, EffectStack, EffectState};
 pub use event_bus::{
-    topic_matches, EventAuditEntry, EventEnvelope, EventInterceptor, EventRequestHandler,
-    EventSubscriber, HostEventBus, TopicCatalogEntry, TopicKind,
+    redact_event_payload, topic_matches, EventAuditEntry, EventEnvelope, EventInterceptor,
+    EventRequestHandler, EventSubscriber, HostEventBus, RegisteredProjection, TopicCatalogEntry,
+    TopicKind,
 };
-pub use host_api::{
-    route_handler, HostKernel, InMemoryScopedStorage, SandboxExecRequest, SandboxExecResult,
-    ScopedHostApi, ScopedSandboxPort, ScopedSecretPort, ScopedStoragePort, ZeroPrivilegePlugin,
+pub use host_api::{route_handler, HostKernel, PluginFactory, ZeroPrivilegePlugin};
+pub use host_ports::{
+    HostModelBinding, HostModelMetadata, InMemoryScopedStorage, JsExecOutcome, JsExecQuota,
+    JsExecRequest, JsToolCallOutcome, JsToolInvoker, SandboxAvailability, SandboxExecRequest,
+    SandboxExecResult, ScopedSandboxPort, ScopedSecretPort, ScopedStoragePort, WasmJsExecutorPort,
 };
+pub use journal::{ScopedIdentityPort, ScopedJournalPort};
 pub use manifest::{
-    is_valid_plugin_id, DeclaredPermission, EventHandleSpec, EventInterceptSpec, EventPublishSpec,
-    EventSubscribeSpec, PluginAssetsSpec, PluginCompatibilitySpec, PluginDependencySpec,
-    PluginEventsSpec, PluginManifestV2, PluginPermissionsSpec, PluginRouteSpec, PluginRuntimeKind,
+    collect_secret_field_names, is_valid_plugin_id, DeclaredPermission, EventHandleSpec,
+    EventInterceptSpec, EventPublishSpec, EventSubscribeSpec, PluginAssetsSpec,
+    PluginCompatibilitySpec, PluginDependencySpec, PluginEventsSpec, PluginManifestV2,
+    PluginPermissionsSpec, PluginProjectionSpec, PluginRouteSpec, PluginRuntimeKind,
     PluginRuntimeLimits, PluginRuntimeSpec, PluginSettingsSpec, PluginToolSpec,
-    PluginUiCommandSpec, PluginUiRenderer, PluginUiSlotSpec, PluginUiSpec, PluginUiViewSpec,
-    RouteAuthMode, SettingsScope, PLUGIN_SCHEMA_VERSION_V2,
+    PluginUiCommandSpec, PluginUiRenderer, PluginUiSlotSpec, PluginUiSpec, PluginUiViewChrome,
+    PluginUiViewSpec, RouteAuthMode, RouteResponseMode, SettingsScope, PLUGIN_SCHEMA_VERSION_V2,
+    PLUGIN_SCHEMA_VERSION_V2_1,
 };
 pub use plugin::{FiberInfo, FiberState, PluginMetadata, PluginRegistry};
 pub use routes::{
-    HostRouteRegistry, MatchedRoute, PluginHttpRequest, PluginHttpResponse, PluginRouteHandler,
-    RegisteredRouteInfo,
+    format_sse_frame, HostRouteRegistry, MatchedRoute, PluginBodyStream, PluginHttpBody,
+    PluginHttpRequest, PluginHttpResponse, PluginRouteHandler, RegisteredRouteInfo,
 };
+pub use scoped_api::ScopedHostApi;
 pub use security::{
     permission_matches, CatalogPermissionEntry, PermissionGrantTable, PrincipalContext,
     SecurityAuditRecord, HOST_PERM_EVENTS_INSPECT, HOST_PERM_EVENTS_PUBLISH,
-    HOST_PERM_PERMISSIONS_MANAGE, HOST_PERM_PLUGINS_MANAGE, HOST_PERM_ROUTES_INSPECT,
-    HOST_PERM_TENANTS_ADMIN, HOST_PERM_USERS_MANAGE,
+    HOST_PERM_PERMISSIONS_MANAGE, HOST_PERM_PLUGINS_INSPECT, HOST_PERM_PLUGINS_MANAGE,
+    HOST_PERM_ROUTES_INSPECT, HOST_PERM_TENANTS_ADMIN, HOST_PERM_USERS_MANAGE,
 };
-pub use volatile::{validate_json_schema, SettingsNamespaceSpec, SettingsRegistry, Volatile};
+pub use volatile::{
+    merge_json_overlay, redact_value, validate_json_schema, SettingsLookupContext,
+    SettingsNamespaceSpec, SettingsRegistry, SettingsScopeKey, Volatile,
+};
 pub use waterfall::{Next, Waterfall, WaterfallMiddleware, WaterfallTerminal};
+pub use ws_routes::{
+    ws_channel_pair, ChannelWsSink, ChannelWsStream, HostWsRouteRegistry, MatchedWsRoute,
+    PluginWsSession, ScopedWsHandler, ScopedWsPort, WsFrame, WsSink, WsStream,
+    DEFAULT_WS_CHANNEL_CAPACITY,
+};

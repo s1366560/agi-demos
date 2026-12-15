@@ -1,0 +1,248 @@
+//! Public, redacted recovery data. Actions are hints, never authorization.
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+macro_rules! vocabulary {
+    ($name:ident { $($item:ident),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+        #[serde(rename_all = "snake_case")]
+        #[ts(export, export_to = "../../../packages/plugin-contracts/src/generated/")]
+        pub enum $name { $($item),+ }
+    }
+}
+vocabulary!(FailureDomain {
+    Model,
+    Transport,
+    Tool,
+    Workspace,
+    Coordination,
+    Storage,
+    Authentication,
+    Permission,
+    Configuration,
+    Plugin,
+    Client
+});
+vocabulary!(FailureSeverity {
+    Info,
+    Warning,
+    Error
+});
+vocabulary!(EffectStatus {
+    None,
+    Applied,
+    Unknown
+});
+vocabulary!(RecoveryAction {
+    RetrySafe,
+    Reconcile,
+    Resume,
+    ConfirmRetry,
+    OpenSettings,
+    Reauthenticate,
+    ReviewEvidence,
+    StopTracking,
+    CopyDiagnostic
+});
+vocabulary!(OperationStatus {
+    Accepted,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+    Unknown,
+    Rejected,
+    NotFound,
+    Pending,
+    Cancelling,
+    AwaitingUser
+});
+vocabulary!(AgentToolReviewAction {
+    ReviewEvidence,
+    StopTracking
+});
+vocabulary!(AgentToolOutcome {
+    Verified,
+    Unsatisfactory,
+    NotExecuted,
+    Uncertain
+});
+
+/// An account-scoped observation. It does not authorize a tool call.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct AgentToolReviewRequest {
+    pub session_id: String,
+    pub review_id: String,
+    #[ts(type = "number")]
+    pub expected_revision: u64,
+    pub call_id: String,
+    pub action: AgentToolReviewAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outcome: Option<AgentToolOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub evidence: Option<String>,
+}
+
+/// Safe to render in a receipt. Raw evidence stays in the scoped journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct AgentToolReview {
+    pub call_id: String,
+    pub tracking_stopped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outcome: Option<AgentToolOutcome>,
+    pub evidence_chars: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct FailureInfo {
+    pub code: String,
+    pub domain: FailureDomain,
+    pub severity: FailureSeverity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub operation_id: Option<String>,
+    pub diagnostic_id: String,
+    pub effect: EffectStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub retry_after_ms: Option<u64>,
+    pub actions: Vec<RecoveryAction>,
+}
+
+impl FailureInfo {
+    /// Accept machine codes only. Raw provider responses and errors must never
+    /// become the diagnostic payload, including on an unclassified failure.
+    pub fn new(domain: FailureDomain, code: &str) -> Self {
+        use RecoveryAction::*;
+        let code = if (1..=64).contains(&code.len())
+            && code
+                .bytes()
+                .all(|x| x.is_ascii_uppercase() || x.is_ascii_digit() || x == b'_')
+        {
+            code
+        } else {
+            "UNCLASSIFIED"
+        };
+        let mut actions = match (domain, code) {
+            (FailureDomain::Authentication, _) => vec![Reauthenticate],
+            (FailureDomain::Configuration, _)
+            | (
+                FailureDomain::Model,
+                "SSRF_DENIED" | "NETWORK_DENIED" | "INSUFFICIENT_QUOTA" | "AUTH_ERROR"
+                | "MODEL_NETWORK",
+            ) => vec![OpenSettings],
+            (
+                FailureDomain::Model,
+                "STREAM_INTERRUPTED"
+                | "STREAM_IDLE_TIMEOUT"
+                | "FIRST_TOKEN_TIMEOUT"
+                | "OUTPUT_LIMIT"
+                | "INCOMPLETE_TOOL_CALL"
+                | "INVALID_STREAM",
+            ) => vec![ConfirmRetry],
+            (FailureDomain::Permission, _) => vec![],
+            _ => vec![Reconcile],
+        };
+        actions.push(CopyDiagnostic);
+        Self {
+            code: code.into(),
+            domain,
+            severity: FailureSeverity::Error,
+            operation_id: None,
+            diagnostic_id: uuid::Uuid::new_v4().to_string(),
+            effect: EffectStatus::Unknown,
+            retry_after_ms: None,
+            actions,
+        }
+    }
+
+    pub fn operation(mut self, id: impl Into<String>) -> Self {
+        self.operation_id = Some(id.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct OperationReceipt {
+    pub operation_id: String,
+    pub status: OperationStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub successor_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failure: Option<FailureInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tool_review: Option<AgentToolReview>,
+}
+
+impl OperationReceipt {
+    pub fn new(operation_id: impl Into<String>, status: OperationStatus) -> Self {
+        Self {
+            operation_id: operation_id.into(),
+            status,
+            session_id: None,
+            message_id: None,
+            request_id: None,
+            task_id: None,
+            successor_id: None,
+            revision: None,
+            failure: None,
+            tool_review: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn raw_failure_never_becomes_a_code_or_an_automatic_retry() {
+        let info = FailureInfo::new(FailureDomain::Model, "unexpected body: confidential");
+        assert_eq!(info.code, "UNCLASSIFIED");
+        assert_eq!(info.effect, EffectStatus::Unknown);
+        assert!(!info.actions.contains(&RecoveryAction::RetrySafe));
+        assert!(!serde_json::to_string(&info)
+            .unwrap()
+            .contains("confidential"));
+        assert!(!FailureInfo::new(FailureDomain::Permission, "DENIED")
+            .actions
+            .contains(&RecoveryAction::ConfirmRetry));
+    }
+}

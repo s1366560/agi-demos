@@ -1,0 +1,27 @@
+[package]
+name = "agistack-orchestration-plugin"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[features]
+default = ["in-host"]
+in-host = [
+    "agistack-agent-runtime-contracts/in-host",
+    "agistack-plugin-sdk/in-host",
+    "dep:agistack-agent-runtime-contracts",
+]
+
+[dependencies]
+agistack-agent-runtime-contracts = { version = "0.2.0", path = "../../agistack.agent-runtime/contracts", optional = true }
+agistack-core = { version = "0.2.0", path = "../../../crates/core" }
+agistack-orchestration-contracts = { version = "0.2.0", path = "../contracts", features = ["services"] }
+agistack-plugin-sdk = { version = "0.2.0", path = "../../../crates/plugin-sdk" }
+agistack-schedule = { version = "0.2.0", path = "../../../crates/schedule" }
+async-trait = { version = "0.1" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }

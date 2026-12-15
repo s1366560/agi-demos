@@ -1,0 +1,71 @@
+# 在仓库外构建和签名插件
+
+开发机用 `agistack-host plugin` 创建和构建项目。生产宿主直接安装预构建的 `.agipkg`，无需 Cargo、Node 或 pnpm。安装包只包含声明的入口和发布资源。签名不授予路由、存储、工具或事件权限。
+
+## 创建项目
+
+在仓库根目录运行下列命令。`make init` 安装本地 JavaScript 依赖。Rust 模板还需要 `rustup target add wasm32-unknown-unknown`。SDK 尚未发布时用绝对路径 `AGISTACK_SDK_ROOT` 指向当前检出目录。仅在可信的开发项目中执行构建，Rust 项目可能包含构建脚本。
+
+```sh
+make init
+cargo build --locked -p agistack-host
+export AGISTACK_SDK_ROOT="$PWD"
+export PATH="$PWD/target/debug:$PATH"
+mkdir -p "$HOME/agistack-examples"
+cd "$HOME/agistack-examples"
+agistack-host plugin init acme.hello --template ts-fullstack
+agistack-host plugin check acme.hello --strict
+agistack-host plugin pack acme.hello --out-dir dist
+agistack-host plugin pack acme.hello --out-dir repeat
+cmp dist/acme.hello-0.1.0.agipkg repeat/acme.hello-0.1.0.agipkg
+```
+
+目录名是插件 ID。`init` 不覆盖已有项目。五种模板都带 Schema 2.1 清单 `agistack-plugin.toml` 和本地化示例。
+
+| 模板 | 可修改的内容 |
+| --- | --- |
+| `rust-wasm` | `backend/src/lib.rs` 实现 Rust Guest 和 `GET /hello`，`ui/src` 提供前端 |
+| `ts-fullstack` | `backend/src/index.ts` 通过 QuickJS 执行，`ui/src` 通过 SDK 访问 `/hello` |
+| `ui-only` | 纯客户端视图，前端使用宿主提供的共享模块 |
+| `mcp-bundle` | 按实际服务修改清单中的 MCP 服务器声明和权限 |
+| `declarative` | 由宿主渲染的声明式设置插槽 |
+
+`check` 校验清单、入口、权限与本地化数据，并构建声明的后端和 UI。`--strict` 还检查宽泛授权和 `locale/en.json`、`locale/zh-CN.json` 的完整性。源码模式的 `pack` 使用严格检查。QuickJS 插件会同时生成 `backend/entry.mjs` 和 `backend/entry.qjsc`。相同输入和工具链的两次打包应给出相同的字节和 SHA-256。签名操作另行记录时间。
+
+已有构建流程可用 `plugin pack <dir> --prebuilt --out-dir <dir>` 导入独立的发布目录。输入使用 `agistack-plugin.json` 和已构建的 `backend/`、`ui/` 等资源。只放可发布文件，输出目录置于输入之外。已有签名、摘要、制品元数据和外部字节码会被拒绝。该模式不会检查 TypeScript 源码或运行 Rust 构建，调用方负责原始项目的检查。包上限 64 MiB，单个文件上限 16 MiB。
+
+## 本地调试
+
+在同一台机器启动测试宿主。将测试宿主颁发的凭据经进程环境 `AGISTACK_API_TOKEN` 提供给 CLI，避免在命令参数、项目文件或日志中放入凭据。以下命令仅适用于可丢弃的本地开发环境。
+
+```sh
+agistack-host plugin dev acme.hello --host http://127.0.0.1:8000 --once --accept-risk
+```
+
+`dev` 限回环地址。它通过正常的预检与安装队列等待结果。去掉 `--once` 后会监听项目改动并重新部署。`--accept-risk` 显式接受本地未受信开发包，不能跳过兼容性检查或放宽 Cloud 策略。若安装被拒绝，可在插件管理页查看任务原因。详细的离线验证见 `make test-plugin-cli`。
+
+## 签名和验证
+
+在可信的发布机生成密钥。私钥是 PKCS#8 文件，保存在项目和制品目录外。相邻的 `publisher.pub` 是 Base64 编码的公钥。`keygen` 不覆盖已有文件。以下示例生成新公钥表，已有信任配置应由管理员审核后合并。
+
+```sh
+keys="$HOME/.agistack/keys"
+agistack-host plugin keygen --out "$keys/publisher.key"
+pkg="dist/acme.hello-0.1.0.agipkg"
+agistack-host plugin sign "$pkg" --key "$keys/publisher.key"
+agistack-host plugin verify "$pkg"
+node -e 'const fs=require("node:fs"), key=fs.readFileSync(process.argv[1],"utf8").trim()
+fs.writeFileSync("trusted-keys.json",JSON.stringify([key]),{flag:"wx"})' "$keys/publisher.pub"
+agistack-host plugin verify "$pkg" --trusted-keys trusted-keys.json
+```
+
+`sign` 校验原包后原子替换文件。`verify` 要求有效签名，输出签名后整个文件的 SHA-256 和发布者 ID。`self-signed` 只表明签名有效。`--trusted-keys` 还要求匹配受信发布者。只有受信签名包中与当前 QuickJS 引擎、原始源码及执行包装一致的字节码才能进入实例池，其余可接受的包从源码编译。签名或摘要无效时整个包被拒绝。
+
+## 宿主安装与更新
+
+1. 通过独立可信渠道核对发布者公钥。宿主从 `<data-dir>/profiles/<profile>/trusted_publishers.json` 读取公钥数组，也接受由密钥 ID 到公钥的映射。可选的官方根公钥在构建宿主时通过 `AGISTACK_OFFICIAL_PUBLISHER_KEY` 配置。默认没有预填官方公钥。CLI 使用的本地公钥表不会自动更改运行中宿主的信任配置。
+2. 在插件管理页预检宿主可访问的制品路径或市场条目。Web 与 Desktop 展示宿主验签结果。`POST /api/v1/plugins/inspect` 返回的 `package_sha256` 绑定解包内容和信任判断，安装时通过 `expected_sha256` 回传。发布后下载校验使用整个制品的 SHA-256。两者用途不同。
+3. Cloud 对外部安装要求受信发布者。当前安装在整个 Profile 生效，暂不提供租户级开发例外。Desktop 与 Headless 可显式接受开发风险并留下记录。兼容性豁免需另行确认。任何环境都拒绝无效签名和篡改。随宿主发布的内置目录条目沿用原有来源校验。
+4. 更新前保留已验签的旧版本。安装失败时检查旧路由和配置。启动和重新挂载会复核内容与信任。签名机制引入前安装的旧包仅在原安装记录与目录内容相符时兼容读取。撤销公钥后应停用已运行的实例，避免等待下一次重新挂载。紧急恢复可用 `--disable-external-plugins` 启动宿主。
+
+使用 `plugin index-gen` 生成市场索引时，参见[静态插件市场](plugin-market.md)。生成索引不对外发布文件。

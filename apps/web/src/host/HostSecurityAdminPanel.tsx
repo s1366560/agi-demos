@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Building2, KeyRound, Plus, RefreshCw, Shield, Trash2, Users } from 'lucide-react';
 
-import { apiClient } from '@/services/apiClient';
+import { hostApiClient } from '@/services/hostApiClient';
 
 import type { ApiKeySummaryDto } from '@/generated/ApiKeySummaryDto';
 import type { MembershipDto } from '@/generated/MembershipDto';
@@ -43,12 +43,12 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
     try {
       setError(null);
       const [me, ts, us, ks, cat, aud] = await Promise.all([
-        apiClient.getPrincipal().catch(() => null),
-        apiClient.listTenants().catch(() => [] as TenantDto[]),
-        apiClient.listUsers().catch(() => [] as UserDto[]),
-        apiClient.listApiKeys().catch(() => [] as ApiKeySummaryDto[]),
-        apiClient.listPermissionCatalog().catch(() => [] as PermissionCatalogDto[]),
-        apiClient.listSecurityAudit(100).catch(() => [] as SecurityAuditDto[]),
+        hostApiClient.getPrincipal().catch(() => null),
+        hostApiClient.listTenants().catch(() => [] as TenantDto[]),
+        hostApiClient.listUsers().catch(() => [] as UserDto[]),
+        hostApiClient.listApiKeys().catch(() => [] as ApiKeySummaryDto[]),
+        hostApiClient.listPermissionCatalog().catch(() => [] as PermissionCatalogDto[]),
+        hostApiClient.listSecurityAudit(100).catch(() => [] as SecurityAuditDto[]),
       ]);
       setPrincipal(me);
       setTenants(ts);
@@ -58,7 +58,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
       setAudit(aud);
       const tid = ts.some((t) => t.id === selectedTenant) ? selectedTenant : (ts[0]?.id ?? 'default');
       setSelectedTenant(tid);
-      const mem = await apiClient.listTenantMembers(tid).catch(() => [] as MembershipDto[]);
+      const mem = await hostApiClient.listTenantMembers(tid).catch(() => [] as MembershipDto[]);
       setMembers(mem);
     } catch (err) {
       setError(String(err));
@@ -73,7 +73,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
     e.preventDefault();
     if (!newTenantId.trim() || !newTenantName.trim()) return;
     try {
-      await apiClient.createTenant({ id: newTenantId.trim(), name: newTenantName.trim() });
+      await hostApiClient.createTenant({ id: newTenantId.trim(), name: newTenantName.trim() });
       setNewTenantId('');
       setNewTenantName('');
       await loadAll();
@@ -86,7 +86,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
     e.preventDefault();
     if (!newUserEmail.trim() || !newUserPass.trim()) return;
     try {
-      await apiClient.createUser({
+      await hostApiClient.createUser({
         email: newUserEmail.trim(),
         display_name: newUserName.trim() || newUserEmail.trim(),
         password: newUserPass,
@@ -106,7 +106,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
     e.preventDefault();
     if (!memberUserId.trim()) return;
     try {
-      await apiClient.assignTenantMembership(selectedTenant, {
+      await hostApiClient.assignTenantMembership(selectedTenant, {
         user_id: memberUserId.trim(),
         role: memberRole,
       });
@@ -121,7 +121,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
     e.preventDefault();
     if (!newKeyLabel.trim()) return;
     try {
-      const minted = await apiClient.mintApiKey({
+      const minted = await hostApiClient.mintApiKey({
         label: newKeyLabel.trim(),
         role: newKeyRole,
       });
@@ -386,7 +386,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
                 <button
                   type="button"
                   className="btn ghost sm"
-                  onClick={() => void apiClient.revokeApiKey(k.id).then(() => loadAll())}
+                  onClick={() => void hostApiClient.revokeApiKey(k.id).then(() => loadAll())}
                 >
                   <Trash2 size={12} />
                   Revoke

@@ -21,8 +21,8 @@
   - `design-prototype/agistack-desktop-agent-mission-control/design-qa.md`
   - `docs/product/desktop-agent-ui/05-workspace-conversation-ux-mapping.md`
   - `docs/product/desktop-agent-ui/06-session-detail-competitive-research.md`
-  - `agi-stack/apps/desktop/src/`
-  - `agi-stack/apps/desktop/sidecar/src/local_runtime/`
+  - `apps/desktop/electron/` and `apps/web/src/`
+  - `apps/host/src/` and `crates/runtime/src/`
 - Precedence: explicit PRD state, authority, security, and lifecycle requirements override
   prototype mock behavior. The prototype is authoritative for layout, hierarchy, visual language,
   and user-visible flow when it does not conflict with the PRD.
@@ -134,10 +134,10 @@
 ## Components
 
 - Existing components to reuse:
-  - `LoginScreen`, `NewTaskFlow`, `MyWorkQueue`, `SessionWorkspace`, `SessionEvidenceCanvas`,
-    `SettingsWindow`, and `ProviderDetailEditor`.
-  - Current Radix primitives, tokens in `agi-stack/apps/desktop/src/styles.css`, API adapter, and
-    authoritative Rust local-runtime stores.
+  - `HostAppShell`, `ChatWorkbench`, `SettingsModal`, `UnifiedSettingsAssembler`, `PluginsPanel`
+    and `LlmModelsSettingsPanel`.
+  - Shared components in `@agistack/ui-primitives`, tokens in `apps/web/src/styles/tokens.css`,
+    the Web API adapters and the authoritative Rust runtime stores.
 - New/changed components:
   - Home and global Search/Command Palette surfaces grounded in live data.
   - Automations master/detail uses an explicit `Manual | Schedule | Event` Trigger union. Schedule
@@ -158,8 +158,8 @@
   - Recovery diagnosis and environment-specific Reattach/Fork UI.
 - Variants and states: loading, empty, read-only, dirty edit, saving, validation-only, externally
   probed, connected, attention, revision conflict, disabled, offline, and permission denied.
-- Token/component ownership: extend `agi-stack/apps/desktop/src/styles.css` and existing feature CSS;
-  do not create a parallel design-system layer.
+- Extend the shared tokens in `apps/web/src/styles/tokens.css` and existing feature CSS.
+  Keep a single design system across browser and desktop.
 
 ## Accessibility
 
@@ -220,15 +220,17 @@
 
 ## Implementation constraints
 
-- Framework/styling system: React 19 + TypeScript + Vite + Radix UI; Electron shell with an
-  independently signed Rust sidecar for the local runtime; Python/FastAPI remains the
-  cloud/reference backend. Use existing feature modules and direct imports.
-- Design-token constraints: current `--desktop-*` tokens are the production mapping of prototype
-  `--bg/--panel/--border/...` tokens; extend them instead of introducing hard-to-govern themes.
+- Browser and Electron share the React 19, TypeScript and Vite application in `apps/web`.
+  It uses Zustand, Lucide icons and CSS custom properties. Use existing feature modules and
+  direct imports.
+- The Rust `agistack-host` serves the same Axum API in desktop and cloud profiles. Desktop
+  uses SQLite. Production cloud deployments use PostgreSQL and S3-compatible spill storage.
+  Each bundled plugin owns its manifest and backend in `plugins/<plugin-id>/`, together with any public contracts and UI.
+- Extend the existing `--bg-*`, `--text-*`, `--border-*` and `--accent` tokens for new surfaces.
 - Performance constraints: cold Shell p95 ≤3s; readable Task switch p95 ≤1s; reconnect state p95
   ≤3s; large lists should be incrementally loaded or virtualized.
-- Compatibility constraints: macOS and Windows are primary; Linux is P1. Local and Cloud API
-  differences belong in `DesktopApiClient`, not UI conditionals spread across components.
+- macOS and Windows are primary platforms. Linux is P1. Local and cloud API differences
+  belong in `apps/web/src/services/` and the host's `PluginUiSdk` adapter.
 - Security constraints: never persist plaintext session tokens, Provider credentials, or environment
   secrets; every tenant/project/resource/run mutation is scope-checked and revision-guarded.
 - Architecture constraints: subjective risk, routing, or quality judgments come from structured Agent
@@ -237,12 +239,13 @@
   - Add pure model/API/Rust tests for every new authority or state transition.
   - Run frontend tests/build and Rust test/fmt/clippy.
   - Capture 1325px and 1100px visual evidence for user-facing changes.
-  - Persist a Visual Verdict score of at least 90 under `.omx/state/<scope>/ralph-progress.json`.
+  - Persist a Visual Verdict score of at least 90 in the scope's `ralph-progress.json`.
 
 ## Open questions
 
-- [ ] Choose the production OS credential-vault implementation for trusted sessions and Provider
-  secrets on macOS/Windows; owner: desktop platform; impact: restart recovery and NFR-011.
+- [x] Desktop uses `ApplicationCredentialVault` for local credentials. It stores AES-256-GCM
+  ciphertext in SQLite and keeps a random per-installation key in a separate user-private file.
+  The desktop platform team owns restart recovery and NFR-011.
 - [ ] Define the supported local Provider discovery/probe contract, including timeouts and network
   permission; owner: runtime; impact: Models Connection and discovery states.
 - [ ] Confirm whether 1100×800 remains an official production target or only a visual-regression

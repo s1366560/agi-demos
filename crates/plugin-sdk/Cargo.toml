@@ -1,0 +1,20 @@
+[package]
+name = "agistack-plugin-sdk"
+description = "Guest plugin API with an opt-in native host adapter"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+in-host = ["dep:agistack-runtime"]
+
+[dependencies]
+agistack-plugin-abi = { path = "../plugin-abi" }
+agistack-plugin-sdk-macros = { path = "../plugin-sdk-macros" }
+agistack-runtime = { path = "../runtime", optional = true }
+async-trait.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true

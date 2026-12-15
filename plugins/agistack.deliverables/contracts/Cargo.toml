@@ -1,0 +1,12 @@
+[package]
+name = "agistack-deliverables-contracts"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }

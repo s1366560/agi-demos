@@ -1,0 +1,24 @@
+.tool-review {
+  min-width: 0;
+  flex: 1 0 100%;
+}
+
+.tool-review fieldset {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 0 0;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+
+.tool-review .text-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.tool-review textarea {
+  min-height: 70px;
+  resize: vertical;
+}

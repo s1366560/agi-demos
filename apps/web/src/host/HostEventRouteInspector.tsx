@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Radio, RefreshCw, Route, Send } from 'lucide-react';
+import { Pause, Play, Radio, RefreshCw, Route, Send } from 'lucide-react';
 
-import { apiClient } from '@/services/apiClient';
+import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
 
 import type { EventAuditDto } from '@/generated/EventAuditDto';
 import type { EventCatalogDto } from '@/generated/EventCatalogDto';
+import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
 import type { RegisteredRouteDto } from '@/generated/RegisteredRouteDto';
+
+const MAX_LIVE_EVENTS = 100;
 
 /**
  * Pure Host Event Bus & Dynamic Route Inspector (Responsibilities #3 & #4).
@@ -15,6 +18,8 @@ export function HostEventRouteInspector(): React.JSX.Element {
   const [routes, setRoutes] = useState<RegisteredRouteDto[]>([]);
   const [catalog, setCatalog] = useState<EventCatalogDto[]>([]);
   const [log, setLog] = useState<EventAuditDto[]>([]);
+  const [liveEvents, setLiveEvents] = useState<EventStreamFrameDto[]>([]);
+  const [liveEnabled, setLiveEnabled] = useState(true);
   const [pubTopic, setPubTopic] = useState('custom.ping');
   const [pubPayload, setPubPayload] = useState('{"hello":"world"}');
   const [notice, setNotice] = useState<string | null>(null);
@@ -24,9 +29,9 @@ export function HostEventRouteInspector(): React.JSX.Element {
     try {
       setError(null);
       const [r, c, l] = await Promise.all([
-        apiClient.listRegisteredRoutes().catch(() => [] as RegisteredRouteDto[]),
-        apiClient.listEventCatalog().catch(() => [] as EventCatalogDto[]),
-        apiClient.listEventAudit(100).catch(() => [] as EventAuditDto[]),
+        hostApiClient.listRegisteredRoutes().catch(() => [] as RegisteredRouteDto[]),
+        hostApiClient.listEventCatalog().catch(() => [] as EventCatalogDto[]),
+        hostApiClient.listEventAudit(100).catch(() => [] as EventAuditDto[]),
       ]);
       setRoutes(r);
       setCatalog(c);
@@ -40,12 +45,19 @@ export function HostEventRouteInspector(): React.JSX.Element {
     void loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    if (!liveEnabled) return;
+    return subscribeHostEvents(['*'], (frame) => {
+      setLiveEvents((prev) => [frame, ...prev].slice(0, MAX_LIVE_EVENTS));
+    });
+  }, [liveEnabled]);
+
   const handlePublish = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
     try {
       setError(null);
       const parsed = JSON.parse(pubPayload) as Record<string, unknown>;
-      const res = await apiClient.publishEvent({ topic: pubTopic.trim(), payload: parsed });
+      const res = await hostApiClient.publishEvent({ topic: pubTopic.trim(), payload: parsed });
       setNotice(`Published '${res.topic}' (delivered to ${res.delivered} subscriber(s))`);
       await loadAll();
     } catch (err) {
@@ -71,10 +83,20 @@ export function HostEventRouteInspector(): React.JSX.Element {
           <Radio size={16} />
           Host Event Bus &amp; Dynamic Route Registry
         </span>
-        <button type="button" className="btn ghost sm" onClick={() => void loadAll()}>
-          <RefreshCw size={12} />
-          Refresh
-        </button>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => setLiveEnabled((v) => !v)}
+          >
+            {liveEnabled ? <Pause size={12} /> : <Play size={12} />}
+            {liveEnabled ? 'Live SSE' : 'Paused'}
+          </button>
+          <button type="button" className="btn ghost sm" onClick={() => void loadAll()}>
+            <RefreshCw size={12} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -98,7 +120,7 @@ export function HostEventRouteInspector(): React.JSX.Element {
           className={`btn sm ${subTab === 'log' ? 'primary' : 'ghost'}`}
           onClick={() => setSubTab('log')}
         >
-          Event Audit Stream ({log.length})
+          Event Audit Stream ({log.length + liveEvents.length})
         </button>
       </div>
 
@@ -190,7 +212,27 @@ export function HostEventRouteInspector(): React.JSX.Element {
 
       {subTab === 'log' && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <div className="card-title">Recent Event Bus Audit Log</div>
+          <div className="card-title">
+            Live SSE &amp; Event Bus Audit Log {liveEnabled ? '(Live)' : '(Paused)'}
+          </div>
+          {liveEvents.map((e) => (
+            <div
+              key={`live-${e.seq}-${e.event_id}`}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                gap: 8,
+                fontSize: 12,
+                borderBottom: '1px solid var(--border-subtle)',
+                paddingBottom: 4,
+              }}
+            >
+              <span className="mono">
+                [LIVE #{e.seq}] [{e.source_plugin}] {e.topic}
+              </span>
+              <span className="pill ok">{e.tenant_id}</span>
+            </div>
+          ))}
           {log.map((e) => (
             <div
               key={e.seq}

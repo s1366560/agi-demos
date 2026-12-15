@@ -1,11 +1,18 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
+import { pluginBoundaries, workspaceTestFiles } from './scripts/plugin-workspace';
+
+import { sharedModuleMap } from './scripts/shared-modules';
+
+const repo = path.resolve(__dirname, '../..');
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [pluginBoundaries(repo), sharedModuleMap(), react()],
   resolve: {
+    dedupe: ['react', 'react-dom', 'zustand', '@agistack/plugin-ui-sdk', '@agistack/ui-primitives'],
     alias: {
+      '@/generated': path.join(repo, 'packages/plugin-contracts/src/generated'),
       '@': path.resolve(__dirname, 'src'),
     },
   },
@@ -29,6 +36,7 @@ export default defineConfig({
     target: 'es2022',
   },
   test: {
+    ...workspaceTestFiles(repo),
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/testSetup.ts'],

@@ -1,4 +1,25 @@
-import { API_BASE, requestJson } from '@/services/httpBase';
+import { subscribeHostEvents } from '@/services/hostEventStream';
+import {
+  API_BASE,
+  getHostAuthToken,
+  isAllowedPluginAssetUrl,
+  pluginAssetUrl,
+  pluginFetch,
+  pluginRouteUrl,
+  pluginWsUrl,
+  requestJson,
+  requestWsTicket,
+} from '@/services/httpBase';
+
+export {
+  getHostAuthToken,
+  isAllowedPluginAssetUrl,
+  pluginAssetUrl,
+  pluginFetch,
+  pluginRouteUrl,
+  pluginWsUrl,
+  subscribeHostEvents,
+};
 
 import type { ApiKeySummaryDto } from '@/generated/ApiKeySummaryDto';
 import type { AssignMembershipRequest } from '@/generated/AssignMembershipRequest';
@@ -38,6 +59,16 @@ import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UpdatePluginPermissionsRequest } from '@/generated/UpdatePluginPermissionsRequest';
 import type { UpdatePluginPermissionsResponse } from '@/generated/UpdatePluginPermissionsResponse';
 import type { UserDto } from '@/generated/UserDto';
+import type { WsTicketResponse } from '@/generated/WsTicketResponse';
+
+function configSnapshot(pluginId: string, value: PluginConfigUpdateResponse): PluginConfigUpdateResponse {
+  if (value?.plugin_id !== pluginId || !Number.isSafeInteger(value.revision)
+    || value.revision < 1 || !value.config || typeof value.config !== 'object'
+    || Array.isArray(value.config) || (value.applied != null && typeof value.applied !== 'boolean')) {
+    throw new Error(`Invalid plugin config payload for '${pluginId}'`);
+  }
+  return value;
+}
 
 /**
  * Pure 5-Responsibility Host Platform APIs:
@@ -53,11 +84,16 @@ export const hostApiClient = {
 
   login: (req: AuthLoginRequest): Promise<AuthLoginResponse> =>
     requestJson<AuthLoginResponse>(`${API_BASE}/auth/login`, {
+      signal: AbortSignal.timeout(30000),
       method: 'POST',
+      cache: 'no-store',
+      redirect: 'error',
       body: JSON.stringify(req),
     }),
 
   getPrincipal: (): Promise<PrincipalDto> => requestJson<PrincipalDto>(`${API_BASE}/auth/me`),
+
+  mintWsTicket: (): Promise<WsTicketResponse> => requestWsTicket(),
 
   listApiKeys: (): Promise<ApiKeySummaryDto[]> =>
     requestJson<ApiKeySummaryDto[]>(`${API_BASE}/auth/api-keys`),
@@ -153,6 +189,17 @@ export const hostApiClient = {
       },
     ),
 
+  getPluginConfig: (pluginId: string): Promise<Record<string, unknown>> =>
+    requestJson<Record<string, unknown>>(
+      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/config`,
+    ),
+
+  getPluginConfigVersioned: (pluginId: string): Promise<PluginConfigUpdateResponse> =>
+    requestJson<PluginConfigUpdateResponse>(
+      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/config?versioned=true`,
+      { cache: 'no-store' },
+    ).then((value) => configSnapshot(pluginId, value)),
+
   updatePluginConfig: (
     pluginId: string,
     req: PluginConfigUpdateRequest,
@@ -163,7 +210,7 @@ export const hostApiClient = {
         method: 'PUT',
         body: JSON.stringify(req),
       },
-    ),
+    ).then((value) => configSnapshot(pluginId, value)),
 
   updatePluginPermissions: (
     pluginId: string,

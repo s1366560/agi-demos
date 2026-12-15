@@ -34,6 +34,9 @@ fn receive(listener: TcpListener, messages: &[(&str, &str, &str)]) {
                 Err(error) => panic!("expected {method}: {error}"),
             }
         };
+        // macOS can inherit O_NONBLOCK from the listener. The reader below
+        // must wait for the request headers, even when accept wins the race.
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();

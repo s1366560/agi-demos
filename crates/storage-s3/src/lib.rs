@@ -1,42 +1,32 @@
-//! S3/MinIO adapter for the [`ObjectStore`] port — the **production** blob-store
-//! tier (F6).
-//!
-//! This is the server-only sibling of
-//! [`agistack_adapters_mem::InMemoryObjectStore`]. It stores objects in the exact
-//! same S3 bucket the Python backend uses (artifacts / attachments /
-//! instance-files), so during the strangler migration the Rust server can serve
-//! blob read/write against a bucket the existing Python code keeps writing — no
-//! data migration, flip one path at a time. In dev it points at the same MinIO
-//! container (`agistack-minio`, S3-compatible).
-//!
-//! ## Semantics (kept parity with the in-memory oracle)
-//! - [`put`](S3ObjectStore::put) → `PutObject` (overwrite), tagging `Content-Type`.
-//! - [`get`](S3ObjectStore::get) / [`stat`](S3ObjectStore::stat) → `GetObject` /
-//!   `HeadObject`, mapping a `NoSuchKey`/404 to `None` (never an error), matching
-//!   the in-memory tier's `Option` return.
-//! - [`delete`](S3ObjectStore::delete) → `DeleteObject` (deleting an absent key is
-//!   a success, S3 semantics).
-//! - [`list`](S3ObjectStore::list) → `ListObjectsV2` (paginated), returning keys
-//!   **sorted ascending** to match the `BTreeMap`-ordered in-memory tier.
-//!
-//! Everything here is `tokio`-bound and lives strictly outside the core.
+//! S3/MinIO adapter for the [`ObjectStore`] and [`SpillStorePort`](agistack_core::agent::spill::SpillStorePort)
+//! ports — the production Cloud blob & spill storage tier.
 
+pub mod config;
 pub mod prepared_spill_objects;
+pub mod spill_store;
 
 use async_trait::async_trait;
-use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
 use aws_sdk_s3::error::SdkError;
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::Client;
 
 use agistack_core::ports::{CoreError, CoreResult, ObjectMeta, ObjectStore};
 
-/// Connect to an S3-compatible endpoint (AWS S3 or MinIO) and ensure `bucket`
-/// exists, returning a ready [`S3ObjectStore`].
-///
-/// `endpoint` may be `None` for real AWS (region-derived), or e.g.
-/// `Some("http://localhost:9000")` for MinIO. Path-style addressing is forced so
-/// MinIO's `http://host:9000/{bucket}/{key}` layout works without DNS wildcards.
+pub use config::{
+    validate_bucket_name, validate_endpoint_url, validate_id, validate_key_prefix, S3Config,
+    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_OPERATION_TIMEOUT_MS,
+};
+pub use prepared_spill_objects::{PreparedSpillObjects, PutSpillObject};
+pub use spill_store::{
+    InMemorySpillReservationLedger, S3SpillStore, SpillReservation, SpillReservationLedger,
+    SpillReservationOutcome,
+};
+
+/// Default safety ceiling (`64 MiB`) on [`ObjectStore::get`] to prevent OOM on unbounded objects.
+pub const DEFAULT_MAX_OBJECT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Connect to an S3-compatible endpoint (AWS S3 or MinIO) using legacy positional args,
+/// forcing path-style addressing and ensuring `bucket` exists.
 pub async fn connect(
     endpoint: Option<&str>,
     region: &str,
@@ -44,33 +34,48 @@ pub async fn connect(
     secret_key: &str,
     bucket: &str,
 ) -> CoreResult<S3ObjectStore> {
-    let creds = Credentials::new(access_key, secret_key, None, None, "agistack-static");
-    let mut builder = aws_sdk_s3::config::Builder::new()
-        .behavior_version(BehaviorVersion::latest())
-        .region(Region::new(region.to_string()))
-        .credentials_provider(creds)
-        .force_path_style(true);
-    if let Some(ep) = endpoint {
-        builder = builder.endpoint_url(ep);
-    }
-    let client = Client::from_conf(builder.build());
+    let mut cfg = S3Config::new(bucket, region, access_key, secret_key);
+    cfg.endpoint = endpoint.map(str::to_string);
+    cfg.force_path_style = true;
+    cfg.ensure_bucket = true;
+    connect_with_config(&cfg).await
+}
 
-    // Create the bucket if it does not already exist (idempotent: an
-    // already-owned bucket is fine). Mirrors dev bootstrap; on real AWS the
-    // bucket is typically pre-provisioned and this is a no-op success.
-    match client.create_bucket().bucket(bucket).send().await {
-        Ok(_) => {}
-        Err(e) => {
-            let msg = format!("{e:?}");
-            if !(msg.contains("BucketAlreadyOwnedByYou") || msg.contains("BucketAlreadyExists")) {
-                return Err(gerr(e));
+/// Connect to an S3-compatible endpoint using validated [`S3Config`].
+///
+/// When `cfg.ensure_bucket` is true, creates the bucket idempotently; otherwise verifies
+/// reachability and bucket permissions via `HeadBucket` so misconfigured Cloud boots fail fast.
+pub async fn connect_with_config(cfg: &S3Config) -> CoreResult<S3ObjectStore> {
+    let client = cfg.build_sdk_client()?;
+    if cfg.ensure_bucket {
+        match client.create_bucket().bucket(&cfg.bucket).send().await {
+            Ok(_) => {}
+            Err(e) => {
+                let msg = format!("{e:?}");
+                if !(msg.contains("BucketAlreadyOwnedByYou") || msg.contains("BucketAlreadyExists"))
+                {
+                    return Err(gerr(e));
+                }
             }
         }
+    } else {
+        client
+            .head_bucket()
+            .bucket(&cfg.bucket)
+            .send()
+            .await
+            .map_err(|e| {
+                CoreError::Storage(format!(
+                    "S3 bucket '{}' preflight check failed: {}",
+                    cfg.bucket,
+                    summarize_sdk_error(&e)
+                ))
+            })?;
     }
 
     Ok(S3ObjectStore {
         client,
-        bucket: bucket.to_string(),
+        bucket: cfg.bucket.clone(),
     })
 }
 
@@ -82,38 +87,87 @@ pub struct S3ObjectStore {
 }
 
 impl S3ObjectStore {
-    /// Wrap an already-configured client + bucket (e.g. one shared with other
-    /// S3-backed adapters).
+    /// Wrap an already-configured client + bucket.
     pub fn new(client: Client, bucket: impl Into<String>) -> Self {
         Self {
             client,
             bucket: bucket.into(),
         }
     }
+
+    pub fn bucket(&self) -> &str {
+        &self.bucket
+    }
+
+    /// Stream an object with an explicit upper bound (`max_bytes`) checking both
+    /// `Content-Length` and incremental chunk counts to prevent unbounded allocations.
+    pub async fn get_bounded(&self, key: &str, max_bytes: usize) -> CoreResult<Option<Vec<u8>>> {
+        let mut out = match self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .send()
+            .await
+        {
+            Ok(out) => out,
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => return Err(gerr(e)),
+        };
+        if out
+            .content_length()
+            .is_some_and(|n| n < 0 || n as u64 > max_bytes as u64)
+        {
+            return Err(CoreError::Storage(format!(
+                "S3 object '{key}' exceeds max_bytes limit ({max_bytes})"
+            )));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = out.body.try_next().await.map_err(gerr)? {
+            if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
+                return Err(CoreError::Storage(format!(
+                    "S3 object '{key}' exceeded max_bytes limit ({max_bytes}) while streaming"
+                )));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Some(bytes))
+    }
 }
 
-/// Map any SDK error to the port-level [`CoreError::Storage`], keeping the
-/// concrete `aws_sdk_s3` types out of the core contract.
+fn summarize_sdk_error<E, R>(err: &SdkError<E, R>) -> String
+where
+    E: std::fmt::Debug,
+    R: std::fmt::Debug,
+{
+    match err {
+        SdkError::ServiceError(ctx) => format!("{:?}", ctx.err()),
+        other => format!("{other:?}"),
+    }
+}
+
 fn gerr<E: std::fmt::Debug>(e: E) -> CoreError {
     CoreError::Storage(format!("{e:?}"))
 }
 
-/// `true` when an SDK error is a "not found" (missing key / 404), which we model
-/// as `Ok(None)` rather than an error.
 fn is_not_found<E, R>(err: &SdkError<E, R>) -> bool
 where
     E: std::fmt::Debug,
     R: std::fmt::Debug,
 {
-    // Prefer the raw HTTP status when available; fall back to the debug string
-    // (covers `NoSuchKey` / `NotFound` service errors across get/head).
     if let SdkError::ServiceError(ctx) = err {
         let dbg = format!("{:?}", ctx.err());
+        if dbg.contains("NoSuchBucket") {
+            return false;
+        }
         if dbg.contains("NoSuchKey") || dbg.contains("NotFound") {
             return true;
         }
     }
     let dbg = format!("{err:?}");
+    if dbg.contains("NoSuchBucket") {
+        return false;
+    }
     dbg.contains("NoSuchKey") || dbg.contains("NotFound") || dbg.contains("status: 404")
 }
 
@@ -134,21 +188,7 @@ impl ObjectStore for S3ObjectStore {
     }
 
     async fn get(&self, key: &str) -> CoreResult<Option<Vec<u8>>> {
-        match self
-            .client
-            .get_object()
-            .bucket(&self.bucket)
-            .key(key)
-            .send()
-            .await
-        {
-            Ok(out) => {
-                let data = out.body.collect().await.map_err(gerr)?;
-                Ok(Some(data.into_bytes().to_vec()))
-            }
-            Err(e) if is_not_found(&e) => Ok(None),
-            Err(e) => Err(gerr(e)),
-        }
+        self.get_bounded(key, DEFAULT_MAX_OBJECT_BYTES).await
     }
 
     async fn stat(&self, key: &str) -> CoreResult<Option<ObjectMeta>> {
@@ -207,9 +247,6 @@ impl ObjectStore for S3ObjectStore {
                 break;
             }
         }
-        // S3 returns keys in lexicographic (UTF-8) order already, but sort
-        // defensively so the result is byte-identical to the BTreeMap-ordered
-        // in-memory oracle regardless of pagination boundaries.
         keys.sort();
         Ok(keys)
     }

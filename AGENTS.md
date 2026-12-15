@@ -18,15 +18,15 @@ Guidance for AI coding assistants working in this repository.
 ## Quick Start
 
 ```bash
-make init          # Install JS dependencies for apps/web and apps/desktop
-make build         # Build agistack-host, agistack-execd, apps/web, and apps/desktop
-make dev           # Start agistack-host --profile cloud on 127.0.0.1:8000
+make init          # Install pnpm dependencies for the apps, SDKs and plugin packages
+make build         # Build the Rust host, execd, browser and CUA MCP sidecars, web SPA and Electron shell
+make dev           # Start agistack-host --profile cloud on 127.0.0.1:8000 with configured cloud storage
 make dev-web       # Start Vite dev server on :3000 (proxying :8000)
 make dev-desktop   # Build Rust host + web bundle and launch thin Electron shell
 make headless      # Run a headless CLI turn against local SQLite storage
-make test          # Run full Rust workspace tests (including ts-rs export) + Web tests
+make test          # Check generated DTOs and run Rust, Web, plugin and QuickJS tests
 make lint          # Run rustfmt --check, strict clippy -D warnings, and TS typecheck
-make wasm          # Verify agistack-core and agistack-runtime on wasm32-unknown-unknown
+make wasm          # Build the wasm32 core, runtime, ABI and SDK, then test the guest in Node and Wasmtime
 make bench         # Run compiled latency and RSS benchmarks against hard budgets
 make ci            # Run complete CI verification gate
 ```
@@ -35,14 +35,22 @@ make ci            # Run complete CI verification gate
 
 One Rust core, four runtime profiles (`agistack-host --profile cloud|desktop|headless|acp`), one web SPA shared 1:1 across browser and desktop.
 
+Production cloud storage uses PostgreSQL and S3. The explicit single-node loopback development mode uses SQLite (`make dev DEV_HOST_ARGS="--data-dir .agistack-data"` with no PostgreSQL or S3 configuration). The `agistack-host plugin` CLI provides `init`, `check`, `dev`, `pack`, `keygen`, `sign`, `verify` and `index-gen`.
+
 ```
 crates/
 ├── core/              # Pure wasm32-clean domain, SessionLog, LoopDriver, Compaction, ToolPipeline, Projections, TeamTaskBoard
 ├── runtime/           # Pure wasm32-clean Zero-Privilege Host microkernel (HostKernel, ScopedHostApi, HostEventBus, RouteRegistry, Security/RBAC, Schema v2 manifest)
+├── plugin-abi/        # Shared manifests, scopes, event envelopes and guest transport types
+├── plugin-sdk/        # Rust plugin API for native modules and wasm32 guests
+├── plugin-sdk-macros/ # Rust plugin registration and guest exports
+├── contracts/         # Shared platform, wire and session DTOs
+├── workspace-policy/  # Workspace authorization, mounted roots and access checks
+├── bot-bridge/        # Shared delegation, approval and recovery for both Bot transports
 ├── llm/               # Native async streaming OpenAI, Anthropic (prompt caching), DeepSeek, Gemini + Agent-First AutoBroker
 ├── harness/           # Unified HarnessRuntime, SessionActor, EventBusToolHost bridge, LlmSupervisor, PresetCatalog, Goals/Jobs/Schedules
 ├── storage-sqlite/    # Single-file SQLite (zero-copy segment forks, FTS5, Spill, Memories, Vector cosine, petgraph GraphStore)
-├── storage-pg/        # Clean 15-table PostgreSQL schema with composite (tenant_id, project_id, session_id) PK and fenced leases
+├── storage-pg/        # PostgreSQL sessions scoped by tenant, project and session ID, with fenced leases
 ├── storage-s3/        # S3 / MinIO blob and artifact storage adapter
 ├── storage-graph/     # Optional Neo4j external knowledge graph adapter
 ├── sandbox-local/     # OS-level confinement (Linux bwrap + Landlock LSM, macOS Seatbelt, process-group cleanup, env allowlist)
@@ -50,20 +58,30 @@ crates/
 ├── tools-builtin/     # Zero-stub first-party tools (read/write/edit/list/glob/grep/patch/bash/worktree/web_fetch/memory/graph + Presenters)
 ├── mcp/               # Unified concurrent Rust MCP client (stdio, Streamable HTTP, WebSocket, OAuth Bearer, live list_changed resync)
 ├── lsp/               # Closed 4-operation stdio LSP host (goToDefinition, findReferences, goToImplementation, hover)
-├── ptc-wasm/          # Wasmtime + QuickJS-NG WASM programmatic tool calling (`run_code`)
-├── vault-auth/        # ApplicationCredentialVault (AES-256-GCM + Argon2id, tenant/plugin scoped AAD), TenantUserStore, HMAC sessions, RBAC, PKCE S256
+├── ptc-wasm/          # Wasmtime guests, QuickJS-NG plugin execution and programmatic tool calling (`run_code`)
+├── vault-auth/        # ApplicationCredentialVault (AES-256-GCM, per-installation key, record-key AAD), TenantUserStore, HMAC sessions, RBAC, PKCE S256
 ├── schedule/          # All 7 civil-time schedule kinds (After, At, Every, Daily, Weekly, Cron, RRule) with DST-safe resolution
-├── plugins/           # Zero-Privilege PluginManager: Schema v2 + DSH lift, QuickJS-NG WASM/MCP/Native hot-mount, UI assembly, Market Hub, FIFO tasks
+├── plugins/           # Zero-Privilege PluginManager, Schema v2 and DSH import, .agipkg verification, runtime mounting, UI assembly, market and FIFO tasks
 ├── api/               # Pure 5-responsibility Host Axum 0.8 shell: /api/v1/p/{plugin_id}/* dynamic router, Auth/Tenants/RBAC/Events/UI-Assembly, 3-frame WS, ts-rs
 ├── adapters-mem/      # In-memory test adapters
 ├── adapters-browser/  # Browser automation adapter
 └── adapters-cua/      # Computer-use adapter
 
 apps/
-├── host/              # Single unified Rust Host bootloader + 18 packaged zero-privilege native_module plugins (`agistack-host --profile cloud|desktop|headless|acp`)
+├── host/              # Rust host bootloader, plugin CLI, native factory wiring and privileged system adapters
 ├── execd/             # Static Rust MCP stdio sandbox execution daemon: agistack-execd
-├── web/               # Pure Host UI Assembler Shell + self-contained frontend plugins (`PluginUiSdk`, `SandboxIframeHost`, `DeclarativeViewRenderer`, <125 KB gzipped JS)
-└── desktop/           # Thin Electron shell (<300 LoC) spawning agistack-host on 127.0.0.1:0
+├── browser-mcp/       # agistack-browser-mcp exposes browser automation over MCP stdio
+├── cua-mcp/           # agistack-cua-mcp exposes desktop automation over MCP stdio
+├── web/               # React host shell, PluginUiSdk adapters, UI assembly and service injection
+└── desktop/           # Electron shell spawning agistack-host on 127.0.0.1:0
+
+plugins/<plugin-id>/   # First-party plugin sources grouped by manifest ID
+├── backend/           # Plugin implementation
+├── contracts/         # Plugin-owned Rust DTOs and generated TypeScript
+├── ui/                # Independent frontend package
+└── tests/             # Cross-layer plugin tests
+
+packages/              # TypeScript plugin SDKs, shared contracts, UI primitives, bundler and testkit
 
 schemas/               # Canonical JSON Schema Draft 2020-12 contracts (`agistack-plugin.schema.json`)
 profiles/              # Declarative YAML runtime profiles (cloud, desktop, headless) and agent presets (presets/builtins.yaml)
@@ -75,7 +93,7 @@ tests/
 ## Non-Negotiable Architectural Invariants
 
 1. **Wasm32 Portability**: `crates/core` and `crates/runtime` MUST compile cleanly on `wasm32-unknown-unknown` with zero `tokio` or `std::time` dependencies.
-2. **Three Canonical Wire Frames**: WebSocket traffic between `crates/api` and `apps/web` uses strictly `session_event`, `stream_frame`, and `projection` (plus terminal `error`), all strictly exported via `ts-rs` to `apps/web/src/generated/`.
+2. **Three Canonical Wire Frames**: WebSocket traffic between `crates/api` and `apps/web` uses strictly `session_event`, `stream_frame`, and `projection` (plus terminal `error`), all strictly exported via `ts-rs` to `packages/plugin-contracts/src/generated/` (Web alias `@/generated/*`).
 3. **Compaction Safety**: Stage-2 compaction (`select_balanced_compaction_span`) MUST preserve leading `SystemMessage` (`nodes[0]`) and use realistic image token metering (`>= 1200` tokens) plus `AnchoredTokenMeter`.
 4. **Tool Pipeline & Recovery**: Every guard denial, cancellation, or error runs through `ToolPresenter` and `post_policies`; aborted or crashed turns synthesize error `ToolResult` entries via `recover_orphaned_tool_calls`; `SupervisorPort::review` always receives real bounded `TranscriptEntry` slices.
 5. **Desktop Security**: Local credentials stay exclusively in `ApplicationCredentialVault` (never add OS keychain / `keyring` / Secret Service dependencies). `apps/desktop` spawns `agistack-host --profile desktop --bind 127.0.0.1:0` with a one-shot CSPRNG `AGISTACK_IPC_SECRET` injected strictly via `webRequest.onBeforeSendHeaders`, with `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true`.
@@ -84,7 +102,7 @@ tests/
 
 ## Frontend Rules (`apps/web`)
 
-- Always consume generated DTOs from `@/generated/*` (`make export-ts` regenerates them from Rust); never hand-duplicate wire interfaces.
+- Always consume generated platform DTOs from `@/generated/*` in Web and plugin DTOs from their public `@agistack/<name>-contracts/generated/*` packages (`make export-ts` regenerates them from Rust); never hand-duplicate wire interfaces.
 - Always wrap Zustand object selectors in `useShallow` (`import { useShallow } from 'zustand/react/shallow'`) to prevent infinite render loops.
 - Prefer direct imports over barrel re-exports, and use `import type` for type-only imports.
 - Keep gzipped production JS bundle under 500 KB (`make ci` enforces this).

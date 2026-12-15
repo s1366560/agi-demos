@@ -119,14 +119,14 @@ impl Drop for TerminalInstance {
 /// Thread-safe registry of interactive local PTY terminals.
 #[derive(Clone)]
 pub struct TerminalManager {
-    workspace_roots: Arc<RwLock<Vec<PathBuf>>>,
+    workspace_roots: crate::mounted_roots::MountedRoots,
     sessions: Arc<RwLock<BTreeMap<String, Arc<TerminalInstance>>>>,
 }
 
 impl TerminalManager {
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
-            workspace_roots: Arc::new(RwLock::new(vec![workspace_root.into()])),
+            workspace_roots: crate::mounted_roots::MountedRoots::new(vec![workspace_root.into()]),
             sessions: Arc::new(RwLock::new(BTreeMap::new())),
         }
     }
@@ -136,33 +136,26 @@ impl TerminalManager {
     }
 
     pub fn set_workspace_roots(&self, workspace_roots: Vec<PathBuf>) {
-        let mut deduped = Vec::new();
-        for r in workspace_roots {
-            if !deduped.contains(&r) {
-                deduped.push(r);
+        self.workspace_roots.replace(workspace_roots.clone());
+        for terminal in self.list() {
+            if !workspace_roots
+                .iter()
+                .any(|root| std::path::Path::new(&terminal.cwd).starts_with(root))
+            {
+                self.close(&terminal.terminal_id);
             }
-        }
-        if deduped.is_empty() {
-            return;
-        }
-        if let Ok(mut guard) = self.workspace_roots.write() {
-            *guard = deduped;
         }
     }
 
     pub fn workspace_root(&self) -> PathBuf {
-        self.workspace_roots
-            .read()
-            .ok()
-            .and_then(|g| g.first().cloned())
-            .unwrap_or_else(|| PathBuf::from("."))
+        self.workspace_roots()
+            .into_iter()
+            .next()
+            .unwrap_or_default()
     }
 
     pub fn workspace_roots(&self) -> Vec<PathBuf> {
-        self.workspace_roots
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_else(|_| vec![PathBuf::from(".")])
+        self.workspace_roots.snapshot()
     }
 
     pub fn list(&self) -> Vec<TerminalSessionInfo> {
@@ -247,14 +240,10 @@ impl TerminalManager {
 }
 
 fn resolve_terminal_cwd(roots: &[PathBuf], override_dir: Option<&str>) -> CoreResult<PathBuf> {
-    let canonical_roots: Vec<PathBuf> = roots
-        .iter()
-        .map(|r| r.canonicalize().unwrap_or_else(|_| r.clone()))
-        .collect();
-    let primary_canon = canonical_roots
+    let primary_canon = roots
         .first()
         .cloned()
-        .unwrap_or_else(|| PathBuf::from("."));
+        .ok_or_else(|| CoreError::Tool("workspace unavailable".into()))?;
     let Some(raw) = override_dir.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(primary_canon);
     };
@@ -266,7 +255,7 @@ fn resolve_terminal_cwd(roots: &[PathBuf], override_dir: Option<&str>) -> CoreRe
     let canon = candidate
         .canonicalize()
         .map_err(|e| CoreError::Tool(format!("invalid terminal cwd '{raw}': {e}")))?;
-    if !canonical_roots.iter().any(|root| canon.starts_with(root)) {
+    if !roots.iter().any(|root| canon.starts_with(root)) {
         return Err(CoreError::Tool(format!(
             "terminal cwd '{raw}' escapes workspace root"
         )));
@@ -440,7 +429,8 @@ mod tests {
         std::fs::create_dir_all(&extra).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
 
-        let roots = vec![primary.clone(), extra.clone()];
+        let roots = crate::mounted_roots::MountedRoots::new(vec![primary.clone(), extra.clone()])
+            .snapshot();
         let resolved = resolve_terminal_cwd(&roots, extra.to_str()).unwrap();
         assert_eq!(resolved, extra.canonicalize().unwrap());
 

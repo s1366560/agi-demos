@@ -1,0 +1,426 @@
+use super::*;
+use crate::market_parsers::parse_dsh_v1_index;
+use serde_json::json;
+
+#[test]
+fn provider_assets_are_matched_only_to_release_tags() {
+    let body = json!([
+        {"tag_name":"acme.probe@2.0.1","assets":[{"browser_download_url":"https://release.example/releases/acme.probe-2.0.1.agipkg"}]},
+        {"tag_name":"v1.2.3","assets":{"links":[{"direct_asset_url":"https://release.example/assets/old.agipkg"}]}},
+        {"tag_name":"v1.2.4","assets":[{"browser_download_url":"https://release.example/build.agipkg"}]},
+        {"tag_name":"main","assets":[{"browser_download_url":"https://release.example/unversioned.agipkg"}]},
+        {"tag_name":"v1.2.5","draft":true,"assets":[{"browser_download_url":"https://release.example/draft.agipkg"}]},
+        {"tag_name":"v1.2.6","assets":[{"browser_download_url":"https://release.example/source.zip"}]}
+    ]);
+    let assets = sources::releases(&body).unwrap();
+    assert_eq!(assets.len(), 3);
+    assert_eq!(assets[0].id.as_deref(), Some("acme.probe"));
+    assert_eq!(assets[1].version.as_deref(), Some("1.2.3"));
+    assert!(assets[2].url.ends_with("build.agipkg"));
+}
+
+#[test]
+fn oci_reference_rejects_path_confusion_and_unsafe_endpoints() {
+    for input in [
+        "oci://ghcr.io/acme/probe",
+        "oci://ghcr.io/acme/../probe:1.0.0",
+        "oci://ghcr.io/acme%2fother/probe:1.0.0",
+        "oci://ghcr.io/acme\\other/probe:1.0.0",
+        "oci://ghcr.io/acme/probe:1.0.0?token=bad",
+        "oci://user@ghcr.io/acme/probe:1.0.0",
+        "oci://127.0.0.1/acme/probe:1.0.0",
+        "oci://169.254.169.254/foo:1.0.0",
+    ] {
+        assert!(oci::Reference::parse(input).is_err(), "{input}");
+    }
+}
+
+#[test]
+fn market_parser_preserves_signed_versions_and_embedded_icons() {
+    let digest = "a".repeat(64);
+    let signer = "b".repeat(32);
+    let icon = "data:image/svg+xml;base64,PHN2Zy8+";
+    let data = json!({"version":1,"packages":[{
+        "id":"acme.probe","name":"Acme Probe","icon":icon,"locales":{"zh-CN":{"title":"示例"}},
+        "version":"1.0.0","versions":[{
+            "version":"1.0.0","compatibility":{"host_api":"^2.0.0"},
+            "download_url":"oci://ghcr.io/acme/probe:1.0.0","sha256":digest,"signer_key_id":signer
+        }]
+    }]});
+    let parsed = parse_dsh_v1_index(&data, "acme", "https://example.com/index.json").unwrap();
+    assert_eq!(parsed[0].icon_url.as_deref(), Some(icon));
+    assert_eq!(parsed[0].locales["zh-CN"]["title"], "示例");
+    let version = &parsed[0].versions[0];
+    assert_eq!(version.signer_key_id.as_deref(), Some(signer.as_str()));
+    assert_eq!(
+        version.download_url.as_deref(),
+        Some("oci://ghcr.io/acme/probe:1.0.0")
+    );
+    assert_eq!(version.engine_range.as_deref(), Some("^2.0.0"));
+}
+
+#[derive(Default)]
+struct Fixture(BTreeMap<String, Vec<u8>>);
+
+#[async_trait::async_trait]
+impl transport::Fetch for Fixture {
+    async fn get(
+        &self,
+        url: &str,
+        accept: &str,
+        auth: Option<&str>,
+        limit: usize,
+    ) -> Result<transport::Reply, String> {
+        assert!(auth.is_none());
+        if url.contains("/manifests/") {
+            assert!(accept.contains("application/vnd.oci.image.manifest.v1+json"));
+        }
+        let bytes = self
+            .0
+            .get(url)
+            .ok_or_else(|| format!("unexpected request {url}"))?;
+        assert!(bytes.len() <= limit);
+        Ok(transport::Reply {
+            bytes: bytes.clone(),
+            challenge: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn registry_binds_media_size_and_digest() {
+    let mut mock = Fixture::default();
+    let location = "oci://registry.example/acme/demo:1.0.0";
+    let reference = oci::Reference::parse(location).unwrap();
+    let manifest_url = "https://registry.example/v2/acme/demo/manifests/1.0.0";
+    let bytes = b"example".to_vec();
+    let digest = format!("sha256:{}", sha256_hex(&bytes));
+    let blob = format!("https://registry.example/v2/acme/demo/blobs/{digest}");
+    let mut declared = json!({"schemaVersion":2,"layers":[{"mediaType":"application/vnd.agistack.plugin.v2+tar+gzip","digest":digest,"size":bytes.len()}]});
+    mock.0.insert(blob.clone(), bytes.clone());
+    mock.0
+        .insert(manifest_url.into(), declared.to_string().into_bytes());
+    assert_eq!(reference.download(&mock).await.unwrap(), bytes);
+    mock.0.insert(blob.clone(), b"changed".to_vec());
+    assert!(reference
+        .download(&mock)
+        .await
+        .unwrap_err()
+        .contains("digest"));
+    mock.0.insert(blob, bytes);
+    declared["layers"][0]["size"] = 8.into();
+    mock.0
+        .insert(manifest_url.into(), declared.to_string().into_bytes());
+    assert!(reference
+        .download(&mock)
+        .await
+        .unwrap_err()
+        .contains("size"));
+    declared["layers"][0]["mediaType"] = "application/octet-stream".into();
+    mock.0
+        .insert(manifest_url.into(), declared.to_string().into_bytes());
+    assert!(reference
+        .download(&mock)
+        .await
+        .unwrap_err()
+        .contains("media"));
+}
+
+#[test]
+fn stale_icon_cleanup_does_not_remove_unmanaged_files() {
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("index.json");
+    let mut file = BTreeMap::new();
+    file.insert(
+        "icon.svg".to_string(),
+        format!("<svg>{}</svg>", " ".repeat(17000)).into_bytes(),
+    );
+    let icon = output::icon("demo", &file).unwrap().unwrap();
+    let old = json!({"packages":[{"id":"demo","icon":icon.url}]});
+    let target = root.path().join(&icon.url);
+    output::publish(&out, &old, vec![icon]).unwrap();
+    assert!(target.exists());
+    let mine = root.path().join("icons/mine.svg");
+    std::fs::write(&mine, "mine").unwrap();
+    output::publish(&out, &json!({"packages":[]}), vec![]).unwrap();
+    assert!(mine.exists());
+    assert!(!target.exists());
+}
+
+#[tokio::test]
+async fn offline_index_verifies_signed_packages_and_uses_latest_stable_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let stage = root.path().join("stage");
+    fs::create_dir_all(stage.join("locale")).unwrap();
+    let key = root.path().join("test.key");
+    crate::agipkg::keygen(&key).unwrap();
+    let input = root.path().join("sources.yaml");
+    let output = root.path().join("site/index.json");
+    let mut sources = vec![];
+    let mut expected = String::new();
+    for version in ["1.1.0", "1.0.0", "2.0.0-beta.1"] {
+        let mut manifest = agistack_runtime::PluginManifestV2::new(
+            "acme.test",
+            "Demo",
+            version,
+            agistack_runtime::PluginRuntimeKind::Declarative,
+        );
+        manifest.schema_version = "2.1".into();
+        fs::write(
+            stage.join("agistack-plugin.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            stage.join("locale/en.json"),
+            json!({"meta":{"title":version},"ui":{"skip":true}}).to_string(),
+        )
+        .unwrap();
+        fs::write(stage.join("icon.svg"), "<svg/>").unwrap();
+        let filename = format!("acme.test-{version}.agipkg");
+        let path = root.path().join(&filename);
+        crate::agipkg::pack(&stage, &path).unwrap();
+        expected = crate::agipkg::sign(&path, &key).unwrap();
+        sources.push(json!({"kind":"package","path":filename,"url":format!("https://example.com/{filename}")}));
+    }
+    fs::write(&input, json!({"sources":sources}).to_string()).unwrap();
+    assert_eq!(
+        generate_market_index(&input, &output, "demo")
+            .await
+            .unwrap(),
+        1
+    );
+    let first = fs::read(&output).unwrap();
+    let parsed: Value = serde_json::from_slice(&first).unwrap();
+    let pkg = &parsed["packages"][0];
+    assert_eq!(pkg["version"], "1.1.0");
+    assert_eq!(pkg["locales"]["en"], json!({"title":"1.1.0"}));
+    assert_eq!(pkg["versions"].as_array().unwrap().len(), 3);
+    assert_eq!(pkg["versions"][0]["signer_key_id"], expected);
+    assert!(pkg["icon"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/svg+xml;base64,"));
+    generate_market_index(&input, &output, "demo")
+        .await
+        .unwrap();
+    assert_eq!(first, fs::read(&output).unwrap());
+    let invalid = root.path().join("acme.test-1.1.0.agipkg");
+    fs::remove_file(&invalid).unwrap();
+    crate::agipkg::pack(&stage, &invalid).unwrap();
+    assert!(generate_market_index(&input, &output, "demo")
+        .await
+        .unwrap_err()
+        .contains("unsigned"));
+    assert_eq!(first, fs::read(&output).unwrap());
+}
+
+fn npm_tar(name: &str, metadata: &Value) -> Vec<u8> {
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let bytes = serde_json::to_vec(metadata).unwrap();
+    let mut header = tar::Header::new_ustar();
+    header.set_size(bytes.len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    tar.append_data(&mut header, name, bytes.as_slice())
+        .unwrap();
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+#[tokio::test]
+async fn npm_bridge_reads_only_metadata_checks_integrity_and_never_runs_scripts() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::Digest;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("sources.yaml");
+    let out = dir.path().join("index.json");
+    let marker = dir.path().join("executed");
+    let name = "@demo/dsh-pack";
+    let body = json!({"name":name,"version":"1.2.3","engines":{"dsh":"^0.2.0"},
+        "scripts":{"postinstall":format!("touch {}",marker.display())},"dsh":{"manifestVersion":1}});
+    let bytes = npm_tar("package/package.json", &body);
+    let registry = "https://registry.example/@demo%2fdsh-pack";
+    let tarball = "https://registry.example/@demo/dsh-pack/-/dsh-pack-1.2.3.tgz";
+    fs::write(
+        &input,
+        format!("sources:\n  - kind: npm\n    url: {registry}\n"),
+    )
+    .unwrap();
+    let integrity = format!("sha512-{}", STANDARD.encode(sha2::Sha512::digest(&bytes)));
+    let packument = json!({"name":name,"versions":{"1.2.3":{"dist":{"integrity":integrity,"tarball":tarball}}}});
+    let mut mock = Fixture::default();
+    mock.0
+        .insert(registry.into(), packument.to_string().into_bytes());
+    mock.0.insert(tarball.into(), bytes.clone());
+    generate(&input, &out, "demo", &mock).await.unwrap();
+    let index: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    let pkg = &index["packages"][0];
+    assert_eq!(pkg["id"], "demo-dsh-pack");
+    assert_eq!(pkg["versions"][0]["sha256"], sha256_hex(&bytes));
+    assert!(pkg["versions"][0]["signer_key_id"].is_null());
+    assert_eq!(pkg["versions"][0]["compatibility"]["host_api"], "^0.2.0");
+    mock.0.insert(tarball.into(), b"corrupt".to_vec());
+    assert!(generate(&input, &out, "demo", &mock)
+        .await
+        .unwrap_err()
+        .contains("integrity"));
+    assert!(!marker.exists());
+    assert!(npm::inspect(&npm_tar("other/package.json", &body), Some(name)).is_err());
+    let code = json!({"name":name,"version":"1.0.0","agistack":{"kind":"wasm_js","wasm_js":{"entry":"index.js"}}});
+    assert!(npm::inspect(&npm_tar("package/package.json", &code), Some(name)).is_err());
+}
+
+#[tokio::test]
+async fn github_source_is_bound_to_release_identity_and_publisher() {
+    let root = tempfile::tempdir().unwrap();
+    let stage = root.path().join("plugin");
+    fs::create_dir_all(&stage).unwrap();
+    let manifest = agistack_runtime::PluginManifestV2::new(
+        "acme.demo",
+        "Demo",
+        "1.0.0",
+        agistack_runtime::PluginRuntimeKind::Declarative,
+    );
+    fs::write(
+        stage.join("agistack-plugin.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let key = root.path().join("publisher.key");
+    let id = crate::agipkg::keygen(&key).unwrap();
+    let pkg = root.path().join("demo.agipkg");
+    crate::agipkg::pack(&stage, &pkg).unwrap();
+    crate::agipkg::sign(&pkg, &key).unwrap();
+    let endpoint = "https://api.github.com/repos/org/demo/releases";
+    let url = "https://github.com/org/demo/releases/download/v1.0.0/acme.demo-1.0.0.agipkg";
+    let mut mock = Fixture::default();
+    let release = |tag: &str| {
+        json!([{"tag_name":tag,"assets":[{"browser_download_url":url}]}])
+            .to_string()
+            .into_bytes()
+    };
+    mock.0.insert(url.into(), fs::read(pkg).unwrap());
+    mock.0.insert(endpoint.into(), release("v1.0.0"));
+    let trust = root.path().join("trusted.json");
+    let input = root.path().join("sources.yaml");
+    let out = root.path().join("index.json");
+    fs::write(
+        &input,
+        format!("trusted_keys: trusted.json\nsources:\n  - kind: git\n    url: {endpoint}\n"),
+    )
+    .unwrap();
+    fs::write(&trust, "{}").unwrap();
+    assert!(generate(&input, &out, "demo", &mock).await.is_err());
+    assert!(!out.exists());
+    fs::write(
+        &trust,
+        json!({id:fs::read_to_string(key.with_extension("pub")).unwrap().trim()}).to_string(),
+    )
+    .unwrap();
+    generate(&input, &out, "demo", &mock).await.unwrap();
+    let before = fs::read(&out).unwrap();
+    for tag in ["other@1.0.0", "acme.demo@1.0.1"] {
+        mock.0.insert(endpoint.into(), release(tag));
+        assert!(generate(&input, &out, "demo", &mock)
+            .await
+            .unwrap_err()
+            .contains("identity"));
+        assert_eq!(fs::read(&out).unwrap(), before);
+    }
+}
+
+#[test]
+fn only_passive_icons_can_be_published_under_the_market_origin() {
+    for text in [
+        r#"<svg onload = "bad()"/>"#,
+        r#"<svg><script/></svg>"#,
+        r#"<svg><use href="https://outside.example"/></svg>"#,
+        "<svg><g></svg>",
+        "bad",
+    ] {
+        let files = BTreeMap::from([("icon.svg".into(), text.as_bytes().to_vec())]);
+        assert!(output::icon("demo", &files).is_err(), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn market_selection_pins_latest_stable_version_instead_of_first_prerelease() {
+    let dir = tempfile::tempdir().unwrap();
+    let market = crate::PluginMarketService::open(dir.path());
+    market
+        .replace_indexes(vec![crate::MarketIndexConfig {
+            id: "demo".into(),
+            name: "Demo".into(),
+            url: "https://example.org/site/index.json".into(),
+            kind: crate::MarketIndexKind::DshV1,
+            enabled: true,
+            priority: 1,
+        }])
+        .unwrap();
+    let versions=["1.0.0","2.0.0-beta.1"].map(|v|json!({"version":v,"sha256":"a".repeat(64),"signer_key_id":"b".repeat(32),"download_url":format!("https://example.org/{v}.agipkg")}));
+    let body = json!({"version":1,"packages":[{"id":"demo.sample","name":"Demo","version":"1.0.0","versions":versions}]});
+    let parsed = parse_dsh_v1_index(&body, "demo", "https://example.org/site/index.json").unwrap();
+    let cache = dir.path().join("market-cache");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(
+        cache.join("demo.json"),
+        json!({"fetched_at_secs":u64::MAX,"items":parsed}).to_string(),
+    )
+    .unwrap();
+    let package = market
+        .resolve_remote_download("demo.sample")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(package.expected_plugin_id.as_deref(), Some("demo.sample"));
+    assert_eq!(package.expected_version.as_deref(), Some("1.0.0"));
+    assert_eq!(package.expected_signer_key_id.unwrap(), "b".repeat(32));
+    let explicit = market
+        .resolve_remote_download("demo.sample@2.0.0-beta.1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(explicit.expected_version.unwrap(), "2.0.0-beta.1");
+}
+
+#[test]
+fn only_artifact_requests_can_redirect_to_specific_provider_cdn() {
+    let allowed = |src: &str, dst: &str| {
+        transport::approved_cdn(
+            &agistack_net_guard::url::Url::parse(src).unwrap(),
+            &agistack_net_guard::url::Url::parse(dst).unwrap(),
+        )
+    };
+    let github = "https://github.com/example/demo/releases/download/v1.0.0/demo.agipkg";
+    let github_cdn = "https://release-assets.githubusercontent.com/example";
+    assert!(allowed(github, github_cdn));
+    let ghcr = "https://ghcr.io/v2/example/demo/blobs/sha256:123";
+    let ghcr_cdn = "https://pkg-containers.githubusercontent.com/example";
+    assert!(allowed(ghcr, ghcr_cdn));
+    let ecr = "https://123456789012.dkr.ecr.us-east-1.amazonaws.com/v2/demo/blobs/sha256:123";
+    let ecr_cdn = "https://example.s3.us-east-1.amazonaws.com/objects/blob";
+    assert!(allowed(ecr, ecr_cdn));
+    for (src, dst) in [
+        (ghcr, github_cdn),
+        (ecr, ghcr_cdn),
+        (github, ecr_cdn),
+        ("https://ghcr.io/token", ghcr_cdn),
+        ("https://ghcr.io/v2/org/demo/manifests/1.0.0", ghcr_cdn),
+        (
+            ghcr,
+            "https://pkg-containers.githubusercontent.com.attacker.example/a",
+        ),
+        (ghcr, "http://pkg-containers.githubusercontent.com/a"),
+        (ghcr, "https://pkg-containers.githubusercontent.com:4000/a"),
+        (
+            ecr,
+            "https://example.s3.us-east-1.amazonaws.com.attacker.example/path",
+        ),
+        (ecr, "https://example.s3.us-east-2.amazonaws.com/path"),
+    ] {
+        assert!(!allowed(src, dst), "{src} -> {dst}");
+    }
+}

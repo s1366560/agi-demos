@@ -1,0 +1,34 @@
+//! Host ports for the packaged agistack.workflows factory.
+
+use agistack_harness::{state_ports::workflow_storage, StatePersistencePort};
+use agistack_runtime::PluginFactory;
+use agistack_runtime::{PluginManifestV2, ZeroPrivilegePlugin};
+use agistack_workflows_plugin as plugin;
+#[cfg(test)]
+pub use plugin::WORKFLOWS_PLUGIN_ID;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub struct WorkflowsFactory(plugin::WorkflowsFactory);
+
+impl WorkflowsFactory {
+    pub fn new(
+        workspace_root: PathBuf,
+        persistence: Option<Arc<dyn StatePersistencePort>>,
+    ) -> Self {
+        Self(plugin::WorkflowsFactory::new(
+            super::dev_workspace_registry::canonicalize_or_keep(&workspace_root),
+            Arc::new(super::workspace_sync::WorkspaceAdapter),
+            persistence.map(workflow_storage),
+        ))
+    }
+}
+
+impl PluginFactory for WorkflowsFactory {
+    fn manifest(&self) -> PluginManifestV2 {
+        self.0.manifest()
+    }
+    fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
+        self.0.build()
+    }
+}

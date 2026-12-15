@@ -363,6 +363,7 @@ impl ModelsDevCatalog {
         let norm = raw.trim().to_ascii_lowercase();
         match norm.as_str() {
             "gemini" => "google".to_string(),
+            "openai-responses" => "openai_responses".to_string(),
             _ => norm,
         }
     }

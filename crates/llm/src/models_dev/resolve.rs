@@ -78,8 +78,17 @@ impl ModelsDevProvider {
             .map(|h| h.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
 
-        let (kind, default_url, protocol_label, needs_api_key) =
+        let (mut kind, default_url, mut protocol_label, needs_api_key) =
             classify_provider_protocol(&self.id, effective_npm, catalog_api.as_deref());
+        let shape = model
+            .and_then(|m| m.provider.as_ref())
+            .and_then(|p| p.shape.as_deref());
+        if shape == Some("responses")
+            && matches!(kind, ProviderKind::OpenAi | ProviderKind::OpenAiCompatible)
+        {
+            kind = ProviderKind::OpenAiResponses;
+            protocol_label = "openai_responses";
+        }
 
         let chosen_raw = raw_override
             .or(catalog_api)
@@ -176,6 +185,8 @@ impl ModelsDevProvider {
             default_max_tokens,
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
             extra_headers: endpoint.extra_headers,
+            allow_loopback: false,
+            network: None,
         };
         if let Some(m) = &model_meta {
             if m.temperature == Some(false) {
@@ -231,6 +242,12 @@ fn classify_provider_protocol(
             ProviderKind::OpenAi,
             Some("https://api.openai.com/v1"),
             "openai",
+            true,
+        ),
+        "@ai-sdk/openai-responses" => (
+            ProviderKind::OpenAiResponses,
+            Some("https://api.openai.com/v1"),
+            "openai_responses",
             true,
         ),
         "@ai-sdk/google" => (
@@ -325,6 +342,12 @@ fn classify_provider_protocol(
                 ProviderKind::OpenAi,
                 Some("https://api.openai.com/v1"),
                 "openai",
+                true,
+            ),
+            "openai_responses" | "openai-responses" => (
+                ProviderKind::OpenAiResponses,
+                Some("https://api.openai.com/v1"),
+                "openai_responses",
                 true,
             ),
             "google" | "gemini" => (

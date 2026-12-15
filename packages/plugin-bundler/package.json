@@ -1,0 +1,13 @@
+{
+  "name": "@agistack/plugin-bundler",
+  "version": "0.2.0",
+  "type": "module",
+  "exports": { ".": { "types": "./src/index.d.ts", "import": "./src/index.mjs" }, "./shared": { "types": "./src/shared.d.mts", "import": "./src/shared.mjs" } },
+  "dependencies": {
+    "color-name": "^2.0.0",
+    "postcss": "^8.5.0",
+    "postcss-value-parser": "^4.2.0"
+  },
+  "peerDependencies": { "vite": ">=6" },
+  "devDependencies": { "vite": "^6.3.5" }
+}

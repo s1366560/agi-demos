@@ -173,6 +173,8 @@ pub struct InstalledVersionRecord {
     pub installed_at_ms: i64,
     pub updated_at_ms: i64,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_trust: Option<crate::agipkg::PackageTrust>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -194,7 +196,7 @@ impl InstalledVersionsLedger {
             std::fs::create_dir_all(parent).map_err(|e| format!("create dir: {e}"))?;
         }
         let raw = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, raw).map_err(|e| format!("write {}: {e}", path.display()))
+        crate::agipkg::write_atomic(path, raw.as_bytes())
     }
 }
 

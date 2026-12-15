@@ -184,6 +184,43 @@ impl ApplicationCredentialVault {
         self.clear(&scoped)
     }
 
+    /// List all stored record keys matching `prefix` in lexicographic order.
+    ///
+    /// Escapes SQL `LIKE` metacharacters (`\`, `%`, `_`) and double-checks
+    /// `key.starts_with(prefix)` so wildcards in `prefix` never widen the result set.
+    pub fn list_record_keys_with_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<String>, ApplicationVaultError> {
+        if prefix.chars().any(char::is_control) {
+            return Err(ApplicationVaultError::InvalidKey);
+        }
+        let escaped = prefix
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("{escaped}%");
+        let conn = self.connection()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT record_key FROM application_vault_records
+                 WHERE record_key LIKE ?1 ESCAPE '\\'
+                 ORDER BY record_key ASC",
+            )
+            .map_err(|_| ApplicationVaultError::Unavailable)?;
+        let rows = stmt
+            .query_map(params![pattern], |row| row.get::<_, String>(0))
+            .map_err(|_| ApplicationVaultError::Unavailable)?;
+        let mut keys = Vec::new();
+        for row in rows {
+            let key = row.map_err(|_| ApplicationVaultError::Unavailable)?;
+            if key.starts_with(prefix) {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
+    }
+
     fn encrypt(&self, record_key: &str, plaintext: &str) -> Result<String, ApplicationVaultError> {
         let cipher = Aes256Gcm::new_from_slice(&self.state.master_key)
             .map_err(|_| ApplicationVaultError::Unavailable)?;
@@ -702,5 +739,43 @@ mod tests {
         assert!(!directory_sync_is_unsupported(&std::io::Error::other(
             "unexpected directory sync failure"
         )));
+    }
+
+    #[test]
+    fn list_record_keys_with_prefix_escapes_sql_wildcards_and_filters_strictly() {
+        let root = test_root("prefix-list");
+        let vault = ApplicationCredentialVault::open(&root).expect("open vault");
+        vault.put("provider:openai:api_key", "sk-1").unwrap();
+        vault.put("provider:deep_seek:api_key", "sk-2").unwrap();
+        vault.put("provider:100%:api_key", "sk-3").unwrap();
+        vault.put("other:openai:api_key", "sk-4").unwrap();
+
+        let all_providers = vault.list_record_keys_with_prefix("provider:").unwrap();
+        assert_eq!(
+            all_providers,
+            vec![
+                "provider:100%:api_key",
+                "provider:deep_seek:api_key",
+                "provider:openai:api_key",
+            ]
+        );
+        // Underscore and percent in prefix must match literally, not as SQL LIKE wildcards.
+        assert_eq!(
+            vault
+                .list_record_keys_with_prefix("provider:deep_")
+                .unwrap(),
+            vec!["provider:deep_seek:api_key"]
+        );
+        assert_eq!(
+            vault.list_record_keys_with_prefix("provider:100%").unwrap(),
+            vec!["provider:100%:api_key"]
+        );
+        assert!(vault
+            .list_record_keys_with_prefix("provider:deepX")
+            .unwrap()
+            .is_empty());
+
+        drop(vault);
+        fs::remove_dir_all(root).expect("remove test root");
     }
 }

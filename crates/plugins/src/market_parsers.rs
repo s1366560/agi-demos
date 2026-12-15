@@ -68,7 +68,17 @@ pub fn parse_dsh_v1_index(
                                     .and_then(Value::as_str)
                                     .map(str::to_string)
                             });
+                        let engine_range = engine_range.or_else(|| {
+                            vo.get("compatibility")?
+                                .get("host_api")?
+                                .as_str()
+                                .map(str::to_owned)
+                        });
                         Some(MarketVersionEntry {
+                            signer_key_id: vo
+                                .get("signer_key_id")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
                             version: ver,
                             engine_range,
                             published_at: vo
@@ -78,8 +88,17 @@ pub fn parse_dsh_v1_index(
                                 .map(str::to_string),
                             download_url: vo
                                 .get("downloadUrl")
+                                .or_else(|| vo.get("download_url"))
                                 .or_else(|| vo.get("tarball"))
                                 .and_then(Value::as_str)
+                                .map(|raw| resolve_relative_url(base_url, raw)),
+                            sha256: vo
+                                .get("sha256")
+                                .or_else(|| vo.get("checksum"))
+                                .or_else(|| vo.get("integrity"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
                                 .map(str::to_string),
                         })
                     })
@@ -106,13 +125,23 @@ pub fn parse_dsh_v1_index(
             .and_then(|e| e.get("agistack").or_else(|| e.get("dsh")))
             .and_then(Value::as_str)
             .map(str::to_string)
-            .or_else(|| versions.first().and_then(|v| v.engine_range.clone()));
+            .or_else(|| {
+                versions
+                    .iter()
+                    .find(|v| v.version == latest_version)
+                    .and_then(|v| v.engine_range.clone())
+            });
         let icon_url = p
             .get("icon")
             .and_then(Value::as_str)
             .map(|rel| resolve_relative_url(base_url, rel));
 
         out.push(MarketPluginSummary {
+            locales: p
+                .get("locales")
+                .and_then(Value::as_object)
+                .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default(),
             id: id.clone(),
             name: name.to_string(),
             version: latest_version,
@@ -153,7 +182,13 @@ pub fn parse_dsh_v1_index(
                 .and_then(Value::as_str)
                 .map(str::to_string),
             versions,
-            install_spec: name.to_string(),
+            install_spec: if p.get("install_spec").and_then(Value::as_str) == Some(&id)
+                && agistack_runtime::is_valid_plugin_id(&id)
+            {
+                id.clone()
+            } else {
+                name.to_string()
+            },
             installed: false,
             installed_version: None,
             update_available: false,
@@ -247,6 +282,7 @@ pub fn parse_dsh_hub_catalog(
         );
 
         out.push(MarketPluginSummary {
+            locales: Default::default(),
             id,
             name: name.to_string(),
             version: version.clone(),
@@ -265,10 +301,23 @@ pub fn parse_dsh_hub_catalog(
             icon_url: None,
             updated_at: updated_at.clone(),
             versions: vec![MarketVersionEntry {
+                signer_key_id: None,
                 version,
                 engine_range: None,
                 published_at: updated_at,
-                download_url: None,
+                download_url: o
+                    .get("downloadUrl")
+                    .or_else(|| o.get("download_url"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                sha256: o
+                    .get("sha256")
+                    .or_else(|| o.get("checksum"))
+                    .or_else(|| o.get("integrity"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
             }],
             install_spec: name.to_string(),
             installed: false,
@@ -405,7 +454,11 @@ fn is_cjk(ch: char) -> bool {
 }
 
 fn resolve_relative_url(base_url: &str, rel: &str) -> String {
-    if rel.starts_with("http://") || rel.starts_with("https://") {
+    if rel.starts_with("oci://")
+        || rel.starts_with("data:image/svg+xml;base64,")
+        || rel.starts_with("http://")
+        || rel.starts_with("https://")
+    {
         return rel.to_string();
     }
     if let Some((prefix, _)) = base_url.rsplit_once('/') {
@@ -432,6 +485,7 @@ fn extract_string_array(val: Option<&Value>) -> Vec<String> {
 fn parse_plugin_kind(raw: Option<&str>) -> PluginRuntimeKind {
     match raw.unwrap_or("").to_ascii_lowercase().as_str() {
         "native_module" | "native" => PluginRuntimeKind::NativeModule,
+        "wasm_module" => PluginRuntimeKind::WasmModule,
         "wasm_js" | "wasm" | "js" => PluginRuntimeKind::WasmJs,
         "mcp" => PluginRuntimeKind::Mcp,
         _ => PluginRuntimeKind::Declarative,
@@ -459,7 +513,12 @@ mod tests {
                     "icon": "./icons/alpha.png",
                     "versions": [
                         { "version": "1.0.0" },
-                        { "version": "1.10.0", "engines": { "dsh": "^0.2.0" } },
+                        {
+                            "version": "1.10.0",
+                            "engines": { "dsh": "^0.2.0" },
+                            "downloadUrl": "./archives/alpha-1.10.0.tar.gz",
+                            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        },
                         { "version": "1.2.0" }
                     ]
                 }
@@ -475,6 +534,14 @@ mod tests {
             Some("https://market.example.com/v1/icons/alpha.png")
         );
         assert_eq!(parsed[0].versions[0].version, "1.10.0");
+        assert_eq!(
+            parsed[0].versions[0].download_url.as_deref(),
+            Some("https://market.example.com/v1/archives/alpha-1.10.0.tar.gz")
+        );
+        assert_eq!(
+            parsed[0].versions[0].sha256.as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
         assert_eq!(parsed[0].versions[2].version, "1.0.0");
     }
 

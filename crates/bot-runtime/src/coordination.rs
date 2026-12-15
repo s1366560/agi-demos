@@ -1,0 +1,377 @@
+//! Owner wakeups and interleaved control turns. Delegation is an outstanding
+//! obligation until a peer sends a terminal result or the user reconciles it.
+use super::*;
+
+impl Account {
+    pub(super) fn progress(&mut self, j: &mut Job, text: &str, announce: bool) {
+        if text.trim().is_empty() || text == j.task.progress {
+            return;
+        }
+        self.record_progress(j, text, announce);
+    }
+
+    pub(super) fn record_progress(&mut self, j: &mut Job, text: &str, announce: bool) {
+        self.record_status(j, text, announce, None);
+    }
+
+    fn record_status(&mut self, j: &mut Job, text: &str, announce: bool, code: Option<&str>) {
+        j.task.progress_code = code.map(str::to_owned);
+        j.task.progress = text.to_owned();
+        self.emit(j, BotKind::Progress, text);
+        if announce {
+            if j.depth == 0 {
+                if j.context.initial_progress.is_none() && !text.trim().is_empty() {
+                    j.context.initial_progress = Some(clip(text, 768));
+                }
+                if let Some(e) = self.events.last_mut() {
+                    e.visible = Some(true);
+                    e.audience = Some(BotAudience::User);
+                }
+            } else {
+                self.wake_owner(j, text);
+            }
+        } else if j.external() {
+            self.observe_peer_activity(j);
+        }
+    }
+
+    // Coalesce streaming updates. Only the model can decide whether an
+    // advance in an Agent's raw output warrants a new message in chat.
+    fn observe_peer_activity(&mut self, child: &Job) {
+        let Some(owner) = child
+            .task
+            .parent_task_id
+            .as_ref()
+            .and_then(|id| self.jobs.get_mut(id))
+        else {
+            return;
+        };
+        if owner.task.state == BotState::WaitingChildren && owner.phase == Phase::Idle {
+            owner.phase = Phase::Observe;
+            owner.due = now().max(owner.last_observed_at + 30_000);
+        }
+    }
+
+    pub(super) fn wake_owner(&mut self, child: &Job, text: &str) {
+        let Some(id) = &child.task.parent_task_id else {
+            return;
+        };
+        let Some(mut parent) = self.jobs.remove(id) else {
+            return;
+        };
+        let state = child.task.state;
+        let pending = self
+            .jobs
+            .values()
+            .any(|j| j.task.parent_task_id.as_ref() == Some(id) && !j.task.state.terminal());
+        match parent.task.state {
+            BotState::WaitingChildren => {
+                parent.record(
+                    context::Kind::Peer,
+                    Some(child.task.task_id.clone()),
+                    format!(
+                        "{} ({}) {:?}: {}",
+                        child.task.target,
+                        child.task.task_id,
+                        state,
+                        clip(text, 12000)
+                    ),
+                );
+                // Report before fencing older observers. A planned first receipt
+                // needs no additional inference. Blockers still wake the owner.
+                let reported = self.report_receipt(&mut parent, child);
+                if !pending && state.terminal() {
+                    parent.pending_supplement = false;
+                    if self.missing_inherited_review(&parent) {
+                        self.await_review_confirmation(&mut parent);
+                    } else {
+                        parent.set(BotState::Reviewing, Phase::Review);
+                    }
+                } else if reported && state == BotState::Completed && !parent.pending_supplement {
+                    parent.set(BotState::WaitingChildren, Phase::Idle);
+                } else if !parent.pending_supplement
+                    || parent.phase != Phase::Observe
+                    || parent.fence.is_empty()
+                {
+                    // Preserve any already-running assessment of this supplement.
+                    parent.set(BotState::WaitingChildren, Phase::Observe);
+                }
+            }
+            BotState::Cancelling => {
+                if state != BotState::Cancelled {
+                    self.finish(
+                        &mut parent,
+                        BotState::Unknown,
+                        "A delegated operation may have finished. Verify the outcome before continuing.",
+                    );
+                } else if !pending {
+                    self.finish(&mut parent, BotState::Cancelled, "");
+                }
+            }
+            _ => {
+                self.jobs.insert(id.clone(), parent);
+                return;
+            }
+        }
+        self.save(parent);
+    }
+
+    /// A notification can inform the user or steer a direct child. It may
+    /// never finish the parent, issue approvals, or start a second execution.
+    pub(super) fn observe(&mut self, j: &mut Job, d: &Value) -> Result<()> {
+        let text = d["text"].as_str().unwrap_or_default();
+        match d["action"].as_str() {
+            Some("wait") => {}
+            Some("update") if !text.trim().is_empty() => self.progress(j, text, true),
+            Some("steer") if !text.trim().is_empty() && text.len() <= 65536 => {
+                let id = d["task_id"].as_str().ok_or("missing task")?;
+                let mut child = self
+                    .jobs
+                    .get(id)
+                    .filter(|x| {
+                        x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
+                            && x.task.request_id == j.task.request_id
+                            && x.task.root_task_id == j.task.root_task_id
+                            && self.targets(j).contains(&x.task.target)
+                            && self.valid(x)
+                            && j.context
+                                .offered_tasks
+                                .as_ref()
+                                .is_none_or(|ids| ids.iter().any(|item| item == id))
+                    })
+                    .ok_or("unrelated child")?
+                    .clone();
+                if j.audit.iter().any(|row| {
+                    row["action"] == "supplement_queued"
+                        && row["child"] == id
+                        && row["revision"] == j.context.revision
+                }) {
+                    // Already delivered to a Bot or queued at this Agent's bridge.
+                } else if child.task.target.starts_with("acp:") {
+                    self.unsupported_steer(j);
+                } else {
+                    if j.context.guarded
+                        && !j.context.sources.iter().any(|(&i, s)| {
+                            s.user_revision() == Some(j.context.revision)
+                                && j.input.get(i).is_some_and(|raw| s.user_excerpt(raw, text))
+                        })
+                    {
+                        return Err("Only the current user supplement can be forwarded".into());
+                    }
+                    self.append_from(&mut child, text, None)?;
+                    if child.task.target.starts_with("agent:") {
+                        if let Some(last) = child
+                            .task
+                            .steer_receipts
+                            .as_mut()
+                            .and_then(|r| r.last_mut())
+                        {
+                            last.revision = Some(j.context.revision);
+                        }
+                    } else {
+                        child.parent_revision = Some(j.context.revision);
+                    }
+                    let recipient = child.task.target.clone();
+                    self.event(
+                        &mut child,
+                        BotKind::Message,
+                        text,
+                        &j.task.target,
+                        &recipient,
+                    );
+                    j.audit.push(json!({"action":"supplement_queued","revision":j.context.revision,"child":id,
+                        "seq":child.seq,"at":now()}));
+                    self.save(child);
+                }
+            }
+            _ => return Err("invalid observation".into()),
+        }
+        j.pending_supplement = false;
+        j.set(BotState::WaitingChildren, Phase::Idle);
+        Ok(())
+    }
+
+    fn unsupported_steer(&mut self, j: &mut Job) {
+        let note = "This ACP agent cannot accept changes during a turn. The coordinator will include your update in its review.";
+        j.record(context::Kind::Status, None, note.into());
+        if j.task.progress_code.as_deref() != Some("acp_steer_unsupported") {
+            self.record_status(j, note, j.depth == 0, Some("acp_steer_unsupported"));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn append(&mut self, j: &mut Job, text: &str) -> Result<()> {
+        self.append_from(j, text, Some(id()))
+    }
+    pub(super) fn append_from(
+        &mut self,
+        j: &mut Job,
+        text: &str,
+        origin: Option<String>,
+    ) -> Result<()> {
+        if j.context.billed.is_some() {
+            return Err(
+                "Resume or cancel the saved model decision before changing this task".into(),
+            );
+        }
+        if j.task.control == Some(true)
+            || j.task.state.terminal()
+            || matches!(j.task.state, BotState::Unknown | BotState::Cancelling)
+        {
+            return Err("task cannot accept changes in this state".into());
+        }
+        if let Some(question) = self.open_question(j) {
+            j.record(
+                context::Kind::Question,
+                Some(question.message_id),
+                question.text,
+            );
+        }
+        let kind = if origin.is_some() {
+            context::Kind::User
+        } else {
+            context::Kind::Coordinator
+        };
+        j.record(kind, origin, format!("Additional instructions: {text}"));
+        if j.task.target.starts_with("acp:") {
+            self.unsupported_steer(j);
+            if let Some(e) = self
+                .events
+                .last_mut()
+                .filter(|e| e.task_id == j.task.task_id && e.kind == BotKind::Progress)
+            {
+                e.visible = Some(true);
+            }
+            self.wake_owner(
+                j,
+                &format!("ACP cannot be steered. Include this in your review: {text}"),
+            );
+        } else if j.task.target.starts_with("agent:") {
+            j.queue_steer(text);
+        } else if j.task.state == BotState::WaitingChildren {
+            if self.jobs.values().any(|x| {
+                x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
+                    && x.task.target.starts_with("acp:")
+                    && !x.task.state.terminal()
+            }) {
+                self.unsupported_steer(j);
+            }
+            j.pending_supplement = true;
+            j.set(BotState::WaitingChildren, Phase::Observe);
+        } else if j.task.state == BotState::WaitingApproval
+            && j.task.changes.is_none()
+            && matches!(j.phase, Phase::Tool(_))
+        {
+            // A pending, undispatched tool proposal was made against older
+            // requirements. A later click must not authorize the old action.
+            j.audit.push(
+                json!({"action":"approval_superseded","revision":j.context.revision,"at":now()}),
+            );
+            j.set(BotState::Planning, Phase::Decide);
+        } else if j.task.state == BotState::WaitingInput {
+            if j.task.budget_block.is_some() {
+                // Recheck the window when resuming with the new requirements.
+                j.audit.push(
+                    json!({"action":"budget_supplement","revision":j.context.revision,"at":now()}),
+                );
+            } else if self.missing_inherited_review(j) {
+                self.await_review_confirmation(j);
+            } else {
+                j.set(BotState::Planning, Phase::Decide);
+            }
+        } else if matches!(j.phase, Phase::Decide | Phase::Review) {
+            j.set(BotState::Planning, Phase::Decide);
+        }
+        Ok(())
+    }
+
+    pub(super) fn cancel(&mut self, id: &str) {
+        let Some(mut j) = self.jobs.remove(id) else {
+            return;
+        };
+        if j.task.state.terminal()
+            || matches!(j.task.state, BotState::Cancelling | BotState::Unknown)
+        {
+            self.jobs.insert(id.into(), j);
+            return;
+        }
+        let to = j.task.target.clone();
+        self.event(&mut j, BotKind::Cancel, "", "user", &to);
+        let children = self
+            .jobs
+            .values()
+            .filter(|v| v.task.parent_task_id.as_deref() == Some(id) && !v.task.state.terminal())
+            .map(|v| v.task.task_id.clone())
+            .collect::<Vec<_>>();
+        for child in &children {
+            self.cancel(child);
+        }
+        let uncertain = children
+            .iter()
+            .any(|id| self.jobs[id].task.state == BotState::Unknown);
+        let outstanding = children
+            .iter()
+            .any(|id| !self.jobs[id].task.state.terminal());
+        if uncertain
+            || (matches!(j.phase, Phase::Tool(_)) && j.phase.effect() && !j.fence.is_empty())
+        {
+            self.finish(
+                &mut j,
+                BotState::Unknown,
+                "An operation may have taken effect. Verify before continuing.",
+            );
+        } else if j.external() && j.task.changes.is_none() && j.task.state != BotState::Accepted {
+            j.task.approval_id = None;
+            j.task.approval_text.clear();
+            j.deadline = now() + 10_000;
+            j.set(BotState::Cancelling, Phase::Bridge("cancel".into()));
+        } else if outstanding {
+            j.set(BotState::Cancelling, Phase::Idle);
+        } else {
+            self.finish(&mut j, BotState::Cancelled, "");
+        }
+        self.save(j);
+    }
+
+    pub(super) fn finish(&mut self, j: &mut Job, state: BotState, text: &str) {
+        j.record_failure(state, text);
+        self.publish_outcome(j, state, text)
+    }
+
+    pub(super) fn finish_decision_failure(&mut self, j: &mut Job, text: &str) {
+        // Model-authored prose is not a trusted provider error or diagnostic.
+        j.record_failure(BotState::Failed, "");
+        self.publish_outcome(j, BotState::Failed, text)
+    }
+
+    pub(super) fn publish_outcome(&mut self, j: &mut Job, state: BotState, text: &str) {
+        j.close_steers();
+        j.baseline = None;
+        for change in j
+            .task
+            .changes
+            .iter_mut()
+            .flatten()
+            .filter(|c| c.status == "pending")
+        {
+            change.status = if state == BotState::Unknown {
+                "unknown"
+            } else {
+                "not_applied"
+            }
+            .into();
+        }
+        j.set(state, Phase::Idle);
+        j.task.result = text.into();
+        j.task.approval_id = None;
+        j.task.approval_text.clear();
+        let kind = match state {
+            BotState::Completed => BotKind::Result,
+            BotState::Cancelled => BotKind::Cancelled,
+            BotState::Unknown => BotKind::Progress,
+            _ => BotKind::Failed,
+        };
+        self.emit(j, kind, text);
+        self.wake_owner(j, text);
+    }
+}

@@ -1,4 +1,4 @@
-import type React from 'react';
+import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,11 +7,12 @@ import { HostAppShell } from '@/host/HostAppShell';
 import {
   clientPluginRegistry,
   createPluginUiSdk,
+  type HostViewContext,
   type PluginUiSdk,
 } from '@/host/PluginUiSdk';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { UnifiedSettingsAssembler } from '@/host/UnifiedSettingsAssembler';
-import { apiClient } from '@/services/apiClient';
+import { hostApiClient } from '@/services/hostApiClient';
 import { SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 
 import type { PrincipalDto } from '@/generated/PrincipalDto';
@@ -40,11 +41,13 @@ const baseAssembly: UiAssemblyDto = {
         icon: 'box',
         nav_group: 'workspace',
         order: 10,
+        chrome: 'standard',
         renderer: 'client_module',
         entry: null,
         declarative_spec: null,
       },
       asset_url: null,
+      module_url: null,
     },
     {
       plugin_id: 'demo.declarative',
@@ -57,6 +60,7 @@ const baseAssembly: UiAssemblyDto = {
         icon: 'file-text',
         nav_group: 'workspace',
         order: 20,
+        chrome: 'standard',
         renderer: 'declarative',
         entry: null,
         declarative_spec: {
@@ -72,6 +76,7 @@ const baseAssembly: UiAssemblyDto = {
         },
       },
       asset_url: null,
+      module_url: null,
     },
     {
       plugin_id: 'demo.sandbox',
@@ -84,11 +89,13 @@ const baseAssembly: UiAssemblyDto = {
         icon: 'braces',
         nav_group: 'workspace',
         order: 30,
+        chrome: 'standard',
         renderer: 'sandbox_iframe',
         entry: 'ui/index.html',
         declarative_spec: null,
       },
       asset_url: '/api/v1/plugins/demo.sandbox/assets/ui/index.html',
+      module_url: null,
     },
   ],
   slots: [],
@@ -110,6 +117,7 @@ const baseAssembly: UiAssemblyDto = {
       plugin_name: 'Alpha Plugin',
       description: 'Alpha plugin settings',
       scope: 'tenant',
+      category: 'extensions',
       schema: {
         type: 'object',
         properties: {
@@ -144,15 +152,15 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = StubWebSocket;
-    vi.spyOn(apiClient, 'getHealth').mockResolvedValue({
+    vi.spyOn(hostApiClient, 'getHealth').mockResolvedValue({
       status: 'ok',
       profile: 'desktop',
       version: '0.2.0',
       active_capabilities: [],
       active_plugins: ['demo.alpha', 'demo.declarative', 'demo.sandbox'],
     });
-    vi.spyOn(apiClient, 'getPrincipal').mockResolvedValue(samplePrincipal);
-    vi.spyOn(apiClient, 'getUiAssembly').mockResolvedValue(baseAssembly);
+    vi.spyOn(hostApiClient, 'getPrincipal').mockResolvedValue(samplePrincipal);
+    vi.spyOn(hostApiClient, 'getUiAssembly').mockResolvedValue(baseAssembly);
   });
 
   afterEach(() => {
@@ -242,6 +250,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
         notify: vi.fn(),
       }),
       routes: {
+        stream: vi.fn(),
         url: (p) => `/api/v1/p/demo.declarative${p}`,
         fetch: fetchMock,
       },
@@ -351,7 +360,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       settings_sections: [],
     };
     const asmSpy = vi
-      .spyOn(apiClient, 'getUiAssembly')
+      .spyOn(hostApiClient, 'getUiAssembly')
       .mockResolvedValueOnce(baseAssembly)
       .mockResolvedValueOnce(reducedAssembly);
 
@@ -377,7 +386,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
   });
 
   it('saves plugin settings through UnifiedSettingsAssembler and refreshes assembly', async () => {
-    const updateSpy = vi.spyOn(apiClient, 'updatePluginConfig').mockResolvedValue({
+    const updateSpy = vi.spyOn(hostApiClient, 'updatePluginConfig').mockResolvedValue({
       plugin_id: 'demo.alpha',
       config: { endpoint: 'https://updated.example', api_token: '[REDACTED]' },
       revision: 2,
@@ -410,5 +419,334 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       );
       expect(refreshSpy).toHaveBeenCalled();
     });
+  });
+
+  it('suppresses host workspace header when view declares chrome=fullscreen without hardcoded plugin IDs', async () => {
+    disposers.push(
+      clientPluginRegistry.registerView('demo.alpha:main', () => (
+        <div data-testid="alpha-fullscreen-view">Fullscreen Studio</div>
+      )),
+    );
+    const fullscreenAssembly: UiAssemblyDto = {
+      ...baseAssembly,
+      views: [
+        {
+          ...baseAssembly.views[0],
+          view: {
+            ...baseAssembly.views[0].view,
+            chrome: 'fullscreen',
+          },
+        },
+        ...baseAssembly.views.slice(1),
+      ],
+    };
+    vi.spyOn(hostApiClient, 'getUiAssembly').mockResolvedValue(fullscreenAssembly);
+
+    render(
+      <SlotRegistryProvider registry={new SlotRegistry()}>
+        <HostAppShell />
+      </SlotRegistryProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('alpha-fullscreen-view')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('host-workspace-header')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('nav-view-demo.declarative:analyzer'));
+    await waitFor(() => {
+      expect(screen.getByTestId('host-workspace-header')).toBeInTheDocument();
+    });
+  });
+
+  it('gates Host SSE subscription on principal permissions so Cloud viewer never opens /api/v1/events/stream', async () => {
+    const openedUrls: string[] = [];
+    class SpyEventSource {
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        openedUrls.push(url);
+      }
+      close(): void {}
+    }
+    const origEs = globalThis.EventSource;
+    (globalThis as unknown as { EventSource: unknown }).EventSource = SpyEventSource;
+
+    try {
+      const viewerPrincipal: PrincipalDto = {
+        user_id: 'usr-viewer',
+        email: 'viewer@cloud.test',
+        tenant_id: 'acme',
+        role: 'viewer',
+        permissions: ['agistack.agent-runtime:read'],
+        auth_method: 'jwt',
+      };
+      vi.spyOn(hostApiClient, 'getPrincipal').mockResolvedValue(viewerPrincipal);
+
+      const { unmount } = render(
+        <SlotRegistryProvider registry={new SlotRegistry()}>
+          <HostAppShell />
+        </SlotRegistryProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('nav-view-demo.alpha:main')).toBeInTheDocument();
+      });
+      expect(openedUrls).toHaveLength(0);
+      unmount();
+
+      // Member with host:events:inspect DOES open the multiplexed SSE stream.
+      const memberPrincipal: PrincipalDto = {
+        ...viewerPrincipal,
+        role: 'member',
+        permissions: ['host:events:inspect'],
+      };
+      vi.spyOn(hostApiClient, 'getPrincipal').mockResolvedValue(memberPrincipal);
+
+      render(
+        <SlotRegistryProvider registry={new SlotRegistry()}>
+          <HostAppShell />
+        </SlotRegistryProvider>,
+      );
+
+      await waitFor(() => {
+        expect(openedUrls).toHaveLength(1);
+      });
+      expect(openedUrls[0]).toContain('/api/v1/events/stream?topics=');
+    } finally {
+      (globalThis as unknown as { EventSource: unknown }).EventSource = origEs;
+    }
+  });
+
+  it('caches per-plugin PluginUiSdk stably across shell updates and isolates crashing ClientPluginProviders', async () => {
+    const seenSdks: PluginUiSdk[] = [];
+    const seenHosts: HostViewContext[] = [];
+    let providerUnmounted = false;
+    let triggerProviderLocalTick: (() => void) | null = null;
+
+    disposers.push(
+      clientPluginRegistry.registerProvider({
+        pluginId: 'demo.alpha',
+        order: 1,
+        provider: ({ children }) => {
+          const [tick, setTick] = React.useState(0);
+          triggerProviderLocalTick = () => setTick((t) => t + 1);
+          React.useEffect(() => {
+            return () => {
+              providerUnmounted = true;
+            };
+          }, []);
+          return <div data-provider-tick={tick}>{children}</div>;
+        },
+      }),
+    );
+
+    disposers.push(
+      clientPluginRegistry.registerProvider({
+        pluginId: 'demo.declarative',
+        order: 2,
+        provider: () => {
+          throw new Error('boom provider crash');
+        },
+      }),
+    );
+
+    disposers.push(
+      clientPluginRegistry.registerView('demo.alpha:main', ({ sdk, host }) => {
+        seenSdks.push(sdk);
+        seenHosts.push(host);
+        return (
+          <div data-testid="alpha-stable-view">
+            <button
+              type="button"
+              data-testid="emit-notice"
+              onClick={() => host.onNotify('hello notice')}
+            >
+              Notify
+            </button>
+          </div>
+        );
+      }),
+    );
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { unmount } = render(
+        <SlotRegistryProvider registry={new SlotRegistry()}>
+          <HostAppShell />
+        </SlotRegistryProvider>,
+      );
+
+      // Even though demo.declarative's provider threw, HostAppShell still renders demo.alpha:main!
+      await waitFor(() => {
+        expect(screen.getByTestId('alpha-stable-view')).toBeInTheDocument();
+      });
+
+      const settledSdk = seenSdks[seenSdks.length - 1];
+      const settledHost = seenHosts[seenHosts.length - 1];
+      const renderCountBeforeTick = seenHosts.length;
+      expect(settledSdk.auth.getPrincipal()?.user_id).toBe('usr-admin');
+
+      // Local state tick inside ClientPluginProvider does NOT invalidate HostViewContext or PluginUiSdk
+      act(() => {
+        triggerProviderLocalTick?.();
+      });
+      expect(seenHosts.length).toBe(renderCountBeforeTick);
+      expect(seenSdks[seenSdks.length - 1]).toBe(settledSdk);
+      expect(seenHosts[seenHosts.length - 1]).toBe(settledHost);
+
+      // Shell notice banner update still preserves exact PluginUiSdk and HostViewContext object identity
+      fireEvent.click(screen.getByTestId('emit-notice'));
+      await waitFor(() => {
+        expect(screen.getByText('hello notice')).toBeInTheDocument();
+      });
+      expect(seenSdks[seenSdks.length - 1]).toBe(settledSdk);
+      expect(seenHosts[seenHosts.length - 1]).toBe(settledHost);
+
+      unmount();
+      expect(providerUnmounted).toBe(true);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('mounts React.lazy plugin views inside Suspense and isolates rejected lazy chunks via SlotEntryBoundary', async () => {
+    let resolveLazy!: (mod: { default: React.ComponentType }) => void;
+    const LazyGood = React.lazy(
+      () =>
+        new Promise<{ default: React.ComponentType }>((resolve) => {
+          resolveLazy = resolve;
+        }),
+    );
+    const LazyBad = React.lazy(() => Promise.reject(new Error('chunk load failed')));
+
+    disposers.push(
+      clientPluginRegistry.registerView('demo.alpha:main', () => <LazyGood />),
+    );
+    disposers.push(
+      clientPluginRegistry.registerView('demo.declarative:analyzer', () => <LazyBad />),
+    );
+    vi.spyOn(hostApiClient, 'getUiAssembly').mockResolvedValue({
+      ...baseAssembly,
+      views: [
+        baseAssembly.views[0],
+        {
+          ...baseAssembly.views[1],
+          view: { ...baseAssembly.views[1].view, renderer: 'client_module' },
+        },
+      ],
+    });
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      render(
+        <SlotRegistryProvider registry={new SlotRegistry()}>
+          <HostAppShell />
+        </SlotRegistryProvider>,
+      );
+
+      // Loading fallback appears while lazy chunk is pending
+      await waitFor(() => {
+        expect(screen.getByText('Loading...')).toBeInTheDocument();
+      });
+
+      // Resolving chunk mounts the lazy plugin view
+      act(() => {
+        resolveLazy({
+          default: () => <div data-testid="lazy-resolved-view">Loaded Lazy View</div>,
+        });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('lazy-resolved-view')).toBeInTheDocument();
+      });
+
+      // Navigating to a rejecting lazy view triggers outer SlotEntryBoundary fallback
+      fireEvent.click(screen.getByTestId('nav-view-demo.declarative:analyzer'));
+      await waitFor(() => {
+        expect(screen.getByTestId('plugin-view-crashed')).toBeInTheDocument();
+      });
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('transitions cleanly across 1280px docked -> 768px docked -> 767px overlay drawer -> backdrop close -> reopen -> 1280px docked', async () => {
+    const origInnerWidth = window.innerWidth;
+    const setViewport = (width: number) => {
+      Object.defineProperty(window, 'innerWidth', { value: width, configurable: true });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+    };
+
+    try {
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      render(
+        <SlotRegistryProvider registry={new SlotRegistry()}>
+          <HostAppShell />
+        </SlotRegistryProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('host-sidebar')).toBeInTheDocument();
+        expect(screen.getByTestId('nav-view-demo.alpha:main')).toBeInTheDocument();
+      });
+
+      const shell = screen.getByTestId('host-app-shell');
+
+      // 1280px: docked desktop layout with resize separator and no backdrop
+      expect(shell.className).not.toContain('left-overlay-mode');
+      expect(screen.queryByTestId('sidebar-drawer-backdrop')).not.toBeInTheDocument();
+      expect(screen.getByRole('separator', { name: 'Resize left sidebar' })).toBeInTheDocument();
+
+      // 768px: exact boundary still docked with resize separator and no backdrop
+      setViewport(768);
+      expect(shell.className).not.toContain('left-overlay-mode');
+      expect(screen.queryByTestId('sidebar-drawer-backdrop')).not.toBeInTheDocument();
+      expect(screen.getByTestId('host-sidebar')).toBeInTheDocument();
+      expect(screen.getByRole('separator', { name: 'Resize left sidebar' })).toBeInTheDocument();
+
+      // 767px: overlay drawer mode with backdrop, single-column grid, and no desktop drag separator
+      setViewport(767);
+      await waitFor(() => {
+        expect(screen.getByTestId('sidebar-drawer-backdrop')).toBeInTheDocument();
+      });
+      expect(shell.className).toContain('left-overlay-mode');
+      expect(shell.style.gridTemplateColumns).toBe('minmax(0px, 1fr)');
+      expect(screen.getByTestId('host-sidebar')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('separator', { name: 'Resize left sidebar' }),
+      ).not.toBeInTheDocument();
+
+      // Clicking backdrop closes the overlay drawer
+      fireEvent.click(screen.getByTestId('sidebar-drawer-backdrop'));
+      await waitFor(() => {
+        expect(screen.queryByTestId('sidebar-drawer-backdrop')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('host-sidebar')).not.toBeInTheDocument();
+      });
+
+      // Clicking Open sidebar reopens the overlay drawer at 767px
+      fireEvent.click(screen.getByRole('button', { name: 'Open sidebar' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('sidebar-drawer-backdrop')).toBeInTheDocument();
+        expect(screen.getByTestId('host-sidebar')).toBeInTheDocument();
+      });
+      expect(shell.className).toContain('left-overlay-mode');
+      expect(
+        screen.queryByRole('separator', { name: 'Resize left sidebar' }),
+      ).not.toBeInTheDocument();
+
+      // Resizing back to 1280px restores docked layout with drag separator and no backdrop
+      setViewport(1280);
+      await waitFor(() => {
+        expect(screen.queryByTestId('sidebar-drawer-backdrop')).not.toBeInTheDocument();
+      });
+      expect(shell.className).not.toContain('left-overlay-mode');
+      expect(screen.getByTestId('host-sidebar')).toBeInTheDocument();
+      expect(screen.getByRole('separator', { name: 'Resize left sidebar' })).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true });
+    }
   });
 });

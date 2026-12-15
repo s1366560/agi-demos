@@ -3,19 +3,21 @@ import { Power, RefreshCw, Save, ShieldCheck, Sliders, Trash2 } from 'lucide-rea
 
 import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
 
+import type { SaveSettings } from '@/host/useSettingsDraft';
+import type { PluginRuntimeKind } from '@/generated/PluginRuntimeKind';
 import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
 
 export interface PluginInstalledTabProps {
   plugins: InstalledPluginDto[];
   dependencyEdges: [string, string][];
   onToggle: (pluginId: string, enabled: boolean, cascade?: boolean) => Promise<void>;
-  onSaveConfig: (pluginId: string, config: Record<string, unknown>) => Promise<void>;
+  onSaveConfig: SaveSettings;
   onUpdatePermissions: (pluginId: string, grantedPermissions: string[]) => Promise<void>;
   onUpdate: (pluginId: string) => Promise<void>;
   onUninstall: (pluginId: string) => Promise<void>;
 }
 
-type KindFilter = 'all' | 'native_module' | 'wasm_js' | 'mcp' | 'declarative';
+type KindFilter = 'all' | PluginRuntimeKind;
 
 export function PluginInstalledTab({
   plugins,
@@ -28,8 +30,6 @@ export function PluginInstalledTab({
 }: PluginInstalledTabProps): React.JSX.Element {
   const [filter, setFilter] = useState<KindFilter>('all');
   const [editingConfigId, setEditingConfigId] = useState<string | null>(null);
-  const [draftConfigJson, setDraftConfigJson] = useState<string>('{}');
-  const [configError, setConfigError] = useState<string | null>(null);
 
   const [editingPermsId, setEditingPermsId] = useState<string | null>(null);
   const [draftPerms, setDraftPerms] = useState<string[]>([]);
@@ -44,8 +44,6 @@ export function PluginInstalledTab({
   const openConfigEditor = (plugin: InstalledPluginDto): void => {
     setEditingPermsId(null);
     setEditingConfigId(plugin.id);
-    setDraftConfigJson(JSON.stringify(plugin.config ?? {}, null, 2));
-    setConfigError(null);
   };
 
   const openPermissionsEditor = (plugin: InstalledPluginDto): void => {
@@ -53,20 +51,6 @@ export function PluginInstalledTab({
     setEditingPermsId(plugin.id);
     setDraftPerms([...plugin.permissions_granted]);
     setCustomPerm('');
-  };
-
-  const handleSaveJsonConfig = async (pluginId: string): Promise<void> => {
-    try {
-      const parsed = JSON.parse(draftConfigJson) as Record<string, unknown>;
-      setConfigError(null);
-      setBusyId(pluginId);
-      await onSaveConfig(pluginId, parsed);
-      setEditingConfigId(null);
-    } catch (err) {
-      setConfigError(String(err));
-    } finally {
-      setBusyId(null);
-    }
   };
 
   const toggleDraftPerm = (perm: string): void => {
@@ -103,6 +87,10 @@ export function PluginInstalledTab({
     {
       id: 'wasm_js',
       label: `WASM / JS (${plugins.filter((p) => p.kind === 'wasm_js').length})`,
+    },
+    {
+      id: 'wasm_module',
+      label: `Compiled WASM (${plugins.filter((p) => p.kind === 'wasm_module').length})`,
     },
     {
       id: 'mcp',
@@ -263,6 +251,7 @@ export function PluginInstalledTab({
                 <button
                   type="button"
                   className="btn ghost sm"
+                  disabled={plugin.config_revision === 0 && editingConfigId !== plugin.id}
                   data-testid={`edit-config-${plugin.id}`}
                   onClick={() =>
                     editingConfigId === plugin.id
@@ -387,56 +376,32 @@ export function PluginInstalledTab({
 
               {editingConfigId === plugin.id && (
                 <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {plugin.config_schema ? (
-                    <SchemaSettingsRenderer
-                      pluginId={plugin.id}
-                      pluginName={plugin.name}
-                      description={plugin.description}
-                      scope={plugin.settings_scope}
-                      schema={plugin.config_schema}
-                      uiSchema={plugin.ui_schema}
-                      secretFields={plugin.secret_fields}
-                      value={plugin.config ?? {}}
-                      onSave={async (pid, nextCfg) => {
-                        setBusyId(pid);
-                        try {
-                          await onSaveConfig(pid, nextCfg);
-                          setEditingConfigId(null);
-                        } finally {
-                          setBusyId(null);
-                        }
-                      }}
-                    />
-                  ) : (
-                    <>
-                      <textarea
-                        aria-label={`JSON config for ${plugin.id}`}
-                        className="text-input mono"
-                        rows={5}
-                        value={draftConfigJson}
-                        onChange={(e) => setDraftConfigJson(e.target.value)}
-                      />
-                      {configError && <div className="pill err">{configError}</div>}
-                      <div style={{ display: 'flex', gap: 8 }}>
-                        <button
-                          type="button"
-                          className="btn primary sm"
-                          disabled={busyId === plugin.id}
-                          onClick={() => void handleSaveJsonConfig(plugin.id)}
-                        >
-                          <Save size={12} />
-                          Save Config
-                        </button>
-                        <button
-                          type="button"
-                          className="btn ghost sm"
-                          onClick={() => setEditingConfigId(null)}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </>
-                  )}
+                  <SchemaSettingsRenderer
+                    pluginId={plugin.id}
+                    pluginName={plugin.name}
+                    description={plugin.description}
+                    scope={plugin.settings_scope}
+                    schema={plugin.config_schema}
+                    uiSchema={plugin.ui_schema}
+                    secretFields={plugin.secret_fields}
+                    value={plugin.config ?? {}}
+                    revision={plugin.config_revision}
+                    onSave={async (pid, nextCfg, revision) => {
+                      setBusyId(pid);
+                      try {
+                        const result = await onSaveConfig(pid, nextCfg, revision);
+                        setEditingConfigId(null);
+                        return result;
+                      } finally {
+                        setBusyId(null);
+                      }
+                    }}
+                    extraActions={
+                      <button type="button" className="btn ghost sm" onClick={() => setEditingConfigId(null)}>
+                        Cancel
+                      </button>
+                    }
+                  />
                 </div>
               )}
             </div>

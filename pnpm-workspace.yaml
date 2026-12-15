@@ -1,6 +1,10 @@
 packages:
   - "apps/web"
   - "apps/desktop"
+  - "packages/*"
+  - "plugins/*/backend"
+  - "plugins/*/contracts"
+  - "plugins/*/ui"
 
 allowBuilds:
   esbuild: true

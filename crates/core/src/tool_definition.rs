@@ -6,6 +6,9 @@ use serde_json::Value;
 /// A declared tool contract. Legacy hosts explicitly omit unavailable metadata.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolDefinition {
+    /// Ephemeral call policy set by the invoking model client, never by plugins' JSON.
+    #[serde(skip)]
+    pub exclusive: bool,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -21,6 +24,7 @@ impl ToolDefinition {
     ) -> Self {
         Self {
             name: name.into(),
+            exclusive: false,
             description: Some(description.into()),
             input_schema: Some(input_schema),
         }
@@ -29,6 +33,7 @@ impl ToolDefinition {
     pub fn name_only(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            exclusive: false,
             description: None,
             input_schema: None,
         }

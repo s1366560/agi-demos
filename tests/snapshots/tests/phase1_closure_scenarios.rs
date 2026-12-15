@@ -15,18 +15,19 @@ use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, DerivedModelMessage, EpochHeader, SessionEventPayload,
     SessionPersistencePort, StopReason, ToolCallSpec, TurnEndReason,
 };
-use agistack_core::ports::{CoreError, CoreResult, ToolHost};
+#[path = "common/schedule_storage.rs"]
+mod schedule_storage;
+use agistack_core::ports::{CoreResult, ToolHost};
 use agistack_core::tool_definition::ToolDefinition;
-use agistack_harness::{
-    ApprovalDecision, HarnessConfig, HarnessRuntime, ManagedSchedule, PermissionPreset,
-    SchedulePersistencePort, ScheduleService,
-};
+use agistack_harness::{ApprovalDecision, HarnessConfig, HarnessRuntime, PermissionPreset};
+use agistack_orchestration_plugin::ScheduleService;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_schedule::ScheduleSpec;
-use agistack_storage_sqlite::{SqliteScheduleStore, SqliteStore, StoredScheduleRow};
+use agistack_storage_sqlite::SqliteStore;
 use agistack_tools_builtin::BuiltinToolsHost;
 use async_trait::async_trait;
 use chrono::Utc;
+use schedule_storage::SqliteSchedulePortAdapter;
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -60,68 +61,8 @@ impl SurfaceModelPort for ScriptedModel {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         }))
-    }
-}
-
-struct SqliteSchedulePortAdapter(SqliteScheduleStore);
-
-impl SchedulePersistencePort for SqliteSchedulePortAdapter {
-    fn save_schedule(&self, record: &ManagedSchedule) -> CoreResult<()> {
-        let now_ms = Utc::now().timestamp_millis();
-        let payload_json = serde_json::to_string(&json!({
-            "prompt": record.prompt,
-            "spec": record.spec,
-        }))
-        .map_err(|e| CoreError::Storage(e.to_string()))?;
-        self.0.upsert(&StoredScheduleRow {
-            id: record.id.clone(),
-            scope_id: record.scope_id.clone(),
-            title: record.title.clone(),
-            kind: record.spec.kind_name().to_string(),
-            payload_json,
-            next_fire_at_ms: record.next_fire_at_ms,
-            active: record.active,
-            created_at_ms: now_ms,
-            updated_at_ms: now_ms,
-        })
-    }
-
-    fn load_schedules(&self) -> CoreResult<Vec<ManagedSchedule>> {
-        let mut out = Vec::new();
-        for row in self.0.list_all()? {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&row.payload_json) {
-                if let (Some(prompt), Ok(spec)) = (
-                    val.get("prompt").and_then(|v| v.as_str()),
-                    serde_json::from_value::<ScheduleSpec>(val["spec"].clone()),
-                ) {
-                    out.push(ManagedSchedule {
-                        id: row.id,
-                        scope_id: row.scope_id,
-                        title: row.title,
-                        prompt: prompt.to_string(),
-                        spec,
-                        next_fire_at_ms: row.next_fire_at_ms,
-                        active: row.active,
-                    });
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    fn cancel_schedule(&self, id: &str, now_ms: i64) -> CoreResult<bool> {
-        self.0.cancel(id, now_ms)
-    }
-
-    fn update_schedule_fire(
-        &self,
-        id: &str,
-        next_fire_at_ms: Option<i64>,
-        active: bool,
-        now_ms: i64,
-    ) -> CoreResult<()> {
-        self.0.update_next_fire(id, next_fire_at_ms, active, now_ms)
     }
 }
 
@@ -130,35 +71,32 @@ async fn snapshot_04_hitl_approval_suspend_and_resume() {
     let dir = tempdir().unwrap();
     let store = SqliteStore::open(&dir.path().join("snap4.db")).unwrap();
     let sessions: Arc<dyn SessionPersistencePort> = Arc::new(store.sessions());
-    let builtin = Arc::new(BuiltinToolsHost::new(dir.path(), "default"));
+    let builtin = Arc::new(
+        BuiltinToolsHost::new(dir.path(), "default").with_sandbox_mode(
+            if agistack_tools_builtin::os_confinement_available() {
+                agistack_core::SandboxMode::WorkspaceWrite
+            } else {
+                agistack_core::SandboxMode::DangerFullAccess
+            },
+        ),
+    );
 
     let bash_args = json!({ "command": "echo hitl_verified" }).to_string();
     let model = Arc::new(ScriptedModel::new(vec![
-        // Turn 1: attempts bash under workspace_write -> pauses for HITL.
+        // Step 1: attempts bash under workspace_write -> suspends inline in ApprovalBroker.
         ModelStepOutput {
             content: vec![],
             tool_calls: vec![ToolCallSpec {
                 call_id: "c-bash-hitl".into(),
-                name: "bash".into(),
-                raw_arguments: bash_args.clone(),
-            }],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::ToolUse),
-        },
-        // Turn 2 step 1 (after ApproveOnce): re-issues bash -> allowed and runs.
-        ModelStepOutput {
-            content: vec![],
-            tool_calls: vec![ToolCallSpec {
-                call_id: "c-bash-approved".into(),
                 name: "bash".into(),
                 raw_arguments: bash_args,
             }],
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         },
-        // Turn 2 step 2: concludes cleanly.
+        // Step 2 (same turn, after inline ApproveOnce executes c-bash-hitl): concludes cleanly.
         ModelStepOutput {
             content: vec![ContentBlock::Text {
                 text: "Bash ran after human approval.".into(),
@@ -167,6 +105,7 @@ async fn snapshot_04_hitl_approval_suspend_and_resume() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         },
     ]));
 
@@ -178,23 +117,43 @@ async fn snapshot_04_hitl_approval_suspend_and_resume() {
     let harness = HarnessRuntime::new(cfg, sessions, model)
         .with_tool_provider(builtin)
         .into_arc();
-
-    let paused = harness
-        .send_message("snap-hitl", "Run shell command", None)
+    harness
+        .create_session_header("snap-hitl", None, None, None)
         .await
         .unwrap();
-    assert_eq!(paused.reason, TurnEndReason::AwaitingHuman);
 
-    let pending = harness.list_pending_approvals("snap-hitl");
+    let h_turn = Arc::clone(&harness);
+    let turn_handle = tokio::spawn(async move {
+        h_turn
+            .send_message_with_attachments_for_tenant(
+                "snap-hitl",
+                "default",
+                "Run shell command",
+                None,
+                &[],
+            )
+            .await
+    });
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let pending = loop {
+        let p = harness.list_pending_approvals("snap-hitl");
+        if !p.is_empty() {
+            break p;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "approval timed out");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].call_id, "c-bash-hitl");
     assert_eq!(pending[0].tool_name, "bash");
 
-    let resumed = harness
+    harness
         .resolve_approval("snap-hitl", "c-bash-hitl", ApprovalDecision::ApproveOnce)
         .await
         .unwrap();
+    let resumed = turn_handle.await.unwrap().unwrap();
     assert_eq!(resumed.reason, TurnEndReason::Completed);
+    assert_eq!(resumed.turn, 1, "inline approval resumes exact same turn");
     assert_eq!(
         resumed.final_text.as_deref(),
         Some("Bash ran after human approval.")
@@ -202,10 +161,7 @@ async fn snapshot_04_hitl_approval_suspend_and_resume() {
     assert!(harness.list_pending_approvals("snap-hitl").is_empty());
 
     let snap_after = harness.snapshot("snap-hitl").await.unwrap();
-    assert!(
-        snap_after.pending_hitl_calls.is_empty(),
-        "pending_hitl_calls must clear after approval resolution"
-    );
+    assert!(snap_after.pending_hitl_calls.is_empty());
     assert_eq!(
         snap_after.last_turn_end_reason,
         Some(TurnEndReason::Completed)
@@ -213,30 +169,33 @@ async fn snapshot_04_hitl_approval_suspend_and_resume() {
 
     let log = harness.load_session("snap-hitl").await.unwrap();
     let saw_bash_output = log.events().iter().any(|ev| {
-        if let SessionEventPayload::ToolResult {
-            call_id,
-            is_error,
-            content,
-            ..
-        } = &ev.payload
-        {
-            call_id == "c-bash-approved"
-                && !*is_error
-                && format!("{content:?}").contains("hitl_verified")
-        } else {
-            false
-        }
+        matches!(
+            &ev.payload,
+            SessionEventPayload::ToolResult {
+                call_id,
+                is_error: false,
+                content,
+                ..
+            } if call_id == "c-bash-hitl" && format!("{content:?}").contains("hitl_verified")
+        )
     });
-    assert!(
-        saw_bash_output,
-        "approved bash call must execute and emit stdout"
-    );
+    assert!(saw_bash_output, "approved bash call must emit stdout");
 }
 
 struct SlowAndPingHost;
 
 #[async_trait]
 impl ToolHost for SlowAndPingHost {
+    fn tool_risk(&self, _: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
+        agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
+    }
+
+    // This fixture only sleeps and echoes. A timed-out unclassified tool would
+    // instead require reconciliation before the loop may continue.
+    fn guarantees_read_only(&self, name: &str) -> bool {
+        matches!(name, "slow" | "ping")
+    }
+
     fn list_tools(&self) -> Vec<String> {
         vec!["slow".into(), "ping".into()]
     }
@@ -267,40 +226,22 @@ async fn snapshot_05_timeout_middleware_and_repeat_tool_reminder() {
     let store = SqliteStore::open(&dir.path().join("snap5.db")).unwrap();
     let sessions: Arc<dyn SessionPersistencePort> = Arc::new(store.sessions());
 
+    let mk_tool = |id: &str, name: &str, raw: &str| ModelStepOutput {
+        content: vec![],
+        tool_calls: vec![ToolCallSpec {
+            call_id: id.into(),
+            name: name.into(),
+            raw_arguments: raw.into(),
+        }],
+        stream: vec![],
+        usage: None,
+        stop_reason: Some(StopReason::ToolUse),
+        resolved_route: None,
+    };
     let model = Arc::new(ScriptedModel::new(vec![
-        ModelStepOutput {
-            content: vec![],
-            tool_calls: vec![ToolCallSpec {
-                call_id: "c-slow".into(),
-                name: "slow".into(),
-                raw_arguments: "{}".into(),
-            }],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::ToolUse),
-        },
-        ModelStepOutput {
-            content: vec![],
-            tool_calls: vec![ToolCallSpec {
-                call_id: "c-ping-1".into(),
-                name: "ping".into(),
-                raw_arguments: r#"{"k":1}"#.into(),
-            }],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::ToolUse),
-        },
-        ModelStepOutput {
-            content: vec![],
-            tool_calls: vec![ToolCallSpec {
-                call_id: "c-ping-2".into(),
-                name: "ping".into(),
-                raw_arguments: r#"{"k":1}"#.into(),
-            }],
-            stream: vec![],
-            usage: None,
-            stop_reason: Some(StopReason::ToolUse),
-        },
+        mk_tool("c-slow", "slow", "{}"),
+        mk_tool("c-ping-1", "ping", r#"{"k":1}"#),
+        mk_tool("c-ping-2", "ping", r#"{"k":1}"#),
         ModelStepOutput {
             content: vec![ContentBlock::Text {
                 text: "Recovered from timeout and repeat nudge.".into(),
@@ -309,6 +250,7 @@ async fn snapshot_05_timeout_middleware_and_repeat_tool_reminder() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         },
     ]));
 
@@ -367,6 +309,7 @@ async fn snapshot_06_subagent_zero_copy_spawn_and_team_dag_tools() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         },
         // Parent Turn 2 Step 1: creates team task + spawns zero-copy subagent.
         ModelStepOutput {
@@ -396,6 +339,7 @@ async fn snapshot_06_subagent_zero_copy_spawn_and_team_dag_tools() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         },
         // Child subagent turn (consumes step index 2): completes cleanly.
         ModelStepOutput {
@@ -406,6 +350,7 @@ async fn snapshot_06_subagent_zero_copy_spawn_and_team_dag_tools() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         },
         // Parent Turn 2 Step 2 (consumes step index 3): updates task to in_progress.
         ModelStepOutput {
@@ -425,6 +370,7 @@ async fn snapshot_06_subagent_zero_copy_spawn_and_team_dag_tools() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         },
         // Parent Turn 2 Step 3: finishes cleanly.
         ModelStepOutput {
@@ -435,6 +381,7 @@ async fn snapshot_06_subagent_zero_copy_spawn_and_team_dag_tools() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         },
     ]));
 
@@ -503,6 +450,7 @@ impl SurfaceModelPort for DoomLoopAndSupervisorModel {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         })
     }
 
@@ -533,6 +481,7 @@ impl SurfaceModelPort for DoomLoopAndSupervisorModel {
                 stream: vec![],
                 usage: None,
                 stop_reason: Some(StopReason::ToolUse),
+                resolved_route: None,
             });
         }
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
@@ -546,6 +495,7 @@ impl SurfaceModelPort for DoomLoopAndSupervisorModel {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         })
     }
 }
@@ -564,6 +514,7 @@ async fn snapshot_07_live_volatile_model_rebind_and_llm_supervisor() {
         stream: vec![],
         usage: None,
         stop_reason: Some(StopReason::EndTurn),
+        resolved_route: None,
     }]));
 
     let cfg = HarnessConfig {
@@ -641,17 +592,30 @@ async fn snapshot_08_persistent_sqlite_schedule_background_tick() {
         stream: vec![],
         usage: None,
         stop_reason: Some(StopReason::EndTurn),
+        resolved_route: None,
     }]));
 
     let cfg = HarnessConfig {
         use_llm_compaction_summarizer: false,
         ..HarnessConfig::default()
     };
-    let harness = HarnessRuntime::new(cfg, sessions, model)
-        .with_schedules(reloaded_svc)
-        .into_arc();
+    let harness = HarnessRuntime::new(cfg, sessions, model).into_arc();
 
-    let ticker = harness.start_scheduler_loop(Duration::from_millis(50));
+    let h_tick = Arc::clone(&harness);
+    let ticker = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(50));
+        loop {
+            interval.tick().await;
+            let now_ms = Utc::now().timestamp_millis();
+            for sched in reloaded_svc.due_schedules(now_ms) {
+                if reloaded_svc.mark_fired(&sched.id, now_ms).is_none() {
+                    continue;
+                }
+                let prompt = format!("[Scheduled Trigger: {}]\n{}", sched.title, sched.prompt);
+                let _ = h_tick.send_message(&sched.scope_id, &prompt, None).await;
+            }
+        }
+    });
 
     let mut fired = false;
     for _ in 0..60 {
@@ -704,6 +668,7 @@ async fn snapshot_09_ptc_audit_recorded_before_turn_end() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::ToolUse),
+            resolved_route: None,
         },
         ModelStepOutput {
             content: vec![ContentBlock::Text {
@@ -713,11 +678,13 @@ async fn snapshot_09_ptc_audit_recorded_before_turn_end() {
             stream: vec![],
             usage: None,
             stop_reason: Some(StopReason::EndTurn),
+            resolved_route: None,
         },
     ]));
 
     let cfg = HarnessConfig {
         use_llm_compaction_summarizer: false,
+        default_tool_timeout_ms: 120_000,
         ..HarnessConfig::default()
     };
     let harness = HarnessRuntime::new(cfg, sessions, model)
@@ -737,13 +704,13 @@ async fn snapshot_09_ptc_audit_recorded_before_turn_end() {
         .iter()
         .find_map(|ev| match &ev.payload {
             SessionEventPayload::ToolPtcDispatch { parent_call_id, .. }
-                if parent_call_id == "order-check" =>
+                if parent_call_id == "c-ptc-order" =>
             {
                 Some(ev.seq)
             }
             _ => None,
         })
-        .expect("ToolPtcDispatch must be recorded");
+        .expect("ToolPtcDispatch must correlate with LLM ToolCall.call_id");
     let first_step_end = log
         .events()
         .iter()
@@ -765,4 +732,17 @@ async fn snapshot_09_ptc_audit_recorded_before_turn_end() {
         ptc_seq < first_step_end && ptc_seq < turn_end,
         "ToolPtcDispatch (seq={ptc_seq}) must appear strictly before StepEnd (seq={first_step_end}) and TurnEnd (seq={turn_end})"
     );
+
+    let snap = harness.snapshot("snap-ptc-order").await.unwrap();
+    let ptc_card = snap
+        .tool_cards
+        .iter()
+        .find(|c| c.call_id == "c-ptc-order")
+        .expect("run_code tool card must exist in projection");
+    assert_eq!(
+        ptc_card.ptc_dispatches.len(),
+        1,
+        "projected tool_card.ptc_dispatches must attach ToolPtcDispatch under c-ptc-order"
+    );
+    assert_eq!(ptc_card.ptc_dispatches[0].name, "ping");
 }

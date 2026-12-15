@@ -1,0 +1,156 @@
+schema_version = "2.0"
+id = "agistack.mcp"
+name = "MCP Client Manager"
+version = "0.2.0"
+description = "Concurrent multiplexed stdio, Streamable HTTP, and WebSocket MCP server client."
+category = "integrations"
+keywords = []
+listed_by_default = true
+dependencies = []
+provides = ["capability:mcp"]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[permissions]
+required = [
+    "event:intercept:tools.catalog",
+    "event:handle:tools.invoke.mcp__*",
+    "event:handle:mcp.server.connect",
+    "event:handle:mcp.server.disconnect",
+    "route:register:/servers*",
+    "route:register:/execd/*",
+    "secret:self",
+    "ui:view",
+    "event:handle:tools.invoke.bot_mcp",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.mcp:read"
+description = "Inspect connected MCP servers"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+    "viewer",
+]
+
+[[permissions.declares]]
+id = "agistack.mcp:manage"
+description = "Connect, reload, disconnect MCP servers and mount execd"
+default_roles = [
+    "owner",
+    "admin",
+]
+
+[[permissions.declares]]
+id = "agistack.mcp:execute"
+description = "Use granted MCP tools from a Bot"
+default_roles = [
+    "owner",
+    "admin",
+]
+
+[events]
+metadata_only_topics = [
+    "tools.*",
+    "mcp.*",
+]
+publishes = []
+subscribes = []
+
+[[events.handles]]
+topic = "tools.invoke.mcp__*"
+description = "Dispatch namespaced MCP tool invocations"
+
+[[events.handles]]
+topic = "mcp.server.connect"
+description = "Connect an MCP server on behalf of an external MCP plugin"
+
+[[events.handles]]
+topic = "mcp.server.disconnect"
+description = "Disconnect an MCP server on plugin unload"
+
+[[events.handles]]
+topic = "tools.invoke.bot_mcp"
+description = "Handle authorized Bot requests"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 35
+description = "Advertise live connected MCP server tools"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/servers"
+auth = "required"
+permission = "agistack.mcp:read"
+description = "List connected MCP servers"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/servers"
+auth = "required"
+permission = "agistack.mcp:manage"
+description = "Connect a new MCP server"
+
+[[routes]]
+response_mode = "unary"
+method = "DELETE"
+path = "/servers/{name}"
+auth = "required"
+permission = "agistack.mcp:manage"
+description = "Disconnect an MCP server"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/servers/{name}/reload"
+auth = "required"
+permission = "agistack.mcp:manage"
+description = "Reload an MCP server"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/execd/mount"
+auth = "required"
+permission = "agistack.mcp:manage"
+description = "Mount agistack-execd over local, docker, or ssh"
+
+[settings]
+scope = "tenant"
+secret_fields = []
+
+[settings.defaults]
+
+[settings.ui_schema]
+
+[ui]
+slots = []
+commands = []
+external_imports = []
+
+[[ui.views]]
+id = "mcp"
+title = "MCP Servers"
+description = "Manage stdio, Streamable HTTP, WebSocket, and execd MCP servers"
+icon = "plug"
+nav_group = "workspace"
+order = 65
+chrome = "standard"
+renderer = "client_module"
+
+[assets]

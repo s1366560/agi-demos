@@ -1,0 +1,132 @@
+schema_version = "2.0"
+id = "agistack.subagent-team"
+name = "Subagent & Team Task Board"
+version = "0.2.0"
+description = "Hierarchical subagent spawning and collaborative team task board orchestration."
+category = "collaboration"
+keywords = []
+listed_by_default = true
+provides = [
+    "capability:subagent-team",
+    "tool:spawn_subagent",
+    "tool:wait_subagent",
+    "tool:list_subagents",
+    "tool:cancel_subagent",
+    "tool:team_task_create",
+    "tool:team_task_list",
+    "tool:team_task_update",
+]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[[dependencies]]
+target = "capability:agent-runtime"
+optional = false
+
+[permissions]
+required = [
+    "event:intercept:tools.catalog",
+    "event:handle:tools.invoke.team_task_create",
+    "event:handle:tools.invoke.team_task_update",
+    "event:handle:tools.invoke.team_task_list",
+    "event:handle:tools.invoke.spawn_subagent",
+    "event:handle:tools.invoke.wait_subagent",
+    "event:handle:tools.invoke.list_subagents",
+    "event:handle:tools.invoke.cancel_subagent",
+    "event:request:agent.subagent.spawn",
+    "event:request:agent.subagent.list",
+    "event:request:agent.subagent.wait",
+    "event:request:agent.subagent.cancel",
+    "route:register:/status",
+    "ui:view",
+]
+optional = []
+declares = []
+
+[events]
+publishes = []
+subscribes = []
+
+[[events.handles]]
+topic = "tools.invoke.spawn_subagent"
+description = "Spawn or fork a child subagent via Host Event Bus"
+
+[[events.handles]]
+topic = "tools.invoke.wait_subagent"
+description = "Wait for a background child subagent to settle"
+
+[[events.handles]]
+topic = "tools.invoke.list_subagents"
+description = "List subagents in this session tree"
+
+[[events.handles]]
+topic = "tools.invoke.cancel_subagent"
+description = "Cancel an active subagent and its descendants"
+
+[[events.handles]]
+topic = "tools.invoke.team_task_create"
+description = "Validate team_task_create commands for the session board"
+
+[[events.handles]]
+topic = "tools.invoke.team_task_update"
+description = "Validate team_task_update commands for the session board"
+
+[[events.handles]]
+topic = "tools.invoke.team_task_list"
+description = "Validate team_task_list commands for the session board"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 30
+description = "Advertise subagent coordination tools"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/status"
+auth = "required"
+description = "Inspect subagent & team plugin status"
+
+[settings]
+scope = "tenant"
+secret_fields = []
+
+[settings.defaults]
+
+[settings.ui_schema]
+
+[ui]
+slots = []
+external_imports = []
+
+[[ui.views]]
+id = "team"
+title = "Team"
+description = "Subagent hierarchy and collaborative team task board"
+icon = "git-branch"
+nav_group = "workspace"
+order = 40
+chrome = "standard"
+renderer = "client_module"
+
+[[ui.commands]]
+id = "open-team"
+title = "Open Team & Subagents"
+keywords = [
+    "team",
+    "subagent",
+    "tasks",
+]
+view_id = "agistack.subagent-team:team"
+
+[assets]

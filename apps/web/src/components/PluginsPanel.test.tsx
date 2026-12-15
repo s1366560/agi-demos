@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginsPanel } from '@/components/PluginsPanel';
-import { apiClient } from '@/services/apiClient';
+import { hostApiClient } from '@/services/hostApiClient';
 import { SlotHost, SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
@@ -35,6 +35,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
         ],
         routes: [
           {
+            response_mode: 'unary',
             method: 'POST',
             path: '/test',
             auth: 'authenticated',
@@ -70,7 +71,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
         name: '@agistack/plugin-json-tools',
         version: '1.0.0',
         description: 'WASM JSON query & diff tools',
-        kind: 'wasm_js',
+        kind: 'wasm_module',
         source: 'market:agistack-official',
         state: 'active',
         enabled: true,
@@ -84,6 +85,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
         declared_permissions: [],
         routes: [
           {
+            response_mode: 'unary',
             method: 'POST',
             path: '/format',
             auth: 'authenticated',
@@ -240,11 +242,61 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     index_checks: [],
   };
 
+  const sampleInspection = {
+    id: 'local-demo',
+    signer_key_id: null,
+    trusted: false,
+    requires_publisher_trust: true,
+    package_sha256: 'a'.repeat(64),
+    name: 'Local Demo',
+    version: '0.1.0',
+    description: 'Local custom package',
+    kind: 'wasm_js',
+    author: 'dev',
+    category: 'tools',
+    engine_range: '^0.2.0',
+    platforms: ['linux'],
+    provides: [],
+    dependencies: [],
+    permissions_required: ['tools.register'],
+    declared_permissions: [],
+    declared_tools: ['demo_tool'],
+    declared_routes: [
+      {
+        response_mode: 'unary',
+        method: 'GET',
+        path: '/ping',
+        auth: 'public',
+        permission: null,
+        description: 'Health ping',
+      },
+    ],
+    declared_ui_views: [],
+    declared_ui_slots: [],
+    has_skills: true,
+    has_workflows: false,
+    has_rules: false,
+    has_ui_assets: true,
+    entries_valid: true,
+    entry_error: null,
+    compatibility: {
+      state: 'compatible',
+      host_api_version: '0.2.0',
+      required_engine: '^0.2.0',
+      current_platform: 'linux',
+      reason: null,
+    },
+    installed: false,
+    installed_version: null,
+    readme_markdown: '# Demo',
+    config_schema: null,
+  } satisfies PluginInspectDto;
+
   beforeEach(() => {
     vi.restoreAllMocks();
-    vi.spyOn(apiClient, 'getPluginsOverview').mockResolvedValue(sampleOverview);
-    vi.spyOn(apiClient, 'searchPluginMarket').mockResolvedValue(sampleMarket);
-    vi.spyOn(apiClient, 'listMarketIndexes').mockResolvedValue([
+    vi.spyOn(hostApiClient, 'getPluginsOverview').mockResolvedValue(sampleOverview);
+    vi.spyOn(hostApiClient, 'searchPluginMarket').mockResolvedValue(sampleMarket);
+    vi.spyOn(hostApiClient, 'listMarketIndexes').mockResolvedValue([
       {
         id: 'agistack-official',
         name: 'AGI Stack Official Curated',
@@ -254,8 +306,8 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
         priority: 0,
       },
     ]);
-    vi.spyOn(apiClient, 'listPluginExemptions').mockResolvedValue([]);
-    vi.spyOn(apiClient, 'listPluginLogs').mockResolvedValue([
+    vi.spyOn(hostApiClient, 'listPluginExemptions').mockResolvedValue([]);
+    vi.spyOn(hostApiClient, 'listPluginLogs').mockResolvedValue([
       {
         timestamp_ms: 1000,
         level: 'info',
@@ -266,13 +318,13 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
         details: {},
       },
     ]);
-    vi.spyOn(apiClient, 'getPluginDiagnostics').mockResolvedValue(sampleDiag);
+    vi.spyOn(hostApiClient, 'getPluginDiagnostics').mockResolvedValue(sampleDiag);
   });
 
   it('renders Market, syncs server UI slots into SlotRegistry, and handles incompatible risk prompt', async () => {
     const reg = new SlotRegistry();
     reg.defineSlot('settings.section', 'list');
-    const installSpy = vi.spyOn(apiClient, 'installPlugin').mockResolvedValue({
+    const installSpy = vi.spyOn(hostApiClient, 'installPlugin').mockResolvedValue({
       id: 'ptask-999',
       kind: 'install',
       plugin_id: 'agistack-plugin-nextgen-preview',
@@ -301,15 +353,31 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
       expect(screen.getByTestId('plugin-slot-json-tools-card')).toBeInTheDocument();
     });
 
+    const item = sampleMarket.items[1]!;
+    vi.spyOn(hostApiClient, 'inspectPlugin').mockResolvedValue({
+      ...sampleInspection,
+      id: item.id,
+      version: item.version,
+      signer_key_id: 'key-42',
+      compatibility: item.compatibility!,
+    });
     const nextgenCard = screen.getByTestId('market-card-agistack-plugin-nextgen-preview');
     fireEvent.click(nextgenCard.querySelector('button.primary')!);
-    expect(screen.getByTestId('compat-risk-confirm')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByText('Accept Risk & Install'));
+    expect(await screen.findByTestId('compat-risk-confirm')).toBeInTheDocument();
+    expect(screen.getByText(/Untrusted publisher/)).toBeInTheDocument();
+    expect(screen.getByText(/key-42/)).toBeInTheDocument();
+    const confirm = screen.getByText('Accept Risk & Install');
+    expect(confirm).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/Accept compatibility risk/));
+    expect(confirm).toBeDisabled();
+    expect(installSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText(/Accept development risk/));
+    fireEvent.click(confirm);
     await waitFor(() => {
       expect(installSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           spec: 'agistack-plugin-nextgen-preview',
+          expected_sha256: sampleInspection.package_sha256,
           allow_incompatible: true,
           accept_risk: true,
         }),
@@ -317,9 +385,80 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     });
   });
 
+  it('clears risk approval when the spec changes and checks signatures before installation', async () => {
+    const spy = vi.spyOn(hostApiClient, 'inspectPlugin')
+      .mockResolvedValueOnce(sampleInspection)
+      .mockResolvedValueOnce({ ...sampleInspection, signer_key_id: 'trusted-42', trusted: true });
+    const install = vi.spyOn(hostApiClient, 'installPlugin').mockResolvedValue(sampleOverview.tasks[0]!);
+    render(<PluginsPanel />);
+    fireEvent.click(await screen.findByText('Custom Install'));
+    const path = screen.getByLabelText('Custom plugin spec or local path');
+    fireEvent.change(path, { target: { value: '/tmp/unsigned.agipkg' } });
+    fireEvent.click(screen.getByText('Preflight Inspect'));
+    expect(await screen.findByText('Unsigned package')).toBeInTheDocument();
+    expect(screen.getByText('Accept Risk & Install')).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/Accept development risk/));
+    expect(screen.getByText('Accept Risk & Install')).toBeEnabled();
+    fireEvent.change(path, { target: { value: '/tmp/signed.agipkg' } });
+    expect(screen.queryByTestId('custom-inspect-preview')).toBeNull();
+    expect(install).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Preflight Inspect'));
+    expect(await screen.findByText('Trusted publisher')).toBeInTheDocument();
+    expect(screen.getByText('trusted-42')).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Accept development risk/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }));
+    await waitFor(() => expect(install).toHaveBeenCalledWith({
+      spec: '/tmp/signed.agipkg',
+      expected_sha256: sampleInspection.package_sha256,
+      accept_risk: false,
+      allow_incompatible: false,
+      risk_reason: null,
+    }));
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('blocks installation when the host omits a required approval digest', async () => {
+    vi.spyOn(hostApiClient, 'inspectPlugin').mockResolvedValue({
+      ...sampleInspection, trusted: true, signer_key_id: 'known-key', package_sha256: null,
+    });
+    const install = vi.spyOn(hostApiClient, 'installPlugin');
+    render(<PluginsPanel />);
+    fireEvent.click(await screen.findByText('Custom Install'));
+    fireEvent.change(screen.getByLabelText('Custom plugin spec or local path'), {
+      target: { value: '/tmp/signed.agipkg' },
+    });
+    fireEvent.click(screen.getByText('Preflight Inspect'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('inspection digest');
+    expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled();
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  it('keeps development exceptions unavailable on cloud and preserves unsigned builtin installs', async () => {
+    vi.mocked(hostApiClient.getPluginDiagnostics).mockResolvedValue({ ...sampleDiag, profile: 'cloud' });
+    vi.spyOn(hostApiClient, 'inspectPlugin')
+      .mockResolvedValueOnce({ ...sampleInspection, trusted: true, signer_key_id: null })
+      .mockResolvedValueOnce({ ...sampleInspection, package_sha256: null, requires_publisher_trust: false });
+    const install = vi.spyOn(hostApiClient, 'installPlugin').mockResolvedValue(sampleOverview.tasks[0]!);
+    render(<PluginsPanel />);
+    fireEvent.click(await screen.findByText('Custom Install'));
+    const path = screen.getByLabelText('Custom plugin spec or local path');
+    fireEvent.change(path, { target: { value: '/tmp/unsigned.agipkg' } });
+    fireEvent.click(screen.getByText('Preflight Inspect'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('requires a trusted publisher');
+    expect(screen.queryByText('Trusted publisher')).toBeNull();
+    expect(screen.queryByLabelText(/Accept development risk/)).toBeNull();
+    expect(screen.getByText('Accept Risk & Install')).toBeDisabled();
+    fireEvent.change(path, { target: { value: 'builtin' } });
+    fireEvent.click(screen.getByText('Preflight Inspect'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install' }));
+    await waitFor(() => expect(install).toHaveBeenCalledWith({
+      spec: 'builtin', accept_risk: false, allow_incompatible: false, risk_reason: null,
+    }));
+  });
+
   it('supports zero-privilege toggle, cascade disable, permission grants editing, preflight inspect, and diagnostics', async () => {
     const onAssemblyChanged = vi.fn().mockResolvedValue(undefined);
-    const toggleSpy = vi.spyOn(apiClient, 'togglePlugin').mockResolvedValue({
+    const toggleSpy = vi.spyOn(hostApiClient, 'togglePlugin').mockResolvedValue({
       plugin_id: 'agistack.llm-router',
       enabled: false,
       state: 'disposed',
@@ -327,55 +466,12 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
       needs_reload: true,
       affected_plugins: ['agistack.agent-runtime', 'agistack.llm-router'],
     });
-    const permsSpy = vi.spyOn(apiClient, 'updatePluginPermissions').mockResolvedValue({
+    const permsSpy = vi.spyOn(hostApiClient, 'updatePluginPermissions').mockResolvedValue({
       plugin_id: 'agistack-plugin-json-tools',
       granted_permissions: ['tools.register'],
       reloaded: true,
     });
-    const inspectSpy = vi.spyOn(apiClient, 'inspectPlugin').mockResolvedValue({
-      id: 'local-demo',
-      name: 'Local Demo',
-      version: '0.1.0',
-      description: 'Local custom package',
-      kind: 'wasm_js',
-      author: 'dev',
-      category: 'tools',
-      engine_range: '^0.2.0',
-      platforms: ['linux'],
-      provides: [],
-      dependencies: [],
-      permissions_required: ['tools.register'],
-      declared_permissions: [],
-      declared_tools: ['demo_tool'],
-      declared_routes: [
-        {
-          method: 'GET',
-          path: '/ping',
-          auth: 'public',
-          permission: null,
-          description: 'Health ping',
-        },
-      ],
-      declared_ui_views: [],
-      declared_ui_slots: [],
-      has_skills: true,
-      has_workflows: false,
-      has_rules: false,
-      has_ui_assets: true,
-      entries_valid: true,
-      entry_error: null,
-      compatibility: {
-        state: 'compatible',
-        host_api_version: '0.2.0',
-        required_engine: '^0.2.0',
-        current_platform: 'linux',
-        reason: null,
-      },
-      installed: false,
-      installed_version: null,
-      readme_markdown: '# Demo',
-      config_schema: null,
-    } satisfies PluginInspectDto);
+    const inspectSpy = vi.spyOn(hostApiClient, 'inspectPlugin').mockResolvedValue(sampleInspection);
 
     render(<PluginsPanel onAssemblyChanged={onAssemblyChanged} />);
     await waitFor(() => {
@@ -384,6 +480,10 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
 
     // Installed tab: native_module has zero privilege lock and supports cascade disable
     fireEvent.click(screen.getByText('Installed (2)'));
+    fireEvent.click(screen.getByText('Compiled WASM (1)'));
+    expect(screen.queryByTestId('toggle-plugin-agistack.llm-router')).toBeNull();
+    expect(screen.getByTestId('toggle-plugin-agistack-plugin-json-tools')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('All (2)'));
     const llmDisableBtn = screen.getByTestId('toggle-plugin-agistack.llm-router');
     expect(llmDisableBtn).not.toBeDisabled();
     fireEvent.click(screen.getByTestId('cascade-disable-agistack.llm-router'));

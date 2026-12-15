@@ -1,0 +1,194 @@
+import type React from 'react';
+import type {
+  EventStreamFrameDto,
+  PrincipalDto,
+  UiAssemblySettingsSectionDto,
+} from '@agistack/plugin-contracts';
+
+export interface PluginScope {
+  readonly sessionId: string | null;
+  readonly workspaceRevision?: number;
+  /** Local invalidation stamp, including provider reloads without a server revision. */
+  readonly workspaceGeneration?: number;
+  /** Invalidate the capabilities panel when optional providers are enabled or revoked. */
+  readonly capabilityGeneration?: number;
+  readonly folderCount: number;
+  readonly locale: string;
+  /** Only projections owned by the current plugin, keyed by local projection ID. */
+  readonly projections: Readonly<Record<string, unknown>>;
+}
+
+/** Children are private to this mounted component and disappear with it. */
+export interface PluginChildSlots {
+  defineSlot(name: string, mode: 'single' | 'list' | 'keyed' | 'chain' | 'hoc'): () => void;
+  register<P>(name: string, contribution: {
+    id: string;
+    order?: number;
+    matchKey?: string;
+    render: (props: P, next?: (props?: P) => React.ReactNode, children?: React.ReactNode) => React.ReactNode;
+  }): () => void;
+}
+
+export interface PluginSlotProps<P = Record<string, unknown>> {
+  inject: (setup: (slots: PluginChildSlots) => void | (() => void)) => () => void;
+  outlet: <T>(name: string, props: T, matchKey?: string) => React.ReactNode;
+  sdk: PluginUiSdk;
+  props: P;
+  scope: 'root' | 'session' | 'session_maybe';
+  sessionId: string | null;
+  config: unknown;
+  next?: (props?: P) => React.ReactNode;
+  children?: React.ReactNode;
+}
+
+/**
+ * Strictly scoped Host SDK passed into every frontend plugin view (both
+ * `client_module` React views and `sandbox_iframe` postMessage bridges).
+ *
+ * Plugins NEVER access raw Host credentials or call arbitrary unowned endpoints;
+ * all HTTP traffic is strictly scoped to `/api/v1/p/{pluginId}/*`, all settings
+ * are scoped to `/api/v1/plugins/{pluginId}/config`, and cross-plugin IPC flows
+ * strictly through the Host Event Bus.
+ */
+export interface PluginUiSdk {
+  readonly pluginId: string;
+  readonly routes: {
+    stream: <T = unknown>(relativePath: string, body: unknown, options?: { signal?: AbortSignal }) => AsyncIterable<T>;
+    url: (relativePath: string) => string;
+    wsUrl?: (relativePath: string) => string;
+    fetch: <T = unknown>(relativePath: string, init?: RequestInit) => Promise<T>;
+  };
+  readonly scope: {
+    getSnapshot: () => PluginScope;
+    subscribe: (listener: () => void) => () => void;
+  };
+  readonly commands: {
+    available: (command: string) => boolean;
+    execute: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
+  };
+  readonly assets: {
+    url: (assetPath: string) => string;
+  };
+  readonly events: {
+    publish: (topic: string, payload: Record<string, unknown>) => Promise<{ delivered: number }>;
+    subscribe: (topic: string, listener: (event: EventStreamFrameDto) => void) => () => void;
+  };
+  readonly settings: {
+    get: () => Promise<Record<string, unknown>>;
+    update: (config: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  };
+  readonly ui: {
+    translate: (key: string, params?: Record<string, string | number>) => string;
+    Markdown: React.ComponentType<{text: string; onOpenFile?: (path: string, line?: number) => void}>;
+    navigate: (viewId: string) => void;
+    notify: (message: string) => void;
+  };
+  readonly auth: {
+    getPrincipal: () => PrincipalDto | null;
+  };
+}
+
+/**
+ * Generic low-frequency runtime status bridge passed by the Host shell to active
+ * `ClientPluginProvider` components. Contains zero business-domain concepts.
+ */
+export interface HostRuntimeBridgeApi {
+  readonly isViewActive?: () => boolean;
+  readonly onMenuCommand?: (callback: (command: string) => void) => () => void;
+  readonly setConnectionStatus: (connected: boolean) => void;
+  readonly setRuntimeError: (error: string | null) => void;
+  readonly setActiveScopeKey: (scopeKey: string | null) => void;
+  readonly notify: (message: string) => void;
+  readonly navigate: (viewId: string) => void;
+}
+
+export interface ClientPluginProviderProps {
+  readonly sdk: PluginUiSdk;
+  readonly hostRuntime: HostRuntimeBridgeApi;
+  readonly children: React.ReactNode;
+}
+
+export interface ClientPluginProviderEntry {
+  readonly pluginId: string;
+  readonly order: number;
+  readonly provider: React.ComponentType<ClientPluginProviderProps>;
+}
+
+/**
+ * Pure Host UI chrome context passed into assembled plugin views, sidebar
+ * widgets, and rightbar tabs. Contains strictly Host platform actions and
+ * zero business-plugin domain callbacks.
+ */
+export interface HostViewContext {
+  principal: PrincipalDto | null;
+  sidebarOpen: boolean;
+  rightbarOpen: boolean;
+  onToggleSidebar: () => void;
+  onToggleRightbar: () => void;
+  onOpenFile: (path: string, line?: number) => void;
+  onOpenChanges: (path?: string) => void;
+  onOpenSettings: (category?: string, target?: PluginSettingsTarget) => void;
+  onOpenCommandPalette: () => void;
+  onCloseView?: () => void;
+  onNavigateView: (viewId: string) => void;
+  onNotify: (message: string) => void;
+  onAssemblyChanged: () => Promise<void>;
+}
+
+export interface RightbarTabRegistration {
+  pluginId: string;
+  kind: string;
+  titleKey: string;
+  descriptionKey?: string;
+  icon: string;
+  order: number;
+  multiple?: boolean;
+  component: React.ComponentType<{
+    sdk: PluginUiSdk;
+    host: HostViewContext;
+    params?: Record<string, unknown>;
+    revision: number;
+  }>;
+}
+
+export interface ClientPluginViewProps {
+  sdk: PluginUiSdk;
+  host: HostViewContext;
+}
+
+export type ClientPluginViewComponent = React.ComponentType<ClientPluginViewProps>;
+
+export interface SidebarWidgetEntry {
+  pluginId: string;
+  id: string;
+  order: number;
+  component: ClientPluginViewComponent;
+}
+
+export interface PluginSettingsActionProps {
+  sdk: PluginUiSdk;
+  value: Record<string, unknown>;
+}
+
+export type PluginSettingsActionComponent = React.ComponentType<PluginSettingsActionProps>;
+
+/** A transient, untrusted navigation hint delivered only to the named settings view. */
+export interface PluginSettingsTarget {
+  viewId: string;
+  tab: string;
+  params?: Readonly<Record<string, string>>;
+}
+
+export interface PluginSettingsViewProps {
+  initialTarget?: PluginSettingsTarget;
+  onClose?: () => void;
+  registerCloseGuard?: (guard: () => boolean) => () => void;
+  sdk: PluginUiSdk;
+  section: UiAssemblySettingsSectionDto;
+  onSave: (pluginId: string, nextValue: Record<string, unknown>) => Promise<void>;
+  onRefreshAssembly: () => Promise<void>;
+}
+
+export type HeaderActionComponent = React.ComponentType<{ sdk: PluginUiSdk; open: () => void }>;
+
+export type PluginSettingsViewComponent = React.ComponentType<PluginSettingsViewProps>;

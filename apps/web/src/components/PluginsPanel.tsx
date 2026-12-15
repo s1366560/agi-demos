@@ -8,8 +8,9 @@ import {
   PluginDiagnosticsTab,
   PluginTasksTab,
 } from '@/components/PluginOpsTabs';
-import { syncPluginUiSlots } from '@/plugins/clientPluginHost';
-import { apiClient } from '@/services/apiClient';
+import { syncPluginUiSlots } from '@/host/syncPluginUiSlots';
+import { useI18n } from '@/i18n/localeRuntime';
+import { hostApiClient } from '@/services/hostApiClient';
 import { SlotHost, useSlotRegistry } from '@/slots/SlotRegistry';
 
 import type { CompatibilityExemptionDto } from '@/generated/CompatibilityExemptionDto';
@@ -17,6 +18,7 @@ import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
 import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
+import type { PluginInstallRequestDto } from '@/generated/PluginInstallRequestDto';
 import type { PluginLogEntryDto } from '@/generated/PluginLogEntryDto';
 import type { PluginOverviewDto } from '@/generated/PluginOverviewDto';
 
@@ -29,6 +31,7 @@ export function PluginsPanel({
   onOpenPlugins?: (targetView?: string) => void;
   onAssemblyChanged?: () => Promise<void>;
 }): React.JSX.Element {
+  const { t } = useI18n();
   const registry = useSlotRegistry();
   const [subTab, setSubTab] = useState<PluginSubTab>('market');
   const [overview, setOverview] = useState<PluginOverviewDto | null>(null);
@@ -47,7 +50,7 @@ export function PluginsPanel({
 
   const loadMarket = useCallback(
     async (q = query, cat = category, s = sort) => {
-      const res = await apiClient.searchPluginMarket({
+      const res = await hostApiClient.searchPluginMarket({
         q: q.trim() || undefined,
         category: cat === 'all' ? undefined : cat,
         sort: s,
@@ -62,16 +65,16 @@ export function PluginsPanel({
     try {
       setError(null);
       const [ov, mkt, idxs, ex, lg, diag] = await Promise.all([
-        apiClient.getPluginsOverview(),
-        apiClient.searchPluginMarket({
+        hostApiClient.getPluginsOverview(),
+        hostApiClient.searchPluginMarket({
           q: query.trim() || undefined,
           category: category === 'all' ? undefined : category,
           sort,
         }),
-        apiClient.listMarketIndexes().catch(() => [] as MarketIndexConfigDto[]),
-        apiClient.listPluginExemptions().catch(() => [] as CompatibilityExemptionDto[]),
-        apiClient.listPluginLogs({ limit: 80 }).catch(() => [] as PluginLogEntryDto[]),
-        apiClient.getPluginDiagnostics().catch(() => null),
+        hostApiClient.listMarketIndexes().catch(() => [] as MarketIndexConfigDto[]),
+        hostApiClient.listPluginExemptions().catch(() => [] as CompatibilityExemptionDto[]),
+        hostApiClient.listPluginLogs({ limit: 80 }).catch(() => [] as PluginLogEntryDto[]),
+        hostApiClient.getPluginDiagnostics().catch(() => null),
       ]);
       setOverview(ov);
       setMarket(mkt);
@@ -79,13 +82,14 @@ export function PluginsPanel({
       setExemptions(ex);
       setLogs(lg);
       setDiagnostics(diag);
-      syncPluginUiSlots(registry, ov.active_ui_slots, onOpenPlugins);
+      // An embedded panel can finish after the host's richer assembly has loaded.
+      if (!onAssemblyChanged) syncPluginUiSlots(registry, ov.active_ui_slots, onOpenPlugins);
     } catch (err) {
       setError(String(err));
     } finally {
       setLoading(false);
     }
-  }, [category, onOpenPlugins, query, registry, sort]);
+  }, [category, onAssemblyChanged, onOpenPlugins, query, registry, sort]);
 
   useEffect(() => {
     void loadAll();
@@ -103,20 +107,10 @@ export function PluginsPanel({
     return () => clearInterval(timer);
   }, [hasRunningTask, loadAll, onAssemblyChanged]);
 
-  const handleInstall = async (
-    spec: string,
-    allowIncompatible = false,
-    acceptRisk = false,
-    reason?: string,
-  ): Promise<void> => {
+  const handleInstall = async (request: PluginInstallRequestDto): Promise<void> => {
     try {
       setError(null);
-      const task = await apiClient.installPlugin({
-        spec,
-        allow_incompatible: allowIncompatible,
-        accept_risk: allowIncompatible ? true : acceptRisk,
-        risk_reason: reason ?? null,
-      });
+      const task = await hostApiClient.installPlugin(request);
       setNotice(`Queued install task ${task.id} for ${task.plugin_id}`);
       setSubTab('tasks');
       await loadAll();
@@ -133,7 +127,7 @@ export function PluginsPanel({
   ): Promise<void> => {
     try {
       setError(null);
-      const res = await apiClient.togglePlugin(pluginId, { enabled, cascade });
+      const res = await hostApiClient.togglePlugin(pluginId, { enabled, cascade });
       setNotice(
         `Plugin '${res.plugin_id}' ${res.enabled ? 'enabled' : 'disabled'} live (${res.affected_plugins.length} affected, ${res.needs_restart ? 'restart required' : 'zero restart'}).`,
       );
@@ -145,13 +139,13 @@ export function PluginsPanel({
   };
 
   const handleSaveConfig = async (
-    pluginId: string,
-    config: Record<string, unknown>,
-  ): Promise<void> => {
-    const res = await apiClient.updatePluginConfig(pluginId, { config });
-    setNotice(`Saved configuration for '${res.plugin_id}' (rev ${res.revision}).`);
-    await loadAll();
-    await onAssemblyChanged?.();
+    pluginId: string, config: Record<string, unknown>, expectedRevision?: number,
+  ) => {
+    const res = await hostApiClient.updatePluginConfig(pluginId, { config, expected_revision: expectedRevision });
+    setNotice(`${res.plugin_id} · ${t(res.applied === false ? 'settings.pending' : 'common.saved')} · ${res.revision}`);
+    void loadAll();
+    void onAssemblyChanged?.().catch(() => setError(t('settings.refreshFailed')));
+    return res;
   };
 
   const handleUpdatePermissions = async (
@@ -160,7 +154,7 @@ export function PluginsPanel({
   ): Promise<void> => {
     try {
       setError(null);
-      const res = await apiClient.updatePluginPermissions(pluginId, {
+      const res = await hostApiClient.updatePluginPermissions(pluginId, {
         granted_permissions: grantedPermissions,
       });
       setNotice(
@@ -176,7 +170,7 @@ export function PluginsPanel({
   const handleUpdate = async (pluginId: string): Promise<void> => {
     try {
       setError(null);
-      const task = await apiClient.updatePlugin(pluginId);
+      const task = await hostApiClient.updatePlugin(pluginId);
       setNotice(`Queued update task ${task.id} for ${pluginId}`);
       setSubTab('tasks');
       await loadAll();
@@ -189,7 +183,7 @@ export function PluginsPanel({
   const handleUninstall = async (pluginId: string): Promise<void> => {
     try {
       setError(null);
-      const task = await apiClient.uninstallPlugin(pluginId);
+      const task = await hostApiClient.uninstallPlugin(pluginId);
       setNotice(`Queued uninstall task ${task.id} for ${pluginId}`);
       setSubTab('tasks');
       await loadAll();
@@ -202,7 +196,7 @@ export function PluginsPanel({
   const handleInspect = async (spec: string): Promise<PluginInspectDto | null> => {
     try {
       setError(null);
-      return await apiClient.inspectPlugin({ spec });
+      return await hostApiClient.inspectPlugin({ spec });
     } catch (err) {
       setError(String(err));
       return null;
@@ -284,9 +278,8 @@ export function PluginsPanel({
           onCategoryChange={setCategory}
           onSortChange={setSort}
           onSearch={() => void loadMarket()}
-          onInstall={(spec, allowIncompat) =>
-            handleInstall(spec, allowIncompat, Boolean(allowIncompat))
-          }
+          profile={diagnostics?.profile}
+          onInstall={handleInstall}
           onUpdate={handleUpdate}
           onInspect={handleInspect}
         />
@@ -307,9 +300,8 @@ export function PluginsPanel({
       {subTab === 'custom' && (
         <PluginCustomInstallTab
           onInspect={handleInspect}
-          onInstall={(spec, allowIncompat, acceptRisk, reason) =>
-            handleInstall(spec, allowIncompat, acceptRisk, reason)
-          }
+          profile={diagnostics?.profile}
+          onInstall={handleInstall}
         />
       )}
 
@@ -318,7 +310,7 @@ export function PluginsPanel({
           tasks={overview?.tasks ?? []}
           pendingRestarts={overview?.pending_restarts ?? []}
           onCancelTask={async (taskId) => {
-            await apiClient.cancelPluginTask(taskId);
+            await hostApiClient.cancelPluginTask(taskId);
             await loadAll();
           }}
         />
@@ -331,16 +323,16 @@ export function PluginsPanel({
           logs={logs}
           diagnostics={diagnostics}
           onSaveIndexes={async (next) => {
-            const saved = await apiClient.replaceMarketIndexes(next);
+            const saved = await hostApiClient.replaceMarketIndexes(next);
             setIndexes(saved);
             await loadMarket();
           }}
           onRevokeExemption={async (pluginId) => {
-            await apiClient.revokePluginExemption(pluginId);
+            await hostApiClient.revokePluginExemption(pluginId);
             await loadAll();
           }}
           onClearLogs={async () => {
-            await apiClient.clearPluginLogs();
+            await hostApiClient.clearPluginLogs();
             setLogs([]);
           }}
         />

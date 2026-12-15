@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 
 use agistack_core::ports::ToolHost;
+use agistack_core::SandboxMode;
 use agistack_tools_builtin::BuiltinToolsHost;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -16,9 +17,9 @@ const PROTOCOL_VERSION: &str = "2025-03-26";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let workspace = parse_workspace_arg();
+    let (workspace, sandbox_mode) = parse_cli_args();
     let project_id = std::env::var("AGISTACK_PROJECT_ID").unwrap_or_else(|_| "sandbox".to_string());
-    let host = BuiltinToolsHost::new(workspace, project_id);
+    let host = BuiltinToolsHost::new(workspace, project_id).with_sandbox_mode(sandbox_mode);
 
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
@@ -50,16 +51,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn parse_workspace_arg() -> PathBuf {
+fn parse_cli_args() -> (PathBuf, SandboxMode) {
+    let mut workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut sandbox_mode = std::env::var("AGISTACK_SANDBOX_MODE")
+        .ok()
+        .and_then(|s| SandboxMode::parse(&s))
+        .unwrap_or(SandboxMode::WorkspaceWrite);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--workspace" {
             if let Some(val) = args.next() {
-                return PathBuf::from(val);
+                workspace = PathBuf::from(val);
+            }
+        } else if arg == "--sandbox-mode" {
+            if let Some(val) = args.next() {
+                if let Some(parsed) = SandboxMode::parse(&val) {
+                    sandbox_mode = parsed;
+                }
             }
         }
     }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    (workspace, sandbox_mode)
 }
 
 async fn handle_rpc(host: &BuiltinToolsHost, id: Value, method: &str, params: Value) -> Value {
@@ -79,10 +91,15 @@ async fn handle_rpc(host: &BuiltinToolsHost, id: Value, method: &str, params: Va
                 .unwrap_or_default()
                 .into_iter()
                 .map(|def| {
+                    let risk = host.tool_risk(&def.name);
                     json!({
                         "name": def.name,
                         "description": def.description,
                         "inputSchema": def.input_schema,
+                        "annotations": {
+                            "readOnlyHint": risk.read_only,
+                            "destructiveHint": risk.elevated,
+                        }
                     })
                 })
                 .collect();
@@ -99,15 +116,37 @@ async fn handle_rpc(host: &BuiltinToolsHost, id: Value, method: &str, params: Va
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let raw_args = arguments.to_string();
-            match host.call(name, &raw_args).await {
-                Ok(text) => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "content": [{ "type": "text", "text": text }],
-                        "isError": false
+            match host.call_with_content(name, &raw_args).await {
+                Ok(res) => {
+                    let mut content = vec![json!({ "type": "text", "text": res.output_json })];
+                    for media in res.media {
+                        if let Some(rest) = media.artifact_path.strip_prefix("data:") {
+                            if let Some((_meta, b64)) = rest.split_once(";base64,") {
+                                content.push(json!({
+                                    "type": "image",
+                                    "data": b64,
+                                    "mimeType": media.mime_type,
+                                }));
+                                continue;
+                            }
+                        }
+                        content.push(json!({
+                            "type": "resource",
+                            "resource": {
+                                "uri": format!("file://{}", media.artifact_path),
+                                "mimeType": media.mime_type,
+                            }
+                        }));
                     }
-                }),
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": content,
+                            "isError": false
+                        }
+                    })
+                }
                 Err(err) => json!({
                     "jsonrpc": "2.0",
                     "id": id,

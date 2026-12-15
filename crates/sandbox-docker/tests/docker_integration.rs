@@ -42,7 +42,17 @@ async fn walk_lifecycle(
 ) -> (Vec<ContainerState>, bool, Vec<String>) {
     let spec = ContainerSpec {
         image: TEST_IMAGE.to_string(),
-        cmd: None, // default redis-server stays running
+        // Redis's default entrypoint calls gosu, which requires SETUID and
+        // SETGID. Keep all capabilities dropped and run a socket-only fixture.
+        cmd: Some(vec![
+            "/usr/local/bin/redis-server".into(),
+            "--port".into(),
+            "0".into(),
+            "--unixsocket".into(),
+            "/tmp/agistack-test.sock".into(),
+            "--save".into(),
+            String::new(),
+        ]),
         env: vec![],
         labels: vec![("agistack.test".to_string(), label_val.to_string())],
         ports: vec![],
@@ -326,9 +336,11 @@ async fn docker_applies_shm_and_preserves_labeled_named_volume() {
         .expect("inspect created container");
     let host_config = inspected.host_config.expect("host config");
     assert_eq!(host_config.shm_size, Some(1_073_741_824));
+    assert_eq!(host_config.cap_drop, Some(vec!["ALL".to_string()]));
     assert_eq!(
         host_config.security_opt,
         Some(vec![
+            "no-new-privileges:true".to_string(),
             "seccomp={\"defaultAction\":\"SCMP_ACT_ALLOW\"}".to_string()
         ])
     );

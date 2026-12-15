@@ -1,0 +1,279 @@
+//! Derive the workspace portion of a definition on the trusted side. The
+//! resulting grant lists remain the execution snapshot used by v1 workers.
+use super::*;
+mod once;
+
+fn mcp(name: &str) -> bool {
+    name.starts_with("mcp__")
+}
+
+fn derive_workspace(b: &mut BotDefinition) -> Result<()> {
+    let Some(mode) = b.approval_mode else {
+        // A v1 definition can grant any subset, including no tools at all.
+        return Ok(());
+    };
+    b.tools.retain(|s| mcp(s));
+    b.preapproved.retain(|s| mcp(s));
+    if b.workspace.is_empty() {
+        if mode == BotApprovalMode::Auto {
+            return Err("Select a workspace before enabling automatic execution".into());
+        }
+        return Ok(());
+    }
+    for &name in WORKSPACE_TOOLS {
+        if is_workspace_read(name) {
+            b.tools.push(name.into());
+        } else if mode != BotApprovalMode::ReadOnly {
+            b.tools.push(name.into());
+            if mode == BotApprovalMode::Auto {
+                b.preapproved.push(name.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn prepare(b: &mut BotDefinition, old: Option<&BotDefinition>, confirm_auto: bool) -> Result<()> {
+    let moved = old.is_some_and(|previous| previous.workspace != b.workspace);
+    if moved && b.approval_mode == Some(BotApprovalMode::Auto) && !confirm_auto {
+        return Err("Confirm automatic execution for the new workspace".into());
+    }
+    if moved {
+        // Older clients may send the previous grant list along with a new root.
+        b.preapproved.retain(|s| mcp(s));
+        if b.workspace.is_empty() {
+            b.tools.retain(|s| mcp(s));
+        }
+    }
+    derive_workspace(b)?;
+    if moved || b.workspace.is_empty() || !b.tools.iter().any(|name| name == "bash") {
+        b.allow_network = false;
+    }
+    for grant in b.acp_grants.iter_mut().flatten() {
+        if moved
+            || b.workspace.is_empty()
+            || (grant.workspace == "changes" && b.approval_mode == Some(BotApprovalMode::ReadOnly))
+        {
+            grant.workspace = "none".into();
+        }
+    }
+    if b.preapproved.iter().any(|t| !b.tools.contains(t)) {
+        return Err("preapproval outside grants".into());
+    }
+    Ok(())
+}
+
+impl Runtime {
+    pub(super) async fn prepare_grants(
+        &self,
+        caller: &Caller,
+        b: &mut BotDefinition,
+        supplied: Option<BTreeMap<String, String>>,
+        confirm_auto: bool,
+    ) -> Result<BTreeMap<String, String>> {
+        // No catalog request holds a journal transaction. define_checked
+        // rechecks this revision in its conditional commit.
+        let (old, pinned) = if b.id.is_empty() {
+            (None, BTreeMap::new())
+        } else {
+            let mut account = self.store.read(&caller.owner).await?;
+            let previous = account.bots.remove(&b.id).ok_or("unknown bot")?;
+            if b.version != previous.version {
+                return Err("version conflict".into());
+            }
+            (
+                Some(previous),
+                account.approvals.remove(&b.id).unwrap_or_default(),
+            )
+        };
+        prepare(b, old.as_ref(), confirm_auto)?;
+        let active = !b.disabled && !b.archived;
+        let absolute = std::path::Path::new(&b.workspace).is_absolute();
+        let new_root =
+            !b.workspace.is_empty() && old.as_ref().is_none_or(|v| v.workspace != b.workspace);
+        // A draft may have been saved while disabled. On enable, verify any
+        // missing workspace binding. Never silently replace a stale binding.
+        let enabling = active && old.as_ref().is_some_and(|v| v.disabled || v.archived);
+        let needs_pin = |name: &String| {
+            if !active {
+                return false;
+            }
+            old.as_ref().is_none_or(|v| !v.preapproved.contains(name))
+                || (!mcp(name)
+                    && b.approval_mode == Some(BotApprovalMode::Auto)
+                    && (new_root || confirm_auto || enabling && !pinned.contains_key(name)))
+        };
+        // Only the live provider can authorize a system folder. Validate it
+        // even for legacy definitions, disabled drafts and supplied bindings.
+        let verify_root = if absolute {
+            new_root || enabling
+        } else {
+            active && new_root && b.approval_mode.is_some()
+        };
+        if !(verify_root || b.preapproved.iter().any(needs_pin)) {
+            return Ok(BTreeMap::new());
+        }
+        let bindings = if let Some(bindings) = supplied.filter(|_| !absolute) {
+            bindings
+        } else {
+            let catalog = self
+                .ports
+                .request(caller, "tools.catalog", json!({"workspace": b.workspace}))
+                .await?;
+            let root = catalog["root"].as_str().unwrap_or_default();
+            if (verify_root && root.is_empty()) || (absolute && root != b.workspace) {
+                return Err("Workspace unavailable or not authorized".into());
+            }
+            catalog["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| {
+                    Some((
+                        t["name"].as_str()?.to_owned(),
+                        t["binding"].as_str()?.to_owned(),
+                    ))
+                })
+                .collect()
+        };
+        let mut verified = BTreeMap::new();
+        for name in b.preapproved.iter().filter(|n| needs_pin(n)) {
+            let binding = bindings
+                .get(name)
+                .filter(|s| !s.is_empty())
+                .ok_or("Unavailable tool cannot receive preapproval")?;
+            verified.insert(name.clone(), binding.clone());
+        }
+        Ok(verified)
+    }
+}
+
+impl Account {
+    pub(super) fn new_job(
+        &self,
+        config: BotDefinition,
+        auth: Value,
+        conversation_id: String,
+        objective: String,
+    ) -> Job {
+        let mut job = Job::new(config, auth, conversation_id, objective);
+        self.pin_memories(&mut job);
+        if !job.config.preapproved.is_empty() {
+            job.approval_bindings = Some(
+                self.approvals
+                    .get(&job.config.id)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+        }
+        job
+    }
+}
+
+impl Job {
+    pub(super) fn permits_tool(&self, live: &BotDefinition, name: &str) -> bool {
+        if self.once_workspace {
+            return self.once_valid(live) && self.config.tools.iter().any(|n| n == name);
+        }
+        self.config.tools.iter().any(|n| n == name)
+            && live.tools.iter().any(|n| n == name)
+            && (name != "bash" || !self.config.allow_network || live.allow_network)
+            && (mcp(name)
+                || !self.config.workspace.is_empty() && self.config.workspace == live.workspace)
+    }
+
+    /// An expanded policy cannot grant an existing job new powers, or consume
+    /// its pending approval. Its original snapshot still gates the tool call.
+    pub(super) fn grants_still_valid(&self, live: &BotDefinition) -> bool {
+        if self.once_workspace {
+            return self.once_valid(live);
+        }
+        if self.acp_selection.is_some() && self.config.version != live.version {
+            return false;
+        }
+        let original = &self.config;
+        if self.task.target.starts_with("acp:") {
+            let previous = original
+                .acp_grants
+                .iter()
+                .flatten()
+                .find(|g| g.target == self.task.target);
+            let current = live
+                .acp_grants
+                .iter()
+                .flatten()
+                .find(|g| g.target == self.task.target);
+            if previous != current {
+                return false;
+            }
+        }
+        if let Phase::Tool(call) = &self.phase {
+            let name = call["tool"].as_str().unwrap_or_default();
+            // Re-check automatic mutations just before dispatch. An operation
+            // routed to manual approval already requires a separate user decision.
+            let automatic = call["automatic"].as_bool().unwrap_or_else(|| {
+                self.task.changes.is_none() && original.preapproved.iter().any(|n| n == name)
+            });
+            return self.permits_tool(live, name)
+                && (!automatic || live.preapproved.iter().any(|n| n == name));
+        }
+        !self.task.target.starts_with("acp:") || original.workspace == live.workspace
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot() -> (Account, Job) {
+        let mut acct = Account::default();
+        let mut cfg = BotDefinition {
+            id: "lead".into(),
+            token_budget: 64000,
+            workspace: ".".into(),
+            version: 1,
+            approval_mode: Some(BotApprovalMode::Auto),
+            ..Default::default()
+        };
+        derive_workspace(&mut cfg).unwrap();
+        acct.approvals
+            .insert("lead".into(), [("write".into(), "old".into())].into());
+        acct.bots.insert("lead".into(), cfg.clone());
+        let job = acct.new_job(cfg, Value::Null, "bot:lead".into(), "edit".into());
+        (acct, job)
+    }
+
+    fn write(acct: &mut Account, job: &mut Job, binding: &str) {
+        let intent = json!({"action":"tool", "tool":"write",
+            "arguments":{"path":"note","content":"new"}});
+        acct.decide(
+            job,
+            json!({"arguments": intent}),
+            &[json!({"name":"write", "binding":binding})],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn reduced_automation_while_planning_produces_a_usable_manual_approval() {
+        let (mut acct, mut job) = snapshot();
+        let active = acct.bots.get_mut("lead").unwrap();
+        active.approval_mode = Some(BotApprovalMode::AskBeforeAction);
+        active.preapproved.clear();
+        write(&mut acct, &mut job, "old");
+        assert_eq!(job.task.state, BotState::WaitingApproval);
+        assert!(job.grants_still_valid(&acct.bots["lead"]));
+    }
+
+    #[test]
+    fn renewing_a_binding_does_not_automate_an_older_request() {
+        let (mut acct, mut job) = snapshot();
+        acct.bots.get_mut("lead").unwrap().version += 1;
+        acct.approvals
+            .get_mut("lead")
+            .unwrap()
+            .insert("write".into(), "new".into());
+        write(&mut acct, &mut job, "new");
+        assert_eq!(job.task.state, BotState::WaitingApproval);
+    }
+}

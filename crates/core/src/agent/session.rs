@@ -231,6 +231,7 @@ impl SessionLog {
         ignorable: bool,
     ) -> CoreResult<SessionEventEnvelope> {
         let seq = self.next_seq();
+        let ignorable = ignorable || matches!(&payload, SessionEventPayload::PluginCustom { .. });
         let event = SessionEventEnvelope {
             seq,
             timestamp_ms,
@@ -246,26 +247,7 @@ impl SessionLog {
     }
 
     fn apply_event(&mut self, event: &SessionEventEnvelope) -> CoreResult<()> {
-        if matches!(
-            event.payload,
-            SessionEventPayload::Unknown { .. } | SessionEventPayload::FutureWire(_)
-        ) && !event.ignorable
-        {
-            return Err(CoreError::Storage(format!(
-                "unrecognized required event at seq {}",
-                event.seq
-            )));
-        }
-        if let Some(cited) = event
-            .source_event_seqs
-            .iter()
-            .find(|&&seq| seq >= event.seq)
-        {
-            return Err(CoreError::Storage(format!(
-                "source_event_seq {cited} must precede event seq {}",
-                event.seq
-            )));
-        }
+        event.validate_for_replay()?;
         if let SessionEventPayload::ImageOffload {
             target_seq,
             image_indexes,
@@ -407,6 +389,42 @@ impl SessionLog {
         })
     }
 
+    pub fn fold_request_context(&self) -> Option<RequestContext> {
+        self.events.iter().rev().find_map(|e| match &e.payload {
+            SessionEventPayload::RequestContext {
+                provider,
+                model,
+                context_window,
+            } => Some(RequestContext {
+                provider: provider.clone(),
+                model: model.clone(),
+                context_window: *context_window,
+            }),
+            _ => None,
+        })
+    }
+
+    /// Project the effective workspace root from the latest durable
+    /// `WorkspaceRootChanged` event in this session log, falling back to
+    /// `header_workspace_root` when no event has been recorded yet.
+    pub fn fold_workspace_root<'a>(
+        &'a self,
+        header_workspace_root: Option<&'a str>,
+    ) -> Option<&'a str> {
+        self.events
+            .iter()
+            .rev()
+            .find_map(|e| match &e.payload {
+                SessionEventPayload::WorkspaceRootChanged { workspace_root }
+                    if !workspace_root.trim().is_empty() =>
+                {
+                    Some(workspace_root.as_str())
+                }
+                _ => None,
+            })
+            .or_else(|| header_workspace_root.filter(|s| !s.trim().is_empty()))
+    }
+
     pub fn is_in_open_turn(&self) -> bool {
         turn_is_open(self.events.iter())
     }
@@ -466,8 +484,22 @@ fn turn_is_open<'a>(events: impl Iterator<Item = &'a SessionEventEnvelope>) -> b
     open
 }
 
+fn normalize_tenant(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_TENANT_ID
+    } else {
+        trimmed
+    }
+}
+
 #[async_trait]
 pub trait SessionPersistencePort: Send + Sync {
+    /// Storage-assigned logical project namespace for associated operation receipts.
+    fn session_project_id(&self) -> &str {
+        "default"
+    }
+
     /// Append a contiguous batch at the current tail, or persist none of it.
     /// Implementations must serialize conflicting writes within the same session.
     async fn append_events(
@@ -490,6 +522,29 @@ pub trait SessionPersistencePort: Send + Sync {
                     first.seq
                 )));
             }
+        }
+        self.append_events(session_id, events).await
+    }
+
+    /// Atomically verify that `session_id` exists and is owned by `expected_tenant`
+    /// before appending `events`. Fails closed on deleted or reassigned sessions
+    /// without ever fabricating a `'default'` header.
+    async fn append_events_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        events: &[SessionEventEnvelope],
+    ) -> CoreResult<()> {
+        let target = normalize_tenant(expected_tenant);
+        let Some(header) = self.read_header(session_id).await? else {
+            return Err(CoreError::Storage(format!(
+                "session '{session_id}' no longer exists"
+            )));
+        };
+        if normalize_tenant(&header.tenant_id) != target {
+            return Err(CoreError::Storage(format!(
+                "session '{session_id}' tenant ownership changed"
+            )));
         }
         self.append_events(session_id, events).await
     }
@@ -518,6 +573,17 @@ pub trait SessionPersistencePort: Send + Sync {
         Ok(())
     }
 
+    /// Atomically insert a session header only when `header.session_id` does not
+    /// already exist. Returns `Ok(true)` if inserted, or `Ok(false)` without
+    /// modifying the existing row.
+    async fn create_header_if_absent(&self, header: &SessionHeader) -> CoreResult<bool> {
+        if self.read_header(&header.session_id).await?.is_some() {
+            return Ok(false);
+        }
+        self.write_header(header).await?;
+        Ok(true)
+    }
+
     /// Perform an O(1) zero-copy segment fork when supported by the backend.
     /// Returns `Ok(true)` if the backend created the child session directly,
     /// or `Ok(false)` so callers fall back to generic event append.
@@ -531,6 +597,38 @@ pub trait SessionPersistencePort: Send + Sync {
         Ok(false)
     }
 
+    /// Atomically verify `parent_session_id` exists and is owned by
+    /// `expected_tenant` before creating `child_session_id` via zero-copy
+    /// segment sharing. Fails closed on deleted or cross-tenant reclaimed
+    /// parents with zero rows written.
+    async fn fork_session_zero_copy_for_tenant(
+        &self,
+        parent_session_id: &str,
+        expected_tenant: &str,
+        child_session_id: &str,
+        inherited_event_count: u64,
+        now_ms: u64,
+    ) -> CoreResult<bool> {
+        let target = normalize_tenant(expected_tenant);
+        let Some(header) = self.read_header(parent_session_id).await? else {
+            return Err(CoreError::Storage(format!(
+                "session '{parent_session_id}' no longer exists"
+            )));
+        };
+        if normalize_tenant(&header.tenant_id) != target {
+            return Err(CoreError::Storage(format!(
+                "session '{parent_session_id}' tenant ownership changed"
+            )));
+        }
+        self.fork_session_zero_copy(
+            parent_session_id,
+            child_session_id,
+            inherited_event_count,
+            now_ms,
+        )
+        .await
+    }
+
     async fn list_session_ids(&self) -> CoreResult<Vec<String>>;
 
     /// Optional full-text search across sessions returning `(session_id, seq, snippet)`.
@@ -540,6 +638,31 @@ pub trait SessionPersistencePort: Send + Sync {
         _limit: usize,
     ) -> CoreResult<Vec<(String, u64, String)>> {
         Ok(Vec::new())
+    }
+
+    /// Full-text search restricted to sessions owned by `tenant_id`.
+    async fn search_sessions_for_tenant(
+        &self,
+        query: &str,
+        tenant_id: &str,
+        limit: usize,
+    ) -> CoreResult<Vec<(String, u64, String)>> {
+        let target_tenant = normalize_tenant(tenant_id);
+        let hits = self
+            .search_sessions(query, limit.saturating_mul(4).max(limit))
+            .await?;
+        let mut out = Vec::with_capacity(limit);
+        for (sid, seq, snippet) in hits {
+            if let Some(h) = self.read_header(&sid).await? {
+                if normalize_tenant(&h.tenant_id) == target_tenant {
+                    out.push((sid, seq, snippet));
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Rename a session's display title in its persisted header.
@@ -552,6 +675,24 @@ pub trait SessionPersistencePort: Send + Sync {
         Ok(false)
     }
 
+    /// Atomically rename `session_id` only when currently owned by `expected_tenant`.
+    async fn rename_session_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        title: &str,
+        now_ms: u64,
+    ) -> CoreResult<bool> {
+        let target = normalize_tenant(expected_tenant);
+        let Some(header) = self.read_header(session_id).await? else {
+            return Ok(false);
+        };
+        if normalize_tenant(&header.tenant_id) != target {
+            return Ok(false);
+        }
+        self.rename_session(session_id, title, now_ms).await
+    }
+
     /// Update mutable session metadata (`title`, `workspace_root`, `pinned`, `archived`).
     async fn update_session_meta(
         &self,
@@ -562,9 +703,44 @@ pub trait SessionPersistencePort: Send + Sync {
         Ok(false)
     }
 
+    /// Atomically update mutable metadata on `session_id` only when currently
+    /// owned by `expected_tenant`. Never resurrects a deleted session header.
+    async fn update_session_meta_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        update: &SessionMetaUpdate,
+        now_ms: u64,
+    ) -> CoreResult<bool> {
+        let target = normalize_tenant(expected_tenant);
+        let Some(header) = self.read_header(session_id).await? else {
+            return Ok(false);
+        };
+        if normalize_tenant(&header.tenant_id) != target {
+            return Ok(false);
+        }
+        self.update_session_meta(session_id, update, now_ms).await
+    }
+
     /// Delete a session and its associated metadata/index rows.
     async fn delete_session(&self, _session_id: &str) -> CoreResult<bool> {
         Ok(false)
+    }
+
+    /// Atomically delete `session_id` only when currently owned by `expected_tenant`.
+    async fn delete_session_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+    ) -> CoreResult<bool> {
+        let target = normalize_tenant(expected_tenant);
+        let Some(header) = self.read_header(session_id).await? else {
+            return Ok(false);
+        };
+        if normalize_tenant(&header.tenant_id) != target {
+            return Ok(false);
+        }
+        self.delete_session(session_id).await
     }
 
     /// Return ordered session headers (falls back to `list_session_ids` + `read_header`).
@@ -576,7 +752,9 @@ pub trait SessionPersistencePort: Send + Sync {
                 out.push(h);
             } else {
                 out.push(SessionHeader {
+                    visibility: Default::default(),
                     session_id: id,
+                    tenant_id: DEFAULT_TENANT_ID.to_string(),
                     format_version: 3,
                     parent_session_id: None,
                     inherited_event_count: 0,
@@ -595,293 +773,4 @@ pub trait SessionPersistencePort: Send + Sync {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn text(s: &str) -> Vec<ContentBlock> {
-        vec![ContentBlock::Text { text: s.into() }]
-    }
-
-    #[test]
-    fn surface_append_replace_and_transcript_preserve_history() {
-        let mut log = SessionLog::new("s-1");
-        let e0 = log
-            .append(
-                SessionEventPayload::TurnStart { turn: 1 },
-                1,
-                None,
-                vec![],
-                "g1",
-                false,
-            )
-            .unwrap();
-        let e1 = log
-            .append(
-                SessionEventPayload::UserMessage {
-                    message_id: "m1".into(),
-                    content: text("hello"),
-                    source: MessageSource::User,
-                },
-                2,
-                Some(SurfaceOp::Append),
-                vec![],
-                "g1",
-                false,
-            )
-            .unwrap();
-        let e2 = log
-            .append(
-                SessionEventPayload::AssistantMessage {
-                    turn: 1,
-                    step: 1,
-                    content: text("hi there"),
-                    tool_calls: vec![],
-                    stream: vec![CompactStreamFrame::TextDelta {
-                        text: "hi there".into(),
-                    }],
-                    usage: Some(TokenUsage {
-                        prompt_tokens: 10,
-                        completion_tokens: 5,
-                        cached_tokens: 0,
-                        cache_write_tokens: 0,
-                    }),
-                    interrupted: false,
-                },
-                3,
-                Some(SurfaceOp::Append),
-                vec![],
-                "g1",
-                false,
-            )
-            .unwrap();
-        log.append(
-            SessionEventPayload::TurnEnd {
-                turn: 1,
-                reason: TurnEndReason::Completed,
-            },
-            4,
-            None,
-            vec![],
-            "g1",
-            false,
-        )
-        .unwrap();
-
-        assert_eq!(e0.seq, 0);
-        assert_eq!(log.derive_messages().len(), 2);
-
-        // Replace e1..=e2 with compaction summary while transcript retains original appends.
-        log.append(
-            SessionEventPayload::UserMessage {
-                message_id: "cmp-1".into(),
-                content: text("summary"),
-                source: MessageSource::CompactionCheckpoint {
-                    compaction_id: "c1".into(),
-                },
-            },
-            5,
-            Some(SurfaceOp::Replace {
-                start_seq: e1.seq,
-                end_seq: e2.seq,
-                shadowed_seqs: vec![e1.seq, e2.seq],
-            }),
-            vec![e1.seq, e2.seq],
-            "g1",
-            false,
-        )
-        .unwrap();
-
-        let derived = log.derive_messages();
-        assert_eq!(derived.len(), 1);
-        assert_eq!(derived[0].content, text("summary"));
-        assert_eq!(log.transcript_events().len(), 2);
-        assert_eq!(log.surface().replace_generation(), 1);
-
-        // Verify replay from serialized events, not the live projection cache.
-        let persisted = serde_json::to_vec(log.events()).unwrap();
-        let events = serde_json::from_slice(&persisted).unwrap();
-        let mut restored = SessionLog::from_events("restored", events, 0).unwrap();
-        assert_eq!(restored.derive_messages(), derived);
-        assert_eq!(restored.transcript_events(), log.transcript_events());
-        assert_eq!(restored.surface(), log.surface());
-    }
-
-    #[test]
-    fn shared_session_append_replay_fixture() {
-        use serde_json::{json, Value};
-
-        #[derive(serde::Deserialize)]
-        struct Row {
-            event_id: String,
-            event_time_us: u64,
-            event_counter: u64,
-            rust_seq: u64,
-            rust_payload: SessionEventPayload,
-            surface_op: SurfaceOp,
-        }
-
-        #[derive(serde::Deserialize)]
-        struct Fixture {
-            events: Vec<Row>,
-            expected_messages: Vec<Value>,
-            resume_after_event_id: String,
-        }
-
-        let mut fixture: Fixture =
-            serde_json::from_str(include_str!("session_append_replay_v1.json")).unwrap();
-        fixture
-            .events
-            .sort_by_key(|row| (row.event_time_us, row.event_counter));
-        let mut resume_after = None;
-        let mut events = Vec::new();
-        for (position, row) in fixture.events.into_iter().enumerate() {
-            assert_eq!(position as u64, row.rust_seq);
-            if row.event_id == fixture.resume_after_event_id {
-                resume_after = Some(row.rust_seq);
-            }
-            events.push(SessionEventEnvelope {
-                seq: row.rust_seq,
-                timestamp_ms: row.event_time_us / 1000,
-                ignorable: false,
-                surface_op: Some(row.surface_op),
-                source_event_seqs: vec![],
-                generation_digest: "test-generation".into(),
-                payload: row.rust_payload,
-            });
-        }
-        let mut log = SessionLog::from_events("fixture", events, 0).unwrap();
-        let messages = log.derive_messages();
-        let normalized: Vec<_> =
-            messages
-                .iter()
-                .map(|message| {
-                    let content: String = message
-                        .content
-                        .iter()
-                        .map(|block| match block {
-                            ContentBlock::Text { text } => text.as_str(),
-                            _ => panic!("append-only parity fixture expects plain text"),
-                        })
-                        .collect();
-                    let mut normalized = json!({"role": message.role, "content": content});
-                    if let Some(id) = &message.call_id {
-                        normalized["tool_call_id"] = json!(id);
-                    }
-                    if !message.tool_calls.is_empty() {
-                        normalized["tool_calls"] =
-                            json!(message.tool_calls.iter().map(|call| json!({
-                        "id": call.call_id,
-                        "type": "function",
-                        "function": {"name": call.name, "arguments": call.raw_arguments},
-                    })).collect::<Vec<_>>());
-                    }
-                    normalized
-                })
-                .collect();
-        assert_eq!(normalized, fixture.expected_messages);
-        let resume_after = resume_after.expect("fixture resume UUID must map to its sequence");
-        let suffix: Vec<_> = messages
-            .iter()
-            .zip(&normalized)
-            .filter_map(|(message, normalized)| (message.seq > resume_after).then_some(normalized))
-            .collect();
-        assert_eq!(
-            suffix,
-            fixture.expected_messages[resume_after as usize + 1..]
-                .iter()
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn from_events_rejects_unrecognized_non_ignorable_event() {
-        let bad = SessionEventEnvelope {
-            seq: 0,
-            timestamp_ms: 1,
-            ignorable: false,
-            surface_op: None,
-            source_event_seqs: vec![],
-            generation_digest: "".into(),
-            payload: SessionEventPayload::Unknown {
-                event_type: "future/required".into(),
-                raw: serde_json::json!({}),
-            },
-        };
-        assert!(SessionLog::from_events("s", vec![bad], 0).is_err());
-
-        let ok = SessionEventEnvelope {
-            seq: 0,
-            timestamp_ms: 1,
-            ignorable: true,
-            surface_op: None,
-            source_event_seqs: vec![],
-            generation_digest: "".into(),
-            payload: SessionEventPayload::Unknown {
-                event_type: "future/info".into(),
-                raw: serde_json::json!({}),
-            },
-        };
-        assert!(SessionLog::from_events("s", vec![ok], 0).is_ok());
-    }
-
-    #[test]
-    fn append_and_replay_enforce_identical_source_order() {
-        let mut log = SessionLog::new("s");
-        let payload = SessionEventPayload::TurnStart { turn: 1 };
-        assert!(log
-            .append(payload.clone(), 0, None, vec![0], "", false)
-            .is_err());
-        assert_eq!(log.next_seq(), 0);
-        let mut event = log.append(payload, 0, None, vec![], "", false).unwrap();
-        assert!(SessionLog::from_events("s", vec![event.clone()], 2).is_err());
-        event.source_event_seqs.push(0);
-        assert!(SessionLog::from_events("s", vec![event], 0).is_err());
-    }
-
-    #[test]
-    fn fork_enforces_closed_turn_and_preserves_prefix() {
-        let mut parent = SessionLog::new("p1");
-        parent
-            .append(
-                SessionEventPayload::TurnStart { turn: 1 },
-                1,
-                None,
-                vec![],
-                "",
-                false,
-            )
-            .unwrap();
-        parent
-            .append(
-                SessionEventPayload::UserMessage {
-                    message_id: "m1".into(),
-                    content: text("q"),
-                    source: MessageSource::User,
-                },
-                2,
-                Some(SurfaceOp::Append),
-                vec![],
-                "",
-                false,
-            )
-            .unwrap();
-        assert!(parent.fork("c1", None, 3).is_err());
-
-        let end = parent
-            .append(
-                SessionEventPayload::TurnEnd {
-                    turn: 1,
-                    reason: TurnEndReason::Completed,
-                },
-                3,
-                None,
-                vec![],
-                "",
-                false,
-            )
-            .unwrap();
-        let mut child = parent.fork("c1", Some(end.seq), 4).unwrap();
-        assert_eq!(child.inherited_event_count(), 3);
-        assert_eq!(child.derive_messages().len(), 1);
-    }
-}
+mod tests;

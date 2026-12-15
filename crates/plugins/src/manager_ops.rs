@@ -7,15 +7,18 @@ use agistack_runtime::{FiberState, PluginManifestV2};
 use chrono::Utc;
 use serde_json::json;
 
+use crate::agipkg;
 use crate::builtin_catalog::find_curated_plugin;
 use crate::diagnostics::{check_dir_writable, IndexHealthCheck, PluginDiagnosticsReport};
 use crate::fiber_bridge::PluginInspectResult;
+use crate::lifecycle::install::{
+    read_local_archive_bounded, resolve_local_source, LocalPluginSource, TempDirCleanup,
+};
 use crate::log_store::{PluginLogEntry, PluginLogQuery};
 use crate::manager::PluginManager;
-use crate::manager_install::resolve_local_path;
 use crate::manifest::{
-    current_host_platform, load_package_manifest, parse_manifest_value, verify_package_entries,
-    CompatibilityExemption, AGISTACK_PLUGIN_API_VERSION,
+    current_host_platform, parse_manifest_value, CompatibilityExemption,
+    AGISTACK_PLUGIN_API_VERSION,
 };
 use crate::market::{
     read_package_readme, MarketIndexConfig, MarketIndexKind, MarketSearchQuery,
@@ -30,28 +33,17 @@ impl PluginManager {
         }
 
         // 1. Check installed disk package by ID.
-        if let Some(pkg) = self
-            .packages
-            .read()
-            .ok()
-            .and_then(|g| g.get(trimmed).cloned())
-        {
-            let entry_check = verify_package_entries(&pkg.dir, &pkg.manifest);
-            return Ok(self.inspect_from_manifest(
-                &pkg.manifest,
-                pkg.readme,
-                entry_check,
-                true,
-                Some(pkg.manifest.version.clone()),
-            ));
+        if let Some(pkg) = self.disk_package_for(trimmed) {
+            return self.inspect_directory(&pkg.dir, Some(&pkg), None).await;
         }
 
         // 2. Check packaged native_module factory by ID.
+        let source_id = self.instance_package(trimmed);
         if let Some(factory) = self
             .native_factories
             .read()
             .ok()
-            .and_then(|g| g.get(trimmed).cloned())
+            .and_then(|g| g.get(source_id.as_deref().unwrap_or(trimmed)).cloned())
         {
             let manifest = factory.manifest();
             return Ok(self.inspect_from_manifest(
@@ -63,19 +55,33 @@ impl PluginManager {
             ));
         }
 
-        // 3. Check local filesystem path (`file:/path` or existing directory).
-        if let Some(local_path) = resolve_local_path(trimmed) {
-            let manifest = load_package_manifest(&local_path)?;
-            let entry_check = verify_package_entries(&local_path, &manifest);
-            let readme = read_package_readme(&local_path);
-            let inst_v = self.manifest_for(&manifest.id).map(|m| m.version);
-            return Ok(self.inspect_from_manifest(
-                &manifest,
-                readme,
-                entry_check,
-                inst_v.is_some(),
-                inst_v,
-            ));
+        // 3. Check local filesystem path (`file:/path`, existing directory, or local archive).
+        if let Some(local_src) = resolve_local_source(trimmed)? {
+            match local_src {
+                LocalPluginSource::Directory(local_path) => {
+                    return self.inspect_directory(&local_path, None, None).await;
+                }
+                LocalPluginSource::Archive(archive_path) => {
+                    let inspect_dir = self
+                        .profile_dir
+                        .join("staging")
+                        .join(format!("inspect-{}", uuid::Uuid::new_v4().simple()));
+                    let _inspect_guard = TempDirCleanup::new(inspect_dir.clone());
+                    let path_for_read = archive_path.clone();
+                    let target_for_extract = inspect_dir.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let bytes = read_local_archive_bounded(&path_for_read)?;
+                        agipkg::extract(
+                            &bytes,
+                            &target_for_extract,
+                            agipkg::is_package(&path_for_read.to_string_lossy()),
+                        )
+                    })
+                    .await
+                    .map_err(|e| format!("local archive inspect task failed: {e}"))??;
+                    return self.inspect_directory(&inspect_dir, None, None).await;
+                }
+            }
         }
 
         // 4. Check official curated catalog.
@@ -91,7 +97,50 @@ impl PluginManager {
             ));
         }
 
-        Err(format!("plugin or package path '{spec}' not found"))
+        if let Some(remote) = self.market.resolve_remote_download(trimmed).await? {
+            let bytes =
+                crate::download_remote_archive(&remote.url, remote.expected_sha256.as_deref())
+                    .await?;
+            let dir = self
+                .profile_dir
+                .join("staging")
+                .join(format!("inspect-{}", uuid::Uuid::new_v4().simple()));
+            let _guard = TempDirCleanup::new(dir.clone());
+            let dest = dir.clone();
+            let portable = remote.requires_portable_package();
+            tokio::task::spawn_blocking(move || agipkg::extract(&bytes, &dest, portable))
+                .await
+                .map_err(|_| "archive inspection failed")??;
+            return self.inspect_directory(&dir, None, Some(&remote)).await;
+        }
+        Err("plugin or package path not found".into())
+    }
+
+    async fn inspect_directory(
+        &self,
+        dir: &std::path::Path,
+        installed: Option<&crate::fiber_bridge::InstalledPackageState>,
+        remote: Option<&crate::ResolvedRemotePackage>,
+    ) -> Result<PluginInspectResult, String> {
+        let (manifest, trust) = self.read_candidate(dir)?;
+        if installed.is_some_and(|old| old.manifest != manifest) {
+            return Err("installed package manifest changed".into());
+        }
+        trust.check_binding(&manifest, remote)?;
+        let entry_check = self
+            .inspect_entries(dir, &manifest, !trust.portable && remote.is_none())
+            .await;
+        let version = self.manifest_for(&manifest.id).map(|m| m.version);
+        let readme = installed
+            .map(|old| old.readme.clone())
+            .unwrap_or_else(|| read_package_readme(dir));
+        let mut result =
+            self.inspect_from_manifest(&manifest, readme, entry_check, version.is_some(), version);
+        result.requires_publisher_trust = self.requires_publisher_trust(&trust, remote);
+        result.package_sha256 = Some(trust.binding(dir)?);
+        result.signer_key_id = trust.signer_key_id;
+        result.trusted = trust.trusted;
+        Ok(result)
     }
 
     fn inspect_from_manifest(
@@ -103,6 +152,10 @@ impl PluginManager {
         installed_version: Option<String>,
     ) -> PluginInspectResult {
         PluginInspectResult {
+            trusted: false,
+            requires_publisher_trust: false,
+            signer_key_id: None,
+            package_sha256: None,
             id: manifest.id.clone(),
             name: manifest.name.clone(),
             version: manifest.version.clone(),
@@ -295,20 +348,21 @@ impl PluginManager {
                     message: "embedded curated catalog ready".into(),
                 }),
                 MarketIndexKind::DshV1 | MarketIndexKind::DshHubApi => {
-                    let res = reqwest::Client::builder()
-                        .timeout(std::time::Duration::from_secs(4))
-                        .build()
-                        .ok();
-                    let (ok, message) = if let Some(client) = res {
-                        match client.get(&idx.url).send().await {
+                    let policy = agistack_net_guard::NetGuardPolicy::strict()
+                        .with_timeout(std::time::Duration::from_secs(4))
+                        .with_connect_timeout(std::time::Duration::from_secs(4))
+                        .with_max_response_bytes(64 * 1024)
+                        .with_user_agent(format!("agistack-plugins/{}", env!("CARGO_PKG_VERSION")));
+                    let guard = agistack_net_guard::ValidatedHttpClient::new(policy);
+                    let (ok, message) = match guard.prepare_url(&idx.url).await {
+                        Ok((client, url)) => match client.get(url).send().await {
                             Ok(resp) if resp.status().is_success() => {
                                 (true, format!("HTTP {}", resp.status().as_u16()))
                             }
                             Ok(resp) => (false, format!("HTTP {}", resp.status().as_u16())),
                             Err(err) => (false, format!("unreachable: {err}")),
-                        }
-                    } else {
-                        (false, "http client unavailable".into())
+                        },
+                        Err(err) => (false, err.to_string()),
                     };
                     index_checks.push(IndexHealthCheck {
                         id: idx.id,

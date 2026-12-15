@@ -1,0 +1,167 @@
+schema_version = "2.0"
+id = "agistack.tools-workspace"
+name = "Workspace & Sandbox Tools"
+version = "0.2.0"
+description = "Confined read/write/edit/list/glob/grep/patch/bash/worktree/web_fetch tools."
+category = "developer-tools"
+keywords = []
+listed_by_default = true
+provides = ["capability:workspace-tools"]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[[dependencies]]
+target = "capability:dev-workspace"
+optional = true
+
+[permissions]
+required = [
+    "event:intercept:tools.catalog",
+    "event:handle:tools.invoke.*",
+    "event:subscribe:workspace.switched",
+    "event:subscribe:workspace.reload",
+    "event:publish:sandbox.config.updated",
+    "route:register:/status",
+    "sandbox:exec",
+    "event:handle:tools.bot.root",
+    "event:handle:tools.invoke.bot_workspace",
+    "event:handle:tools.invoke.bot_reference",
+    "network:public_https",
+    "event:request:workspace.snapshot",
+    "event:subscribe:host.plugin.activated",
+    "event:subscribe:host.plugin.deactivated",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.tools-workspace:execute"
+description = "Use Bot tools within the workspace assigned to this user"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+]
+
+[[permissions.declares]]
+id = "agistack.tools-workspace:reference"
+description = "Import a public text document by HTTPS into a private Bot library"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+]
+
+[events]
+metadata_only_topics = ["tools.*"]
+publishes = []
+
+[[events.subscribes]]
+topic = "workspace.switched"
+description = "Re-root workspace tools on directory switch"
+
+[[events.subscribes]]
+topic = "workspace.reload"
+description = "Revalidate mounted folders against the current workspace snapshot"
+
+[[events.subscribes]]
+topic = "host.plugin.activated"
+description = "Reconcile the workspace provider lifecycle"
+
+[[events.subscribes]]
+topic = "host.plugin.deactivated"
+description = "Reconcile the workspace provider lifecycle"
+
+[[events.handles]]
+topic = "tools.invoke.*"
+description = "Execute workspace and sandbox tools"
+
+[[events.handles]]
+topic = "tools.bot.root"
+description = "Handle authorized Bot requests"
+
+[[events.handles]]
+topic = "tools.invoke.bot_workspace"
+description = "Handle authorized Bot requests"
+
+[[events.handles]]
+topic = "tools.invoke.bot_reference"
+description = "Handle authorized Bot requests"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 10
+description = "Advertise workspace & sandbox tools"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/status"
+auth = "required"
+description = "Inspect sandbox backend and available workspace tools"
+
+[settings]
+scope = "tenant"
+category = "workspace"
+secret_fields = []
+
+[settings.schema]
+type = "object"
+
+[settings.schema.properties.allow_network]
+title = "Allow Network Egress"
+type = "boolean"
+
+[settings.schema.properties.backend]
+enum = [
+    "local",
+    "docker",
+]
+title = "Sandbox Backend"
+type = "string"
+
+[settings.schema.properties.docker_image]
+minLength = 1
+title = "Docker Image"
+type = "string"
+
+[settings.schema.properties.sandbox_mode]
+enum = [
+    "read_only",
+    "workspace_write",
+    "danger_full_access",
+]
+title = "Sandbox Mode"
+type = "string"
+
+[settings.schema.properties.timeout_ms]
+maximum = 300000
+minimum = 1000
+title = "Tool Timeout (ms)"
+type = "integer"
+
+[settings.defaults]
+allow_network = false
+backend = "local"
+docker_image = "agistack/execd:latest"
+sandbox_mode = "workspace_write"
+timeout_ms = 30000
+
+[settings.ui_schema]
+
+[ui]
+views = []
+slots = []
+commands = []
+external_imports = []
+
+[assets]

@@ -14,8 +14,9 @@
     "skipLibCheck": true,
     "baseUrl": ".",
     "paths": {
+      "@/generated/*": ["../../packages/plugin-contracts/src/generated/*"],
       "@/*": ["src/*"]
     }
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "scripts", "vite.config.ts"]
 }
