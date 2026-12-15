@@ -225,7 +225,7 @@
   direct imports.
 - The Rust `agistack-host` serves the same Axum API in desktop and cloud profiles. Desktop
   uses SQLite. Production cloud deployments use PostgreSQL and S3-compatible spill storage.
-  Plugin sources are moving into `plugins/<plugin-id>/` alongside their contracts and UI.
+  Each bundled plugin owns its manifest and backend in `plugins/<plugin-id>/`, together with any public contracts and UI.
 - Extend the existing `--bg-*`, `--text-*`, `--border-*` and `--accent` tokens for new surfaces.
 - Performance constraints: cold Shell p95 ≤3s; readable Task switch p95 ≤1s; reconnect state p95
   ≤3s; large lists should be incrementally loaded or virtualized.

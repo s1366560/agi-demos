@@ -8,12 +8,12 @@
 
 - **Phase 0**　Cargo 与 pnpm 已接入插件目录。`make check-plugins` 验证 Rust 和前端依赖边界。`make check-export-ts` 在隔离目录连续生成两轮契约，再比对仓库文件。四个运行配置的回归见[宿主快照](../apps/host/src/plugins/profile_snapshot_tests.rs)和[插件 HTTP 测试](../tests/snapshots/tests/plugins_api_wasm.rs)。
 - **Phase 1**　[ABI](../crates/plugin-abi/src/lib.rs)、[工厂与作用域](../crates/runtime/src/host_api.rs)、[事件总线](../crates/runtime/src/event_bus.rs)、[配置事务](../crates/plugins/src/config/transaction.rs)、[多行提交](../crates/plugins/src/lifecycle/batch.rs)和[原生与磁盘实例](../crates/plugins/src/lifecycle/instances.rs)已接入。`HostKernel::open_scope` 逐级创建子作用域，插件从挂载点取得上下文。自动随 Agent 会话开关子作用域留在 Phase 5。Schema 2.1 当前支持 `multi_instance`、`runtime.limits.max_memory_bytes`、发布模式与拦截器 `short_circuit`。
-- **Phase 2**　[观测](../plugins/agistack.observability/README.md)、[计划与待办](../plugins/agistack.plan-todo/README.md)、[交付物](../plugins/agistack.deliverables/README.md)的后端、清单和公开契约已按 ID 聚合。宿主保留工厂装配和受限端口，过渡期保留 `@/generated` 兼容导入。三个插件都支持原生挂载，观测插件同时验证独立编译的 Rust Guest。
+- **Phase 2**　[观测](../plugins/agistack.observability/README.md)、[计划与待办](../plugins/agistack.plan-todo/README.md)、[交付物](../plugins/agistack.deliverables/README.md)的后端、清单和公开契约已按 ID 聚合。宿主保留工厂装配和受限端口。三个插件都支持原生挂载，观测插件同时验证独立编译的 Rust Guest。
 - **执行与测试**　[执行适配器](../crates/plugins/src/execution/mod.rs)与 [UI 组装](../crates/plugins/src/ui/mod.rs)已分开。Rust 与 QuickJS 共享[工具和事件绑定](../crates/runtime/src/scoped_api/guest.rs)。[插件公共类型](../packages/plugin-contracts/src/index.ts)由 Rust 测试依赖 `ts-rs` 导出，[离线测试工具](../packages/plugin-testkit/src/index.ts)可直接运行 [TypeScript SDK](../packages/plugin-sdk/src/index.ts) 插件。
 - **Phase 3**　[UI SDK](../packages/plugin-ui-sdk/src/index.ts)、[通用组件](../packages/ui-primitives/src/)、[构建预设](../packages/plugin-bundler/src/index.mjs)与三个试点的 UI 已迁出宿主。通过[启动图](../crates/api/src/client_assets.rs)、[资源票据](../crates/api/src/client_tickets.rs)、[受限事件流](../crates/api/src/plugin_events.rs)和[会话投影](../crates/harness/src/runtime/plugin_projections.rs)接入 Web 与 Desktop。详见[前端与实时协议](#前端与实时协议)。
 - **Phase 4**　[开发者 CLI](plugin-cli.md) 支持五种模板和八个子命令。[制品与信任校验](../crates/plugins/src/agipkg/)覆盖打包、签名、安装、重启和重新挂载。[静态市场](plugin-market.md)支持本地包、Git Releases、OCI、npm 和 DSH v1 源。`make test-plugin-cli` 在仓库外构建模板，并用独立的真实宿主验证调试、签名、路由与升级失败恢复。安装仍按 Profile 生效，Cloud 仅接纳受信外部包，租户级开发豁免待安装范围可隔离后再开放。
-- **Phase 5 首批**　[多目录工作区](../plugins/agistack.dev-workspace/README.md)已迁移清单、目录注册表、七个目录管理接口、快照、交付物审阅与回退授权、公开契约，以及工作区切换器、设置、文件夹列表和前端状态。目录授权、终端和文件能力由宿主适配器提供。切换接口返回 `WorkspaceInfoDto`，重载接口返回 `WorkspaceReloadNotificationDto`，保留旧聚合响应类型供兼容使用。
-- **后续阶段**　工作区的文件、Git 工作树和终端处理仍在宿主。后续按第 8 章继续拆分，再迁移模型、工具、其余业务提供方和会话动态扩展。
+- **Phase 5 内置插件迁移**　21 个原生插件都在 [plugins/](../plugins/) 下维护清单和后端，14 个提供 Rust 契约包，其中 11 个导出业务 TypeScript 包。13 个插件提供独立 UI 包。Web 和 Desktop 共用这些入口。平台和插件类型各有唯一的导出位置，旧平台转发文件已移除。具体归属见[第 7.4 节](#74-内置插件的代码归属)。
+- **范围**　上述迁移覆盖现有插件。第 3.6 节的 `client_slots`、会话动态挂载和推荐卡片仍为目标设计。内置原生工厂随宿主编译，只有支持 Guest 目标的插件才可作为独立 Guest 加载。
 
 ### 当前补丁与管理接口
 
@@ -68,11 +68,11 @@ rows:
 - **Rust**　[SDK 宏](../crates/plugin-sdk-macros/src/lib.rs)编译时校验 `agistack-plugin.toml`。带持久化端口的工厂用 `plugin_manifest!()`，无宿主构造依赖的插件用 `#[agistack_plugin]`。同一观测实现按 `in-host` 编译为原生工厂，按默认特性编译为独立 Guest，后者的清单导出为 Schema 2.1、`wasm_module` 和 `backend/plugin.wasm`。安装器校验包内路径、文件大小、导入、ABI 与完整清单，失败时保留旧版本。Guest 的单一同步导入由 Wasmtime 桥接到宿主异步事件请求。需要其他异步唤醒机制的 Guest 操作返回 `pending`。
 - **QuickJS**　[编译缓存](../crates/ptc-wasm/src/ptc/warm/cache.rs)位于 Profile 的 `cache/quickjs` 下，记录 QuickJS 版本、引擎哈希、原始和包装源码摘要。本地缓存只复用本进程已登记摘要的字节码，缓存不可写时可使用内存。受信签名制品可附带 `runtime.bytecode_entry`，执行前复核引擎与源码，失配时回退源码编译。未验证的随包字节码不会执行。保留 `from_runtime_spec_source` 逐次求值入口，供兼容执行器和基准使用。
 - **实例隔离**　挂载前在独立实例内以脱敏配置、无工具权限执行 `activate`。依赖调用者授权的操作应放到业务回调。每个挂载最多保留 4 个实例，按调用主体与工具授权隔离，实际实例首次调用时激活。配置变化在下次调用前通过 `onConfigChange` 通知。正常轮转和卸载调用 `dispose`，异常实例直接丢弃。每次调用重置燃料与时限。默认线性内存上限为 16 MiB。
-- **计划与交付物**　计划审批经 [Agent 授权契约](../plugins/agistack.agent-runtime/contracts/src/lib.rs) 校验会话，通过 `agent.command.send_message` 恢复现有会话。ACP 在缺少处理器时保留独立回退。Desktop 交付物使用定向 `workspace.snapshot` 和受限读写请求，通知只负责使读取失效。`POST /revert` 要带上 `GET /changes` 返回的 `path`、`folder_root`、`revision` 和 `file_version`。旧客户端仅传目录版本会收到 409，应重新展示差异并让用户确认。两个现有 Web 入口均已更新。
+- **计划与交付物**　计划审批经 [Agent 授权契约](../plugins/agistack.agent-runtime/contracts/src/lib.rs) 校验会话，通过 `agent.command.send_message` 恢复现有会话。ACP 接入事件总线后会核对计划服务是否激活，停用时拒绝切换到计划模式。无事件总线的独立运行保留本地回退。Desktop 交付物使用定向 `workspace.snapshot` 和受限读写请求，通知只负责使读取失效。`POST /revert` 要带上 `GET /changes` 返回的 `path`、`folder_root`、`revision` 和 `file_version`。旧客户端仅传目录版本会收到 409，应重新展示差异并让用户确认。两个现有 Web 入口均已更新。
 
 ### 前端与实时协议
 
-- **界面归属**　[观测](../plugins/agistack.observability/ui/src/)、[计划与待办](../plugins/agistack.plan-todo/ui/src/)和[交付物](../plugins/agistack.deliverables/ui/src/)各自维护入口、组件、样式与测试。宿主装配公开入口，向组件注入 `PluginUiSdk`、作用域和命令。测试可以使用 [createTestUiSdk](../packages/plugin-testkit/src/ui.ts)。停用时释放订阅、中止流、撤下子插槽及不再使用的样式表。
+- **界面归属**　[观测](../plugins/agistack.observability/ui/src/)、[计划与待办](../plugins/agistack.plan-todo/ui/src/)和[交付物](../plugins/agistack.deliverables/ui/src/)等 13 个 UI 包各自维护入口、组件、样式与测试。宿主装配公开入口，向组件注入 `PluginUiSdk`、作用域和命令。测试可以使用 [createTestUiSdk](../packages/plugin-testkit/src/ui.ts)。停用时释放订阅、中止流、撤下子插槽及不再使用的样式表。
 - **模块与资源**　内置界面使用构建时注册表。对外部模块，`GET /api/v1/ui/boot-graph` 返回可用的 `plugins`，每行包含 `plugin_id`、`rev`、`entries`、`external_imports` 和当前主体的脱敏 `config`。缺少授权或依赖、依赖成环的行不会进入图。导入共享包使用宿主 Import Map，跨插件导入只按声明的 ID 解析到依赖的首个公开入口。
 - **浏览器认证**　JWT 请求启动图时取得会话绑定的 `HttpOnly`、`SameSite=Strict` Cookie，寿命至多 120 秒，且不超过原 JWT 的有效期。票据只允许读取 `/api/v1/plugins/{id}/modules/{rev}/...` 与组合入口。服务端逐次检查成员角色、插件授权与版本。模块版本包含 UI 声明及同目录公开资源的摘要，分块使用同一版本目录。生产插件应将前端资源集中在独立的 `assets.ui_dir`，避免将私有文件放在入口目录内。
 - **组合加载**　`GET /api/v1/plugins/combo.mjs?entries=<id>@<rev>,...` 按请求顺序生成原生 ESM 导入语句，`combo.mjs.map` 对应这些语句的 Indexed Source Map。单请求 URL 最长 3 KiB，客户端自动拆分。使用 `private, max-age=31536000, immutable` 缓存组合入口。旧 `assets` 地址仍可供带鉴权头的客户端使用。
@@ -80,7 +80,7 @@ rows:
 - **实时通道**　普通用户订阅 `/api/v1/p/{plugin_id}/events/stream?topic=...` 需要 `<plugin_id>:read`。只发送同一租户中由该插件声明 `client_visible = true` 且具备发布权限的事件。会话事件另检查访问权。管理流仍要求 `host:events:inspect`。流式路由声明 `response_mode`，前端通过 `sdk.routes.stream(path, body, {signal})` 迭代和取消。
 - **投影**　全局挂载的插件凭 `projection:register:<id>` 注册投影。通过 `event:request:agent.command.plugin_event` 写入自有事件时，Agent Runtime 校验来源、调用主体写权限和既有会话归属，拒绝私有会话和正在写入的会话。投影只处理自有自定义事件及允许的生命周期标记。快照按 `<plugin_id>:<projection_id>` 存放在 `plugin_projections`，仍通过原 `projection` 帧发送。重连及 Fork 按对应日志重放。自动挂载会话级插件留在 Phase 5。
 
-### 试点与工作区验证
+### 插件与工作区验证
 
 从仓库根目录执行。`make ci` 覆盖格式检查、Clippy、类型检查、双目标构建、契约双轮生成、工作区测试、SDK、编译基准和 Web 产物预算。单独复验可使用以下命令。
 
@@ -107,7 +107,7 @@ node --test --test-concurrency=1 --test-name-pattern='T1-MICRO-0[78]|T2-CORE-04|
 
 `agi-demos`（**AGI Stack**）已在单二进制多 Profile Rust 微内核（`cloud | desktop | headless | acp`）上落地了 Schema v2 零特权插件架构、Fail-Closed `PermissionGrantTable`、`(tenant_id, plugin_id)` 隔离存储与 AAD 凭据金库（`ApplicationCredentialVault`），以及纯 Rust 有界归档解压器（`extract_archive_safe`）。然而在插件作用域粒度、WASM 热路径性能、跨端流式投影、前端任意 Slot 组件挂载、**插件 SDK 共享库解耦**以及**树外插件独立编译、确定性打包、签名与发布**六个方面仍存在结构性缺口。
 
-以 Plan/Todo 为例，后端注册在 `apps/host/src/plugins`，业务服务在 `crates/harness`，DTO 在 `crates/contracts`，预览与会话状态又分散在 Web 的组件和 Agent 插件中。按插件归组后，作者可以在一个目录内修改功能、运行测试并构建制品。跨插件依赖通过公开契约和宿主授权的能力表达。
+重构前以 Plan/Todo 为例，后端注册在 `apps/host/src/plugins`，业务服务在 `crates/harness`，DTO 在 `crates/contracts`，预览与会话状态又分散在 Web 的组件和 Agent 插件中。按插件归组后，作者可以在一个目录内修改功能、运行测试并构建制品。跨插件依赖通过公开契约和宿主授权的能力表达。
 
 ### 1.2 不可妥协的架构不变量（Non-Negotiable Invariants）
 
@@ -521,6 +521,8 @@ agi-demos/
 │   ├── harness/                  # 通用 Agent 编排与端口
 │   ├── bot-protocol/             # Bot 公共协议
 │   ├── bot-runtime/              # Bot 任务运行时
+│   ├── bot-bridge/               # 委派任务、审批和恢复
+│   ├── workspace-policy/         # 目录授权、挂载校验与访问策略
 │   └── …                         # 模型、存储、金库、沙箱与适配器
 ├── packages/
 │   ├── plugin-contracts/         # 插件公共 TS 契约
@@ -583,7 +585,7 @@ plugins/agistack.plan-todo/
 └── README.md
 ```
 
-- **单一来源**　迁移时把现有 `build_manifest()` 的身份、依赖和授权声明移入 TOML。构建器按目标解析入口、校验实现并生成规范化 JSON。原生工厂嵌入该结果，树外产物将对应版本写到包根。测试只比较同一目标的静态声明。Agent 预设、模型端点和沙箱默认值由宿主在装配时按 Schema 注入，再应用用户补丁并校验宿主策略。运行时配置和凭据不写入签名包。
+- **单一来源**　SDK 在编译期读取本插件 TOML 中的身份、依赖和授权声明。观测插件使用 `#[agistack_plugin]` 生成双目标入口，其余后端用 `plugin_manifest!()` 嵌入清单。构建器按目标解析入口、校验实现并生成规范化 JSON。原生工厂嵌入该结果，树外产物将对应版本写到包根。测试只比较同一目标的静态声明。Agent 预设、模型端点和沙箱默认值由宿主在装配时按 Schema 注入，再应用用户补丁并校验宿主策略。运行时配置和凭据不写入签名包。
 - **按需建包**　纯后端可省略 `ui/`，纯 UI 或声明式插件可省略 `backend/`。MCP 包声明服务与资源入口，QuickJS 后端使用 `backend/package.json`。没有独立业务协议时省略 `contracts/`。SDK 支持两种目标，依赖原生服务的实现需先完成端口适配才能发布为 `wasm_module`。
 - **保持身份**　目录名使用完整 `plugin_id`，Cargo 和 npm 包名独立于运行身份。移动代码不改插件 ID、路由、事件主题、视图 ID、权限字符串或存储键。多实例仅影响运行时行，不复制源码目录。
 
@@ -617,34 +619,32 @@ flowchart TB
   Types -. ts-rs .-> Domain
 ```
 
-1. **Rust**　将 `PluginFactory` 从 `crates/plugins/src/fiber_bridge.rs` 移入 Runtime，旧路径先重导出。插件通过 SDK 与受限端口访问能力，不能依赖 `apps/host`、`PluginManager` 或兄弟插件的实现。管理器只认识工厂接口和清单，避免出现管理器与业务 crate 的循环依赖。
+1. **Rust**　`PluginFactory` 由 `agistack_runtime` 提供。插件通过 SDK 与受限端口访问能力，不能依赖 `apps/host`、`PluginManager` 或兄弟插件的实现。管理器只认识工厂接口和清单，避免出现管理器与业务 crate 的循环依赖。
 2. **业务契约**　只将对外载荷、事件常量和必要的纯数据类型放入提供方的 `contracts`。公共会话协议留在 `crates/contracts`。业务 DTO 的 `From` 实现随目标类型迁移，尤其是 Memory、Graph 和 Schedule，避免在旧 crate 中为两个外部类型实现外部 trait。Bot 继续复用 `bot-protocol` 与 `bot-runtime`。
 3. **Web**　SDK 暴露类型、Hooks、只读作用域快照及导航、命令和插槽接口。Host 持有凭据、网络实现、注册表和 SDK 工厂，通过上下文注入。插件只能导入公开包和本插件源码，不能读取其他插件的 Store 或宿主私有的 `@/services`、`@/components` 和 `@/stores`。测试替身由 `plugin-testkit` 提供。
 4. **跨插件调用**　类型依赖不授予调用权限。运行时按清单声明，经 `ScopedHostApi` 或 `PluginUiSdk` 调用。必需依赖缺失时拒绝激活，可选依赖停用时撤下对应操作并保留其他功能。Host 和 SDK 不根据业务名称推断权限。
 
-### 7.4 从现有模块迁到插件目录
+### 7.4 内置插件的代码归属
 
 当前 [Rust 工厂装配入口](../apps/host/src/plugins/mod.rs)注册 18 个基础工厂和 2 个 Bot 桥。仅非 Cloud 额外注册 `agistack.plugin-tools`，因此 Cloud 有 20 个候选，其他 Profile 有 21 个。实际激活集受配置与依赖约束。[Web 装配入口](../apps/web/src/plugins/packages/index.tsx)集中注册内置视图、Provider 和侧栏。
 
-表中省略插件 ID 的 `agistack.` 前缀，例如 `plan-todo` 对应 `plugins/agistack.plan-todo/`。Rust 文件默认相对 `apps/host/src/plugins/`，Web 模块相对 `apps/web/src/`。
+每个目录都包含 `agistack-plugin.toml` 和 `backend/`。跨插件只依赖公开契约并通过已授权的服务通信。以下链接按功能分组。
 
-| 目标插件 | 当前 Rust 来源 | 当前 Web 来源与拆分重点 |
-| --- | --- | --- |
-| `observability` | 原 `observability.rs` 已迁到 [backend](../plugins/agistack.observability/backend/src/lib.rs) | `components/ObservabilityPanel.tsx`。保留遥测与审计，能力状态和记忆提炼经已授权的提供方调用 |
-| `plan-todo` | `plan_todo.rs`、`plan_todo_events.rs`、Harness 中的计划与待办服务 | `components/rightbar/PlanPreviewTab.tsx`、`ChatStatusCards` 和 `ComposerDock` 中的计划部分。移出 Agent Store 中的计划、待办状态 |
-| `deliverables` | `deliverables.rs`、Harness 中的交付物与工作区变更服务 | `ChangesDeliverablesPanel` 与 `ChangesReviewTab` 共用差异加载和回退逻辑，保留文件夹与版本校验 |
-| `dev-workspace` | `dev_workspace.rs`、`dev_workspace/`、文件与终端路由、工作区注册表 | `plugins/dev-workspace/`、工作区树、终端、文件与多目录设置。对外只发布已授权的工作区快照及变更 |
-| `tools-workspace` | `tools_workspace.rs`、Bot 工作区工具提供方 | 工具提供方在执行前调用宿主目录授权端口，沙箱实现留在宿主适配层 |
-| `llm-router` | `llm_and_tools.rs`、`llm_catalog_*`、`llm_network*` 及 `llm_secrets.rs` 的插件凭据访问逻辑 | 模型设置与网络策略面板。端点策略、密钥迁移和模型重绑定保持兼容 |
-| `mcp`、`ptc-wasm` | 分别取 `mcp_plugin.rs` 和 `ptc_wasm_plugin.rs` | MCP 配置与 `plugins/mcp/` 归 MCP，PTC 工具注册与通用 Wasmtime 引擎分离 |
-| `skills-rules`、`workflows` | 分别取 `skills_workflows.rs` 和 `workflows.rs` | 各自接收现有同名 Provider、设置、资源与测试 |
-| `memory-graph`、`orchestration` | 前者接收 `memory_observability.rs` 与 `memory_graph_tools.rs`，后者接收 `orchestration*.rs` | 记忆图谱、任务调度各自接收面板与业务 DTO |
-| `lsp`、`browser`、`cua` | 将 `optional_adapters.rs` 按三个工厂拆开 | 每个插件独立声明能力，底层适配器及 MCP 进程可复用 |
-| `subagent-team` | `subagent_team.rs` | `TeamBoardPanel` 通过会话投影读取团队任务 |
-| `agent-runtime` | `agent_runtime.rs`、`agent_runtime/`、`agent_runtime_*` | `plugins/agent-runtime/`、聊天工作台和时间线。提供会话授权与投影接口 |
-| `bot` | `bot.rs`、`bot_ports/` 的调用方 | `plugins/bot/`、工作台和 `BotHeaderAction`。模型、工具、MCP 处理器分别归提供方 |
-| `bot-agent-bridge`、`bot-acp` | 按 `bot_bridges.rs` 和 `bot_bridges/` 中的内部委派与 ACP 通道拆分 | 沿用 `bot.agent.v1` 与 `bot.acp.v1`，保留私有会话、审批、超时及重启恢复 |
-| `plugin-tools` | `crates/plugins/src/tools.rs` | 管理工具声明与调用端移出管理器。受限处理端留在 `host_plugin_events.rs`，保留 Cloud 注册限制 |
+| 插件目录 | 插件职责与宿主边界 |
+| --- | --- |
+| [observability](../plugins/agistack.observability/)、[plan-todo](../plugins/agistack.plan-todo/)、[deliverables](../plugins/agistack.deliverables/) | 观测、计划与待办、交付物审阅分别维护自己的服务、视图和契约。会话所有权由 Agent 校验，回退文件须经工作区授权。 |
+| [dev-workspace](../plugins/agistack.dev-workspace/)、[tools-workspace](../plugins/agistack.tools-workspace/) | 前者管理多目录、文件、Git 工作树、终端和工作台。后者提供工具与 Bot 文件操作。执行时校验挂载根目录及快照。 |
+| [llm-router](../plugins/agistack.llm-router/) | 负责模型目录、网络策略、凭据访问、模型重绑定和 Bot 推理。启动与热切换共用模型解析器。 |
+| [mcp](../plugins/agistack.mcp/)、[ptc-wasm](../plugins/agistack.ptc-wasm/) | MCP 管理连接、工具和 Bot 请求。PTC 注册程序化工具调用，复用平台的 Wasmtime 引擎。 |
+| [skills-rules](../plugins/agistack.skills-rules/)、[workflows](../plugins/agistack.workflows/)、[memory-graph](../plugins/agistack.memory-graph/)、[orchestration](../plugins/agistack.orchestration/) | 分别维护技能与规则、工作流、记忆图谱、任务调度的服务与界面。宿主注入租户存储和执行端口。 |
+| [lsp](../plugins/agistack.lsp/)、[browser](../plugins/agistack.browser/)、[cua](../plugins/agistack.cua/) | 独立声明与注册各自能力，复用平台适配器与 MCP 进程。 |
+| [agent-runtime](../plugins/agistack.agent-runtime/)、[subagent-team](../plugins/agistack.subagent-team/) | Agent 管理会话、操作授权、投影和聊天界面。团队插件提供协作工具与团队看板。在线任务调用绑定租户和当前服务注册，重挂后旧句柄失效。 |
+| [bot](../plugins/agistack.bot/)、[bot-agent-bridge](../plugins/agistack.bot-agent-bridge/)、[bot-acp](../plugins/agistack.bot-acp/) | Bot 通过公开端口委派。内部 Agent 与 ACP 分别实现传输，复用 [bot-bridge](../crates/bot-bridge/) 的任务、审批与恢复机制。 |
+| [plugin-tools](../plugins/agistack.plugin-tools/) | 插件声明管理工具并发起授权请求。管理器处理受限事件。Cloud 不注册该工厂。 |
+
+[生命周期回归](../apps/host/src/plugins/profile_snapshot_tests.rs)从运行时发现工厂，按依赖逆序停用，检查路由、事件与 UI 撤销，再从持久化配置重启并按依赖顺序启用。新增插件沿用同一测试，无须维护第二份工厂清单。
+
+已有显式授权保持不变。Agent、工作区工具和 LSP 在旧授权缺少 `workspace.reload` 时跳过该订阅，继续使用已有的切换与快照权限。撤销必要授权仍会阻止激活。旧的团队任务句柄和并行只读工具句柄不能跨注册实例复用。
 
 **三个试点的拆分顺序**
 
@@ -662,16 +662,16 @@ flowchart TB
 | `apps/web/src/host/PluginUiSdk.ts`、`apps/web/src/plugins/packages/index.tsx` | 公开接口迁到 UI SDK，注册器只装配各插件的公开入口。业务包装组件、Provider、翻译、样式与单测随插件迁走 |
 | `apps/web/src/components/`、`apps/web/src/slots/` | 通用组件进入 `ui-primitives`。插件管理、权限、设置组装、事件检查及插槽生命周期仍归 Host。保留 `UiAssemblySlotDto` 的 `renderer` 和 `action_view`，避免通过概览 DTO 丢失入口信息 |
 
-迁移前先解除业务模块对宿主私有代码的依赖。
+宿主保留以下需要系统权限的适配工作。
 
-- [工作区授权](../apps/host/src/plugins/dev_workspace_auth.rs)在启动和工具执行时都要使用。将共享路径校验和目录授权留在宿主的受限端口，即使未激活 `dev-workspace`，Agent 和工具仍要校验目录权限。
-- [旧凭据迁移](../apps/host/src/plugins/llm_secrets.rs)中直接访问金库的逻辑留在宿主。模型插件通过参数和受限端口取得启动策略、模型实现与凭据访问能力。记忆插件通过注入的租户存储端口访问数据，移除对 `crate::wiring`、`crate::mock_model` 和 `crate::storage_wiring` 的引用。
+- [工作区授权](../crates/workspace-policy/src/dev_workspace_auth.rs)在启动和工具执行时都要使用。将共享路径校验和目录授权留在宿主的受限端口，即使未激活 `dev-workspace`，Agent 和工具仍要校验目录权限。
+- [旧凭据迁移](../apps/host/src/plugins/provider_migration.rs)中直接访问金库的逻辑留在宿主。启动适配器仅向模型解析器开放读取提供方密钥的接口。运行中的插件通过 `ScopedHostApi` 访问自己的凭据。
 
 ### 7.6 构建、生成与测试接入
 
 - **Cargo**　根 `Cargo.toml` 纳入新增平台 crate 及 `plugins/*/backend`、`plugins/*/contracts` 中实际含 `Cargo.toml` 的成员。混合语言目录按真实清单列出，避免让 Cargo 读取纯 TS 后端。宿主显式链接原生工厂。独立构建用已发布的版本化 SDK，不能依赖仓外相对路径、主仓的 `workspace = true` 继承或宿主 feature 的隐式启用。
 - **pnpm 与 Vite**　`pnpm-workspace.yaml` 保留 Web 和 Desktop，纳入 `packages/*`、`plugins/*/backend`、`plugins/*/ui` 及带 `package.json` 的 `plugins/*/contracts`。更新锁文件、TS 项目引用、Vite 与 Vitest 解析。宿主通过包的公开入口懒加载，`@/` 仅在 Web 内部解析。生产与开发共用 React、Zustand 和 UI SDK 单例，构建工具及 testkit 仅作开发依赖。
-- **单向生成**　扩展 `make export-ts`，在现有 `contracts`、`api` 和 `bot-protocol` 之外发现新增的 Rust 导出源。插件公共类型生成到 `packages/plugin-contracts`，业务类型生成到相应 `contracts` 包。Web 继续通过 `@/generated/*` 使用平台 DTO，对已迁类型生成兼容重导出，每个类型只保留一份定义。更新 [E2E 静态检查](../tests/e2e/lib/static_audit.mjs) 与 CI，覆盖新旧导出位置、遗漏文件和同名冲突。
+- **单向生成**　`make export-ts` 从 Rust 导出平台类型到 `packages/plugin-contracts/src/generated/`，业务类型到 `plugins/<id>/contracts/src/generated/`。Web 内部的 `@/generated/*` 直接解析到平台包。业务类型从各插件公开的 `@agistack/<name>-contracts/generated/*` 导入。`make check-export-ts` 检查导出是否可重复、文件是否过期。[E2E 静态检查](../tests/e2e/lib/static_audit.mjs)核对生成类型及重名冲突。
 - **构建上下文**　同步更新 `Cargo.lock`、`pnpm-lock.yaml`、`Makefile`、`Dockerfile` 与 `.github/workflows/ci.yml`。Web 构建阶段先复制包清单与锁文件再安装依赖，并带入插件 UI 和生成类型。Rust 阶段复制所有工作区成员清单和所需源码。最终镜像只带生产二进制、Web 产物和运行所需资源。
 - **测试归属**　单元测试与源码相邻，Rust 集成测试放 `backend/tests/`，UI 测试由对应包的 Vitest 发现。显式把插件根下的联合测试接入工作区测试命令。跨插件租户隔离、会话竞态、快照、编译基准和 E2E 留在平台测试集。目录移动后验证测试实际被发现和执行。
 
@@ -712,6 +712,8 @@ Phase 0 建立基线，Phase 1–5 逐步迁移。每次只切换一个插件的
 - **回滚**　恢复上一版已验证制品和索引，沿用原信任策略。安全模式可跳过外部包激活，保留磁盘安装和用户补丁。
 
 ### Phase 5　其余插件与会话动态扩展
+
+内置插件迁移已完成。以下交付与验收中的动态扩展部分单独实施，不能用现有工厂启停测试替代会话级验收。
 
 - **前提与交付**　试点的安装、停用和回滚通过后，先迁移工作区、模型、工具与业务提供方，再迁移 Agent Runtime、Bot 和两个独立桥。保留 Bot 既有授权迁移、任务日志与会话所有权校验。按第 3.6 节接入 `client_slots`、会话级双端插件和受审计的推荐卡片。所有调用方已改用公开接口后，移除临时重导出和旧装配路径。
 - **验收**　在 `tests/snapshots` 录制插槽查询、用户批准挂载、渲染异常回传、修订后恢复、推荐与用户批准启用、会话结束清理。覆盖拒绝与超时、私有委派、重启恢复和多目录权限变化。运行全部 Profile 回归、`make lint`、`make ci` 及容器构建，验证 Cloud 仍不注册管理工具插件。

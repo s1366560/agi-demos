@@ -48,7 +48,7 @@ sequenceDiagram
 
 客户端为发送、补充、取消和审批生成 `operation_id`，写入前保存最小本机记录。Agent 插件通过认证上下文取得日志作用域，项目由宿主提供。日志原子保存 `operation.input.v1` 和 `operation.v1`。相同编号、相同内容只返回原记录，内容或会话归属不匹配时拒绝执行。取消绑定 `expected_turn`，审批另校验调用 ID 和 `expected_approval_ms`。操作受理与实际会话执行分两个阶段，两者之间进程退出时，系统保留未知状态，禁止据此再次派发。
 
-用 `GET /api/v1/p/agistack.agent-runtime/operations/{id}?session_id={sid}` 查询。用户消息 ID 为 `op-{id}`。恢复过程只用匹配的消息、回合和终止证据。流或连接结束不足以证明工作完成。WS 重新订阅使用连续序号，发现缺口会读取会话事件和快照。详见[操作实现](../apps/host/src/plugins/agent_runtime/operations.rs)。
+用 `GET /api/v1/p/agistack.agent-runtime/operations/{id}?session_id={sid}` 查询。用户消息 ID 为 `op-{id}`。恢复过程只用匹配的消息、回合和终止证据。流或连接结束不足以证明工作完成。WS 重新订阅使用连续序号，发现缺口会读取会话事件和快照。详见[操作实现](../plugins/agistack.agent-runtime/backend/src/plugin/operations.rs)。
 
 只有包含 `tool_review` 的未知结果支持 `POST /api/v1/p/agistack.agent-runtime/operations/{id}/review`。从原回执读取版本与调用 ID。每次新核实使用独立 `review_id`，网络失败后同一份提交沿用原编号。
 

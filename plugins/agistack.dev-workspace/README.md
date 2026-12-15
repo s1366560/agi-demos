@@ -24,9 +24,9 @@ before binding a handler. A package directory alone never enables a plugin.
 - [Public contracts](contracts/src/) are exported from Rust with `make export-ts`.
   The older aggregate switch and reload response types remain available for
   clients that combine multiple status sources.
-- [The UI](ui/src/) owns the folder switcher, settings card, folder tray and
-  request lifecycle. A provider change retires the previous state. The host
-  supplies the SDK, directory picker, workspace listeners and desktop bridge.
+- [The UI](ui/src/) owns the folder switcher, settings card, folder tray,
+  file tree, terminal and request lifecycle. A provider change retires the
+  previous state. The host supplies the SDK, directory picker, workspace listeners and desktop bridge.
 
 ## Migration boundary
 
@@ -35,8 +35,9 @@ the registry and Git review without loading a host. The
 [desktop adapter](../../apps/host/src/plugins/dev_workspace_registry.rs)
 validates folders, rechecks mounted paths and provides authorized Git branch
 labels. The [host factory](../../apps/host/src/plugins/dev_workspace.rs)
-still assembles file operations, worktrees and PTYs. Their migration and the
-remaining workbench UI are separate steps. The host retains OS permissions.
+supplies system permissions to the plugin. The [desktop handlers](backend/src/desktop/),
+[file operations](backend/src/filesystem.rs) and [terminal](backend/src/terminal_ws.rs)
+live alongside the registry and its public contracts.
 
 ## Verification
 

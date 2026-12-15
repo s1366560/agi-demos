@@ -24,7 +24,7 @@
 
 ## 二、AGI Stack 当前送给模型的内容
 
-**界面中的「系统指令」位于用户角色的 JSON 里。** [编辑页](../apps/web/src/plugins/bot/Editors.tsx#L276)保存 `instructions`。[Bot Runtime](../crates/bot-runtime/src/reasoning.rs#L139) 把它同名称、用途、角色、技能和记忆一起放入 `identity`。[模型端口](../apps/host/src/plugins/bot_ports/inference.rs#L111)构造一条系统消息、一条用户消息和一个结构化决策工具。工具目录的名称、描述及参数随上下文传入。供应商最终的报文格式还取决于模型适配器。
+**界面中的「系统指令」位于用户角色的 JSON 里。** [编辑页](../plugins/agistack.bot/ui/src/Editors.tsx#L276)保存 `instructions`。[Bot Runtime](../crates/bot-runtime/src/reasoning.rs#L139) 把它同名称、用途、角色、技能和记忆一起放入 `identity`。[模型端口](../plugins/agistack.llm-router/backend/src/plugin/bot_ports/inference.rs#L111)构造一条系统消息、一条用户消息和一个结构化决策工具。工具目录的名称、描述及参数随上下文传入。供应商最终的报文格式还取决于模型适配器。
 
 | 阶段 | 输入和约束 |
 |---|---|

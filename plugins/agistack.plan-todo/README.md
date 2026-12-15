@@ -6,7 +6,7 @@ permissions and composer contribution. The SDK validates it at compile time.
 
 - [Contracts](contracts/src/lib.rs) contain execution modes, plan and todo
   records, HTTP DTOs and public event names. Run `make export-ts` to refresh
-  the TypeScript files and the Web compatibility exports.
+  the TypeScript files consumed via `@agistack/plan-todo-contracts/generated/*`.
 - [Routes](backend/src/routes.rs) ask the Agent runtime to authorize a session.
   Approval resumes an existing session through `agent.command.send_message`.
 - [Services](backend/src/service.rs) use the active profile’s plan and todo
@@ -15,8 +15,8 @@ permissions and composer contribution. The SDK validates it at compile time.
 - [Tool policy](backend/src/policies.rs) applies to both standalone tool calls
   and the native `tools.pipeline` interceptor.
 - [ACP](../../crates/harness/src/acp.rs) requests mode and plan data through
-  events. Without a plan handler, a standalone ACP connection keeps only
-  per-session modes in memory.
+  events and rejects plan mode if the plugin is disabled. A standalone
+  ACP connection without an event bus keeps per-session modes in memory.
 
 Run the native plugin, ACP and restart checks from the workspace root.
 

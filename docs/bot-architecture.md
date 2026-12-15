@@ -42,7 +42,7 @@ flowchart TB
     Workspace -.->|"经授权的文件副本由适配层转交"| External
 ```
 
-- **账户、会话与任务。** Host 在 [Bot 插件](../apps/host/src/plugins/bot.rs)绑定身份、权限与 UI。`ScopedJournal` 按插件、租户和用户隔离。会话标识决定展示范围，`request_id` 串联一次请求，`task_id` 定位具体执行。需要项目约束的 Agent 私有会话继续核对项目与来源。交互不接受正文自报的主体。
+- **账户、会话与任务。** Host 在 [Bot 插件](../plugins/agistack.bot/backend/src/plugin.rs)绑定身份、权限与 UI。`ScopedJournal` 按插件、租户和用户隔离。会话标识决定展示范围，`request_id` 串联一次请求，`task_id` 定位具体执行。需要项目约束的 Agent 私有会话继续核对项目与来源。交互不接受正文自报的主体。
 - **决策与执行。** [Runtime](../crates/bot-runtime/src/worker/dispatch.rs) 通过端口使用模型、工具和可选执行者。模型以结构化调用判断用户意图、是否要转交补充、旧证据是否仍适用，并留下审计。运行时只核对身份、权限、版本、状态转换、租约和回执。保留[必要复核及历史证据约束](../crates/bot-runtime/src/review.rs)。不向 Runtime 引入 Harness、数据库驱动或 Electron 依赖。
 - **客户端边界。** 继续使用同一套 React 视图、Rust `ts-rs` 生成类型和插件作用域 HTTP。Electron 只转发通用命令，凭据仍归 Vault。保留三种标准 WebSocket 帧及终止错误。内置 Agent 或 ACP 被停用时，独立 Bot 对话仍能运行。
 - **上下文。** 已有[上下文与记忆改造](bot-context-comparison.md)、[任务级读取记录](bots.md)和[一次性工作区](../crates/bot-runtime/src/permissions/once.rs)。继续区分“工具已返回”“已送入模型”“主持已验收”。群组与被委派者不自动取得私人资料。无需为这轮优化扩大模型窗口或重写提示词。
@@ -51,7 +51,7 @@ flowchart TB
 
 ### 改造前的现象与根因
 
-[`Account::collect_entries`](../crates/bot-runtime/src/store.rs) 在同一事务写入消息 `event` 和终态 `summary`。热数据保留最近 96 条事件、64 个可淘汰终态，活动树另行保留。[`Runtime::project`](../crates/bot-runtime/src/lib.rs) 只检查最早的热事件来决定是否读日志。事件还在，任务摘要却可能已经移出热数据。[`combine`](../apps/web/src/plugins/bot/client.ts) 按任务 ID 合并，增量没带回的旧任务继续保留。此时客户端游标已经越过该任务，后续空轮询无法自愈。
+[`Account::collect_entries`](../crates/bot-runtime/src/store.rs) 在同一事务写入消息 `event` 和终态 `summary`。热数据保留最近 96 条事件、64 个可淘汰终态，活动树另行保留。[`Runtime::project`](../crates/bot-runtime/src/lib.rs) 只检查最早的热事件来决定是否读日志。事件还在，任务摘要却可能已经移出热数据。[`combine`](../plugins/agistack.bot/ui/src/client.ts) 按任务 ID 合并，增量没带回的旧任务继续保留。此时客户端游标已经越过该任务，后续空轮询无法自愈。
 
 实验在启动 worker 前受理 N 条独立消息，记录所有任务为 `Accepted` 的快照游标 R。脚本模型逐个直接回答。确认 SQLite 中 N 个不同任务的摘要都存在，重开 Runtime 后分别从 R 和 0 逐页读 `changes`，直到游标不动。下表统计按任务 ID 合并后的 **完成任务数**。两条路径的结果消息数始终等于 N。
 
@@ -75,11 +75,11 @@ flowchart TB
 3. 客户端只在整页成功合并后推进游标。按 `message_id` 去重、按 `task_id` 更新，比较 `BotTask.revision` 防止旧数据覆盖。不从聊天文本或单条 `task.result` 猜测任务终态。若旧游标已越过漏项，重新取快照可重置当前视图。打开「任务历史」可通过 [`/history?kind=tasks`](../crates/bot-runtime/src/library.rs) 按会话只读查询已归档的终态，每页最多 20 项。
 4. 后续若读放大明显，可分别记录“已淘汰事件的最大序号”和“已淘汰终态的最大序号”。只有游标已覆盖两者才可跳过日志。旧账户缺少该信息时继续读日志。先测实际开销，再决定是否增加这些字段。
 
-**验收。** [Rust 投影测试](../crates/bot-runtime/src/replay_tests.rs)覆盖两条会话和不同起点，逐项核对结果和终态集合。[客户端测试](../apps/web/src/plugins/bot/client.test.ts)和[同步测试](../apps/web/src/plugins/bot/sync.test.ts)覆盖分页合并、重复页、晚到响应和活动树保留。第七节给出实际重启后从 R 和 0 补读的结果。
+**验收。** [Rust 投影测试](../crates/bot-runtime/src/replay_tests.rs)覆盖两条会话和不同起点，逐项核对结果和终态集合。[客户端测试](../plugins/agistack.bot/ui/src/client.test.ts)和[同步测试](../plugins/agistack.bot/ui/src/sync.test.ts)覆盖分页合并、重复页、晚到响应和活动树保留。第七节给出实际重启后从 R 和 0 补读的结果。
 
 ## 三、P0 · 让每条追加指令有自己的回执
 
-**改造前的链路。** [主持](../crates/bot-runtime/src/coordination.rs)产生带要求版本的补充。旧桥将指令送进进程内队列后就返回当前进度，实际投递在之后进行。派发端把普通 `running` 当成收件确认，可能提前清空队首并推进子任务的要求版本。现在由[内置 Agent 桥](../apps/host/src/plugins/bot_bridges/steer.rs)核对私有会话的收件事件，[运行时](../crates/bot-runtime/src/steering.rs)逐条匹配回执。主持依然独立复核结果。
+**改造前的链路。** [主持](../crates/bot-runtime/src/coordination.rs)产生带要求版本的补充。旧桥将指令送进进程内队列后就返回当前进度，实际投递在之后进行。派发端把普通 `running` 当成收件确认，可能提前清空队首并推进子任务的要求版本。现在由[内置 Agent 桥](../plugins/agistack.bot-agent-bridge/backend/src/plugin/steer.rs)核对私有会话的收件事件，[运行时](../crates/bot-runtime/src/steering.rs)逐条匹配回执。主持依然独立复核结果。
 
 ```mermaid
 sequenceDiagram
@@ -110,7 +110,7 @@ sequenceDiagram
 | `rejected`，执行者明确拒收 | 保留未满足原因，主持重新判断证据适用性或请求用户决定 | 拒收补充不等于原任务失败 |
 | `unknown`，失联或无法还原 | 先核对原操作。无凭据时保留待核实状态 | 禁止重新发送原任务或把未知视作拒收 |
 
-复用 [Agent 私有会话鉴权](../apps/host/src/plugins/agent_runtime_events.rs)和 [Harness 收件箱](../crates/harness/src/runtime/live_input.rs)的稳定消息 ID。仅授权桥可以使用私有受理与查询能力。带 `operation_id` 的[通用命令入口](../apps/host/src/plugins/agent_runtime/operations/endpoints.rs)仍限定 `host.ws`。旧桥没有逐条回执时不推断成功。ACP 维持[不支持回合中追加](../crates/bot-runtime/src/coordination.rs)的语义，主持在验收时处理补充。
+复用 [Agent 私有会话鉴权](../plugins/agistack.agent-runtime/backend/src/plugin/events.rs)和 [Harness 收件箱](../crates/harness/src/runtime/live_input.rs)的稳定消息 ID。仅授权桥可以使用私有受理与查询能力。带 `operation_id` 的[通用命令入口](../plugins/agistack.agent-runtime/backend/src/plugin/operations/endpoints.rs)仍限定 `host.ws`。旧桥没有逐条回执时不推断成功。ACP 维持[不支持回合中追加](../crates/bot-runtime/src/coordination.rs)的语义，主持在验收时处理补充。
 
 **执行实例检查。** 私有入口 `agent.command.steer_private` 按 `submit` 和 `query` 两种模式处理，核对会话创建时间与当前执行 ID。只有活跃回合可以接收消息。[私有收件箱](../crates/harness/src/runtime/live_input.rs)不启动空闲会话。明确保存的 `InboxSpliced` 序号必须单调递增，详情见[追加与恢复](bot-coordination.md#追加取消与恢复)。
 
@@ -120,15 +120,15 @@ sequenceDiagram
 
 ## 四、P0 · 区分“尚未启动”和“结果未知”
 
-[`dispatch_acp`](../apps/host/src/plugins/bot_ports/changes.rs) 先发现端点、检查授权、收集快照，最后才向 ACP 桥提交 `start`。改造前，这些步骤的部分错误在 [Bot 端口](../apps/host/src/plugins/bot.rs) 被合并成提供方不可用，[worker](../crates/bot-runtime/src/worker.rs) 对外部任务保守地标为 `Unknown`。这会让用户去核实一个在本地就已停止的请求。
+[`dispatch_acp`](../plugins/agistack.bot/backend/src/plugin/bot_ports/changes.rs) 先发现端点、检查授权、收集快照，最后才向 ACP 桥提交 `start`。改造前，这些步骤的部分错误在 [Bot 端口](../plugins/agistack.bot/backend/src/plugin.rs) 被合并成提供方不可用，[worker](../crates/bot-runtime/src/worker.rs) 对外部任务保守地标为 `Unknown`。这会让用户去核实一个在本地就已停止的请求。
 
 | 证据来自哪里 | 实际处理 |
 |---|---|
 | 本次首次启动在调用桥前被工作区提供方拒绝，且没有先前不确定的尝试 | 由可信端口返回 `not_started`、稳定原因码和可调整项。投影为失败或待用户调整。说明“未启动执行者”，保留原请求。权限不足不披露未授权路径 |
-| 已持久化启动预留，尚无终态，或派发后断线 | 保留原执行键，先查 [ACP 回执](../apps/host/src/plugins/bot_bridges/receipts.rs) 或 [Agent 私有事件](../apps/host/src/plugins/bot_bridges/internal.rs)。无法核实时维持 `Unknown`。租约到期、超时和取消通知都不能证明没有执行 |
+| 已持久化启动预留，尚无终态，或派发后断线 | 保留原执行键，先查 [ACP 回执](../crates/bot-bridge/src/receipts.rs) 或 [Agent 私有事件](../plugins/agistack.bot-agent-bridge/backend/src/plugin/internal.rs)。无法核实时维持 `Unknown`。租约到期、超时和取消通知都不能证明没有执行 |
 | 收到与执行键匹配的终态 | 保存真实结果。文件更改仍为提案，写入、主持验收和交付分别留下结果 |
 
-`not_started` 只能由掌握派发边界的适配层给出。禁止按错误文案、模型声明或第三方正文推断。[桥](../apps/host/src/plugins/bot_bridges.rs)在预留前取得执行名额。调用桥之后的错误仍不能证明从未启动，第三方返回的启动阶段和错误码会被剔除。保留 `reserved → session → finished` 的现有记录，重启时优先对账。旧客户端通过已有 `BotTask.failure` 与安全提示理解原因。
+`not_started` 只能由掌握派发边界的适配层给出。禁止按错误文案、模型声明或第三方正文推断。[桥](../crates/bot-bridge/src/lib.rs)在预留前取得执行名额。调用桥之后的错误仍不能证明从未启动，第三方返回的启动阶段和错误码会被剔除。保留 `reserved → session → finished` 的现有记录，重启时优先对账。旧客户端通过已有 `BotTask.failure` 与安全提示理解原因。
 
 **验收。** 快照超限时，端点发现可以发生，`start` 次数必须为 0。模拟预留后中断、进程启动后断线、取消与完成竞态、重复提交和重启，原执行实例最多启动一次。未能对账的工作始终保留核实入口。
 
@@ -136,21 +136,21 @@ sequenceDiagram
 
 ### 1. 将目录访问与单次外发分开
 
-[普通 Docker ACP 快照](../apps/host/src/plugins/bot_ports/changes.rs) 在 `read` 或 `changes` 授权下遍历非隐藏目录，限制为 4,096 个访问条目、256 个文件、每个 256 KiB、总计 2 MiB，并要求 UTF-8 文本。对改动前的工作树做只读统计，排除点路径和符号链接后，Git 跟踪的普通文件已有 **1,247 个、17,137,540 字节，其中 9 个超过单文件限制**。只计算这些文件就已超限。这里没有向 Docker 或外部 Agent 实际发送仓库。
+[普通 Docker ACP 快照](../plugins/agistack.tools-workspace/backend/src/plugin/bot_ports/changes.rs) 在 `read` 或 `changes` 授权下遍历非隐藏目录，限制为 4,096 个访问条目、256 个文件、每个 256 KiB、总计 2 MiB，并要求 UTF-8 文本。对改动前的工作树做只读统计，排除点路径和符号链接后，Git 跟踪的普通文件已有 **1,247 个、17,137,540 字节，其中 9 个超过单文件限制**。只计算这些文件就已超限。这里没有向 Docker 或外部 Agent 实际发送仓库。
 
 已授权 Docker 的私聊可选择“绑定工作区 → 为本次委派选文件 → 预览接收者、路径、大小和网络权限 → 确认后创建有界副本”。保持原有资源限制。
 
-1. 用[工作区提供方的元数据遍历](../apps/host/src/plugins/bot_ports/inventory.rs)辅助选择，解释被排除的文件类型和目录。本轮提供目录候选与手动输入。实际外发集合由授权范围与用户选择共同决定。一次性只读授权继续禁止委派、网络、写入和 ACP。
-2. [选择与预览](../apps/host/src/plugins/bot_ports/selection.rs)绑定主体、执行目标、工具和端点、工作区根、相对路径及文件版本。预览只向客户端返回相对路径、大小和版本等元数据。派发前重新解析路径并复核授权和版本，校验失败时停止派发，用户需重新选择和预览。写回期间账户日志可保存工作区基线和文件差异，供逐项审批和冲突检查。
-3. 在 `changes` 模式下把“允许修改的原文件”和“允许新建的路径”分开。**缩小快照后，未选择的文件不能被当作不存在。** [`propose_changes`](../crates/bot-runtime/src/changes.rs)先检查候选路径范围，获准的路径再走逐文件审批与 [`FsWriteIntent` 版本校验](../apps/host/src/plugins/bot_ports/providers.rs)。用户没有允许新建时默认拒绝。
+1. 用[工作区提供方的元数据遍历](../plugins/agistack.tools-workspace/backend/src/plugin/bot_ports/inventory.rs)辅助选择，解释被排除的文件类型和目录。本轮提供目录候选与手动输入。实际外发集合由授权范围与用户选择共同决定。一次性只读授权继续禁止委派、网络、写入和 ACP。
+2. [选择与预览](../plugins/agistack.tools-workspace/backend/src/plugin/bot_ports/selection.rs)绑定主体、执行目标、工具和端点、工作区根、相对路径及文件版本。预览只向客户端返回相对路径、大小和版本等元数据。派发前重新解析路径并复核授权和版本，校验失败时停止派发，用户需重新选择和预览。写回期间账户日志可保存工作区基线和文件差异，供逐项审批和冲突检查。
+3. 在 `changes` 模式下把“允许修改的原文件”和“允许新建的路径”分开。**缩小快照后，未选择的文件不能被当作不存在。** [`propose_changes`](../crates/bot-runtime/src/changes.rs)先检查候选路径范围，获准的路径再走逐文件审批与 [`FsWriteIntent` 版本校验](../plugins/agistack.tools-workspace/backend/src/plugin/bot_ports/providers.rs)。用户没有允许新建时默认拒绝。
 
 验收使用一个含 257 个小文件的工作区。只选两份时，实际副本和端点输入只含这两份。第三份文件即使被声明为新建也不得写回。另测选择后变更、符号链接替换、授权撤回、端点替换、拒绝第二份变更、默认断网和重启后重核。旧桥无法表达选择范围时阻止这次委派，不退回整目录快照。
 
 ### 2. 让审批卡片表达操作类型和作用对象
 
-[Bot Protocol](../crates/bot-protocol/src/lib.rs) 为任务提供可选的 `approval`、`activity`、`progress_code` 和 `steer_receipts`。[卡片](../apps/web/src/plugins/bot/ActionCard.tsx)根据受限类型展示用户问题、工具调用、文件差异或对端权限。旧记录没有结构化审批时仍能显示。新卡片无法识别类型或目标不一致时只能查看或拒绝。[控制端](../crates/bot-runtime/src/recovery.rs)再次检查目标、类型、输入、原授权、审批编号与任务修订。新客户端提交操作 ID，聊天和详情沿用同一提交锁。
+[Bot Protocol](../crates/bot-protocol/src/lib.rs) 为任务提供可选的 `approval`、`activity`、`progress_code` 和 `steer_receipts`。[卡片](../plugins/agistack.bot/ui/src/ActionCard.tsx)根据受限类型展示用户问题、工具调用、文件差异或对端权限。旧记录没有结构化审批时仍能显示。新卡片无法识别类型或目标不一致时只能查看或拒绝。[控制端](../crates/bot-runtime/src/recovery.rs)再次检查目标、类型、输入、原授权、审批编号与任务修订。新客户端提交操作 ID，聊天和详情沿用同一提交锁。
 
-[工作区](../apps/web/src/plugins/bot/BotWorkspace.tsx)按具体待批任务计数，同时显示受影响的根请求数。点击可逐项打开。详情用当前运行阶段区分等待工具、模型或执行者，等待用户输入和审批沿用已有任务状态。ACP 追加限制根据事件上的 `acp_steer_unsupported` 展示。快速入口沿用 `open-bot`，仅在没有其他控件获得焦点时聚焦草稿。
+[工作区](../plugins/agistack.bot/ui/src/BotWorkspace.tsx)按具体待批任务计数，同时显示受影响的根请求数。点击可逐项打开。详情用当前运行阶段区分等待工具、模型或执行者，等待用户输入和审批沿用已有任务状态。ACP 追加限制根据事件上的 `acp_steer_unsupported` 展示。快速入口沿用 `open-bot`，仅在没有其他控件获得焦点时聚焦草稿。
 
 扩展协议的实时审批和旧版暂停审批分别验证。授权动作的返回值不能替代原任务的最终结果。详见[审批与答复](bot-bridges.md#审批与答复)。
 
@@ -162,7 +162,7 @@ sequenceDiagram
 
 ## 六、P2 · 将执行归属与调度租约分开
 
-[桥接准入](../apps/host/src/plugins/bot_bridges/admission.rs)在端点发现和启动预留前取得名额。每桥最多 512 个活跃任务，租户和租户内单用户分别最多 256 和 128 个。取消、审批及查询不占新名额。终态单独缓存，最多 512 条、300 秒。若取消先于启动抵达，按执行键拦截迟到的启动，不推断外部执行结果。
+[桥接准入](../crates/bot-bridge/src/admission.rs)在端点发现和启动预留前取得名额。每桥最多 512 个活跃任务，租户和租户内单用户分别最多 256 和 128 个。取消、审批及查询不占新名额。终态单独缓存，最多 512 条、300 秒。若取消先于启动抵达，按执行键拦截迟到的启动，不推断外部执行结果。
 
 PostgreSQL 后端声明支持共享调度。A 持有执行句柄时，B 将控制意图写入同一账户。A 在领取时读取该意图，执行前和提交时继续复核权限与租约。心跳过期且工作到期后，接管者只能核对原执行键。SQLite 不启用跨实例等待。详细超时、部署约束与故障语义见[执行归属](bot-storage.md#postgresql-上的委派归属)。
 

@@ -44,7 +44,9 @@ crates/
 ├── plugin-abi/        # Shared manifests, scopes, event envelopes and guest transport types
 ├── plugin-sdk/        # Rust plugin API for native modules and wasm32 guests
 ├── plugin-sdk-macros/ # Rust plugin registration and guest exports
-├── contracts/         # Shared Rust DTOs and compatibility exports for migrated plugin contracts
+├── contracts/         # Shared platform, wire and session DTOs
+├── workspace-policy/  # Workspace authorization, mounted roots and access checks
+├── bot-bridge/        # Shared delegation, approval and recovery for both Bot transports
 ├── llm/               # Native async streaming OpenAI, Anthropic (prompt caching), DeepSeek, Gemini + Agent-First AutoBroker
 ├── harness/           # Unified HarnessRuntime, SessionActor, EventBusToolHost bridge, LlmSupervisor, PresetCatalog, Goals/Jobs/Schedules
 ├── storage-sqlite/    # Single-file SQLite (zero-copy segment forks, FTS5, Spill, Memories, Vector cosine, petgraph GraphStore)
@@ -66,14 +68,14 @@ crates/
 └── adapters-cua/      # Computer-use adapter
 
 apps/
-├── host/              # Rust host bootloader, plugin CLI, native factory wiring and remaining in-tree plugin implementations
+├── host/              # Rust host bootloader, plugin CLI, native factory wiring and privileged system adapters
 ├── execd/             # Static Rust MCP stdio sandbox execution daemon: agistack-execd
 ├── browser-mcp/       # agistack-browser-mcp exposes browser automation over MCP stdio
 ├── cua-mcp/           # agistack-cua-mcp exposes desktop automation over MCP stdio
-├── web/               # React host shell, PluginUiSdk adapters, UI assembly and remaining in-tree plugin views
+├── web/               # React host shell, PluginUiSdk adapters, UI assembly and service injection
 └── desktop/           # Electron shell spawning agistack-host on 127.0.0.1:0
 
-plugins/<plugin-id>/   # First-party plugin sources grouped by manifest ID as each feature migrates
+plugins/<plugin-id>/   # First-party plugin sources grouped by manifest ID
 ├── backend/           # Plugin implementation
 ├── contracts/         # Plugin-owned Rust DTOs and generated TypeScript
 ├── ui/                # Independent frontend package
@@ -91,7 +93,7 @@ tests/
 ## Non-Negotiable Architectural Invariants
 
 1. **Wasm32 Portability**: `crates/core` and `crates/runtime` MUST compile cleanly on `wasm32-unknown-unknown` with zero `tokio` or `std::time` dependencies.
-2. **Three Canonical Wire Frames**: WebSocket traffic between `crates/api` and `apps/web` uses strictly `session_event`, `stream_frame`, and `projection` (plus terminal `error`), all strictly exported via `ts-rs` to `apps/web/src/generated/`.
+2. **Three Canonical Wire Frames**: WebSocket traffic between `crates/api` and `apps/web` uses strictly `session_event`, `stream_frame`, and `projection` (plus terminal `error`), all strictly exported via `ts-rs` to `packages/plugin-contracts/src/generated/` (Web alias `@/generated/*`).
 3. **Compaction Safety**: Stage-2 compaction (`select_balanced_compaction_span`) MUST preserve leading `SystemMessage` (`nodes[0]`) and use realistic image token metering (`>= 1200` tokens) plus `AnchoredTokenMeter`.
 4. **Tool Pipeline & Recovery**: Every guard denial, cancellation, or error runs through `ToolPresenter` and `post_policies`; aborted or crashed turns synthesize error `ToolResult` entries via `recover_orphaned_tool_calls`; `SupervisorPort::review` always receives real bounded `TranscriptEntry` slices.
 5. **Desktop Security**: Local credentials stay exclusively in `ApplicationCredentialVault` (never add OS keychain / `keyring` / Secret Service dependencies). `apps/desktop` spawns `agistack-host --profile desktop --bind 127.0.0.1:0` with a one-shot CSPRNG `AGISTACK_IPC_SECRET` injected strictly via `webRequest.onBeforeSendHeaders`, with `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true`.
@@ -100,7 +102,7 @@ tests/
 
 ## Frontend Rules (`apps/web`)
 
-- Always consume generated DTOs from `@/generated/*` (`make export-ts` regenerates them from Rust); never hand-duplicate wire interfaces.
+- Always consume generated platform DTOs from `@/generated/*` in Web and plugin DTOs from their public `@agistack/<name>-contracts/generated/*` packages (`make export-ts` regenerates them from Rust); never hand-duplicate wire interfaces.
 - Always wrap Zustand object selectors in `useShallow` (`import { useShallow } from 'zustand/react/shallow'`) to prevent infinite render loops.
 - Prefer direct imports over barrel re-exports, and use `import type` for type-only imports.
 - Keep gzipped production JS bundle under 500 KB (`make ci` enforces this).

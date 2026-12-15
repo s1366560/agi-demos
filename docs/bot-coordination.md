@@ -1,6 +1,6 @@
 # Bot 的回复、委派和验收
 
-在 [Bot 工作区](bots.md) 中，用户可以边执行长任务边提问。对话提交、工作调度和结果验收分别记录状态。Bot Protocol v1 的 Rust 类型和生成的客户端类型分别位于 [agistack-bot-protocol](../crates/bot-protocol/src/lib.rs) 和 [generated](../apps/web/src/generated)。
+在 [Bot 工作区](bots.md) 中，用户可以边执行长任务边提问。对话提交、工作调度和结果验收分别记录状态。Bot Protocol v1 的 Rust 类型和生成的客户端类型分别位于 [agistack-bot-protocol](../crates/bot-protocol/src/lib.rs) 和 [generated](../plugins/agistack.bot/contracts/src/generated)。
 
 ## 直接接着聊
 
@@ -81,7 +81,7 @@ Agent 与 Bot 发送前都先在当前账号作用域持久化操作编号。存
 
 [Bot Runtime](../crates/bot-runtime/src/steering.rs) 在发送前保存队首编号、子任务、目标、执行实例、要求版本与内容摘要。提交后即使租约过期或回复丢失，也只按原编号查询。相同编号和内容可以查回已有记录，同号异内容会被拒绝。旧任务缺少执行实例时不再派发追加，旧桥的进度或无编号回执不能推进版本。
 
-[私有收件入口](../apps/host/src/plugins/agent_runtime/live_input.rs) 校验授权、租户、用户和来源插件。[本回合收件箱](../crates/harness/src/runtime/live_input.rs) 只允许当前执行实例接收指令，无法唤醒空闲会话。重启后，入口通过已落库的 `InboxSpliced` 事件核对启动编号、追加编号、要求版本、来源和正文摘要。查不到证据时保留未核实状态。追加回执不能代替用户审批，也不能恢复已取消的任务。
+[私有收件入口](../plugins/agistack.agent-runtime/backend/src/plugin/live_input.rs) 校验授权、租户、用户和来源插件。[本回合收件箱](../crates/harness/src/runtime/live_input.rs) 只允许当前执行实例接收指令，无法唤醒空闲会话。重启后，入口通过已落库的 `InboxSpliced` 事件核对启动编号、追加编号、要求版本、来源和正文摘要。查不到证据时保留未核实状态。追加回执不能代替用户审批，也不能恢复已取消的任务。
 
 外部 ACP 适配器不支持在当前回合中追加，工作区会明确告知，主持 Bot 会在验收阶段考虑补充要求。详见[适配器说明](bot-bridges.md)。
 

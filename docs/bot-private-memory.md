@@ -31,4 +31,4 @@
 - [Rust 作用域及容量单测](../crates/bot-runtime/src/memory/tests.rs)覆盖旧消息摘要、候选隔离、运行中撤销、群组和委派过滤、旧配置满额。
 - [私人消息与审计测试](../crates/bot-runtime/src/replies_tests/privacy.rs)验证原文不能通过另一任务的补充指令转交执行者，也不能直接创建提醒、写入资料库或发送给工具。审计中的动作、关联任务与工具名称经过校验。
 - [持久化与模型端口集成测试](../crates/bot-runtime/tests/memory.rs)在 SQLite 和 PostgreSQL 上验证并发删除、重复消息与重启。SQLite 另覆盖同时写入、跨租户及账号隔离、模型提议与用户确认、删除后提示正文检查。模型端口使用本地替身。
-- [Web 记忆面板](../apps/web/src/plugins/bot/PrivateMemory.test.tsx)和[发送授权交互](../apps/web/src/plugins/bot/BotWorkspace.test.tsx)覆盖原文选区、修改后授权失效、确认、移除与版本冲突后重读。
+- [Web 记忆面板](../plugins/agistack.bot/ui/src/PrivateMemory.test.tsx)和[发送授权交互](../apps/web/src/integration/bot/BotWorkspace.test.tsx)覆盖原文选区、修改后授权失效、确认、移除与版本冲突后重读。

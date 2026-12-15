@@ -254,7 +254,7 @@ const scenes=[
  item("预算裁剪","按 JSON 字节近似","code",["context_tokens × 3","history","active_tasks","updates"],
  "依次裁剪历史、活动任务和更新。每组从开头移除，最多裁到剩一项。符合私聊条件时，再按剩余额度加入资料摘录。","按字节计算的近似值无法保证完整提示符合模型令牌限制。活动任务的遍历顺序也可能与时间顺序不同。","建议连同系统模板、工具定义和输出余量计量，单独保护约束与待决证据。",source.reason+" · 139–165 · worker.rs · 639–648"),
  item("角色封装","系统与用户两条消息","code",["DerivedRole::System","DerivedRole::User"],
- "模型端口将模板放入系统消息，将序列化上下文放入用户角色消息，附带一次结构化调用的工具定义。","正文中的工具反馈、资料及子任务内容都可能携带不可信文本。","对附加内容保留来源和用途标记，实际权限仍由宿主复核。","apps/host/src/plugins/bot_ports/inference.rs · 111–159"),
+ "模型端口将模板放入系统消息，将序列化上下文放入用户角色消息，附带一次结构化调用的工具定义。","正文中的工具反馈、资料及子任务内容都可能携带不可信文本。","对附加内容保留来源和用途标记，实际权限仍由宿主复核。","plugins/agistack.llm-router/backend/src/plugin/bot_ports/inference.rs · 111–159"),
  item("结构化决策","选择动作或验收","code",["bot_decide","verified","verification"],
  "主持可以答复、询问、调用工具或委派。观察回合限于等待、进度更新和追加。交付需要非空的验证依据。","结构完整的回答仍可能缺少必要的执行回执。","模型判断内容是否满足目标，同时使用实际子任务记录拦截缺失证据的交付。",source.reason+" · 18–47、325–388 · coordination.rs · observe"),
  item("工具与委派","按权限分支执行","code",["task_id","review_plan","report_first"],
