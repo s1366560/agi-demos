@@ -223,6 +223,7 @@ async fn wasm_host_api_enforces_capabilities_tenant_isolation_and_blocks_bridge_
         "secret:self".into(),
     ];
     manifest.routes.push(PluginRouteSpec {
+        response_mode: Default::default(),
         method: "POST".into(),
         path: "/run".into(),
         auth: RouteAuthMode::Required,
@@ -377,6 +378,7 @@ async fn wasm_prelude_isolates_globals_lexical_scope_and_resists_prototype_tampe
     manifest.runtime.entry = Some("index.js".into());
     manifest.permissions.required = vec!["route:register:/iso".into(), "storage:kv:self".into()];
     manifest.routes.push(PluginRouteSpec {
+        response_mode: Default::default(),
         method: "POST".into(),
         path: "/iso".into(),
         auth: RouteAuthMode::Required,

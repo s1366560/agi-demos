@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileCode2,
   FileDiff,
@@ -6,40 +6,16 @@ import {
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
-import { useShallow } from 'zustand/react/shallow';
-
-import { getActiveWorkspaceFolders } from '@/components/workspace/workspaceUtils';
-import type { HostViewContext, PluginUiSdk } from '@/host/PluginUiSdk';
-import { useRightbarStore } from '@/host/rightbar/dockStore';
-import { useI18n } from '@/i18n/localeRuntime';
-import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
-import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
-import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
-import { PLUGIN_IDS } from '@/services/httpBase';
-
-import type { DeliverableDto } from '@/generated/DeliverableDto';
-import type { RevertFileRequest } from '@/generated/RevertFileRequest';
-import type { WorkspaceChangeDto } from '@/generated/WorkspaceChangeDto';
+import { usePluginScope, type HostViewContext, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import { Button } from '@agistack/ui-primitives';
+import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/WorkspaceChangeDto';
+import { changeKey, diffLineClass, useChanges } from './useChanges';
 
 export interface ChangesReviewTabProps {
-  sdk?: PluginUiSdk;
+  sdk: PluginUiSdk;
   host: HostViewContext;
   params?: Record<string, unknown>;
   revision: number;
-}
-
-const EMPTY_DELIVERABLES: DeliverableDto[] = [];
-
-function changeKey(change: Pick<WorkspaceChangeDto, 'path' | 'folder_root'>): string {
-  return JSON.stringify([change.folder_root, change.path]);
-}
-
-function diffLineClass(line: string): string {
-  if (line.startsWith('+++') || line.startsWith('---')) return 'diff-line meta';
-  if (line.startsWith('+')) return 'diff-line add';
-  if (line.startsWith('-')) return 'diff-line del';
-  if (line.startsWith('@@')) return 'diff-line hunk';
-  return 'diff-line ctx';
 }
 
 interface SplitRow {
@@ -100,56 +76,11 @@ export function ChangesReviewTab({
   params,
   revision,
 }: ChangesReviewTabProps): React.JSX.Element {
-  const { t } = useI18n();
-  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.DELIVERABLES, sdk), [sdk]);
-  const [changes, setChanges] = useState<WorkspaceChangeDto[]>([]);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const t = sdk.ui.translate;
+  usePluginScope(sdk);
+  const { changes, selectedKey, setSelectedKey, busyKey, load, revert, deliverables, isMultiFolder } = useChanges(sdk, revision);
   const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified');
   const [showDeliverables, setShowDeliverables] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-
-  const workspaceInfo = useWorkspaceStore((s) => s.workspaceInfo);
-  const { activeSessionId, deliverables, setSessionDeliverables } = useSessionStore(
-    useShallow((s) => {
-      const sid = s.activeSessionId;
-      return {
-        activeSessionId: sid,
-        deliverables: sid ? (s.deliverablesBySession[sid] ?? EMPTY_DELIVERABLES) : EMPTY_DELIVERABLES,
-        setSessionDeliverables: s.setSessionDeliverables,
-      };
-    }),
-  );
-
-  const activeFolders = useMemo(() => getActiveWorkspaceFolders(workspaceInfo), [workspaceInfo]);
-  const isMultiFolder = activeFolders.length > 1;
-  const folderSignature = activeFolders.map((f) => f.path).join('\0');
-
-  const load = useCallback(async () => {
-    try {
-      const next = await routes.fetch<WorkspaceChangeDto[]>('/changes');
-      setChanges(next);
-      setSelectedKey((prev) =>
-        prev && next.some((c) => changeKey(c) === prev)
-          ? prev
-          : next[0]
-            ? changeKey(next[0])
-            : null,
-      );
-      if (activeSessionId) {
-        const items = await routes.fetch<DeliverableDto[]>(
-          `/sessions/${encodeURIComponent(activeSessionId)}/deliverables`,
-        );
-        setSessionDeliverables(activeSessionId, items);
-      }
-    } catch {
-      // Deliverables plugin optional
-    }
-  }, [activeSessionId, routes, setSessionDeliverables]);
-
-  useEffect(() => {
-    void load();
-  }, [load, revision, folderSignature, workspaceInfo?.revision]);
-
   useEffect(() => {
     const paramPath = typeof params?.path === 'string' ? params.path : null;
     if (paramPath) {
@@ -171,40 +102,22 @@ export function ChangesReviewTab({
 
   const handleOpenChangeFile = (change: WorkspaceChangeDto): void => {
     if (change.folder_root) {
-      const sessionKey = activeSessionId ?? 'default';
-      useRightbarStore.getState().openTab(sessionKey, {
-        id: 'tab:files',
-        kind: 'files',
-        title: change.path.split(/[\\/]/).pop() || change.path,
-        closable: false,
-        params: { path: change.path, folderRoot: change.folder_root },
-      });
+      void sdk.commands.execute('workspace.openFile', { path: change.path, folderRoot: change.folder_root })
+        .catch(err => host.onNotify(String(err)));
       return;
     }
     host.onOpenFile(change.path);
   };
 
   const handleRevert = async (change: WorkspaceChangeDto): Promise<void> => {
-    const key = changeKey(change);
-    setBusyKey(key);
     try {
-      await routes.fetch<{ path: string; reverted: boolean }>('/revert', {
-        method: 'POST',
-        body: JSON.stringify({
-          path: change.path,
-          folder_root: change.folder_root ?? undefined,
-          revision: change.revision,
-          file_version: change.file_version,
-        } satisfies RevertFileRequest),
-      });
+      await revert(change);
       host.onNotify(
         change.folder_name ? `Reverted ${change.folder_name}/${change.path}` : `Reverted ${change.path}`,
       );
-      await load();
     } catch (err) {
       host.onNotify(`Revert failed: ${String(err)}`);
-    } finally {
-      setBusyKey(null);
+
     }
   };
 
@@ -244,32 +157,32 @@ export function ChangesReviewTab({
 
         <div className="rightbar-toolbar-actions">
           <div className="segmented-sm" role="group" aria-label="Diff view mode">
-            <button
+            <Button
               type="button"
               className={viewMode === 'unified' ? 'active' : ''}
               onClick={() => setViewMode('unified')}
             >
               {t('rightbar.changes.unified')}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
               className={viewMode === 'split' ? 'active' : ''}
               onClick={() => setViewMode('split')}
             >
               {t('rightbar.changes.split')}
-            </button>
+            </Button>
           </div>
           {activeChange && (
             <>
-              <button
+              <Button
                 type="button"
                 className="btn ghost icon-only"
                 title={t('timeline.openFile', { path: activeChange.path })}
                 onClick={() => handleOpenChangeFile(activeChange)}
               >
                 <FileCode2 size={13} />
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
                 className="btn ghost sm"
                 disabled={busyKey === changeKey(activeChange)}
@@ -277,34 +190,34 @@ export function ChangesReviewTab({
               >
                 <RotateCcw size={12} />
                 {t('rightbar.changes.revert')}
-              </button>
+              </Button>
             </>
           )}
-          <button
+          <Button
             type="button"
             className="btn ghost icon-only"
             aria-label={t('common.refresh')}
             onClick={() => void load()}
           >
             <RefreshCw size={13} />
-          </button>
+          </Button>
         </div>
       </div>
 
       {deliverables.length > 0 && (
         <div className="deliverables-strip">
-          <button
+          <Button
             type="button"
             className="btn ghost sm"
             onClick={() => setShowDeliverables((v) => !v)}
           >
             <PackageCheck size={12} />
             {t('rightbar.changes.deliverables', { count: deliverables.length })}
-          </button>
+          </Button>
           {showDeliverables && (
             <div className="deliverables-strip-list">
               {deliverables.map((d) => (
-                <button
+                <Button
                   key={d.id}
                   type="button"
                   className="deliverable-chip"
@@ -314,7 +227,7 @@ export function ChangesReviewTab({
                 >
                   <span className="mono">{d.path ?? d.title}</span>
                   <span className="pill">{d.kind}</span>
-                </button>
+                </Button>
               ))}
             </div>
           )}

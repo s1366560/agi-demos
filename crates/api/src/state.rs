@@ -135,6 +135,7 @@ pub struct ApiState {
     pub identity: Arc<TenantUserStore>,
     pub ws_registry: HostWsRegistry,
     pub ws_tickets: WsTicketStore,
+    pub(crate) asset_tickets: crate::client_tickets::AssetTickets,
     /// Required bearer/IPC token for desktop mode (`--profile desktop`).
     pub ipc_secret: Option<String>,
     /// When true in cloud mode, enforces signed HMAC session tokens or `as_sk_` API keys.
@@ -179,6 +180,7 @@ impl ApiState {
             identity,
             ws_registry: HostWsRegistry::new(),
             ws_tickets: WsTicketStore::new(),
+            asset_tickets: Default::default(),
             ipc_secret: None,
             require_auth: false,
             jwt_secret: ephemeral_csprng_secret(),

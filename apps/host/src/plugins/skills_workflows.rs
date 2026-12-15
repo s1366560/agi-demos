@@ -145,6 +145,7 @@ impl SkillsRulesPlugin {
         }
         m.routes = vec![
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/skills".into(),
                 auth: RouteAuthMode::Required,
@@ -154,6 +155,7 @@ impl SkillsRulesPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "PUT".into(),
                 path: "/skills/{name}".into(),
                 auth: RouteAuthMode::Required,
@@ -163,6 +165,7 @@ impl SkillsRulesPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/rules".into(),
                 auth: RouteAuthMode::Required,
@@ -172,6 +175,7 @@ impl SkillsRulesPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "POST".into(),
                 path: "/reload".into(),
                 auth: RouteAuthMode::Required,

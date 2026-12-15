@@ -29,6 +29,7 @@ use crate::ws::handle_socket_with_ping_interval;
 
 fn sample_snapshot(session_id: &str, event_count: usize) -> SessionSnapshotDto {
     SessionSnapshotDto {
+        plugin_projections: Default::default(),
         session_id: session_id.to_string(),
         event_count,
         active_surface_count: event_count,
@@ -45,6 +46,7 @@ fn sample_snapshot(session_id: &str, event_count: usize) -> SessionSnapshotDto {
 
 fn sample_event(seq: u64, text: &str) -> SessionEventDto {
     SessionEventDto {
+        ignorable: false,
         seq,
         timestamp_ms: 1_000 + seq,
         event_type: "user_message".into(),
@@ -663,7 +665,7 @@ async fn plugin_asset_client_module_rev_caching_and_sandbox_iframe_csp() {
     );
     assert_eq!(
         esm_ok.headers().get(header::CACHE_CONTROL).unwrap(),
-        "public, max-age=31536000, immutable"
+        "private, max-age=31536000, immutable"
     );
     assert!(esm_ok
         .headers()
@@ -751,3 +753,6 @@ async fn plugin_asset_client_module_rev_caching_and_sandbox_iframe_csp() {
 
 #[path = "principal_tests.rs"]
 mod principal_tests;
+
+#[path = "client_assets_tests.rs"]
+mod client_assets_tests;

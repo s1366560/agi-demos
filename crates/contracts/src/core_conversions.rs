@@ -134,6 +134,7 @@ impl From<&SessionProjectionsSnapshot> for SessionSnapshotDto {
     fn from(s: &SessionProjectionsSnapshot) -> Self {
         Self {
             session_id: s.session_id.clone(),
+            plugin_projections: s.custom_views.clone(),
             event_count: s.event_count,
             active_surface_count: s.active_surface_count,
             current_turn: s.current_turn,

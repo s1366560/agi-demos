@@ -231,6 +231,7 @@ impl SessionLog {
         ignorable: bool,
     ) -> CoreResult<SessionEventEnvelope> {
         let seq = self.next_seq();
+        let ignorable = ignorable || matches!(&payload, SessionEventPayload::PluginCustom { .. });
         let event = SessionEventEnvelope {
             seq,
             timestamp_ms,
@@ -246,26 +247,7 @@ impl SessionLog {
     }
 
     fn apply_event(&mut self, event: &SessionEventEnvelope) -> CoreResult<()> {
-        if matches!(
-            event.payload,
-            SessionEventPayload::Unknown { .. } | SessionEventPayload::FutureWire(_)
-        ) && !event.ignorable
-        {
-            return Err(CoreError::Storage(format!(
-                "unrecognized required event at seq {}",
-                event.seq
-            )));
-        }
-        if let Some(cited) = event
-            .source_event_seqs
-            .iter()
-            .find(|&&seq| seq >= event.seq)
-        {
-            return Err(CoreError::Storage(format!(
-                "source_event_seq {cited} must precede event seq {}",
-                event.seq
-            )));
-        }
+        event.validate_for_replay()?;
         if let SessionEventPayload::ImageOffload {
             target_seq,
             image_indexes,

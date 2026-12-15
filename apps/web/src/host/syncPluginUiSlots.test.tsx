@@ -1,5 +1,7 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { useEffect } from 'react';
+import type { PluginSlotProps } from '@agistack/plugin-ui-sdk';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { clientPluginRegistry, createPluginUiSdk } from '@/host/PluginUiSdk';
 import { clearPluginUiSlots, syncPluginUiSlots } from '@/host/syncPluginUiSlots';
@@ -12,6 +14,7 @@ function header(pluginId: string, target = pluginId) {
     plugin_id: pluginId, id: 'open', slot: 'header.actions', title: pluginId, order: 1,
     description: '', badge: null, renderer: 'client_module',
     action_view: target + ':workspace', action_event: null,
+    scope: 'root', entry: null, export_name: null, match_key: null, module_url: null, asset_url: null,
   };
   return { ...slot, action_tab: slot.action_view };
 }
@@ -59,4 +62,115 @@ describe('Header action isolation', () => {
     expect(b.getBucket('header.actions')?.entries).toHaveLength(0);
     clearPluginUiSlots(a);
   });
+});
+
+const rev = 'a'.repeat(64);
+const owner = 'ext.chat';
+const url = '/api/v1/plugins/' + owner + '/modules/' + rev + '/ui/';
+const css = url + 'assets/style.a1b2c3d4.css';
+const item = {
+  ...header(owner), slot: 'conversation.chat.node', scope: 'session' as const,
+  match_key: 'answer', entry: 'ui/node.mjs', export_name: 'ChatNode', action_view: null,
+  module_url: '/api/v1/plugins/' + owner + '/assets/ui/node.mjs?rev=' + rev,
+};
+function graph() {
+  return Promise.resolve(Response.json({ plugins: [{
+    plugin_id: owner, rev, external_imports: [], config: { prefix: 'hello' },
+    entries: [url + 'node.mjs'],
+  }] }));
+}
+const create = (id: string) => createPluginUiSdk(id, { navigate: vi.fn(), notify: vi.fn(), getPrincipal: () => null });
+const styles = () => document.head.querySelectorAll('link[data-plugin="ext.chat"]');
+
+describe('client_module slots', () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it('binds a named component to matching session nodes and releases styles with the last owner', async () => {
+    const registry = new SlotRegistry();
+    registry.defineSlot(item.slot, 'keyed');
+    const fetch = vi.fn(graph);
+    vi.stubGlobal('fetch', fetch);
+    const dispose = vi.fn();
+    const load = vi.fn(async () => ({
+      __agistack_styles: [new URL(css, location.origin).href],
+      ChatNode: ({ sdk, props, sessionId, config }: PluginSlotProps<{ text: string }>) => {
+        useEffect(() => dispose, []);
+        return <p>{[sdk.pluginId, (config as { prefix: string }).prefix, props.text, sessionId].join(' ')}</p>;
+      },
+    }));
+    syncPluginUiSlots(registry, [item], undefined, create, load);
+    const tree = (sessionId?: string, second = false) =>
+      <SlotRegistryProvider registry={registry}>
+        <SlotHost name={item.slot} matchKey="question" props={{ sessionId, text: 'no' }} />
+        <SlotHost name={item.slot} matchKey="answer" props={{ sessionId, text: 'one' }} />
+        {second && <SlotHost name={item.slot} matchKey="answer" props={{ sessionId, text: 'two' }} />}
+      </SlotRegistryProvider>;
+    const view = render(tree());
+    expect(fetch).not.toHaveBeenCalled();
+    view.rerender(tree('s1', true));
+    expect(await screen.findByText('ext.chat hello one s1')).toBeVisible();
+    expect(await screen.findByText('ext.chat hello two s1')).toBeVisible();
+    expect(load).toHaveBeenCalledWith(url + 'node.mjs');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(styles()).toHaveLength(1);
+    view.rerender(tree('s1'));
+    expect(styles()).toHaveLength(1);
+    act(() => syncPluginUiSlots(registry, []));
+    expect(styles()).toHaveLength(0);
+    expect(screen.queryByText(/ext.chat hello/)).toBeNull();
+    expect(dispose).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a late import after the plugin has been disabled and refuses a foreign URL', async () => {
+    vi.stubGlobal('fetch', vi.fn(graph));
+    const registry = new SlotRegistry();
+    let accept!: (result: object) => void;
+    const load = vi.fn(() => new Promise<object>(resolve => { accept = resolve; }));
+    const node = vi.fn(() => null);
+    const sync = (slot: typeof item) => syncPluginUiSlots(registry, [slot], undefined, create, load);
+    sync({ ...item, module_url: item.module_url.replace(owner, 'foreign') });
+    expect(registry.getBucket(item.slot)).toBeUndefined();
+    sync(item);
+    render(<SlotRegistryProvider registry={registry}>
+      <SlotHost name={item.slot} props={{ sessionId: 's1' }} />
+    </SlotRegistryProvider>);
+    await waitFor(() => expect(load).toHaveBeenCalled());
+    act(() => clearPluginUiSlots(registry));
+    await act(async () => accept({ ChatNode: node, __agistack_styles: [css] }));
+    expect(node).not.toHaveBeenCalled();
+    expect(styles()).toHaveLength(0);
+  });
+});
+
+it('keeps child outlets local to one mounted component and closes stale registrations', async () => {
+  const registry = new SlotRegistry();
+  const clean = vi.fn();
+  let late!: PluginSlotProps['inject'];
+  vi.stubGlobal('fetch', vi.fn(graph));
+  try {
+    function ChatNode({ inject, outlet }: PluginSlotProps) {
+      late = inject;
+      useEffect(() => inject(children => {
+        children.defineSlot('header.actions', 'single');
+        children.register('header.actions', { id: 'inner', render: () => 'child contribution' });
+        return clean;
+      }), [inject]);
+      return outlet('header.actions', {});
+    }
+    syncPluginUiSlots(registry, [item], undefined, create, async () => ({ ChatNode }));
+    const view = render(<SlotRegistryProvider registry={registry}>
+      <SlotHost name={item.slot} props={{ sessionId: 's1' }} />
+    </SlotRegistryProvider>);
+    const child = await screen.findByText('child contribution');
+    expect(child).toHaveAttribute('data-plugin', owner);
+    expect(registry.getBucket('header.actions')).toBeUndefined();
+    const name = child.getAttribute('data-slot')!;
+    view.unmount();
+    expect(clean).toHaveBeenCalledOnce();
+    expect(registry.getBucket(name)).toBeUndefined();
+    expect(() => late(() => {})).toThrow();
+  } finally {
+    clearPluginUiSlots(registry);
+    vi.unstubAllGlobals();
+  }
 });

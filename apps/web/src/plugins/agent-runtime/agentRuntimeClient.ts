@@ -1,15 +1,9 @@
-import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
-
-import type { ApprovePlanRequest } from '@/generated/ApprovePlanRequest';
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { CreateSessionRequest } from '@/generated/CreateSessionRequest';
 import type { CreateSessionResponse } from '@/generated/CreateSessionResponse';
-import type { DeliverableDto } from '@/generated/DeliverableDto';
-import type { ExecutionModeDto } from '@/generated/ExecutionModeDto';
 import type { ForkSessionRequest } from '@/generated/ForkSessionRequest';
 import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
 import type { PermissionPresetDto } from '@/generated/PermissionPresetDto';
-import type { PlanDocumentDto } from '@/generated/PlanDocumentDto';
 import type { PresetSummaryDto } from '@/generated/PresetSummaryDto';
 import type { RenameSessionRequest } from '@/generated/RenameSessionRequest';
 import type { ResolveApprovalRequest } from '@/generated/ResolveApprovalRequest';
@@ -17,7 +11,6 @@ import type { SendMessageResponse } from '@/generated/SendMessageResponse';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
 import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
-import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
 import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
@@ -51,23 +44,9 @@ export interface AgentRuntimeClient {
     req: ResolveApprovalRequest,
   ) => Promise<SendMessageResponse>;
   listSessionAttachments: (sessionId: string) => Promise<AttachmentMetaDto[]>;
-  getSessionMode: (sessionId: string) => Promise<ExecutionModeDto>;
-  setSessionMode: (sessionId: string, req: ExecutionModeDto) => Promise<ExecutionModeDto>;
-  getSessionPlan: (sessionId: string) => Promise<PlanDocumentDto | null>;
-  approveSessionPlan: (
-    sessionId: string,
-    req: ApprovePlanRequest,
-  ) => Promise<{ plan: PlanDocumentDto; turn: SendMessageResponse }>;
-  listSessionTodos: (sessionId: string) => Promise<TodoItemDto[]>;
-  listSessionDeliverables: (sessionId: string) => Promise<DeliverableDto[]>;
 }
 
-/**
- * Typed HTTP client owned by the `agistack.agent-runtime` frontend plugin.
- * Self-owned routes flow through `sdk.routes.fetch`, while optional sibling
- * plugin integrations flow through explicit scoped `pluginFetch(...)` calls
- * that degrade gracefully when sibling plugins are disabled.
- */
+/** Typed client for routes owned by the Agent Runtime. */
 export function createAgentRuntimeClient(sdk: PluginUiSdk): AgentRuntimeClient {
   return {
     listPresets: () => sdk.routes.fetch<PresetSummaryDto[]>('/presets'),
@@ -161,44 +140,5 @@ export function createAgentRuntimeClient(sdk: PluginUiSdk): AgentRuntimeClient {
       sdk.routes.fetch<AttachmentMetaDto[]>(
         `/sessions/${encodeURIComponent(sessionId)}/attachments`,
       ),
-
-    getSessionMode: (sessionId) =>
-      pluginFetch<ExecutionModeDto>(
-        PLUGIN_IDS.PLAN_TODO,
-        `/sessions/${encodeURIComponent(sessionId)}/mode`,
-      ),
-
-    setSessionMode: (sessionId, req) =>
-      pluginFetch<ExecutionModeDto>(
-        PLUGIN_IDS.PLAN_TODO,
-        `/sessions/${encodeURIComponent(sessionId)}/mode`,
-        { method: 'PUT', body: JSON.stringify(req) },
-      ),
-
-    getSessionPlan: (sessionId) =>
-      pluginFetch<PlanDocumentDto | null>(
-        PLUGIN_IDS.PLAN_TODO,
-        `/sessions/${encodeURIComponent(sessionId)}/plan`,
-      ),
-
-    approveSessionPlan: (sessionId, req) =>
-      pluginFetch<{ plan: PlanDocumentDto; turn: SendMessageResponse }>(
-        PLUGIN_IDS.PLAN_TODO,
-        `/sessions/${encodeURIComponent(sessionId)}/plan/approve`,
-        { method: 'POST', body: JSON.stringify(req) },
-      ),
-
-    listSessionTodos: (sessionId) =>
-      pluginFetch<TodoItemDto[]>(
-        PLUGIN_IDS.PLAN_TODO,
-        `/sessions/${encodeURIComponent(sessionId)}/todos`,
-      ),
-
-    listSessionDeliverables: (sessionId) =>
-      pluginFetch<DeliverableDto[]>(
-        PLUGIN_IDS.DELIVERABLES,
-        `/sessions/${encodeURIComponent(sessionId)}/deliverables`,
-      ),
-
   };
 }

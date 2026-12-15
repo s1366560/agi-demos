@@ -24,6 +24,7 @@ pub struct InputFence<'a> {
 pub mod durable_inbox;
 pub mod lease_fence;
 pub mod live_input;
+mod plugin_projections;
 pub mod prompt_assembler;
 mod session_delete;
 pub mod snapshot;
@@ -716,7 +717,7 @@ struct GuardrailDeps {
 }
 
 fn attach_guardrails(pipeline: &mut ToolExecutionPipeline, deps: GuardrailDeps) {
-    if let Some(bus) = deps.event_bus {
+    if let Some(bus) = deps.event_bus.clone() {
         pipeline.add_pre_policy(Arc::new(EventBusToolPolicy::with_persistence(
             bus,
             Arc::clone(&deps.persistence),
@@ -733,6 +734,7 @@ fn attach_guardrails(pipeline: &mut ToolExecutionPipeline, deps: GuardrailDeps) 
 
     let broker_actors = Arc::clone(&deps.actors);
     let notifier = Arc::new(HarnessApprovalNotifier {
+        event_bus: deps.event_bus,
         actors: deps.actors,
         approvals: deps.approvals.clone(),
         events_tx: deps.events_tx,

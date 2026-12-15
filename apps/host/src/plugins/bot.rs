@@ -85,6 +85,7 @@ fn manifest() -> PluginManifestV2 {
         default_roles: vec!["owner".into(), "admin".into(), "member".into()],
     });
     m.events.publishes.push(EventPublishSpec {
+        client_visible: false,
         mode: None,
         topic: "bot.v1.changed".into(),
         description: "Notify subscribers after a durable Bot delivery".into(),
@@ -114,6 +115,7 @@ fn manifest() -> PluginManifestV2 {
             .required
             .push(format!("route:register:{path}"));
         m.routes.push(PluginRouteSpec {
+            response_mode: Default::default(),
             method: method.into(),
             path: path.into(),
             auth: RouteAuthMode::Required,
@@ -145,6 +147,10 @@ fn manifest() -> PluginManifestV2 {
         renderer: PluginUiRenderer::ClientModule,
         action_view: Some("agistack.bot:workspace".into()),
         action_event: None,
+        scope: Default::default(),
+        entry: None,
+        export_name: None,
+        match_key: None,
     });
     m.ui.commands.push(PluginUiCommandSpec {
         id: "open-bot".into(),

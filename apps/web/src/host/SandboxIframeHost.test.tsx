@@ -1,3 +1,4 @@
+import { createPluginUiSdk } from '@/host/PluginUiSdk';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -45,9 +46,12 @@ function makeMockSdk(
     },
   );
 
+  const base = createPluginUiSdk('demo.plugin', { getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn() });
   const sdk: PluginUiSdk = {
+    ...base,
     pluginId,
     routes: {
+      ...base.routes,
       url: (p) => `/api/v1/p/${pluginId}${p}`,
       wsUrl: (p) => `/api/v1/p/${pluginId}/ws${p}`,
       fetch: fetchSpy,
@@ -63,7 +67,7 @@ function makeMockSdk(
       get: settingsGetSpy,
       update: settingsUpdateSpy,
     },
-    ui: {
+    ui: { ...base.ui,
       navigate: vi.fn(),
       notify: notifySpy,
     },

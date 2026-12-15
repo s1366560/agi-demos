@@ -115,12 +115,14 @@ impl DevWorkspacePlugin {
         review::declare(&mut m);
         m.events.publishes = vec![
             EventPublishSpec {
+                client_visible: false,
                 mode: None,
                 topic: TOPIC_WORKSPACE_SWITCHED.into(),
                 description: "Emitted when active workspace root or mounted folders change".into(),
                 payload_schema: None,
             },
             EventPublishSpec {
+                client_visible: false,
                 mode: None,
                 topic: TOPIC_WORKSPACE_RELOAD.into(),
                 description: "Emitted to trigger reload of workspace skills/rules/workflows".into(),
@@ -131,6 +133,7 @@ impl DevWorkspacePlugin {
         let perm_write = format!("{DEV_WORKSPACE_PLUGIN_ID}:write");
         let perm_exec = format!("{DEV_WORKSPACE_PLUGIN_ID}:exec");
         let route = |method: &str, path: &str, perm: &str, desc: &str| PluginRouteSpec {
+            response_mode: Default::default(),
             method: method.into(),
             path: path.into(),
             auth: RouteAuthMode::Required,

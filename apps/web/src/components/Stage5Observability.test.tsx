@@ -1,8 +1,9 @@
+import { createPluginUiSdk } from '@/host/PluginUiSdk';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { McpSettingsPanel } from '@/components/McpSettingsPanel';
-import { ObservabilityPanel } from '@/components/ObservabilityPanel';
+import { ObservabilityPanel } from '@agistack/observability-ui';
 import { WorkspaceSwitcher } from '@/components/WorkspaceSwitcher';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 
@@ -100,7 +101,14 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
       return jsonRes({}, 404);
     }) as unknown as typeof fetch;
 
-    render(<ObservabilityPanel />);
+    const sdk = createPluginUiSdk('agistack.observability', {
+      getPrincipal: () => ({ user_id: 'u', tenant_id: 't', role: 'member', email: '',
+        auth_method: 'jwt', permissions: ['agistack.memory-graph:write'] }),
+      getActivePlugins: () => ['agistack.observability', 'agistack.memory-graph', 'agistack.lsp',
+        'agistack.tools-workspace', 'agistack.browser', 'agistack.cua'],
+      navigate: vi.fn(), notify: vi.fn(),
+    });
+    render(<ObservabilityPanel sdk={sdk} />);
 
     await waitFor(() => {
       expect(screen.getByTestId('kv-cache-rate')).toHaveTextContent('75.0%');

@@ -30,6 +30,7 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
     let host_api_routes = Router::new()
         .route("/profile", get(get_profile))
         .route("/ws/ticket", post(mint_ws_ticket))
+        .route("/ui/boot-graph", get(crate::client_assets::boot_graph))
         .merge(host_admin_routes())
         .merge(plugin_api_routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth_guard));
@@ -38,8 +39,13 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
 
     let mut router = Router::new()
         .route("/health", get(health))
+        .merge(crate::client_assets::resource_routes())
         .route("/api/v1/ws", get(ws_handler))
         .route("/api/v1/events/stream", get(stream_events))
+        .route(
+            "/api/v1/p/{plugin_id}/events/stream",
+            get(crate::plugin_events::stream),
+        )
         // Dynamic isolated plugin WebSocket upgrades (WS routes end with `/ws`) and HTTP dispatch.
         .route("/api/v1/p/{plugin_id}/ws/{*rest}", get(dispatch_plugin_ws))
         .route("/api/v1/p/{plugin_id}", any(dispatch_plugin_root))

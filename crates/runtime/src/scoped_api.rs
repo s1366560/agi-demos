@@ -257,6 +257,7 @@ impl ScopedHostApi {
             handler(session)
         });
         let effective_spec = PluginRouteSpec {
+            response_mode: crate::RouteResponseMode::DuplexWs,
             method: "WS".to_string(),
             path: normalized_req,
             auth,

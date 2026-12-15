@@ -2,17 +2,14 @@ import { create } from 'zustand';
 
 import { coveredByNetworkNotice, isTerminalNetworkError } from '@/plugins/agent-runtime/networkFailure';
 import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
-import type { DeliverableDto } from '@/generated/DeliverableDto';
 import type { HealthResponse } from '@/generated/HealthResponse';
 import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
-import type { PlanDocumentDto } from '@/generated/PlanDocumentDto';
 import type { PresetSummaryDto } from '@/generated/PresetSummaryDto';
 import type { ServerWireFrame } from '@/generated/ServerWireFrame';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
 import type { SessionSummaryDto } from '@/generated/SessionSummaryDto';
 import type { StreamFrameDto } from '@/generated/StreamFrameDto';
-import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { UpdateSessionMetaRequest } from '@/generated/UpdateSessionMetaRequest';
 
 import {
@@ -118,10 +115,6 @@ export interface SessionStoreState {
   snapshotsBySession: Record<string, SessionSnapshotDto>;
   approvalsBySession: Record<string, PendingApprovalDto[]>;
   resolvingApprovalsBySession: Record<string, Record<string, ResolvingApproval>>;
-  modeBySession: Record<string, string>;
-  planBySession: Record<string, PlanDocumentDto | null>;
-  todosBySession: Record<string, TodoItemDto[]>;
-  deliverablesBySession: Record<string, DeliverableDto[]>;
   attachmentsBySession: Record<string, AttachmentMetaDto[]>;
   streamingBySession: Record<string, ActiveStreamState>;
   pendingInputsBySession: Record<string, PendingUserInput[]>;
@@ -151,10 +144,6 @@ export interface SessionStoreState {
     text?: string,
   ) => void;
   clearApprovalResolving: (sessionId: string, callId?: string) => void;
-  setSessionMode: (sessionId: string, mode: string) => void;
-  setSessionPlan: (sessionId: string, plan: PlanDocumentDto | null) => void;
-  setSessionTodos: (sessionId: string, todos: TodoItemDto[]) => void;
-  setSessionDeliverables: (sessionId: string, deliverables: DeliverableDto[]) => void;
   setSessionAttachments: (sessionId: string, attachments: AttachmentMetaDto[]) => void;
   addPendingInput: (sessionId: string, input: PendingUserInput) => void;
   clearPendingInput: (sessionId: string, inputId?: string) => void;
@@ -182,10 +171,6 @@ const initialState = {
   snapshotsBySession: {} as Record<string, SessionSnapshotDto>,
   approvalsBySession: {} as Record<string, PendingApprovalDto[]>,
   resolvingApprovalsBySession: {} as Record<string, Record<string, ResolvingApproval>>,
-  modeBySession: {} as Record<string, string>,
-  planBySession: {} as Record<string, PlanDocumentDto | null>,
-  todosBySession: {} as Record<string, TodoItemDto[]>,
-  deliverablesBySession: {} as Record<string, DeliverableDto[]>,
   attachmentsBySession: {} as Record<string, AttachmentMetaDto[]>,
   streamingBySession: {} as Record<string, ActiveStreamState>,
   pendingInputsBySession: {} as Record<string, PendingUserInput[]>,
@@ -275,14 +260,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       delete nextApprovals[sessionId];
       const nextResolving = { ...s.resolvingApprovalsBySession };
       delete nextResolving[sessionId];
-      const nextModes = { ...s.modeBySession };
-      delete nextModes[sessionId];
-      const nextPlans = { ...s.planBySession };
-      delete nextPlans[sessionId];
-      const nextTodos = { ...s.todosBySession };
-      delete nextTodos[sessionId];
-      const nextDeliverables = { ...s.deliverablesBySession };
-      delete nextDeliverables[sessionId];
       const nextAttachments = { ...s.attachmentsBySession };
       delete nextAttachments[sessionId];
       const nextStreaming = { ...s.streamingBySession };
@@ -296,10 +273,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         snapshotsBySession: nextSnaps,
         approvalsBySession: nextApprovals,
         resolvingApprovalsBySession: nextResolving,
-        modeBySession: nextModes,
-        planBySession: nextPlans,
-        todosBySession: nextTodos,
-        deliverablesBySession: nextDeliverables,
         attachmentsBySession: nextAttachments,
         streamingBySession: nextStreaming,
         pendingInputsBySession: nextPending,
@@ -379,26 +352,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       }
       return { resolvingApprovalsBySession: nextMap };
     }),
-
-  setSessionMode: (sessionId, mode) =>
-    set((s) => ({
-      modeBySession: { ...s.modeBySession, [sessionId]: mode },
-    })),
-
-  setSessionPlan: (sessionId, plan) =>
-    set((s) => ({
-      planBySession: { ...s.planBySession, [sessionId]: plan },
-    })),
-
-  setSessionTodos: (sessionId, todos) =>
-    set((s) => ({
-      todosBySession: { ...s.todosBySession, [sessionId]: todos },
-    })),
-
-  setSessionDeliverables: (sessionId, deliverables) =>
-    set((s) => ({
-      deliverablesBySession: { ...s.deliverablesBySession, [sessionId]: deliverables },
-    })),
 
   setSessionAttachments: (sessionId, attachments) =>
     set((s) => ({

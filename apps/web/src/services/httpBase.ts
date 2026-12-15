@@ -335,7 +335,7 @@ function isNonJsonBody(body: BodyInit | null | undefined): boolean {
   return false;
 }
 
-export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function request(url: string, init?: RequestInit): Promise<Response> {
   const headers = normalizeHeaders(init?.headers);
   if (!hasHeaderCaseInsensitive(headers, 'content-type') && !isNonJsonBody(init?.body)) {
     headers['Content-Type'] = 'application/json';
@@ -354,6 +354,18 @@ export async function requestJson<T>(url: string, init?: RequestInit): Promise<T
     const text = await res.text().catch(() => '');
     throw new HttpError(res.status, text, res.statusText);
   }
+  return res;
+}
+
+export function requestPluginStream(pluginId: string, path: string, body: unknown, signal: AbortSignal) {
+  return request(pluginRouteUrl(pluginId, path), {
+    method: 'POST', headers: { Accept: 'text/event-stream' }, body: JSON.stringify(body),
+    cache: 'no-store', redirect: 'error', signal,
+  });
+}
+
+export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await request(url, init);
   if (res.status === 204 || res.status === 205) {
     return undefined as T;
   }
@@ -368,7 +380,7 @@ export async function requestJson<T>(url: string, init?: RequestInit): Promise<T
   return (await res.json()) as T;
 }
 
-export async function requestWsTicket(): Promise<WsTicketResponse> {
+export function requestWsTicket(): Promise<WsTicketResponse> {
   return requestJson<WsTicketResponse>(`${API_BASE}/ws/ticket`, {
     method: 'POST',
   });

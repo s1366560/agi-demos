@@ -280,6 +280,12 @@ pub enum SessionEventPayloadDto {
     WorkspaceRootChanged {
         workspace_root: String,
     },
+    PluginCustom {
+        plugin_id: String,
+        event_type: String,
+        #[ts(type = "unknown")]
+        payload: Value,
+    },
     Unknown {
         event_type: String,
         #[ts(type = "unknown")]
@@ -312,6 +318,7 @@ impl SessionEventPayloadDto {
             Self::TeamTaskUpdated { .. } => "team_task_updated",
             Self::SessionEndSeed { .. } => "session_end_seed",
             Self::WorkspaceRootChanged { .. } => "workspace_root_changed",
+            Self::PluginCustom { .. } => "plugin_custom",
             Self::Unknown { .. } => "unknown",
         }
     }
@@ -320,6 +327,9 @@ impl SessionEventPayloadDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct SessionEventDto {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub ignorable: bool,
     #[ts(type = "number")]
     pub seq: u64,
     #[ts(type = "number")]

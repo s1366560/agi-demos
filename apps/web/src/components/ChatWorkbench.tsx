@@ -1,3 +1,4 @@
+import { PlanReviewCard, ModeToggle, usePlan } from '@agistack/plan-todo-ui';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -39,7 +40,6 @@ import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { PendingApprovalDto } from '@/generated/PendingApprovalDto';
 import type { SessionEventDto } from '@/generated/SessionEventDto';
 import type { SessionLineageDto } from '@/generated/SessionLineageDto';
-import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { UploadAttachmentRequest } from '@/generated/UploadAttachmentRequest';
 import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
@@ -59,7 +59,6 @@ export interface ChatWorkbenchProps {
   onOpenModelsSettings?: (error?: LlmNetworkErrorDto) => void;
   onOpenFile?: (path: string, line?: number) => void;
   onOpenChanges?: (path?: string) => void;
-  onOpenPlanSidebar?: () => void;
   sidebarOpen?: boolean;
   onToggleSidebar?: () => void;
   rightbarOpen?: boolean;
@@ -82,7 +81,6 @@ function readFileAsBase64(file: File): Promise<string> {
 const EMPTY_EVENTS: SessionEventDto[] = [];
 const EMPTY_APPROVALS: PendingApprovalDto[] = [];
 const EMPTY_RESOLVING_APPROVALS: Record<string, ResolvingApproval> = {};
-const EMPTY_TODOS: TodoItemDto[] = [];
 const EMPTY_ATTACHMENTS: AttachmentMetaDto[] = [];
 const EMPTY_PENDING_INPUTS: PendingUserInput[] = [];
 
@@ -94,7 +92,7 @@ export function ChatWorkbench({
   onFork,
   onResolveApproval,
   onChangePermissionPreset,
-  onChangeExecutionMode,
+  onChangeExecutionMode: changeModeOverride,
   onApprovePlan,
   onSelectSession,
   onReloadWorkspace,
@@ -102,7 +100,6 @@ export function ChatWorkbench({
   onOpenModelsSettings,
   onOpenFile,
   onOpenChanges,
-  onOpenPlanSidebar,
   sidebarOpen = true,
   onToggleSidebar,
   rightbarOpen = false,
@@ -115,7 +112,8 @@ export function ChatWorkbench({
   const [stagedAttachments, setStagedAttachments] = useState<AttachmentMetaDto[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
-  const [planBusy, setPlanBusy] = useState(false);
+  const { plan, mode: executionMode, todos, changeMode, sdk: planSdk } = usePlan();
+  const onChangeExecutionMode = changeModeOverride ?? (planSdk ? changeMode : undefined);
   const [lineageOpen, setLineageOpen] = useState(false);
   const [lineage, setLineage] = useState<SessionLineageDto | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -130,9 +128,6 @@ export function ChatWorkbench({
     snapshot,
     approvals,
     resolvingApprovals,
-    executionMode,
-    plan,
-    todos,
     sessionAttachments,
     streaming,
     pendingInputs,
@@ -153,9 +148,6 @@ export function ChatWorkbench({
         resolvingApprovals: sid
           ? (s.resolvingApprovalsBySession[sid] ?? EMPTY_RESOLVING_APPROVALS)
           : EMPTY_RESOLVING_APPROVALS,
-        executionMode: sid ? (s.modeBySession[sid] ?? 'execute') : 'execute',
-        plan: sid ? (s.planBySession[sid] ?? null) : null,
-        todos: sid ? (s.todosBySession[sid] ?? EMPTY_TODOS) : EMPTY_TODOS,
         sessionAttachments: sid
           ? (s.attachmentsBySession[sid] ?? EMPTY_ATTACHMENTS)
           : EMPTY_ATTACHMENTS,
@@ -283,7 +275,6 @@ export function ChatWorkbench({
       setDraftValue(activeSessionId ? (draftsBySessionRef.current.get(activeSessionId) ?? '') : '');
       setStagedAttachments([]);
       setUploadErr(null);
-      setPlanBusy(false);
       setLineageOpen(false);
       setLineage(null);
     }
@@ -317,11 +308,13 @@ export function ChatWorkbench({
   const executeSlashCommand = (cmd: string): boolean => {
     switch (cmd) {
       case '/plan':
-        onChangeExecutionMode?.('plan');
+        if (!onChangeExecutionMode) return false;
+        onChangeExecutionMode('plan');
         setDraft('');
         return true;
       case '/execute':
-        onChangeExecutionMode?.('execute');
+        if (!onChangeExecutionMode) return false;
+        onChangeExecutionMode('execute');
         setDraft('');
         return true;
       case '/fork':
@@ -439,17 +432,6 @@ export function ChatWorkbench({
     textareaRef.current?.focus();
   };
 
-  const handleApprovePlanAction = (approve: boolean, feedback?: string): void => {
-    if (!onApprovePlan || planBusy) return;
-    const result = onApprovePlan(approve, feedback);
-    if (result && typeof (result as Promise<unknown>).finally === 'function') {
-      setPlanBusy(true);
-      void (result as Promise<unknown>).finally(() => {
-        setPlanBusy(false);
-      });
-    }
-  };
-
   const starterPrompts = [
     { label: t('timeline.starter.diff.label'), prompt: t('timeline.starter.diff.prompt') },
     { label: t('timeline.starter.plan.label'), prompt: t('timeline.starter.plan.prompt') },
@@ -506,17 +488,7 @@ export function ChatWorkbench({
 
         {hasPendingPlan && (
           <div className="composer-gate-wrap">
-            <ChatStatusCards
-              lineageOpen={false}
-              lineage={null}
-              onCloseLineage={() => {}}
-              plan={plan}
-              planBusy={planBusy}
-              onApprovePlan={handleApprovePlanAction}
-              onOpenPlanSidebar={onOpenPlanSidebar}
-              todos={EMPTY_TODOS}
-              showTodos={false}
-            />
+            <PlanReviewCard key={activeSessionId} onApprovePlan={onApprovePlan} />
           </div>
         )}
 
@@ -541,7 +513,6 @@ export function ChatWorkbench({
           onRemoveAttachment={(id) =>
             setStagedAttachments((prev) => prev.filter((item) => item.id !== id))
           }
-          todos={todos}
           snapshot={snapshot}
           onExecuteCommand={executeSlashCommand}
           onSubmit={submit}
@@ -579,22 +550,7 @@ export function ChatWorkbench({
         </div>
 
         <div className="chat-topbar-right">
-          <div className="mode-toggle" role="group" aria-label="Execution mode">
-            <button
-              type="button"
-              className={executionMode === 'execute' ? 'active' : ''}
-              onClick={() => onChangeExecutionMode?.('execute')}
-            >
-              {t('composer.mode.execute')}
-            </button>
-            <button
-              type="button"
-              className={executionMode === 'plan' ? 'active' : ''}
-              onClick={() => onChangeExecutionMode?.('plan')}
-            >
-              {t('composer.mode.plan')}
-            </button>
-          </div>
+          <ModeToggle onChangeExecutionMode={onChangeExecutionMode} />
 
           <button
             type="button"
@@ -694,9 +650,6 @@ export function ChatWorkbench({
                     lineage={lineage}
                     onCloseLineage={() => setLineageOpen(false)}
                     onSelectSession={onSelectSession}
-                    plan={null}
-                    todos={EMPTY_TODOS}
-                    showTodos={false}
                   />
                 )}
 

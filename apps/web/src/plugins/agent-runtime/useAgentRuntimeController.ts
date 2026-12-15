@@ -1,3 +1,4 @@
+import { useSessionExtensions } from '@/plugins/packages/sessionExtensions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { restoreStage } from '@/host/restoreStage';
 import { recoveryStore } from '@/host/useRecoveryStore';
@@ -38,15 +39,11 @@ export interface AgentRuntimeActions {
     text?: string,
   ) => Promise<void>;
   readonly handleChangePermissionPreset: (preset: string) => Promise<void>;
-  readonly handleChangeExecutionMode: (mode: 'execute' | 'plan') => Promise<void>;
-  readonly handleApprovePlan: (approve: boolean, feedback?: string) => Promise<void>;
 }
 
 interface PendingTargetedRefresh {
   sessionId: string;
-  planMode: boolean;
-  todos: boolean;
-  deliverables: boolean;
+  tools: Set<string>;
   approvals: boolean;
   summaries: boolean;
 }
@@ -59,8 +56,7 @@ interface PendingTargetedRefresh {
  * - Uses targeted snapshot-transition hydration (0 aux GETs on normal tools;
  *   targeted GETs strictly for `submit_plan`, `todo_write`, `present_deliverable`,
  *   HITL transitions, and turn-end summary updates).
- * - Supplements additively with Host SSE subscriptions (`plan.updated`,
- *   `plan.approved`) cleanly disposed on unmount/disable.
+ * - Active plugin providers own their optional session data and subscriptions.
  */
 export function useAgentRuntimeController(
   sdk: PluginUiSdk,
@@ -102,10 +98,6 @@ export function useAgentRuntimeController(
     setApprovals,
     markApprovalResolving,
     clearApprovalResolving,
-    setSessionMode,
-    setSessionPlan,
-    setSessionTodos,
-    setSessionDeliverables,
     setSessionAttachments,
     hydrateSession,
   } = useSessionStore(
@@ -129,10 +121,6 @@ export function useAgentRuntimeController(
       setApprovals: s.setApprovals,
       markApprovalResolving: s.markApprovalResolving,
       clearApprovalResolving: s.clearApprovalResolving,
-      setSessionMode: s.setSessionMode,
-      setSessionPlan: s.setSessionPlan,
-      setSessionTodos: s.setSessionTodos,
-      setSessionDeliverables: s.setSessionDeliverables,
       setSessionAttachments: s.setSessionAttachments,
       hydrateSession: s.hydrateSession,
     })),
@@ -187,33 +175,7 @@ export function useAgentRuntimeController(
     }
   }, [client, setSessionSummaries]);
 
-  const refreshPlanAndMode = useCallback(
-    async (sessionId: string) => {
-      const [modeDto, plan] = await Promise.all([
-        client.getSessionMode(sessionId).catch(() => null),
-        client.getSessionPlan(sessionId).catch(() => undefined),
-      ]);
-      if (modeDto) setSessionMode(sessionId, modeDto.mode);
-      if (plan !== undefined) setSessionPlan(sessionId, plan);
-    },
-    [client, setSessionMode, setSessionPlan],
-  );
-
-  const refreshTodos = useCallback(
-    async (sessionId: string) => {
-      const todos = await client.listSessionTodos(sessionId).catch(() => null);
-      if (todos) setSessionTodos(sessionId, todos);
-    },
-    [client, setSessionTodos],
-  );
-
-  const refreshDeliverables = useCallback(
-    async (sessionId: string) => {
-      const deliverables = await client.listSessionDeliverables(sessionId).catch(() => null);
-      if (deliverables) setSessionDeliverables(sessionId, deliverables);
-    },
-    [client, setSessionDeliverables],
-  );
+  const { refreshByTool, onResume } = useSessionExtensions();
 
   const refreshApprovals = useCallback(
     async (sessionId: string) => {
@@ -225,30 +187,15 @@ export function useAgentRuntimeController(
 
   const hydrateAuxState = useCallback(
     async (sessionId: string) => {
-      const [approvals, modeDto, plan, todos, deliverables, attachments] = await Promise.all([
+      const [approvals, attachments] = await Promise.all([
         client.listApprovals(sessionId).catch(() => null),
-        client.getSessionMode(sessionId).catch(() => null),
-        client.getSessionPlan(sessionId).catch(() => undefined),
-        client.listSessionTodos(sessionId).catch(() => null),
-        client.listSessionDeliverables(sessionId).catch(() => null),
         client.listSessionAttachments(sessionId).catch(() => null),
+        ...Array.from(new Set(refreshByTool.values()), refresh => refresh(sessionId)),
       ]);
       if (approvals) setApprovals(sessionId, approvals);
-      if (modeDto) setSessionMode(sessionId, modeDto.mode);
-      if (plan !== undefined) setSessionPlan(sessionId, plan);
-      if (todos) setSessionTodos(sessionId, todos);
-      if (deliverables) setSessionDeliverables(sessionId, deliverables);
       if (attachments) setSessionAttachments(sessionId, attachments);
     },
-    [
-      client,
-      setApprovals,
-      setSessionAttachments,
-      setSessionDeliverables,
-      setSessionMode,
-      setSessionPlan,
-      setSessionTodos,
-    ],
+    [client, refreshByTool, setApprovals, setSessionAttachments],
   );
 
   const selectAndHydrate = useCallback(
@@ -291,21 +238,12 @@ export function useAgentRuntimeController(
       return;
     }
 
-    let needPlanMode = false;
-    let needTodos = false;
-    let needDeliverables = false;
-
+    const tools = new Set<string>();
     for (const card of activeSnapshot.tool_cards) {
       if (card.status === 'running') continue;
       if (seenCompletedToolIdsRef.current.has(card.call_id)) continue;
       seenCompletedToolIdsRef.current.add(card.call_id);
-      if (card.name === 'submit_plan') {
-        needPlanMode = true;
-      } else if (card.name === 'todo_write') {
-        needTodos = true;
-      } else if (card.name === 'present_deliverable') {
-        needDeliverables = true;
-      }
+      if (refreshByTool.has(card.name)) tools.add(card.name);
     }
 
     const hitlKey = activeSnapshot.pending_hitl_calls.join(',');
@@ -319,19 +257,14 @@ export function useAgentRuntimeController(
       hitlChanged || (turnEndChanged && activeSnapshot.last_turn_end_reason === 'awaiting_human');
     const needSummaries = turnEndChanged && activeSnapshot.last_turn_end_reason !== null;
 
-    if (!needPlanMode && !needTodos && !needDeliverables && !needApprovals && !needSummaries) {
+    if (tools.size === 0 && !needApprovals && !needSummaries) {
       return;
     }
 
     const existing = pendingRefreshRef.current;
     pendingRefreshRef.current = {
       sessionId: activeSessionId,
-      planMode:
-        (existing?.sessionId === activeSessionId ? existing.planMode : false) || needPlanMode,
-      todos: (existing?.sessionId === activeSessionId ? existing.todos : false) || needTodos,
-      deliverables:
-        (existing?.sessionId === activeSessionId ? existing.deliverables : false) ||
-        needDeliverables,
+      tools: new Set([...(existing?.sessionId === activeSessionId ? existing.tools : []), ...tools]),
       approvals:
         (existing?.sessionId === activeSessionId ? existing.approvals : false) || needApprovals,
       summaries:
@@ -346,9 +279,7 @@ export function useAgentRuntimeController(
       const batch = pendingRefreshRef.current;
       pendingRefreshRef.current = null;
       if (!batch) return;
-      if (batch.planMode) void refreshPlanAndMode(batch.sessionId);
-      if (batch.todos) void refreshTodos(batch.sessionId);
-      if (batch.deliverables) void refreshDeliverables(batch.sessionId);
+      for (const name of batch.tools) void refreshByTool.get(name)?.(batch.sessionId);
       if (batch.approvals) void refreshApprovals(batch.sessionId);
       if (batch.summaries) void refreshSummaries();
     }, 120);
@@ -356,10 +287,8 @@ export function useAgentRuntimeController(
     activeSessionId,
     activeSnapshot,
     refreshApprovals,
-    refreshDeliverables,
-    refreshPlanAndMode,
+    refreshByTool,
     refreshSummaries,
-    refreshTodos,
     seedSnapshotTracking,
   ]);
 
@@ -373,40 +302,11 @@ export function useAgentRuntimeController(
     };
   }, []);
 
-  // Additive Host SSE subscriptions for cross-tab/plugin live updates.
-  useEffect(() => {
-    const extractSessionId = (payload: unknown): string | null => {
-      if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-        const sid = (payload as Record<string, unknown>).session_id;
-        if (typeof sid === 'string' && sid.trim().length > 0) return sid;
-      }
-      return useSessionStore.getState().activeSessionId;
-    };
-
-    const unsubPlanUpdated = sdk.events.subscribe('plan.updated', (frame) => {
-      const sid = extractSessionId(frame.payload);
-      if (!sid) return;
-      if (frame.payload && typeof frame.payload === 'object' && !Array.isArray(frame.payload)) {
-        const mode = (frame.payload as Record<string, unknown>).mode;
-        if (typeof mode === 'string') setSessionMode(sid, mode);
-      }
-      if (sid === useSessionStore.getState().activeSessionId) {
-        void refreshPlanAndMode(sid);
-      }
-    });
-
-    const unsubPlanApproved = sdk.events.subscribe('plan.approved', (frame) => {
-      const sid = extractSessionId(frame.payload);
-      if (sid && sid === useSessionStore.getState().activeSessionId) {
-        void refreshPlanAndMode(sid);
-      }
-    });
-
-    return () => {
-      unsubPlanUpdated();
-      unsubPlanApproved();
-    };
-  }, [refreshPlanAndMode, sdk, setSessionMode]);
+  useEffect(() => onResume((id) => {
+    if (useSessionStore.getState().activeSessionId !== id) return;
+    void selectAndHydrate(id);
+    void refreshSummaries();
+  }), [onResume, refreshSummaries, selectAndHydrate]);
 
   // Delta replay on WebSocket reconnect via Subscribe { session_id, after_seq }.
   const prevWsConnectedRef = useRef(false);
@@ -693,43 +593,6 @@ export function useAgentRuntimeController(
     [client, setPermissionPreset],
   );
 
-  const handleChangeExecutionMode = useCallback(
-    async (mode: 'execute' | 'plan'): Promise<void> => {
-      if (!activeSessionId) return;
-      const res = await client.setSessionMode(activeSessionId, { mode });
-      setSessionMode(activeSessionId, res.mode);
-    },
-    [activeSessionId, client, setSessionMode],
-  );
-
-  const handleApprovePlan = useCallback(
-    async (approve: boolean, feedback?: string): Promise<void> => {
-      if (!activeSessionId) return;
-      const sid = activeSessionId;
-      try {
-        const res = await client.approveSessionPlan(sid, {
-          approve,
-          feedback: feedback ?? null,
-        });
-        setSessionPlan(sid, res.plan);
-        if (approve) setSessionMode(sid, 'execute');
-        await selectAndHydrate(sid);
-        void refreshSummaries();
-      } catch (err) {
-        hostRuntime.notify(`Plan approval failed: ${String(err)}`);
-      }
-    },
-    [
-      activeSessionId,
-      client,
-      hostRuntime,
-      refreshSummaries,
-      selectAndHydrate,
-      setSessionMode,
-      setSessionPlan,
-    ],
-  );
-
   return useMemo(
     () => ({
       restoreIssue,
@@ -748,15 +611,11 @@ export function useAgentRuntimeController(
       handleFork,
       handleResolveApproval,
       handleChangePermissionPreset,
-      handleChangeExecutionMode,
-      handleApprovePlan,
     }),
     [
       activeSessionId,
       restoreIssue,
-      handleApprovePlan,
       handleCancel,
-      handleChangeExecutionMode,
       handleChangePermissionPreset,
       handleDeleteSession,
       handleFork,

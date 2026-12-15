@@ -28,6 +28,7 @@ import {
 import {
   clientPluginRegistry,
   createPluginUiSdk,
+  disposePluginUiSdk,
   type HostRuntimeBridgeApi,
   type HostViewContext,
   type PluginSettingsTarget,
@@ -39,7 +40,7 @@ import { SettingsModal, type SettingsCategoryId } from '@/host/SettingsModal';
 import { clearPluginUiSlots, syncPluginUiSlots } from '@/host/syncPluginUiSlots';
 import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
-import { SlotEntryBoundary, SlotHost, useSlotRegistry } from '@/slots/SlotRegistry';
+import { SlotEntryBoundary, SlotHost, SlotSessionProvider, useSlotRegistry } from '@/slots/SlotRegistry';
 
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
@@ -405,6 +406,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     if (existing) return existing;
     const created = createPluginUiSdk(pluginId, {
       getPrincipal: () => principalRef.current,
+      getActivePlugins: () => assemblyRef.current.active_plugins,
       navigate: (viewId) => setActiveViewId(viewId),
       notify: (msg) => showNoticeRef.current(msg),
       onSettingsUpdated: () => void refreshAssemblyRef.current(),
@@ -414,14 +416,23 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   }, []);
 
   useEffect(() => {
+    const active = new Set(assembly.active_plugins);
+    for (const [id, sdk] of sdkCacheRef.current) {
+      if (active.has(id)) continue;
+      disposePluginUiSdk(sdk);
+      sdkCacheRef.current.delete(id);
+    }
+  }, [assembly.active_plugins]);
+
+  useEffect(() => {
     syncPluginUiSlots(
       slotRegistry,
-      assembly.slots.map((s) => ({ ...s, action_tab: s.action_view })),
+      assembly.slots.filter(s => assembly.active_plugins.includes(s.plugin_id)),
       (targetView) => setActiveViewId(targetView ?? 'host:plugins'),
       makeSdk,
     );
-    return () => clearPluginUiSlots(slotRegistry);
-  }, [assembly.slots, slotRegistry, setActiveViewId, makeSdk]);
+  }, [assembly.slots, assembly.active_plugins, slotRegistry, setActiveViewId, makeSdk]);
+  useEffect(() => () => clearPluginUiSlots(slotRegistry), [slotRegistry]);
 
   const columns = useMemo(
     () =>
@@ -570,6 +581,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           </div>
 
           <div className="sidebar-footer-v2">
+            <SlotHost name="sidebar.footer" props={{}} />
             <div className="sidebar-footer-actions">
               <button
                 type="button"
@@ -743,7 +755,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   );
 
   return (
-    <>
+    <SlotSessionProvider value={activeScopeKey}>
       {activeProviders.reduceRight<React.ReactNode>((acc, entry) => {
         const Provider = entry.provider;
         return (
@@ -773,6 +785,6 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           onRefreshAssembly={refreshAssembly}
         />
       )}
-    </>
+    </SlotSessionProvider>
   );
 }

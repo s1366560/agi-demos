@@ -8,17 +8,12 @@
 //!    RBAC enforcement (`viewer` 403 vs `member` 200), and raw auth header stripping.
 //! 4. Dependency graph safe unload (`ActiveDependents` rejection vs `cascade: true`).
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use agistack_api::{build_router, ApiState};
-use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
-use agistack_core::agent::session::{
-    CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, StopReason,
-    ToolCallSpec,
-};
-use agistack_core::ports::CoreResult;
+use agistack_core::agent::loop_driver::ModelStepOutput;
+use agistack_core::agent::session::{StopReason, ToolCallSpec};
 use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_CATALOG, TOPIC_TOOLS_PIPELINE,
 };
@@ -30,8 +25,8 @@ use agistack_plugins::{PluginFactory, PluginInstallRequest, PluginManager, Plugi
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventInterceptSpec, HostKernel, PluginHttpResponse,
-    PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext, RouteAuthMode,
-    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginManifestV2, PluginRuntimeKind, PrincipalContext, RouteAuthMode, RuntimeError,
+    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use agistack_storage_sqlite::SqliteStore;
 use agistack_vault_auth::{TenantRole, TenantUserStore};
@@ -41,53 +36,9 @@ use axum::http::{Method, Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-struct ScriptedModel(Mutex<VecDeque<ModelStepOutput>>);
-
-impl ScriptedModel {
-    fn new(steps: Vec<ModelStepOutput>) -> Self {
-        Self(Mutex::new(VecDeque::from(steps)))
-    }
-}
-
-#[async_trait]
-impl SurfaceModelPort for ScriptedModel {
-    async fn generate_step(
-        &self,
-        _header: &EpochHeader,
-        messages: &[DerivedModelMessage],
-    ) -> CoreResult<ModelStepOutput> {
-        if let Some(step) = self.0.lock().unwrap().pop_front() {
-            return Ok(step);
-        }
-        let last_tool = messages
-            .iter()
-            .rev()
-            .find(|m| m.role == DerivedRole::Tool)
-            .map(|m| {
-                m.content
-                    .iter()
-                    .filter_map(|b| match b {
-                        ContentBlock::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_else(|| "none".into());
-        Ok(ModelStepOutput {
-            content: vec![ContentBlock::Text {
-                text: format!("tool_result:{last_tool}"),
-            }],
-            tool_calls: vec![],
-            stream: vec![CompactStreamFrame::TextDelta {
-                text: format!("tool_result:{last_tool}"),
-            }],
-            usage: None,
-            stop_reason: Some(StopReason::EndTurn),
-            resolved_route: None,
-        })
-    }
-}
+#[path = "zero_privilege_plugin_scenarios/support.rs"]
+mod support;
+use support::{route, ScriptedModel};
 
 async fn http_req(
     app: &axum::Router,
@@ -209,15 +160,13 @@ impl PlanPolicyPlugin {
             priority: 10,
             description: "Block write in Plan Mode".into(),
         }];
-        m.routes = vec![PluginRouteSpec {
-            method: "PUT".into(),
-            path: "/sessions/{id}/mode".into(),
-            auth: RouteAuthMode::Required,
-            permission: None,
-            description: "Switch plan mode".into(),
-            request_schema: None,
-            response_schema: None,
-        }];
+        m.routes = vec![route(
+            "PUT",
+            "/sessions/{id}/mode",
+            RouteAuthMode::Required,
+            None,
+            "Switch plan mode",
+        )];
         m
     }
 }
@@ -525,15 +474,13 @@ impl ZeroPrivilegePlugin for RogueNativePlugin {
             description: "Write action".into(),
             default_roles: vec!["owner".into(), "admin".into(), "member".into()],
         }];
-        m.routes = vec![PluginRouteSpec {
-            method: "POST".into(),
-            path: "/safe".into(),
-            auth: RouteAuthMode::Required,
-            permission: Some("test.rogue-native:write".into()),
-            description: "Checks RBAC and header stripping".into(),
-            request_schema: None,
-            response_schema: None,
-        }];
+        m.routes = vec![route(
+            "POST",
+            "/safe",
+            RouteAuthMode::Required,
+            Some("test.rogue-native:write".into()),
+            "Checks RBAC and header stripping",
+        )];
         m
     }
 
@@ -713,15 +660,7 @@ impl ZeroPrivilegePlugin for SimpleDepPlugin {
             });
         }
         m.permissions.required = vec!["route:register:/ping".into()];
-        m.routes = vec![PluginRouteSpec {
-            method: "GET".into(),
-            path: "/ping".into(),
-            auth: RouteAuthMode::Public,
-            permission: None,
-            description: "ping".into(),
-            request_schema: None,
-            response_schema: None,
-        }];
+        m.routes = vec![route("GET", "/ping", RouteAuthMode::Public, None, "ping")];
         m
     }
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {

@@ -25,8 +25,6 @@ const NOOP_AGENT_RUNTIME_ACTIONS: AgentRuntimeActions = {
   handleFork: noopAsync,
   handleResolveApproval: noopAsync,
   handleChangePermissionPreset: noopAsync,
-  handleChangeExecutionMode: noopAsync,
-  handleApprovePlan: noopAsync,
 };
 
 const AgentRuntimeContext = createContext<AgentRuntimeActions>(NOOP_AGENT_RUNTIME_ACTIONS);

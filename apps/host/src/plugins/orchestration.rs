@@ -122,6 +122,7 @@ impl OrchestrationPlugin {
             },
         ];
         m.events.publishes = vec![EventPublishSpec {
+            client_visible: false,
             mode: None,
             topic: TOPIC_SCHEDULE_FIRED.into(),
             description: "Emitted whenever a civil-time schedule triggers".into(),
@@ -154,6 +155,7 @@ impl OrchestrationPlugin {
             });
         }
         let route = |method: &str, path: &str, perm: &str, desc: &str| PluginRouteSpec {
+            response_mode: Default::default(),
             method: method.into(),
             path: path.into(),
             auth: RouteAuthMode::Required,

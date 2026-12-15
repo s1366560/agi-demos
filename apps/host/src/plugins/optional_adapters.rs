@@ -90,6 +90,7 @@ impl LspPlugin {
             description: "Re-detect workspace LSP server on workspace switch".into(),
         }];
         m.routes = vec![PluginRouteSpec {
+            response_mode: Default::default(),
             method: "GET".into(),
             path: "/status".into(),
             auth: RouteAuthMode::Required,
@@ -402,6 +403,7 @@ impl BrowserAdapterPlugin {
             "route:register:/status".into(),
         ];
         m.routes = vec![PluginRouteSpec {
+            response_mode: Default::default(),
             method: "GET".into(),
             path: "/status".into(),
             auth: RouteAuthMode::Required,
@@ -548,6 +550,7 @@ impl CuaAdapterPlugin {
             "route:register:/status".into(),
         ];
         m.routes = vec![PluginRouteSpec {
+            response_mode: Default::default(),
             method: "GET".into(),
             path: "/status".into(),
             auth: RouteAuthMode::Required,

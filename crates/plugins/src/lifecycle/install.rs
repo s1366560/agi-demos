@@ -295,6 +295,7 @@ impl PluginManager {
         ctx.check_cancelled()?;
 
         let sha256 = compute_dir_sha256(staging_dir)?;
+        let client_assets = crate::ui::ClientAssetIndex::build(staging_dir, &manifest)?;
         let target_dir = self.installed_dir.join(&manifest.id);
         let backup_dir = self.profile_dir.join("staging").join(format!(
             "backup-{}-{}",
@@ -344,6 +345,7 @@ impl PluginManager {
                     );
                     copy_dir_safe(staging_dir, &target_dir)?;
                     let candidate = InstalledPackageState {
+                        client_assets,
                         dir: target_dir.clone(),
                         manifest: manifest.clone(),
                         source: source_label.to_string(),

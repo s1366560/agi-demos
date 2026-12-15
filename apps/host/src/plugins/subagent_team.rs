@@ -102,6 +102,7 @@ impl SubagentTeamPlugin {
             },
         ];
         m.routes = vec![PluginRouteSpec {
+            response_mode: Default::default(),
             method: "GET".into(),
             path: "/status".into(),
             auth: RouteAuthMode::Required,

@@ -1,7 +1,8 @@
+import { createPluginUiSdk } from '@/host/PluginUiSdk';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ChangesReviewTab } from '@/components/rightbar/ChangesReviewTab';
+import { ChangesReviewTab } from '@agistack/deliverables-ui';
 import { FilesExplorerTab } from '@/components/rightbar/FilesExplorerTab';
 import { TerminalDockTab } from '@/components/rightbar/TerminalDockTab';
 import { MillerDirectoryModal } from '@/components/workspace/MillerDirectoryModal';
@@ -367,7 +368,10 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
       throw new Error(`Unexpected request to ${url}`);
     });
 
-    render(<ChangesReviewTab host={makeHost()} revision={1}
+    const sdk = createPluginUiSdk('agistack.deliverables', {
+      getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn(),
+    });
+    render(<ChangesReviewTab sdk={sdk} host={makeHost()} revision={1}
       params={{ path: 'README.md', folderRoot: '/repos/memory-cloud' }} />);
 
     await waitFor(() => {

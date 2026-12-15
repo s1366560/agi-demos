@@ -61,6 +61,15 @@ impl<P: AgiStackPlugin + Send + Sync> ZeroPrivilegePlugin for NativePlugin<P> {
             .await
             .map_err(|err| RuntimeError::Other(err.to_string()))?;
         let plugin = Arc::new(plugin);
+        for projection in &host.manifest().projections {
+            let handler = plugin.clone();
+            let id = projection.id.clone();
+            host.register_projection(&projection.id, move |state, event| {
+                handler
+                    .fold_projection(&id, state, event)
+                    .map_err(|err| RuntimeError::Other(err.to_string()))
+            })?;
+        }
         for route in &host.manifest().routes {
             if route.method.eq_ignore_ascii_case("WS") {
                 return Err(RuntimeError::Other("guest requires an HTTP route".into()));

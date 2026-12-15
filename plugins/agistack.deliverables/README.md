@@ -19,3 +19,15 @@ The native plugin owns session deliverables and review routes. Desktop reads the
 HTTP 409 means the review is stale, incomplete or racing a workspace change. Reload the changes and let the user review the new diff before sending another request. A client sending only the workspace revision must upgrade. Never silently retry a destructive action with fresh versions. A tracked file is restored from Git HEAD. Reverting an untracked file deletes it.
 
 Both operations recheck the active mount and caller authorization. HTTP 403 means access is denied. An ambiguous mount or unsafe relative path returns HTTP 400. If the workspace or Git operation is unavailable, refresh the review before attempting another revert.
+
+## Web UI
+
+The [panel and review tab](ui/src/index.ts) share [diff loading and revert checks](ui/src/useChanges.ts). Active workspace changes invalidate old reviews. Session deliverables remain available when the workspace provider is unavailable.
+
+Run from the workspace root. The build produces `ui/dist/ui/client.mjs` with shared React and SDK imports.
+
+```sh
+pnpm --filter @agistack/deliverables-ui typecheck
+pnpm --filter @agistack/deliverables-ui test
+pnpm --filter @agistack/deliverables-ui build
+```

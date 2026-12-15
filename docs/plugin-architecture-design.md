@@ -8,9 +8,10 @@
 
 - **Phase 0**　Cargo 与 pnpm 已接入插件目录。`make check-plugins` 验证 Rust 和前端依赖边界。`make check-export-ts` 在隔离目录连续生成两轮契约，再比对仓库文件。四个运行配置的回归见[宿主快照](../apps/host/src/plugins/profile_snapshot_tests.rs)和[插件 HTTP 测试](../tests/snapshots/tests/plugins_api_wasm.rs)。
 - **Phase 1**　[ABI](../crates/plugin-abi/src/lib.rs)、[工厂与作用域](../crates/runtime/src/host_api.rs)、[事件总线](../crates/runtime/src/event_bus.rs)、[配置事务](../crates/plugins/src/config/transaction.rs)、[多行提交](../crates/plugins/src/lifecycle/batch.rs)和[原生与磁盘实例](../crates/plugins/src/lifecycle/instances.rs)已接入。`HostKernel::open_scope` 逐级创建子作用域，插件从挂载点取得上下文。自动随 Agent 会话开关子作用域留在 Phase 5。Schema 2.1 当前支持 `multi_instance`、`runtime.limits.max_memory_bytes`、发布模式与拦截器 `short_circuit`。
-- **Phase 2**　[观测](../plugins/agistack.observability/README.md)、[计划与待办](../plugins/agistack.plan-todo/README.md)、[交付物](../plugins/agistack.deliverables/README.md)的后端、清单和公开契约已按 ID 聚合。宿主保留工厂装配和受限端口，Web 继续用原来的页面与 `@/generated` 导入。三个插件都支持原生挂载，观测插件同时验证独立编译的 Rust Guest。
+- **Phase 2**　[观测](../plugins/agistack.observability/README.md)、[计划与待办](../plugins/agistack.plan-todo/README.md)、[交付物](../plugins/agistack.deliverables/README.md)的后端、清单和公开契约已按 ID 聚合。宿主保留工厂装配和受限端口，过渡期保留 `@/generated` 兼容导入。三个插件都支持原生挂载，观测插件同时验证独立编译的 Rust Guest。
 - **执行与测试**　[执行适配器](../crates/plugins/src/execution/mod.rs)与 [UI 组装](../crates/plugins/src/ui/mod.rs)已分开。Rust 与 QuickJS 共享[工具和事件绑定](../crates/runtime/src/scoped_api/guest.rs)。[插件公共类型](../packages/plugin-contracts/src/index.ts)由 Rust 测试依赖 `ts-rs` 导出，[离线测试工具](../packages/plugin-testkit/src/index.ts)可直接运行 [TypeScript SDK](../packages/plugin-sdk/src/index.ts) 插件。
-- **后续阶段**　前端 SDK 与业务页面迁移、独立签名发布、其余内置插件和会话动态扩展按第 8 章推进。
+- **Phase 3**　[UI SDK](../packages/plugin-ui-sdk/src/index.ts)、[通用组件](../packages/ui-primitives/src/)、[构建预设](../packages/plugin-bundler/src/index.mjs)与三个试点的 UI 已迁出宿主。通过[启动图](../crates/api/src/client_assets.rs)、[资源票据](../crates/api/src/client_tickets.rs)、[受限事件流](../crates/api/src/plugin_events.rs)和[会话投影](../crates/harness/src/runtime/plugin_projections.rs)接入 Web 与 Desktop。详见[前端与实时协议](#前端与实时协议)。
+- **后续阶段**　独立签名发布、其余内置插件和会话动态扩展按第 8 章推进。
 
 ### 当前补丁与管理接口
 
@@ -67,6 +68,16 @@ rows:
 - **实例隔离**　挂载前在独立实例内以脱敏配置、无工具权限执行 `activate`。依赖调用者授权的操作应放到业务回调。每个挂载最多保留 4 个实例，按调用主体与工具授权隔离，实际实例首次调用时激活。配置变化在下次调用前通过 `onConfigChange` 通知。正常轮转和卸载调用 `dispose`，异常实例直接丢弃。每次调用重置燃料与时限。默认线性内存上限为 16 MiB。
 - **计划与交付物**　计划审批经 [Agent 授权契约](../plugins/agistack.agent-runtime/contracts/src/lib.rs) 校验会话，通过 `agent.command.send_message` 恢复现有会话。ACP 在缺少处理器时保留独立回退。Desktop 交付物使用定向 `workspace.snapshot` 和受限读写请求，通知只负责使读取失效。`POST /revert` 要带上 `GET /changes` 返回的 `path`、`folder_root`、`revision` 和 `file_version`。旧客户端仅传目录版本会收到 409，应重新展示差异并让用户确认。两个现有 Web 入口均已更新。
 
+### 前端与实时协议
+
+- **界面归属**　[观测](../plugins/agistack.observability/ui/src/)、[计划与待办](../plugins/agistack.plan-todo/ui/src/)和[交付物](../plugins/agistack.deliverables/ui/src/)各自维护入口、组件、样式与测试。宿主装配公开入口，向组件注入 `PluginUiSdk`、作用域和命令。测试可以使用 [createTestUiSdk](../packages/plugin-testkit/src/ui.ts)。停用时释放订阅、中止流、撤下子插槽及不再使用的样式表。
+- **模块与资源**　内置界面使用构建时注册表。对外部模块，`GET /api/v1/ui/boot-graph` 返回可用的 `plugins`，每行包含 `plugin_id`、`rev`、`entries`、`external_imports` 和当前主体的脱敏 `config`。缺少授权或依赖、依赖成环的行不会进入图。导入共享包使用宿主 Import Map，跨插件导入只按声明的 ID 解析到依赖的首个公开入口。
+- **浏览器认证**　JWT 请求启动图时取得会话绑定的 `HttpOnly`、`SameSite=Strict` Cookie，寿命至多 120 秒，且不超过原 JWT 的有效期。票据只允许读取 `/api/v1/plugins/{id}/modules/{rev}/...` 与组合入口。服务端逐次检查成员角色、插件授权与版本。模块版本包含 UI 声明及同目录公开资源的摘要，分块使用同一版本目录。生产插件应将前端资源集中在独立的 `assets.ui_dir`，避免将私有文件放在入口目录内。
+- **组合加载**　`GET /api/v1/plugins/combo.mjs?entries=<id>@<rev>,...` 按请求顺序生成原生 ESM 导入语句，`combo.mjs.map` 对应这些语句的 Indexed Source Map。单请求 URL 最长 3 KiB，客户端自动拆分。使用 `private, max-age=31536000, immutable` 缓存组合入口。旧 `assets` 地址仍可供带鉴权头的客户端使用。
+- **插槽**　Schema 2.1 在 `ui.slots[]` 上支持 `entry`、`export_name`、`scope` 和 `match_key`。外部组件需要 `ui:client_module` 与相应 `ui:slot:<name>` 授权。作用域由宿主提供。按 `id@rev` 隔离渲染失败，修复后随新版本重新挂载。[构建预设](../packages/plugin-bundler/src/index.mjs)将 CSS 限制在该插件 DOM 范围内，共享运行时由宿主提供。
+- **实时通道**　普通用户订阅 `/api/v1/p/{plugin_id}/events/stream?topic=...` 需要 `<plugin_id>:read`。只发送同一租户中由该插件声明 `client_visible = true` 且具备发布权限的事件。会话事件另检查访问权。管理流仍要求 `host:events:inspect`。流式路由声明 `response_mode`，前端通过 `sdk.routes.stream(path, body, {signal})` 迭代和取消。
+- **投影**　全局挂载的插件凭 `projection:register:<id>` 注册投影。通过 `event:request:agent.command.plugin_event` 写入自有事件时，Agent Runtime 校验来源、调用主体写权限和既有会话归属，拒绝私有会话和正在写入的会话。投影只处理自有自定义事件及允许的生命周期标记。快照按 `<plugin_id>:<projection_id>` 存放在 `plugin_projections`，仍通过原 `projection` 帧发送。重连及 Fork 按对应日志重放。自动挂载会话级插件留在 Phase 5。
+
 ### 试点验证
 
 从仓库根目录执行。`make ci` 覆盖格式检查、Clippy、类型检查、双目标构建、契约双轮生成、工作区测试、SDK、编译基准和 Web 产物预算。单独复验可使用以下命令。
@@ -74,11 +85,14 @@ rows:
 ```sh
 make check-plugins check-export-ts
 make wasm test-quickjs
+make test-plugin-clients
 pnpm --filter @agistack/plugin-testkit test
 make bench
 cargo build --locked -p agistack-host
 node --test --test-concurrency=1 --test-name-pattern='T1-MICRO-07|T2-CORE-04|T2-CORE-07' tests/e2e/tiers/tier1_sec_micro.test.mjs tests/e2e/tiers/tier2_core_store.test.mjs
 ```
+
+[客户端验收](../apps/web/scripts/plugin-browser.mjs)使用隔离的临时目录，运行生产 Web 构建、真实 Chrome 与 Electron。需要本机安装 Chrome（也可用 `CHROME_BIN` 指定路径）和 Electron 运行文件。`make test-plugin-clients` 单独运行这两个用例。`T3-COMB-08` 另需 Cargo，先验证 Cloud 对回环模型地址的拒绝，再对注入脚本模型的 Cloud HTTP 路由执行审批测试，最后验证桌面审批。
 
 [编译基准](../tests/bench/tests/plugin_engines.rs)在原生、Rust Guest、QuickJS 源码与热实例上分别调用同一工具和拦截器各 1,000 次，逐次验证结果。P95 包含事件总线、授权、参数转换和拦截链，不包含编译。报告的 VmRSS 是各轮测量结束时整个基准进程的驻留内存。在 macOS 上从 `ps` 读取 RSS，在 Linux 上读取 `/proc/self/status`。工具和拦截器分别要求热调用 P95 比源码入口至少降低 80%。
 

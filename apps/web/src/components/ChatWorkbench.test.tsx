@@ -1,3 +1,6 @@
+import { PlanProvider, usePlan } from '@agistack/plan-todo-ui/provider';
+import { useEffect } from 'react';
+import { createPluginUiSdk } from '@/host/PluginUiSdk';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -51,6 +54,7 @@ describe('ChatWorkbench', () => {
       {
         session_id: 'sess-hitl',
         event_count: 1,
+        plugin_projections: {},
         active_surface_count: 1,
         current_turn: 1,
         total_usage: {
@@ -128,38 +132,53 @@ describe('ChatWorkbench', () => {
     expect(onChangePermissionPreset).toHaveBeenCalledWith('read_only');
   });
 
-  it('renders Execute/Plan switcher, Plan Review approval card, and Live Todo checklist', () => {
+  it('renders Execute/Plan switcher, Plan Review approval card, and Live Todo checklist', async () => {
     const onChangeExecutionMode = vi.fn();
     const onApprovePlan = vi.fn();
 
     const store = useSessionStore.getState();
     store.setActiveSession('sess-plan');
-    store.setSessionMode('sess-plan', 'plan');
-    store.setSessionPlan('sess-plan', {
+    const plan = {
       session_id: 'sess-plan',
       version: 2,
       title: 'Refactor Storage Layer',
       content_markdown: '1. Add local blob store\n2. Run cargo test',
       status: 'pending_approval',
       updated_at_ms: 1700000000000,
-    });
-    store.setSessionTodos('sess-plan', [
+    };
+    const todos = [
       { id: 't1', content: 'Draft local blob store', status: 'completed' },
       { id: 't2', content: 'Wire API routes', status: 'in_progress' },
-    ]);
+    ];
+    const sdk = createPluginUiSdk('agistack.plan-todo', {
+      getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn(),
+    });
+    const routes = { ...sdk.routes, fetch: async <T,>(path: string) =>
+      (path.endsWith('/plan') ? plan : path.endsWith('/todos') ? todos : { mode: 'plan' }) as T };
+    function Hydrate() {
+      const { refreshTodos, refreshPlanAndMode } = usePlan();
+      useEffect(() => {
+        void refreshTodos('sess-plan');
+        void refreshPlanAndMode('sess-plan');
+      }, [refreshTodos, refreshPlanAndMode]);
+      return null;
+    }
 
     render(
-      <ChatWorkbench
+      <PlanProvider sdk={{ ...sdk, routes }}>
+        <Hydrate />
+        <ChatWorkbench
         onSend={vi.fn()}
         onSteer={vi.fn()}
         onCancel={vi.fn()}
         onFork={vi.fn()}
         onChangeExecutionMode={onChangeExecutionMode}
         onApprovePlan={onApprovePlan}
-      />,
+        />
+      </PlanProvider>,
     );
 
-    expect(screen.getByTestId('plan-review-card')).toHaveTextContent(/Refactor Storage Layer/);
+    expect(await screen.findByTestId('plan-review-card')).toHaveTextContent(/Refactor Storage Layer/);
     expect(screen.getByTestId('todo-checklist')).toHaveTextContent('1/2 done');
 
     fireEvent.change(screen.getByLabelText('Plan feedback'), {
@@ -228,6 +247,7 @@ describe('ChatWorkbench', () => {
       {
         session_id: 'sess-hitl-click',
         event_count: 5,
+        plugin_projections: {},
         active_surface_count: 5,
         current_turn: 1,
         total_usage: { prompt_tokens: 100, completion_tokens: 20, cached_tokens: 0, cache_write_tokens: 0 },
@@ -299,6 +319,7 @@ describe('ChatWorkbench', () => {
       {
         session_id: 'sess-tool-run',
         event_count: 3,
+        plugin_projections: {},
         active_surface_count: 3,
         current_turn: 1,
         total_usage: { prompt_tokens: 50, completion_tokens: 10, cached_tokens: 0, cache_write_tokens: 0 },

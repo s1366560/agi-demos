@@ -1,0 +1,273 @@
+//! HTTP checks for the client module graph, including browser cookie-only imports.
+use super::*;
+use agistack_vault_auth::{sign_session_token, AuthClaims};
+use axum::response::Response;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+async fn fetch(app: &Router, path: &str, credentials: &str) -> Response {
+    let mut request = Request::builder().uri(path);
+    if credentials.starts_with("Bearer ") {
+        request = request.header(header::AUTHORIZATION, credentials);
+    } else if !credentials.is_empty() {
+        request = request.header(header::COOKIE, credentials);
+    }
+    app.clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn parse(response: Response) -> Value {
+    serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 262144)
+            .await
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn session(state: &ApiState) -> String {
+    state.identity.ensure_tenant("demo", "demo").unwrap();
+    let (user, _) = state
+        .identity
+        .create_user(
+            "client@example.test",
+            "Client",
+            &uuid::Uuid::new_v4().to_string(),
+            "demo",
+            TenantRole::Member,
+        )
+        .unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token = sign_session_token(
+        &AuthClaims {
+            user_id: user.id,
+            tenant_id: "demo".into(),
+            email: user.email,
+            role: TenantRole::Member,
+            session_id: uuid::Uuid::new_v4().to_string(),
+            issued_at_secs: now,
+            expires_at_secs: now + 90,
+        },
+        &state.jwt_secret,
+    )
+    .unwrap();
+    format!("Bearer {token}")
+}
+
+async fn install(state: &ApiState, dir: &std::path::Path, id: &str, imports: &[&str]) {
+    let pkg = dir.join(format!("fixture-{id}"));
+    std::fs::create_dir_all(pkg.join("ui")).unwrap();
+    std::fs::write(pkg.join("ui/main.mjs"), "export {Panel} from './part.mjs';").unwrap();
+    std::fs::write(pkg.join("ui/part.mjs"), "export function Panel(){}").unwrap();
+    std::fs::write(pkg.join("private.js"), "throw Error();").unwrap();
+    std::fs::write(
+        pkg.join("agistack-plugin.json"),
+        json!({
+            "schema_version":"2.1", "id":id, "name":"Test", "version":"1.0.0",
+            "runtime":{"kind":"declarative"},
+            "settings":{"schema":{"type":"object"},"secret_fields":["token"]},
+            "permissions":{"required":["ui:client_module","ui:slot:header.actions"]},
+            "ui":{"external_imports":imports, "slots":[{"slot":"header.actions","id":"panel",
+                "title":"Panel", "renderer":"client_module","scope":"session_maybe",
+                "entry":"ui/main.mjs","export_name":"Panel","match_key":"test"}]},
+            "assets":{"ui_dir":"ui"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let task = state
+        .plugin_manager
+        .enqueue_install(agistack_plugins::PluginInstallRequest {
+            spec: pkg.to_string_lossy().into_owned(),
+            allow_incompatible: false,
+            accept_risk: false,
+            risk_reason: None,
+        })
+        .unwrap();
+    for _ in 0..200 {
+        let result = state.plugin_manager.tasks().get(&task.id).unwrap();
+        match result.status {
+            agistack_plugins::PluginTaskStatus::Done => return,
+            agistack_plugins::PluginTaskStatus::Failed => panic!("{:?}", result.error),
+            _ => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+    panic!("install timeout");
+}
+
+#[tokio::test]
+async fn graph_issues_read_only_tickets_for_current_grants_and_revisions() {
+    let (state, dir) = make_api_state("cloud", true);
+    let jwt = session(&state);
+    install(&state, &dir, "ext.test", &["react"]).await;
+    let app = build_router(state.clone(), None);
+    let graph = "/api/v1/ui/boot-graph";
+    assert_eq!(fetch(&app, graph, "").await.status(), 401);
+    let response = fetch(&app, graph, &jwt).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    for flag in [
+        "HttpOnly",
+        "SameSite=Strict",
+        "Path=/api/v1/plugins/",
+        "Max-Age=",
+    ] {
+        assert!(cookie.contains(flag));
+    }
+    let ticket = cookie.split(';').next().unwrap();
+    let plugins = parse(response).await["plugins"].clone();
+    let row = &plugins[0];
+    assert_eq!(row["plugin_id"], "ext.test");
+    let rev = row["rev"].as_str().unwrap();
+    assert_eq!(rev.len(), 64);
+    let url = row["entries"][0].as_str().unwrap();
+    assert_eq!(
+        url,
+        format!("/api/v1/plugins/ext.test/modules/{rev}/ui/main.mjs")
+    );
+    let assembly = parse(fetch(&app, "/api/v1/ui/assembly", &jwt).await).await;
+    let slot = &assembly["slots"][0];
+    assert_eq!(slot["scope"], "session_maybe");
+    assert_eq!(slot["export_name"], "Panel");
+    assert_eq!(slot["match_key"], "test");
+    assert!(slot["module_url"].as_str().unwrap().ends_with(rev));
+    assert_eq!(fetch(&app, url, "").await.status(), 401);
+    let chunk = url.replace("main.mjs", "part.mjs");
+    assert_eq!(fetch(&app, &chunk, ticket).await.status(), 200);
+    for denied in [
+        graph,
+        "/api/v1/plugins",
+        "/api/v1/plugins/ext.test/config",
+        "/api/v1/plugins/ext.test/assets/private.js",
+    ] {
+        assert_eq!(fetch(&app, denied, ticket).await.status(), 401);
+    }
+    for invalid in [
+        url.replace("ui/main.mjs", "private.js"),
+        url.replace(rev, &"0".repeat(64)),
+        url.replace("ext.test", "ext.other"),
+    ] {
+        assert!(!fetch(&app, &invalid, ticket).await.status().is_success());
+    }
+    let combo = format!("/api/v1/plugins/combo.mjs?entries=ext.test@{rev}");
+    let response = fetch(&app, &combo, ticket).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, max-age=31536000, immutable"
+    );
+    let body = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains(url));
+    let map = parse(fetch(&app, &combo.replace("mjs?", "mjs.map?"), ticket).await).await;
+    assert_eq!(map["version"], 3);
+    assert_eq!(map["sections"][0]["offset"]["line"], 0);
+    assert_eq!(
+        fetch(&app, &format!("{combo}{}", "x".repeat(3072)), ticket)
+            .await
+            .status(),
+        414
+    );
+    state.kernel.permissions().revoke_plugin_grants("ext.test");
+    assert!(!fetch(&app, &chunk, ticket).await.status().is_success());
+    assert!(!fetch(&app, &combo, ticket).await.status().is_success());
+    assert_eq!(
+        parse(fetch(&app, graph, &jwt).await).await["plugins"],
+        json!([])
+    );
+    state.kernel.dispose().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn missing_cyclic_or_revoked_dependencies_cannot_load_dependent_modules() {
+    let (state, dir) = make_api_state("cloud", true);
+    let jwt = session(&state);
+    let app = build_router(state.clone(), None);
+    let graph = "/api/v1/ui/boot-graph";
+    install(&state, &dir, "ext.app", &["ext.lib"]).await;
+    install(&state, &dir, "cycle.a", &["cycle.b"]).await;
+    install(&state, &dir, "cycle.b", &["cycle.a"]).await;
+    assert_eq!(
+        parse(fetch(&app, graph, &jwt).await).await["plugins"],
+        json!([])
+    );
+    install(&state, &dir, "ext.lib", &["react"]).await;
+    let response = fetch(&app, graph, &jwt).await;
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let ticket = cookie.split(';').next().unwrap();
+    let rows = parse(response).await["plugins"].clone();
+    assert_eq!(rows[0]["plugin_id"], "ext.lib");
+    assert_eq!(rows[1]["plugin_id"], "ext.app");
+    let url = rows[1]["entries"][0].as_str().unwrap();
+    assert_eq!(fetch(&app, url, ticket).await.status(), 200);
+    state
+        .kernel
+        .permissions()
+        .set_plugin_grants("ext.lib", ["ui:client_module".into()]);
+    assert_eq!(fetch(&app, url, ticket).await.status(), 404);
+    assert_eq!(
+        parse(fetch(&app, graph, &jwt).await).await["plugins"],
+        json!([])
+    );
+    state.kernel.dispose().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn graph_redacts_scoped_config_and_rejects_modified_chunks_and_demoted_sessions() {
+    let (state, dir) = make_api_state("cloud", true);
+    let jwt = session(&state);
+    install(&state, &dir, "ext.account", &[]).await;
+    let principal = state
+        .resolve_principal(Some(&jwt), None, None, "/api/v1/ui/boot-graph")
+        .unwrap();
+    let settings = state.kernel.context().settings();
+    for tenant in ["other", "demo"] {
+        settings
+            .set_scoped_override(
+                "plugin:ext.account",
+                agistack_runtime::SettingsScopeKey::Tenant {
+                    tenant_id: tenant.into(),
+                },
+                json!({"owner":tenant,"token":"hidden"}),
+            )
+            .unwrap();
+    }
+    let app = build_router(state.clone(), None);
+    let graph = "/api/v1/ui/boot-graph";
+    let response = fetch(&app, graph, &jwt).await;
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let ticket = cookie.split(';').next().unwrap();
+    let row = &parse(response).await["plugins"][0];
+    assert_eq!(row["config"], json!({"owner":"demo","token":"[REDACTED]"}));
+    let entry = row["entries"][0].as_str().unwrap();
+    let chunk = entry.replace("main.mjs", "part.mjs");
+    assert_eq!(fetch(&app, &chunk, ticket).await.status(), 200);
+    let file = dir.join("profiles/cloud/installed/ext.account/ui/part.mjs");
+    std::fs::write(file, "export const changed=true;").unwrap();
+    assert_eq!(fetch(&app, &chunk, ticket).await.status(), 404);
+    state
+        .identity
+        .assign_membership("demo", &principal.user_id, TenantRole::Viewer)
+        .unwrap();
+    assert_eq!(fetch(&app, entry, ticket).await.status(), 401);
+    assert_eq!(fetch(&app, graph, &jwt).await.status(), 401);
+    state.kernel.dispose().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}

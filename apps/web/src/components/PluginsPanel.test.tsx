@@ -35,6 +35,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
         ],
         routes: [
           {
+            response_mode: 'unary',
             method: 'POST',
             path: '/test',
             auth: 'authenticated',
@@ -84,6 +85,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
         declared_permissions: [],
         routes: [
           {
+            response_mode: 'unary',
             method: 'POST',
             path: '/format',
             auth: 'authenticated',
@@ -349,6 +351,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
       declared_tools: ['demo_tool'],
       declared_routes: [
         {
+          response_mode: 'unary',
           method: 'GET',
           path: '/ping',
           auth: 'public',

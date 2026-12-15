@@ -4,6 +4,7 @@ import type { PluginCompatibilitySpec } from "./PluginCompatibilitySpec";
 import type { PluginDependencySpec } from "./PluginDependencySpec";
 import type { PluginEventsSpec } from "./PluginEventsSpec";
 import type { PluginPermissionsSpec } from "./PluginPermissionsSpec";
+import type { PluginProjectionSpec } from "./PluginProjectionSpec";
 import type { PluginRouteSpec } from "./PluginRouteSpec";
 import type { PluginRuntimeSpec } from "./PluginRuntimeSpec";
 import type { PluginSettingsSpec } from "./PluginSettingsSpec";
@@ -12,4 +13,4 @@ import type { PluginUiSpec } from "./PluginUiSpec";
 /**
  * Complete self-describing AGI Stack Plugin Manifest v2.
  */
-export type PluginManifestV2 = { schema_version: string, multi_instance?: boolean, id: string, name: string, version: string, description: string, author: string | null, homepage: string | null, repository: string | null, license: string | null, category: string, keywords: Array<string>, listed_by_default: boolean, compatibility: PluginCompatibilitySpec, runtime: PluginRuntimeSpec, dependencies: Array<PluginDependencySpec>, provides: Array<string>, permissions: PluginPermissionsSpec, events: PluginEventsSpec, routes: Array<PluginRouteSpec>, settings: PluginSettingsSpec, ui: PluginUiSpec, assets: PluginAssetsSpec, };
+export type PluginManifestV2 = { schema_version: string, multi_instance?: boolean, id: string, name: string, version: string, description: string, author: string | null, homepage: string | null, repository: string | null, license: string | null, category: string, keywords: Array<string>, listed_by_default: boolean, compatibility: PluginCompatibilitySpec, runtime: PluginRuntimeSpec, dependencies: Array<PluginDependencySpec>, provides: Array<string>, permissions: PluginPermissionsSpec, events: PluginEventsSpec, routes: Array<PluginRouteSpec>, projections: Array<PluginProjectionSpec>, settings: PluginSettingsSpec, ui: PluginUiSpec, assets: PluginAssetsSpec, };

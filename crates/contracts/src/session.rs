@@ -199,6 +199,9 @@ pub struct TeamTaskDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct SessionSnapshotDto {
+    #[serde(default)]
+    #[ts(type = "Record<string, unknown>")]
+    pub plugin_projections: std::collections::BTreeMap<String, serde_json::Value>,
     pub session_id: String,
     pub event_count: usize,
     pub active_surface_count: usize,

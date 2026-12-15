@@ -32,7 +32,8 @@ pub use context::{Context, Fiber, Plugin, RuntimeError, RuntimeResult};
 pub use effect::{EffectHandle, EffectStack, EffectState};
 pub use event_bus::{
     redact_event_payload, topic_matches, EventAuditEntry, EventEnvelope, EventInterceptor,
-    EventRequestHandler, EventSubscriber, HostEventBus, TopicCatalogEntry, TopicKind,
+    EventRequestHandler, EventSubscriber, HostEventBus, RegisteredProjection, TopicCatalogEntry,
+    TopicKind,
 };
 pub use host_api::{route_handler, HostKernel, PluginFactory, ZeroPrivilegePlugin};
 pub use host_ports::{
@@ -45,10 +46,11 @@ pub use manifest::{
     collect_secret_field_names, is_valid_plugin_id, DeclaredPermission, EventHandleSpec,
     EventInterceptSpec, EventPublishSpec, EventSubscribeSpec, PluginAssetsSpec,
     PluginCompatibilitySpec, PluginDependencySpec, PluginEventsSpec, PluginManifestV2,
-    PluginPermissionsSpec, PluginRouteSpec, PluginRuntimeKind, PluginRuntimeLimits,
-    PluginRuntimeSpec, PluginSettingsSpec, PluginToolSpec, PluginUiCommandSpec, PluginUiRenderer,
-    PluginUiSlotSpec, PluginUiSpec, PluginUiViewChrome, PluginUiViewSpec, RouteAuthMode,
-    SettingsScope, PLUGIN_SCHEMA_VERSION_V2, PLUGIN_SCHEMA_VERSION_V2_1,
+    PluginPermissionsSpec, PluginProjectionSpec, PluginRouteSpec, PluginRuntimeKind,
+    PluginRuntimeLimits, PluginRuntimeSpec, PluginSettingsSpec, PluginToolSpec,
+    PluginUiCommandSpec, PluginUiRenderer, PluginUiSlotSpec, PluginUiSpec, PluginUiViewChrome,
+    PluginUiViewSpec, RouteAuthMode, RouteResponseMode, SettingsScope, PLUGIN_SCHEMA_VERSION_V2,
+    PLUGIN_SCHEMA_VERSION_V2_1,
 };
 pub use plugin::{FiberInfo, FiberState, PluginMetadata, PluginRegistry};
 pub use routes::{

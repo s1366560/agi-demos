@@ -131,6 +131,7 @@ describe('assembleTimeline', () => {
     const snapshot: SessionSnapshotDto = {
       session_id: 's1',
       event_count: 8,
+      plugin_projections: {},
       active_surface_count: 8,
       current_turn: 1,
       total_usage: {

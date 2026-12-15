@@ -31,7 +31,9 @@ use crate::{DispatchMode, ScopePath, ScopedLayers};
 mod bail;
 mod catalog;
 mod intercept;
+mod projections;
 mod publish;
+pub use projections::RegisteredProjection;
 mod request;
 
 pub use bail::EventBailHandler;
@@ -46,6 +48,8 @@ fn bus_poisoned<T>(_: std::sync::PoisonError<T>) -> RuntimeError {
 /// Canonical tenant-scoped, trace-correlated event envelope traversing [`HostEventBus`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventEnvelope {
+    #[serde(skip)]
+    request_scope: Option<ScopePath>,
     pub event_id: String,
     pub seq: u64,
     pub topic: String,
@@ -100,6 +104,7 @@ impl EventEnvelope {
         payload: Value,
     ) -> Self {
         Self {
+            request_scope: None,
             event_id: String::new(),
             seq: 0,
             topic: topic.into(),
@@ -210,6 +215,7 @@ pub type EventInterceptor = Arc<
 
 #[derive(Clone)]
 pub(crate) struct SubscriptionEntry {
+    local_publisher: Option<String>,
     priority: i32,
     owner_plugin: String,
     pattern: String,
@@ -256,6 +262,7 @@ struct EventLayer {
 
 #[derive(Default, Clone)]
 pub(crate) struct EventBusInner {
+    projections: BTreeMap<String, Arc<RegisteredProjection>>,
     layers: ScopedLayers<EventLayer>,
     audit_log: VecDeque<EventAuditEntry>,
 }

@@ -1,26 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { Copy, FileCode2, FileDiff, PackageCheck, RefreshCw, RotateCcw } from 'lucide-react';
-import { useShallow } from 'zustand/react/shallow';
-
-import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
-import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
-import { resolvePluginRoutes } from '@/plugins/pluginRoutesFallback';
-import { PLUGIN_IDS } from '@/services/httpBase';
-
-import type { DeliverableDto } from '@/generated/DeliverableDto';
-import type { RevertFileRequest } from '@/generated/RevertFileRequest';
-import type { WorkspaceChangeDto } from '@/generated/WorkspaceChangeDto';
-import type { PluginUiSdk } from '@/host/PluginUiSdk';
-
-const EMPTY_DELIVERABLES: DeliverableDto[] = [];
-
-function diffLineClass(line: string): string {
-  if (line.startsWith('+++') || line.startsWith('---')) return 'diff-line meta';
-  if (line.startsWith('+')) return 'diff-line add';
-  if (line.startsWith('-')) return 'diff-line del';
-  if (line.startsWith('@@')) return 'diff-line hunk';
-  return 'diff-line ctx';
-}
+import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import { Button, Panel } from '@agistack/ui-primitives';
+import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/WorkspaceChangeDto';
+import { useChanges, changeKey as fileKey, diffLineClass } from './useChanges';
 
 function statusPillClass(status: string): string {
   const lower = status.toLowerCase();
@@ -33,73 +16,24 @@ function statusPillClass(status: string): string {
   return 'pill warn';
 }
 
-const fileKey = (file: WorkspaceChangeDto) => JSON.stringify([file.folder_root, file.path]);
 const displayName = (file: WorkspaceChangeDto) =>
   file.folder_name ? `${file.folder_name}/${file.path}` : file.path;
 
-export function ChangesDeliverablesPanel({
-  sdk,
-}: {
-  sdk?: PluginUiSdk;
-} = {}): React.JSX.Element {
-  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.DELIVERABLES, sdk), [sdk]);
-  const revision = useWorkspaceStore((s) => s.workspaceInfo?.revision);
-  const [changes, setChanges] = useState<WorkspaceChangeDto[]>([]);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [busyPath, setBusyPath] = useState<string | null>(null);
+export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Element {
+  const { changes, selectedKey: selectedPath, setSelectedKey: setSelectedPath, busyKey: busyPath,
+    load, revert, deliverables, error } = useChanges(sdk);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const { activeSessionId, deliverables, setSessionDeliverables } = useSessionStore(
-    useShallow((s) => {
-      const sid = s.activeSessionId;
-      return {
-        activeSessionId: sid,
-        deliverables: sid ? (s.deliverablesBySession[sid] ?? EMPTY_DELIVERABLES) : EMPTY_DELIVERABLES,
-        setSessionDeliverables: s.setSessionDeliverables,
-      };
-    }),
-  );
-
-  const load = useCallback(async () => {
-    try {
-      const nextChanges = await routes.fetch<WorkspaceChangeDto[]>('/changes');
-      setChanges(nextChanges);
-      setSelectedPath((prev) =>
-        prev && nextChanges.some((c) => fileKey(c) === prev)
-          ? prev
-          : (nextChanges[0] ? fileKey(nextChanges[0]) : null),
-      );
-      if (activeSessionId) {
-        const items = await routes.fetch<DeliverableDto[]>(
-          `/sessions/${encodeURIComponent(activeSessionId)}/deliverables`,
-        );
-        setSessionDeliverables(activeSessionId, items);
-      }
-    } catch (err) {
-      setStatusMsg(`Failed to inspect workspace changes: ${String(err)}`);
-    }
-  }, [activeSessionId, routes, setSessionDeliverables]);
-
-  useEffect(() => {
-    void load();
-  }, [load, revision]);
-
   const handleRevert = async (file: WorkspaceChangeDto): Promise<void> => {
-    const { path, folder_root, revision, file_version } = file;
-    setBusyPath(fileKey(file));
+    const { path } = file;
     try {
-      const res = await routes.fetch<{ path: string; reverted: boolean }>('/revert', {
-        method: 'POST',
-        body: JSON.stringify({ path, folder_root, revision, file_version } satisfies RevertFileRequest),
-      });
+      const res = await revert(file);
       setStatusMsg(
         res.reverted ? `Reverted "${path}" to HEAD.` : `No revert needed for "${path}".`,
       );
-      await load();
     } catch (err) {
       setStatusMsg(`Revert failed: ${String(err)}`);
-    } finally {
-      setBusyPath(null);
+
     }
   };
 
@@ -117,7 +51,8 @@ export function ChangesDeliverablesPanel({
   const totalRemoved = changes.reduce((acc, c) => acc + c.removed_lines, 0);
 
   return (
-    <div className="panel-stack">
+    <Panel className="workspace-body panel-stack">
+      {error && <div role="alert" className="pill err">{error}</div>}
       {statusMsg && (
         <div>
           <span className="pill ok">{statusMsg}</span>
@@ -139,10 +74,10 @@ export function ChangesDeliverablesPanel({
                 <span className="diff-del">-{totalRemoved}</span>
               </span>
             )}
-            <button type="button" className="btn sm" onClick={() => void load()}>
+            <Button type="button" className="btn sm" onClick={() => void load()}>
               <RefreshCw size={12} />
               Refresh
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -166,7 +101,7 @@ export function ChangesDeliverablesPanel({
                       key={fileKey(item)}
                       className={`diff-file-item ${isSelected ? 'selected' : ''}`}
                     >
-                      <button
+                      <Button
                         type="button"
                         className="diff-file-select"
                         onClick={() => setSelectedPath(fileKey(item))}
@@ -175,13 +110,13 @@ export function ChangesDeliverablesPanel({
                           {displayName(item)}
                         </span>
                         <span className={statusPillClass(item.status)}>{item.status}</span>
-                      </button>
+                      </Button>
                       <div className="diff-file-meta">
                         <span className="diff-stats">
                           <span className="diff-add">+{item.added_lines}</span>
                           <span className="diff-del">-{item.removed_lines}</span>
                         </span>
-                        <button
+                        <Button
                           type="button"
                           className="btn sm danger"
                           disabled={busyPath === fileKey(item)}
@@ -189,7 +124,7 @@ export function ChangesDeliverablesPanel({
                         >
                           <RotateCcw size={11} />
                           Revert
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   );
@@ -215,14 +150,14 @@ export function ChangesDeliverablesPanel({
                     <FileCode2 size={14} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
                     <span>{displayName(activeChange)}</span>
                   </span>
-                  <button
+                  <Button
                     type="button"
                     className="btn sm"
                     onClick={() => void handleCopyPath(activeChange.folder_root ? `${activeChange.folder_root}/${activeChange.path}` : activeChange.path)}
                   >
                     <Copy size={11} />
                     Copy Path
-                  </button>
+                  </Button>
                 </div>
                 <div className="diff-code-scroll">
                   {(activeChange.diff || '(no textual diff)').split('\n').map((line, idx) => (
@@ -280,6 +215,6 @@ export function ChangesDeliverablesPanel({
           </div>
         )}
       </section>
-    </div>
+    </Panel>
   );
 }

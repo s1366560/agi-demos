@@ -38,6 +38,7 @@ mod bot_tests;
 pub(super) mod events;
 pub(super) mod live_input;
 mod operations;
+mod plugin_event;
 
 pub use agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID;
 pub(super) const RECENT_WIRE_SESSIONS_CAP: usize = 64;
@@ -183,24 +184,28 @@ impl AgentRuntimePlugin {
         ];
         m.events.publishes = vec![
             EventPublishSpec {
+                client_visible: false,
                 mode: None,
                 topic: TOPIC_WIRE_SESSION_EVENT.into(),
                 description: "Canonical session_event wire frame".into(),
                 payload_schema: None,
             },
             EventPublishSpec {
+                client_visible: false,
                 mode: None,
                 topic: TOPIC_WIRE_STREAM_FRAME.into(),
                 description: "Canonical stream_frame wire frame".into(),
                 payload_schema: None,
             },
             EventPublishSpec {
+                client_visible: false,
                 mode: None,
                 topic: TOPIC_WIRE_PROJECTION.into(),
                 description: "Canonical projection wire frame".into(),
                 payload_schema: None,
             },
             EventPublishSpec {
+                client_visible: false,
                 mode: None,
                 topic: TOPIC_AGENT_SESSION_DELETED.into(),
                 description: "Emitted when a session is permanently deleted".into(),
@@ -222,6 +227,7 @@ impl AgentRuntimePlugin {
             },
         ];
         for topic in [
+            agistack_agent_runtime_contracts::TOPIC_AGENT_CMD_PLUGIN_EVENT,
             events::TARGETS,
             events::OPEN_PRIVATE,
             events::STEER_PRIVATE,
@@ -253,6 +259,7 @@ impl AgentRuntimePlugin {
         let read_p = Some(format!("{AGENT_RUNTIME_PLUGIN_ID}:read"));
         let write_p = Some(format!("{AGENT_RUNTIME_PLUGIN_ID}:write"));
         let route = |method: &str, path: &str, perm: Option<String>, desc: &str| PluginRouteSpec {
+            response_mode: Default::default(),
             method: method.into(),
             path: path.into(),
             auth: RouteAuthMode::Required,

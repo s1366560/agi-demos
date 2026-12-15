@@ -107,6 +107,7 @@ impl LlmRouterPlugin {
         let perm_read = format!("{LLM_PLUGIN_ID}:read");
         let perm_cfg = format!("{LLM_PLUGIN_ID}:configure");
         m.events.publishes = vec![EventPublishSpec {
+            client_visible: false,
             mode: None,
             topic: TOPIC_LLM_REBIND.into(),
             description: "Published whenever active LLM provider/model is hot-reloaded".into(),
@@ -114,6 +115,7 @@ impl LlmRouterPlugin {
         }];
         m.routes = vec![
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/status".into(),
                 auth: RouteAuthMode::Required,
@@ -124,6 +126,7 @@ impl LlmRouterPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "POST".into(),
                 path: "/test".into(),
                 auth: RouteAuthMode::Required,
@@ -133,6 +136,7 @@ impl LlmRouterPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/catalog".into(),
                 auth: RouteAuthMode::Required,
@@ -143,6 +147,7 @@ impl LlmRouterPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/catalog/providers/{provider_id}".into(),
                 auth: RouteAuthMode::Required,
@@ -152,6 +157,7 @@ impl LlmRouterPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/catalog/models".into(),
                 auth: RouteAuthMode::Required,
@@ -162,6 +168,7 @@ impl LlmRouterPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "POST".into(),
                 path: "/catalog/refresh".into(),
                 auth: RouteAuthMode::Required,
@@ -172,6 +179,7 @@ impl LlmRouterPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "POST".into(),
                 path: "/configure".into(),
                 auth: RouteAuthMode::Required,
@@ -182,6 +190,7 @@ impl LlmRouterPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "DELETE".into(),
                 path: "/providers/{provider_id}/key".into(),
                 auth: RouteAuthMode::Required,

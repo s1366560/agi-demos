@@ -12,8 +12,11 @@ fn manifest() -> PluginManifestV2 {
     expected.runtime.limits.max_memory_bytes = Some(MIB);
     expected.permissions.required = vec![
         "event:handle:test.run".into(),
+        "projection:register:probe".into(),
         "event:request:service.read".into(),
     ];
+    expected.projections =
+        serde_json::from_value(json!([{"id":"probe","event_types":["add"]}])).unwrap();
     expected
         .events
         .handles
@@ -226,4 +229,33 @@ async fn async_host_request_cannot_outlive_wall_budget() {
     );
     received.try_recv().unwrap();
     kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn projection_folds_use_abi_four_without_host_authority() {
+    for (invocation, expected) in [
+        (
+            format!(
+                "local.get 0 i32.const 4 i32.ne if unreachable end i64.const {}",
+                packed(64, 8)
+            ),
+            json!(1),
+        ),
+        ("call $request".into(), json!({})),
+    ] {
+        let kernel = HostKernel::new("projection");
+        let bytes = fixture(
+            "",
+            &invocation,
+            json!({"topic":"service.read","payload":{}}),
+        );
+        let code = WasmModuleHost::compile(&bytes, manifest()).unwrap();
+        kernel
+            .mount_plugin(Arc::new(code), None, None)
+            .await
+            .unwrap();
+        let units = kernel.events().session_projections();
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].fold(json!({}), &json!({"type":"add"})), expected);
+    }
 }

@@ -408,3 +408,6 @@ async fn default_agent_can_run_past_the_legacy_step_limits() {
     assert_eq!(result.reason, TurnEndReason::Completed);
     assert_eq!(model.0.load(Ordering::Relaxed), 34);
 }
+
+#[path = "tests_plugin_projections.rs"]
+mod plugin_projections;

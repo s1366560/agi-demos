@@ -1,7 +1,7 @@
 //! UI assembly aggregation, external `client_module` rev-hash computation,
 //! and safe plugin static asset reading extracted from [`PluginManager`].
 
-use agistack_runtime::{permission_matches, PluginUiRenderer, PluginUiViewSpec};
+use agistack_runtime::{permission_matches, PluginUiRenderer};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -39,7 +39,7 @@ fn is_js_module_path(path: &str) -> bool {
 }
 
 impl PluginManager {
-    fn has_plugin_grant(&self, plugin_id: &str, capability: &str) -> bool {
+    pub(super) fn has_plugin_grant(&self, plugin_id: &str, capability: &str) -> bool {
         self.kernel
             .permissions()
             .plugin_grants(plugin_id)
@@ -50,12 +50,13 @@ impl PluginManager {
     fn compute_client_module_url(
         &self,
         plugin_id: &str,
-        view: &PluginUiViewSpec,
+        renderer: PluginUiRenderer,
+        entry: Option<&str>,
     ) -> Option<String> {
-        if view.renderer != PluginUiRenderer::ClientModule {
+        if renderer != PluginUiRenderer::ClientModule {
             return None;
         }
-        let entry = view.entry.as_deref()?;
+        let entry = entry?;
         let normalized = entry.trim_start_matches('/');
         if normalized.is_empty() || !is_js_module_path(normalized) {
             return None;
@@ -63,9 +64,11 @@ impl PluginManager {
         if !self.has_plugin_grant(plugin_id, PERM_UI_CLIENT_MODULE) {
             return None;
         }
-        let pkg = self.disk_package_for(plugin_id)?;
-        let (_, bytes) = read_package_asset(&pkg.dir, normalized).ok()?;
-        let rev = sha256_hex(&bytes);
+        let modules = self.client_modules(plugin_id)?;
+        if !modules.entries.iter().any(|name| name == normalized) {
+            return None;
+        }
+        let rev = modules.revision;
         Some(format!(
             "/api/v1/plugins/{plugin_id}/assets/{normalized}?rev={rev}"
         ))
@@ -95,7 +98,8 @@ impl PluginManager {
                 } else {
                     None
                 };
-                let module_url = self.compute_client_module_url(&pid, view);
+                let module_url =
+                    self.compute_client_module_url(&pid, view.renderer, view.entry.as_deref());
                 views.push(UiAssemblyView {
                     plugin_id: pid.clone(),
                     plugin_name: manifest.name.clone(),
@@ -107,7 +111,21 @@ impl PluginManager {
             }
 
             for slot in &manifest.ui.slots {
+                if slot.entry.is_some()
+                    && !self.has_plugin_grant(&pid, &format!("ui:slot:{}", slot.slot))
+                {
+                    continue;
+                }
+                let module_url =
+                    self.compute_client_module_url(&pid, slot.renderer, slot.entry.as_deref());
+                let asset_url = slot
+                    .entry
+                    .as_ref()
+                    .filter(|_| slot.renderer == PluginUiRenderer::SandboxIframe)
+                    .map(|entry| format!("/api/v1/plugins/{pid}/assets/{entry}"));
                 slots.push(UiAssemblySlot {
+                    module_url,
+                    asset_url,
                     plugin_id: pid.clone(),
                     slot: slot.clone(),
                 });
@@ -195,22 +213,11 @@ impl PluginManager {
         let (mime, bytes) = self.read_plugin_asset(plugin_id, rel_path)?;
         let digest = sha256_hex(&bytes);
         let normalized = rel_path.trim_start_matches('/');
-        let is_declared_client_module = is_js_module_path(normalized)
-            && self
-                .kernel
-                .active_manifest(plugin_id)
-                .is_some_and(|manifest| {
-                    let matches_view = |v: &PluginUiViewSpec| {
-                        v.renderer == PluginUiRenderer::ClientModule
-                            && v.entry
-                                .as_deref()
-                                .is_some_and(|e| e.trim_start_matches('/') == normalized)
-                    };
-                    manifest.ui.views.iter().any(matches_view)
-                        || manifest.ui.settings_view.as_ref().is_some_and(matches_view)
-                });
         let is_granted_client_module_entry =
-            is_declared_client_module && self.has_plugin_grant(plugin_id, PERM_UI_CLIENT_MODULE);
+            self.client_modules(plugin_id).is_some_and(|modules| {
+                modules.entries.iter().any(|entry| entry == normalized)
+                    && self.matches_active_asset(plugin_id, &modules.revision, normalized, &bytes)
+            });
         Ok(PluginAssetResponse {
             mime,
             bytes,

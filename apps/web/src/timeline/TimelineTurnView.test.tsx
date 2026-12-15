@@ -163,6 +163,7 @@ function buildMultiStepEvents(): { events: SessionEventDto[]; snapshot: SessionS
   const snapshot: SessionSnapshotDto = {
     session_id: 's1',
     event_count: 12,
+    plugin_projections: {},
     active_surface_count: 12,
     current_turn: 1,
     total_usage: { prompt_tokens: 1200, completion_tokens: 200, cached_tokens: 500, cache_write_tokens: 50 },

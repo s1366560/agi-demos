@@ -176,7 +176,8 @@ impl HostEventBus {
         expected_owner: Option<&str>,
         registration: Option<u64>,
     ) -> RuntimeResult<Value> {
-        let env = self.stamp_envelope(envelope);
+        let mut env = self.stamp_envelope(envelope);
+        env.request_scope = Some(scope.clone());
         let mut audit = self.audit_scope();
         let handler = Self::lineage(scope, &env).and_then(|path| {
             let g = self.inner.read().map_err(bus_poisoned)?;

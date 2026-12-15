@@ -79,6 +79,7 @@ describe('sessionStore', () => {
       snapshot: {
         session_id: 's1',
         event_count: 1,
+        plugin_projections: {},
         active_surface_count: 1,
         current_turn: 1,
         total_usage: {
@@ -361,6 +362,7 @@ describe('sessionStore', () => {
       {
         session_id: 's-order',
         event_count: 2,
+        plugin_projections: {},
         active_surface_count: 2,
         current_turn: 1,
         total_usage: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 },

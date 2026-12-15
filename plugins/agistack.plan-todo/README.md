@@ -30,3 +30,15 @@ cargo test -p agistack-snapshots --test phase4_usability_scenarios snapshot_23
 
 The default build contains the standalone services, tools and policy. The
 host explicitly enables `in-host` for the native adapter.
+
+## Web UI
+
+The [provider](ui/src/provider.tsx) owns the active plan, mode and checklist. It refreshes the affected records after tool completion and on plugin-scoped events. The [composer](ui/src/composer.tsx) and [review tab](ui/src/PlanPreviewTab.tsx) share the same state and approval route.
+
+Run from the workspace root. The build produces `ui/dist/ui/client.mjs` with shared React and SDK imports.
+
+```sh
+pnpm --filter @agistack/plan-todo-ui typecheck
+pnpm --filter @agistack/plan-todo-ui test
+pnpm --filter @agistack/plan-todo-ui build
+```

@@ -135,6 +135,7 @@ impl McpClientPlugin {
         let perm_read = format!("{MCP_PLUGIN_ID}:read");
         let perm_manage = format!("{MCP_PLUGIN_ID}:manage");
         let route = |method: &str, path: &str, perm: &str, desc: &str| PluginRouteSpec {
+            response_mode: Default::default(),
             method: method.into(),
             path: path.into(),
             auth: RouteAuthMode::Required,

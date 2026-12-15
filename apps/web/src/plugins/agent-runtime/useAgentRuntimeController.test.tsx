@@ -1,11 +1,15 @@
+import { MockWebSocket } from './MockWebSocket';
+import { DeliverablesProvider } from '@agistack/deliverables-ui/provider';
+import { PlanProvider, usePlan } from '@agistack/plan-todo-ui/provider';
+import { createPluginUiSdk } from '@/host/PluginUiSdk';
 import { WorkspaceProvider } from '@/plugins/dev-workspace/WorkspaceProvider';
 import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
-import { act, fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WorkspaceTreeSidebar } from '@/components/workspace/WorkspaceTreeSidebar';
 import { clientPluginRegistry } from '@/host/PluginUiSdk';
-import { AgentRuntimeProvider, useAgentRuntime } from '@/plugins/agent-runtime/AgentRuntimeContext';
+import { AgentRuntimeProvider as AgentProvider, useAgentRuntime } from '@/plugins/agent-runtime/AgentRuntimeContext';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 import { registerPackagedClientPlugins } from '@/plugins/packages';
 
@@ -13,47 +17,6 @@ import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
 import type { HostRuntimeBridgeApi, PluginUiSdk } from '@/host/PluginUiSdk';
 import type { AgentRuntimeActions } from '@/plugins/agent-runtime/useAgentRuntimeController';
-
-class MockWebSocket {
-  static readonly CONNECTING = 0;
-  static readonly OPEN = 1;
-  static readonly CLOSING = 2;
-  static readonly CLOSED = 3;
-  static instances: MockWebSocket[] = [];
-
-  readonly url: string;
-  readyState = MockWebSocket.CONNECTING;
-  sent: string[] = [];
-  closed = false;
-  onopen: ((ev: Event) => void) | null = null;
-  onclose: ((ev: CloseEvent) => void) | null = null;
-  onerror: ((ev: Event) => void) | null = null;
-  onmessage: ((ev: MessageEvent) => void) | null = null;
-
-  constructor(url: string) {
-    this.url = url;
-    MockWebSocket.instances.push(this);
-  }
-
-  send(data: string): void {
-    this.sent.push(data);
-  }
-
-  close(): void {
-    this.closed = true;
-    this.readyState = MockWebSocket.CLOSED;
-  }
-
-  triggerOpen(): void {
-    this.readyState = MockWebSocket.OPEN;
-    this.onopen?.(new Event('open'));
-  }
-
-  triggerClose(): void {
-    this.readyState = MockWebSocket.CLOSED;
-    this.onclose?.(new Event('close') as CloseEvent);
-  }
-}
 
 function makeCard(
   call_id: string,
@@ -68,6 +31,7 @@ function makeSnapshot(overrides: Partial<SessionSnapshotDto> = {}): SessionSnaps
   return {
     session_id: 'sess-1',
     event_count: 1,
+    plugin_projections: {},
     active_surface_count: 1,
     current_turn: 1,
     total_usage: {
@@ -100,9 +64,12 @@ function makeSdkAndHost() {
   const sseListeners = new Map<string, (frame: EventStreamFrameDto) => void>();
   const sseDisposers: ReturnType<typeof vi.fn>[] = [];
 
+  const base = createPluginUiSdk('demo.plugin', { getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn() });
   const sdk: PluginUiSdk = {
+    ...base,
     pluginId: 'agistack.agent-runtime',
     routes: {
+      ...base.routes,
       url: (p) => `/api/v1/p/agistack.agent-runtime${p}`,
       fetch: async <T,>(p: string, init?: RequestInit) => {
         const res = await fetch(`/api/v1/p/agistack.agent-runtime${p}`, init);
@@ -123,7 +90,7 @@ function makeSdkAndHost() {
       }),
     },
     settings: { get: vi.fn().mockResolvedValue({}), update: vi.fn().mockResolvedValue({}) },
-    ui: { navigate: vi.fn(), notify: vi.fn() },
+    ui: { ...base.ui, navigate: vi.fn(), notify: vi.fn() },
     auth: { getPrincipal: () => null },
   };
 
@@ -143,10 +110,30 @@ function workspaceSdk(sdk: PluginUiSdk): PluginUiSdk {
     ...sdk,
     pluginId: 'agistack.dev-workspace',
     routes: {
+      ...sdk.routes,
       url: (p) => '/api/v1/p/agistack.dev-workspace' + p,
       fetch: async (p, init) => (await fetch('/api/v1/p/agistack.dev-workspace' + p, init)).json(),
     },
   };
+}
+
+function ModeProbe() {
+  return <span data-testid="plan-mode">{usePlan().mode}</span>;
+}
+
+function AgentRuntimeProvider(props: React.ComponentProps<typeof AgentProvider>) {
+  const scoped = (id: string) => ({
+    ...createPluginUiSdk(id, { getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn() }),
+    events: props.sdk.events,
+  });
+  return (
+    <PlanProvider sdk={scoped('agistack.plan-todo')}>
+      <ModeProbe />
+      <DeliverablesProvider sdk={scoped('agistack.deliverables')}>
+        <AgentProvider {...props} />
+      </DeliverablesProvider>
+    </PlanProvider>
+  );
 }
 
 function ActionsProbe({ onActions }: { onActions: (actions: AgentRuntimeActions) => void }) {
@@ -487,7 +474,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50);
     });
-    expect(useSessionStore.getState().modeBySession['sess-1']).toBe('plan');
+    expect(screen.getByTestId('plan-mode').textContent).toBe('plan');
     expect(requestedUrls.sort()).toEqual([
       '/api/v1/p/agistack.plan-todo/sessions/sess-1/mode',
       '/api/v1/p/agistack.plan-todo/sessions/sess-1/plan',
@@ -511,7 +498,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50);
     });
-    expect(useSessionStore.getState().modeBySession['sess-1']).toBe('execute');
+    expect(screen.getByTestId('plan-mode').textContent).toBe('execute');
     expect(requestedUrls.sort()).toEqual([
       '/api/v1/p/agistack.plan-todo/sessions/sess-1/mode',
       '/api/v1/p/agistack.plan-todo/sessions/sess-1/plan',

@@ -40,6 +40,7 @@ impl ZeroPrivilegePlugin for Probe {
         m.settings.defaults = json!({"tag":self.tag});
         for method in ["GET", "WS"] {
             m.routes.push(PluginRouteSpec {
+                response_mode: Default::default(),
                 method: method.into(),
                 path: format!("/{}", self.tag),
                 auth: RouteAuthMode::Required,

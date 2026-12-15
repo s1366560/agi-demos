@@ -1,10 +1,13 @@
 //! `agistack-api`: thin Zero-Privilege Host Axum HTTP + multiplexed 3-frame
 //! WebSocket transport shell with automatic `ts-rs` TypeScript contract export.
 
+mod client_assets;
+mod client_tickets;
 pub mod contracts_host;
 pub mod contracts_plugins;
 pub mod contracts_profile;
 pub mod dynamic_router;
+mod plugin_events;
 mod recovery;
 pub mod routes;
 pub mod routes_events_sse;
@@ -57,6 +60,8 @@ mod tests {
         }
     }
 
+    mod plugin_stream;
+
     struct SamplePlugin;
 
     impl SamplePlugin {
@@ -71,12 +76,19 @@ mod tests {
                 "route:register:/greet".into(),
                 "route:register:/stream".into(),
             ];
+            m.permissions.required.push("event:publish:demo.*".into());
+            m.events.publishes = serde_json::from_value(json!([
+                {"topic":"demo.public", "client_visible":true},
+                {"topic":"demo.private"}
+            ]))
+            .unwrap();
             m.permissions.declares.push(DeclaredPermission {
                 id: "demo.hello:read".into(),
                 description: "Read demo greeting".into(),
                 default_roles: vec!["owner".into(), "admin".into(), "member".into()],
             });
             m.routes.push(PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/greet".into(),
                 auth: RouteAuthMode::Required,
@@ -86,6 +98,7 @@ mod tests {
                 response_schema: None,
             });
             m.routes.push(PluginRouteSpec {
+                response_mode: agistack_runtime::RouteResponseMode::SseStream,
                 method: "GET".into(),
                 path: "/stream".into(),
                 auth: RouteAuthMode::Required,
@@ -118,7 +131,10 @@ mod tests {
             host.routes_register(
                 "GET",
                 "/stream",
-                route_handler(|_| async move {
+                route_handler(|req| async move {
+                    if req.query_param("invalid").is_some() {
+                        return PluginHttpResponse::ok_json(&json!({}));
+                    }
                     let s: PluginBodyStream = Box::pin(futures::stream::iter(vec![
                         Ok(agistack_runtime::format_sse_frame(
                             None,

@@ -1,19 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, Cpu, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
-import { useShallow } from 'zustand/react/shallow';
-
-import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
-import {
-  fetchCapabilitiesStatus,
-  resolvePluginRoutes,
-} from '@/plugins/pluginRoutesFallback';
-import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
-
-import type { AuditEntryDto } from '@/generated/AuditEntryDto';
-import type { CapabilitiesStatusDto } from '@/generated/CapabilitiesStatusDto';
-import type { DistillSessionResponse } from '@/generated/DistillSessionResponse';
-import type { TelemetrySummaryDto } from '@/generated/TelemetrySummaryDto';
-import type { PluginUiSdk } from '@/host/PluginUiSdk';
+import { usePluginScope, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import { Button, Panel } from '@agistack/ui-primitives';
+import type { CapabilitiesStatusDto, DistillSessionResponse } from '@agistack/plugin-contracts';
+import type { AuditEntryDto } from '@agistack/observability-contracts/AuditEntryDto';
+import type { TelemetrySummaryDto } from '@agistack/observability-contracts/TelemetrySummaryDto';
 
 const AUDIT_KINDS = [
   { id: 'all', label: 'All' },
@@ -24,14 +15,10 @@ const AUDIT_KINDS = [
   { id: 'capability', label: 'Capabilities' },
 ] as const;
 
-export function ObservabilityPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.Element {
-  const routes = useMemo(() => resolvePluginRoutes(PLUGIN_IDS.OBSERVABILITY, sdk), [sdk]);
-  const { activeSessionId } = useSessionStore(
-    useShallow((s) => ({
-      activeSessionId: s.activeSessionId,
-    })),
-  );
-
+export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Element {
+  const { routes, commands } = sdk;
+  const { sessionId: activeSessionId } = usePluginScope(sdk);
+  const canDistill = commands.available('memory.distill');
   const [telemetry, setTelemetry] = useState<TelemetrySummaryDto | null>(null);
   const [capabilities, setCapabilities] = useState<CapabilitiesStatusDto | null>(null);
   const [auditEntries, setAuditEntries] = useState<AuditEntryDto[]>([]);
@@ -41,45 +28,49 @@ export function ObservabilityPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.J
   const [distillResult, setDistillResult] = useState<DistillSessionResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const pending = useRef<AbortController | null>(null);
   const load = useCallback(
     async (selectedKind: string) => {
+      pending.current?.abort();
+      const request = new AbortController();
+      const { signal } = request;
+      pending.current = request;
       setLoading(true);
       try {
         setError(null);
         const auditParams = new URLSearchParams({ limit: '100' });
         if (selectedKind !== 'all') auditParams.set('kind', selectedKind);
         const [tel, cap, audits] = await Promise.all([
-          routes.fetch<TelemetrySummaryDto>('/summary'),
-          fetchCapabilitiesStatus().catch(() => null),
-          routes.fetch<AuditEntryDto[]>(`/audit?${auditParams.toString()}`),
+          routes.fetch<TelemetrySummaryDto>('/summary', { signal }),
+          commands.available('capabilities.status')
+            ? commands.execute<CapabilitiesStatusDto>('capabilities.status').catch(() => null) : null,
+          routes.fetch<AuditEntryDto[]>(`/audit?${auditParams.toString()}`, { signal }),
         ]);
+        if (signal.aborted) return;
         setTelemetry(tel);
         setCapabilities(cap);
         setAuditEntries(audits);
       } catch (err) {
-        setError(String(err));
+        if (!signal.aborted) setError(String(err));
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     },
-    [routes],
+    [routes, commands],
   );
 
   useEffect(() => {
     void load(kindFilter);
+    return () => pending.current?.abort();
   }, [kindFilter, load]);
 
   const handleDistill = async (): Promise<void> => {
-    if (!activeSessionId) return;
+    if (!activeSessionId || !canDistill) return;
     setDistilling(true);
     try {
       setError(null);
-      const res = await pluginFetch<DistillSessionResponse>(
-        PLUGIN_IDS.MEMORY_GRAPH,
-        `/distill/${encodeURIComponent(activeSessionId)}`,
-        { method: 'POST' },
-      );
-      setDistillResult(res);
+      const res = await commands.execute<DistillSessionResponse>('memory.distill');
+      if (activeSessionId === sdk.scope.getSnapshot().sessionId) setDistillResult(res);
       await load(kindFilter);
     } catch (err) {
       setError(`Memory distillation failed: ${String(err)}`);
@@ -91,7 +82,7 @@ export function ObservabilityPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.J
   const cacheHitPct = telemetry ? (telemetry.kv_cache_hit_rate * 100).toFixed(1) : '0.0';
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <Panel className="workspace-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {error && <div className="pill err">{error}</div>}
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -99,7 +90,7 @@ export function ObservabilityPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.J
           <Activity size={16} />
           Observability, KV-Cache Telemetry &amp; Agent-First Audit Ledger
         </span>
-        <button
+        <Button
           type="button"
           className="btn"
           disabled={loading}
@@ -107,7 +98,7 @@ export function ObservabilityPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.J
         >
           <RefreshCw size={13} />
           {loading ? 'Refreshing...' : 'Refresh'}
-        </button>
+        </Button>
       </div>
 
       <div className="panel-grid">
@@ -177,39 +168,41 @@ export function ObservabilityPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.J
         </div>
       )}
 
-      <div className="card">
-        <div className="card-title">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <Sparkles size={15} />
-            Agent-First Session Memory Distillation
-          </span>
-          <button
-            type="button"
-            className="btn primary"
-            disabled={!activeSessionId || distilling}
-            onClick={() => void handleDistill()}
-          >
-            <Sparkles size={13} />
-            {distilling ? 'Distilling...' : 'Distill Active Session'}
-          </button>
-        </div>
-        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-          Invokes the active model with structured `memory_save`, `graph_upsert`, and
-          `skip_distillation` tools to distill durable facts from session{' '}
-          <span className="mono">{activeSessionId ?? '(none)'}</span> with full audit logging.
-        </div>
-        {distillResult && (
-          <div
-            data-testid="distill-outcome"
-            className={distillResult.skipped ? 'pill' : 'pill ok'}
-            style={{ alignSelf: 'flex-start' }}
-          >
-            {distillResult.skipped
-              ? `Skipped (${distillResult.latency_ms}ms): ${distillResult.rationale}`
-              : `Saved ${distillResult.memories_saved} memories, upserted ${distillResult.graph_edges_upserted} graph facts (${distillResult.latency_ms}ms)`}
+      {canDistill && (
+        <div className="card">
+          <div className="card-title">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Sparkles size={15} />
+              Agent-First Session Memory Distillation
+            </span>
+            <Button
+              type="button"
+              className="btn primary"
+              disabled={!activeSessionId || distilling}
+              onClick={() => void handleDistill()}
+            >
+              <Sparkles size={13} />
+              {distilling ? 'Distilling...' : 'Distill Active Session'}
+            </Button>
           </div>
-        )}
-      </div>
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+            Invokes the active model with structured `memory_save`, `graph_upsert`, and
+            `skip_distillation` tools to distill durable facts from session{' '}
+            <span className="mono">{activeSessionId ?? '(none)'}</span> with full audit logging.
+          </div>
+          {distillResult && distillResult.session_id === activeSessionId && (
+            <div
+              data-testid="distill-outcome"
+              className={distillResult.skipped ? 'pill' : 'pill ok'}
+              style={{ alignSelf: 'flex-start' }}
+            >
+              {distillResult.skipped
+                ? `Skipped (${distillResult.latency_ms}ms): ${distillResult.rationale}`
+                : `Saved ${distillResult.memories_saved} memories, upserted ${distillResult.graph_edges_upserted} graph facts (${distillResult.latency_ms}ms)`}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="card">
         <div className="card-title">
@@ -222,7 +215,7 @@ export function ObservabilityPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.J
 
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {AUDIT_KINDS.map((k) => (
-            <button
+            <Button
               key={k.id}
               type="button"
               className={`btn ${kindFilter === k.id ? 'primary' : ''}`}
@@ -230,7 +223,7 @@ export function ObservabilityPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.J
               onClick={() => setKindFilter(k.id)}
             >
               {k.label}
-            </button>
+            </Button>
           ))}
         </div>
 
@@ -275,6 +268,6 @@ export function ObservabilityPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.J
           </div>
         )}
       </div>
-    </div>
+    </Panel>
   );
 }

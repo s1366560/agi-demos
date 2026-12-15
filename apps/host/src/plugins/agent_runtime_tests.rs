@@ -692,3 +692,6 @@ async fn session_id_validation_rejects_padded_ids_and_orphan_attachments_fail_cl
 
 #[path = "agent_operation_tests.rs"]
 mod operation_tests;
+
+#[path = "plugin_projection_tests.rs"]
+mod plugin_projection_tests;

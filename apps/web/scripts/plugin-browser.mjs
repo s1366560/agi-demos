@@ -1,0 +1,144 @@
+// Run against the production SPA and a fresh Cloud host. No persisted browser profile.
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+
+import { createRequire } from 'node:module';
+import { chromium, _electron as electron } from 'playwright-core';
+import { startHost } from '../../../tests/e2e/lib/host_process.mjs';
+import { build } from 'vite';
+import { pluginPreset } from '@agistack/plugin-bundler';
+import { createEphemeralDirs, randomSecret, REPO_ROOT } from '../../../tests/e2e/lib/env.mjs';
+import { installLocalPluginAndWait, startCloudWithSuperadmin } from '../../../tests/e2e/lib/scenario_helpers.mjs';
+
+const id = 'browser.demo';
+const webDist = path.join(REPO_ROOT, 'apps/web/dist');
+
+async function buildFixture(root) {
+  const src = path.join(root, 'src');
+  await mkdir(src, { recursive: true });
+  await writeFile(path.join(src, 'index.tsx'), `
+    import React, { useState } from 'react';
+    import { usePluginSdk } from '@agistack/plugin-ui-sdk';
+    import './style.css';
+
+    const part = await import('./chunk');
+    export function Badge() {
+      const [value] = useState(part.value);
+      const sdk = usePluginSdk();
+      const shared = useState === window.__AGISTACK_SHARED__.react.useState;
+      return React.createElement('span', { id: 'browser-fixture', className: 'plugin-style-test' },
+        [sdk.pluginId, value, shared].join(':'));
+    }
+  `);
+  await writeFile(path.join(src, 'chunk.ts'), "export const value = 'relative-import';");
+  await writeFile(path.join(src, 'style.css'), '.plugin-style-test { letter-spacing: 3.125px; }');
+  const options = pluginPreset({ pluginId: id, root });
+  await build({ ...options, configFile: false, logLevel: 'error' });
+  const pkg = path.join(root, 'dist');
+  await writeFile(path.join(pkg, 'agistack-plugin.json'), JSON.stringify({
+    schema_version: '2.1', id, version: '1.0.0', name: 'Browser fixture',
+    runtime: { kind: 'declarative' }, assets: { ui_dir: 'ui' },
+    permissions: { required: ['ui:client_module', 'ui:slot:header.actions'] },
+    ui: { slots: [{ id: 'badge', title: 'Test', slot: 'header.actions', renderer: 'client_module',
+      entry: 'ui/client.mjs', export_name: 'Badge', scope: 'root' }] },
+  }));
+  return pkg;
+}
+
+test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS and live disable', { timeout: 90000 }, async t => {
+  const dirs = await createEphemeralDirs('agistack-browser-');
+  t.after(() => dirs.cleanup());
+  const pkg = await buildFixture(dirs.rootDir);
+  const { host, adminAuth, adminEmail, adminPassword, cleanup } = await startCloudWithSuperadmin(t, {
+    adminPassword: randomSecret(), hostOpts: { extraArgs: ['--web-dist', webDist] },
+  });
+  const task = await installLocalPluginAndWait(host, pkg, { auth: adminAuth });
+  assert.equal(task.status, 'done', task.error);
+  const executablePath = process.env.CHROME_BIN || (process.platform === 'darwin'
+    ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : undefined);
+  const browser = await chromium.launch({
+    headless: true, ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+  });
+  cleanup.add(() => browser.close());
+  const page = await browser.newPage();
+  const assetPaths = new Set();
+  const failures = [];
+  page.on('response', response => {
+    const { pathname } = new URL(response.url());
+    if (pathname.includes('/modules/')) assetPaths.add(pathname);
+    if (response.status() >= 400 && (pathname.includes('/modules/') || pathname.includes('boot-graph'))) {
+      failures.push([pathname, response.status()]);
+    }
+  });
+  await page.goto(host.url);
+  await page.locator('input[name=email]').fill(adminEmail);
+  await page.locator('input[name=password]').fill(adminPassword);
+  await page.getByTestId('host-login-submit').click();
+  const badge = page.locator('[data-plugin="browser.demo"] #browser-fixture').first();
+  await badge.waitFor({ state: 'attached', timeout: 12000 });
+  assert.equal(await badge.textContent(), 'browser.demo:relative-import:true');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('#browser-fixture')).letterSpacing === '3.125px');
+  const outsideSpacing = await page.evaluate(() => {
+    const outside = document.createElement('span');
+    outside.className = 'plugin-style-test';
+    document.body.append(outside);
+    return getComputedStyle(outside).letterSpacing;
+  });
+  assert.notEqual(outsideSpacing, '3.125px');
+  assert.deepEqual(failures, []);
+  assert.ok([...assetPaths].filter(p => /\.m?js$/.test(p)).length >= 2, 'expected a separate JS chunk');
+  const ticket = (await page.context().cookies()).find(c => c.name === 'agistack_modules');
+  assert.ok(ticket?.httpOnly && ticket.sameSite === 'Strict');
+  const entry = [...assetPaths].find(p => p.endsWith('/client.mjs'));
+  assert.ok(entry);
+  const result = await host.json('POST', '/api/v1/plugins/' + id + '/toggle', {
+    auth: adminAuth, json: { enabled: false, cascade: false },
+  });
+  assert.equal(result.enabled, false);
+  await badge.waitFor({ state: 'detached', timeout: 8000 });
+  assert.equal(await page.locator('head link[data-plugin="browser.demo"]').count(), 0);
+  const status = await page.evaluate(async url => (await fetch(url, { cache: 'no-store' })).status, entry);
+  assert.equal(status, 404);
+});
+
+test('Electron renders the same external slot from a fresh Desktop profile with IPC injection', {timeout: 90000}, async t => {
+  const dirs = await createEphemeralDirs('agistack-electron-');
+  t.after(() => dirs.cleanup());
+  const desktop = path.join(REPO_ROOT, 'apps/desktop');
+  const pkg = await buildFixture(dirs.rootDir);
+  const seed = await startHost({ profile: 'desktop', dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir });
+  try {
+    const task = await installLocalPluginAndWait(seed, pkg);
+    assert.equal(task.status, 'done', task.error);
+  } finally {
+    await seed.stop({ keepDirs: true });
+  }
+  const { PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot } = process.env;
+  const app = await electron.launch({
+    executablePath: createRequire(path.join(desktop, 'package.json'))('electron'),
+    args: [path.join(desktop, 'dist/main.js'), '--user-data-dir=' + path.join(dirs.rootDir,'profile')],
+    cwd: dirs.workspaceDir,
+    env: {
+      PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot,
+      HOME: dirs.rootDir, ZDOTDIR: dirs.rootDir,
+      AGISTACK_WORKSPACE: dirs.workspaceDir,
+      AGISTACK_ALLOWED_WORKSPACE_ROOTS: dirs.workspaceDir,
+      AGISTACK_DATA_DIR: dirs.dataDir,
+      AGISTACK_HOST_BIN: process.env.AGISTACK_HOST_BIN || path.join(REPO_ROOT, 'target/debug/agistack-host'),
+      AGISTACK_WEB_DIST: webDist,
+      AGISTACK_MODELS_DEV_OFFLINE: '1',
+    },
+  });
+  try {
+    const page = await app.firstWindow();
+    const badge = page.locator('[data-plugin="browser.demo"] #browser-fixture').first();
+    await badge.waitFor({state: 'attached', timeout: 15000});
+    assert.equal(await badge.textContent(), 'browser.demo:relative-import:true');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#browser-fixture')).letterSpacing === '3.125px');
+    assert.ok(await page.evaluate(() => Boolean(window.agistackDesktop) && typeof window.require === 'undefined'));
+  } finally {
+    await app.close();
+  }
+});

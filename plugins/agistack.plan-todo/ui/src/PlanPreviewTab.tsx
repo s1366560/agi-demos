@@ -1,45 +1,25 @@
 import React from 'react';
 import { CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
-import { useShallow } from 'zustand/react/shallow';
+import type { HostViewContext, PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import { Button } from '@agistack/ui-primitives';
+import { usePlan } from './provider';
 
-import { MarkdownBody } from '@/components/MarkdownBody';
-import type { TodoItemDto } from '@/generated/TodoItemDto';
-import type { HostViewContext } from '@/host/PluginUiSdk';
-import { useI18n } from '@/i18n/localeRuntime';
-import { useAgentRuntime } from '@/plugins/agent-runtime/AgentRuntimeContext';
-import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
-
-const EMPTY_TODOS: TodoItemDto[] = [];
-
-export interface PlanPreviewTabProps {
-  host: HostViewContext;
-}
-
-export function PlanPreviewTab({ host }: PlanPreviewTabProps): React.JSX.Element {
-  const { t } = useI18n();
-  const agentRuntime = useAgentRuntime();
-  const { plan, todos } = useSessionStore(
-    useShallow((s) => {
-      const sid = s.activeSessionId;
-      return {
-        plan: sid ? (s.planBySession[sid] ?? null) : null,
-        todos: sid ? (s.todosBySession[sid] ?? EMPTY_TODOS) : EMPTY_TODOS,
-      };
-    }),
-  );
+export function PlanPreviewTab({ host, sdk }: { host: HostViewContext; sdk: PluginUiSdk }): React.JSX.Element {
+  const { translate: t, Markdown } = sdk.ui;
+  const { plan, todos, changeMode, approve } = usePlan();
 
   if (!plan) {
     return (
       <div className="rightbar-empty" data-testid="rightbar-plan-tab">
         <ClipboardList size={20} />
         <p>{t('composer.cmd.planDesc')}</p>
-        <button
+        <Button
           type="button"
           className="btn ghost sm"
-          onClick={() => void agentRuntime.handleChangeExecutionMode('plan')}
+          onClick={() => void changeMode('plan')}
         >
           {t('composer.cmd.plan')}
-        </button>
+        </Button>
       </div>
     );
   }
@@ -58,30 +38,30 @@ export function PlanPreviewTab({ host }: PlanPreviewTabProps): React.JSX.Element
         </div>
         {plan.status === 'pending_approval' && (
           <div className="rightbar-toolbar-actions">
-            <button
+            <Button
               type="button"
               className="btn primary sm"
-              onClick={() => void agentRuntime.handleApprovePlan(true)}
+              onClick={() => void approve(true)}
             >
               <CheckCircle2 size={12} />
               {t('hitl.planApprove')}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
               className="btn ghost sm"
               onClick={() =>
-                void agentRuntime.handleApprovePlan(false, 'Please refine this plan.')
+                void approve(false, 'Please refine this plan.')
               }
             >
               <RefreshCw size={12} />
               {t('hitl.planRevise')}
-            </button>
+            </Button>
           </div>
         )}
       </div>
 
       <div className="plan-preview-scroll">
-        <MarkdownBody text={plan.content_markdown} onOpenFile={host.onOpenFile} />
+        <Markdown text={plan.content_markdown} onOpenFile={host.onOpenFile} />
 
         {todos.length > 0 && (
           <div className="plan-preview-todos">

@@ -153,3 +153,53 @@ describe('SlotRegistry algebra', () => {
     expect(screen.getByTestId('slot-counter').textContent).toBe('v2:1');
   });
 });
+
+describe('slot ownership and revision isolation', () => {
+  it('retires nested declarations and stale disposers cannot detach replacements', () => {
+    const registry = new SlotRegistry();
+    const owner = registry.defineSlot('parent', 'single');
+    const cleanup = vi.fn();
+    registry.inject('parent', children => {
+      children.defineSlot('child', 'list');
+      children.inject('child', nested => {
+        nested.register('other', { id: 'widget', render: () => null });
+        return cleanup;
+      });
+    });
+    const stale = registry.register('other', { id: 'widget', render: () => null });
+    const latest = registry.register('other', { id: 'widget', pluginId: 'next', render: () => null });
+    stale();
+    owner();
+    owner();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(registry.getBucket('child')).toBeUndefined();
+    expect(registry.getBucket('other')?.entries[0].pluginId).toBe('next');
+    latest();
+  });
+
+  it('retries a failed entry only for a new revision and scopes inline DOM to the owner', async () => {
+    const { act } = await import('@testing-library/react');
+    const registry = new SlotRegistry();
+    registry.defineSlot('example', 'single');
+    const caught = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const broken = vi.fn(() => { throw Error('bad plugin'); });
+      registry.register('example', { id: 'entry', pluginId: 'demo', rev: '1', render: broken });
+      render(<SlotRegistryProvider registry={registry}>
+        <SlotHost name="example" inline props={{}} fallback="fallback" />
+      </SlotRegistryProvider>);
+      expect(screen.getByText('fallback')).toBeVisible();
+      const before = broken.mock.calls.length;
+      act(() => { registry.register('example', { id: 'entry', pluginId: 'demo', rev: '1', render: broken }); });
+      expect(broken).toHaveBeenCalledTimes(before);
+      act(() => { registry.register('example', { id: 'entry', pluginId: 'demo', rev: '2', render: () => 'fixed' }); });
+      const root = screen.getByText('fixed');
+      expect(root.tagName).toBe('SPAN');
+      expect(root).toHaveAttribute('data-plugin', 'demo');
+      expect(root).toHaveAttribute('data-slot', 'example');
+      expect(root.style.display).toBe('contents');
+    } finally {
+      caught.mockRestore();
+    }
+  });
+});

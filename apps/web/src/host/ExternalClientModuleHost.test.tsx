@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -26,11 +26,18 @@ const dummyHost: HostViewContext = {
 };
 
 const VALID_REV = 'a'.repeat(64);
+function graph(id: string) {
+  return Response.json({plugins: [{
+    plugin_id: id, rev: VALID_REV, config: {}, external_imports: [],
+    entries: [`/api/v1/plugins/${id}/modules/${VALID_REV}/ui/panel.mjs`],
+  }]});
+}
 
 describe('ExternalClientModuleHost', () => {
   const origFetch = globalThis.fetch;
 
   afterEach(() => {
+    cleanup();
     setHostAuthToken(null);
     globalThis.fetch = origFetch;
     vi.restoreAllMocks();
@@ -85,6 +92,7 @@ describe('ExternalClientModuleHost', () => {
       notify: vi.fn(),
     });
 
+    globalThis.fetch = vi.fn().mockResolvedValue(graph('ext.demo'));
     const { rerender } = render(
       <ExternalClientModuleHost
         fullViewId="ext.demo:panel"
@@ -132,151 +140,40 @@ describe('ExternalClientModuleHost', () => {
     ).toBe(false);
   });
 
-  it('in Cloud JWT mode fetches with Authorization Bearer, imports via Blob URL, and revokes the Blob URL', async () => {
-    setHostAuthToken('cloud-jwt-secret');
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      headers: new Headers({ 'content-type': 'application/javascript; charset=utf-8' }),
-      text: async () => 'export default () => null;',
+  it('exchanges JWT for a graph ticket and imports the authorized ESM URL with a relative chunk base', async () => {
+    setHostAuthToken('test-identity');
+    const fetchMock = vi.fn().mockResolvedValue(graph('ext.cloud'));
+    globalThis.fetch = fetchMock;
+    const loader = vi.fn().mockResolvedValue({
+      default: () => <div>Cloud module</div>,
     });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-    const origCreateObjectUrl = URL.createObjectURL;
-    const origRevokeObjectUrl = URL.revokeObjectURL;
-    const createObjectUrlSpy = vi.fn().mockReturnValue('blob:http://localhost/ext-panel-1');
-    const revokeObjectUrlSpy = vi.fn();
-    Object.defineProperty(URL, 'createObjectURL', {
-      value: createObjectUrlSpy,
-      writable: true,
-      configurable: true,
+    const sdk = createPluginUiSdk('ext.cloud', {
+      getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn(),
     });
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      value: revokeObjectUrlSpy,
-      writable: true,
-      configurable: true,
-    });
-
-    try {
-      const loader = vi.fn().mockResolvedValue({
-        default: () => <div data-testid="cloud-blob-view">Cloud Blob Loaded</div>,
-      });
-
-      const sdk = createPluginUiSdk('ext.cloud', {
-        getPrincipal: () => null,
-        navigate: vi.fn(),
-        notify: vi.fn(),
-      });
-      const url = `/api/v1/plugins/ext.cloud/assets/ui/panel.mjs?rev=${VALID_REV}`;
-
-      render(
-        <ExternalClientModuleHost
-          fullViewId="ext.cloud:panel"
-          title="Cloud Panel"
-          moduleUrl={url}
-          sdk={sdk}
-          host={dummyHost}
-          moduleLoader={loader}
-        />,
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTestId('cloud-blob-view')).toHaveTextContent('Cloud Blob Loaded');
-      });
-
-      expect(fetchMock).toHaveBeenCalledWith(
-        url,
-        expect.objectContaining({
-          headers: { Authorization: 'Bearer cloud-jwt-secret' },
-        }),
-      );
-      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
-      expect(loader).toHaveBeenCalledWith('blob:http://localhost/ext-panel-1');
-      expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:http://localhost/ext-panel-1');
-    } finally {
-      Object.defineProperty(URL, 'createObjectURL', {
-        value: origCreateObjectUrl,
-        writable: true,
-        configurable: true,
-      });
-      Object.defineProperty(URL, 'revokeObjectURL', {
-        value: origRevokeObjectUrl,
-        writable: true,
-        configurable: true,
-      });
-    }
+    render(<ExternalClientModuleHost fullViewId="ext.cloud:panel" title="Panel"
+      moduleUrl={`/api/v1/plugins/ext.cloud/assets/ui/panel.mjs?rev=${VALID_REV}`}
+      sdk={sdk} host={dummyHost} moduleLoader={loader} />);
+    expect(await screen.findByText('Cloud module')).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/ui/boot-graph', expect.objectContaining({
+      credentials:'same-origin', redirect:'error', cache:'no-store',
+      headers:expect.objectContaining({ Authorization:'Bearer test-identity' }),
+    }));
+    expect(loader).toHaveBeenCalledWith(`/api/v1/plugins/ext.cloud/modules/${VALID_REV}/ui/panel.mjs`);
   });
 
-  it('rejects non-JavaScript Content-Type responses in Cloud JWT mode', async () => {
-    setHostAuthToken('cloud-jwt-secret');
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
-      text: async () => '<script>alert(1)</script>',
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-    const loader = vi.fn();
-
-    const sdk = createPluginUiSdk('ext.cloud', {
-      getPrincipal: () => null,
-      navigate: vi.fn(),
-      notify: vi.fn(),
-    });
-
-    render(
-      <ExternalClientModuleHost
-        fullViewId="ext.cloud:bad-mime"
-        title="Bad MIME"
-        moduleUrl={`/api/v1/plugins/ext.cloud/assets/ui/panel.mjs?rev=${VALID_REV}`}
-        sdk={sdk}
-        host={dummyHost}
-        moduleLoader={loader}
-      />,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId('external-module-error-ext.cloud:bad-mime')).toHaveTextContent(
-        'Blocked non-JavaScript content-type',
-      );
-    });
+  it('rejects unauthorized graph entries before evaluation and isolates browser MIME failures', async () => {
+    const sdk = createPluginUiSdk('ext.cloud', {getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn()});
+    const loader = vi.fn().mockRejectedValue(new TypeError('Expected a JavaScript module'));
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(graph('ext.other')).mockResolvedValueOnce(graph('ext.cloud'));
+    const element = (key: number) => <ExternalClientModuleHost key={key} fullViewId="ext.cloud:panel" title="Panel"
+      moduleUrl={`/api/v1/plugins/ext.cloud/assets/ui/panel.mjs?rev=${VALID_REV}`}
+      sdk={sdk} host={dummyHost} moduleLoader={loader} />;
+    const {rerender} = render(element(1));
+    expect(await screen.findByTestId('external-module-error-ext.cloud:panel')).toHaveTextContent('unauthorized');
     expect(loader).not.toHaveBeenCalled();
-  });
-
-  it('rejects suffixed JavaScript MIME types such as application/javascript+evil in Cloud JWT mode', async () => {
-    setHostAuthToken('cloud-jwt-secret');
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      headers: new Headers({ 'content-type': 'application/javascript+evil' }),
-      text: async () => 'export default () => null;',
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-    const loader = vi.fn();
-
-    const sdk = createPluginUiSdk('ext.cloud', {
-      getPrincipal: () => null,
-      navigate: vi.fn(),
-      notify: vi.fn(),
-    });
-
-    render(
-      <ExternalClientModuleHost
-        fullViewId="ext.cloud:evil-mime"
-        title="Evil MIME"
-        moduleUrl={`/api/v1/plugins/ext.cloud/assets/ui/panel.mjs?rev=${VALID_REV}`}
-        sdk={sdk}
-        host={dummyHost}
-        moduleLoader={loader}
-      />,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId('external-module-error-ext.cloud:evil-mime')).toHaveTextContent(
-        'Blocked non-JavaScript content-type',
-      );
-    });
-    expect(loader).not.toHaveBeenCalled();
+    rerender(element(2));
+    expect(await screen.findByTestId('external-module-error-ext.cloud:panel')).toHaveTextContent('Expected a JavaScript module');
   });
 
   it('rejects all Gate 3 relative, same-origin, credentialed, malformed-query, and uppercase-prefix bypass vectors while keeping valid assets working', () => {

@@ -278,7 +278,22 @@ impl PluginManager {
                 .ok()
                 .and_then(|l| l.packages.get(&manifest.id).map(|r| r.source.clone()))
                 .unwrap_or_else(|| "local".to_string());
+            let client_assets = match crate::ui::ClientAssetIndex::build(&dir, &manifest) {
+                Ok(index) => index,
+                Err(_) => {
+                    self.logs.record(
+                        "warn",
+                        "lifecycle",
+                        Some(&manifest.id),
+                        None,
+                        "Invalid client module package",
+                        json!({}),
+                    );
+                    continue;
+                }
+            };
             let pkg_state = InstalledPackageState {
+                client_assets,
                 dir,
                 manifest: manifest.clone(),
                 source,

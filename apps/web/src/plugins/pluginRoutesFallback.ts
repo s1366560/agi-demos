@@ -26,20 +26,21 @@ export function resolvePluginRoutes(pluginId: string, sdk?: PluginUiSdk): Plugin
  * Aggregates optional sibling plugin `/status` endpoints into `CapabilitiesStatusDto`,
  * degrading gracefully when individual plugins are disabled.
  */
-export async function fetchCapabilitiesStatus(): Promise<CapabilitiesStatusDto> {
+export async function fetchCapabilitiesStatus(active: (id: string) => boolean = () => true): Promise<CapabilitiesStatusDto> {
+  const status = <T>(id: string, path: string) => active(id) ? pluginFetch<T>(id, path).catch(() => null) : null;
   const [lsp, tools, browser, cua] = await Promise.all([
-    pluginFetch<{
+    status<{
       active?: boolean;
       language?: string | null;
       command?: string | null;
       detected_languages?: string[];
-    }>(PLUGIN_IDS.LSP, '/status').catch(() => null),
-    pluginFetch<{ sandbox_backend?: string; docker_available?: boolean }>(
+    }>(PLUGIN_IDS.LSP, '/status'),
+    status<{ sandbox_backend?: string; docker_available?: boolean }>(
       PLUGIN_IDS.TOOLS_WORKSPACE,
       '/status',
-    ).catch(() => null),
-    pluginFetch<{ connected?: boolean }>(PLUGIN_IDS.BROWSER, '/status').catch(() => null),
-    pluginFetch<{ mounted?: boolean }>(PLUGIN_IDS.CUA, '/status').catch(() => null),
+    ),
+    status<{ connected?: boolean }>(PLUGIN_IDS.BROWSER, '/status'),
+    status<{ mounted?: boolean }>(PLUGIN_IDS.CUA, '/status'),
   ]);
   const dynamic_providers: string[] = [];
   if (lsp?.active) dynamic_providers.push('lsp');

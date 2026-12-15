@@ -303,7 +303,9 @@ impl BroadcastLoopHook {
             return;
         };
         let cp = {
-            let mut reg = self.projections.lock().await;
+            let mut reg =
+                super::plugin_projections::registry(&self.projections, self.event_bus.as_ref())
+                    .await;
             reg.checkpoint(session).ok()
         };
         if let Some(cp) = cp {
@@ -507,7 +509,9 @@ impl LoopHookPort for BroadcastLoopHook {
                 });
             }
             let snap_res = {
-                let mut reg = self.projections.lock().await;
+                let mut reg =
+                    super::plugin_projections::registry(&self.projections, self.event_bus.as_ref())
+                        .await;
                 reg.snapshot(session)
             };
             if let Ok(mut snap) = snap_res {

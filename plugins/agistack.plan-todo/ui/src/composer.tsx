@@ -1,0 +1,193 @@
+import { useState } from 'react';
+import { CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Compass, FileText, X } from 'lucide-react';
+import { Button } from '@agistack/ui-primitives';
+import { usePlan } from './provider';
+
+export function PlanReviewCard({ onApprovePlan }: {
+  onApprovePlan?: (approved: boolean, feedback?: string) => void | Promise<void>;
+}) {
+  const { plan, sdk, approve } = usePlan();
+  const [planFeedback, setPlanFeedback] = useState('');
+  const [planBusy, setPlanBusy] = useState(false);
+  if (!sdk) return null;
+  const t = sdk.ui.translate;
+  const submit = (accepted: boolean) => {
+    if (planBusy) return;
+    const result = (onApprovePlan ?? approve)(accepted, planFeedback.trim() || undefined);
+    setPlanFeedback('');
+    if (result) {
+      setPlanBusy(true);
+      void result.finally(() => setPlanBusy(false));
+    }
+  };
+  return <>
+    {plan && plan.status === 'pending_approval' && (
+      <section className="plan-card" data-testid="plan-review-card">
+        <div className="hitl-header">
+          <span className="hitl-title-group">
+            <span className="pill warn caps">{t('hitl.planPending')}</span>
+            <FileText size={14} style={{ color: 'var(--warning-text)' }} />
+            <strong>
+              {t('hitl.planReview', { version: plan.version, title: plan.title })}
+            </strong>
+          </span>
+          <span className="hitl-status">
+            <span className="status-dot warn" />
+            {planBusy ? t('hitl.planResolving') : 'plan_gate'}
+          </span>
+        </div>
+        <pre className="code-well" style={{ maxHeight: 240, overflowY: 'auto' }}>
+          {plan.content_markdown}
+        </pre>
+        <div className="hitl-actions">
+          <input
+            aria-label="Plan feedback"
+            className="text-input"
+            style={{ flex: 1, minWidth: 180 }}
+            placeholder={t('hitl.planFeedbackPlaceholder')}
+            value={planFeedback}
+            disabled={planBusy}
+            onChange={(e) => setPlanFeedback(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Enter' && !planBusy) {
+                e.preventDefault();
+                submit(true);
+              }
+            }}
+          />
+          <Button
+            type="button"
+            className="btn primary"
+            disabled={planBusy}
+            onClick={() => {
+              submit(true);
+            }}
+          >
+            <CheckCircle2 size={14} />
+            {planBusy ? t('hitl.planResolving') : t('hitl.planApprove')}
+          </Button>
+          <Button
+            type="button"
+            className="btn danger"
+            disabled={planBusy}
+            onClick={() => {
+              submit(false);
+            }}
+          >
+            {t('hitl.planRevise')}
+          </Button>
+          {sdk.commands.available('plan.open') && (
+            <Button type="button" className="btn ghost" onClick={() => void sdk.commands.execute('plan.open')}>
+              {t('hitl.openPlanSidebar')}
+            </Button>
+          )}
+        </div>
+      </section>
+    )}
+  </>;
+}
+
+export function TodoDock() {
+  const { todos, sdk } = usePlan();
+  const [todoExpanded, setTodoExpanded] = useState(false);
+  if (!sdk) return null;
+  const t = sdk.ui.translate;
+  const completedTodos = todos.filter(item => item.status === 'completed').length;
+  const todoPct = todos.length > 0 ? Math.round((completedTodos / todos.length) * 100) : 0;
+  return <>
+    {todos.length > 0 && (
+      <div className="todo-dock-strip" data-testid="todo-checklist">
+        <Button
+          type="button"
+          className="todo-dock-header"
+          aria-expanded={todoExpanded}
+          onClick={() => setTodoExpanded((v) => !v)}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <ClipboardList size={13} />
+            <span>{t('composer.todoDock', { done: completedTodos, total: todos.length })}</span>
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <span className="pill ok">
+              {completedTodos}/{todos.length} done
+            </span>
+            {todoExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          </span>
+        </Button>
+        <div className="checklist-track" style={{ borderRadius: 0 }} aria-hidden="true">
+          <div className="checklist-fill" style={{ width: `${todoPct}%` }} />
+        </div>
+        {todoExpanded && (
+          <div className="checklist-items" style={{ padding: 8 }}>
+            {todos.map((item) => (
+              <div
+                key={item.id}
+                className={`checklist-row ${item.status === 'completed' ? 'done' : ''}`}
+              >
+                <span>{item.content}</span>
+                <span
+                  className={
+                    item.status === 'completed'
+                      ? 'pill ok'
+                      : item.status === 'in_progress'
+                        ? 'pill warn'
+                        : 'pill'
+                  }
+                >
+                  {item.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    )}
+  </>;
+}
+
+type ModeProps = { onChangeExecutionMode?: (mode: 'execute' | 'plan') => void };
+
+export function PlanChip({ onChangeExecutionMode }: ModeProps) {
+  const { mode: executionMode, sdk } = usePlan();
+  if (!sdk) return null;
+  const t = sdk.ui.translate;
+  return <>
+    {executionMode === 'plan' && (
+      <Button
+        type="button"
+        className="plan-active-chip"
+        onClick={() => onChangeExecutionMode?.('execute')}
+        title={t('composer.cmd.execute')}
+      >
+        <Compass size={12} />
+        <span>{t('composer.planChip')}</span>
+        <X size={11} />
+      </Button>
+    )}
+  </>;
+}
+
+export function ModeToggle({ onChangeExecutionMode }: ModeProps) {
+  const { mode: executionMode, sdk } = usePlan();
+  if (!sdk) return null;
+  const t = sdk.ui.translate;
+  return (
+    <div className="mode-toggle" role="group" aria-label="Execution mode">
+      <Button
+        type="button"
+        className={executionMode === 'execute' ? 'active' : ''}
+        onClick={() => onChangeExecutionMode?.('execute')}
+      >
+        {t('composer.mode.execute')}
+      </Button>
+      <Button
+        type="button"
+        className={executionMode === 'plan' ? 'active' : ''}
+        onClick={() => onChangeExecutionMode?.('plan')}
+      >
+        {t('composer.mode.plan')}
+      </Button>
+    </div>
+  );
+}

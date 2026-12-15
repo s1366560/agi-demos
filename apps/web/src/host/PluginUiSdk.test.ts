@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clientPluginRegistry,
   createPluginUiSdk,
+  disposePluginUiSdk,
   type ClientPluginProviderProps,
 } from '@/host/PluginUiSdk';
 import { hostApiClient } from '@/services/hostApiClient';
@@ -171,6 +172,33 @@ describe('PluginUiSdk & ClientPluginRegistry', () => {
     expect(SpyEventSource.instances[0].url).toBe('/api/v1/events/stream?topics=plan.updated');
     unsubMember();
     expect(SpyEventSource.instances[0].closed).toBe(true);
+  });
+
+  it('isolates ordinary tenant subscriptions by publisher, topic and tenant', () => {
+    vi.stubGlobal('EventSource', SpyEventSource);
+    const principal: PrincipalDto = {
+      user_id: 'user', tenant_id: 't1', email: '', role: 'member',
+      permissions: ['demo.plugin:read'], auth_method: 'jwt',
+    };
+    const sdk = createPluginUiSdk('demo.plugin', {
+      getPrincipal: () => principal, navigate: vi.fn(), notify: vi.fn(),
+    });
+    const listener = vi.fn();
+    sdk.events.subscribe('wire.*', listener)();
+    expect(SpyEventSource.instances).toHaveLength(0);
+    const dispose = sdk.events.subscribe('demo.updated', listener);
+    const source = SpyEventSource.instances[0];
+    expect(source.url).toBe('/api/v1/p/demo.plugin/events/stream?topics=demo.updated');
+    const frame = { source_plugin: 'demo.plugin', topic: 'demo.updated', tenant_id: 't1' };
+    for (const change of [{ source_plugin: 'other' }, { tenant_id: 't2' }, { topic: 'wire.private' }, {}]) {
+      source.onmessage?.({ data: JSON.stringify({ ...frame, ...change }) });
+    }
+    expect(listener).toHaveBeenCalledExactlyOnceWith(frame);
+    disposePluginUiSdk(sdk);
+    expect(source.closed).toBe(true);
+    dispose();
+    dispose();
+    vi.unstubAllGlobals();
   });
 
   it('rejects wildcard topics in sdk.events.publish and forwards concrete topics', async () => {

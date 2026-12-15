@@ -63,7 +63,10 @@ pub struct MintApiKeyResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct PrincipalDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -351,7 +354,10 @@ impl From<EventAuditEntry> for EventAuditDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct EventStreamFrameDto {
     #[ts(type = "number")]
     pub seq: u64,
@@ -377,6 +383,8 @@ pub struct PublishEventRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct RegisteredRouteDto {
+    #[ts(type = "\"unary\" | \"sse_stream\" | \"duplex_ws\"")]
+    pub response_mode: String,
     pub plugin_id: String,
     pub method: String,
     pub relative_path: String,
@@ -393,6 +401,7 @@ impl From<RegisteredRouteInfo> for RegisteredRouteDto {
             method: r.method,
             relative_path: r.relative_path,
             full_path: r.full_path,
+            response_mode: r.response_mode.as_str().into(),
             auth: format_auth_mode(r.auth).to_string(),
             permission: r.permission,
             description: r.description,
@@ -403,6 +412,8 @@ impl From<RegisteredRouteInfo> for RegisteredRouteDto {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct PluginRouteSpecDto {
+    #[ts(type = "\"unary\" | \"sse_stream\" | \"duplex_ws\"")]
+    pub response_mode: String,
     pub method: String,
     pub path: String,
     pub auth: String,
@@ -415,6 +426,7 @@ impl From<PluginRouteSpec> for PluginRouteSpecDto {
         Self {
             method: r.method,
             path: r.path,
+            response_mode: r.response_mode.as_str().into(),
             auth: format_auth_mode(r.auth).to_string(),
             permission: r.permission,
             description: r.description,
@@ -423,7 +435,10 @@ impl From<PluginRouteSpec> for PluginRouteSpecDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct PluginUiViewDto {
     pub id: String,
     pub title: String,
@@ -515,6 +530,13 @@ pub struct UiAssemblySlotDto {
     pub renderer: String,
     pub action_view: Option<String>,
     pub action_event: Option<String>,
+    #[ts(type = "'root' | 'session' | 'session_maybe'")]
+    pub scope: agistack_runtime::manifest::PluginUiSlotScope,
+    pub entry: Option<String>,
+    pub export_name: Option<String>,
+    pub match_key: Option<String>,
+    pub module_url: Option<String>,
+    pub asset_url: Option<String>,
 }
 
 impl From<UiAssemblySlot> for UiAssemblySlotDto {
@@ -530,6 +552,12 @@ impl From<UiAssemblySlot> for UiAssemblySlotDto {
             renderer: format_renderer(s.slot.renderer).to_string(),
             action_view: s.slot.action_view,
             action_event: s.slot.action_event,
+            scope: s.slot.scope,
+            entry: s.slot.entry,
+            export_name: s.slot.export_name,
+            match_key: s.slot.match_key,
+            module_url: s.module_url,
+            asset_url: s.asset_url,
         }
     }
 }
@@ -551,7 +579,10 @@ impl From<UiAssemblyCommand> for UiAssemblyCommandDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct UiAssemblySettingsSectionDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
@@ -657,4 +688,21 @@ pub fn format_ui_slot(s: PluginUiSlotSpec) -> crate::contracts_plugins::UiSlotCo
         badge: s.badge,
         action_tab: s.action_view,
     }
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct ClientBootPluginDto {
+    pub plugin_id: String,
+    pub rev: String,
+    #[ts(type = "Record<string, unknown>")]
+    pub config: Value,
+    pub entries: Vec<String>,
+    pub external_imports: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct ClientBootGraphDto {
+    pub plugins: Vec<ClientBootPluginDto>,
 }

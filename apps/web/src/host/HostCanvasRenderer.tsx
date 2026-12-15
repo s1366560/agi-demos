@@ -193,7 +193,7 @@ export function HostCanvasRenderer({
 
   return (
     <SlotEntryBoundary
-      key={activePluginView.full_view_id}
+      key={activePluginView.module_url ?? activePluginView.full_view_id}
       entryId={activePluginView.full_view_id}
       onAbdicate={() =>
         onNotify(`Plugin view '${activePluginView.full_view_id}' crashed and was isolated.`)

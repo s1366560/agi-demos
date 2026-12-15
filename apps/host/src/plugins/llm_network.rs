@@ -44,6 +44,7 @@ pub(super) fn declare(manifest: &mut PluginManifestV2) {
     for (method, path, description) in ROUTES {
         let action = if method == "GET" { "read" } else { "configure" };
         manifest.routes.push(PluginRouteSpec {
+            response_mode: Default::default(),
             method: method.into(),
             path: path.into(),
             auth: RouteAuthMode::Required,

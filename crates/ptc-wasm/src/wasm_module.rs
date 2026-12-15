@@ -182,6 +182,24 @@ impl ZeroPrivilegePlugin for WasmModuleHost {
                 guest.dispose().await;
             }
         });
+        for projection in &self.manifest.projections {
+            let code = self.clone();
+            let projection_id = projection.id.clone();
+            host.register_projection(&projection.id, move |state, event| {
+                use futures::FutureExt;
+                let input = abi::ProjectionFoldInput {
+                    projection_id: projection_id.clone(),
+                    state,
+                    event: event.clone(),
+                };
+                // No imports may suspend a deterministic synchronous fold.
+                // Wasmtime's fuel, epoch deadline and memory limits still apply.
+                Guest::fold(&code, &input)
+                    .now_or_never()
+                    .and_then(Result::ok)
+                    .ok_or_else(|| RuntimeError::Other("wasm projection failed".into()))
+            })?;
+        }
         for route in &self.manifest.routes {
             if route.method.eq_ignore_ascii_case("WS") {
                 return Err(RuntimeError::Other("guest requires an HTTP route".into()));

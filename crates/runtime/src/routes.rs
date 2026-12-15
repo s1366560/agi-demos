@@ -322,6 +322,8 @@ pub type PluginRouteHandler =
 /// Serializable inspection metadata for a live dynamically registered plugin route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegisteredRouteInfo {
+    #[serde(default)]
+    pub response_mode: crate::RouteResponseMode,
     pub plugin_id: String,
     pub method: String,
     pub relative_path: String,
@@ -398,6 +400,7 @@ impl HostRouteRegistry {
         let segments = parse_template(&rel)?;
 
         let info = RegisteredRouteInfo {
+            response_mode: spec.response_mode,
             plugin_id: plugin_id.to_string(),
             method: method.clone(),
             relative_path: rel.clone(),
@@ -590,6 +593,7 @@ mod tests {
         reg.register(
             "demo",
             &PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/sessions/{id}".into(),
                 auth: RouteAuthMode::Required,
@@ -606,6 +610,7 @@ mod tests {
         reg.register(
             "demo",
             &PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/sessions/search".into(),
                 auth: RouteAuthMode::Required,

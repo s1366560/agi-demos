@@ -87,6 +87,7 @@ impl DemoWsAndConfigPlugin {
         );
         m.permissions.required = vec!["route:register:/echo/*".into()];
         m.routes.push(PluginRouteSpec {
+            response_mode: agistack_runtime::RouteResponseMode::DuplexWs,
             method: "WS".into(),
             path: "/echo/{room}".into(),
             auth: RouteAuthMode::Required,

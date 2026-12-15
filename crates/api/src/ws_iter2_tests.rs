@@ -28,6 +28,7 @@ use crate::ws::{handle_socket_with_ping_interval, MAX_SUB_BUFFER_FRAMES};
 
 fn sample_snapshot(session_id: &str, event_count: usize) -> SessionSnapshotDto {
     SessionSnapshotDto {
+        plugin_projections: Default::default(),
         session_id: session_id.to_string(),
         event_count,
         active_surface_count: event_count,
@@ -44,6 +45,7 @@ fn sample_snapshot(session_id: &str, event_count: usize) -> SessionSnapshotDto {
 
 fn sample_event(seq: u64, text: &str) -> SessionEventDto {
     SessionEventDto {
+        ignorable: false,
         seq,
         timestamp_ms: 1_000 + seq,
         event_type: "user_message".into(),

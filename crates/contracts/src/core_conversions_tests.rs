@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::session_events::{SessionEventDto, SessionEventPayloadDto};
 
 #[test]
-fn session_event_payload_dto_roundtrips_all_23_variants_with_core() {
+fn session_event_payload_dto_roundtrips_all_variants_with_core() {
     let samples = vec![
         SessionEventPayload::TurnStart { turn: 1 },
         SessionEventPayload::TurnEnd {
@@ -188,13 +188,18 @@ fn session_event_payload_dto_roundtrips_all_23_variants_with_core() {
         SessionEventPayload::WorkspaceRootChanged {
             workspace_root: "/tmp/ws".into(),
         },
+        SessionEventPayload::PluginCustom {
+            plugin_id: "probe".into(),
+            event_type: "count".into(),
+            payload: serde_json::json!(1),
+        },
         SessionEventPayload::Unknown {
             event_type: "custom".into(),
             raw: json!({ "k": 1 }),
         },
     ];
 
-    assert_eq!(samples.len(), 23);
+    assert_eq!(samples.len(), 24);
     for core_payload in samples {
         let core_json = serde_json::to_value(&core_payload).unwrap();
         let dto = SessionEventPayloadDto::from(&core_payload);

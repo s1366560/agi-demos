@@ -2,7 +2,7 @@
 
 The packaged host uses the native `ObservabilityFactory`. The same route
 implementation builds as a wasm32 guest for integration tests. The Web panel
-still lives in [apps/web](../../apps/web/src/components/ObservabilityPanel.tsx).
+lives in the [UI package](ui/src/index.ts).
 
 - [agistack-plugin.toml](agistack-plugin.toml) owns the plugin ID, dependency,
   capabilities, HTTP routes and UI metadata. The SDK macro validates and embeds
@@ -25,3 +25,15 @@ The guest imports only `env.__agistack_host_call`. The Node test checks the
 ABI and failure propagation. The Wasmtime test uses the real scoped host and
 checks tenant isolation, audit, revocation and removal. The host still selects
 the native factory for all production profiles.
+
+## Web UI
+
+The [panel](ui/src/ObservabilityPanel.tsx) reads its own telemetry and audit routes. The SDK supplies a read-only active session and optional provider commands. Memory distillation is hidden unless Memory Graph is active and the caller has write access.
+
+Run from the workspace root. The build produces `ui/dist/ui/client.mjs` with shared React and SDK imports.
+
+```sh
+pnpm --filter @agistack/observability-ui typecheck
+pnpm --filter @agistack/observability-ui test
+pnpm --filter @agistack/observability-ui build
+```

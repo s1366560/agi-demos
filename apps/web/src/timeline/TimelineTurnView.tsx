@@ -487,7 +487,7 @@ export function TimelineTurnView({
     return segs;
   }, [foldedReplies, isTurnFoldable, turn.items]);
 
-  const renderBodyItem = (item: TimelineBodyItem): React.ReactNode => {
+  const builtInBodyItem = (item: TimelineBodyItem): React.ReactNode => {
     switch (item.kind) {
       case 'process_group':
         return (
@@ -610,6 +610,14 @@ export function TimelineTurnView({
         );
     }
   };
+
+  const renderBodyItem = (item: TimelineBodyItem) => (
+    <SlotHost key={item.id} name="chat.message_pipeline" props={{ item }}>
+      <SlotHost name="conversation.chat.node" matchKey={item.kind} props={{ item }}>
+        {builtInBodyItem(item)}
+      </SlotHost>
+    </SlotHost>
+  );
 
   const showTurnProcessBar =
     hasProcess &&

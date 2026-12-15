@@ -2,7 +2,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import path from 'node:path';
 import ts from 'typescript';
-import type { Plugin } from 'vite';
+import type { Plugin, ResolvedConfig } from 'vite';
 import { defaultExclude, defaultInclude } from 'vitest/config';
 
 // Start globbing at the workspace root so Vitest excludes still match external packages.
@@ -78,6 +78,9 @@ function imports(filename: string, source: string) {
 export function pluginBoundaries(repo: string): Plugin {
   const root = path.join(repo, 'plugins');
   const owners = privatePackages(repo);
+  // Resolve original files in dev. Normal browser resolution would prebundle
+  // test/config imports into apps/web/node_modules/.vite before the boundary check.
+  let scan: ReturnType<ResolvedConfig['createResolver']> | undefined;
   const configs = new Map<string, ts.CompilerOptions>();
   function options(filename: string) {
     const config = ts.findConfigFile(path.dirname(filename), ts.sys.fileExists);
@@ -126,6 +129,9 @@ export function pluginBoundaries(repo: string): Plugin {
   return {
     name: 'agistack-plugin-boundaries',
     enforce: 'pre',
+    configResolved(config) {
+      if (config.command === 'serve') scan = config.createResolver({ scan: true });
+    },
     async buildStart() {
       // Check even disabled plugins and type-only imports that tree shaking would drop.
       for (const filename of ts.sys.readDirectory(root, sourceExtensions, ignored, ['*/**/*'])) {
@@ -133,6 +139,7 @@ export function pluginBoundaries(repo: string): Plugin {
           // The workspace scan includes Node-only guest tests. Leave browser
           // resolution of their builtins to transform if actually imported.
           if (id.startsWith('node:') && isBuiltin(id)) return undefined;
+          if (scan) return scan(id, filename);
           return (await this.resolve(id, filename, { skipSelf: true }))?.id;
         });
       }
@@ -140,7 +147,9 @@ export function pluginBoundaries(repo: string): Plugin {
     async transform(code, id) {
       const filename = id.split('?')[0];
       if (!filename.startsWith(root + path.sep) || !sourceExtensions.includes(path.extname(filename))) return;
-      await check(filename, code, async (ref) => (await this.resolve(ref, filename, { skipSelf: true }))?.id);
+      await check(filename, code, async (ref) =>
+        scan ? scan(ref, filename) : (await this.resolve(ref, filename, { skipSelf: true }))?.id,
+      );
     },
   };
 }

@@ -388,6 +388,15 @@ impl From<&SessionEventPayload> for SessionEventPayloadDto {
                     workspace_root: workspace_root.clone(),
                 }
             }
+            SessionEventPayload::PluginCustom {
+                plugin_id,
+                event_type,
+                payload,
+            } => Self::PluginCustom {
+                plugin_id: plugin_id.clone(),
+                event_type: event_type.clone(),
+                payload: payload.clone(),
+            },
             SessionEventPayload::Unknown { event_type, raw } => Self::Unknown {
                 event_type: event_type.clone(),
                 raw: raw.clone(),
@@ -406,6 +415,7 @@ impl From<&SessionEventEnvelope> for SessionEventDto {
         let event_type = payload.event_type_tag().to_string();
         let text = extract_event_text(ev);
         Self {
+            ignorable: ev.ignorable,
             seq: ev.seq,
             timestamp_ms: ev.timestamp_ms,
             event_type,

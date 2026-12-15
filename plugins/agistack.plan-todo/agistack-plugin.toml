@@ -43,10 +43,12 @@ description = "Change session execution mode or approve/reject plans"
 default_roles = ["owner", "admin", "member"]
 
 [[events.publishes]]
+client_visible = true
 topic = "plan.updated"
 description = "Emitted when a session plan or mode changes"
 
 [[events.publishes]]
+client_visible = true
 topic = "plan.approved"
 description = "Emitted when a user approves or rejects a submitted plan"
 

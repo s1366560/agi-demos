@@ -56,6 +56,7 @@ it('opens standalone header actions over a live canvas, closes on unload and pre
       plugin_id: workspace.plugin_id, id: 'open', title: 'Open overlay', slot: 'header.actions',
       badge: null, renderer: 'client_module', description: '', order: 1,
       action_view: workspace.full_view_id, action_event: null,
+    scope: 'root', entry: null, export_name: null, match_key: null, module_url: null, asset_url: null,
     }],
   }).mockResolvedValue(baseAssembly);
   disposers.push(clientPluginRegistry.registerView('demo.alpha:main', () => <input aria-label="Draft" />));

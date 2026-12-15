@@ -16,6 +16,7 @@ impl ZeroPrivilegePlugin for Probe {
         m.permissions.required = vec!["event:*".into(), "storage:kv:self".into()];
         m.schema_version = "2.1".into();
         m.events.publishes.push(EventPublishSpec {
+            client_visible: false,
             mode: Some(DispatchMode::Parallel),
             topic: "probe.changed".into(),
             description: String::new(),

@@ -135,3 +135,73 @@ fn settings_scope_ordering_and_secret_field_detection() {
         detected.len()
     );
 }
+
+#[test]
+fn client_extensions_are_explicit_and_validated() {
+    let mut manifest =
+        PluginManifestV2::new("probe", "Probe", "1.0.0", PluginRuntimeKind::NativeModule);
+    manifest.events.publishes = serde_json::from_value(json!([{"topic":"probe.changed"}])).unwrap();
+    assert!(!manifest.events.publishes[0].client_visible);
+    manifest.routes = serde_json::from_value(json!([
+        {"method":"GET","path":"/read"},
+        {"method":"POST","path":"/tail","response_mode":"sse_stream"},
+        {"method":"WS","path":"/ws/live","response_mode":"duplex_ws"}
+    ]))
+    .unwrap();
+    assert_eq!(manifest.routes[0].response_mode, RouteResponseMode::Unary);
+    manifest.projections =
+        serde_json::from_value(json!([{"id":"summary","event_types":["count"]}])).unwrap();
+    assert_eq!(manifest.projections[0].initial_state, json!({}));
+    assert!(manifest.validate().is_ok());
+    manifest.routes[1].response_mode = RouteResponseMode::DuplexWs;
+    assert!(manifest.validate().is_err());
+    manifest.routes[1].response_mode = RouteResponseMode::SseStream;
+    manifest.projections.push(manifest.projections[0].clone());
+    assert!(manifest.validate().is_err());
+    manifest.projections.remove(1);
+    manifest.projections[0].id = "foreign:key".into();
+    assert!(manifest.validate().is_err());
+    manifest.projections[0].id = "summary".into();
+    manifest.projections[0].event_types.clear();
+    assert!(manifest.validate().is_err());
+}
+
+#[test]
+fn component_slots_are_canonical_scoped_and_cannot_import_private_paths() {
+    let mut manifest =
+        PluginManifestV2::new("demo", "Demo", "1.0.0", PluginRuntimeKind::Declarative);
+    let slot: PluginUiSlotSpec = serde_json::from_value(json!({
+        "id":"badge","title":"Demo","slot":"header.actions","renderer":"client_module",
+        "entry":"ui/demo.mjs","scope":"session","export_name":"Badge"
+    }))
+    .unwrap();
+    manifest.ui.slots.push(slot.clone());
+    assert!(manifest.validate().is_err());
+    manifest.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
+    assert!(manifest.validate().is_ok());
+    for entry in [
+        "../secret.js",
+        "ui/%2e%2e/secret.mjs",
+        "/ui/other.js",
+        "a.mjs?rev=x",
+        "ui/index.html",
+    ] {
+        manifest.ui.slots[0].entry = Some(entry.into());
+        assert!(manifest.validate().is_err(), "{entry}");
+    }
+    manifest.ui.slots[0] = slot.clone();
+    for dep in [
+        "../private",
+        "https://example.org",
+        "demo",
+        "react/submodule",
+        "@agistack/host",
+    ] {
+        manifest.ui.external_imports = vec![dep.into()];
+        assert!(manifest.validate().is_err(), "{dep}");
+    }
+    manifest.ui.external_imports = vec!["react".into(), "demo.other".into()];
+    assert!(manifest.validate().is_ok());
+    manifest.ui.slots.push(slot);
+    assert!(manifest.validate().is_err());
+}

@@ -163,6 +163,7 @@ impl ZeroPrivilegePlugin for Sample {
             default_roles: vec!["member".into()],
         });
         m.routes.push(PluginRouteSpec {
+            response_mode: Default::default(),
             method: "POST".into(),
             path: "/work".into(),
             description: "Test work".into(),

@@ -264,6 +264,17 @@ impl PluginRegistry {
         }
     }
 
+    /// Stable for the lifetime of this activation only. Reusing a row id
+    /// after an unload must not revive its open transports.
+    pub fn active_generation(&self, plugin_id: &str) -> Option<u64> {
+        let guard = self.inner.read().ok()?;
+        guard
+            .fibers
+            .get(plugin_id)
+            .filter(|f| f.state == FiberState::Active)
+            .map(|f| f.mount_seq)
+    }
+
     pub fn is_active(&self, plugin_id: &str) -> bool {
         self.inner
             .read()

@@ -50,6 +50,7 @@ impl ZeroPrivilegePlugin for EchoPlugin {
             "storage:kv:self".into(),
         ];
         m.routes.push(PluginRouteSpec {
+            response_mode: Default::default(),
             method: "GET".into(),
             path: "/ping".into(),
             auth: RouteAuthMode::Required,
@@ -253,6 +254,7 @@ impl ZeroPrivilegePlugin for WsEchoPlugin {
         m.permissions.required = vec!["route:register:/terminals/{id}".into()];
         if self.declare_ws_route {
             m.routes.push(PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "WS".into(),
                 path: "/terminals/{id}".into(),
                 auth: RouteAuthMode::Required,
@@ -378,6 +380,7 @@ fn ws_register_validates_manifest_prevents_downgrade_and_disposes_cleanly() {
             .register_ws(
                 "demo.ws.root",
                 &PluginRouteSpec {
+                    response_mode: Default::default(),
                     method: "WS".into(),
                     path: "/".into(),
                     auth: RouteAuthMode::Required,

@@ -19,6 +19,7 @@ use crate::runtime_types::HarnessEvent;
 use crate::session_ops::normalize_tenant_id;
 
 pub(crate) struct HarnessApprovalNotifier {
+    pub event_bus: Option<agistack_runtime::HostEventBus>,
     pub actors: Arc<SessionActorRegistry>,
     pub approvals: ApprovalLedger,
     pub events_tx: broadcast::Sender<HarnessEvent>,
@@ -39,7 +40,9 @@ impl ApprovalProjectionNotifier for HarnessApprovalNotifier {
             .flatten()
             .map_or(0, |h| h.inherited_event_count);
         let floor_opt = {
-            let reg = slot.projections.lock().await;
+            let reg =
+                super::plugin_projections::registry(&slot.projections, self.event_bus.as_ref())
+                    .await;
             reg.cached_restore_floor(session_id, inherited)
         };
         let snap_opt = if let Some(floor) = floor_opt {
@@ -48,14 +51,18 @@ impl ApprovalProjectionNotifier for HarnessApprovalNotifier {
                 .load_events_range(session_id, floor, None)
                 .await
             {
-                let mut reg = slot.projections.lock().await;
+                let mut reg =
+                    super::plugin_projections::registry(&slot.projections, self.event_bus.as_ref())
+                        .await;
                 reg.snapshot_tail(session_id, inherited, floor, &tail).ok()
             } else {
                 None
             }
         } else if let Ok(events) = self.persistence.load_events(session_id).await {
             if let Ok(log) = SessionLog::from_events(session_id, events, inherited) {
-                let mut reg = slot.projections.lock().await;
+                let mut reg =
+                    super::plugin_projections::registry(&slot.projections, self.event_bus.as_ref())
+                        .await;
                 reg.snapshot(&log).ok()
             } else {
                 None
@@ -85,7 +92,9 @@ impl ApprovalProjectionNotifier for HarnessApprovalNotifier {
             .flatten()
             .map_or(0, |h| h.inherited_event_count);
         let floor_opt = {
-            let reg = slot.projections.lock().await;
+            let reg =
+                super::plugin_projections::registry(&slot.projections, self.event_bus.as_ref())
+                    .await;
             reg.cached_restore_floor(session_id, inherited)
         };
         let snap_opt = if let Some(floor) = floor_opt {
@@ -94,7 +103,9 @@ impl ApprovalProjectionNotifier for HarnessApprovalNotifier {
                 .load_events_range(session_id, floor, None)
                 .await
             {
-                let mut reg = slot.projections.lock().await;
+                let mut reg =
+                    super::plugin_projections::registry(&slot.projections, self.event_bus.as_ref())
+                        .await;
                 reg.snapshot_tail(session_id, inherited, floor, &tail).ok()
             } else {
                 None
@@ -155,14 +166,20 @@ impl HarnessRuntime {
         let slot = self.slot_for(session_id).await;
 
         let mut floor_opt = {
-            let reg = slot.projections.lock().await;
+            let reg =
+                super::plugin_projections::registry(&slot.projections, self.event_bus.as_ref())
+                    .await;
             reg.cached_restore_floor(session_id, inherited)
         };
 
         if floor_opt.is_none() {
             if let Some(cp_store) = &self.projection_checkpoints {
                 if let Ok(Some(cp)) = cp_store.load_projection_checkpoint(session_id).await {
-                    let mut reg = slot.projections.lock().await;
+                    let mut reg = super::plugin_projections::registry(
+                        &slot.projections,
+                        self.event_bus.as_ref(),
+                    )
+                    .await;
                     if reg.restore_from_checkpoint(&cp).is_ok() {
                         floor_opt = reg.cached_restore_floor(session_id, inherited);
                     }
@@ -176,7 +193,9 @@ impl HarnessRuntime {
                 .load_events_range(session_id, floor, None)
                 .await?;
             let (snap_res, cp_opt) = {
-                let mut reg = slot.projections.lock().await;
+                let mut reg =
+                    super::plugin_projections::registry(&slot.projections, self.event_bus.as_ref())
+                        .await;
                 let prev_cached_next_seq = reg.cached_next_seq(session_id);
                 let snap = reg.snapshot_tail(session_id, inherited, floor, &tail);
                 let advanced = snap.as_ref().ok().is_some_and(|s| {
@@ -202,7 +221,9 @@ impl HarnessRuntime {
         // Full replay fallback (first access, missing/corrupt/legacy checkpoint, or truncation).
         let log = self.load_session(session_id).await?;
         let (mut snap, cp_opt) = {
-            let mut reg = slot.projections.lock().await;
+            let mut reg =
+                super::plugin_projections::registry(&slot.projections, self.event_bus.as_ref())
+                    .await;
             let snap = reg.snapshot(&log)?;
             let cp = if self.projection_checkpoints.is_some() && !log.events().is_empty() {
                 reg.checkpoint(&log).ok()

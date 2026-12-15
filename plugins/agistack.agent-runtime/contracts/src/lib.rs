@@ -14,6 +14,7 @@ pub const TOPIC_TOOLS_CATALOG: &str = "tools.catalog";
 pub const TOPIC_TOOLS_PIPELINE: &str = "tools.pipeline";
 pub const TOPIC_TOOLS_INVOKE_PREFIX: &str = "tools.invoke.";
 pub const TOPIC_AGENT_CMD_SEND: &str = "agent.command.send_message";
+pub const TOPIC_AGENT_CMD_PLUGIN_EVENT: &str = "agent.command.plugin_event";
 pub const TOPIC_AGENT_CMD_AUTHORIZE: &str = "agent.command.authorize";
 pub const TOPIC_AGENT_SESSION_DELETED: &str = "agent.session.deleted";
 

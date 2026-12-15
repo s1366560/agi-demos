@@ -123,6 +123,7 @@ pub struct PluginPermissionsUpdateResult {
 
 #[derive(Debug, Clone)]
 pub(crate) struct InstalledPackageState {
+    pub(crate) client_assets: Option<std::sync::Arc<crate::ui::ClientAssetIndex>>,
     pub(crate) dir: PathBuf,
     pub(crate) manifest: PluginManifestV2,
     pub(crate) source: String,

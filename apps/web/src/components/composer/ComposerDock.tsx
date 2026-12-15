@@ -1,10 +1,9 @@
+import { PlanChip, TodoDock } from '@agistack/plan-todo-ui';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   AtSign,
-  ChevronDown,
   ChevronRight,
-  ClipboardList,
   Compass,
   Download,
   FileCode,
@@ -39,7 +38,6 @@ import type { AttachmentMetaDto } from '@/generated/AttachmentMetaDto';
 import type { PresetSummaryDto } from '@/generated/PresetSummaryDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
 import type { SkillSummaryDto } from '@/generated/SkillSummaryDto';
-import type { TodoItemDto } from '@/generated/TodoItemDto';
 import type { WorkspaceFileEntryDto } from '@/generated/WorkspaceFileEntryDto';
 
 export interface ComposerDockProps {
@@ -61,7 +59,6 @@ export interface ComposerDockProps {
   uploadErr: string | null;
   onAttachFiles: (files: FileList | null) => Promise<void>;
   onRemoveAttachment: (id: string) => void;
-  todos: readonly TodoItemDto[];
   snapshot?: SessionSnapshotDto;
   onExecuteCommand: (cmd: string) => boolean;
   onSubmit: () => void;
@@ -116,7 +113,6 @@ export function ComposerDock({
   uploadErr,
   onAttachFiles,
   onRemoveAttachment,
-  todos,
   snapshot,
   onExecuteCommand,
   onSubmit,
@@ -132,7 +128,6 @@ export function ComposerDock({
   const [activeIndex, setActiveIndex] = useState(0);
   const [atFiles, setAtFiles] = useState<WorkspaceFileEntryDto[]>([]);
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
-  const [todoExpanded, setTodoExpanded] = useState(false);
   const [riskConfirmOpen, setRiskConfirmOpen] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
 
@@ -243,7 +238,8 @@ export function ComposerDock({
       });
     }
     if (activeMode === 'plus' || activeMode === 'slash') {
-      const base = buildCommandItems({ executionMode, t: (k) => t(k) });
+      const base = buildCommandItems({ executionMode, t: (k) => t(k) })
+        .filter(item => onChangeExecutionMode || (item.icon !== 'plan' && item.icon !== 'execute'));
       const skillItems: TriggerItem[] =
         activeMode === 'slash'
           ? skills.map((s) => ({
@@ -259,7 +255,7 @@ export function ComposerDock({
       return filterTriggerItems([...base, ...skillItems], query);
     }
     return [];
-  }, [activeMode, atFiles, detected, executionMode, skills, t]);
+  }, [activeMode, atFiles, detected, executionMode, onChangeExecutionMode, skills, t]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -307,8 +303,6 @@ export function ComposerDock({
     onChangePermissionPreset?.(nextPreset);
   };
 
-  const completedTodos = todos.filter((item) => item.status === 'completed').length;
-  const todoPct = todos.length > 0 ? Math.round((completedTodos / todos.length) * 100) : 0;
 
   const groupedSections = useMemo(() => {
     const order: TriggerItem['section'][] = ['add', 'commands', 'skills', 'files', 'sessions'];
@@ -337,53 +331,7 @@ export function ComposerDock({
       <footer className={`composer-dock ${isWelcomeEmpty ? 'centered' : ''}`}>
         <SlotHost name="composer.input.dock" props={{ sessionId: activeSessionId }} />
 
-        {todos.length > 0 && (
-          <div className="todo-dock-strip" data-testid="todo-checklist">
-            <button
-              type="button"
-              className="todo-dock-header"
-              aria-expanded={todoExpanded}
-              onClick={() => setTodoExpanded((v) => !v)}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                <ClipboardList size={13} />
-                <span>{t('composer.todoDock', { done: completedTodos, total: todos.length })}</span>
-              </span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                <span className="pill ok">
-                  {completedTodos}/{todos.length} done
-                </span>
-                {todoExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              </span>
-            </button>
-            <div className="checklist-track" style={{ borderRadius: 0 }} aria-hidden="true">
-              <div className="checklist-fill" style={{ width: `${todoPct}%` }} />
-            </div>
-            {todoExpanded && (
-              <div className="checklist-items" style={{ padding: 8 }}>
-                {todos.map((item) => (
-                  <div
-                    key={item.id}
-                    className={`checklist-row ${item.status === 'completed' ? 'done' : ''}`}
-                  >
-                    <span>{item.content}</span>
-                    <span
-                      className={
-                        item.status === 'completed'
-                          ? 'pill ok'
-                          : item.status === 'in_progress'
-                            ? 'pill warn'
-                            : 'pill'
-                      }
-                    >
-                      {item.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        <TodoDock />
 
         {activeMode && flatIndexed.length > 0 && (
           <div
@@ -626,18 +574,7 @@ export function ComposerDock({
                 </select>
               </label>
 
-              {executionMode === 'plan' && (
-                <button
-                  type="button"
-                  className="plan-active-chip"
-                  onClick={() => onChangeExecutionMode?.('execute')}
-                  title={t('composer.cmd.execute')}
-                >
-                  <Compass size={12} />
-                  <span>{t('composer.planChip')}</span>
-                  <X size={11} />
-                </button>
-              )}
+              <PlanChip onChangeExecutionMode={onChangeExecutionMode} />
 
               <SlotHost name="composer.input.left" props={{ sessionId: activeSessionId }} />
               <SlotHost name="composer.toolbar" props={{ sessionId: activeSessionId }} />

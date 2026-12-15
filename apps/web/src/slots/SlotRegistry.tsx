@@ -1,27 +1,44 @@
+import { ownChildren, type Dispose, type SlotSetup } from './slotOwnership';
 import { useI18n } from '@/i18n/localeRuntime';
 import React, {
   Suspense,
   createContext,
   useCallback,
   useContext,
+  useEffect,
+  useMemo,
+  useInsertionEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
 
 export type SlotMode = 'single' | 'list' | 'keyed' | 'chain' | 'hoc';
 
+export type SlotScope = 'root' | 'session' | 'session_maybe';
+export interface SlotContext {
+  readonly sessionId: string | null;
+  readonly scope: SlotScope;
+  readonly inject: (callback: SlotSetup) => Dispose;
+}
+
 export interface SlotContribution<P = Record<string, unknown>> {
   id: string;
+  pluginId?: string;
+  rev?: string;
+  scope?: SlotScope;
   order?: number;
   matchKey?: string;
   render: (
     props: P,
     next?: (overrideProps?: P) => React.ReactNode,
     children?: React.ReactNode,
+    context?: SlotContext,
   ) => React.ReactNode;
 }
 
 interface SlotBucket {
+  owner?: symbol;
   mode: SlotMode;
   entries: SlotContribution<unknown>[];
 }
@@ -42,14 +59,43 @@ export class SlotRegistry {
   private readonly slotVersions = new Map<string, number>();
   private version = 0;
 
-  defineSlot(name: string, mode: SlotMode): void {
-    const existing = this.buckets.get(name);
-    if (existing) {
-      existing.mode = mode;
-    } else {
-      this.buckets.set(name, { mode, entries: [] });
-    }
+  private readonly children = new Map<string, Set<Dispose>>();
+
+  defineSlot(name: string, mode: SlotMode, parent?: string): Dispose {
+    if (parent === name) throw new Error('A slot cannot own itself');
+    if (parent) return this.inject(parent, children => children.defineSlot(name, mode));
+    const bucket = this.buckets.get(name) ?? { mode, entries: [] };
+    const owner = Symbol(name);
+    bucket.owner = owner;
+    bucket.mode = mode;
+    this.buckets.set(name, bucket);
     this.notifySlot(name);
+    return () => {
+      if (this.buckets.get(name)?.owner !== owner) return;
+      this.buckets.delete(name);
+      this.releaseChildren(name);
+      this.notifySlot(name);
+    };
+  }
+
+  /** Dispose recursively when this declaration or its last parent entry goes away. */
+  inject(name: string, callback: SlotSetup): Dispose {
+    if (!this.buckets.has(name)) throw new Error(`Unknown parent slot: ${name}`);
+    const owned = this.children.get(name) ?? new Set<Dispose>();
+    this.children.set(name, owned);
+    let release: Dispose | undefined;
+    release = ownChildren(this, callback, () => {
+      if (release) owned.delete(release);
+      if (!owned.size && this.children.get(name) === owned) this.children.delete(name);
+    });
+    owned.add(release);
+    return release;
+  }
+
+  private releaseChildren(name: string) {
+    const owned = this.children.get(name);
+    this.children.delete(name);
+    for (const release of owned ?? []) release();
   }
 
   register<P>(name: string, contribution: SlotContribution<P>): () => void {
@@ -58,7 +104,7 @@ export class SlotRegistry {
       bucket = { mode: 'list', entries: [] };
       this.buckets.set(name, bucket);
     }
-    const cast = contribution as SlotContribution<unknown>;
+    const cast = { ...contribution } as SlotContribution<unknown>;
     bucket.entries = [
       ...bucket.entries.filter((e) => e.id !== contribution.id),
       cast,
@@ -69,8 +115,9 @@ export class SlotRegistry {
       const current = this.buckets.get(name);
       if (!current) return;
       const before = current.entries.length;
-      current.entries = current.entries.filter((e) => e.id !== contribution.id);
+      current.entries = current.entries.filter((e) => e !== cast);
       if (current.entries.length !== before) {
+        if (!current.entries.length) this.releaseChildren(name);
         this.notifySlot(name);
       }
     };
@@ -127,6 +174,7 @@ export class SlotRegistry {
 
 export const defaultSlotRegistry = new SlotRegistry();
 defaultSlotRegistry.defineSlot('header.actions', 'list');
+defaultSlotRegistry.defineSlot('sidebar.header', 'list');
 defaultSlotRegistry.defineSlot('chat.tool_card', 'keyed');
 defaultSlotRegistry.defineSlot('chat.composer_wrap', 'hoc');
 defaultSlotRegistry.defineSlot('chat.message_pipeline', 'chain');
@@ -201,39 +249,60 @@ export class SlotEntryBoundary extends React.Component<SlotBoundaryProps, SlotBo
   }
 }
 
-function SlotRenderInvoker<P>({
-  entry,
-  props,
-  next,
-  children,
-}: {
-  entry: SlotContribution<unknown>;
-  props: P;
-  next?: (overrideProps?: unknown) => React.ReactNode;
-  children?: React.ReactNode;
-}): React.ReactNode {
-  return entry.render(props, next, children);
+const SlotSession = createContext<string | null>(null);
+export const SlotSessionProvider = SlotSession.Provider;
+
+function identity(entry: SlotContribution<unknown>) {
+  return `${entry.id}@${entry.rev ?? ''}`;
 }
 
-function IsolatedSlotEntry<P>({
-  entry,
-  props,
-  next,
-  children,
-  onAbdicate,
-}: {
+interface Invocation {
   entry: SlotContribution<unknown>;
-  props: P;
+  props: unknown;
   next?: (overrideProps?: unknown) => React.ReactNode;
   children?: React.ReactNode;
+}
+
+function SlotRenderInvoker({ entry, props, next, children, context }: Invocation & {
+  context: SlotContext;
+}): React.ReactNode {
+  return entry.render(props, next, children, context);
+}
+
+function IsolatedSlotEntry({ entry, name, inline, sessionId, onAbdicate, ...args }: Invocation & {
+  name: string;
+  inline: boolean;
+  sessionId: string | null;
   onAbdicate: (entryId: string) => void;
 }): React.JSX.Element {
+  const registry = useSlotRegistry();
+  const owned = useMemo(() => new Set<Dispose>(), []);
+  const mounted = useRef(false);
+  useInsertionEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useEffect(() => () => {
+    for (const release of owned) release();
+    owned.clear();
+  }, [owned]);
+  const context = useMemo<SlotContext>(() => ({
+    scope: entry.scope ?? 'root',
+    sessionId,
+    inject: (setup) => {
+      if (!mounted.current) throw Error('Slot is not mounted');
+      const release = registry.inject(name, setup);
+      owned.add(release);
+      return () => { owned.delete(release); release(); };
+    },
+  }), [name, sessionId, registry, entry.scope, owned]);
+  const Wrapper = inline ? 'span' : 'div';
   return (
-    <SlotEntryBoundary entryId={entry.id} onAbdicate={onAbdicate}>
-      <Suspense fallback={null}>
-        <SlotRenderInvoker entry={entry} props={props} next={next}>
-          {children}
-        </SlotRenderInvoker>
+    <SlotEntryBoundary entryId={identity(entry)} onAbdicate={onAbdicate}>
+      <Suspense fallback={args.children ?? null}>
+        <Wrapper data-slot={name} data-plugin={entry.pluginId ?? 'host'} style={{ display: 'contents' }}>
+          <SlotRenderInvoker {...args} entry={entry} context={context} />
+        </Wrapper>
       </Suspense>
     </SlotEntryBoundary>
   );
@@ -242,125 +311,68 @@ function IsolatedSlotEntry<P>({
 export interface SlotHostProps<P> {
   name: string;
   props: P;
+  inline?: boolean;
   matchKey?: string;
   fallback?: React.ReactNode;
   children?: React.ReactNode;
 }
 
+const inlineSlots = new Set(['header.actions', 'plugins.header', 'composer.toolbar',
+  'composer.input.left', 'composer.input.right']);
+
 export function SlotHost<P>({
-  name,
-  props,
-  matchKey,
-  fallback = null,
-  children,
+  name, props, inline = inlineSlots.has(name), matchKey, fallback = null, children,
 }: SlotHostProps<P>): React.ReactNode {
   const registry = useSlotRegistry();
-
-
+  const active = useContext(SlotSession);
+  const explicit = props && typeof props === 'object' && 'sessionId' in props ? props.sessionId : undefined;
+  const sessionId = explicit === undefined ? active : typeof explicit === 'string' && explicit ? explicit : null;
   const subscribe = useCallback(
-    (cb: () => void) => registry.subscribeSlot(name, cb),
-    [registry, name],
+    (cb: () => void) => registry.subscribeSlot(name, cb), [registry, name],
   );
   const getSnapshot = useCallback(() => registry.getSlotVersion(name), [registry, name]);
   const version = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const [failed, setFailed] = useState({name, version, ids: [] as string[]});
-  const abdicated = failed.name === name && failed.version === version ? failed.ids : [];
-  const handleAbdicate = useCallback((entryId: string) => {
-    setFailed(prev => {
-      const ids = prev.name === name && prev.version === version ? prev.ids : [];
-      return ids.includes(entryId) ? prev : {name, version, ids:[...ids,entryId]};
-    });
-  }, [version, name]);
-
+  const [failed, setFailed] = useState({ name, ids: [] as string[] });
   const bucket = registry.getBucket(name);
-  const entries = bucket ? bucket.entries.filter((e) => !abdicated.includes(e.id)) : [];
-  if (!bucket || entries.length === 0) {
-    return children ?? fallback;
+  const abdicated = failed.name === name ? failed.ids : [];
+  useEffect(() => {
+    setFailed(prev => {
+      const ids = prev.ids.filter(id => bucket?.entries.some(e => identity(e) === id));
+      return prev.name === name && ids.length === prev.ids.length ? prev : { name, ids };
+    });
+  }, [name, version, bucket]);
+  const onAbdicate = useCallback((entryId: string) => {
+    setFailed(prev => {
+      const ids = prev.name === name ? prev.ids : [];
+      return ids.includes(entryId) ? prev : { name, ids: [...ids, entryId] };
+    });
+  }, [name]);
+  const entries = bucket?.entries.filter(e =>
+    !abdicated.includes(identity(e)) && (e.scope !== 'session' || !!sessionId)) ?? [];
+  const base = children ?? fallback;
+  if (!bucket || !entries.length) return base;
+  function mount(entry: SlotContribution<unknown>, current: unknown, content: React.ReactNode,
+    next?: Invocation['next']) {
+    const scope = entry.scope && entry.scope !== 'root' ? sessionId : null;
+    return <IsolatedSlotEntry key={`${identity(entry)}:${scope ?? ''}`} entry={entry} name={name}
+      sessionId={scope} inline={inline} props={current} next={next} onAbdicate={onAbdicate}>
+      {content}
+    </IsolatedSlotEntry>;
   }
-
   switch (bucket.mode) {
-    case 'single': {
-      const top = entries[0];
-      return top ? (
-        <IsolatedSlotEntry
-          key={top.id}
-          entry={top}
-          props={props}
-          onAbdicate={handleAbdicate}
-        >
-          {children}
-        </IsolatedSlotEntry>
-      ) : (
-        (children ?? fallback)
-      );
-    }
-    case 'list': {
-      return (
-        <>
-          {entries.map((entry) => (
-            <IsolatedSlotEntry
-              key={entry.id}
-              entry={entry}
-              props={props}
-              onAbdicate={handleAbdicate}
-            >
-              {children}
-            </IsolatedSlotEntry>
-          ))}
-        </>
-      );
-    }
+    case 'single': return mount(entries[0], props, children);
+    case 'list': return entries.map(entry => mount(entry, props, children));
     case 'keyed': {
-      const matched =
-        entries.find((e) => e.matchKey === matchKey) ??
-        entries.find((e) => e.matchKey === '*');
-      return matched ? (
-        <IsolatedSlotEntry
-          key={matched.id}
-          entry={matched}
-          props={props}
-          onAbdicate={handleAbdicate}
-        >
-          {children}
-        </IsolatedSlotEntry>
-      ) : (
-        (children ?? fallback)
-      );
+      const entry = entries.find(e => e.matchKey === matchKey) ?? entries.find(e => e.matchKey === '*');
+      return entry ? mount(entry, props, children) : base;
     }
     case 'chain': {
-      const dispatch = (index: number, currentProps: unknown): React.ReactNode => {
+      const dispatch = (index: number, current: unknown): React.ReactNode => {
         const entry = entries[index];
-        if (!entry) {
-          return children ?? fallback;
-        }
-        return (
-          <IsolatedSlotEntry
-            key={entry.id}
-            entry={entry}
-            props={currentProps}
-            next={(overrideProps) => dispatch(index + 1, overrideProps ?? currentProps)}
-            onAbdicate={handleAbdicate}
-          >
-            {children}
-          </IsolatedSlotEntry>
-        );
+        return entry ? mount(entry, current, children, override => dispatch(index + 1, override ?? current)) : base;
       };
       return dispatch(0, props);
     }
-    case 'hoc': {
-      return entries.reduceRight<React.ReactNode>(
-        (acc, entry) => (
-          <IsolatedSlotEntry
-            key={entry.id}
-            entry={entry}
-            props={props}
-            onAbdicate={handleAbdicate}
-          >
-            {acc}
-          </IsolatedSlotEntry>
-        ),
-        children ?? fallback,
-      );
-    }
+    case 'hoc': return entries.reduceRight<React.ReactNode>((acc, entry) => mount(entry, props, acc), base);
   }
 }

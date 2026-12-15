@@ -218,6 +218,7 @@
             "properties": {
               "topic": { "type": "string" },
               "description": { "type": "string", "default": "" },
+              "client_visible": { "type": "boolean", "default": false },
               "mode": {
                 "enum": ["emit", "parallel", "serial", "bail", "waterfall"],
                 "description": "2.1 defaults to emit. 2.0 retains legacy delivery."
@@ -268,6 +269,20 @@
         }
       }
     },
+    "projections": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["id", "event_types"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+          "event_types": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+          "initial_state": { "type": "object", "default": {} }
+        }
+      }
+    },
     "routes": {
       "type": "array",
       "default": [],
@@ -277,6 +292,7 @@
         "required": ["method", "path"],
         "additionalProperties": false,
         "properties": {
+          "response_mode": { "enum": ["unary", "sse_stream", "duplex_ws"], "default": "unary" },
           "method": {
             "type": "string",
             "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "WS"]
@@ -328,6 +344,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "external_imports": {
+          "type": "array", "default": [], "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
         "views": {
           "type": "array",
           "default": [],
@@ -375,6 +395,10 @@
                 "enum": ["client_module", "sandbox_iframe", "declarative"],
                 "default": "declarative"
               },
+              "scope": { "enum": ["root", "session", "session_maybe"], "default": "root" },
+              "entry": { "type": ["string", "null"] },
+              "export_name": { "type": ["string", "null"] },
+              "match_key": { "type": ["string", "null"] },
               "action_view": { "type": ["string", "null"] },
               "action_event": { "type": ["string", "null"] }
             }

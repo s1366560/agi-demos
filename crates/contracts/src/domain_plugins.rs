@@ -238,7 +238,10 @@ pub struct WorkflowRunDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct DistillSessionResponse {
     pub session_id: String,
     pub memories_saved: usize,
@@ -250,7 +253,10 @@ pub struct DistillSessionResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct CapabilitiesStatusDto {
     pub lsp_active: bool,
     pub lsp_language: Option<String>,

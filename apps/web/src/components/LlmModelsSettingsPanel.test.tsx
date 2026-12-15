@@ -1,3 +1,4 @@
+import { createPluginUiSdk } from '@/host/PluginUiSdk';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -201,9 +202,12 @@ const llmSettingsSection: UiAssemblySettingsSectionDto = {
 };
 
 function createMockSdk(fetchImpl: (path: string, init?: RequestInit) => Promise<unknown>): PluginUiSdk {
+  const base = createPluginUiSdk('demo.plugin', { getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn() });
   return {
+    ...base,
     pluginId: 'agistack.llm-router',
     routes: {
+      ...base.routes,
       url: (p) => `/api/v1/p/agistack.llm-router${p}`,
       fetch: <T,>(p: string, init?: RequestInit) => fetchImpl(p, init) as Promise<T>,
     },
@@ -216,7 +220,7 @@ function createMockSdk(fetchImpl: (path: string, init?: RequestInit) => Promise<
       get: vi.fn().mockResolvedValue({}),
       update: vi.fn().mockResolvedValue({}),
     },
-    ui: {
+    ui: { ...base.ui,
       navigate: vi.fn(),
       notify: vi.fn(),
     },

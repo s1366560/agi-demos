@@ -121,6 +121,7 @@ impl MemoryGraphPlugin {
         }
         m.routes = vec![
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/memories".into(),
                 auth: RouteAuthMode::Required,
@@ -130,6 +131,7 @@ impl MemoryGraphPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "POST".into(),
                 path: "/memories".into(),
                 auth: RouteAuthMode::Required,
@@ -139,6 +141,7 @@ impl MemoryGraphPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "DELETE".into(),
                 path: "/memories/{id}".into(),
                 auth: RouteAuthMode::Required,
@@ -148,6 +151,7 @@ impl MemoryGraphPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/graph".into(),
                 auth: RouteAuthMode::Required,
@@ -157,6 +161,7 @@ impl MemoryGraphPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "POST".into(),
                 path: "/distill/{session_id}".into(),
                 auth: RouteAuthMode::Required,

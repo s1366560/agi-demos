@@ -75,6 +75,7 @@ describes the staged migration from the native and Web registries.
 make lint        # rustfmt --check + strict clippy -D warnings + TS typecheck
 make wasm        # Build core, runtime, ABI and the guest, then run it in Node and Wasmtime
 make test-quickjs # Build and install the TypeScript SDK example in a temporary profile
+make test-plugin-clients # Exercise the built SPA with real Chrome and Electron
 make test        # Full Rust workspace tests (auto-exports ts-rs contracts) + Web Vitest
 make bench       # Real compiled 200-turn replay, projection fold, zero-copy fork, and RSS budgets
 make ci          # Full CI gate including <500 KB gzipped JS bundle check

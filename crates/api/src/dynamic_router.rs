@@ -377,6 +377,27 @@ async fn dispatch_plugin_route_inner(
     let resp = (matched.handler)(req).await;
     let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let is_stream = resp.body.is_stream();
+    if status.is_success() {
+        let sse = resp.headers.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case("content-type")
+                && value
+                    .split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+        });
+        let valid = match matched.info.response_mode {
+            agistack_runtime::RouteResponseMode::Unary => !is_stream && !sse,
+            agistack_runtime::RouteResponseMode::SseStream => is_stream && sse,
+            agistack_runtime::RouteResponseMode::DuplexWs => false,
+        };
+        if !valid {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error":"plugin response mode mismatch"})),
+            )
+                .into_response();
+        }
+    }
     let mut builder = Response::builder().status(status);
     for (k, v) in resp.headers {
         if is_stream

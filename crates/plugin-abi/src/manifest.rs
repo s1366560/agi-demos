@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 
 use crate::DispatchMode;
 
+mod extensions;
+pub use extensions::*;
 mod settings;
 mod ui;
 
@@ -244,6 +246,8 @@ pub struct PluginPermissionsSpec {
     )
 )]
 pub struct EventPublishSpec {
+    #[serde(default)]
+    pub client_visible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub mode: Option<DispatchMode>,
@@ -362,6 +366,8 @@ pub enum RouteAuthMode {
     )
 )]
 pub struct PluginRouteSpec {
+    #[serde(default)]
+    pub response_mode: RouteResponseMode,
     // Uppercase HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) or `WS`.
     pub method: String,
     // Relative path mounted strictly under `/api/v1/p/{plugin_id}{path}`.
@@ -516,6 +522,8 @@ pub struct PluginManifestV2 {
     #[serde(default)]
     pub routes: Vec<PluginRouteSpec>,
     #[serde(default)]
+    pub projections: Vec<PluginProjectionSpec>,
+    #[serde(default)]
     pub settings: PluginSettingsSpec,
     #[serde(default)]
     pub ui: PluginUiSpec,
@@ -571,6 +579,7 @@ impl PluginManifestV2 {
             permissions: PluginPermissionsSpec::default(),
             events: PluginEventsSpec::default(),
             routes: Vec::new(),
+            projections: Vec::new(),
             settings: PluginSettingsSpec::default(),
             ui: PluginUiSpec::default(),
             assets: PluginAssetsSpec::default(),
@@ -648,8 +657,18 @@ impl PluginManifestV2 {
                 }
             }
         }
+        extensions::validate_projections(&self.projections)?;
         for route in &self.routes {
             let method = route.method.to_ascii_uppercase();
+            if (method == "WS" && route.response_mode == RouteResponseMode::SseStream)
+                || (method != "WS" && route.response_mode == RouteResponseMode::DuplexWs)
+                || route.path == "/events/stream"
+            {
+                return Err(format!(
+                    "invalid response mode or reserved route '{}'",
+                    route.path
+                ));
+            }
             if !matches!(
                 method.as_str(),
                 "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "WS"
@@ -666,6 +685,8 @@ impl PluginManifestV2 {
                 ));
             }
         }
+        self.ui
+            .validate_slots(&self.id, self.schema_version == PLUGIN_SCHEMA_VERSION_V2_1)?;
         let mut seen_views = BTreeMap::new();
         for view in &self.ui.views {
             if view.id.trim().is_empty() {

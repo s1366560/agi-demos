@@ -75,6 +75,21 @@ impl SessionProjectionRegistry {
         Ok(())
     }
 
+    /// Refresh the active units without discarding matching fold watermarks.
+    pub fn set_units(&mut self, units: impl IntoIterator<Item = Arc<dyn ProjectionUnit>>) {
+        self.units = units
+            .into_iter()
+            .map(|unit| (unit.key().to_owned(), unit))
+            .collect();
+        for cells in self.unit_cache.values_mut() {
+            cells.retain(|key, cell| {
+                self.units
+                    .get(key)
+                    .is_some_and(|unit| unit.state_version() == cell.state_version)
+            });
+        }
+    }
+
     pub fn unregister_unit(&mut self, key: &str) -> bool {
         self.units.remove(key).is_some()
     }

@@ -3,6 +3,7 @@ import {
   getHostAuthToken,
   onHostAuthTokenChange,
   requestWsTicket,
+  pluginRouteUrl,
 } from '@/services/httpBase';
 
 import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
@@ -81,6 +82,8 @@ function isValidEventStreamFrame(val: unknown): val is EventStreamFrameDto {
  *   EventSource failures until `resetAuth()` or an auth token update occurs.
  */
 export class HostEventStreamClient {
+  constructor(private readonly endpoint = `${API_BASE}/events/stream`) {}
+
   private source: EventSource | null = null;
   private connecting = false;
   private opened = false;
@@ -264,7 +267,7 @@ export class HostEventStreamClient {
     if (ticket) {
       params.set('ticket', ticket);
     }
-    const url = `${API_BASE}/events/stream?${params.toString()}`;
+    const url = `${this.endpoint}?${params.toString()}`;
     const es = new EventSource(url);
     this.connecting = false;
     this.opened = false;
@@ -371,4 +374,28 @@ export function subscribeHostEvents(
   listener: HostEventListener,
 ): () => void {
   return hostEventStream.subscribe(topics, listener);
+}
+
+// Keep tenant-scoped sources entirely separate from the inspector, including retries.
+const pluginStreams = new Map<string, { client: HostEventStreamClient; count: number }>();
+onHostAuthTokenChange(() => {
+  for (const { client } of pluginStreams.values()) client.resetAuth();
+});
+
+export function subscribePluginEvents(pluginId: string, topic: string, listener: HostEventListener) {
+  const entry = pluginStreams.get(pluginId) ?? {
+    client: new HostEventStreamClient(pluginRouteUrl(pluginId, '/events/stream')), count: 0,
+  };
+  const dispose = entry.client.subscribe([topic], (frame) => {
+    if (frame.source_plugin === pluginId && !frame.topic.startsWith('wire.')) listener(frame);
+  });
+  pluginStreams.set(pluginId, entry);
+  entry.count++;
+  let closed = false;
+  return () => {
+    if (closed) return;
+    closed = true;
+    dispose();
+    if (--entry.count === 0) pluginStreams.delete(pluginId);
+  };
 }

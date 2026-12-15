@@ -78,14 +78,46 @@ impl HostEventBus {
         {
             return;
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let entry = SubscriptionEntry {
+            local_publisher: None,
             owner_plugin: owner.into(),
             pattern: pattern.into(),
             priority,
             tenant_scope,
             handler,
         };
+        self.add_subscription(scope, entry, effects);
+    }
+
+    /// Unlike regular subscribers, client transports may only observe
+    /// publications from the requested row in this exact kernel layer.
+    pub fn subscribe_local_publisher(
+        &self,
+        scope: &ScopePath,
+        publisher: String,
+        tenant_scope: String,
+        handler: EventSubscriber,
+        effects: &EffectStack,
+    ) {
+        if scope.validate().is_err() || scope.tenant_id().is_some_and(|t| t != tenant_scope) {
+            return;
+        }
+        self.add_subscription(
+            scope,
+            SubscriptionEntry {
+                local_publisher: Some(publisher),
+                owner_plugin: "host.client-sse".into(),
+                pattern: "*".into(),
+                priority: 0,
+                tenant_scope,
+                handler,
+            },
+            effects,
+        );
+    }
+
+    fn add_subscription(&self, scope: &ScopePath, entry: SubscriptionEntry, effects: &EffectStack) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.inner.edit(|g| {
             g.layers
                 .get_or_default(scope)
@@ -118,9 +150,17 @@ impl HostEventBus {
             audit.private = g.protect(&path, &env, None);
             let mut entries: Vec<_> = path
                 .iter()
-                .filter_map(|s| g.layers.get(s))
-                .flat_map(|layer| layer.subscriptions.iter())
+                .filter_map(|s| g.layers.get(s).map(|layer| (s, layer)))
+                .flat_map(|(layer_scope, layer)| {
+                    layer.subscriptions.iter().filter(move |(_, sub)| {
+                        sub.local_publisher.is_none() || layer_scope == scope
+                    })
+                })
                 .filter(|(_, sub)| {
+                    if let Some(publisher) = &sub.local_publisher {
+                        return publisher == &env.source_plugin
+                            && sub.tenant_scope == env.tenant_id;
+                    }
                     let tenant_ok = sub.tenant_scope == "*"
                         || env.tenant_id == "*"
                         || sub.tenant_scope == env.tenant_id;

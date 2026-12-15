@@ -195,6 +195,7 @@ impl WorkflowsPlugin {
         ];
         m.routes = vec![
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "GET".into(),
                 path: "/workflows".into(),
                 auth: RouteAuthMode::Required,
@@ -204,6 +205,7 @@ impl WorkflowsPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "POST".into(),
                 path: "/workflows".into(),
                 auth: RouteAuthMode::Required,
@@ -213,6 +215,7 @@ impl WorkflowsPlugin {
                 response_schema: None,
             },
             PluginRouteSpec {
+                response_mode: Default::default(),
                 method: "POST".into(),
                 path: "/workflows/{id}/run".into(),
                 auth: RouteAuthMode::Required,

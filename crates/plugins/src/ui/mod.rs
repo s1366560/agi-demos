@@ -1,7 +1,10 @@
 //! UI metadata and assembly for active rows.
 mod assembly;
+mod modules;
 use agistack_runtime::{PluginUiCommandSpec, PluginUiSlotSpec, PluginUiViewSpec, SettingsScope};
 pub use assembly::{PluginAssetResponse, PERM_UI_CLIENT_MODULE};
+pub(crate) use modules::ClientAssetIndex;
+pub use modules::ClientModules;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -21,6 +24,10 @@ pub struct UiAssemblyView {
 pub struct UiAssemblySlot {
     pub plugin_id: String,
     pub slot: PluginUiSlotSpec,
+    #[serde(default)]
+    pub module_url: Option<String>,
+    #[serde(default)]
+    pub asset_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

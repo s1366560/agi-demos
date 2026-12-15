@@ -3,4 +3,4 @@ import type { PluginUiCommandSpec } from "./PluginUiCommandSpec";
 import type { PluginUiSlotSpec } from "./PluginUiSlotSpec";
 import type { PluginUiViewSpec } from "./PluginUiViewSpec";
 
-export type PluginUiSpec = { views: Array<PluginUiViewSpec>, slots: Array<PluginUiSlotSpec>, settings_view: PluginUiViewSpec | null, commands: Array<PluginUiCommandSpec>, };
+export type PluginUiSpec = { views: Array<PluginUiViewSpec>, slots: Array<PluginUiSlotSpec>, settings_view: PluginUiViewSpec | null, commands: Array<PluginUiCommandSpec>, external_imports: Array<string>, };

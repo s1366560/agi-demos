@@ -1,169 +1,47 @@
-import type React from 'react';
-
-import {
-  hostApiClient,
-  pluginAssetUrl,
-  pluginFetch,
-  pluginRouteUrl,
-  pluginWsUrl,
-  subscribeHostEvents,
-} from '@/services/hostApiClient';
-import { validateEventTopicPattern } from '@/services/hostEventStream';
-
-import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
+import type {
+  ClientPluginProviderEntry, ClientPluginViewComponent, HeaderActionComponent, PluginSettingsActionComponent,
+  PluginSettingsViewComponent, PluginUiSdk, RightbarTabRegistration, SidebarWidgetEntry,
+} from '@agistack/plugin-ui-sdk';
+import { createUiServices } from '@/plugins/packages/uiServices';
+import { pluginRouteStream } from '@/services/pluginRouteStream';
+import { subscribePluginEvents, validateEventTopicPattern } from '@/services/hostEventStream';
+import { hostApiClient, pluginAssetUrl, pluginFetch, pluginRouteUrl, pluginWsUrl, subscribeHostEvents } from '@/services/hostApiClient';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
-import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
 
-/**
- * Strictly scoped Host SDK passed into every frontend plugin view (both
- * `client_module` React views and `sandbox_iframe` postMessage bridges).
- *
- * Plugins NEVER access raw Host credentials or call arbitrary unowned endpoints;
- * all HTTP traffic is strictly scoped to `/api/v1/p/{pluginId}/*`, all settings
- * are scoped to `/api/v1/plugins/{pluginId}/config`, and cross-plugin IPC flows
- * strictly through the Host Event Bus.
- */
-export interface PluginUiSdk {
-  readonly pluginId: string;
-  readonly routes: {
-    url: (relativePath: string) => string;
-    wsUrl?: (relativePath: string) => string;
-    fetch: <T = unknown>(relativePath: string, init?: RequestInit) => Promise<T>;
-  };
-  readonly assets: {
-    url: (assetPath: string) => string;
-  };
-  readonly events: {
-    publish: (topic: string, payload: Record<string, unknown>) => Promise<{ delivered: number }>;
-    subscribe: (topic: string, listener: (event: EventStreamFrameDto) => void) => () => void;
-  };
-  readonly settings: {
-    get: () => Promise<Record<string, unknown>>;
-    update: (config: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  };
-  readonly ui: {
-    navigate: (viewId: string) => void;
-    notify: (message: string) => void;
-  };
-  readonly auth: {
-    getPrincipal: () => PrincipalDto | null;
-  };
+export type * from '@agistack/plugin-ui-sdk';
+
+const lifetimes = new WeakMap<PluginUiSdk, AbortController>();
+
+/** The shell owns the lifetime of all subscriptions and streams it issued. */
+export function disposePluginUiSdk(sdk: PluginUiSdk) {
+  lifetimes.get(sdk)?.abort();
+  lifetimes.delete(sdk);
 }
-
-/**
- * Generic low-frequency runtime status bridge passed by the Host shell to active
- * `ClientPluginProvider` components. Contains zero business-domain concepts.
- */
-export interface HostRuntimeBridgeApi {
-  readonly isViewActive?: () => boolean;
-  readonly onMenuCommand?: (callback: (command: string) => void) => () => void;
-  readonly setConnectionStatus: (connected: boolean) => void;
-  readonly setRuntimeError: (error: string | null) => void;
-  readonly setActiveScopeKey: (scopeKey: string | null) => void;
-  readonly notify: (message: string) => void;
-  readonly navigate: (viewId: string) => void;
-}
-
-export interface ClientPluginProviderProps {
-  readonly sdk: PluginUiSdk;
-  readonly hostRuntime: HostRuntimeBridgeApi;
-  readonly children: React.ReactNode;
-}
-
-export interface ClientPluginProviderEntry {
-  readonly pluginId: string;
-  readonly order: number;
-  readonly provider: React.ComponentType<ClientPluginProviderProps>;
-}
-
-/**
- * Pure Host UI chrome context passed into assembled plugin views, sidebar
- * widgets, and rightbar tabs. Contains strictly Host platform actions and
- * zero business-plugin domain callbacks.
- */
-export interface HostViewContext {
-  principal: PrincipalDto | null;
-  sidebarOpen: boolean;
-  rightbarOpen: boolean;
-  onToggleSidebar: () => void;
-  onToggleRightbar: () => void;
-  onOpenFile: (path: string, line?: number) => void;
-  onOpenChanges: (path?: string) => void;
-  onOpenSettings: (category?: string, target?: PluginSettingsTarget) => void;
-  onOpenCommandPalette: () => void;
-  onCloseView?: () => void;
-  onNavigateView: (viewId: string) => void;
-  onNotify: (message: string) => void;
-  onAssemblyChanged: () => Promise<void>;
-}
-
-export interface RightbarTabRegistration {
-  pluginId: string;
-  kind: string;
-  titleKey: string;
-  descriptionKey?: string;
-  icon: string;
-  order: number;
-  multiple?: boolean;
-  component: React.ComponentType<{
-    sdk: PluginUiSdk;
-    host: HostViewContext;
-    params?: Record<string, unknown>;
-    revision: number;
-  }>;
-}
-
-export interface ClientPluginViewProps {
-  sdk: PluginUiSdk;
-  host: HostViewContext;
-}
-
-export type ClientPluginViewComponent = React.ComponentType<ClientPluginViewProps>;
-
-export interface SidebarWidgetEntry {
-  pluginId: string;
-  id: string;
-  order: number;
-  component: ClientPluginViewComponent;
-}
-
-export interface PluginSettingsActionProps {
-  sdk: PluginUiSdk;
-  value: Record<string, unknown>;
-}
-
-export type PluginSettingsActionComponent = React.ComponentType<PluginSettingsActionProps>;
-
-/** A transient, untrusted navigation hint delivered only to the named settings view. */
-export interface PluginSettingsTarget {
-  viewId: string;
-  tab: string;
-  params?: Readonly<Record<string, string>>;
-}
-
-export interface PluginSettingsViewProps {
-  initialTarget?: PluginSettingsTarget;
-  onClose?: () => void;
-  registerCloseGuard?: (guard: () => boolean) => () => void;
-  sdk: PluginUiSdk;
-  section: UiAssemblySettingsSectionDto;
-  onSave: (pluginId: string, nextValue: Record<string, unknown>) => Promise<void>;
-  onRefreshAssembly: () => Promise<void>;
-}
-
-type HeaderActionComponent = React.ComponentType<{ sdk: PluginUiSdk; open: () => void }>;
-
-export type PluginSettingsViewComponent = React.ComponentType<PluginSettingsViewProps>;
 
 export function createPluginUiSdk(
   pluginId: string,
   opts: {
     getPrincipal: () => PrincipalDto | null;
+    getActivePlugins?: () => readonly string[];
     navigate: (viewId: string) => void;
     notify: (message: string) => void;
     onSettingsUpdated?: () => void;
   },
 ): PluginUiSdk {
+  const lifetime = new AbortController();
+  const bind = (signal?: AbortSignal | null) =>
+    signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
+  const track = (dispose: () => void) => {
+    let closed = false;
+    const stop = () => {
+      if (closed) return;
+      closed = true;
+      lifetime.signal.removeEventListener('abort', stop);
+      dispose();
+    };
+    lifetime.signal.addEventListener('abort', stop, { once: true });
+    return stop;
+  };
   let revision: number | undefined;
   const owner = () => {
     const principal = opts.getPrincipal();
@@ -171,21 +49,25 @@ export function createPluginUiSdk(
   };
   let settingsOwner: string | undefined;
   const checkOwner = (expected: string) => {
+    lifetime.signal.throwIfAborted();
     if (owner() !== expected) throw new Error('Settings account changed');
   };
-  return {
-    pluginId,
+  const { scope, commands, ui } = createUiServices(pluginId, opts, lifetime.signal);
+  const sdk: PluginUiSdk = {
+    pluginId, scope, commands,
     routes: {
+      stream: (path, body, options) => pluginRouteStream(pluginId, path, body, bind(options?.signal)),
       url: (relativePath) => pluginRouteUrl(pluginId, relativePath),
       wsUrl: (relativePath) => pluginWsUrl(pluginId, relativePath),
       fetch: <T = unknown>(relativePath: string, init?: RequestInit) =>
-        pluginFetch<T>(pluginId, relativePath, init),
+        pluginFetch<T>(pluginId, relativePath, { ...init, signal: bind(init?.signal) }),
     },
     assets: {
       url: (assetPath) => pluginAssetUrl(pluginId, assetPath),
     },
     events: {
       publish: async (topic, payload) => {
+        lifetime.signal.throwIfAborted();
         const validTopic = validateEventTopicPattern(topic);
         if (validTopic.includes('*')) {
           throw new Error(`Wildcard topic is not allowed for events.publish: '${topic}'`);
@@ -195,19 +77,24 @@ export function createPluginUiSdk(
       },
       subscribe: (topic, listener) => {
         const validTopic = validateEventTopicPattern(topic);
+        if (lifetime.signal.aborted) return () => {};
         const principal = opts.getPrincipal();
-        if (
-          principal !== null &&
-          !principal.permissions.includes('*') &&
-          !principal.permissions.includes('host:events:inspect')
-        ) {
+        const perms = principal?.permissions ?? [];
+        if (perms.includes('host:events:inspect') || perms.includes('*')) {
+          return track(subscribeHostEvents([validTopic], listener));
+        }
+        if (!principal || !perms.includes(`${pluginId}:read`) || validTopic.startsWith('wire.')) {
           return () => {};
         }
-        return subscribeHostEvents([validTopic], listener);
+        const account = owner();
+        return track(subscribePluginEvents(pluginId, validTopic, (frame) => {
+          if (owner() === account && frame.tenant_id === principal.tenant_id) listener(frame);
+        }));
       },
     },
     settings: {
       get: async () => {
+        lifetime.signal.throwIfAborted();
         const principal = owner();
         const snapshot = await hostApiClient.getPluginConfigVersioned(pluginId);
         checkOwner(principal);
@@ -216,6 +103,7 @@ export function createPluginUiSdk(
         return snapshot.config;
       },
       update: async (config) => {
+        lifetime.signal.throwIfAborted();
         const principal = settingsOwner ?? owner();
         const expected = revision ?? (await hostApiClient.getPluginConfigVersioned(pluginId)).revision;
         checkOwner(principal);
@@ -228,13 +116,16 @@ export function createPluginUiSdk(
       },
     },
     ui: {
+      ...ui,
       navigate: opts.navigate,
       notify: opts.notify,
     },
     auth: {
-      getPrincipal: opts.getPrincipal,
+      getPrincipal: () => lifetime.signal.aborted ? null : opts.getPrincipal(),
     },
   };
+  lifetimes.set(sdk, lifetime);
+  return sdk;
 }
 
 /**

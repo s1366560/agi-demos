@@ -1,0 +1,267 @@
+//! A user subscription is bound to a single activation, exact tenant and
+//! declared publisher. Session checks run outside the publishing task.
+
+use std::{collections::BTreeSet, convert::Infallible, sync::Arc, time::Duration};
+
+use agistack_runtime::{
+    redact_event_payload, topic_matches, EffectStack, EventEnvelope, EventPublishSpec,
+    PrincipalContext,
+};
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{
+        sse::{Event, Sse},
+        IntoResponse, Response,
+    },
+};
+use futures::{stream, StreamExt};
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+use crate::{
+    contracts_host::EventStreamFrameDto,
+    routes_events_sse::{parse_query_topic_patterns, EventsStreamQuery},
+    ApiState, WsAuthOutcome,
+};
+
+struct Subscription {
+    state: ApiState,
+    caller: PrincipalContext,
+    plugin: String,
+    generation: u64,
+    rx: mpsc::Receiver<EventEnvelope>,
+    effects: EffectStack,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.effects.dispose_sync();
+    }
+}
+
+impl Subscription {
+    fn active(&mut self) -> bool {
+        if self
+            .state
+            .kernel
+            .context()
+            .plugin_registry()
+            .active_generation(&self.plugin)
+            != Some(self.generation)
+        {
+            return false;
+        }
+        let p = &mut self.caller;
+        if p.auth_method == "jwt"
+            && self
+                .state
+                .identity
+                .get_membership_role(&p.tenant_id, &p.user_id)
+                .ok()
+                .flatten()
+                .map(|role| role.as_str())
+                != Some(&p.role)
+        {
+            return false;
+        }
+        let perms = self.state.kernel.permissions();
+        p.permissions = perms.effective_permissions_for_role(&p.role);
+        p.has_permission(&format!("{}:read", self.plugin))
+    }
+
+    fn can_publish(&self, topic: &str) -> bool {
+        self.state
+            .kernel
+            .permissions()
+            .check_plugin_capability(
+                &self.plugin,
+                &self.caller.tenant_id,
+                &format!("event:publish:{topic}"),
+            )
+            .is_ok()
+    }
+
+    async fn sessions_allowed(&self, payload: &Value) -> bool {
+        let mut ids = BTreeSet::new();
+        if !collect_sessions(payload, &mut ids, 0) {
+            return false;
+        }
+        for id in ids {
+            if !self.caller.has_permission("agistack.agent-runtime:read")
+                || crate::ws::validate_ws_session_id(id).is_err()
+            {
+                return false;
+            }
+            let request = EventEnvelope::new(
+                "agent.command.authorize",
+                "host.client-sse",
+                &self.caller,
+                json!({"session_id":id,"create_if_missing":false}),
+            );
+            let result = self
+                .state
+                .kernel
+                .events()
+                .request_to("agistack.agent-runtime", request)
+                .await;
+            if !result.is_ok_and(|reply| {
+                reply["session_id"] == id && reply["tenant_id"] == self.caller.tenant_id
+            }) {
+                return false;
+            }
+        }
+        true
+    }
+
+    async fn next(mut self) -> Option<(Result<Event, Infallible>, Self)> {
+        while self.active() {
+            let event = match tokio::time::timeout(Duration::from_secs(15), self.rx.recv()).await {
+                Ok(Some(event)) => event,
+                Ok(None) => return None,
+                Err(_) => return Some((Ok(Event::default().comment("keepalive")), self)),
+            };
+            if !self.sessions_allowed(&event.payload).await {
+                continue;
+            }
+            // Both the publishing grant and caller may have changed while queued.
+            if !self.active() || !self.can_publish(&event.topic) {
+                return None;
+            }
+            let frame = EventStreamFrameDto {
+                seq: event.seq,
+                event_id: event.event_id,
+                topic: event.topic,
+                source_plugin: event.source_plugin,
+                tenant_id: event.tenant_id,
+                trace_id: event.trace_id,
+                timestamp_ms: event.timestamp_ms,
+                payload: redact_event_payload(&event.payload),
+            };
+            return Some((
+                Ok(Event::default()
+                    .id(frame.seq.to_string())
+                    .json_data(frame)
+                    .ok()?),
+                self,
+            ));
+        }
+        None
+    }
+}
+
+fn collect_sessions<'a>(v: &'a Value, ids: &mut BTreeSet<&'a str>, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    match v {
+        Value::Object(map) => map.iter().all(|(key, v)| {
+            if key == "session_id" || key.ends_with("_session_id") || key == "sessionId" {
+                let Some(id) = v.as_str() else {
+                    return false;
+                };
+                ids.insert(id);
+                ids.len() <= 16
+            } else {
+                collect_sessions(v, ids, depth + 1)
+            }
+        }),
+        Value::Array(values) => values.iter().all(|v| collect_sessions(v, ids, depth + 1)),
+        _ => true,
+    }
+}
+
+fn visible(specs: &[EventPublishSpec], topic: &str) -> bool {
+    if topic.starts_with("wire.") {
+        return false;
+    }
+    let mut matched = specs
+        .iter()
+        .filter(|s| topic_matches(&s.topic, topic))
+        .peekable();
+    matched.peek().is_some() && matched.all(|s| s.client_visible)
+}
+
+pub(crate) async fn stream(
+    State(state): State<ApiState>,
+    Path(plugin): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<EventsStreamQuery>,
+) -> Result<Response, StatusCode> {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let caller = match state.resolve_ws_principal(
+        header("authorization"),
+        header("x-agistack-ipc-secret"),
+        header("x-api-key"),
+        query.ticket.as_deref(),
+        &format!("/api/v1/p/{plugin}/events/stream"),
+    ) {
+        WsAuthOutcome::Authenticated(p)
+            if p.auth_method != "none" && p.tenant_id != "*" && !p.tenant_id.is_empty() =>
+        {
+            p
+        }
+        _ => return Err(StatusCode::UNAUTHORIZED),
+    };
+    let patterns = parse_query_topic_patterns(query.topics.as_deref(), query.topic.as_deref())
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let generation = state
+        .kernel
+        .context()
+        .plugin_registry()
+        .active_generation(&plugin)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let specs = state
+        .kernel
+        .active_manifest(&plugin)
+        .ok_or(StatusCode::NOT_FOUND)?
+        .events
+        .publishes;
+    let (tx, rx) = mpsc::channel(256);
+    let mut sub = Subscription {
+        state,
+        caller,
+        plugin,
+        generation,
+        rx,
+        effects: EffectStack::new(),
+    };
+    if !sub.active()
+        || !patterns.iter().all(|pattern| {
+            !pattern.starts_with("wire.")
+                && specs.iter().any(|s| {
+                    if topic_matches(pattern, &s.topic) {
+                        visible(&specs, &s.topic) && sub.can_publish(&s.topic)
+                    } else {
+                        topic_matches(&s.topic, pattern)
+                            && visible(&specs, pattern)
+                            && sub.can_publish(pattern)
+                    }
+                })
+        })
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let kernel = &sub.state.kernel;
+    kernel.events().subscribe_local_publisher(
+        kernel.scope(),
+        sub.plugin.clone(),
+        sub.caller.tenant_id.clone(),
+        Arc::new(move |event| {
+            if visible(&specs, &event.topic)
+                && patterns.iter().any(|p| topic_matches(p, &event.topic))
+            {
+                let _ = tx.try_send(event);
+            }
+            Box::pin(async {})
+        }),
+        &sub.effects,
+    );
+    let connected = stream::once(async { Ok(Event::default().comment("connected")) });
+    let stream = connected.chain(stream::unfold(sub, Subscription::next));
+    Ok((
+        [("cache-control", "no-store"), ("x-accel-buffering", "no")],
+        Sse::new(stream),
+    )
+        .into_response())
+}

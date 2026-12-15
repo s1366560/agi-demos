@@ -34,3 +34,7 @@ See [the harness tests](tests/harness.test.ts) for host requests, interceptors
 and storage. Run `pnpm --filter @agistack/plugin-testkit test` from the repository
 root. Run `make test-quickjs` to build the [SDK example](../plugin-sdk/example)
 and exercise it through the Rust host and QuickJS sandbox.
+
+## UI tests
+
+Import `createTestUiSdk` from `@agistack/plugin-testkit/ui`. Pass the plugin ID and optional `scope`, route `fetch`, `commands` and `ui` overrides. Wrap the component in the SDK's `PluginSdkProvider` or pass `sdk` explicitly. The harness exposes `setScope`, `emit` and the current subscribed `topics`. Unconfigured network capabilities fail locally.

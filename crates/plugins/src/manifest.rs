@@ -250,6 +250,10 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
             renderer: PluginUiRenderer::Declarative,
             action_view: slot.action_tab,
             action_event: None,
+            scope: Default::default(),
+            entry: None,
+            export_name: None,
+            match_key: None,
         });
     }
 
@@ -302,6 +306,7 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
             intercepts,
         },
         routes: Vec::new(),
+        projections: Vec::new(),
         settings: PluginSettingsSpec {
             scope: agistack_runtime::SettingsScope::Tenant,
             category: None,
@@ -313,6 +318,7 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
         ui: PluginUiSpec {
             views: Vec::new(),
             slots: ui_slots,
+            external_imports: Vec::new(),
             settings_view: None,
             commands: Vec::new(),
         },
@@ -628,6 +634,11 @@ pub fn verify_package_entries(
             }
         }
     }
+    for slot in &manifest.ui.slots {
+        if let Some(entry) = &slot.entry {
+            check_file(entry, "ui.slots[].entry")?;
+        }
+    }
     if let Some(sv) = &manifest.ui.settings_view {
         if sv.renderer == PluginUiRenderer::SandboxIframe {
             let entry = sv
@@ -719,6 +730,10 @@ fn guess_mime(path: &Path) -> &'static str {
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("webp") => "image/webp",
+        Some("map") => "application/json; charset=utf-8",
         Some("wasm") => "application/wasm",
         _ => "application/octet-stream",
     }

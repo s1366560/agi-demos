@@ -209,6 +209,24 @@ impl Guest {
         decoded
     }
 
+    /// Folds are pure. A fresh store has no previous principal, settings,
+    /// mutable guest state or caller capable of making host imports.
+    pub(super) async fn fold(
+        code: &WasmModuleHost,
+        input: &abi::ProjectionFoldInput,
+    ) -> Result<Value> {
+        let mut guest = Self::start(code, json!({})).await?;
+        let (ptr, len) = guest.write(encode(input)?).await?;
+        let result = guest
+            .invoke
+            .call_async(&mut guest.store, (4, ptr, len))
+            .await?;
+        guest
+            .read::<std::result::Result<Value, abi::PluginError>>(result, Some((ptr, len)))
+            .await?
+            .map_err(|_| Error::msg("guest fold failed"))
+    }
+
     pub(super) async fn invoke<T: Serialize + Sync, R: DeserializeOwned>(
         &mut self,
         host: &ScopedHostApi,

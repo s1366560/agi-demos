@@ -3,4 +3,4 @@ import type { TeamTaskDto } from "./TeamTaskDto";
 import type { TokenUsageDto } from "./TokenUsageDto";
 import type { ToolCardDto } from "./ToolCardDto";
 
-export type SessionSnapshotDto = { session_id: string, event_count: number, active_surface_count: number, current_turn: number, total_usage: TokenUsageDto, tool_cards: Array<ToolCardDto>, team_tasks: Array<TeamTaskDto>, pending_inbox_next_turn: number, pending_inbox_next_step: number, pending_hitl_calls: Array<string>, last_turn_end_reason: string | null, };
+export type SessionSnapshotDto = { plugin_projections: Record<string, unknown>, session_id: string, event_count: number, active_surface_count: number, current_turn: number, total_usage: TokenUsageDto, tool_cards: Array<ToolCardDto>, team_tasks: Array<TeamTaskDto>, pending_inbox_next_turn: number, pending_inbox_next_step: number, pending_hitl_calls: Array<string>, last_turn_end_reason: string | null, };

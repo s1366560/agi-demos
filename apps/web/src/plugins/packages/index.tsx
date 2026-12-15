@@ -1,3 +1,5 @@
+import { PlanProvider } from '@agistack/plan-todo-ui/provider';
+import { DeliverablesProvider } from '@agistack/deliverables-ui/provider';
 import React, { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -6,7 +8,6 @@ import {
   type ClientPluginViewProps,
   type PluginSettingsActionProps,
 } from '@/host/PluginUiSdk';
-import { useRightbarStore } from '@/host/rightbar/dockStore';
 import {
   AgentRuntimeProvider,
   useAgentRuntime,
@@ -24,7 +25,7 @@ const LazyChatWorkbench = React.lazy(() =>
   import('@/components/ChatWorkbench').then((mod) => ({ default: mod.ChatWorkbench })),
 );
 const LazyChangesDeliverablesPanel = React.lazy(() =>
-  import('@/components/ChangesDeliverablesPanel').then((mod) => ({
+  import('@agistack/deliverables-ui').then((mod) => ({
     default: mod.ChangesDeliverablesPanel,
   })),
 );
@@ -46,7 +47,7 @@ const LazyMcpSettingsPanel = React.lazy(() =>
   import('@/components/McpSettingsPanel').then((mod) => ({ default: mod.McpSettingsPanel })),
 );
 const LazyObservabilityPanel = React.lazy(() =>
-  import('@/components/ObservabilityPanel').then((mod) => ({
+  import('@agistack/observability-ui').then((mod) => ({
     default: mod.ObservabilityPanel,
   })),
 );
@@ -61,7 +62,7 @@ const LazyFilesExplorerTab = React.lazy(() =>
   })),
 );
 const LazyChangesReviewTab = React.lazy(() =>
-  import('@/components/rightbar/ChangesReviewTab').then((mod) => ({
+  import('@agistack/deliverables-ui').then((mod) => ({
     default: mod.ChangesReviewTab,
   })),
 );
@@ -71,7 +72,7 @@ const LazyTerminalDockTab = React.lazy(() =>
   })),
 );
 const LazyPlanPreviewTab = React.lazy(() =>
-  import('@/components/rightbar/PlanPreviewTab').then((mod) => ({
+  import('@agistack/plan-todo-ui').then((mod) => ({
     default: mod.PlanPreviewTab,
   })),
 );
@@ -102,10 +103,6 @@ function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React.JSX.El
       onChangePermissionPreset={(preset) =>
         void agentRuntime.handleChangePermissionPreset(preset)
       }
-      onChangeExecutionMode={(mode) => void agentRuntime.handleChangeExecutionMode(mode)}
-      onApprovePlan={(approve, feedback) =>
-        void agentRuntime.handleApprovePlan(approve, feedback)
-      }
       onSelectSession={(sid) => void agentRuntime.selectAndHydrate(sid)}
       onReloadWorkspace={workspace?.reload}
       onOpenCommandPalette={host.onOpenCommandPalette}
@@ -119,28 +116,11 @@ function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React.JSX.El
       } : undefined)}
       onOpenFile={host.onOpenFile}
       onOpenChanges={host.onOpenChanges}
-      onOpenPlanSidebar={() => {
-        const sid = useSessionStore.getState().activeSessionId ?? 'default';
-        useRightbarStore.getState().openTab(sid, {
-          id: 'tab:plan',
-          kind: 'plan',
-          title: 'Plan',
-          closable: true,
-        });
-      }}
       sidebarOpen={host.sidebarOpen}
       onToggleSidebar={host.onToggleSidebar}
       rightbarOpen={host.rightbarOpen}
       onToggleRightbar={host.onToggleRightbar}
     />
-  );
-}
-
-function DeliverablesChangesPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
-  return (
-    <div className="workspace-body">
-      <LazyChangesDeliverablesPanel sdk={sdk} />
-    </div>
   );
 }
 
@@ -183,14 +163,6 @@ function McpServersPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element
   return (
     <div className="workspace-body">
       <LazyMcpSettingsPanel sdk={sdk} />
-    </div>
-  );
-}
-
-function ObservabilityPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
-  return (
-    <div className="workspace-body">
-      <LazyObservabilityPanel sdk={sdk} />
     </div>
   );
 }
@@ -285,13 +257,23 @@ export function registerPackagedClientPlugins(): void {
     provider: WorkflowProvider,
   });
   clientPluginRegistry.registerProvider({
+    pluginId: 'agistack.plan-todo',
+    order: 9,
+    provider: PlanProvider,
+  });
+  clientPluginRegistry.registerProvider({
+    pluginId: 'agistack.deliverables',
+    order: 9,
+    provider: DeliverablesProvider,
+  });
+  clientPluginRegistry.registerProvider({
     pluginId: 'agistack.agent-runtime',
     order: 10,
     provider: AgentRuntimeProvider,
   });
 
   clientPluginRegistry.registerView('agistack.agent-runtime:chat', AgentChatPluginView);
-  clientPluginRegistry.registerView('agistack.deliverables:changes', DeliverablesChangesPluginView);
+  clientPluginRegistry.registerView('agistack.deliverables:changes', LazyChangesDeliverablesPanel);
   clientPluginRegistry.registerView(
     'agistack.dev-workspace:terminal',
     DevWorkspaceTerminalPluginView,
@@ -305,7 +287,7 @@ export function registerPackagedClientPlugins(): void {
   clientPluginRegistry.registerView('agistack.mcp:mcp', McpServersPluginView);
   clientPluginRegistry.registerView(
     'agistack.observability:observability',
-    ObservabilityPluginView,
+    LazyObservabilityPanel,
   );
 
   clientPluginRegistry.registerSidebarWidget({
@@ -332,9 +314,7 @@ export function registerPackagedClientPlugins(): void {
     titleKey: 'rightbar.tab.changes',
     icon: 'changes',
     order: 20,
-    component: ({ sdk, host, params, revision }) => (
-      <LazyChangesReviewTab sdk={sdk} host={host} params={params} revision={revision} />
-    ),
+    component: LazyChangesReviewTab,
   });
 
   clientPluginRegistry.registerRightbarTab({
@@ -353,7 +333,7 @@ export function registerPackagedClientPlugins(): void {
     titleKey: 'rightbar.tab.plan',
     icon: 'plan',
     order: 40,
-    component: ({ host }) => <LazyPlanPreviewTab host={host} />,
+    component: LazyPlanPreviewTab,
   });
 
   clientPluginRegistry.registerSettingsView(

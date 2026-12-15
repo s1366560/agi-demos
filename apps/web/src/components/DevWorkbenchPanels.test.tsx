@@ -4,7 +4,7 @@ import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ChangesDeliverablesPanel } from '@/components/ChangesDeliverablesPanel';
+import { ChangesDeliverablesPanel, DeliverablesProvider } from '@agistack/deliverables-ui';
 import { TerminalWorkspacesPanel } from '@/components/TerminalWorkspacesPanel';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 
@@ -77,7 +77,10 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
       return jsonRes({}, 404);
     }) as unknown as typeof fetch;
 
-    render(<ChangesDeliverablesPanel />);
+    const sdk = createPluginUiSdk('agistack.deliverables', {
+      getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn(),
+    });
+    render(<DeliverablesProvider sdk={sdk}><ChangesDeliverablesPanel sdk={sdk} /></DeliverablesProvider>);
 
     const second = await screen.findByRole('button', { name: /b\/src\/lib.rs/ });
     expect(screen.getByText('+from project A')).toBeInTheDocument();

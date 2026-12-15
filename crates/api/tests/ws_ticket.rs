@@ -45,6 +45,7 @@ impl DemoWsPlugin {
             default_roles: vec!["owner".into(), "admin".into(), "member".into()],
         });
         m.routes.push(PluginRouteSpec {
+            response_mode: Default::default(),
             method: "GET".into(),
             path: "/ping".into(),
             auth: RouteAuthMode::Required,
@@ -54,6 +55,7 @@ impl DemoWsPlugin {
             response_schema: None,
         });
         m.routes.push(PluginRouteSpec {
+            response_mode: Default::default(),
             method: "GET".into(),
             path: "/opt-echo".into(),
             auth: RouteAuthMode::Optional,

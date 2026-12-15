@@ -28,6 +28,7 @@ use super::agent_runtime_auth::{
 impl AgentRuntimePlugin {
     pub(super) fn register_event_handlers(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         self.register_targets(host)?;
+        self.register_plugin_event(host)?;
         let register = |topic: &str, next| self.operations.register_event(host, topic, next);
         {
             let h = Arc::clone(&self.harness);

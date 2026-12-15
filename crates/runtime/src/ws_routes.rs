@@ -213,6 +213,7 @@ impl ScopedWsPort for HostWsRouteRegistry {
         let segments = parse_template(&rel)?;
 
         let info = RegisteredRouteInfo {
+            response_mode: crate::RouteResponseMode::DuplexWs,
             plugin_id: plugin_id.to_string(),
             method: "WS".to_string(),
             relative_path: rel.clone(),

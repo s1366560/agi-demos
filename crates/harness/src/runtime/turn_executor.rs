@@ -758,23 +758,23 @@ impl HarnessRuntime {
             .expected_tenant
             .map(normalize_tenant_id)
             .or_else(|| ctx.broadcast_tenant.map(normalize_tenant_id));
-        if ctx.already_broadcasted < events.len() {
-            for ev in &events[ctx.already_broadcasted..] {
-                let _ = self.events_tx.send(HarnessEvent::SessionEvent {
-                    session_id: ctx.session_id.to_string(),
-                    tenant_id: stamped_tenant.clone(),
-                    event: ev.clone(),
-                });
-            }
+        for ev in events.iter().skip(ctx.already_broadcasted) {
+            self.broadcast_event(HarnessEvent::SessionEvent {
+                session_id: ctx.session_id.to_string(),
+                tenant_id: stamped_tenant.clone(),
+                event: ev.clone(),
+            });
         }
         let (snap_res, cp_opt) = {
-            let mut reg = slot.projections.lock().await;
+            let mut reg =
+                super::plugin_projections::registry(&slot.projections, self.event_bus.as_ref())
+                    .await;
             let snap = reg.snapshot(session);
-            let cp = if self.projection_checkpoints.is_some() && !events.is_empty() {
-                reg.checkpoint_cached(ctx.session_id)
-            } else {
-                None
-            };
+            let cp = self
+                .projection_checkpoints
+                .as_ref()
+                .filter(|_| !events.is_empty())
+                .and_then(|_| reg.checkpoint_cached(ctx.session_id));
             (snap, cp)
         };
         if let (Some(cp_store), Some(cp)) = (&self.projection_checkpoints, cp_opt) {

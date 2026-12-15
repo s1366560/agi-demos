@@ -470,6 +470,11 @@ session_payloads! {
 "workspace_root_changed" => WorkspaceRootChanged {
     workspace_root: String,
 },
+"plugin_custom" => PluginCustom {
+    plugin_id: String,
+    event_type: String,
+    payload: Value,
+},
 "unknown" => Unknown {
     event_type: String,
     raw: Value,

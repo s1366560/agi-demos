@@ -397,12 +397,12 @@ async fn serve_plugin_asset(
     }
     match state.plugin_manager.read_plugin_asset_with_meta(&id, &path) {
         Ok(asset) if asset.is_granted_client_module_entry => {
-            let rev_matches = query
-                .rev
-                .as_deref()
-                .is_some_and(|r| r == asset.sha256_hex);
+            let rev_matches = query.rev.as_deref().is_some_and(|rev| {
+                rev == asset.sha256_hex || state.plugin_manager.client_modules(&id)
+                    .is_some_and(|modules|modules.revision==rev)
+            });
             let cache_ctrl = if rev_matches {
-                HeaderValue::from_static("public, max-age=31536000, immutable")
+                HeaderValue::from_static("private, max-age=31536000, immutable")
             } else {
                 HeaderValue::from_static("no-store")
             };

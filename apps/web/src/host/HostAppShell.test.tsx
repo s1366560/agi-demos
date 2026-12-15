@@ -250,6 +250,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
         notify: vi.fn(),
       }),
       routes: {
+        stream: vi.fn(),
         url: (p) => `/api/v1/p/demo.declarative${p}`,
         fetch: fetchMock,
       },
