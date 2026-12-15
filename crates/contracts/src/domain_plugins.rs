@@ -1,6 +1,7 @@
 //! Domain plugin DTOs: memory, graph, schedules, MCP, plan/todo, deliverables,
 //! skills/rules/workflows, telemetry, audit, and runtime capabilities.
 
+pub use agistack_observability_contracts::{AuditEntryDto, TelemetrySummaryDto};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -148,65 +149,11 @@ pub struct ConnectExecdRequest {
     pub call_timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
-pub struct ExecutionModeDto {
-    /// `"execute" | "plan"`
-    pub mode: String,
-}
+pub use agistack_plan_todo_contracts::{
+    ApprovePlanRequest, ExecutionModeDto, PlanDocumentDto, TodoItemDto,
+};
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
-pub struct PlanDocumentDto {
-    pub session_id: String,
-    pub version: u32,
-    pub title: String,
-    pub content_markdown: String,
-    /// `"draft" | "pending_approval" | "approved" | "rejected"`
-    pub status: String,
-    #[ts(type = "number")]
-    pub updated_at_ms: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
-pub struct ApprovePlanRequest {
-    #[serde(default = "default_true")]
-    pub approve: bool,
-    #[serde(default)]
-    pub feedback: Option<String>,
-}
-
-impl Default for ApprovePlanRequest {
-    fn default() -> Self {
-        Self {
-            approve: true,
-            feedback: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
-pub struct TodoItemDto {
-    pub id: String,
-    pub content: String,
-    /// `"pending" | "in_progress" | "completed"`
-    pub status: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
-pub struct DeliverableDto {
-    pub id: String,
-    pub session_id: String,
-    pub title: String,
-    pub kind: String,
-    pub content: String,
-    pub path: Option<String>,
-    #[ts(type = "number")]
-    pub created_at_ms: i64,
-}
+pub use agistack_deliverables_contracts::DeliverableDto;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
@@ -300,43 +247,6 @@ pub struct DistillSessionResponse {
     pub rationale: String,
     #[ts(type = "number")]
     pub latency_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
-pub struct TelemetrySummaryDto {
-    pub total_sessions: usize,
-    #[ts(type = "number")]
-    pub total_turns: u64,
-    #[ts(type = "number")]
-    pub prompt_tokens: u64,
-    #[ts(type = "number")]
-    pub completion_tokens: u64,
-    #[ts(type = "number")]
-    pub cached_tokens: u64,
-    #[ts(type = "number")]
-    pub cache_write_tokens: u64,
-    pub kv_cache_hit_rate: f64,
-    pub audit_events_count: usize,
-    pub dynamic_providers: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
-pub struct AuditEntryDto {
-    pub id: String,
-    pub kind: String,
-    pub session_id: Option<String>,
-    pub agent_id: String,
-    pub tool_name: String,
-    pub verdict: String,
-    pub rationale: String,
-    #[ts(type = "number")]
-    pub latency_ms: u64,
-    #[ts(type = "Record<string, unknown>")]
-    pub payload: Value,
-    #[ts(type = "number")]
-    pub created_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -668,8 +668,10 @@ export function extractRustTsExportsFromSource(content) {
       const endBracket = readBalancedRustGroup(prod, i + 1, '[', ']');
       if (endBracket > i) {
         const inner = prod.slice(i + 2, endBracket).trim();
-        if (inner.startsWith('ts(') && inner.endsWith(')')) {
-          pendingTsPayloads.push(inner.slice(3, -1));
+        // Standalone plugin contracts may depend on ts-rs only in dev builds.
+        const attr = /^cfg_attr\s*\(\s*test\s*,\s*(ts\s*\([\s\S]*\))\s*\)$/.exec(inner)?.[1] ?? inner;
+        if (attr.startsWith('ts(') && attr.endsWith(')')) {
+          pendingTsPayloads.push(attr.slice(3, -1));
         }
         i = endBracket + 1;
         continue;

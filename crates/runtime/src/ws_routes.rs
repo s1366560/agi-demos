@@ -5,8 +5,9 @@
 //! manifest route declarations and capability grants, binds automatic teardown
 //! to [`EffectStack`], and exposes bounded [`WsFrame`] streams/sinks.
 
+use crate::registry::Registry;
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::channel::mpsc::{self, Receiver, Sender};
@@ -161,7 +162,8 @@ pub trait ScopedWsPort: Send + Sync {
     fn list_ws_for_plugin(&self, plugin_id: &str) -> Vec<RegisteredRouteInfo>;
 }
 
-struct WsRouteEntry {
+#[derive(Clone)]
+pub(crate) struct WsRouteEntry {
     info: RegisteredRouteInfo,
     segments: Vec<Segment>,
     handler: ScopedWsHandler,
@@ -170,7 +172,7 @@ struct WsRouteEntry {
 /// Default in-memory wasm32-clean [`ScopedWsPort`] bound to plugin [`EffectStack`] lifecycles.
 #[derive(Clone, Default)]
 pub struct HostWsRouteRegistry {
-    entries: Arc<RwLock<Vec<WsRouteEntry>>>,
+    pub(crate) entries: Arc<Registry<Vec<WsRouteEntry>>>,
 }
 
 impl std::fmt::Debug for HostWsRouteRegistry {
@@ -243,7 +245,7 @@ impl ScopedWsPort for HostWsRouteRegistry {
 
         let entries = Arc::clone(&self.entries);
         let pid = plugin_id.to_string();
-        effects.push_sync(move || {
+        effects.push_registration(move || {
             if let Ok(mut guard) = entries.write() {
                 guard.retain(|e| !(e.info.plugin_id == pid && e.info.relative_path == rel));
             }

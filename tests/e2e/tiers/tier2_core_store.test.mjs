@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -163,7 +164,7 @@ test('T2-CORE-03: read_only permission preset allows read while denying write an
   assert.match(extractToolResultText(bashRes), /PERMISSION_READ_ONLY/);
 });
 
-test('T2-CORE-04: Plan Mode denies mutating tools with PLAN_MODE_ACTIVE, allows read & submit_plan, and rejects invalid mode', async (t) => {
+test('T2-CORE-04: Plan Mode denies mutations, allows read and submit_plan, resumes approval and survives restart', async (t) => {
   const { host, mockLlm } = await startDesktopWithMockLlm(t);
   await fsp.writeFile(path.join(host.workspaceDir, 'spec.txt'), 'plan-input\n', 'utf8');
 
@@ -223,6 +224,26 @@ test('T2-CORE-04: Plan Mode denies mutating tools with PLAN_MODE_ACTIVE, allows 
 
   const planDoc = await host.json('GET', `/api/v1/p/agistack.plan-todo/sessions/${sessionId}/plan`);
   assert.equal(planDoc.title, 'Safe Plan');
+  assert.equal(planDoc.status, 'pending_approval');
+  mockLlm.enqueueTurns([{ text: 'Continuing the approved plan' }]);
+  const base = `/api/v1/p/agistack.plan-todo/sessions/${sessionId}`;
+  const approval = await host.json('POST', `${base}/plan/approve`, { json: { approve: true } });
+  assert.equal(approval.plan.status, 'approved');
+  assert.equal(approval.turn.reason, 'completed');
+  const history = await host.json('GET', `/api/v1/p/agistack.agent-runtime/sessions/${sessionId}/events`);
+  assert.match(JSON.stringify(history), /Continuing the approved plan/);
+
+  const cleanup = registerCleanup(t);
+  cleanup.add(() => host.cleanupDirs());
+  await host.stop({ keepDirs: true });
+  const restarted = await startHost({
+    profile: 'desktop', dataDir: host.dataDir, workspaceDir: host.workspaceDir,
+  });
+  cleanup.add(() => restarted.stop({ keepDirs: true }));
+  assert.equal((await restarted.json('GET', `${base}/mode`)).mode, 'execute');
+  const restored = await restarted.json('GET', `${base}/plan`);
+  assert.equal(restored.status, 'approved');
+  assert.equal(restored.content_markdown, planDoc.content_markdown);
 });
 
 test('T2-CORE-05: Mid-stream cancellation aborts turn cleanly and persists interrupted assistant_message with partial text', async (t) => {
@@ -316,6 +337,42 @@ test('T2-CORE-06: WS protocol returns error on malformed JSON & unknown command,
     [],
     `Unsubscribed WS client received unexpected session frames: ${JSON.stringify(leaked)}`,
   );
+});
+
+test('T2-CORE-07: a deliverables revert requires the exact reviewed workspace and file version', async (t) => {
+  const cleanup = registerCleanup(t);
+  const dirs = await createEphemeralDirs('agistack-file-review-');
+  cleanup.add(() => dirs.cleanup());
+  const file = path.join(dirs.workspaceDir, 'review.txt');
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'core.hooksPath=/dev/null',
+    ...args,
+  ], { cwd: dirs.workspaceDir, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  git('init', '-q');
+  await fsp.writeFile(file, 'base');
+  git('add', 'review.txt');
+  git('commit', '-qm', 'test: create review fixture');
+  await fsp.writeFile(file, 'edit');
+  const host = await startHost({ profile: 'desktop', dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir });
+  cleanup.add(() => host.stop({ keepDirs: true }));
+
+  const routes = '/api/v1/p/agistack.deliverables';
+  const review = async () => {
+    const entries = await host.json('GET', routes + '/changes');
+    const item = entries.find(entry => entry.path === 'review.txt');
+    assert.ok(item?.revision && item.file_version, 'expected a versioned review');
+    return { path: item.path, revision: item.revision, file_version: item.file_version, folder_root: item.folder_root };
+  };
+  const revert = (json) => host.request('POST', routes + '/revert', { json });
+  const initial = await review();
+  assert.equal((await revert({ ...initial, file_version: undefined })).status, 409);
+  await fsp.writeFile(file, 'next');
+  assert.equal((await revert(initial)).status, 409);
+  assert.equal(await fsp.readFile(file, 'utf8'), 'next');
+  const current = await review();
+  assert.notEqual(current.file_version, initial.file_version);
+  assert.equal((await revert(current)).status, 200);
+  assert.equal(await fsp.readFile(file, 'utf8'), 'base');
 });
 
 test('T2-STORE-01: FTS5 search escapes special characters without SQL syntax errors', async (t) => {

@@ -11,11 +11,11 @@ use crate::archive::extract_archive_safe;
 use crate::builtin_catalog::find_curated_plugin;
 use crate::diagnostics::{check_dir_writable, IndexHealthCheck, PluginDiagnosticsReport};
 use crate::fiber_bridge::PluginInspectResult;
-use crate::log_store::{PluginLogEntry, PluginLogQuery};
-use crate::manager::PluginManager;
-use crate::manager_install::{
+use crate::lifecycle::install::{
     read_local_archive_bounded, resolve_local_source, LocalPluginSource, TempDirCleanup,
 };
+use crate::log_store::{PluginLogEntry, PluginLogQuery};
+use crate::manager::PluginManager;
 use crate::manifest::{
     current_host_platform, load_package_manifest, parse_manifest_value, verify_package_entries,
     CompatibilityExemption, AGISTACK_PLUGIN_API_VERSION,
@@ -33,17 +33,10 @@ impl PluginManager {
         }
 
         // 1. Check installed disk package by ID.
-        if let Some(pkg) = self
-            .packages
-            .read()
-            .ok()
-            .and_then(|g| g.get(trimmed).cloned())
-        {
+        if let Some(pkg) = self.disk_package_for(trimmed) {
             let mut entry_check = verify_package_entries(&pkg.dir, &pkg.manifest);
             if entry_check.is_ok() {
-                entry_check = self
-                    .validate_package_js_syntax(&pkg.dir, &pkg.manifest)
-                    .await;
+                entry_check = self.validate_package_runtime(&pkg.dir, &pkg.manifest).await;
             }
             return Ok(self.inspect_from_manifest(
                 &pkg.manifest,
@@ -55,11 +48,12 @@ impl PluginManager {
         }
 
         // 2. Check packaged native_module factory by ID.
+        let source_id = self.instance_package(trimmed);
         if let Some(factory) = self
             .native_factories
             .read()
             .ok()
-            .and_then(|g| g.get(trimmed).cloned())
+            .and_then(|g| g.get(source_id.as_deref().unwrap_or(trimmed)).cloned())
         {
             let manifest = factory.manifest();
             return Ok(self.inspect_from_manifest(
@@ -78,9 +72,7 @@ impl PluginManager {
                     let manifest = load_package_manifest(&local_path)?;
                     let mut entry_check = verify_package_entries(&local_path, &manifest);
                     if entry_check.is_ok() {
-                        entry_check = self
-                            .validate_package_js_syntax(&local_path, &manifest)
-                            .await;
+                        entry_check = self.validate_package_runtime(&local_path, &manifest).await;
                     }
                     let readme = read_package_readme(&local_path);
                     let inst_v = self.manifest_for(&manifest.id).map(|m| m.version);
@@ -109,9 +101,7 @@ impl PluginManager {
                     let manifest = load_package_manifest(&inspect_dir)?;
                     let mut entry_check = verify_package_entries(&inspect_dir, &manifest);
                     if entry_check.is_ok() {
-                        entry_check = self
-                            .validate_package_js_syntax(&inspect_dir, &manifest)
-                            .await;
+                        entry_check = self.validate_package_runtime(&inspect_dir, &manifest).await;
                     }
                     let readme = read_package_readme(&inspect_dir);
                     let inst_v = self.manifest_for(&manifest.id).map(|m| m.version);

@@ -26,9 +26,9 @@ use crate::event_contracts::{
     TOPIC_PLAN_GET, TOPIC_PLAN_MODE_GET, TOPIC_PLAN_MODE_SET, TOPIC_TOOLS_PIPELINE,
 };
 use crate::guards::PermissionPreset;
-use crate::plan_todo::{ExecutionMode, PlanService};
 use crate::runtime_types::HarnessConfig;
 use crate::session_actor::HarnessRuntime;
+use agistack_plan_todo::{ExecutionMode, PlanService};
 
 async fn read_json_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Value {
     let mut line = String::new();
@@ -435,4 +435,37 @@ async fn acp_plan_mode_routes_through_event_bus_and_gates_mutating_tools() {
 
     drop(client_w);
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn standalone_acp_modes_are_isolated_without_a_plan_backend() {
+    struct NoModel;
+    #[async_trait]
+    impl SurfaceModelPort for NoModel {
+        async fn generate_step(
+            &self,
+            _: &EpochHeader,
+            _: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            panic!("mode changes must never invoke a model")
+        }
+    }
+    let harness = HarnessRuntime::new(
+        HarnessConfig::default(),
+        Arc::new(InMemorySessionPersistence::new()),
+        Arc::new(NoModel),
+    );
+    let mut modes = std::collections::BTreeMap::new();
+    super::acp_set_mode(&harness, &mut modes, "one", ExecutionMode::Plan)
+        .await
+        .unwrap();
+    assert_eq!(
+        super::acp_get_mode(&harness, &modes, "one").await,
+        ExecutionMode::Plan
+    );
+    assert_eq!(
+        super::acp_get_mode(&harness, &modes, "two").await,
+        ExecutionMode::Execute
+    );
+    assert!(super::acp_get_plan(&harness, "one").await.is_none());
 }

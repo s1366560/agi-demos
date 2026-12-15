@@ -1,0 +1,29 @@
+schema_version = "2.1"
+id = "bench.increment"
+name = "Increment"
+version = "1.0.0"
+
+[runtime]
+kind = "native_module"
+
+[[runtime.tools]]
+name = "increment"
+description = "Add one to a number"
+read_only = true
+
+[permissions]
+required = [
+  "event:handle:tools.invoke.increment",
+  "event:intercept:tools.catalog",
+  "event:intercept:bench.before",
+]
+
+[[events.handles]]
+topic = "tools.invoke.increment"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 50
+
+[[events.intercepts]]
+topic = "bench.before"

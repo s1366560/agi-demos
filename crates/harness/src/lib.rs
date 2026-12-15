@@ -39,10 +39,7 @@ pub use attachments::{
 };
 pub use audit_log::{AuditEntry, AuditLogService, AuditPersistencePort, AuditRecordInput};
 pub use composite_tools::{CompositeToolHost, RUN_CODE_TOOL, SPILL_GREP_TOOL, SPILL_READ_TOOL};
-pub use deliverables::{
-    DeliverableItem, DeliverablesService, DeliverablesTools, WorkspaceChangeEntry,
-    WorkspaceChangesService, PRESENT_DELIVERABLE_TOOL,
-};
+pub use deliverables::{DeliverableItem, WorkspaceChangeEntry, PRESENT_DELIVERABLE_TOOL};
 pub use distill::{DistillOutcome, TelemetrySummary};
 pub use execd_transport::{
     build_execd_mcp_config, resolve_local_execd_binary, ExecdMountSpec, ExecdTransportMode,
@@ -60,8 +57,8 @@ pub use orchestration::{
     SchedulePersistencePort, ScheduleService, SessionGoal,
 };
 pub use plan_todo::{
-    ExecutionMode, PlanDocument, PlanModePolicy, PlanService, PlanStatus, PlanTodoTools, TodoItem,
-    TodoService, TodoStatus, SUBMIT_PLAN_TOOL, TODO_READ_TOOL, TODO_WRITE_TOOL,
+    ExecutionMode, PlanDocument, PlanStatus, TodoItem, TodoStatus, SUBMIT_PLAN_TOOL,
+    TODO_READ_TOOL, TODO_WRITE_TOOL,
 };
 pub use preset::{AgentPreset, PresetCatalog, PresetCatalogFile};
 pub use profile::RuntimeProfileConfig;

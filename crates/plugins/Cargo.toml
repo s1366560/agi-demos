@@ -12,6 +12,7 @@ agistack-runtime = { path = "../runtime" }
 async-trait.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+fs2 = "0.4"
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +24,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+toml = "0.9"
+tempfile = "3"
 agistack-adapters-mem = { path = "../adapters-mem" }
 agistack-core = { path = "../core" }
 agistack-ptc-wasm = { path = "../ptc-wasm" }

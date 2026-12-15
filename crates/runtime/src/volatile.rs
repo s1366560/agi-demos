@@ -48,13 +48,17 @@ impl<T: Send + Sync + 'static> Volatile<T> {
     pub fn set(&self, next: T) {
         let arc = Arc::new(next);
         self.value.store(Arc::clone(&arc));
+        self.notify(&arc);
+    }
+
+    fn notify(&self, value: &T) {
         let listeners: Vec<ChangeListener<T>> = self
             .listeners
             .read()
             .map(|g| g.iter().map(|(_, cb)| Arc::clone(cb)).collect())
             .unwrap_or_default();
         for cb in listeners {
-            cb(arc.as_ref());
+            cb(value);
         }
     }
 
@@ -70,6 +74,22 @@ impl<T: Send + Sync + 'static> Volatile<T> {
                 guard.retain(|(existing, _)| *existing != id);
             }
         });
+    }
+}
+
+/// A live reader without access to the underlying cell's mutation methods.
+#[derive(Clone)]
+pub struct VolatileReader<T>(Arc<Volatile<T>>);
+
+impl<T> From<Arc<Volatile<T>>> for VolatileReader<T> {
+    fn from(cell: Arc<Volatile<T>>) -> Self {
+        Self(cell)
+    }
+}
+
+impl<T: Send + Sync + 'static> VolatileReader<T> {
+    pub fn get(&self) -> Arc<T> {
+        self.0.get()
     }
 }
 
@@ -198,19 +218,30 @@ pub fn merge_json_overlay(base: &mut Value, overlay: &Value) {
     }
 }
 
-struct SettingsEntry {
+#[derive(Clone)]
+pub(crate) struct SettingsEntry {
     spec: SettingsNamespaceSpec,
     cell: Arc<Volatile<Value>>,
     revision: Arc<AtomicU64>,
-    next_validator_id: AtomicU64,
+    next_validator_id: Arc<AtomicU64>,
     validators: ValidatorList,
     scoped_overrides: Arc<RwLock<BTreeMap<SettingsScopeKey, Value>>>,
 }
 
+mod layers;
+mod live;
+mod update;
+
+pub use live::LiveSettings;
+
+type Entries = Arc<crate::registry::Registry<BTreeMap<String, SettingsEntry>>>;
+
 /// Central reactive registry of all live runtime settings namespaces.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct SettingsRegistry {
-    entries: Arc<RwLock<BTreeMap<String, SettingsEntry>>>,
+    pub(crate) entries: Entries,
+    root: Entries,
+    layers: Arc<RwLock<crate::ScopedLayers<Entries>>>,
 }
 
 impl SettingsRegistry {
@@ -233,16 +264,22 @@ impl SettingsRegistry {
                     spec,
                     cell: Arc::clone(&cell),
                     revision: Arc::new(AtomicU64::new(1)),
-                    next_validator_id: AtomicU64::new(1),
+                    next_validator_id: Arc::new(AtomicU64::new(1)),
                     validators: Arc::new(RwLock::new(Vec::new())),
                     scoped_overrides: Arc::new(RwLock::new(BTreeMap::new())),
                 },
             );
         }
         let entries = Arc::clone(&self.entries);
-        effects.push_sync(move || {
+        let owner = Arc::downgrade(&cell);
+        effects.push_registration(move || {
             if let Ok(mut guard) = entries.write() {
-                guard.remove(&ns);
+                if guard
+                    .get(&ns)
+                    .is_some_and(|entry| owner.ptr_eq(&Arc::downgrade(&entry.cell)))
+                {
+                    guard.remove(&ns);
+                }
             }
         });
         cell
@@ -348,62 +385,6 @@ impl SettingsRegistry {
         Ok(())
     }
 
-    /// Update a namespace with optional optimistic concurrency check (`expected_revision`).
-    /// Returns the new revision number on success.
-    pub fn update_checked(
-        &self,
-        namespace: &str,
-        value: Value,
-        expected_revision: Option<u64>,
-    ) -> Result<u64, String> {
-        let (schema, cell, revision, validators) = {
-            let guard = self
-                .entries
-                .read()
-                .map_err(|_| "settings registry poisoned".to_string())?;
-            let entry = guard
-                .get(namespace)
-                .ok_or_else(|| format!("unknown settings namespace: {namespace}"))?;
-            let snapshot_validators: Vec<PreCommitValidator> = entry
-                .validators
-                .read()
-                .map(|v| v.iter().map(|(_, f)| Arc::clone(f)).collect())
-                .unwrap_or_default();
-            (
-                entry.spec.json_schema.clone(),
-                Arc::clone(&entry.cell),
-                Arc::clone(&entry.revision),
-                snapshot_validators,
-            )
-        };
-
-        validate_json_schema(&schema, &value, "$")?;
-        for validator in validators {
-            validator(&value)?;
-        }
-
-        let new_rev = if let Some(expected) = expected_revision {
-            match revision.compare_exchange(
-                expected,
-                expected.saturating_add(1),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => expected.saturating_add(1),
-                Err(actual) => {
-                    return Err(format!(
-                        "settings revision conflict for '{namespace}': expected {expected}, actual {actual}"
-                    ));
-                }
-            }
-        } else {
-            revision.fetch_add(1, Ordering::AcqRel).saturating_add(1)
-        };
-
-        cell.set(value);
-        Ok(new_rev)
-    }
-
     /// Set a scoped override after validating the effective merged candidate against
     /// JSON Schema and all registered pre-commit validators (fail-closed).
     pub fn set_scoped_override(
@@ -414,10 +395,7 @@ impl SettingsRegistry {
     ) -> Result<u64, String> {
         key.validate()?;
         let (schema, base_val, overrides_ref, existing_overrides, revision, validators) = {
-            let guard = self
-                .entries
-                .read()
-                .map_err(|_| "settings registry poisoned".to_string())?;
+            let guard = self.writable(namespace)?;
             let entry = guard
                 .get(namespace)
                 .ok_or_else(|| format!("unknown settings namespace: {namespace}"))?;
@@ -449,12 +427,19 @@ impl SettingsRegistry {
             validator(&candidate)?;
         }
 
+        // A validator can run concurrently with a lifecycle transaction.
+        // Recheck ownership under the same guard as the actual mutation.
+        let guard = self.writable(namespace)?;
+        if !guard
+            .get(namespace)
+            .is_some_and(|e| Arc::ptr_eq(&e.scoped_overrides, &overrides_ref))
         {
-            let mut map = overrides_ref
-                .write()
-                .map_err(|_| "scoped overrides lock poisoned".to_string())?;
-            map.insert(key, value);
+            return Err("settings instance has been replaced".into());
         }
+        let mut map = overrides_ref
+            .write()
+            .map_err(|_| "scoped overrides lock poisoned".to_string())?;
+        map.insert(key, value);
         Ok(revision.fetch_add(1, Ordering::AcqRel).saturating_add(1))
     }
 
@@ -464,27 +449,17 @@ impl SettingsRegistry {
         namespace: &str,
         key: &SettingsScopeKey,
     ) -> Result<bool, String> {
-        let (overrides_ref, revision) = {
-            let guard = self
-                .entries
-                .read()
-                .map_err(|_| "settings registry poisoned".to_string())?;
-            let entry = guard
-                .get(namespace)
-                .ok_or_else(|| format!("unknown settings namespace: {namespace}"))?;
-            (
-                Arc::clone(&entry.scoped_overrides),
-                Arc::clone(&entry.revision),
-            )
-        };
-        let removed = {
-            let mut map = overrides_ref
-                .write()
-                .map_err(|_| "scoped overrides lock poisoned".to_string())?;
-            map.remove(key).is_some()
-        };
+        let guard = self.writable(namespace)?;
+        let entry = guard
+            .get(namespace)
+            .ok_or_else(|| format!("unknown settings namespace: {namespace}"))?;
+        let mut map = entry
+            .scoped_overrides
+            .write()
+            .map_err(|_| "scoped overrides lock poisoned")?;
+        let removed = map.remove(key).is_some();
         if removed {
-            revision.fetch_add(1, Ordering::AcqRel);
+            entry.revision.fetch_add(1, Ordering::AcqRel);
         }
         Ok(removed)
     }

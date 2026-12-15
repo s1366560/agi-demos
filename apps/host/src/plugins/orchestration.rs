@@ -122,6 +122,7 @@ impl OrchestrationPlugin {
             },
         ];
         m.events.publishes = vec![EventPublishSpec {
+            mode: None,
             topic: TOPIC_SCHEDULE_FIRED.into(),
             description: "Emitted whenever a civil-time schedule triggers".into(),
             payload_schema: None,
@@ -132,11 +133,13 @@ impl OrchestrationPlugin {
         }];
         m.events.intercepts = vec![
             EventInterceptSpec {
+                short_circuit: false,
                 topic: TOPIC_PROMPT_ASSEMBLE.into(),
                 priority: 30,
                 description: "Inject active session Goal into runtime reminders".into(),
             },
             EventInterceptSpec {
+                short_circuit: false,
                 topic: TOPIC_TOOLS_CATALOG.into(),
                 priority: 30,
                 description: "Advertise goal/job/schedule tools".into(),

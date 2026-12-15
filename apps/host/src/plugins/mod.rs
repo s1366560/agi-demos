@@ -1,5 +1,4 @@
-//! Packaged zero-privilege `native_module` plugin registry and concrete Host
-//! port adapters (`ScopedSecretPort`, `ScopedStoragePort`, `ScopedSandboxPort`).
+//! Packaged zero-privilege `native_module` plugin registry.
 //!
 //! Architectural invariant: Every plugin registered here is a 100% zero-privilege
 //! `ZeroPrivilegePlugin` compiled into the single binary strictly for zero-latency
@@ -29,22 +28,18 @@ pub mod mcp_plugin;
 mod memory_graph_tools;
 pub mod memory_observability;
 pub mod model_handle;
-pub mod observability;
+pub use agistack_observability as observability;
 pub mod optional_adapters;
 pub mod orchestration;
 mod orchestration_schedules;
 pub mod plan_todo;
-mod plan_todo_events;
 pub mod ptc_wasm_plugin;
-pub mod sandbox_adapter;
-pub mod scoped_subprocess;
 pub mod skills_workflows;
 pub mod subagent_team;
 pub mod tools_workspace;
 pub mod workflows;
 mod workspace_sync;
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -54,16 +49,16 @@ use agistack_harness::{HarnessRuntime, SchedulePersistencePort, StatePersistence
 use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
 use agistack_plugins::{PluginFactory, PluginManager, PluginToolsFactory};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
-use agistack_runtime::{RuntimeError, RuntimeResult, ScopedSecretPort, ScopedStoragePort};
 use agistack_sandbox_docker::DockerHardeningPolicy;
-use agistack_storage_sqlite::SqliteStateStore;
-use agistack_vault_auth::ApplicationCredentialVault;
-use async_trait::async_trait;
-use serde_json::Value;
 
 pub use self::llm_secrets::migrate_legacy_provider_keys_to_plugin_secrets;
-pub use self::sandbox_adapter::{HostSandboxConfig, HostScopedSandboxAdapter};
-const DUPLEX_ENDPOINT_SOURCES: &[(&str, &str)] = &[bot_bridges::ACP_ENDPOINT_SOURCE];
+// Retain the existing import paths while packaged plugins move to their own crates.
+pub use crate::adapters::{
+    load_legacy_settings_map, sandbox_adapter, scoped_subprocess, SqliteScopedStorageAdapter,
+    VaultScopedSecretAdapter,
+};
+pub use sandbox_adapter::{HostSandboxConfig, HostScopedSandboxAdapter};
+pub(crate) const DUPLEX_ENDPOINT_SOURCES: &[(&str, &str)] = &[bot_bridges::ACP_ENDPOINT_SOURCE];
 use crate::storage_wiring::TenantMemoryResolver;
 
 use self::agent_runtime::AgentRuntimeFactory;
@@ -81,144 +76,6 @@ use self::skills_workflows::SkillsRulesFactory;
 use self::subagent_team::SubagentTeamFactory;
 use self::tools_workspace::WorkspaceToolsFactory;
 use self::workflows::WorkflowsFactory;
-
-// ---------------------------------------------------------------------------
-// Host Concrete Scoped Port Adapters
-// ---------------------------------------------------------------------------
-
-/// Bridges `ApplicationCredentialVault` into `ScopedSecretPort` with strict
-/// `(tenant_id, plugin_id, key)` AES-256-GCM AAD namespace isolation.
-pub struct VaultScopedSecretAdapter {
-    vault: Arc<ApplicationCredentialVault>,
-}
-
-impl VaultScopedSecretAdapter {
-    pub fn new(vault: Arc<ApplicationCredentialVault>) -> Self {
-        Self { vault }
-    }
-}
-
-#[async_trait]
-impl ScopedSecretPort for VaultScopedSecretAdapter {
-    async fn get_secret(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-    ) -> RuntimeResult<Option<String>> {
-        self.vault
-            .get_scoped(tenant_id, plugin_id, key)
-            .map_err(|e| RuntimeError::Other(e.to_string()))
-    }
-
-    async fn set_secret(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-        value: &str,
-    ) -> RuntimeResult<()> {
-        self.vault
-            .put_scoped(tenant_id, plugin_id, key, value)
-            .map_err(|e| RuntimeError::Other(e.to_string()))
-    }
-
-    async fn delete_secret(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-    ) -> RuntimeResult<bool> {
-        self.vault
-            .clear_scoped(tenant_id, plugin_id, key)
-            .map(|()| true)
-            .map_err(|e| RuntimeError::Other(e.to_string()))
-    }
-}
-
-/// Bridges `SqliteStateStore` into `ScopedStoragePort` using isolated
-/// `kv:{tenant_id}:{plugin_id}:{key}` namespaces in `runtime_settings`.
-pub struct SqliteScopedStorageAdapter {
-    state_store: SqliteStateStore,
-}
-
-impl SqliteScopedStorageAdapter {
-    pub fn new(state_store: SqliteStateStore) -> Self {
-        Self { state_store }
-    }
-
-    fn key_ns(tenant_id: &str, plugin_id: &str, key: &str) -> String {
-        format!("kv:{tenant_id}:{plugin_id}:{key}")
-    }
-}
-
-#[async_trait]
-impl ScopedStoragePort for SqliteScopedStorageAdapter {
-    async fn get_value(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-    ) -> RuntimeResult<Option<Value>> {
-        let target = Self::key_ns(tenant_id, plugin_id, key);
-        let row = self
-            .state_store
-            .get_setting_async(target)
-            .await
-            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-        Ok(row.and_then(|r| serde_json::from_str(&r.value_json).ok()))
-    }
-
-    async fn set_value(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-        value: Value,
-    ) -> RuntimeResult<()> {
-        let target = Self::key_ns(tenant_id, plugin_id, key);
-        self.state_store
-            .save_setting_async(
-                target,
-                value.to_string(),
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await
-            .map_err(|e| RuntimeError::Other(e.to_string()))
-    }
-
-    async fn delete_value(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        key: &str,
-    ) -> RuntimeResult<bool> {
-        let target = Self::key_ns(tenant_id, plugin_id, key);
-        self.state_store
-            .delete_setting_async(target)
-            .await
-            .map_err(|e| RuntimeError::Other(e.to_string()))
-    }
-
-    async fn list_keys(
-        &self,
-        tenant_id: &str,
-        plugin_id: &str,
-        prefix: &str,
-    ) -> RuntimeResult<Vec<String>> {
-        let base = format!("kv:{tenant_id}:{plugin_id}:");
-        let ns_prefix = format!("{base}{prefix}");
-        let rows = self
-            .state_store
-            .list_settings_prefix_async(ns_prefix)
-            .await
-            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| r.namespace.strip_prefix(&base).map(str::to_string))
-            .collect())
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Packaged Plugin Registration (ZERO privileged handles!)
@@ -326,25 +183,6 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
     }
 }
 
-/// Read any previously saved settings from SQLite so first-boot migration into
-/// per-plugin Schema v2 settings is lossless.
-pub fn load_legacy_settings_map(state_store: &SqliteStateStore) -> BTreeMap<String, Value> {
-    state_store
-        .load_settings()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|row| {
-            !row.namespace
-                .starts_with(agistack_harness::DURABLE_INBOX_KEY_PREFIX)
-        })
-        .filter_map(|row| {
-            serde_json::from_str::<Value>(&row.value_json)
-                .ok()
-                .map(|v| (row.namespace, v))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod agent_runtime_tests;
 #[cfg(test)]
@@ -368,6 +206,8 @@ mod mcp_vault_secrets_tests;
 #[cfg(test)]
 mod plan_todo_dynamic_tests;
 #[cfg(test)]
+mod profile_snapshot_tests;
+#[cfg(test)]
 mod session_concurrency_tests;
 #[cfg(test)]
 mod session_delete_race_tests;
@@ -387,85 +227,3 @@ mod ssrf_regression_tests;
 mod subagent_team_e2e_tests;
 #[cfg(test)]
 mod test_support;
-
-#[cfg(test)]
-mod scoped_storage_adapter_tests {
-    use super::*;
-    use agistack_storage_sqlite::SqliteStore;
-    use serde_json::json;
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn sqlite_scoped_storage_adapter_uses_indexed_kv_and_physical_deletes() {
-        let dir = std::env::temp_dir().join(format!("agistack-scoped-kv-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = SqliteStore::open(&dir.join("scoped_kv.db")).unwrap();
-        let adapter = SqliteScopedStorageAdapter::new(store.state());
-
-        adapter
-            .set_value("tenant_a", "plug_1", "k_b", json!({"n": 2}))
-            .await
-            .unwrap();
-        adapter
-            .set_value("tenant_a", "plug_1", "k_a", json!(null))
-            .await
-            .unwrap();
-        adapter
-            .set_value("tenant_a", "plug_1", "K_a", json!("upper"))
-            .await
-            .unwrap();
-        adapter
-            .set_value("tenant_a", "plugX1", "k_b", json!("cross_plugin"))
-            .await
-            .unwrap();
-        adapter
-            .set_value("tenant_b", "plug_1", "k_b", json!("cross_tenant"))
-            .await
-            .unwrap();
-
-        assert_eq!(
-            adapter
-                .get_value("tenant_a", "plug_1", "k_b")
-                .await
-                .unwrap(),
-            Some(json!({"n": 2}))
-        );
-        assert_eq!(
-            adapter
-                .get_value("tenant_a", "plug_1", "k_a")
-                .await
-                .unwrap(),
-            Some(Value::Null)
-        );
-        assert_eq!(
-            adapter.list_keys("tenant_a", "plug_1", "k_").await.unwrap(),
-            vec!["k_a".to_string(), "k_b".to_string()]
-        );
-        assert_eq!(
-            adapter.list_keys("tenant_a", "plug_1", "K_").await.unwrap(),
-            vec!["K_a".to_string()]
-        );
-
-        assert!(adapter
-            .delete_value("tenant_a", "plug_1", "k_b")
-            .await
-            .unwrap());
-        assert!(!adapter
-            .delete_value("tenant_a", "plug_1", "k_b")
-            .await
-            .unwrap());
-        assert_eq!(
-            adapter
-                .get_value("tenant_a", "plug_1", "k_b")
-                .await
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            adapter.list_keys("tenant_a", "plug_1", "k_").await.unwrap(),
-            vec!["k_a".to_string()]
-        );
-        drop(adapter);
-        drop(store);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}

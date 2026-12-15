@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+agistack-plugin-abi = { path = "../plugin-abi" }
 arc-swap.workspace = true
 async-trait.workspace = true
 futures.workspace = true

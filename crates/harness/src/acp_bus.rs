@@ -26,7 +26,7 @@ use crate::event_contracts::{
     TOPIC_WIRE_PROJECTION, TOPIC_WIRE_SESSION_EVENT, TOPIC_WIRE_STREAM_FRAME,
 };
 use crate::guards::PendingApproval;
-use crate::plan_todo::{ExecutionMode, PlanDocument};
+use agistack_plan_todo_contracts::{ExecutionMode, PlanDocument};
 
 const AGENT_RUNTIME_PLUGIN_ID: &str = "agistack.agent-runtime";
 const ACP_SOURCE_ID: &str = "host.acp";
@@ -156,7 +156,11 @@ where
                         TOPIC_AGENT_CMD_AUTHORIZE,
                         ACP_SOURCE_ID,
                         &principal,
-                        json!({ "session_id": sid, "create_if_missing": true }),
+                        agistack_agent_runtime_contracts::AuthorizeSession {
+                            create_if_missing: true,
+                            ..agistack_agent_runtime_contracts::AuthorizeSession::existing(&sid)
+                        }
+                        .payload(),
                     ))
                     .await
                 {

@@ -336,7 +336,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
         diff: '+first', folder_name: 'agi-demos', folder_root: '/repos/agi-demos', revision: 19,
       },
       {
-        revision: 19,
+        revision: 19, file_version: 'reviewed-hash',
         path: 'README.md',
         status: 'modified',
         added_lines: 2,
@@ -376,7 +376,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Revert/i }));
     await waitFor(() => {
       expect(revertSpy).toHaveBeenCalledWith({
-        revision: 19,
+        revision: 19, file_version: 'reviewed-hash',
         path: 'README.md',
         folder_root: '/repos/memory-cloud',
       });

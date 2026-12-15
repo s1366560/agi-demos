@@ -762,3 +762,6 @@ async fn failed_archive_extract_and_symlink_copy_leak_zero_staging_dirs_or_bytes
 
 #[path = "m3a_iter2_remediation/settings_recovery.rs"]
 mod settings_recovery;
+
+#[path = "m3a_iter2_remediation/profile_patch.rs"]
+mod profile_patch;

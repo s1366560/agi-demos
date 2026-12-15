@@ -708,13 +708,13 @@ test('SELF-09: runner CLI validation (--tier, --filter) and inventory hygiene + 
   const inventory = scanTestInventory();
   const validation = validateInventoryCoverage(inventory);
   assert.equal(validation.ok, true, `Inventory validation failed: ${validation.failures.join('; ')}`);
-  assert.equal(inventory.total, 87);
-  assert.deepEqual(inventory.countsByTier, { 1: 34, 2: 35, 3: 12, 4: 6 });
+  assert.equal(inventory.total, 89);
+  assert.deepEqual(inventory.countsByTier, { 1: 35, 2: 36, 3: 12, 4: 6 });
 
   const runnerPath = path.join(E2E_ROOT, 'runner.mjs');
   const listProc = spawnSync(process.execPath, [runnerPath, '--list', '--json'], { encoding: 'utf8' });
   assert.equal(listProc.status, 0, listProc.stderr);
-  assert.equal(JSON.parse(listProc.stdout).total, 87);
+  assert.equal(JSON.parse(listProc.stdout).total, inventory.total);
 
   // Regression: invalid trailing chars on --tier and zero-match --filter exit 2.
   const badTier = spawnSync(process.execPath, [runnerPath, '--tier', '1abc', '--list'], { encoding: 'utf8' });

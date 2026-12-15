@@ -4,9 +4,11 @@
 //! No plugin may register outside its own namespace or shadow host system routes.
 //! All routes automatically unregister when the owning plugin's [`EffectStack`] disposes.
 
+use crate::registry::Registry;
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
+use agistack_plugin_abi as abi;
 use futures::future::BoxFuture;
 use futures::stream::{BoxStream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -30,6 +32,60 @@ pub struct PluginHttpRequest {
     pub body: Vec<u8>,
     pub principal: PrincipalContext,
     pub trace_id: String,
+}
+
+impl From<&PrincipalContext> for abi::CallContext {
+    fn from(principal: &PrincipalContext) -> Self {
+        Self {
+            tenant_id: principal.tenant_id.clone(),
+            user_id: principal.user_id.clone(),
+            role: principal.role.clone(),
+        }
+    }
+}
+
+fn guest_header_allowed(name: &str) -> bool {
+    !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "x-agistack-ipc-secret"
+            | "x-api-key"
+            | "cookie"
+            | "set-cookie"
+    )
+}
+
+impl From<&PluginHttpRequest> for abi::PluginHttpRequest {
+    fn from(request: &PluginHttpRequest) -> Self {
+        Self {
+            method: request.method.clone(),
+            plugin_id: request.plugin_id.clone(),
+            relative_path: request.relative_path.clone(),
+            full_path: request.full_path.clone(),
+            path_params: request.path_params.clone(),
+            query: request
+                .query
+                .iter()
+                .filter(|(key, _)| {
+                    !matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "ticket" | "token" | "api_key" | "access_token"
+                    )
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+            headers: request
+                .headers
+                .iter()
+                .filter(|(key, _)| guest_header_allowed(key))
+                .map(|(key, value)| (key.to_ascii_lowercase(), value.clone()))
+                .collect(),
+            body: request.body.clone(),
+            principal: (&request.principal).into(),
+            trace_id: request.trace_id.clone(),
+        }
+    }
 }
 
 impl PluginHttpRequest {
@@ -162,6 +218,43 @@ pub struct PluginHttpResponse {
     pub body: PluginHttpBody,
 }
 
+impl TryFrom<PluginHttpResponse> for abi::PluginHttpResponse {
+    type Error = abi::PluginError;
+    fn try_from(response: PluginHttpResponse) -> Result<Self, Self::Error> {
+        let PluginHttpBody::Bytes(body) = response.body else {
+            return Err(abi::PluginError::new(
+                "streaming_body",
+                "live streams require the host transport",
+            ));
+        };
+        Ok(Self {
+            status: response.status,
+            headers: response.headers,
+            body,
+        })
+    }
+}
+
+impl From<abi::PluginHttpResponse> for PluginHttpResponse {
+    fn from(response: abi::PluginHttpResponse) -> Self {
+        Self {
+            status: response.status,
+            headers: response
+                .headers
+                .into_iter()
+                .filter(|(name, _)| {
+                    guest_header_allowed(name)
+                        && !matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "connection" | "content-length" | "transfer-encoding"
+                        )
+                })
+                .collect(),
+            body: PluginHttpBody::Bytes(response.body),
+        }
+    }
+}
+
 impl PluginHttpResponse {
     pub fn json(status: u16, value: &impl Serialize) -> Self {
         let mut headers = BTreeMap::new();
@@ -245,7 +338,8 @@ pub(crate) enum Segment {
     Wildcard(String),
 }
 
-struct RouteEntry {
+#[derive(Clone)]
+pub(crate) struct RouteEntry {
     info: RegisteredRouteInfo,
     segments: Vec<Segment>,
     handler: PluginRouteHandler,
@@ -260,7 +354,7 @@ pub struct MatchedRoute {
 /// Dynamic plugin route registry strictly scoped to `/api/v1/p/{plugin_id}/*`.
 #[derive(Clone, Default)]
 pub struct HostRouteRegistry {
-    entries: Arc<RwLock<Vec<RouteEntry>>>,
+    pub(crate) entries: Arc<Registry<Vec<RouteEntry>>>,
 }
 
 impl std::fmt::Debug for HostRouteRegistry {
@@ -337,7 +431,7 @@ impl HostRouteRegistry {
 
         let entries = Arc::clone(&self.entries);
         let pid = plugin_id.to_string();
-        effects.push_sync(move || {
+        effects.push_registration(move || {
             if let Ok(mut guard) = entries.write() {
                 guard.retain(|e| {
                     !(e.info.plugin_id == pid

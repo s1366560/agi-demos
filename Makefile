@@ -1,4 +1,4 @@
-.PHONY: help init build dev dev-web dev-desktop headless test test-rust test-web lint fmt wasm export-ts bench ci clean disk-usage
+.PHONY: help init build dev dev-web dev-desktop headless test test-rust test-web test-quickjs lint fmt wasm export-ts check-export-ts check-workspace check-plugins bench ci clean disk-usage
 
 help:
 	@echo "AGI Stack Unified Rust Workspace"
@@ -9,8 +9,10 @@ help:
 	@echo "  make headless     - Run a quick headless smoke turn"
 	@echo "  make test         - Run all Rust tests (including ts-rs export) + Web tests"
 	@echo "  make lint         - Run rustfmt --check, strict clippy -D warnings, and TS typecheck"
-	@echo "  make wasm         - Verify agistack-core and agistack-runtime on wasm32-unknown-unknown"
-	@echo "  make export-ts    - Regenerate apps/web/src/generated/*.ts from Rust API contracts"
+	@echo "  make wasm         - Build the wasm32 core and run the SDK guest through Node and Wasmtime"
+	@echo "  make export-ts    - Regenerate platform and plugin DTOs from Rust"
+	@echo "  make check-export-ts - Check generated DTOs and repeatability without updating files"
+	@echo "  make check-plugins - Check Rust and frontend package boundaries"
 	@echo "  make bench        - Run real compiled latency and RSS benchmarks"
 	@echo "  make ci           - Run full local CI gate"
 	@echo "  make disk-usage   - Inspect workspace and target disk usage"
@@ -18,7 +20,7 @@ help:
 init:
 	pnpm install
 
-build:
+build: check-workspace
 	cargo build -p agistack-host -p agistack-execd -p agistack-browser-mcp -p agistack-cua-mcp
 	pnpm --filter @agistack/web build
 	pnpm --filter @agistack/desktop build
@@ -38,19 +40,36 @@ headless:
 	cargo run -p agistack-host -- --profile headless --prompt "Summarize workspace status"
 
 export-ts:
-	rm -f apps/web/src/generated/*.ts
-	cargo test -p agistack-contracts -p agistack-api -p agistack-bot-protocol --lib export_bindings --quiet
+	node scripts/export-ts.mjs
 
-test-rust:
+check-export-ts:
+	node scripts/export-ts.mjs --check
+
+check-workspace:
+	node scripts/plugin-workspace.mjs
+
+check-plugins: check-workspace
+	node --test scripts/plugin-workspace.test.mjs
+	pnpm --filter @agistack/web check:plugins
+
+test-rust: check-workspace check-export-ts
+	node --test scripts/*.test.mjs
 	cargo test --workspace --quiet
 
 test-web:
 	pnpm --filter @agistack/web test
 
-test: test-rust test-web
+test-quickjs:
+	pnpm --filter @agistack/plugin-sdk test:quickjs
+
+test: test-rust test-web test-quickjs
 
 wasm:
-	cargo build -p agistack-core -p agistack-runtime --target wasm32-unknown-unknown
+	cargo build -p agistack-observability --features in-host
+	cargo build -p agistack-core -p agistack-runtime -p agistack-plugin-abi --target wasm32-unknown-unknown
+	cargo build -p agistack-plugin-sdk -p agistack-observability --no-default-features --target wasm32-unknown-unknown
+	node --test plugins/agistack.observability/tests/guest.mjs
+	AGISTACK_TEST_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/debug/agistack_observability.wasm" cargo test -p agistack-plugins --test wasm_module_guest -- --ignored
 
 fmt:
 	cargo fmt --all
@@ -61,7 +80,8 @@ lint:
 	pnpm -r typecheck
 
 bench:
-	cargo test -p agistack-bench --release -- --nocapture
+	cargo build -p agistack-bench-guest --release --target wasm32-unknown-unknown --no-default-features
+	AGISTACK_BENCH_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/release/agistack_bench_guest.wasm" cargo test -p agistack-bench --release -- --include-ignored --nocapture
 
 ci: lint wasm test bench
 	pnpm --filter @agistack/web build

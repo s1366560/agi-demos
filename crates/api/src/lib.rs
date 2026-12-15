@@ -3,6 +3,7 @@
 
 pub mod contracts_host;
 pub mod contracts_plugins;
+pub mod contracts_profile;
 pub mod dynamic_router;
 mod recovery;
 pub mod routes;

@@ -2,20 +2,34 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://agistack.dev/schemas/agistack-plugin.schema.json",
   "title": "AGI Stack Zero-Privilege Plugin Manifest v2",
-  "description": "Complete self-describing manifest for every AGI Stack plugin (native_module, wasm_js, mcp, or declarative). There are no privileged or built-in plugins: every plugin declares its permissions, event contracts, isolated routes, settings schema, and self-contained UI.",
+  "description": "Complete self-describing manifest for every AGI Stack plugin (native_module, wasm_js, wasm_module, mcp, or declarative). There are no privileged or built-in plugins: every plugin declares its permissions, event contracts, isolated routes, settings schema, and self-contained UI.",
   "type": "object",
   "required": ["schema_version", "id", "name", "version", "runtime"],
   "additionalProperties": false,
+  "if": { "properties": { "schema_version": { "const": "2.0" } } },
+  "then": {
+    "properties": {
+      "multi_instance": { "const": false },
+      "runtime": {
+        "properties": {
+          "kind": { "not": { "const": "wasm_module" } },
+          "limits": { "properties": { "max_memory_bytes": { "type": "null" } } }
+        }
+      }
+    }
+  },
   "properties": {
+    "multi_instance": { "type": "boolean", "default": false },
     "schema_version": {
       "type": "string",
-      "const": "2.0",
+      "enum": ["2.0", "2.1"],
       "description": "Manifest schema version."
     },
     "id": {
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
+      "not": { "const": "host" },
       "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$",
       "description": "Globally unique, URL-safe plugin identifier (also determines /api/v1/p/{id}/* route namespace and isolated storage/vault namespace)."
     },
@@ -68,16 +82,21 @@
     "runtime": {
       "type": "object",
       "required": ["kind"],
+      "if": { "properties": { "kind": { "const": "wasm_module" } } },
+      "then": {
+        "required": ["entry"],
+        "properties": { "entry": { "type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^:\\\\]+\\.wasm$" } }
+      },
       "additionalProperties": false,
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["native_module", "wasm_js", "mcp", "declarative"],
+          "enum": ["native_module", "wasm_js", "wasm_module", "mcp", "declarative"],
           "description": "Execution packaging format. All runtime kinds share identical zero-privilege security boundaries."
         },
         "entry": {
           "type": ["string", "null"],
-          "description": "Relative entry file path for wasm_js plugins (e.g. 'index.js')."
+          "description": "Relative entry file path for wasm_js or wasm_module plugins (e.g. 'index.js')."
         },
         "tools": {
           "type": "array",
@@ -110,7 +129,13 @@
           "additionalProperties": false,
           "properties": {
             "max_fuel": { "type": ["integer", "null"], "minimum": 100000 },
-            "max_wall_ms": { "type": ["integer", "null"], "minimum": 100, "maximum": 30000 }
+            "max_wall_ms": { "type": ["integer", "null"], "minimum": 100, "maximum": 30000 },
+            "max_memory_bytes": {
+              "type": ["integer", "null"],
+              "minimum": 1048576,
+              "maximum": 268435456,
+              "description": "Schema 2.1 WASM linear memory limit in bytes. Defaults to 16777216."
+            }
           }
         }
       }
@@ -193,6 +218,10 @@
             "properties": {
               "topic": { "type": "string" },
               "description": { "type": "string", "default": "" },
+              "mode": {
+                "enum": ["emit", "parallel", "serial", "bail", "waterfall"],
+                "description": "2.1 defaults to emit. 2.0 retains legacy delivery."
+              },
               "payload_schema": { "type": ["object", "null"] }
             }
           }
@@ -231,6 +260,7 @@
             "required": ["topic"],
             "properties": {
               "topic": { "type": "string" },
+              "short_circuit": { "type": "boolean", "default": false },
               "priority": { "type": "integer", "default": 0 },
               "description": { "type": "string", "default": "" }
             }

@@ -107,6 +107,7 @@ impl LlmRouterPlugin {
         let perm_read = format!("{LLM_PLUGIN_ID}:read");
         let perm_cfg = format!("{LLM_PLUGIN_ID}:configure");
         m.events.publishes = vec![EventPublishSpec {
+            mode: None,
             topic: TOPIC_LLM_REBIND.into(),
             description: "Published whenever active LLM provider/model is hot-reloaded".into(),
             payload_schema: None,

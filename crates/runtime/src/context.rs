@@ -66,6 +66,9 @@ impl Fiber {
     }
 
     pub fn state(&self) -> FiberState {
+        if self.effects.is_disposed() {
+            return FiberState::Disposed;
+        }
         self.registry
             .get(&self.id)
             .map(|info| info.state)
@@ -79,9 +82,9 @@ impl Fiber {
     }
 
     pub async fn dispose(&self) {
-        let _ = self.registry.mark_unloading(&self.id);
+        let _ = self.registry.mark_unloading(&self.id, Some(&self.effects));
         self.effects.dispose().await;
-        self.registry.mark_disposed(&self.id);
+        self.registry.mark_disposed(&self.id, &self.effects);
     }
 }
 
@@ -103,10 +106,18 @@ impl Default for Context {
 
 impl Context {
     pub fn root(label: impl Into<String>) -> Self {
+        Self::with_settings(label, SettingsRegistry::new(), EffectStack::new())
+    }
+
+    pub(crate) fn with_settings(
+        label: impl Into<String>,
+        settings: SettingsRegistry,
+        effects: EffectStack,
+    ) -> Self {
         Self {
             label: Arc::new(label.into()),
-            effects: EffectStack::new(),
-            settings: SettingsRegistry::new(),
+            effects,
+            settings,
             plugins: PluginRegistry::new(),
         }
     }
@@ -197,6 +208,9 @@ impl Context {
         }
 
         let fiber_effects = EffectStack::new();
+        if let Some(draft) = self.plugins.inner.current() {
+            draft.track(&fiber_effects);
+        }
         let fiber_ctx = Self {
             label: Arc::clone(&self.label),
             effects: fiber_effects.clone(),
@@ -219,11 +233,17 @@ impl Context {
         let parent_cleanup = fiber_effects.clone();
         let cleanup_id = plugin_id.clone();
         let cleanup_registry = self.plugins.clone();
-        let parent_handle = self.effects.push_async(move || async move {
-            let _ = cleanup_registry.mark_unloading(&cleanup_id);
+        let Some(parent_handle) = self.effects.try_push_async(move || async move {
+            let _ = cleanup_registry.mark_unloading(&cleanup_id, Some(&parent_cleanup));
             parent_cleanup.dispose().await;
-            cleanup_registry.mark_disposed(&cleanup_id);
-        });
+            cleanup_registry.mark_disposed(&cleanup_id, &parent_cleanup);
+        }) else {
+            fiber_effects.dispose().await;
+            self.plugins.mark_disposed(&plugin_id, &fiber_effects);
+            return Err(RuntimeError::Other(
+                "context disposed while mounting".into(),
+            ));
+        };
         fiber_effects.push_sync(move || {
             parent_handle.unlink();
         });
@@ -273,9 +293,16 @@ impl Context {
         let order = self.plugins.teardown_order(plugin_id);
         let mut unloaded = Vec::with_capacity(order.len());
         for id in order {
-            if let Some(effects) = self.plugins.mark_unloading(&id) {
-                effects.dispose().await;
-                self.plugins.mark_disposed(&id);
+            if let Some(effects) = self.plugins.mark_unloading(&id, None) {
+                if !self
+                    .plugins
+                    .inner
+                    .current()
+                    .is_some_and(|draft| draft.retire(&effects))
+                {
+                    effects.dispose().await;
+                }
+                self.plugins.mark_disposed(&id, &effects);
                 unloaded.push(id);
             }
         }

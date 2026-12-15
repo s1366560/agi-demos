@@ -1,0 +1,22 @@
+[package]
+name = "agistack-observability"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = []
+in-host = ["agistack-plugin-sdk/in-host"]
+
+[dependencies]
+agistack-observability-contracts = { version = "0.2.0", path = "../contracts" }
+agistack-plugin-sdk = { version = "0.2.0", path = "../../../crates/plugin-sdk" }
+serde_json = "1"
+
+[dev-dependencies]
+agistack-runtime = { version = "0.2.0", path = "../../../crates/runtime" }
+futures = "0.3"

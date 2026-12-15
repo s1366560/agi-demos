@@ -348,13 +348,15 @@ async fn snapshot_23_full_sqlite_restart_durability_plans_todos_deliverables_goa
                 },
             ],
         );
-        deliverables.add(
-            sid,
-            "Release Summary".into(),
-            "markdown".into(),
-            "All 7 tables persisted cleanly.".into(),
-            None,
-        );
+        deliverables
+            .add(
+                sid,
+                "Release Summary".into(),
+                "markdown".into(),
+                "All 7 tables persisted cleanly.".into(),
+                None,
+            )
+            .unwrap();
         goals.set_goal(
             sid,
             SessionGoal {
@@ -552,13 +554,15 @@ async fn snapshot_25_session_rename_cascading_delete_and_live_skill_workflow_rel
             status: TodoStatus::Pending,
         }],
     );
-    deliverables.add(
-        "sess-alpha",
-        "Draft".into(),
-        "markdown".into(),
-        "body".into(),
-        None,
-    );
+    deliverables
+        .add(
+            "sess-alpha",
+            "Draft".into(),
+            "markdown".into(),
+            "body".into(),
+            None,
+        )
+        .unwrap();
     goals.set_goal(
         "sess-alpha",
         SessionGoal {

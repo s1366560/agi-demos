@@ -473,3 +473,56 @@ test('T1-MICRO-06: External wasm_js plugin installs, serves /echo route, execute
   const afterUninstall = await host.request('POST', `/api/v1/p/${pkg.id}/echo`, { json: {} });
   assert.equal(afterUninstall.status, 503);
 });
+
+test('T1-MICRO-07: A versioned two-row toggle preserves the observability pilot across restart', async (t) => {
+  const cleanup = registerCleanup(t);
+  const dirs = await createEphemeralDirs('agistack-observability-');
+  cleanup.add(() => dirs.cleanup());
+  const options = {
+    profile: 'desktop',
+    dataDir: dirs.dataDir,
+    workspaceDir: dirs.workspaceDir,
+    ipcSecret: randomSecret(32),
+  };
+  const boot = async () => {
+    const host = await startHost(options);
+    cleanup.add(() => host.stop({ keepDirs: true }));
+    return host;
+  };
+  const summary = '/api/v1/p/agistack.observability/summary';
+  const audit = '/api/v1/p/agistack.observability/audit?limit=1';
+  const status = '/api/v1/p/agistack.ptc-wasm/status';
+  const toggle = (host, revision, enabled) => host.request('POST', '/api/v1/plugins/batch/toggle', {
+    json: {
+      expected_patch_revision: revision,
+      changes: ['agistack.observability', 'agistack.ptc-wasm'].map((row_id) => ({ row_id, enabled })),
+    },
+  });
+  const before = await boot();
+  const overview = await before.request('GET', '/api/v1/plugins');
+  const revision = overview.headers.get('x-agistack-patch-revision');
+  assert.match(revision, /^\d+$/);
+  const initial = Number(revision);
+  const saved = await before.json('GET', summary);
+  assert.ok(Number.isInteger(saved.total_sessions));
+  assert.equal((await before.request('GET', status)).status, 200);
+  const off = await toggle(before, initial, false);
+  assert.equal(off.status, 200);
+  assert.equal(off.json.revision, initial + 1);
+  await before.stop({ keepDirs: true });
+
+  const after = await boot();
+  const stale = await toggle(after, initial, true);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.json.error, 'plugin_manager/revision_conflict');
+  for (const route of [summary, audit, status]) {
+    assert.equal((await after.request('GET', route)).status, 503);
+  }
+  const on = await toggle(after, initial + 1, true);
+  assert.equal(on.status, 200);
+  assert.equal(on.json.revision, initial + 2);
+  assert.equal((await after.json('GET', summary)).total_sessions, saved.total_sessions);
+  const list = await after.json('GET', audit);
+  assert.ok(Array.isArray(list) && list.length <= 1);
+  assert.equal((await after.request('GET', status)).status, 200);
+});

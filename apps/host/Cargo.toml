@@ -11,6 +11,12 @@ name = "agistack-host"
 path = "src/main.rs"
 
 [dependencies]
+agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", features = ["in-host"] }
+agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", features = ["in-host"] }
+agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/contracts" }
+agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend" }
+agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts" }
+agistack-agent-runtime-contracts = { path = "../../plugins/agistack.agent-runtime/contracts", features = ["in-host"] }
 agistack-bot-protocol = { path = "../../crates/bot-protocol" }
 agistack-bot-runtime = { path = "../../crates/bot-runtime" }
 sha2.workspace = true
@@ -22,6 +28,7 @@ agistack-net-guard = { path = "../../crates/net-guard" }
 agistack-llm = { path = "../../crates/llm" }
 agistack-lsp = { path = "../../crates/lsp" }
 agistack-mcp = { path = "../../crates/mcp" }
+agistack-observability = { path = "../../plugins/agistack.observability/backend", features = ["in-host"] }
 agistack-plugins = { path = "../../crates/plugins" }
 agistack-ptc-wasm = { path = "../../crates/ptc-wasm" }
 agistack-runtime = { path = "../../crates/runtime" }

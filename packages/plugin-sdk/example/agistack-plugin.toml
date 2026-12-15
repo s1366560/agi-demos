@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "example.echo"
+name = "Echo"
+version = "1.0.0"
+
+[runtime]
+kind = "wasm_js"
+entry = "backend/entry.mjs"
+
+[[runtime.tools]]
+name = "sdk_echo"
+read_only = true
+
+[[routes]]
+method = "POST"
+path = "/echo"
+
+[[events.handles]]
+topic = "tools.invoke.sdk_echo"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 50
+
+[[events.handles]]
+topic = "example.last"
+
+[permissions]
+required = [
+  "event:handle:tools.invoke.sdk_echo",
+  "event:intercept:tools.catalog",
+  "event:handle:example.last",
+  "route:register:/echo",
+  "storage:kv:self",
+]

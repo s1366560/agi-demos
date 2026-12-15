@@ -31,7 +31,7 @@ use agistack_harness::{
     build_execd_mcp_config, AttachmentMeta, AttachmentStorePort, ExecdMountSpec,
     ExecdTransportMode, ExecutionMode, HarnessConfig, HarnessRuntime, PlanStatus, SkillCatalog,
     TerminalManager, TodoStatus, WorkflowDefinition, WorkflowService, WorkflowStep,
-    WorkspaceChangesService, WorktreeService,
+    WorktreeService,
 };
 use agistack_mcp::McpManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
@@ -222,12 +222,12 @@ async fn snapshot_10_plan_mode_blocks_writes_until_plan_approved() {
 
     let bus = agistack_runtime::HostEventBus::new();
     let effects = agistack_runtime::EffectStack::new();
-    let plans = agistack_harness::PlanService::new();
-    let todos = agistack_harness::TodoService::new();
+    let plans = agistack_plan_todo::PlanService::new();
+    let todos = agistack_plan_todo::TodoService::new();
     agistack_harness::event_bridge::mount_tool_host_on_bus(
         &bus,
         "test.plan-todo",
-        Arc::new(agistack_harness::PlanTodoTools::new(
+        Arc::new(agistack_plan_todo::PlanTodoTools::new(
             "s-plan",
             plans.clone(),
             todos,
@@ -307,10 +307,10 @@ async fn snapshot_11_todo_write_and_read_checklist_lifecycle() {
         text_step("Checklist synced."),
     ]));
 
-    let plans = agistack_harness::PlanService::new();
-    let todos = agistack_harness::TodoService::new();
+    let plans = agistack_plan_todo::PlanService::new();
+    let todos = agistack_plan_todo::TodoService::new();
     let harness = HarnessRuntime::new(harness_cfg(), Arc::new(sqlite.sessions()), model)
-        .with_tool_provider(Arc::new(agistack_harness::PlanTodoTools::new(
+        .with_tool_provider(Arc::new(agistack_plan_todo::PlanTodoTools::new(
             "s-todo",
             plans,
             todos.clone(),
@@ -431,7 +431,7 @@ async fn snapshot_13_workspace_git_diff_revert_and_present_deliverable() {
     init_git_repo(&ws);
     std::fs::write(ws.join("hello.txt"), "initial line\nmodified line\n").unwrap();
 
-    let changes_svc = WorkspaceChangesService::new(&ws);
+    let changes_svc = agistack_dev_workspace::WorkspaceChangesService::new(&ws);
     let changes = changes_svc.list_changes().unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].path, "hello.txt");
@@ -439,7 +439,11 @@ async fn snapshot_13_workspace_git_diff_revert_and_present_deliverable() {
     assert!(changes[0].diff.contains("+modified line"));
 
     // Revert restores exact HEAD state.
-    assert!(changes_svc.revert_file("hello.txt").unwrap());
+    let request = serde_json::from_value(json!(&changes[0])).unwrap();
+    assert!(matches!(
+        changes_svc.review(Some(&request), || true),
+        agistack_dev_workspace::ReviewResponse::Reverted { reverted: true, .. }
+    ));
     assert!(changes_svc.list_changes().unwrap().is_empty());
 
     // Deliverable tool produces structured session deliverable.
@@ -456,9 +460,9 @@ async fn snapshot_13_workspace_git_diff_revert_and_present_deliverable() {
         ),
         text_step("Deliverable published."),
     ]));
-    let deliverables = agistack_harness::DeliverablesService::new();
+    let deliverables = agistack_deliverables::DeliverablesService::new();
     let harness = HarnessRuntime::new(harness_cfg(), Arc::new(sqlite.sessions()), model)
-        .with_tool_provider(Arc::new(agistack_harness::DeliverablesTools::new(
+        .with_tool_provider(Arc::new(agistack_deliverables::DeliverablesTools::new(
             "s-deliv",
             deliverables.clone(),
         )))

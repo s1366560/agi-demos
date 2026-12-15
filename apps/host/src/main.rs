@@ -12,6 +12,7 @@
 //! Skills, Workflows, Deliverables, Team, Memory/Graph, Dev Workspace, MCP, LSP,
 //! Browser, CUA, Observability, Plugin Tools) are equal zero-privilege plugins!
 
+mod adapters;
 mod cli;
 mod mock_model;
 mod plugins;
@@ -165,6 +166,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 3. Construct Pure Zero-Privilege HostKernel and attach scoped Host Ports.
     let kernel = HostKernel::new(cli.profile.as_str());
+    kernel.events().set_emit_spawner(|future| {
+        tokio::spawn(future);
+    });
     let start = std::time::Instant::now();
     kernel
         .events()
@@ -179,6 +183,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )));
     kernel.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::with_config(
         HostSandboxConfig {
+            endpoint_sources: plugins::DUPLEX_ENDPOINT_SOURCES,
             default_workspace_root: cli.workspace.clone(),
             default_backend: resolved_sandbox.backend,
             forbid_local_backend: resolved_sandbox.forbid_local_backend,

@@ -552,8 +552,9 @@ mod tests {
 
         use agistack_runtime::{HostKernel, PluginHttpRequest, PrincipalContext};
 
-        use crate::plugins::deliverables::{DeliverablesPlugin, DELIVERABLES_PLUGIN_ID};
+        use crate::plugins::deliverables::{DeliverablesFactory, DELIVERABLES_PLUGIN_ID};
         use crate::plugins::dev_workspace::{DevWorkspacePlugin, DEV_WORKSPACE_PLUGIN_ID};
+        use agistack_runtime::PluginFactory;
 
         let base = std::env::temp_dir().join(format!("agistack-ws-deliv-{}", uuid::Uuid::new_v4()));
         let repo_a = base.join("repo-a");
@@ -606,9 +607,9 @@ mod tests {
             .await
             .unwrap();
         let ws_plugin = std::sync::Arc::new(DevWorkspacePlugin::new(repo_a.clone()));
-        let deliv_plugin = std::sync::Arc::new(DeliverablesPlugin::new(repo_a.clone(), None));
+        let deliv_plugin = DeliverablesFactory::new(repo_a.clone(), None).build();
 
-        kernel.mount_plugin(ws_plugin, None, None).await.unwrap();
+        let provider = kernel.mount_plugin(ws_plugin, None, None).await.unwrap();
         kernel.mount_plugin(deliv_plugin, None, None).await.unwrap();
 
         let principal = PrincipalContext::local_desktop();
@@ -666,6 +667,78 @@ mod tests {
                 .iter()
                 .any(|v| v["folder_name"] == "repo-b" && v["path"] == "b.rs"),
             "expected repo-b change in {items:?}"
+        );
+
+        use crate::plugins::cloud_hardening_tests::call_plugin_json;
+        let entry = items.iter().find(|v| v["path"] == "b.rs").unwrap();
+        let request = json!({"path": entry["path"], "folder_root":entry["folder_root"],
+            "revision":entry["revision"], "file_version":entry["file_version"]});
+        let revert = |body| {
+            call_plugin_json(
+                &kernel,
+                DELIVERABLES_PLUGIN_ID,
+                "POST",
+                "/revert",
+                Some(body),
+            )
+        };
+        let mut legacy = request.clone();
+        legacy.as_object_mut().unwrap().remove("file_version");
+        assert_eq!(revert(legacy).await.0, 409);
+        assert!(entry["file_version"].is_string());
+        let path = repo_b.join("b.rs");
+        std::fs::write(&path, "new work").unwrap();
+        assert_eq!(revert(request.clone()).await.0, 409);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new work");
+
+        let (status, latest) =
+            call_plugin_json(&kernel, DELIVERABLES_PLUGIN_ID, "GET", "/changes", None).await;
+        assert_eq!(status, 200);
+        let latest = latest
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["path"] == "b.rs")
+            .unwrap();
+        // Revoke either participant's operation after review. The approved
+        // path and file version are not an authorization token.
+        for (plugin, permission) in [
+            (DELIVERABLES_PLUGIN_ID, "event:request:workspace.revert"),
+            (DEV_WORKSPACE_PLUGIN_ID, "event:handle:workspace.revert"),
+        ] {
+            let grants = kernel.permissions().plugin_grants(plugin);
+            kernel
+                .permissions()
+                .set_plugin_grants(plugin, grants.iter().filter(|p| *p != permission).cloned());
+            assert_eq!(revert(latest.clone()).await.0, 403);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "new work");
+            kernel.permissions().set_plugin_grants(plugin, grants);
+        }
+        assert_eq!(revert(latest.clone()).await.0, 200);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fn b() {}\n");
+        let entry = items.iter().find(|v| v["path"] == "a.rs").unwrap();
+        let (status, _) = call_plugin_json(
+            &kernel,
+            DEV_WORKSPACE_PLUGIN_ID,
+            "POST",
+            "/workspace/switch",
+            Some(json!({"path":repo_b})),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(revert(entry.clone()).await.0, 409);
+        assert_eq!(
+            std::fs::read_to_string(repo_a.join("a.rs")).unwrap(),
+            "fn a() { /* edit */ }\n"
+        );
+
+        // Losing the dynamic provider must not re-enable the startup path.
+        provider.dispose().await;
+        assert_eq!(
+            call_plugin_json(&kernel, DELIVERABLES_PLUGIN_ID, "GET", "/changes", None)
+                .await
+                .0,
+            503
         );
 
         let _ = std::fs::remove_dir_all(&base);

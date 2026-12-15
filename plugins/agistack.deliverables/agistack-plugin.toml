@@ -1,0 +1,115 @@
+schema_version = "2.0"
+id = "agistack.deliverables"
+name = "Changes & Deliverables"
+version = "0.2.0"
+description = "Git workspace diff/revert inspector and structured agent deliverable cards."
+category = "developer-tools"
+provides = ["capability:deliverables", "tool:present_deliverable"]
+
+[runtime]
+kind = "native_module"
+
+[[dependencies]]
+target = "capability:agent-runtime"
+
+[[dependencies]]
+target = "capability:dev-workspace"
+optional = true
+
+[permissions]
+required = [
+  "event:intercept:tools.catalog",
+  "event:handle:tools.invoke.present_deliverable",
+  "event:request:agent.command.authorize",
+  "event:subscribe:workspace.switched",
+  "event:subscribe:workspace.reload",
+  "event:subscribe:agent.session.deleted",
+  "route:register:/sessions/*",
+  "route:register:/changes",
+  "route:register:/revert",
+  "ui:view",
+  "event:request:workspace.snapshot",
+  "event:request:workspace.changes",
+  "event:request:workspace.revert",
+  "event:subscribe:host.plugin.activated",
+  "event:subscribe:host.plugin.deactivated"
+]
+
+[[permissions.declares]]
+id = "agistack.deliverables:read"
+description = "Read session deliverables and workspace changes"
+default_roles = ["owner", "admin", "member", "viewer"]
+
+[[permissions.declares]]
+id = "agistack.deliverables:write"
+description = "Revert workspace files"
+default_roles = ["owner", "admin", "member"]
+
+[events]
+metadata_only_topics = ["workspace.*", "tools.invoke.present_deliverable"]
+
+[[events.subscribes]]
+topic = "workspace.switched"
+description = "Invalidate outstanding reviews on workspace switch"
+
+[[events.subscribes]]
+topic = "workspace.reload"
+description = "Invalidate outstanding reviews on workspace reload"
+
+[[events.subscribes]]
+topic = "agent.session.deleted"
+description = "Evict cached session deliverables when a session is deleted"
+
+[[events.subscribes]]
+topic = "host.plugin.activated"
+description = "Invalidate outstanding reviews after workspace activation"
+
+[[events.subscribes]]
+topic = "host.plugin.deactivated"
+description = "Invalidate outstanding reviews after workspace deactivation"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 30
+description = "Advertise present_deliverable tool"
+
+[[events.handles]]
+topic = "tools.invoke.present_deliverable"
+description = "Emit a structured deliverable card"
+
+[[routes]]
+method = "GET"
+path = "/sessions/{id}/deliverables"
+auth = "required"
+permission = "agistack.deliverables:read"
+description = "List deliverables for session"
+
+[[routes]]
+method = "GET"
+path = "/changes"
+auth = "required"
+permission = "agistack.deliverables:read"
+description = "Inspect Git working tree changes"
+
+[[routes]]
+method = "POST"
+path = "/revert"
+auth = "required"
+permission = "agistack.deliverables:write"
+description = "Revert a file in the Git workspace"
+
+[[ui.views]]
+id = "changes"
+title = "Changes"
+description = "Git workspace diffs, file revert, and session deliverables"
+icon = "file-diff"
+nav_group = "workspace"
+order = 20
+chrome = "standard"
+renderer = "client_module"
+
+[[ui.commands]]
+id = "open-changes"
+title = "Open Changes & Deliverables"
+keywords = ["git", "diff", "deliverables", "changes"]
+view_id = "agistack.deliverables:changes"

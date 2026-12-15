@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use crate::mock_model::LocalEchoModel;
 use crate::plugins::agent_runtime::{AgentRuntimePlugin, AGENT_RUNTIME_PLUGIN_ID};
-use crate::plugins::plan_todo::{PlanTodoPlugin, PLUGIN_ID as PLAN_PLUGIN_ID};
+use crate::plugins::plan_todo::{adapt_plan_store, PlanTodoPlugin, PLUGIN_ID as PLAN_PLUGIN_ID};
 use crate::plugins::test_support::TestLlmCapabilityFactory;
 use crate::plugins::tools_workspace::WorkspaceToolsPlugin;
 use crate::wiring::SqliteStateAdapter;
@@ -125,7 +125,7 @@ async fn plan_todo_plugin_enforces_dynamic_risk_flags_and_rejects_invalid_mode_s
         Arc::clone(&harness),
         PermissionPreset::FullAccess.as_str().into(),
     ));
-    let plan_plugin = Arc::new(PlanTodoPlugin::new(Some(state_port)));
+    let plan_plugin = Arc::new(PlanTodoPlugin::new(Some(adapt_plan_store(state_port))));
     kernel.mount_plugin(agent_plugin, None, None).await.unwrap();
     kernel.mount_plugin(plan_plugin, None, None).await.unwrap();
 

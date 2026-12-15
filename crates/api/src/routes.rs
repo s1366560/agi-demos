@@ -22,7 +22,7 @@ use crate::contracts_host::HealthResponse;
 use crate::dynamic_router::{dispatch_plugin_root, dispatch_plugin_subpath, dispatch_plugin_ws};
 use crate::routes_events_sse::stream_events;
 use crate::routes_host_admin::host_admin_routes;
-use crate::routes_plugins::plugin_api_routes;
+use crate::routes_plugins::{plugin_api_routes, PATCH_REVISION_HEADER};
 use crate::state::ApiState;
 use crate::ws::{mint_ws_ticket, ws_handler};
 
@@ -69,6 +69,7 @@ fn build_cors_layer(origins: &[String]) -> CorsLayer {
             HeaderName::from_static("x-has-more"),
             HeaderName::from_static("x-oldest-seq"),
             HeaderName::from_static("x-trace-id"),
+            HeaderName::from_static(PATCH_REVISION_HEADER),
         ]);
     if origins.iter().any(|o| o.trim() == "*") {
         return base.allow_origin(Any);

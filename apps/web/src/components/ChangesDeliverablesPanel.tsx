@@ -85,12 +85,12 @@ export function ChangesDeliverablesPanel({
   }, [load, revision]);
 
   const handleRevert = async (file: WorkspaceChangeDto): Promise<void> => {
-    const { path, folder_root, revision } = file;
+    const { path, folder_root, revision, file_version } = file;
     setBusyPath(fileKey(file));
     try {
       const res = await routes.fetch<{ path: string; reverted: boolean }>('/revert', {
         method: 'POST',
-        body: JSON.stringify({ path, folder_root, revision } satisfies RevertFileRequest),
+        body: JSON.stringify({ path, folder_root, revision, file_version } satisfies RevertFileRequest),
       });
       setStatusMsg(
         res.reverted ? `Reverted "${path}" to HEAD.` : `No revert needed for "${path}".`,

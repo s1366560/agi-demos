@@ -5,12 +5,14 @@ use std::sync::Arc;
 use agistack_core::agent::tool_pipeline::{
     PreExecutePolicy, PreToolDecision, ToolExecutionView, ToolRiskMetadata,
 };
+use agistack_core::ports::CoreResult;
+use agistack_deliverables::{DeliverableItem, DeliverableStore, DeliverablesService};
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_SESSION_DELETED, TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_PIPELINE,
 };
-use agistack_harness::{
-    DeliverablesService, GoalService, PlanModePolicy, PlanService, StatePersistencePort,
-    TodoService, WorkflowService,
+use agistack_harness::{GoalService, StatePersistencePort, WorkflowService};
+use agistack_plan_todo::{
+    PersistedPlanState, PlanModePolicy, PlanPersistencePort, PlanService, TodoItem, TodoService,
 };
 use agistack_runtime::{EffectStack, HostEventBus};
 use serde_json::{json, Value};
@@ -96,12 +98,15 @@ pub struct HydratedStateServices {
 #[allow(dead_code)]
 impl HydratedStateServices {
     pub fn open(store: Arc<dyn StatePersistencePort>) -> Self {
+        let plan_store: Arc<dyn PlanPersistencePort> = Arc::new(PlanStore(Arc::clone(&store)));
         let plans = PlanService::new();
-        plans.attach_persistence(Arc::clone(&store)).unwrap();
+        plans.attach_persistence(Arc::clone(&plan_store)).unwrap();
         let todos = TodoService::new();
-        todos.attach_persistence(Arc::clone(&store)).unwrap();
+        todos.attach_persistence(plan_store).unwrap();
         let deliverables = DeliverablesService::new();
-        deliverables.attach_persistence(Arc::clone(&store)).unwrap();
+        deliverables
+            .attach_persistence(Arc::new(CardStore(Arc::clone(&store))))
+            .unwrap();
         let goals = GoalService::new();
         goals.attach_persistence(Arc::clone(&store)).unwrap();
         let workflows = WorkflowService::new();
@@ -138,5 +143,64 @@ impl HydratedStateServices {
             }),
             effects,
         );
+    }
+}
+
+struct PlanStore(Arc<dyn StatePersistencePort>);
+
+impl PlanPersistencePort for PlanStore {
+    fn load_plan_states(&self) -> CoreResult<Vec<PersistedPlanState>> {
+        self.0.load_plan_states()
+    }
+    fn save_plan_state(&self, state: &PersistedPlanState) -> CoreResult<()> {
+        self.0.save_plan_state(state)
+    }
+    fn save_plan_state_for_tenant(
+        &self,
+        state: &PersistedPlanState,
+        tenant: &str,
+    ) -> CoreResult<bool> {
+        self.0.save_plan_state_for_tenant(state, tenant)
+    }
+    fn delete_plan_state(&self, session_id: &str) -> CoreResult<()> {
+        self.0.delete_plan_state(session_id)
+    }
+    fn load_todos(&self) -> CoreResult<Vec<(String, Vec<TodoItem>)>> {
+        self.0.load_todos()
+    }
+    fn save_todos(&self, session_id: &str, items: &[TodoItem]) -> CoreResult<()> {
+        self.0.save_todos(session_id, items)
+    }
+    fn save_todos_for_tenant(
+        &self,
+        session_id: &str,
+        tenant: &str,
+        items: &[TodoItem],
+    ) -> CoreResult<bool> {
+        self.0.save_todos_for_tenant(session_id, tenant, items)
+    }
+    fn delete_todos(&self, session_id: &str) -> CoreResult<()> {
+        self.0.delete_todos(session_id)
+    }
+}
+
+struct CardStore(Arc<dyn StatePersistencePort>);
+
+impl DeliverableStore for CardStore {
+    fn save_deliverable(&self, item: &DeliverableItem) -> CoreResult<()> {
+        self.0.save_deliverable(item)
+    }
+    fn save_deliverable_for_tenant(
+        &self,
+        item: &DeliverableItem,
+        tenant: &str,
+    ) -> CoreResult<bool> {
+        self.0.save_deliverable_for_tenant(item, tenant)
+    }
+    fn load_deliverables(&self) -> CoreResult<Vec<DeliverableItem>> {
+        self.0.load_deliverables()
+    }
+    fn delete_deliverables(&self, session_id: &str) -> CoreResult<()> {
+        self.0.delete_deliverables(session_id)
     }
 }

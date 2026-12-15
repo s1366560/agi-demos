@@ -23,8 +23,10 @@ use agistack_core::ports::{CoreError, CoreResult};
 
 use crate::host_bridge::{link_imports, HostBridge, HostCommand, PtcStoreState, SettledTool};
 
+mod warm;
+
 const QUICKJS_PTC_WASM: &[u8] = include_bytes!("../assets/quickjs-ng-ptc.wasm");
-const EPOCH_TICK_MS: u64 = 5;
+pub(crate) const EPOCH_TICK_MS: u64 = 5;
 const MAX_VALIDATED_JS_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const VALIDATE_JS_SYNTAX_SCRIPT: &str = r#"
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -39,8 +41,10 @@ struct SharedQuickJsModule {
 
 static SHARED_QUICKJS: OnceLock<Result<SharedQuickJsModule, String>> = OnceLock::new();
 
-fn shared_quickjs() -> CoreResult<&'static SharedQuickJsModule> {
-    let entry = SHARED_QUICKJS.get_or_init(|| {
+/// A compiled guest can reuse the interrupt clock without loading QuickJS.
+pub(crate) fn shared_engine() -> Result<&'static Engine, String> {
+    static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
+    let entry = ENGINE.get_or_init(|| {
         let mut config = Config::new();
         #[cfg(target_os = "macos")]
         config.macos_use_mach_ports(false);
@@ -49,8 +53,6 @@ fn shared_quickjs() -> CoreResult<&'static SharedQuickJsModule> {
         config.consume_fuel(true);
         config.epoch_interruption(true);
         let engine = Engine::new(&config).map_err(|e| format!("wasmtime ptc engine: {e:#}"))?;
-        let module = Module::new(&engine, QUICKJS_PTC_WASM)
-            .map_err(|e| format!("quickjs-ng-ptc.wasm compile: {e:#}"))?;
         let ticker_engine = engine.clone();
         std::thread::Builder::new()
             .name("agistack-ptc-epoch".into())
@@ -59,6 +61,16 @@ fn shared_quickjs() -> CoreResult<&'static SharedQuickJsModule> {
                 ticker_engine.increment_epoch();
             })
             .map_err(|e| format!("ptc epoch ticker spawn: {e}"))?;
+        Ok(engine)
+    });
+    entry.as_ref().map_err(Clone::clone)
+}
+
+fn shared_quickjs() -> CoreResult<&'static SharedQuickJsModule> {
+    let entry = SHARED_QUICKJS.get_or_init(|| {
+        let engine = shared_engine()?.clone();
+        let module = Module::new(&engine, QUICKJS_PTC_WASM)
+            .map_err(|e| format!("quickjs-ng-ptc.wasm compile: {e:#}"))?;
         Ok(SharedQuickJsModule { engine, module })
     });
     entry.as_ref().map_err(|e| CoreError::Tool(e.clone()))
@@ -335,109 +347,117 @@ impl PtcRuntimePort for WasmtimePtcRuntime {
         }
 
         let req_owned = request.clone();
-        let (cmd_tx, mut cmd_rx) = async_mpsc::unbounded::<HostCommand>();
+        let (cmd_tx, cmd_rx) = async_mpsc::unbounded::<HostCommand>();
         let worker = std::thread::spawn(move || Self::run_guest_blocking(req_owned, cmd_tx));
 
-        let mut in_flight = FuturesUnordered::new();
-        let mut ready: Vec<SettledTool> = Vec::new();
-        let mut waiting_poll: Option<std_mpsc::Sender<Vec<SettledTool>>> = None;
-
-        let launch = |handle: i32, call_id: String, tool: String, arguments: Value| async move {
-            let outcome = invoker
-                .invoke_tool(&call_id, &tool, arguments.clone())
-                .await;
-            SettledTool {
-                handle,
-                call_id,
-                tool,
-                arguments,
-                outcome,
-            }
-        };
-
-        loop {
-            if let Some(reply) = waiting_poll.take() {
-                if !ready.is_empty() {
-                    let _ = reply.send(std::mem::take(&mut ready));
-                } else if in_flight.is_empty() {
-                    let _ = reply.send(Vec::new());
-                } else {
-                    waiting_poll = Some(reply);
-                }
-            }
-
-            if in_flight.is_empty() {
-                let Some(cmd) = cmd_rx.next().await else {
-                    break;
-                };
-                match cmd {
-                    HostCommand::Start {
-                        handle,
-                        call_id,
-                        tool,
-                        arguments,
-                    } => in_flight.push(launch(handle, call_id, tool, arguments)),
-                    HostCommand::Poll { reply } => {
-                        while let Ok(extra) = cmd_rx.try_recv() {
-                            if let HostCommand::Start {
-                                handle,
-                                call_id,
-                                tool,
-                                arguments,
-                            } = extra
-                            {
-                                in_flight.push(launch(handle, call_id, tool, arguments));
-                            }
-                        }
-                        if !ready.is_empty() || in_flight.is_empty() {
-                            let _ = reply.send(std::mem::take(&mut ready));
-                        } else {
-                            waiting_poll = Some(reply);
-                        }
-                    }
-                }
-            } else {
-                futures::select_biased! {
-                    maybe_cmd = cmd_rx.next() => {
-                        let Some(cmd) = maybe_cmd else {
-                            break;
-                        };
-                        match cmd {
-                            HostCommand::Start { handle, call_id, tool, arguments } => {
-                                in_flight.push(launch(handle, call_id, tool, arguments));
-                            }
-                            HostCommand::Poll { reply } => {
-                                while let Ok(extra) = cmd_rx.try_recv() {
-                                    if let HostCommand::Start { handle, call_id, tool, arguments } = extra {
-                                        in_flight.push(launch(handle, call_id, tool, arguments));
-                                    }
-                                }
-                                if !ready.is_empty() {
-                                    let _ = reply.send(std::mem::take(&mut ready));
-                                } else {
-                                    waiting_poll = Some(reply);
-                                }
-                            }
-                        }
-                    }
-                    settled = in_flight.select_next_some() => {
-                        ready.push(settled);
-                        while let Some(Some(more)) = futures::FutureExt::now_or_never(in_flight.next()) {
-                            ready.push(more);
-                        }
-                        if let Some(reply) = waiting_poll.take() {
-                            let _ = reply.send(std::mem::take(&mut ready));
-                        }
-                    }
-                }
-            }
-        }
-        drop(in_flight);
-
+        serve_host_calls(cmd_rx, invoker).await;
         worker
             .join()
             .map_err(|_| CoreError::Tool("wasmtime PTC worker thread panicked".into()))?
     }
+}
+
+// Both paths service commands on the caller's executor. The blocking Wasmtime
+// worker never owns an invoker or a principal beyond the current request.
+async fn serve_host_calls(
+    mut cmd_rx: async_mpsc::UnboundedReceiver<HostCommand>,
+    invoker: &dyn PtcToolInvoker,
+) {
+    let mut in_flight = FuturesUnordered::new();
+    let mut ready: Vec<SettledTool> = Vec::new();
+    let mut waiting_poll: Option<std_mpsc::Sender<Vec<SettledTool>>> = None;
+
+    let launch = |handle: i32, call_id: String, tool: String, arguments: Value| async move {
+        let outcome = invoker
+            .invoke_tool(&call_id, &tool, arguments.clone())
+            .await;
+        SettledTool {
+            handle,
+            call_id,
+            tool,
+            arguments,
+            outcome,
+        }
+    };
+
+    loop {
+        if let Some(reply) = waiting_poll.take() {
+            if !ready.is_empty() {
+                let _ = reply.send(std::mem::take(&mut ready));
+            } else if in_flight.is_empty() {
+                let _ = reply.send(Vec::new());
+            } else {
+                waiting_poll = Some(reply);
+            }
+        }
+
+        if in_flight.is_empty() {
+            let Some(cmd) = cmd_rx.next().await else {
+                break;
+            };
+            match cmd {
+                HostCommand::Start {
+                    handle,
+                    call_id,
+                    tool,
+                    arguments,
+                } => in_flight.push(launch(handle, call_id, tool, arguments)),
+                HostCommand::Poll { reply } => {
+                    while let Ok(extra) = cmd_rx.try_recv() {
+                        if let HostCommand::Start {
+                            handle,
+                            call_id,
+                            tool,
+                            arguments,
+                        } = extra
+                        {
+                            in_flight.push(launch(handle, call_id, tool, arguments));
+                        }
+                    }
+                    if !ready.is_empty() || in_flight.is_empty() {
+                        let _ = reply.send(std::mem::take(&mut ready));
+                    } else {
+                        waiting_poll = Some(reply);
+                    }
+                }
+            }
+        } else {
+            futures::select_biased! {
+                maybe_cmd = cmd_rx.next() => {
+                    let Some(cmd) = maybe_cmd else {
+                        break;
+                    };
+                    match cmd {
+                        HostCommand::Start { handle, call_id, tool, arguments } => {
+                            in_flight.push(launch(handle, call_id, tool, arguments));
+                        }
+                        HostCommand::Poll { reply } => {
+                            while let Ok(extra) = cmd_rx.try_recv() {
+                                if let HostCommand::Start { handle, call_id, tool, arguments } = extra {
+                                    in_flight.push(launch(handle, call_id, tool, arguments));
+                                }
+                            }
+                            if !ready.is_empty() {
+                                let _ = reply.send(std::mem::take(&mut ready));
+                            } else {
+                                waiting_poll = Some(reply);
+                            }
+                        }
+                    }
+                }
+                settled = in_flight.select_next_some() => {
+                    ready.push(settled);
+                    while let Some(Some(more)) = futures::FutureExt::now_or_never(in_flight.next()) {
+                        ready.push(more);
+                    }
+                    if let Some(reply) = waiting_poll.take() {
+                        let _ = reply.send(std::mem::take(&mut ready));
+                    }
+                }
+            }
+        }
+    }
+    drop(in_flight);
 }
 
 struct RuntimeToolInvokerAdapter<'a>(&'a dyn agistack_runtime::JsToolInvoker);
@@ -468,6 +488,17 @@ impl PtcToolInvoker for RuntimeToolInvokerAdapter<'_> {
 
 #[async_trait]
 impl agistack_runtime::WasmJsExecutorPort for WasmtimePtcRuntime {
+    fn compile_wasm_module(
+        &self,
+        bytes: &[u8],
+        expected: agistack_runtime::PluginManifestV2,
+    ) -> agistack_runtime::RuntimeResult<Arc<dyn agistack_runtime::ZeroPrivilegePlugin>> {
+        let module = crate::WasmModuleHost::compile(bytes, expected).map_err(|e| {
+            agistack_runtime::RuntimeError::Other(format!("invalid wasm module: {e}"))
+        })?;
+        Ok(Arc::new(module))
+    }
+
     async fn execute(
         &self,
         request: &agistack_runtime::JsExecRequest,
@@ -496,6 +527,18 @@ impl agistack_runtime::WasmJsExecutorPort for WasmtimePtcRuntime {
             tool_calls_used: outcome.tool_calls_used,
             fuel_used: outcome.fuel_used,
         })
+    }
+
+    fn prepare_js_plugin(
+        &self,
+        source: &str,
+        wrapped_source: &str,
+        quota: &agistack_runtime::JsExecQuota,
+        cache_dir: Option<&std::path::Path>,
+    ) -> agistack_runtime::RuntimeResult<
+        Option<Arc<dyn agistack_runtime::host_ports::PreparedJsPlugin>>,
+    > {
+        warm::prepare(source, wrapped_source, quota, cache_dir).map(Some)
     }
 
     fn validate_js_syntax(&self, source: &str) -> agistack_runtime::RuntimeResult<()> {

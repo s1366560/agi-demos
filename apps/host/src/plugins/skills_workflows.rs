@@ -116,11 +116,13 @@ impl SkillsRulesPlugin {
         ];
         m.events.intercepts = vec![
             EventInterceptSpec {
+                short_circuit: false,
                 topic: TOPIC_PROMPT_ASSEMBLE.into(),
                 priority: 15,
                 description: "Provide turn-scoped project rules and skills".into(),
             },
             EventInterceptSpec {
+                short_circuit: false,
                 topic: TOPIC_TOOLS_CATALOG.into(),
                 priority: 25,
                 description: "Advertise load_skill and read_skill_resource tools".into(),

@@ -20,11 +20,26 @@ use crate::contracts_host::{
 };
 use crate::contracts_plugins::{
     CompatibilityExemptionDto, MarketIndexConfigDto, MarketSearchResponseDto, MarketVersionDto,
-    PluginConfigUpdateRequest, PluginConfigUpdateResponse, PluginDiagnosticsDto, PluginInspectDto,
-    PluginInspectRequest, PluginInstallRequestDto, PluginLogEntryDto, PluginOverviewDto,
-    PluginTaskDto, PluginToggleRequest, PluginToggleResponse, SetExemptionRequest,
+    PluginBatchToggleRequest, PluginConfigUpdateRequest, PluginConfigUpdateResponse,
+    PluginDiagnosticsDto, PluginInspectDto, PluginInspectRequest, PluginInstallRequestDto,
+    PluginLogEntryDto, PluginOverviewDto, PluginPatchRevision, PluginRowInsertRequest,
+    PluginRowRemoveQuery, PluginTaskDto, PluginToggleRequest, PluginToggleResponse,
+    SetExemptionRequest,
 };
+use crate::contracts_profile::PluginProfilePatchRequest;
 use crate::state::ApiState;
+
+pub(crate) const PATCH_REVISION_HEADER: &str = "x-agistack-patch-revision";
+const PATCH_CONFLICT: &str = "plugin_manager/revision_conflict";
+
+// Keep the legacy response shapes, including a plain config object on unversioned GET.
+fn patch_snapshot(revision: u64, body: impl serde::Serialize) -> Response {
+    (
+        [(PATCH_REVISION_HEADER, HeaderValue::from(revision))],
+        Json(body),
+    )
+        .into_response()
+}
 
 pub fn plugin_api_routes() -> Router<ApiState> {
     Router::new()
@@ -47,6 +62,10 @@ pub fn plugin_api_routes() -> Router<ApiState> {
         .route("/plugins/exemptions/{id}", delete(revoke_exemption))
         .route("/plugins/logs", get(query_logs).delete(clear_logs))
         .route("/plugins/diagnostics", get(get_diagnostics))
+        .route("/plugins/batch/toggle", post(toggle_plugins))
+        .route("/plugins/batch/patch", post(patch_profile))
+        .route("/plugins/rows", post(insert_plugin_row))
+        .route("/plugins/rows/{row_id}", delete(remove_plugin_row))
         .route("/plugins/{id}/toggle", post(toggle_plugin))
         .route(
             "/plugins/{id}/config",
@@ -105,15 +124,10 @@ fn bad_request(msg: String) -> (StatusCode, Json<Value>) {
 async fn list_plugins_overview(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
-) -> Result<Json<PluginOverviewDto>, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
     let pm = &state.plugin_manager;
-    let plugins = pm
-        .list_plugins()
-        .await
-        .into_iter()
-        .map(Into::into)
-        .collect();
+    let (plugins, revision) = pm.list_plugins_versioned().await.map_err(config_error)?;
     let tasks = pm.tasks().list().into_iter().map(Into::into).collect();
     let pending_restarts = pm.pending_restarts().into_iter().map(Into::into).collect();
     let assembly = pm.ui_assembly().await;
@@ -129,13 +143,16 @@ async fn list_plugins_overview(
         .into_iter()
         .map(|(a, b)| [a, b])
         .collect();
-    Ok(Json(PluginOverviewDto {
-        plugins,
-        tasks,
-        pending_restarts,
-        active_ui_slots,
-        dependency_edges,
-    }))
+    Ok(patch_snapshot(
+        revision,
+        PluginOverviewDto {
+            plugins: plugins.into_iter().map(Into::into).collect(),
+            tasks,
+            pending_restarts,
+            active_ui_slots,
+            dependency_edges,
+        },
+    ))
 }
 
 async fn inspect_plugin(
@@ -165,6 +182,76 @@ async fn install_plugin(
     Ok(Json(task.into()))
 }
 
+async fn insert_plugin_row(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<PluginRowInsertRequest>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let revision = state
+        .plugin_manager
+        .insert_plugin_row_at_revision(&req.plugin_id, &req.row_id, req.expected_patch_revision)
+        .await
+        .map_err(lifecycle_error)?;
+    Ok(patch_snapshot(revision, PluginPatchRevision { revision }))
+}
+
+async fn remove_plugin_row(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Path(row_id): Path<String>,
+    Query(query): Query<PluginRowRemoveQuery>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let revision = state
+        .plugin_manager
+        .remove_plugin_row_at_revision(&row_id, query.expected_patch_revision)
+        .await
+        .map_err(lifecycle_error)?;
+    Ok(patch_snapshot(revision, PluginPatchRevision { revision }))
+}
+
+async fn patch_profile(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<PluginProfilePatchRequest>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    if req
+        .changes
+        .iter()
+        .any(|row| row.granted_permissions.is_some())
+    {
+        require_plugin_admin(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
+    }
+    let changes = req.changes.into_iter().map(Into::into).collect();
+    let revision = state
+        .plugin_manager
+        .apply_profile_patch_at_revision(changes, req.expected_patch_revision)
+        .await
+        .map_err(lifecycle_error)?;
+    Ok(patch_snapshot(revision, PluginPatchRevision { revision }))
+}
+
+async fn toggle_plugins(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<PluginBatchToggleRequest>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let changes = req
+        .changes
+        .into_iter()
+        .map(|row| (row.row_id, row.enabled))
+        .collect();
+    let revision = state
+        .plugin_manager
+        .toggle_plugins_at_revision(changes, req.expected_patch_revision)
+        .await
+        .map_err(lifecycle_error)?;
+    Ok(patch_snapshot(revision, PluginPatchRevision { revision }))
+}
+
 async fn toggle_plugin(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
@@ -174,9 +261,9 @@ async fn toggle_plugin(
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let res = state
         .plugin_manager
-        .toggle_plugin(&id, req.enabled, req.cascade)
+        .toggle_plugin_at_revision(&id, req.enabled, req.cascade, req.expected_patch_revision)
         .await
-        .map_err(bad_request)?;
+        .map_err(lifecycle_error)?;
     Ok(Json(res.into()))
 }
 
@@ -186,8 +273,28 @@ struct PluginConfigQuery {
     versioned: bool,
 }
 
+fn lifecycle_error(message: String) -> (StatusCode, Json<Value>) {
+    match message.as_str() {
+        "plugin_manager/row_conflict" => (StatusCode::CONFLICT, Json(json!({"error":message}))),
+        PATCH_CONFLICT
+        | "CONFIG_SAVE_FAILED"
+        | "CONFIG_RECOVERY_PENDING"
+        | "CONFIG_VAULT_ERROR"
+        | "CONFIG_CONFLICT"
+        | "CONFIG_APPLY_FAILED" => config_error(message),
+        _ => bad_request(message),
+    }
+}
+
 fn config_error(message: String) -> (StatusCode, Json<Value>) {
     use agistack_contracts::recovery::{FailureDomain, FailureInfo};
+    if message == PATCH_CONFLICT {
+        let failure = FailureInfo::new(FailureDomain::Configuration, "PATCH_REVISION_CONFLICT");
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": PATCH_CONFLICT, "failure": failure })),
+        );
+    }
     let (status, code) = match message.as_str() {
         "CONFIG_CONFLICT" => (StatusCode::CONFLICT, "CONFIG_CONFLICT"),
         "CONFIG_SAVE_FAILED" => (StatusCode::INTERNAL_SERVER_ERROR, "CONFIG_SAVE_FAILED"),
@@ -206,17 +313,20 @@ async fn get_plugin_config(
     Extension(principal): Extension<PrincipalContext>,
     Path(id): Path<String>,
     Query(query): Query<PluginConfigQuery>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
-    let cfg = state
+    let (cfg, revision) = state
         .plugin_manager
-        .get_plugin_config_versioned(&id)
+        .get_plugin_config_with_patch_revision(&id)
         .await
         .map_err(config_error)?;
     if query.versioned {
-        Ok(Json(json!(PluginConfigUpdateResponse::from(cfg))))
+        Ok(patch_snapshot(
+            revision,
+            PluginConfigUpdateResponse::from(cfg),
+        ))
     } else {
-        Ok(Json(cfg.config))
+        Ok(patch_snapshot(revision, cfg.config))
     }
 }
 
@@ -229,7 +339,12 @@ async fn update_plugin_config(
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let res = state
         .plugin_manager
-        .update_plugin_config_checked(&id, req.config, req.expected_revision)
+        .update_plugin_config_at_revision(
+            &id,
+            req.config,
+            req.expected_revision,
+            req.expected_patch_revision,
+        )
         .await
         .map_err(config_error)?;
     Ok(Json(res.into()))
@@ -244,9 +359,13 @@ async fn update_plugin_permissions(
     require_plugin_admin(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
     let res = state
         .plugin_manager
-        .update_plugin_permissions(&id, req.granted_permissions)
+        .update_plugin_permissions_at_revision(
+            &id,
+            req.granted_permissions,
+            req.expected_patch_revision,
+        )
         .await
-        .map_err(bad_request)?;
+        .map_err(lifecycle_error)?;
     Ok(Json(res.into()))
 }
 

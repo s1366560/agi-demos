@@ -1,0 +1,208 @@
+//! Linear memory ABI for standalone plugins. Input and output buffers belong to
+//! the host, except for a host-call reply, which is consumed by the guest.
+//! An encoded result is (pointer << 32) | length. Zero signals allocation failure.
+
+mod memory;
+#[cfg(test)]
+mod tests;
+
+use std::cell::RefCell;
+use std::future::Future;
+
+use agistack_plugin_abi::{PluginError, ProjectionFoldInput, ToolInput};
+use futures::FutureExt;
+use serde_json::Value;
+
+use crate::AgiStackPlugin;
+#[doc(hidden)]
+pub use memory::{allocate, deallocate};
+
+pub struct GuestHostApi {
+    settings: Value,
+    activated: bool,
+}
+
+impl GuestHostApi {
+    pub fn settings_get(&self) -> Value {
+        self.settings.clone()
+    }
+
+    pub async fn events_request(&self, topic: &str, payload: Value) -> Result<Value, PluginError> {
+        if !self.activated {
+            return Err(PluginError::new(
+                "missing_caller",
+                "event request requires a caller",
+            ));
+        }
+        // Caller identity belongs to the current invocation in the host.
+        let request = serde_json::json!({"topic": topic, "payload": payload});
+        host_call("events_request", request)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn host_call(op: &str, request: Value) -> Result<Value, PluginError> {
+    #[link(wasm_import_module = "env")]
+    unsafe extern "C" {
+        fn __agistack_host_call(op: u32, op_len: u32, request: u32, request_len: u32) -> u64;
+    }
+    let bytes = serde_json::to_vec(&request)
+        .map_err(|_| PluginError::new("invalid_request", "cannot encode host request"))?;
+    memory::host_response(|| {
+        // SAFETY: Both slices remain live through this synchronous import.
+        // The returned address is checked against the allocation table.
+        unsafe {
+            __agistack_host_call(
+                op.as_ptr() as u32,
+                op.len() as u32,
+                bytes.as_ptr() as u32,
+                bytes.len() as u32,
+            )
+        }
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn host_call(_op: &str, _request: Value) -> Result<Value, PluginError> {
+    Err(PluginError::new(
+        "host_unavailable",
+        "standalone guest requires wasm32",
+    ))
+}
+
+// The synchronous ABI has no continuation or waker import. Fail explicitly
+// instead of parking the WebAssembly thread on an unsupported async operation.
+fn complete<T>(future: impl Future<Output = Result<T, PluginError>>) -> Result<T, PluginError> {
+    future.now_or_never().ok_or_else(|| {
+        PluginError::new(
+            "pending",
+            "guest operation requires an asynchronous executor",
+        )
+    })?
+}
+
+#[doc(hidden)]
+pub struct Instance<P>(RefCell<Option<(P, GuestHostApi)>>);
+
+impl<P: AgiStackPlugin> Instance<P> {
+    pub const fn empty() -> Self {
+        Self(RefCell::new(None))
+    }
+
+    pub fn manifest() -> u64 {
+        memory::encode(&P::manifest().into_wasm_module())
+    }
+
+    pub fn activate(&self, ptr: u32, len: u32) -> u64 {
+        memory::encode(&self.start(ptr, len))
+    }
+
+    fn start(&self, ptr: u32, len: u32) -> Result<(), PluginError> {
+        let mut state = self.0.try_borrow_mut().map_err(|_| busy())?;
+        if state.is_some() {
+            return Err(PluginError::new("already_active", "plugin already active"));
+        }
+        let mut host = GuestHostApi {
+            settings: memory::decode(ptr, len)?,
+            activated: false,
+        };
+        let mut plugin = P::default();
+        complete(plugin.activate(&host))?;
+        host.activated = true;
+        *state = Some((plugin, host));
+        Ok(())
+    }
+
+    pub fn invoke(&self, kind: u32, ptr: u32, len: u32) -> u64 {
+        self.dispatch(kind, ptr, len)
+            .unwrap_or_else(|err| memory::encode(&Err::<(), _>(err)))
+    }
+
+    fn dispatch(&self, kind: u32, ptr: u32, len: u32) -> Result<u64, PluginError> {
+        let state = self.0.try_borrow_mut().map_err(|_| busy())?;
+        let (plugin, host) = state
+            .as_ref()
+            .ok_or_else(|| PluginError::new("inactive", "plugin is not active"))?;
+        Ok(match kind {
+            1 => {
+                let ToolInput { tool, args, ctx } = memory::decode(ptr, len)?;
+                memory::encode(&complete(plugin.handle_tool(&tool, args, ctx, host)))
+            }
+            2 => memory::encode(&complete(
+                plugin.handle_route(memory::decode(ptr, len)?, host),
+            )),
+            3 => memory::encode(&complete(
+                plugin.handle_event(memory::decode(ptr, len)?, host),
+            )),
+            4 => {
+                let ProjectionFoldInput {
+                    projection_id,
+                    state,
+                    event,
+                } = memory::decode(ptr, len)?;
+                memory::encode(&plugin.fold_projection(&projection_id, state, &event))
+            }
+            _ => return Err(PluginError::new("invalid_kind", "unknown operation")),
+        })
+    }
+
+    pub fn dispose(&self) {
+        if let Ok(mut state) = self.0.try_borrow_mut() {
+            *state = None;
+        }
+    }
+}
+
+fn busy() -> PluginError {
+    PluginError::new("busy", "reentrant guest call")
+}
+
+/// Each standalone module contains exactly one plugin. Its state is isolated
+/// per WebAssembly instance, including its guest buffer allocation table.
+#[macro_export]
+macro_rules! export_guest {
+    ($plugin:ty) => {
+        #[cfg(target_arch = "wasm32")]
+        const _: () = {
+            ::std::thread_local! {
+                static INSTANCE: $crate::guest::Instance<$plugin> =
+                    const { $crate::guest::Instance::empty() };
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn __agistack_abi_version() -> u32 {
+                1
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn __agistack_alloc(size: u32) -> u32 {
+                $crate::guest::allocate(size)
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn __agistack_dealloc(ptr: u32, size: u32) {
+                $crate::guest::deallocate(ptr, size);
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn __agistack_manifest() -> u64 {
+                $crate::guest::Instance::<$plugin>::manifest()
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn __agistack_activate(ptr: u32, len: u32) -> u64 {
+                INSTANCE.with(|instance| instance.activate(ptr, len))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn __agistack_invoke(kind: u32, ptr: u32, len: u32) -> u64 {
+                INSTANCE.with(|instance| instance.invoke(kind, ptr, len))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn __agistack_dispose() {
+                INSTANCE.with(|instance| instance.dispose());
+            }
+        };
+    };
+}

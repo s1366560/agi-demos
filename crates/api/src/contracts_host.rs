@@ -261,6 +261,9 @@ impl From<SecurityAuditRecord> for SecurityAuditDto {
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct UpdatePluginPermissionsRequest {
     pub granted_permissions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub expected_patch_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -284,6 +287,12 @@ impl From<PluginPermissionsUpdateResult> for UpdatePluginPermissionsResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct EventCatalogDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(
+        optional,
+        type = "'emit' | 'parallel' | 'serial' | 'bail' | 'waterfall'"
+    )]
+    pub mode: Option<agistack_runtime::DispatchMode>,
     pub topic: String,
     pub kind: String,
     pub owner_plugin: String,
@@ -295,6 +304,7 @@ pub struct EventCatalogDto {
 impl From<TopicCatalogEntry> for EventCatalogDto {
     fn from(e: TopicCatalogEntry) -> Self {
         Self {
+            mode: e.mode,
             topic: e.topic,
             kind: format_topic_kind(e.kind).to_string(),
             owner_plugin: e.owner_plugin,

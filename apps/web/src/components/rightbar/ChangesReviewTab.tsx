@@ -194,6 +194,7 @@ export function ChangesReviewTab({
           path: change.path,
           folder_root: change.folder_root ?? undefined,
           revision: change.revision,
+          file_version: change.file_version,
         } satisfies RevertFileRequest),
       });
       host.onNotify(

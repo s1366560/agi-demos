@@ -12,15 +12,11 @@ use agistack_runtime::{
     Context, FiberState, HostKernel, PluginManifestV2, WasmJsExecutorPort, ZeroPrivilegePlugin,
 };
 use chrono::Utc;
-use serde_json::json;
 
-use crate::fiber_bridge::{
-    InstalledPackageState, PackageZeroPrivilegePlugin, PluginFactory, PluginPermissionsUpdateResult,
-};
+use crate::config::transaction::ProfileState;
+use crate::fiber_bridge::{InstalledPackageState, PluginFactory};
 use crate::log_store::{InstalledVersionsLedger, PendingRestartItem, PluginLogStore};
-use crate::manifest::{
-    CompatibilityReport, CompatibilityState, CompatibilityStore, ProfilePatchFile,
-};
+use crate::manifest::{CompatibilityReport, CompatibilityStore};
 use crate::market::PluginMarketService;
 use crate::task_queue::PluginTaskQueue;
 
@@ -28,6 +24,27 @@ pub use crate::fiber_bridge::{
     InstalledPluginView, PluginConfigUpdateResult, PluginInspectResult, PluginInstallRequest,
     PluginToggleResult,
 };
+
+/// One row of a conditional profile edit. Config may include secret values
+/// and must never be written to logs or serialized directly to the patch.
+#[derive(Clone, Default)]
+pub struct PluginRowChange {
+    pub row_id: String,
+    pub op: PluginRowOp,
+    pub plugin_id: Option<String>,
+    pub enabled: Option<bool>,
+    pub config: Option<serde_json::Value>,
+    pub expected_revision: Option<u64>,
+    pub granted_permissions: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PluginRowOp {
+    #[default]
+    Patch,
+    Insert,
+    Remove,
+}
 
 /// Unified zero-privilege runtime plugin manager.
 ///
@@ -44,7 +61,7 @@ pub struct PluginManager {
     pub(crate) ptc: Arc<dyn WasmJsExecutorPort>,
     pub(crate) native_factories: RwLock<BTreeMap<String, Arc<dyn PluginFactory>>>,
     pub(crate) default_enabled: RwLock<BTreeSet<String>>,
-    pub(crate) patch: RwLock<ProfilePatchFile>,
+    pub(crate) patch: RwLock<ProfileState>,
     pub(crate) config_serial: tokio::sync::Mutex<()>,
     pub(crate) compatibility: RwLock<CompatibilityStore>,
     pub(crate) ledger: RwLock<InstalledVersionsLedger>,
@@ -72,7 +89,7 @@ impl PluginManager {
         let log_path = profile_dir.join("plugin-hub.log");
 
         let _ = std::fs::create_dir_all(&installed_dir);
-        let patch = ProfilePatchFile::load(&patch_path);
+        let patch = ProfileState::load(&patch_path);
         let compatibility = CompatibilityStore::load(&compat_path);
         let ledger = InstalledVersionsLedger::load(&ledger_path);
         let market = Arc::new(PluginMarketService::open(&profile_dir));
@@ -136,6 +153,7 @@ impl PluginManager {
             return;
         };
         let Some(grants) = patch
+            .current
             .plugins
             .get_mut(plugin)
             .and_then(|p| p.granted_permissions.as_mut())
@@ -160,79 +178,118 @@ impl PluginManager {
     }
 
     pub(crate) fn manifest_for(&self, plugin_id: &str) -> Option<PluginManifestV2> {
-        if let Some(pkg) = self
-            .packages
-            .read()
-            .ok()
-            .and_then(|g| g.get(plugin_id).cloned())
-        {
-            return Some(pkg.manifest);
+        if let Some(pkg) = self.disk_package_for(plugin_id) {
+            let mut manifest = pkg.manifest;
+            manifest.id = plugin_id.into();
+            return Some(manifest);
         }
+        let package = self.instance_package(plugin_id);
         if let Some(factory) = self
             .native_factories
             .read()
             .ok()
-            .and_then(|g| g.get(plugin_id).cloned())
+            .and_then(|g| g.get(package.as_deref().unwrap_or(plugin_id)).cloned())
         {
-            return Some(factory.manifest());
+            let mut manifest = factory.manifest();
+            manifest.id = plugin_id.to_owned();
+            return Some(manifest);
         }
         self.kernel.active_manifest(plugin_id)
     }
 
     pub(crate) async fn activate_known_plugin(&self, plugin_id: &str) -> Result<(), String> {
+        self.activate_with_grants(plugin_id, None).await
+    }
+
+    pub(crate) async fn activate_with_grants(
+        &self,
+        plugin_id: &str,
+        grants: Option<Vec<String>>,
+    ) -> Result<(), String> {
         // Disk package takes precedence over statically packaged factory (zero privilege!).
-        if let Some(pkg) = self
-            .packages
-            .read()
-            .ok()
-            .and_then(|g| g.get(plugin_id).cloned())
-        {
-            return self.mount_installed_package(&pkg).await;
+        if let Some(pkg) = self.disk_package_for(plugin_id) {
+            let mut manifest = pkg.manifest.clone();
+            manifest.id = plugin_id.into();
+            return self
+                .mount_zero_privilege(&manifest, self.disk_implementation(&pkg).await?, grants)
+                .await;
         }
-        self.activate_native_plugin(plugin_id).await
+        self.activate_native_plugin(plugin_id, grants).await
     }
 
     pub(crate) async fn mount_installed_package(
         &self,
         pkg: &InstalledPackageState,
+        grants: Option<Vec<String>>,
     ) -> Result<(), String> {
-        let plugin: Arc<dyn ZeroPrivilegePlugin> = Arc::new(PackageZeroPrivilegePlugin {
-            package_dir: pkg.dir.clone(),
-            manifest: pkg.manifest.clone(),
-            ptc: Arc::clone(&self.ptc),
-        });
-        self.mount_zero_privilege(&pkg.manifest, plugin).await
+        let plugin = self.disk_implementation(pkg).await?;
+        self.mount_zero_privilege(&pkg.manifest, plugin, grants)
+            .await
     }
 
     pub(crate) async fn mount_zero_privilege(
         &self,
         manifest: &PluginManifestV2,
         plugin: Arc<dyn ZeroPrivilegePlugin>,
+        staged_grants: Option<Vec<String>>,
     ) -> Result<(), String> {
-        let _serial = self.config_serial.lock().await;
+        // bootstrap, install and lifecycle transactions own config_serial.
+        self.patch_revision()?;
         self.recover_config(manifest).await?;
-        // Drop RwLock guards strictly before awaiting secret hydration and plugin mount.
         let (mut initial_config, grants) = {
-            let patch_guard = self.patch.read();
-            let cfg = patch_guard
-                .as_ref()
-                .map(|p| p.config_for(&manifest.id, &manifest.settings.defaults))
-                .unwrap_or_else(|_| manifest.settings.defaults.clone());
-            let grants = patch_guard
-                .as_ref()
-                .map(|p| p.granted_permissions_for(&manifest.id, &manifest.permissions.required))
-                .unwrap_or_else(|_| manifest.permissions.required.clone());
+            let patch = self
+                .patch
+                .read()
+                .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
+            let cfg = patch.config_for(&manifest.id, &manifest.settings.defaults);
+            let grants = staged_grants.unwrap_or_else(|| {
+                patch.granted_permissions_for(&manifest.id, &manifest.permissions.required)
+            });
             (cfg, grants)
         };
-
         self.hydrate_config_secrets(&manifest.id, manifest, &mut initial_config)
             .await;
 
-        self.kernel
-            .mount_plugin(plugin, Some(initial_config), Some(grants))
+        let resource = self.resource_id(&manifest.id)?;
+        self.mount_prepared(manifest, plugin, initial_config, grants, &resource)
             .await
-            .map(|_| ())
+    }
+
+    pub(crate) async fn mount_prepared(
+        &self,
+        manifest: &PluginManifestV2,
+        plugin: Arc<dyn ZeroPrivilegePlugin>,
+        initial_config: serde_json::Value,
+        grants: Vec<String>,
+        resource: &str,
+    ) -> Result<(), String> {
+        let plugin: Arc<dyn ZeroPrivilegePlugin> = match manifest.runtime.limits.max_wall_ms {
+            Some(ms) => Arc::new(crate::lifecycle::TimedActivation {
+                plugin,
+                timeout: std::time::Duration::from_millis(ms),
+            }),
+            None => plugin,
+        };
+        let binding = (resource != manifest.id).then_some((manifest.id.as_str(), resource));
+        let previous_grants = self.kernel.permissions().plugin_grants(&manifest.id);
+        let result = self
+            .kernel
+            .mount_plugin_at_row(plugin, Some(initial_config), Some(grants), binding)
+            .await
             .map_err(|e| e.to_string())
+            .and_then(|_| {
+                if self.runtime().plugin_registry().is_active(&manifest.id) {
+                    Ok(())
+                } else {
+                    Err(format!("plugin '{}' failed to activate", manifest.id))
+                }
+            });
+        if result.is_err() {
+            self.kernel
+                .permissions()
+                .set_plugin_grants(manifest.id.clone(), previous_grants);
+        }
+        result
     }
 
     pub(crate) fn evaluate_manifest_compat(
@@ -262,6 +319,15 @@ impl PluginManager {
     /// List every known plugin (packaged `native_module` + disk-installed external packages)
     /// uniformly with live fiber state, permissions, routes, UI declarations, and config.
     pub async fn list_plugins(&self) -> Vec<InstalledPluginView> {
+        self.list_plugins_versioned()
+            .await
+            .map(|(views, _)| views)
+            .unwrap_or_default()
+    }
+
+    pub async fn list_plugins_versioned(&self) -> Result<(Vec<InstalledPluginView>, u64), String> {
+        let _serial = self.lock_profile().await?;
+        let revision = self.patch_revision()?;
         let mut views = Vec::new();
         let all = self.all_known_manifests();
         let registry = self.kernel.context().plugin_registry();
@@ -275,7 +341,7 @@ impl PluginManager {
             let last_error = fiber.and_then(|f| f.last_error);
             let enabled = state == FiberState::Active;
             let (config, config_revision) = self
-                .get_plugin_config_versioned(&id)
+                .config_snapshot(&id)
                 .await
                 .map(|snapshot| (snapshot.config, snapshot.revision))
                 .unwrap_or_else(|_| (serde_json::json!({}), 0));
@@ -288,10 +354,8 @@ impl PluginManager {
                     .unwrap_or_else(|_| manifest.permissions.required.clone())
             };
             let source = if is_disk {
-                self.packages
-                    .read()
-                    .ok()
-                    .and_then(|g| g.get(&id).map(|p| p.source.clone()))
+                self.disk_package_for(&id)
+                    .map(|p| p.source)
                     .unwrap_or_else(|| "local".to_string())
             } else {
                 "packaged".to_string()
@@ -312,6 +376,8 @@ impl PluginManager {
                 .collect();
 
             views.push(InstalledPluginView {
+                plugin_id: self.instance_package(&id),
+                multi_instance: manifest.multi_instance,
                 id: id.clone(),
                 name: manifest.name.clone(),
                 version: manifest.version.clone(),
@@ -339,337 +405,13 @@ impl PluginManager {
                 config,
                 config_revision,
                 compatibility: self.evaluate_manifest_compat(&manifest),
-                can_uninstall: is_disk,
+                can_uninstall: is_disk
+                    && self.instance_package(&id).is_none()
+                    && !self.has_instances(&id),
                 last_error,
             });
         }
-        views
-    }
-
-    /// Enable or disable any plugin uniformly with zero-privilege dependency-graph safety.
-    pub async fn toggle_plugin(
-        &self,
-        plugin_id: &str,
-        enabled: bool,
-        cascade: bool,
-    ) -> Result<PluginToggleResult, String> {
-        let manifest = self
-            .manifest_for(plugin_id)
-            .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
-
-        let affected = if enabled {
-            let compat = self.evaluate_manifest_compat(&manifest);
-            if compat.state == CompatibilityState::Incompatible {
-                return Err(format!(
-                    "plugin '{plugin_id}' is incompatible: {}",
-                    compat
-                        .reason
-                        .as_deref()
-                        .unwrap_or("engine constraint mismatch")
-                ));
-            }
-            if !self.kernel.context().plugin_registry().is_active(plugin_id) {
-                self.activate_known_plugin(plugin_id).await?;
-            }
-            let mut enabled_ids = vec![plugin_id.to_string()];
-            if cascade {
-                let tracked = self
-                    .cascade_disabled_dependents
-                    .write()
-                    .ok()
-                    .and_then(|mut m| m.remove(plugin_id))
-                    .unwrap_or_default();
-                let candidates = if !tracked.is_empty() {
-                    tracked
-                } else {
-                    self.discover_default_enabled_dependents(plugin_id, &manifest)
-                };
-                self.reactivate_dependents_topologically(&candidates, &mut enabled_ids)
-                    .await;
-            }
-            enabled_ids
-        } else if self.kernel.context().plugin_registry().is_active(plugin_id) {
-            let unloaded = self
-                .kernel
-                .unload_plugin(plugin_id, cascade)
-                .await
-                .map_err(|e| e.to_string())?;
-            if cascade {
-                let deps: Vec<String> = unloaded
-                    .iter()
-                    .rev()
-                    .filter(|id| id.as_str() != plugin_id)
-                    .cloned()
-                    .collect();
-                if let Ok(mut map) = self.cascade_disabled_dependents.write() {
-                    if deps.is_empty() {
-                        map.remove(plugin_id);
-                    } else {
-                        map.insert(plugin_id.to_string(), deps);
-                    }
-                }
-            }
-            unloaded
-        } else {
-            // Even when already inactive/failed, persist the disabled intent in profile.patch.yaml.
-            vec![plugin_id.to_string()]
-        };
-
-        if let Ok(mut patch) = self.patch.write() {
-            for id in &affected {
-                let id_def_enabled = self.is_default_enabled(id);
-                patch.set_enabled(id, enabled, id_def_enabled);
-            }
-            let _ = patch.save(&self.patch_path);
-        }
-
-        let state = self
-            .kernel
-            .context()
-            .fiber_info(plugin_id)
-            .map(|f| f.state)
-            .unwrap_or(if enabled {
-                FiberState::Active
-            } else {
-                FiberState::Disposed
-            });
-
-        self.logs.record(
-            "info",
-            "lifecycle",
-            Some(plugin_id),
-            None,
-            format!(
-                "{} plugin '{plugin_id}' (cascade={cascade})",
-                if enabled { "Enabled" } else { "Disabled" }
-            ),
-            json!({ "enabled": enabled, "affected": affected }),
-        );
-
-        Ok(PluginToggleResult {
-            plugin_id: plugin_id.to_string(),
-            enabled,
-            state,
-            needs_restart: false,
-            needs_reload: false,
-            affected_plugins: affected,
-        })
-    }
-
-    fn is_default_enabled(&self, plugin_id: &str) -> bool {
-        let is_disk = self
-            .packages
-            .read()
-            .ok()
-            .is_some_and(|g| g.contains_key(plugin_id));
-        if is_disk {
-            true
-        } else {
-            self.default_enabled
-                .read()
-                .ok()
-                .is_some_and(|g| g.is_empty() || g.contains(plugin_id))
-        }
-    }
-
-    fn discover_default_enabled_dependents(
-        &self,
-        root_id: &str,
-        root_manifest: &PluginManifestV2,
-    ) -> Vec<String> {
-        let mut root_targets: BTreeSet<String> = BTreeSet::new();
-        root_targets.insert(root_id.to_string());
-        for p in &root_manifest.provides {
-            root_targets.insert(p.clone());
-        }
-        for h in &root_manifest.events.handles {
-            root_targets.insert(format!("event:{}", h.topic));
-        }
-        let all = self.all_known_manifests();
-        let registry = self.kernel.context().plugin_registry();
-        let mut selected = Vec::new();
-        let mut selected_set = BTreeSet::new();
-        loop {
-            let mut added = false;
-            for (id, manifest, _) in &all {
-                if id == root_id || selected_set.contains(id) || registry.is_active(id) {
-                    continue;
-                }
-                if !self.is_default_enabled(id) {
-                    continue;
-                }
-                let depends_on_wave = manifest
-                    .required_dependency_targets()
-                    .iter()
-                    .any(|dep| root_targets.contains(dep));
-                if depends_on_wave {
-                    selected_set.insert(id.clone());
-                    selected.push(id.clone());
-                    root_targets.insert(id.clone());
-                    for p in &manifest.provides {
-                        root_targets.insert(p.clone());
-                    }
-                    for h in &manifest.events.handles {
-                        root_targets.insert(format!("event:{}", h.topic));
-                    }
-                    added = true;
-                }
-            }
-            if !added {
-                break;
-            }
-        }
-        selected
-    }
-
-    async fn reactivate_dependents_topologically(
-        &self,
-        candidates: &[String],
-        enabled_ids: &mut Vec<String>,
-    ) {
-        let mut pending: Vec<String> = candidates
-            .iter()
-            .filter(|id| !self.kernel.context().plugin_registry().is_active(id))
-            .cloned()
-            .collect();
-        while !pending.is_empty() {
-            let mut progressed = false;
-            let mut next_pending = Vec::new();
-            for dep_id in pending {
-                let Some(dep_manifest) = self.manifest_for(&dep_id) else {
-                    continue;
-                };
-                let deps_ready = dep_manifest
-                    .required_dependency_targets()
-                    .iter()
-                    .all(|target| self.kernel.is_dependency_satisfied(target));
-                if !deps_ready {
-                    next_pending.push(dep_id);
-                    continue;
-                }
-                let compat = self.evaluate_manifest_compat(&dep_manifest);
-                if compat.state == CompatibilityState::Incompatible {
-                    continue;
-                }
-                match self.activate_known_plugin(&dep_id).await {
-                    Ok(()) => {
-                        if !enabled_ids.contains(&dep_id) {
-                            enabled_ids.push(dep_id);
-                        }
-                        progressed = true;
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            plugin = %dep_id,
-                            error = %err,
-                            "failed to cascade re-enable dependent plugin"
-                        );
-                    }
-                }
-            }
-            if !progressed {
-                break;
-            }
-            pending = next_pending;
-        }
-    }
-
-    /// Update a plugin's granted Host capabilities (enforced Fail-Closed) and hot-reload if active.
-    pub async fn update_plugin_permissions(
-        &self,
-        plugin_id: &str,
-        grants: Vec<String>,
-    ) -> Result<PluginPermissionsUpdateResult, String> {
-        let manifest = self
-            .manifest_for(plugin_id)
-            .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
-        if let Ok(mut patch) = self.patch.write() {
-            patch.set_granted_permissions(
-                plugin_id,
-                grants.clone(),
-                &manifest.permissions.required,
-            );
-            patch.save(&self.patch_path)?;
-        }
-        self.kernel
-            .permissions()
-            .set_plugin_grants(plugin_id.to_string(), grants.clone());
-
-        let prev_state = self.kernel.context().fiber_info(plugin_id).map(|f| f.state);
-        let was_active = prev_state == Some(FiberState::Active);
-        let was_failed = prev_state == Some(FiberState::Failed);
-        let is_enabled_in_profile = self
-            .patch
-            .read()
-            .ok()
-            .map(|p| p.is_enabled(plugin_id, self.is_default_enabled(plugin_id)))
-            .unwrap_or_else(|| self.is_default_enabled(plugin_id));
-        let mut reloaded = false;
-        if was_active {
-            let unloaded = self
-                .kernel
-                .unload_plugin(plugin_id, true)
-                .await
-                .unwrap_or_else(|_| vec![plugin_id.to_string()]);
-            let cascaded_deps: Vec<String> = unloaded
-                .iter()
-                .rev()
-                .filter(|id| id.as_str() != plugin_id)
-                .cloned()
-                .collect();
-            if let Err(err) = self.activate_known_plugin(plugin_id).await {
-                if !cascaded_deps.is_empty() {
-                    if let Ok(mut map) = self.cascade_disabled_dependents.write() {
-                        map.insert(plugin_id.to_string(), cascaded_deps);
-                    }
-                }
-                return Err(format!(
-                    "permissions saved, but plugin '{plugin_id}' failed to re-activate under new grants: {err}"
-                ));
-            }
-            let mut restored = vec![plugin_id.to_string()];
-            self.reactivate_dependents_topologically(&cascaded_deps, &mut restored)
-                .await;
-            reloaded = true;
-        } else if was_failed && is_enabled_in_profile {
-            let compat = self.evaluate_manifest_compat(&manifest);
-            let deps_ready = manifest
-                .required_dependency_targets()
-                .iter()
-                .all(|target| self.kernel.is_dependency_satisfied(target));
-            if compat.state != CompatibilityState::Incompatible
-                && deps_ready
-                && self.activate_known_plugin(plugin_id).await.is_ok()
-            {
-                let tracked = self
-                    .cascade_disabled_dependents
-                    .write()
-                    .ok()
-                    .and_then(|mut m| m.remove(plugin_id))
-                    .unwrap_or_default();
-                if !tracked.is_empty() {
-                    let mut restored = vec![plugin_id.to_string()];
-                    self.reactivate_dependents_topologically(&tracked, &mut restored)
-                        .await;
-                }
-                reloaded = true;
-            }
-        }
-
-        self.logs.record(
-            "info",
-            "security",
-            Some(plugin_id),
-            None,
-            format!("Updated capability grants for '{plugin_id}'"),
-            json!({ "grants": grants, "reloaded": reloaded }),
-        );
-
-        Ok(PluginPermissionsUpdateResult {
-            plugin_id: plugin_id.to_string(),
-            granted_permissions: grants,
-            reloaded,
-        })
+        Ok((views, revision))
     }
 
     pub fn pending_restarts(&self) -> Vec<PendingRestartItem> {

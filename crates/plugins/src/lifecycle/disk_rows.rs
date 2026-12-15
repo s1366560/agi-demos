@@ -1,0 +1,130 @@
+//! Resolve the package once. The host binds every registration and capability
+//! to the row ID, while retaining the package ID for its code and declarations.
+use crate::config::patch::ProfilePatchFile;
+use crate::execution::PackageZeroPrivilegePlugin;
+use crate::fiber_bridge::InstalledPackageState;
+use crate::manager::PluginManager;
+use agistack_runtime::{PluginManifestV2, PluginRuntimeKind, ZeroPrivilegePlugin};
+use std::sync::Arc;
+
+impl PluginManager {
+    pub(crate) fn instance_source(&self, package: &str) -> Option<String> {
+        self.packages
+            .read()
+            .ok()?
+            .contains_key(package)
+            .then(|| "installed".to_owned())
+    }
+
+    pub(crate) fn has_instances(&self, package: &str) -> bool {
+        self.patch
+            .read()
+            .map_or(true, |patch| patch.instances().any(|(_, p)| p == package))
+    }
+
+    pub(crate) fn disk_package_for(&self, id: &str) -> Option<InstalledPackageState> {
+        let patch = self.patch.read().ok()?;
+        let package = match patch
+            .plugins
+            .get(id)
+            .filter(|row| row.op.as_deref() == Some("insert"))
+        {
+            Some(row) if row.source.as_deref() == Some("installed") => row.plugin_id.as_deref()?,
+            Some(_) => return None,
+            None => id,
+        };
+        self.packages.read().ok()?.get(package).cloned()
+    }
+
+    pub(crate) async fn compile_guest(
+        &self,
+        dir: &std::path::Path,
+        manifest: &PluginManifestV2,
+    ) -> Result<Arc<dyn ZeroPrivilegePlugin>, String> {
+        let ptc = Arc::clone(&self.ptc);
+        let manifest = manifest.clone();
+        let dir = dir.to_owned();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            const MAX_BYTES: u64 = 32 * 1024 * 1024;
+            manifest.validate()?;
+            let entry = manifest
+                .runtime
+                .entry
+                .as_deref()
+                .ok_or("missing module entry")?;
+            let root = dir.canonicalize().map_err(|_| "invalid plugin directory")?;
+            let path = crate::manifest::safe_join(&root, entry, "runtime.entry")?;
+            let metadata = path.metadata().map_err(|_| "cannot inspect wasm entry")?;
+            if !metadata.is_file() || metadata.len() > MAX_BYTES {
+                return Err("invalid wasm module size or file".into());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+                .map_err(|_| "cannot read wasm entry")?;
+            if bytes.len() as u64 > MAX_BYTES {
+                return Err("oversized wasm module".into());
+            }
+            ptc.compile_wasm_module(&bytes, manifest)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|_| "wasm compiler unavailable")?
+    }
+
+    pub(crate) async fn disk_implementation(
+        &self,
+        pkg: &InstalledPackageState,
+    ) -> Result<Arc<dyn ZeroPrivilegePlugin>, String> {
+        if pkg.manifest.runtime.kind == PluginRuntimeKind::NativeModule {
+            return Err("disk package cannot load a native factory".into());
+        }
+        let compiled = if pkg.manifest.runtime.kind == PluginRuntimeKind::WasmModule {
+            Some(self.compile_guest(&pkg.dir, &pkg.manifest).await?)
+        } else {
+            None
+        };
+        Ok(Arc::new(PackageZeroPrivilegePlugin {
+            compiled,
+            package_dir: pkg.dir.clone(),
+            manifest: pkg.manifest.clone(),
+            ptc: Arc::clone(&self.ptc),
+        }))
+    }
+
+    pub(crate) async fn activate_patch_candidate(
+        &self,
+        manifest: &PluginManifestV2,
+        patch: &ProfilePatchFile,
+        config: serde_json::Value,
+        grants: Vec<String>,
+    ) -> Result<(), String> {
+        let id = &manifest.id;
+        let package = patch
+            .plugins
+            .get(id)
+            .and_then(|row| row.plugin_id.as_deref())
+            .unwrap_or(id);
+        let disk = self
+            .packages
+            .read()
+            .map_err(|_| "plugin registry unavailable")?
+            .get(package)
+            .cloned();
+        let plugin = match disk {
+            Some(pkg) => self.disk_implementation(&pkg).await?,
+            None => self
+                .native_factories
+                .read()
+                .map_err(|_| "factory registry unavailable")?
+                .get(package)
+                .cloned()
+                .ok_or("unknown plugin factory")?
+                .build(),
+        };
+        let resource = self.resource_id_for(patch, id)?;
+        self.mount_prepared(manifest, plugin, config, grants, &resource)
+            .await
+    }
+}

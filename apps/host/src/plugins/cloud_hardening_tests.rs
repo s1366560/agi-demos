@@ -45,7 +45,7 @@ async fn call_plugin_raw(
     (resp.status, val)
 }
 
-async fn call_plugin_json(
+pub(super) async fn call_plugin_json(
     kernel: &HostKernel,
     plugin_id: &str,
     method: &str,
@@ -76,20 +76,8 @@ fn cloud_profile_yaml_excludes_dev_workspace_and_includes_mcp() {
 
 #[tokio::test]
 async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
-    use agistack_core::agent::loop_driver::SurfaceModelPort;
-    use agistack_core::SandboxMode;
-    use agistack_harness::{HarnessConfig, HarnessRuntime};
-    use agistack_llm::ModelsDevRegistry;
-    use agistack_storage_sqlite::SqliteStore;
-
-    use crate::mock_model::LocalEchoModel;
-    use crate::plugins::{register_all_packaged_plugins, PackagedPluginsInput};
-    use crate::wiring::{SqliteScheduleAdapter, SqliteStateAdapter};
-
     let dir = std::env::temp_dir().join(format!("agistack-cloud-pt-{}", uuid::Uuid::new_v4()));
-    let ws = dir.join("workspace");
     let patch_dir = dir.join("profiles").join("cloud");
-    std::fs::create_dir_all(&ws).unwrap();
     std::fs::create_dir_all(&patch_dir).unwrap();
 
     // Tampered profile.patch.yaml forcing agistack.plugin-tools enabled in Cloud.
@@ -99,59 +87,8 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
     )
     .unwrap();
 
-    let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
-    let kernel = HostKernel::new("cloud");
-    kernel.attach_journal_port(Arc::new(sqlite.journal()));
-    let model: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
-    let harness = HarnessRuntime::new(
-        HarnessConfig::default(),
-        Arc::new(sqlite.sessions()),
-        Arc::clone(&model),
-    )
-    .with_event_bus(kernel.events().clone())
-    .into_arc();
-
-    let ptc = Arc::new(WasmtimePtcRuntime::new());
-    let pm = PluginManager::new(
-        "cloud",
-        &dir,
-        kernel.clone(),
-        Arc::clone(&ptc) as Arc<dyn agistack_runtime::WasmJsExecutorPort>,
-    );
-    register_all_packaged_plugins(
-        &pm,
-        PackagedPluginsInput {
-            runtime_profile: "cloud".to_string(),
-            workspace_root: ws.clone(),
-            data_dir: dir.clone(),
-            harness,
-            models_registry: Arc::new(ModelsDevRegistry::new(None, None)),
-            ptc_runtime: ptc,
-            memories: Arc::new(sqlite.memories()),
-            memory_resolver: None,
-            graph: Arc::new(sqlite.graph()),
-            vectors: None,
-            embedder: None,
-            image_resolver: None,
-            state_persistence: Arc::new(SqliteStateAdapter(sqlite.state())),
-            schedule_persistence: Arc::new(SqliteScheduleAdapter(sqlite.schedules())),
-            default_provider: "local".to_string(),
-            default_model: "echo".to_string(),
-            default_base_url: String::new(),
-            default_permission_preset: "full_access".to_string(),
-            default_sandbox_backend: "docker".to_string(),
-            default_sandbox_mode: SandboxMode::WorkspaceWrite,
-            default_allow_network: false,
-            default_timeout_ms: 30_000,
-            default_docker_image: "agistack/execd:latest".to_string(),
-            enforce_docker_sandbox: true,
-            docker_hardening: agistack_sandbox_docker::DockerHardeningPolicy::default(),
-        },
-    );
-
-    let cloud_cfg = load_runtime_profile(HostProfile::Cloud).unwrap();
-    pm.bootstrap_all(&cloud_cfg.plugins).await;
-
+    let pm = super::test_support::boot_packaged_profile(HostProfile::Cloud, &dir).await;
+    let kernel = pm.kernel();
     let assembly = pm.ui_assembly().await;
     assert!(!assembly
         .active_plugins

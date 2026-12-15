@@ -11,7 +11,11 @@ default = []
 core-conversions = ["dep:agistack-core"]
 
 [dependencies]
+agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/contracts" }
+agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts" }
+agistack-plan-todo-contracts = { path = "../../plugins/agistack.plan-todo/contracts" }
 agistack-core = { path = "../core", optional = true }
+agistack-observability-contracts = { path = "../../plugins/agistack.observability/contracts" }
 serde.workspace = true
 serde_json.workspace = true
 ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }

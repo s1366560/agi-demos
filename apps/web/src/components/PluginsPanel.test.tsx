@@ -70,7 +70,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
         name: '@agistack/plugin-json-tools',
         version: '1.0.0',
         description: 'WASM JSON query & diff tools',
-        kind: 'wasm_js',
+        kind: 'wasm_module',
         source: 'market:agistack-official',
         state: 'active',
         enabled: true,
@@ -384,6 +384,10 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
 
     // Installed tab: native_module has zero privilege lock and supports cascade disable
     fireEvent.click(screen.getByText('Installed (2)'));
+    fireEvent.click(screen.getByText('Compiled WASM (1)'));
+    expect(screen.queryByTestId('toggle-plugin-agistack.llm-router')).toBeNull();
+    expect(screen.getByTestId('toggle-plugin-agistack-plugin-json-tools')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('All (2)'));
     const llmDisableBtn = screen.getByTestId('toggle-plugin-agistack.llm-router');
     expect(llmDisableBtn).not.toBeDisabled();
     fireEvent.click(screen.getByTestId('cascade-disable-agistack.llm-router'));

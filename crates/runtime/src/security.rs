@@ -1,8 +1,9 @@
 //! Host-managed security principals, Fail-Closed plugin capability grants,
 //! open string RBAC permissions, and security audit trail (`wasm32-clean`).
 
+use crate::registry::Registry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -126,14 +127,17 @@ pub struct CatalogPermissionEntry {
 /// 3. Security audit log of denied/granted sensitive checks.
 #[derive(Clone, Default)]
 pub struct PermissionGrantTable {
-    inner: Arc<RwLock<PermissionTableInner>>,
+    pub(crate) inner: Arc<Registry<PermissionTableInner>>,
 }
 
-#[derive(Default)]
-struct PermissionTableInner {
+#[derive(Default, Clone)]
+pub(crate) struct PermissionTableInner {
     next_audit_seq: u64,
     plugin_grants: BTreeMap<String, BTreeSet<String>>,
     declared_permissions: BTreeMap<String, CatalogPermissionEntry>,
+    // Identical declarations from multiple active rows of one package live
+    // until its last declaring row is torn down.
+    declaration_count: BTreeMap<String, usize>,
     audit_log: VecDeque<SecurityAuditRecord>,
 }
 
@@ -221,18 +225,18 @@ impl PermissionGrantTable {
         plugin_id: impl Into<String>,
         grants: impl IntoIterator<Item = String>,
     ) {
-        if let Ok(mut guard) = self.inner.write() {
-            guard
-                .plugin_grants
-                .insert(plugin_id.into(), grants.into_iter().collect());
-        }
+        let id = plugin_id.into();
+        let grants: BTreeSet<_> = grants.into_iter().collect();
+        self.inner.edit(|guard| {
+            guard.plugin_grants.insert(id.clone(), grants.clone());
+        });
     }
 
     /// Revoke all runtime grants for a plugin (e.g. on uninstall).
     pub fn revoke_plugin_grants(&self, plugin_id: &str) {
-        if let Ok(mut guard) = self.inner.write() {
+        self.inner.edit(|guard| {
             guard.plugin_grants.remove(plugin_id);
-        }
+        });
     }
 
     pub fn plugin_grants(&self, plugin_id: &str) -> Vec<String> {
@@ -289,30 +293,43 @@ impl PermissionGrantTable {
                     // Plugins can never override or shadow host:* system permissions.
                     continue;
                 }
-                guard.declared_permissions.insert(
-                    perm.id.clone(),
-                    CatalogPermissionEntry {
-                        id: perm.id.clone(),
-                        owner: plugin_id.to_string(),
-                        description: perm.description.clone(),
-                        default_roles: perm.default_roles.clone(),
-                    },
-                );
+                let entry = CatalogPermissionEntry {
+                    id: perm.id.clone(),
+                    owner: plugin_id.to_string(),
+                    description: perm.description.clone(),
+                    default_roles: perm.default_roles.clone(),
+                };
+                if guard
+                    .declared_permissions
+                    .get(&perm.id)
+                    .is_some_and(|current| current != &entry)
+                {
+                    continue;
+                }
+                guard.declared_permissions.insert(perm.id.clone(), entry);
+                *guard.declaration_count.entry(perm.id.clone()).or_default() += 1;
                 keys.push(perm.id.clone());
             }
         }
         if !keys.is_empty() {
             let inner = Arc::clone(&self.inner);
             let owner = plugin_id.to_string();
-            effects.push_sync(move || {
+            effects.push_registration(move || {
                 if let Ok(mut guard) = inner.write() {
-                    for key in keys {
+                    for key in &keys {
                         if guard
                             .declared_permissions
-                            .get(&key)
+                            .get(key)
                             .is_some_and(|entry| entry.owner == owner)
                         {
-                            guard.declared_permissions.remove(&key);
+                            if let Some(count) = guard.declaration_count.get_mut(key) {
+                                *count -= 1;
+                                if *count != 0 {
+                                    continue;
+                                }
+                            }
+                            guard.declaration_count.remove(key);
+                            guard.declared_permissions.remove(key);
                         }
                     }
                 }
@@ -387,7 +404,7 @@ impl PermissionGrantTable {
         allowed: bool,
         reason: &str,
     ) {
-        if let Ok(mut guard) = self.inner.write() {
+        self.inner.edit(|guard| {
             guard.next_audit_seq = guard.next_audit_seq.saturating_add(1);
             let seq = guard.next_audit_seq;
             guard.audit_log.push_back(SecurityAuditRecord {
@@ -401,7 +418,7 @@ impl PermissionGrantTable {
             while guard.audit_log.len() > MAX_SECURITY_AUDIT_ENTRIES {
                 guard.audit_log.pop_front();
             }
-        }
+        });
     }
 }
 

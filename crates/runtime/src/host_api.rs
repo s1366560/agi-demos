@@ -6,7 +6,11 @@
 //! `EffectStack`, and Fail-Closed [`PermissionGrantTable`] grants.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+
+mod lifecycle;
+use crate::registry::Registry;
+pub use lifecycle::{LifecycleBatch, LifecycleView};
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
@@ -20,6 +24,7 @@ use crate::routes::{HostRouteRegistry, PluginRouteHandler};
 use crate::security::{PermissionGrantTable, PrincipalContext};
 use crate::volatile::SettingsNamespaceSpec;
 use crate::ws_routes::{HostWsRouteRegistry, ScopedWsPort};
+use crate::{EffectStack, EffectState, ScopePath};
 
 pub use crate::host_ports::{
     HostModelBinding, HostModelMetadata, InMemoryScopedStorage, SandboxAvailability,
@@ -35,17 +40,19 @@ pub use crate::scoped_api::ScopedHostApi;
 /// 5. UI & settings assembly metadata (`active_manifests` + `SettingsRegistry`)
 #[derive(Clone)]
 pub struct HostKernel {
+    scope: ScopePath,
+    lifecycle: Arc<Mutex<Option<lifecycle::Pending>>>,
     context: Context,
     events: HostEventBus,
     routes: HostRouteRegistry,
     ws_routes: HostWsRouteRegistry,
     permissions: PermissionGrantTable,
-    active_manifests: Arc<RwLock<BTreeMap<String, PluginManifestV2>>>,
+    active_manifests: Arc<Registry<BTreeMap<String, PluginManifestV2>>>,
     secrets: Arc<RwLock<Option<Arc<dyn ScopedSecretPort>>>>,
     storage: Arc<RwLock<Arc<dyn ScopedStoragePort>>>,
     pub(crate) journal: crate::journal::JournalPorts,
     sandbox: Arc<RwLock<Option<Arc<dyn ScopedSandboxPort>>>>,
-    active_model: Arc<RwLock<Option<HostModelBinding>>>,
+    active_model: Arc<Registry<Option<HostModelBinding>>>,
 }
 
 impl std::fmt::Debug for HostKernel {
@@ -67,18 +74,51 @@ impl HostKernel {
 
     pub fn from_context(context: Context) -> Self {
         Self {
+            scope: ScopePath::Global,
+            lifecycle: Default::default(),
             context,
             events: HostEventBus::new(),
             routes: HostRouteRegistry::new(),
             ws_routes: HostWsRouteRegistry::new(),
             permissions: PermissionGrantTable::new(),
-            active_manifests: Arc::new(RwLock::new(BTreeMap::new())),
+            active_manifests: Default::default(),
             secrets: Arc::new(RwLock::new(None)),
             storage: Arc::new(RwLock::new(Arc::new(InMemoryScopedStorage::new()))),
             journal: Default::default(),
             sandbox: Arc::new(RwLock::new(None)),
-            active_model: Arc::new(RwLock::new(None)),
+            active_model: Default::default(),
         }
+    }
+
+    pub fn scope(&self) -> &ScopePath {
+        &self.scope
+    }
+
+    /// Create one authenticated child layer. Share the event bus, but never
+    /// inherit grants, credentials, model handles, storage or public routes.
+    /// The host may explicitly attach ports appropriate to the child.
+    pub async fn open_scope(&self, scope: ScopePath) -> RuntimeResult<Self> {
+        scope.validate().map_err(RuntimeError::Other)?;
+        if scope.ancestors().get(1) != Some(&self.scope) {
+            return Err(RuntimeError::Other("scope is not a direct child".into()));
+        }
+        let effects = EffectStack::new();
+        let settings = self.context.settings().fork(scope.clone(), &effects)?;
+        let context = Context::with_settings(self.context.label(), settings, effects.clone());
+        let cleanup = effects.clone();
+        let Some(handle) = self.context.effects().try_push_async(move || async move {
+            cleanup.dispose().await;
+        }) else {
+            effects.dispose().await;
+            return Err(RuntimeError::Other("parent scope has been disposed".into()));
+        };
+        effects.push_sync(move || {
+            handle.unlink();
+        });
+        let mut child = Self::from_context(context);
+        child.scope = scope;
+        child.events = self.events.clone();
+        Ok(child)
     }
 
     pub fn context(&self) -> &Context {
@@ -247,7 +287,7 @@ impl HostKernel {
             return true;
         }
         if let Some(topic) = target.strip_prefix("event:") {
-            if self.events.has_handler(topic) {
+            if self.events.has_handler_in(&self.scope, topic) {
                 return true;
             }
         }
@@ -266,13 +306,51 @@ impl HostKernel {
         initial_config: Option<Value>,
         granted_capabilities: Option<Vec<String>>,
     ) -> RuntimeResult<Fiber> {
-        let manifest = plugin.manifest();
+        self.mount_plugin_at_row(plugin, initial_config, granted_capabilities, None)
+            .await
+    }
+
+    /// A profile may bind a factory to an additional row. Only the trusted
+    /// manager selects its row ID and private resource namespace.
+    pub async fn mount_plugin_at_row(
+        &self,
+        plugin: Arc<dyn ZeroPrivilegePlugin>,
+        initial_config: Option<Value>,
+        granted_capabilities: Option<Vec<String>>,
+        instance: Option<(&str, &str)>,
+    ) -> RuntimeResult<Fiber> {
+        if self.context.effects().state() != EffectState::Active {
+            return Err(RuntimeError::Other(
+                "cannot mount into a closed scope".into(),
+            ));
+        }
+        let mut manifest = plugin.manifest();
         manifest
             .validate()
             .map_err(|reason| RuntimeError::PluginMountFailed {
                 plugin: manifest.id.clone(),
                 reason,
             })?;
+
+        let package_id = manifest.id.clone();
+        let resource_id = if let Some((row_id, namespace)) = instance {
+            if !manifest.multi_instance
+                || !crate::is_valid_plugin_id(row_id)
+                || row_id == package_id
+                || !namespace.starts_with("_row_")
+                || !namespace
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return Err(RuntimeError::Other(
+                    "invalid plugin instance binding".into(),
+                ));
+            }
+            manifest.id = row_id.into();
+            namespace.to_owned()
+        } else {
+            package_id.clone()
+        };
 
         for dep in manifest.required_dependency_targets() {
             if !self.is_dependency_satisfied(&dep) {
@@ -284,16 +362,16 @@ impl HostKernel {
         }
 
         let grants = granted_capabilities.unwrap_or_else(|| manifest.permissions.required.clone());
-        self.permissions
-            .set_plugin_grants(manifest.id.clone(), grants);
-
         let adapter = ZeroPrivilegeFiberAdapter {
+            package_id,
+            resource_id,
+            grants,
             plugin,
             manifest: manifest.clone(),
             initial_config,
             kernel: self.clone(),
         };
-        let fiber = self.context.mount(adapter).await?;
+        let fiber = self.transition(self.context.mount(adapter)).await?;
 
         let principal = PrincipalContext::system();
         let mut activated_env = EventEnvelope::new(
@@ -306,8 +384,8 @@ impl HostKernel {
                 "runtime_kind": manifest.runtime.kind.as_str(),
             }),
         );
-        activated_env.tenant_id = "*".to_string();
-        let _ = self.events.publish(activated_env).await;
+        activated_env.tenant_id = self.scope.tenant_id().unwrap_or("*").into();
+        self.announce(&manifest.id, activated_env).await;
 
         Ok(fiber)
     }
@@ -319,8 +397,7 @@ impl HostKernel {
         cascade: bool,
     ) -> RuntimeResult<Vec<String>> {
         let unloaded = self
-            .context
-            .unload_plugin_checked(plugin_id, cascade)
+            .transition(self.context.unload_plugin_checked(plugin_id, cascade))
             .await?;
         let principal = PrincipalContext::system();
         for id in &unloaded {
@@ -330,14 +407,27 @@ impl HostKernel {
                 &principal,
                 json!({ "plugin_id": id }),
             );
-            deactivated_env.tenant_id = "*".to_string();
-            let _ = self.events.publish(deactivated_env).await;
+            deactivated_env.tenant_id = self.scope.tenant_id().unwrap_or("*").into();
+            self.announce(id, deactivated_env).await;
         }
         Ok(unloaded)
     }
 
     pub async fn dispose(&self) {
         self.context.dispose().await;
+    }
+}
+
+/// Uniform factory implemented by any statically-packaged `native_module` plugin.
+///
+/// Packaging a plugin in the single Rust binary grants ZERO extra privileges:
+/// it still declares a complete [`PluginManifestV2`] and runs strictly through
+/// [`ScopedHostApi`].
+pub trait PluginFactory: Send + Sync {
+    fn manifest(&self) -> PluginManifestV2;
+    fn build(&self) -> Arc<dyn ZeroPrivilegePlugin>;
+    fn readme_markdown(&self) -> Option<String> {
+        None
     }
 }
 
@@ -350,6 +440,9 @@ pub trait ZeroPrivilegePlugin: Send + Sync {
 
 /// Internal bridge mounting any [`ZeroPrivilegePlugin`] as a tracked `Fiber` on [`Context`].
 struct ZeroPrivilegeFiberAdapter {
+    package_id: String,
+    resource_id: String,
+    grants: Vec<String>,
     plugin: Arc<dyn ZeroPrivilegePlugin>,
     manifest: PluginManifestV2,
     initial_config: Option<Value>,
@@ -384,6 +477,11 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
 
     async fn apply(&self, ctx: &Context) -> RuntimeResult<()> {
         let plugin_id = self.manifest.id.clone();
+        // Context has reserved this ID and checked dependencies. A rejected
+        // duplicate must never be able to replace another fiber's grants.
+        self.kernel
+            .permissions
+            .set_plugin_grants(&plugin_id, self.grants.clone());
         let ns = format!("plugin:{plugin_id}");
         let schema = self
             .manifest
@@ -407,12 +505,13 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
 
         // Register plugin-declared domain RBAC permissions (reversibly bound to EffectStack).
         self.kernel.permissions.register_declared_permissions(
-            &plugin_id,
+            &self.package_id,
             &self.manifest.permissions.declares,
             ctx.effects(),
         );
 
-        self.kernel.events.register_metadata_only(
+        self.kernel.events.register_metadata_only_in(
+            self.kernel.scope(),
             &plugin_id,
             &self.manifest.events.metadata_only_topics,
             ctx.effects(),
@@ -420,8 +519,10 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
 
         // Register event topic catalog entries declared by the plugin.
         for pub_spec in &self.manifest.events.publishes {
-            self.kernel.events.register_catalog_entry(
+            self.kernel.events.register_catalog_entry_in(
+                self.kernel.scope(),
                 TopicCatalogEntry {
+                    mode: self.manifest.publish_mode(&pub_spec.topic),
                     topic: pub_spec.topic.clone(),
                     kind: TopicKind::Publish,
                     owner_plugin: plugin_id.clone(),
@@ -432,8 +533,10 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             );
         }
         for sub_spec in &self.manifest.events.subscribes {
-            self.kernel.events.register_catalog_entry(
+            self.kernel.events.register_catalog_entry_in(
+                self.kernel.scope(),
                 TopicCatalogEntry {
+                    mode: None,
                     topic: sub_spec.topic.clone(),
                     kind: TopicKind::Subscribe,
                     owner_plugin: plugin_id.clone(),
@@ -444,8 +547,10 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             );
         }
         for handle_spec in &self.manifest.events.handles {
-            self.kernel.events.register_catalog_entry(
+            self.kernel.events.register_catalog_entry_in(
+                self.kernel.scope(),
                 TopicCatalogEntry {
+                    mode: None,
                     topic: handle_spec.topic.clone(),
                     kind: TopicKind::RequestReply,
                     owner_plugin: plugin_id.clone(),
@@ -456,8 +561,10 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             );
         }
         for intercept_spec in &self.manifest.events.intercepts {
-            self.kernel.events.register_catalog_entry(
+            self.kernel.events.register_catalog_entry_in(
+                self.kernel.scope(),
                 TopicCatalogEntry {
+                    mode: None,
                     topic: intercept_spec.topic.clone(),
                     kind: TopicKind::Intercept,
                     owner_plugin: plugin_id.clone(),
@@ -471,11 +578,13 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
         // O(1) automatic teardown of any active model binding owned by this plugin.
         let model_cleanup_kernel = self.kernel.clone();
         let model_owner_id = plugin_id.clone();
-        ctx.effects().push_sync(move || {
+        ctx.effects().push_registration(move || {
             model_cleanup_kernel.clear_active_model_if_owner(&model_owner_id);
         });
 
         let scoped_api = ScopedHostApi {
+            package_id: self.package_id.clone(),
+            resource_id: self.resource_id.clone(),
             plugin_id: plugin_id.clone(),
             manifest: self.manifest.clone(),
             effects: ctx.effects().clone(),
@@ -490,7 +599,7 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             guard.insert(plugin_id.clone(), self.manifest.clone());
         }
         let manifests_ref = Arc::clone(&self.kernel.active_manifests);
-        ctx.effects().push_sync(move || {
+        ctx.effects().push_registration(move || {
             if let Ok(mut guard) = manifests_ref.write() {
                 guard.remove(&plugin_id);
             }

@@ -41,14 +41,14 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
       if (url === '/api/v1/p/agistack.deliverables/changes' && method === 'GET') {
         return jsonRes([
           {
-            folder_root: '/project/a', revision: 7, folder_name: 'a',
+            folder_root: '/project/a', revision: 7, file_version: 'hash-a', folder_name: 'a',
             path: 'src/lib.rs', status: 'modified', added_lines: 1, removed_lines: 0,
             diff: '@@ -0,0 +1 @@\n+from project A',
           },
           {
             folder_name: 'b',
             folder_root: '/project/b',
-            revision: 7,
+            revision: 7, file_version: 'hash-b',
             path: 'src/lib.rs',
             status: 'modified',
             added_lines: 3,
@@ -86,7 +86,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     expect(screen.getByText('+new line')).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole('button', { name: /Revert/i })[1]);
-    await waitFor(() => expect(revertBodies).toEqual([{ path: 'src/lib.rs', folder_root: '/project/b', revision: 7 }]));
+    await waitFor(() => expect(revertBodies).toEqual([{ path: 'src/lib.rs', folder_root: '/project/b', revision: 7, file_version: 'hash-b' }]));
   });
 
   it('spawns worktrees and mounts unified agistack-execd workspace', async () => {

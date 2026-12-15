@@ -1,0 +1,17 @@
+[package]
+name = "agistack-bench-guest"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = []
+in-host = ["agistack-plugin-sdk/in-host"]
+
+[dependencies]
+agistack-plugin-sdk = { path = "../../../../crates/plugin-sdk" }
+serde_json.workspace = true

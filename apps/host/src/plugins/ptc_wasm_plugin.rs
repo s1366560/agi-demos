@@ -94,6 +94,7 @@ impl PtcWasmPlugin {
             "event:request:ptc.callback.*".into(),
         ];
         m.events.intercepts = vec![EventInterceptSpec {
+            short_circuit: false,
             topic: TOPIC_TOOLS_CATALOG.into(),
             priority: 25,
             description: "Advertise run_code WASM programmatic tool calling tool".into(),

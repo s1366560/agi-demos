@@ -2,12 +2,14 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { cargoMetadata } from '../../../scripts/plugin-workspace.mjs';
 import {
   escapeRegExp,
   extractRustTsExportsFromSource,
   findMatchingDelimiter,
   lineNumberAt,
   stripJsComments,
+  stripRustCfgTestItems,
   stripTomlComment,
 } from './source_parsers.mjs';
 
@@ -118,30 +120,58 @@ export function hasCargoDependency(cargoTomlPath, depName) {
   return false;
 }
 
-export function extractRustTsExportNames(repoRoot) {
-  const roots = [
-    path.join(repoRoot, 'crates/api/src'),
-    path.join(repoRoot, 'crates/contracts/src'),
-  ];
-  const exported = new Set();
+export function rustTsProjects(repoRoot) {
+  const metadata = cargoMetadata(repoRoot);
+  return metadata.packages
+    .filter((pkg) => metadata.workspace_members.includes(pkg.id)
+      && pkg.dependencies.some((dep) => dep.name === 'ts-rs'))
+    .map(({ name, manifest_path }) => ({
+      name,
+      dir: path.relative(metadata.workspace_root, path.dirname(manifest_path)),
+    }));
+}
 
-  for (const dir of roots) {
-    const rsFiles = walkFiles(dir, (p) => p.endsWith('.rs'));
-    for (const file of rsFiles) {
-      const content = fs.readFileSync(file, 'utf8');
-      for (const name of extractRustTsExportsFromSource(content)) {
-        exported.add(name);
+// Bot DTOs and recovery enums also use macro_rules! wrappers. Discover these
+// within each crate so the wrappers work in child modules without a name list.
+function exportMacros(sources) {
+  const macros = new Set();
+  for (const source of sources) {
+    for (const match of source.matchAll(/^\s*macro_rules!\s*(\w+)\s*\{/gm)) {
+      const start = match.index + match[0].length - 1;
+      const body = source.slice(start, findMatchingDelimiter(source, start, '{', '}'));
+      if (/#\[ts\([^)]*\bexport\b/.test(body) && /\b(?:struct|enum)\s+\$\w+/.test(body)) {
+        macros.add(match[1]);
       }
     }
   }
+  return macros;
+}
 
-  return [...exported].sort();
+export function extractRustTsExportNames(repoRoot, projects = rustTsProjects(repoRoot)) {
+  const owners = new Map();
+  for (const { dir } of projects) {
+    const files = walkFiles(path.join(repoRoot, dir, 'src'), (p) => p.endsWith('.rs'));
+    const sources = files.map((f) => stripRustCfgTestItems(fs.readFileSync(f, 'utf8')));
+    const macros = exportMacros(sources);
+    sources.forEach((source, i) => {
+      const names = [...extractRustTsExportsFromSource(source)];
+      for (const match of source.matchAll(/^\s*(\w+)!\s*\(\s*(\w+)\s*\{/gm)) {
+        if (macros.has(match[1])) names.push(match[2]);
+      }
+      for (const name of names) {
+        if (owners.has(name)) {
+          throw new Error('Duplicate DTO ' + name + ' in ' + owners.get(name) + ' and ' + files[i]);
+        }
+        owners.set(name, files[i]);
+      }
+    });
+  }
+  return [...owners.keys()].sort();
 }
 
 export function auditGeneratedDtos(repoRoot) {
   const genDir = path.join(repoRoot, 'apps/web/src/generated');
-  const tsFiles = fs
-    .readdirSync(genDir)
+  const tsFiles = (fs.existsSync(genDir) ? fs.readdirSync(genDir) : [])
     .filter((f) => f.endsWith('.ts'))
     .map((f) => path.basename(f, '.ts'))
     .sort();

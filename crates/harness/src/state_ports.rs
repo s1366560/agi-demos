@@ -1,22 +1,15 @@
-//! Persistence callback port allowing harness services (`PlanService`,
-//! `TodoService`, `DeliverablesService`, `GoalService`, `WorkflowService`) to
-//! stay fast in-memory while writing through durably to SQLite (zero restart loss).
+//! Persistence operations supplied by the active profile. Plugin adapters
+//! expose only their own subset of this host-side port.
 
 use agistack_core::ports::CoreResult;
 use serde::{Deserialize, Serialize};
 
 use crate::deliverables::DeliverableItem;
 use crate::orchestration::SessionGoal;
-use crate::plan_todo::{ExecutionMode, PlanDocument, TodoItem};
 use crate::workflows::{WorkflowDefinition, WorkflowRunResult};
+use agistack_plan_todo_contracts::TodoItem;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PersistedPlanState {
-    pub session_id: String,
-    pub mode: ExecutionMode,
-    pub plan: Option<PlanDocument>,
-    pub updated_at_ms: i64,
-}
+pub use agistack_plan_todo_contracts::PersistedPlanState;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedWorkflowRun {

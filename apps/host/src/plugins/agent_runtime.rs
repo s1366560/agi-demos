@@ -39,7 +39,7 @@ pub(super) mod events;
 pub(super) mod live_input;
 mod operations;
 
-pub const AGENT_RUNTIME_PLUGIN_ID: &str = "agistack.agent-runtime";
+pub use agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID;
 pub(super) const RECENT_WIRE_SESSIONS_CAP: usize = 64;
 
 pub(super) fn record_recent_wire_session(recent_sessions: &mut VecDeque<String>, session_id: &str) {
@@ -183,21 +183,25 @@ impl AgentRuntimePlugin {
         ];
         m.events.publishes = vec![
             EventPublishSpec {
+                mode: None,
                 topic: TOPIC_WIRE_SESSION_EVENT.into(),
                 description: "Canonical session_event wire frame".into(),
                 payload_schema: None,
             },
             EventPublishSpec {
+                mode: None,
                 topic: TOPIC_WIRE_STREAM_FRAME.into(),
                 description: "Canonical stream_frame wire frame".into(),
                 payload_schema: None,
             },
             EventPublishSpec {
+                mode: None,
                 topic: TOPIC_WIRE_PROJECTION.into(),
                 description: "Canonical projection wire frame".into(),
                 payload_schema: None,
             },
             EventPublishSpec {
+                mode: None,
                 topic: TOPIC_AGENT_SESSION_DELETED.into(),
                 description: "Emitted when a session is permanently deleted".into(),
                 payload_schema: None,

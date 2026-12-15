@@ -10,7 +10,7 @@
 //! - `session/cancel` (non-blocking live cancellation of active turn)
 //! - `session/resolve_approval` (inline HITL approval resolution)
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use agistack_runtime::{EventEnvelope, PrincipalContext};
@@ -26,9 +26,9 @@ use crate::acp_frames::{
 };
 use crate::event_contracts::{TOPIC_PLAN_GET, TOPIC_PLAN_MODE_GET, TOPIC_PLAN_MODE_SET};
 use crate::guards::ApprovalDecision;
-use crate::plan_todo::{ExecutionMode, PlanDocument, PlanService};
 use crate::runtime_types::HarnessEvent;
 use crate::session_actor::HarnessRuntime;
+use agistack_plan_todo_contracts::{ExecutionMode, PlanDocument};
 
 /// Run the streaming ACP server over standard input and standard output.
 pub async fn run_acp_stdio(harness: &Arc<HarnessRuntime>) -> std::io::Result<()> {
@@ -51,7 +51,7 @@ where
     let (out_tx, mut out_rx) = mpsc::channel::<String>(ACP_OUTBOUND_CHANNEL_CAPACITY);
     // Standalone fallback used strictly when no `HostEventBus` / `agistack.plan-todo`
     // handler is mounted on `HarnessRuntime` (e.g. minimal unit/snapshot harnesses).
-    let fallback_plans = PlanService::new();
+    let mut fallback_modes = BTreeMap::new();
 
     let writer_task = tokio::spawn(async move {
         while let Some(line) = out_rx.recv().await {
@@ -133,7 +133,7 @@ where
                 let _ = harness
                     .create_session_header_if_absent_for_tenant(&sid, "default", None, None, None)
                     .await;
-                let resolved_mode = acp_set_mode(harness, &fallback_plans, &sid, mode)
+                let resolved_mode = acp_set_mode(harness, &mut fallback_modes, &sid, mode)
                     .await
                     .unwrap_or(mode);
                 if let Some(id) = id {
@@ -162,7 +162,7 @@ where
                             }
                         }
                         let event_count = log.iter_events().count();
-                        let mode = acp_get_mode(harness, &fallback_plans, &sid).await;
+                        let mode = acp_get_mode(harness, &fallback_modes, &sid).await;
                         if let Some(id) = id {
                             send_json(
                                 &out_tx,
@@ -193,7 +193,7 @@ where
                     .and_then(Value::as_str)
                     .unwrap_or("execute");
                 if let Some(mode) = ExecutionMode::parse(mode_str) {
-                    match acp_set_mode(harness, &fallback_plans, &sid, mode).await {
+                    match acp_set_mode(harness, &mut fallback_modes, &sid, mode).await {
                         Ok(resolved) => {
                             if let Some(id) = id {
                                 send_json(
@@ -302,7 +302,6 @@ where
                     .map(str::to_string);
 
                 let h = Arc::clone(harness);
-                let plans_bg = fallback_plans.clone();
                 let tx = out_tx.clone();
                 let mut rx = h.subscribe();
 
@@ -377,7 +376,7 @@ where
                     let _ = stop_tx.send(());
                     let emitted = forwarder.await.unwrap_or_default();
 
-                    if let Some(plan) = acp_get_plan(&h, &plans_bg, &sid).await {
+                    if let Some(plan) = acp_get_plan(&h, &sid).await {
                         send_update(
                             &tx,
                             &sid,
@@ -436,7 +435,7 @@ where
 
 async fn acp_set_mode(
     harness: &HarnessRuntime,
-    fallback: &PlanService,
+    fallback: &mut BTreeMap<String, ExecutionMode>,
     session_id: &str,
     mode: ExecutionMode,
 ) -> Result<ExecutionMode, String> {
@@ -464,13 +463,13 @@ async fn acp_set_mode(
             .unwrap_or(mode);
         return Ok(resolved);
     }
-    fallback.set_mode(session_id, mode);
+    fallback.insert(session_id.to_owned(), mode);
     Ok(mode)
 }
 
 async fn acp_get_mode(
     harness: &HarnessRuntime,
-    fallback: &PlanService,
+    fallback: &BTreeMap<String, ExecutionMode>,
     session_id: &str,
 ) -> ExecutionMode {
     if let Some(bus) = harness
@@ -496,14 +495,10 @@ async fn acp_get_mode(
             }
         }
     }
-    fallback.mode(session_id)
+    fallback.get(session_id).copied().unwrap_or_default()
 }
 
-async fn acp_get_plan(
-    harness: &HarnessRuntime,
-    fallback: &PlanService,
-    session_id: &str,
-) -> Option<PlanDocument> {
+async fn acp_get_plan(harness: &HarnessRuntime, session_id: &str) -> Option<PlanDocument> {
     if let Some(bus) = harness
         .event_bus()
         .filter(|b| b.has_handler(TOPIC_PLAN_GET))
@@ -524,7 +519,8 @@ async fn acp_get_plan(
                 .and_then(|v| serde_json::from_value::<PlanDocument>(v.clone()).ok());
         }
     }
-    fallback.get_plan(session_id)
+    // Standalone ACP tracks modes only. Plan documents belong to the plugin.
+    None
 }
 
 async fn emit_unemitted_pending_approvals(

@@ -1,0 +1,245 @@
+use super::*;
+
+impl EventLayer {
+    fn handler(&self, topic: &str) -> Option<&HandlerEntry> {
+        self.handlers.get(topic).or_else(|| {
+            self.handlers
+                .iter()
+                .find(|(pattern, _)| pattern.ends_with('*') && topic_matches(pattern, topic))
+                .map(|(_, entry)| entry)
+        })
+    }
+}
+
+impl EventBusInner {
+    fn remove_handler(
+        &mut self,
+        scope: &ScopePath,
+        topic: &str,
+        matches: impl FnOnce(&HandlerEntry) -> bool,
+    ) -> bool {
+        let Some(layer) = self.layers.get_mut(scope) else {
+            return false;
+        };
+        if !layer.handlers.get(topic).is_some_and(matches) {
+            return false;
+        }
+        layer.handlers.remove(topic);
+        self.prune(scope);
+        true
+    }
+
+    fn resolve_handler(&self, path: &[ScopePath], topic: &str) -> Option<&HandlerEntry> {
+        path.iter()
+            .find_map(|scope| self.layers.get(scope)?.handler(topic))
+    }
+}
+
+impl HostEventBus {
+    pub fn handle(
+        &self,
+        owner_plugin: impl Into<String>,
+        topic: impl Into<String>,
+        handler: EventRequestHandler,
+        effects: &EffectStack,
+    ) -> RuntimeResult<()> {
+        self.handle_in(&ScopePath::Global, owner_plugin, topic, handler, effects)
+    }
+
+    /// Only one owner may handle a topic in each layer. A child layer can shadow its parent.
+    pub fn handle_in(
+        &self,
+        scope: &ScopePath,
+        owner_plugin: impl Into<String>,
+        topic: impl Into<String>,
+        handler: EventRequestHandler,
+        effects: &EffectStack,
+    ) -> RuntimeResult<()> {
+        scope.validate().map_err(RuntimeError::Other)?;
+        let owner_plugin = owner_plugin.into();
+        let topic = topic.into();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut guard = self.inner.write().map_err(bus_poisoned)?;
+            let layer = guard.layers.get_or_default(scope);
+            if let Some(existing) = layer.handlers.get(&topic) {
+                return Err(RuntimeError::Other(format!(
+                    "event topic '{}' is already handled by plugin '{}'",
+                    topic, existing.owner_plugin
+                )));
+            }
+            layer.handlers.insert(
+                topic.clone(),
+                HandlerEntry {
+                    id,
+                    owner_plugin,
+                    handler,
+                },
+            );
+        }
+        let inner = Arc::clone(&self.inner);
+        let scope = scope.clone();
+        effects.push_registration(move || {
+            inner.edit(|guard| {
+                // Explicit unregister + re-register can reuse the owner and topic.
+                guard.remove_handler(&scope, &topic, |entry| entry.id == id);
+            });
+        });
+        Ok(())
+    }
+
+    pub fn unregister_handler(&self, owner_plugin: &str, topic: &str) -> bool {
+        self.unregister_handler_in(&ScopePath::Global, owner_plugin, topic)
+    }
+
+    pub fn unregister_handler_in(
+        &self,
+        scope: &ScopePath,
+        owner_plugin: &str,
+        topic: &str,
+    ) -> bool {
+        self.inner.write().is_ok_and(|mut g| {
+            g.remove_handler(scope, topic, |entry| entry.owner_plugin == owner_plugin)
+        })
+    }
+
+    pub async fn request(&self, envelope: EventEnvelope) -> RuntimeResult<Value> {
+        self.request_in(&ScopePath::Global, envelope).await
+    }
+
+    pub async fn request_in(
+        &self,
+        scope: &ScopePath,
+        envelope: EventEnvelope,
+    ) -> RuntimeResult<Value> {
+        self.dispatch_request(scope, envelope, None, None).await
+    }
+
+    pub async fn request_to(
+        &self,
+        expected_owner: &str,
+        envelope: EventEnvelope,
+    ) -> RuntimeResult<Value> {
+        self.request_to_in(&ScopePath::Global, expected_owner, envelope)
+            .await
+    }
+
+    pub async fn request_to_in(
+        &self,
+        scope: &ScopePath,
+        expected_owner: &str,
+        envelope: EventEnvelope,
+    ) -> RuntimeResult<Value> {
+        self.dispatch_request(scope, envelope, Some(expected_owner), None)
+            .await
+    }
+
+    /// Both ends of a resource lifecycle must resolve to the same provider
+    /// in the same layer. Pin registrations, since plugin IDs can be reused.
+    pub(crate) fn request_pair_ids(
+        &self,
+        scope: &ScopePath,
+        request: &EventEnvelope,
+        cleanup_topic: &str,
+    ) -> RuntimeResult<(u64, u64)> {
+        let path = Self::lineage(scope, request)?;
+        let guard = self.inner.read().map_err(bus_poisoned)?;
+        for layer in path.iter().filter_map(|s| guard.layers.get(s)) {
+            match (layer.handler(&request.topic), layer.handler(cleanup_topic)) {
+                (None, None) => continue,
+                (Some(open), Some(close)) if open.owner_plugin == close.owner_plugin => {
+                    return Ok((open.id, close.id));
+                }
+                _ => break,
+            }
+        }
+        Err(RuntimeError::Other(format!(
+            "no common provider for '{}' and '{cleanup_topic}'",
+            request.topic
+        )))
+    }
+
+    pub(crate) async fn request_bound(
+        &self,
+        scope: &ScopePath,
+        envelope: EventEnvelope,
+        registration: u64,
+    ) -> RuntimeResult<Value> {
+        self.dispatch_request(scope, envelope, None, Some(registration))
+            .await
+    }
+
+    async fn dispatch_request(
+        &self,
+        scope: &ScopePath,
+        envelope: EventEnvelope,
+        expected_owner: Option<&str>,
+        registration: Option<u64>,
+    ) -> RuntimeResult<Value> {
+        let env = self.stamp_envelope(envelope);
+        let mut audit = self.audit_scope();
+        let handler = Self::lineage(scope, &env).and_then(|path| {
+            let g = self.inner.read().map_err(bus_poisoned)?;
+            audit.private = g.protect(&path, &env, expected_owner);
+            // Resolve once, then pin under the same lock. A mismatched nearest owner
+            // must never receive the data or trigger a walk to another provider.
+            g.resolve_handler(&path, &env.topic)
+                .filter(|entry| expected_owner.is_none_or(|owner| entry.owner_plugin == owner))
+                .filter(|entry| registration.is_none_or(|id| entry.id == id))
+                .map(|entry| {
+                    audit.private |= g.protect(&path, &env, Some(&entry.owner_plugin));
+                    Arc::clone(&entry.handler)
+                })
+                .ok_or_else(|| {
+                    // A retired provider's privacy policy may have gone away.
+                    audit.private |= registration.is_some();
+                    RuntimeError::Other(format!(
+                        "no active plugin handles event topic '{}'",
+                        env.topic
+                    ))
+                })
+        });
+        let count = usize::from(handler.is_ok());
+        let result = match handler {
+            Ok(handler) => handler(env.clone()).await,
+            Err(err) => Err(err),
+        };
+        self.record_result(audit, &env, TopicKind::RequestReply, count, &result);
+        result
+    }
+
+    pub fn has_handler(&self, topic: &str) -> bool {
+        self.has_handler_in(&ScopePath::Global, topic)
+    }
+
+    pub fn has_handler_in(&self, scope: &ScopePath, topic: &str) -> bool {
+        scope.validate().is_ok()
+            && self
+                .inner
+                .read()
+                .is_ok_and(|g| g.resolve_handler(&scope.ancestors(), topic).is_some())
+    }
+
+    pub fn handled_topics(&self) -> Vec<(String, String)> {
+        self.handled_topics_in(&ScopePath::Global)
+    }
+
+    pub fn handled_topics_in(&self, scope: &ScopePath) -> Vec<(String, String)> {
+        let Ok(g) = self.inner.read() else {
+            return Vec::new();
+        };
+        if scope.validate().is_err() {
+            return Vec::new();
+        }
+        let path = scope.ancestors();
+        let mut visible = BTreeMap::new();
+        for layer in path.iter().filter_map(|s| g.layers.get(s)) {
+            for topic in layer.handlers.keys() {
+                if let Some(entry) = g.resolve_handler(&path, topic) {
+                    visible.insert(topic.clone(), entry.owner_plugin.clone());
+                }
+            }
+        }
+        visible.into_iter().collect()
+    }
+}

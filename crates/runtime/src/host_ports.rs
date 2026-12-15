@@ -384,10 +384,59 @@ pub trait JsToolInvoker: Send + Sync {
     ) -> RuntimeResult<JsToolCallOutcome>;
 }
 
+/// Per-mount counters for the resident JavaScript execution path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JsWarmStats {
+    pub created: u64,
+    pub reused: u64,
+    pub discarded: u64,
+    pub disposed: u64,
+    pub peak_memory_bytes: usize,
+    pub max_memory_bytes: usize,
+}
+
+/// The executor owns all engine state. Each invocation receives a fresh
+/// request-bound bridge and the authenticated principal used for isolation.
+#[async_trait]
+pub trait PreparedJsPlugin: Send + Sync {
+    async fn invoke(
+        &self,
+        kind: &'static str,
+        request: &JsExecRequest,
+        principal: &PrincipalContext,
+        invoker: &dyn JsToolInvoker,
+    ) -> RuntimeResult<JsExecOutcome>;
+
+    async fn dispose(&self);
+    fn stats(&self) -> JsWarmStats;
+}
+
 /// Host-injected sandboxed JS/WASM execution port decoupling `agistack-plugins`
 /// and `agistack-api` from concrete Wasmtime / `agistack-core` PTC dependencies.
 #[async_trait]
 pub trait WasmJsExecutorPort: Send + Sync {
+    /// Optional optimization. Executors returning None retain one-shot source execution.
+    fn prepare_js_plugin(
+        &self,
+        _source: &str,
+        _wrapped_source: &str,
+        _quota: &JsExecQuota,
+        _cache_dir: Option<&std::path::Path>,
+    ) -> RuntimeResult<Option<Arc<dyn PreparedJsPlugin>>> {
+        Ok(None)
+    }
+
+    /// Compiled guests are opt-in. A JS-only host cannot silently activate one.
+    fn compile_wasm_module(
+        &self,
+        _bytes: &[u8],
+        _expected: crate::PluginManifestV2,
+    ) -> RuntimeResult<Arc<dyn crate::ZeroPrivilegePlugin>> {
+        Err(RuntimeError::Other(
+            "compiled wasm plugins are unavailable".into(),
+        ))
+    }
+
     async fn execute(
         &self,
         request: &JsExecRequest,

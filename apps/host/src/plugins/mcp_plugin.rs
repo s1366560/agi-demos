@@ -90,6 +90,7 @@ impl McpClientPlugin {
             "ui:view".into(),
         ];
         m.events.intercepts = vec![EventInterceptSpec {
+            short_circuit: false,
             topic: TOPIC_TOOLS_CATALOG.into(),
             priority: 35,
             description: "Advertise live connected MCP server tools".into(),

@@ -200,10 +200,12 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
         runtime.limits = PluginRuntimeLimits {
             max_fuel: wasm.max_fuel,
             max_wall_ms: wasm.max_wall_ms,
+            max_memory_bytes: None,
         };
         if !wasm.tools.is_empty() {
             required_perms.push("event:intercept:tools.catalog".into());
             intercepts.push(EventInterceptSpec {
+                short_circuit: false,
                 topic: "tools.catalog".into(),
                 priority: 50,
                 description: "Advertise plugin WASM tools".into(),
@@ -264,6 +266,7 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
 
     let manifest = PluginManifestV2 {
         schema_version: PLUGIN_SCHEMA_VERSION_V2.to_string(),
+        multi_instance: false,
         id,
         name: v1.name,
         version: v1.version,
@@ -457,6 +460,11 @@ fn normalize_manifest_defaults(
     SemVer::parse(&manifest.version)?;
     manifest.validate()?;
 
+    // Compiled guests must match the declared manifest exactly. Do not
+    // implicitly publish extra asset directories from an external package.
+    if manifest.runtime.kind == PluginRuntimeKind::WasmModule {
+        return Ok(());
+    }
     if manifest.assets.ui_dir.is_none() && package_dir.join("ui").is_dir() {
         manifest.assets.ui_dir = Some("ui".to_string());
     }
@@ -581,7 +589,10 @@ pub fn verify_package_entries(
         Ok(resolved)
     };
 
-    if manifest.runtime.kind == PluginRuntimeKind::WasmJs {
+    if matches!(
+        manifest.runtime.kind,
+        PluginRuntimeKind::WasmJs | PluginRuntimeKind::WasmModule
+    ) {
         let entry = manifest
             .runtime
             .entry
@@ -713,7 +724,7 @@ fn guess_mime(path: &Path) -> &'static str {
     }
 }
 
-fn safe_join(canonical_root: &Path, rel: &str, label: &str) -> Result<PathBuf, String> {
+pub(crate) fn safe_join(canonical_root: &Path, rel: &str, label: &str) -> Result<PathBuf, String> {
     if rel.is_empty() || rel.starts_with('/') || rel.contains("..") {
         return Err(format!(
             "declared {label} '{rel}' must be a relative path inside the package"

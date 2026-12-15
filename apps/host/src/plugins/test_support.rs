@@ -68,3 +68,88 @@ impl PluginFactory for TestLlmCapabilityFactory {
         })
     }
 }
+
+/// Boot the real profile's packaged factories offline, using SQLite for local test state.
+pub(super) async fn boot_packaged_profile(
+    profile: crate::cli::HostProfile,
+    dir: &std::path::Path,
+) -> Arc<agistack_plugins::PluginManager> {
+    use crate::cli::HostProfile;
+    use agistack_core::SandboxMode;
+    use agistack_harness::{HarnessConfig, HarnessRuntime};
+    use agistack_llm::ModelsDevRegistry;
+    use agistack_plugins::PluginManager;
+    use agistack_ptc_wasm::WasmtimePtcRuntime;
+    use agistack_runtime::HostKernel;
+    use agistack_storage_sqlite::SqliteStore;
+
+    use crate::mock_model::LocalEchoModel;
+    use crate::plugins::{
+        register_all_packaged_plugins, PackagedPluginsInput, SqliteScopedStorageAdapter,
+    };
+    use crate::wiring::{load_runtime_profile, SqliteScheduleAdapter, SqliteStateAdapter};
+
+    let ws = dir.join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
+    let kernel = HostKernel::new(profile.as_str());
+    kernel.attach_journal_port(Arc::new(sqlite.journal()));
+    kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(sqlite.state())));
+    let harness = HarnessRuntime::new(
+        HarnessConfig::default(),
+        Arc::new(sqlite.sessions()),
+        Arc::new(LocalEchoModel),
+    )
+    .with_event_bus(kernel.events().clone())
+    .into_arc();
+
+    let ptc = Arc::new(WasmtimePtcRuntime::new());
+    let pm = PluginManager::new(profile.as_str(), dir, kernel.clone(), ptc.clone());
+    register_all_packaged_plugins(
+        &pm,
+        PackagedPluginsInput {
+            runtime_profile: profile.as_str().to_string(),
+            workspace_root: ws,
+            data_dir: dir.to_path_buf(),
+            harness,
+            models_registry: Arc::new(ModelsDevRegistry::new(None, None)),
+            ptc_runtime: ptc,
+            memories: Arc::new(sqlite.memories()),
+            memory_resolver: None,
+            graph: Arc::new(sqlite.graph()),
+            vectors: None,
+            embedder: None,
+            image_resolver: None,
+            state_persistence: Arc::new(SqliteStateAdapter(sqlite.state())),
+            schedule_persistence: Arc::new(SqliteScheduleAdapter(sqlite.schedules())),
+            default_provider: "local".to_string(),
+            default_model: "echo".to_string(),
+            default_base_url: String::new(),
+            default_permission_preset: "full_access".to_string(),
+            default_sandbox_backend: if profile == HostProfile::Cloud {
+                "docker"
+            } else {
+                "local"
+            }
+            .to_string(),
+            default_sandbox_mode: SandboxMode::WorkspaceWrite,
+            default_allow_network: false,
+            default_timeout_ms: 30_000,
+            default_docker_image: "agistack/execd:latest".to_string(),
+            enforce_docker_sandbox: profile == HostProfile::Cloud,
+            docker_hardening: agistack_sandbox_docker::DockerHardeningPolicy::default(),
+        },
+    );
+
+    let llm = pm.get_plugin_config(LLM_PLUGIN_ID).await.unwrap();
+    if llm["auto_sync_catalog"] != false {
+        let mut config = llm;
+        config["auto_sync_catalog"] = serde_json::json!(false);
+        pm.update_plugin_config(LLM_PLUGIN_ID, config)
+            .await
+            .unwrap();
+    }
+    let cfg = load_runtime_profile(profile).unwrap();
+    pm.bootstrap_all(&cfg.plugins).await;
+    pm
+}

@@ -453,6 +453,7 @@ fn extract_string_array(val: Option<&Value>) -> Vec<String> {
 fn parse_plugin_kind(raw: Option<&str>) -> PluginRuntimeKind {
     match raw.unwrap_or("").to_ascii_lowercase().as_str() {
         "native_module" | "native" => PluginRuntimeKind::NativeModule,
+        "wasm_module" => PluginRuntimeKind::WasmModule,
         "wasm_js" | "wasm" | "js" => PluginRuntimeKind::WasmJs,
         "mcp" => PluginRuntimeKind::Mcp,
         _ => PluginRuntimeKind::Declarative,

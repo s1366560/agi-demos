@@ -22,7 +22,7 @@ use agistack_storage_sqlite::SqliteStore;
 use async_trait::async_trait;
 use base64::Engine;
 use serde_json::{json, Value};
-use tokio::sync::Barrier;
+use tokio::sync::{watch, Barrier};
 
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
 use crate::plugins::llm_and_tools::LLM_PLUGIN_ID as LLM;
@@ -418,6 +418,20 @@ async fn defect4_delete_vs_post_messages_8_way_race_never_resurrects_default_or_
     rig.teardown().await;
 }
 
+// All requests race on the initial barrier. Reserve just one conflict retry
+// for the point after DELETE commits, otherwise every B task can exhaust its
+// retry before A releases the ID and the isolation assertions never run.
+async fn wait_for_reclaim_retry(idx: usize, mut deleted: watch::Receiver<bool>) {
+    if idx == 6 {
+        deleted
+            .wait_for(|done| *done)
+            .await
+            .expect("no DELETE succeeded");
+    } else {
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn defect5_delete_messages_and_cross_tenant_reclaim_12_way_race_never_injects_into_tenant_b()
 {
@@ -429,6 +443,7 @@ async fn defect5_delete_messages_and_cross_tenant_reclaim_12_way_race_never_inje
         let secret = format!("SECRET_A_INTO_B_R{round}");
         rig.seed_tenant_a(&sid, &format!("A_INIT_R{round}")).await;
 
+        let (completed, deleted) = watch::channel(false);
         let barrier = Arc::new(Barrier::new(12));
         let mut handles = Vec::with_capacity(12);
         for idx in 0..12usize {
@@ -437,11 +452,17 @@ async fn defect5_delete_messages_and_cross_tenant_reclaim_12_way_race_never_inje
             let secret_c = secret.clone();
             let bar = Arc::clone(&barrier);
             if idx < 3 {
+                let done = completed.clone();
                 let caller = rig.tenant_a.clone();
                 handles.push(tokio::spawn(async move {
                     let path = format!("/sessions/{sid_c}");
                     bar.wait().await;
-                    send_plugin_http(&k, AGENT, "DELETE", &path, &caller, None).await
+                    let response =
+                        send_plugin_http(&k, AGENT, "DELETE", &path, &caller, None).await;
+                    if response.0 == 200 {
+                        done.send_replace(true);
+                    }
+                    response
                 }));
             } else if idx < 6 {
                 let caller = rig.tenant_a.clone();
@@ -459,6 +480,7 @@ async fn defect5_delete_messages_and_cross_tenant_reclaim_12_way_race_never_inje
                     .await
                 }));
             } else {
+                let deleted = deleted.clone();
                 let caller = rig.tenant_b.clone();
                 handles.push(tokio::spawn(async move {
                     let payload = json!({
@@ -477,7 +499,7 @@ async fn defect5_delete_messages_and_cross_tenant_reclaim_12_way_race_never_inje
                     )
                     .await;
                     if res.0 == 409 {
-                        tokio::task::yield_now().await;
+                        wait_for_reclaim_retry(idx, deleted).await;
                         send_plugin_http(&k, AGENT, "POST", "/sessions", &caller, Some(payload))
                             .await
                     } else {
@@ -487,6 +509,7 @@ async fn defect5_delete_messages_and_cross_tenant_reclaim_12_way_race_never_inje
             }
         }
 
+        drop(completed);
         for h in handles {
             let (status, body) = h.await.unwrap();
             assert!(
@@ -612,6 +635,7 @@ async fn attachment_reclaim_10_way_race_never_attaches_tenant_a_file_to_tenant_b
         let payload_b64 = base64::engine::general_purpose::STANDARD
             .encode(format!("CONFIDENTIAL_ATTACHMENT_A_R{round}"));
 
+        let (completed, deleted) = watch::channel(false);
         let barrier = Arc::new(Barrier::new(10));
         let mut handles = Vec::with_capacity(10);
         for idx in 0..10usize {
@@ -620,12 +644,16 @@ async fn attachment_reclaim_10_way_race_never_attaches_tenant_a_file_to_tenant_b
             let b64_c = payload_b64.clone();
             let bar = Arc::clone(&barrier);
             if idx < 3 {
+                let done = completed.clone();
                 let caller = rig.tenant_a.clone();
                 handles.push(tokio::spawn(async move {
                     let path = format!("/sessions/{sid_c}");
                     bar.wait().await;
                     let (st, body) =
                         send_plugin_http(&k, AGENT, "DELETE", &path, &caller, None).await;
+                    if st == 200 {
+                        done.send_replace(true);
+                    }
                     (st, body, None::<String>)
                 }));
             } else if idx < 6 {
@@ -648,6 +676,7 @@ async fn attachment_reclaim_10_way_race_never_attaches_tenant_a_file_to_tenant_b
                     (st, body, att_id)
                 }));
             } else {
+                let deleted = deleted.clone();
                 let caller = rig.tenant_b.clone();
                 handles.push(tokio::spawn(async move {
                     let payload = json!({
@@ -665,7 +694,7 @@ async fn attachment_reclaim_10_way_race_never_attaches_tenant_a_file_to_tenant_b
                     )
                     .await;
                     let (st, body) = if st == 409 {
-                        tokio::task::yield_now().await;
+                        wait_for_reclaim_retry(idx, deleted).await;
                         send_plugin_http(&k, AGENT, "POST", "/sessions", &caller, Some(payload))
                             .await
                     } else {
@@ -676,6 +705,7 @@ async fn attachment_reclaim_10_way_race_never_attaches_tenant_a_file_to_tenant_b
             }
         }
 
+        drop(completed);
         let mut uploaded_att_ids = Vec::new();
         for h in handles {
             let (status, body, att_id) = h.await.unwrap();

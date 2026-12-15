@@ -1,0 +1,11 @@
+{
+  "name": "@agistack/plugin-contracts",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": { "types": "./src/index.ts" },
+    "./generated/*": { "types": "./src/generated/*.ts" }
+  }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "agistack-plugin-abi"
+description = "Portable plugin manifest, scope and event protocol for AGI Stack"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+ts-rs = { version = "10", features = ["no-serde-warnings"] }

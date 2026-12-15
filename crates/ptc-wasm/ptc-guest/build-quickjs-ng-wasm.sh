@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reproducibly compile upstream quickjs-ng v0.18.0 + ptc_guest.c into
-# agi-stack/crates/adapters-wasmtime/assets/quickjs-ng-ptc.wasm.
+# crates/ptc-wasm/assets/quickjs-ng-ptc.wasm.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -81,6 +81,8 @@ CFLAGS=(
   "--sysroot=$SYSROOT_DIR"
   -isystem "$INCLUDE_DIR"
   -Os
+  "-ffile-prefix-map=$WORK=."
+  "-ffile-prefix-map=$SCRIPT_DIR=."
   -ffunction-sections
   -fdata-sections
   -fno-exceptions

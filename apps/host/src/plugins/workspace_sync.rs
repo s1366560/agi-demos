@@ -12,7 +12,7 @@ use agistack_runtime::{
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc};
 
-pub(super) const SNAPSHOT: &str = "workspace.snapshot";
+pub(super) use agistack_dev_workspace_contracts::TOPIC_WORKSPACE_SNAPSHOT as SNAPSHOT;
 const ACTIVATED: &str = "host.plugin.activated";
 const DEACTIVATED: &str = "host.plugin.deactivated";
 

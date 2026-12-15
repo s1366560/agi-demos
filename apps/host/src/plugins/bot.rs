@@ -85,6 +85,7 @@ fn manifest() -> PluginManifestV2 {
         default_roles: vec!["owner".into(), "admin".into(), "member".into()],
     });
     m.events.publishes.push(EventPublishSpec {
+        mode: None,
         topic: "bot.v1.changed".into(),
         description: "Notify subscribers after a durable Bot delivery".into(),
         payload_schema: None,

@@ -72,6 +72,13 @@ impl From<CompatibilityReport> for CompatibilityReportDto {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct InstalledPluginDto {
+    // Absent on the package's default row, whose ID equals the plugin ID.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_instance: Option<bool>,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -111,6 +118,8 @@ pub struct InstalledPluginDto {
 impl From<InstalledPluginView> for InstalledPluginDto {
     fn from(v: InstalledPluginView) -> Self {
         Self {
+            plugin_id: v.plugin_id,
+            multi_instance: v.multi_instance.then_some(true),
             id: v.id,
             name: v.name,
             version: v.version,
@@ -224,11 +233,56 @@ impl From<PluginInspectResult> for PluginInspectDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PluginRowInsertRequest {
+    pub plugin_id: String,
+    pub row_id: String,
+    #[ts(type = "number")]
+    pub expected_patch_revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PluginRowRemoveQuery {
+    #[ts(type = "number")]
+    pub expected_patch_revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PluginRowToggle {
+    pub row_id: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PluginBatchToggleRequest {
+    #[ts(type = "number")]
+    pub expected_patch_revision: u64,
+    pub changes: Vec<PluginRowToggle>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub struct PluginPatchRevision {
+    #[ts(type = "number")]
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct PluginToggleRequest {
     pub enabled: bool,
     #[serde(default)]
     pub cascade: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub expected_patch_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -261,6 +315,9 @@ pub struct PluginConfigUpdateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub expected_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub expected_patch_revision: Option<u64>,
     #[ts(type = "Record<string, unknown>")]
     pub config: Value,
 }

@@ -36,17 +36,11 @@ impl AgentRuntimePlugin {
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
                     Box::pin(async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let create_if_missing = env
-                            .payload
-                            .get("create_if_missing")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let owner = if create_if_missing {
+                        let req = agistack_agent_runtime_contracts::AuthorizeSession::from_payload(
+                            &env.payload,
+                        );
+                        let sid = req.session_id;
+                        let owner = if req.create_if_missing {
                             ensure_or_authorize_session(
                                 &rt,
                                 sid,
@@ -68,7 +62,7 @@ impl AgentRuntimePlugin {
                             .map_err(|e| e.into_runtime_error())?
                         };
                         let mut answer = json!({ "session_id":sid,"tenant_id":owner });
-                        if env.payload["include_workspace"] == true {
+                        if req.include_workspace {
                             let pinned = rt
                                 .pinned_workspace_root(sid, &owner)
                                 .await

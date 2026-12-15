@@ -13,9 +13,10 @@
 //! unloading a plugin immediately removes all of its subscriptions, handlers,
 //! interceptors, and topic schemas.
 
+use crate::registry::Registry;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -24,9 +25,23 @@ use serde_json::Value;
 use crate::context::{RuntimeError, RuntimeResult};
 use crate::effect::EffectStack;
 use crate::security::PrincipalContext;
-use crate::waterfall::{Next, Waterfall, WaterfallMiddleware, WaterfallTerminal};
+use crate::waterfall::{Next, Waterfall, WaterfallTerminal};
+use crate::{DispatchMode, ScopePath, ScopedLayers};
+
+mod bail;
+mod catalog;
+mod intercept;
+mod publish;
+mod request;
+
+pub use bail::EventBailHandler;
+pub use publish::SubscriptionOptions;
 
 const MAX_EVENT_LOG_ENTRIES: usize = 512;
+
+fn bus_poisoned<T>(_: std::sync::PoisonError<T>) -> RuntimeError {
+    RuntimeError::Other("event bus lock poisoned".into())
+}
 
 /// Canonical tenant-scoped, trace-correlated event envelope traversing [`HostEventBus`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48,7 +63,36 @@ pub struct EventEnvelope {
     pub payload: Value,
 }
 
+impl From<EventEnvelope> for agistack_plugin_abi::EventEnvelope {
+    fn from(event: EventEnvelope) -> Self {
+        Self {
+            event_id: event.event_id,
+            seq: event.seq,
+            topic: event.topic,
+            source_plugin: event.source_plugin,
+            tenant_id: event.tenant_id,
+            user_id: event.user_id,
+            caller_superadmin: event.caller_superadmin,
+            caller_role: event.caller_role,
+            caller_auth_method: event.caller_auth_method,
+            trace_id: event.trace_id,
+            timestamp_ms: event.timestamp_ms,
+            payload: event.payload,
+        }
+    }
+}
+
 impl EventEnvelope {
+    /// A guest may propose a topic and payload. Rebind identity and correlation
+    /// metadata at the host after checking the publisher's grant for that topic.
+    pub fn from_guest(
+        event: agistack_plugin_abi::EventEnvelope,
+        source_plugin: impl Into<String>,
+        principal: &PrincipalContext,
+    ) -> Self {
+        Self::new(event.topic, source_plugin, principal, event.payload)
+    }
+
     pub fn new(
         topic: impl Into<String>,
         source_plugin: impl Into<String>,
@@ -126,6 +170,8 @@ pub enum TopicKind {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TopicCatalogEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<DispatchMode>,
     pub topic: String,
     pub kind: TopicKind,
     pub owner_plugin: String,
@@ -162,8 +208,9 @@ pub type EventInterceptor = Arc<
         + Sync,
 >;
 
-struct SubscriptionEntry {
-    id: u64,
+#[derive(Clone)]
+pub(crate) struct SubscriptionEntry {
+    priority: i32,
     owner_plugin: String,
     pattern: String,
     /// When `Some(t)`, only events whose `tenant_id == t` are delivered.
@@ -172,7 +219,9 @@ struct SubscriptionEntry {
     handler: EventSubscriber,
 }
 
+#[derive(Clone)]
 struct HandlerEntry {
+    id: u64,
     owner_plugin: String,
     handler: EventRequestHandler,
 }
@@ -195,29 +244,34 @@ pub fn topic_matches(pattern: &str, topic: &str) -> bool {
     false
 }
 
-#[derive(Default)]
-struct EventBusInner {
-    subscriptions: Vec<SubscriptionEntry>,
-    handlers: BTreeMap<String, HandlerEntry>,
-    waterfalls: BTreeMap<String, Arc<Waterfall<EventEnvelope, Value, RuntimeError>>>,
-    catalog: Vec<TopicCatalogEntry>,
-    audit_log: VecDeque<EventAuditEntry>,
+#[derive(Default, Clone)]
+struct EventLayer {
+    catalog: BTreeMap<u64, TopicCatalogEntry>,
     policies: BTreeMap<u64, (String, Vec<String>)>,
+    subscriptions: BTreeMap<u64, SubscriptionEntry>,
+    handlers: BTreeMap<String, HandlerEntry>,
+    waterfalls: BTreeMap<String, BTreeMap<(i32, u64), EventInterceptor>>,
+    bail: BTreeMap<String, BTreeMap<(i32, u64), bail::BailEntry>>,
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct EventBusInner {
+    layers: ScopedLayers<EventLayer>,
+    audit_log: VecDeque<EventAuditEntry>,
 }
 
 impl EventBusInner {
-    fn protect(&self, env: &EventEnvelope, recipient: Option<&str>) -> bool {
-        self.policies.values().any(|(owner, patterns)| {
-            (owner == &env.source_plugin
-                || Some(owner.as_str()) == recipient
-                || self
-                    .catalog
-                    .iter()
-                    .any(|e| &e.owner_plugin == owner && topic_matches(&e.topic, &env.topic)))
-                && patterns
-                    .iter()
-                    .any(|pattern| topic_matches(pattern, &env.topic))
-        })
+    fn prune(&mut self, scope: &ScopePath) {
+        if self.layers.get(scope).is_some_and(|layer| {
+            layer.handlers.is_empty()
+                && layer.subscriptions.is_empty()
+                && layer.waterfalls.is_empty()
+                && layer.bail.is_empty()
+                && layer.catalog.is_empty()
+                && layer.policies.is_empty()
+        }) {
+            self.layers.remove(scope);
+        }
     }
 }
 
@@ -232,7 +286,8 @@ struct AuditScope {
 #[derive(Clone, Default)]
 pub struct HostEventBus {
     next_id: Arc<AtomicU64>,
-    inner: Arc<RwLock<EventBusInner>>,
+    emit_spawner: Arc<std::sync::OnceLock<publish::EmitSpawner>>,
+    pub(crate) inner: Arc<Registry<EventBusInner>>,
     clock: Arc<std::sync::OnceLock<Box<dyn Fn() -> u64 + Send + Sync>>>,
 }
 
@@ -241,7 +296,14 @@ impl std::fmt::Debug for HostEventBus {
         let (subs, handlers) = self
             .inner
             .read()
-            .map(|g| (g.subscriptions.len(), g.handlers.len()))
+            .map(|g| {
+                g.layers.values().fold((0, 0), |(subs, handlers), layer| {
+                    (
+                        subs + layer.subscriptions.len(),
+                        handlers + layer.handlers.len(),
+                    )
+                })
+            })
             .unwrap_or((0, 0));
         f.debug_struct("HostEventBus")
             .field("subscriptions", &subs)
@@ -264,24 +326,14 @@ impl HostEventBus {
         self.clock.get().map_or(0, |clock| clock())
     }
 
-    pub fn register_metadata_only(&self, owner: &str, patterns: &[String], effects: &EffectStack) {
-        if patterns.is_empty() {
-            return;
-        }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut g) = self.inner.write() {
-            g.policies.insert(id, (owner.into(), patterns.to_vec()));
-        }
-        let inner = self.inner.clone();
-        effects.push_sync(move || {
-            if let Ok(mut g) = inner.write() {
-                g.policies.remove(&id);
-            }
-        });
-    }
-
     fn stamp_envelope(&self, mut env: EventEnvelope) -> EventEnvelope {
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        // Session ownership accepts whitespace-padded tenant IDs. Normalize
+        // the identity before lookup, without creating a broadcast sentinel.
+        let tenant = env.tenant_id.trim();
+        if tenant != "*" && tenant.len() != env.tenant_id.len() {
+            env.tenant_id = tenant.to_owned();
+        }
         env.seq = seq;
         if env.event_id.is_empty() {
             env.event_id = format!("evt-{seq}");
@@ -292,311 +344,49 @@ impl HostEventBus {
         env
     }
 
-    /// Register a topic schema entry in the Host Event Catalog (bound to `effects`).
-    pub fn register_catalog_entry(&self, entry: TopicCatalogEntry, effects: &EffectStack) {
-        let owner = entry.owner_plugin.clone();
-        let topic = entry.topic.clone();
-        let kind = entry.kind;
-        if let Ok(mut guard) = self.inner.write() {
-            guard
-                .catalog
-                .retain(|e| !(e.owner_plugin == owner && e.topic == topic && e.kind == kind));
-            guard.catalog.push(entry);
-        }
-        let inner = Arc::clone(&self.inner);
-        effects.push_sync(move || {
-            if let Ok(mut guard) = inner.write() {
-                guard
-                    .catalog
-                    .retain(|e| !(e.owner_plugin == owner && e.topic == topic && e.kind == kind));
-            }
-        });
-    }
-
-    /// Subscribe to domain events matching `pattern`. Unsubscribes automatically on `effects.dispose()`.
-    pub fn subscribe(
-        &self,
-        owner_plugin: impl Into<String>,
-        pattern: impl Into<String>,
-        tenant_scope: impl Into<String>,
-        handler: EventSubscriber,
-        effects: &EffectStack,
-    ) {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let owner_plugin = owner_plugin.into();
-        let pattern = pattern.into();
-        let tenant_scope = tenant_scope.into();
-        if let Ok(mut guard) = self.inner.write() {
-            guard.subscriptions.push(SubscriptionEntry {
-                id,
-                owner_plugin,
-                pattern,
-                tenant_scope,
-                handler,
-            });
-        }
-        let inner = Arc::clone(&self.inner);
-        effects.push_sync(move || {
-            if let Ok(mut guard) = inner.write() {
-                guard.subscriptions.retain(|s| s.id != id);
-            }
-        });
-    }
-
-    /// Publish a domain event to all matching subscribers respecting strict tenant isolation.
-    pub async fn publish(&self, envelope: EventEnvelope) -> usize {
-        let env = self.stamp_envelope(envelope);
-        let mut audit = AuditScope {
-            start_ms: self.now_ms(),
-            private: true,
-        };
-        let targets: Vec<EventSubscriber> = self
-            .inner
-            .read()
-            .map(|g| {
-                audit.private = g.protect(&env, None);
-                g.subscriptions
-                    .iter()
-                    .filter(|sub| {
-                        let tenant_ok = sub.tenant_scope == "*"
-                            || env.tenant_id == "*"
-                            || sub.tenant_scope == env.tenant_id;
-                        tenant_ok && topic_matches(&sub.pattern, &env.topic)
-                    })
-                    .map(|sub| {
-                        audit.private |= g.protect(&env, Some(&sub.owner_plugin));
-                        Arc::clone(&sub.handler)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let delivered = targets.len();
-        self.record_audit(audit, &env, TopicKind::Publish, delivered, None);
-        for handler in targets {
-            handler(env.clone()).await;
-        }
-        delivered
-    }
-
-    /// Register a single authoritative request/reply handler for `topic`.
-    pub fn handle(
-        &self,
-        owner_plugin: impl Into<String>,
-        topic: impl Into<String>,
-        handler: EventRequestHandler,
-        effects: &EffectStack,
-    ) -> RuntimeResult<()> {
-        let owner_plugin = owner_plugin.into();
-        let topic = topic.into();
-        {
-            let mut guard = self
-                .inner
-                .write()
-                .map_err(|_| RuntimeError::Other("event bus lock poisoned".into()))?;
-            if let Some(existing) = guard.handlers.get(&topic) {
-                return Err(RuntimeError::Other(format!(
-                    "event topic '{}' is already handled by plugin '{}'",
-                    topic, existing.owner_plugin
-                )));
-            }
-            guard.handlers.insert(
-                topic.clone(),
-                HandlerEntry {
-                    owner_plugin: owner_plugin.clone(),
-                    handler,
-                },
-            );
-        }
-
-        let inner = Arc::clone(&self.inner);
-        effects.push_sync(move || {
-            if let Ok(mut guard) = inner.write() {
-                if guard
-                    .handlers
-                    .get(&topic)
-                    .is_some_and(|e| e.owner_plugin == owner_plugin)
-                {
-                    guard.handlers.remove(&topic);
-                }
-            }
-        });
-        Ok(())
-    }
-
-    /// Synchronously unregister a request/reply handler for `topic` if owned by `owner_plugin`.
-    /// Returns `true` when a matching handler was removed.
-    pub fn unregister_handler(&self, owner_plugin: &str, topic: &str) -> bool {
-        let Ok(mut guard) = self.inner.write() else {
-            return false;
-        };
-        if guard
-            .handlers
-            .get(topic)
-            .is_some_and(|e| e.owner_plugin == owner_plugin)
-        {
-            guard.handlers.remove(topic).is_some()
+    /// Bind the authenticated tenant before descending into any registration table.
+    fn lineage(scope: &ScopePath, env: &EventEnvelope) -> RuntimeResult<Vec<ScopePath>> {
+        let fallback;
+        let resolved = if scope == &ScopePath::Global {
+            fallback = ScopePath::for_tenant(&env.tenant_id);
+            &fallback
         } else {
-            false
+            scope
+        };
+        resolved.validate().map_err(RuntimeError::Other)?;
+        if resolved
+            .tenant_id()
+            .is_some_and(|tenant| tenant != env.tenant_id)
+        {
+            return Err(RuntimeError::Other(
+                "event tenant does not match scope".into(),
+            ));
         }
+        Ok(resolved.ancestors())
     }
 
-    /// Dispatch a decoupled event-driven request to the plugin handling `envelope.topic`.
-    pub async fn request(&self, envelope: EventEnvelope) -> RuntimeResult<Value> {
-        self.dispatch_request(envelope, None).await
-    }
-
-    /// Resolve and pin the owning plugin in the same critical section as the
-    /// handler. Never deliver private data to a replacement or wildcard handler.
-    pub async fn request_to(
-        &self,
-        expected_owner: &str,
-        envelope: EventEnvelope,
-    ) -> RuntimeResult<Value> {
-        self.dispatch_request(envelope, Some(expected_owner)).await
-    }
-
-    async fn dispatch_request(
-        &self,
-        envelope: EventEnvelope,
-        expected_owner: Option<&str>,
-    ) -> RuntimeResult<Value> {
-        let env = self.stamp_envelope(envelope);
-        let mut audit = AuditScope {
+    fn audit_scope(&self) -> AuditScope {
+        AuditScope {
             start_ms: self.now_ms(),
             private: true,
-        };
-        let handler = self.inner.read().ok().and_then(|g| {
-            audit.private = g.protect(&env, expected_owner);
-            g.handlers
-                .get(&env.topic)
-                .or_else(|| {
-                    g.handlers
-                        .iter()
-                        .find(|(pat, _)| pat.ends_with('*') && topic_matches(pat, &env.topic))
-                        .map(|(_, entry)| entry)
-                })
-                .filter(|entry| expected_owner.is_none_or(|owner| entry.owner_plugin == owner))
-                .map(|e| {
-                    audit.private |= g.protect(&env, Some(&e.owner_plugin));
-                    Arc::clone(&e.handler)
-                })
-        });
-
-        let Some(handler) = handler else {
-            let msg = format!("no active plugin handles event topic '{}'", env.topic);
-            self.record_audit(audit, &env, TopicKind::RequestReply, 0, Some(msg.clone()));
-            return Err(RuntimeError::Other(msg));
-        };
-
-        let result = handler(env.clone()).await;
-        match &result {
-            Ok(_) => self.record_audit(audit, &env, TopicKind::RequestReply, 1, None),
-            Err(err) => self.record_audit(
-                audit,
-                &env,
-                TopicKind::RequestReply,
-                1,
-                Some(err.to_string()),
-            ),
         }
-        result
     }
 
-    /// Check whether an active plugin currently handles a request/reply topic.
-    pub fn has_handler(&self, topic: &str) -> bool {
-        self.inner
-            .read()
-            .map(|g| {
-                g.handlers.contains_key(topic)
-                    || g.handlers
-                        .keys()
-                        .any(|pat| pat.ends_with('*') && topic_matches(pat, topic))
-            })
-            .unwrap_or(false)
-    }
-
-    /// List all currently handled request/reply topics with their owning plugin ID.
-    pub fn handled_topics(&self) -> Vec<(String, String)> {
-        self.inner
-            .read()
-            .map(|g| {
-                g.handlers
-                    .iter()
-                    .map(|(t, h)| (t.clone(), h.owner_plugin.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Attach a reversible [`Waterfall`] interceptor onto `topic`.
-    pub fn intercept(
+    fn record_result<T>(
         &self,
-        topic: impl Into<String>,
-        priority: i32,
-        middleware: EventInterceptor,
-        effects: &EffectStack,
+        audit: AuditScope,
+        env: &EventEnvelope,
+        kind: TopicKind,
+        count: usize,
+        result: &RuntimeResult<T>,
     ) {
-        let topic = topic.into();
-        let wf = {
-            let Ok(mut guard) = self.inner.write() else {
-                return;
-            };
-            Arc::clone(
-                guard
-                    .waterfalls
-                    .entry(topic)
-                    .or_insert_with(|| Arc::new(Waterfall::new())),
-            )
-        };
-        let mw: WaterfallMiddleware<EventEnvelope, Value, RuntimeError> = middleware;
-        let disposer = wf.use_middleware(priority, mw);
-        effects.push_sync(disposer);
-    }
-
-    /// Run an interceptable waterfall event around `terminal`.
-    pub async fn run_intercept(
-        &self,
-        envelope: EventEnvelope,
-        terminal: WaterfallTerminal<EventEnvelope, Value, RuntimeError>,
-    ) -> RuntimeResult<Value> {
-        let env = self.stamp_envelope(envelope);
-        let mut audit = AuditScope {
-            start_ms: self.now_ms(),
-            private: true,
-        };
-        let wf = self.inner.read().ok().and_then(|g| {
-            audit.private = g.protect(&env, None);
-            g.waterfalls.get(&env.topic).map(Arc::clone)
-        });
-
-        let result = match wf {
-            Some(chain) => chain.run(env.clone(), terminal).await,
-            None => terminal(env.clone()).await,
-        };
-        match &result {
-            Ok(_) => self.record_audit(audit, &env, TopicKind::Intercept, 1, None),
-            Err(err) => {
-                self.record_audit(audit, &env, TopicKind::Intercept, 1, Some(err.to_string()))
-            }
-        }
-        result
-    }
-
-    /// Return `true` when at least one active interceptor is registered for `topic`.
-    pub fn has_interceptors(&self, topic: &str) -> bool {
-        self.inner
-            .read()
-            .ok()
-            .and_then(|g| g.waterfalls.get(topic).map(|wf| !wf.is_empty()))
-            .unwrap_or(false)
-    }
-
-    pub fn catalog(&self) -> Vec<TopicCatalogEntry> {
-        self.inner
-            .read()
-            .map(|g| g.catalog.clone())
-            .unwrap_or_default()
+        self.record_audit(
+            audit,
+            env,
+            kind,
+            count,
+            result.as_ref().err().map(ToString::to_string),
+        );
     }
 
     /// Query recent audited events filtered by optional `tenant_id` (pass `None` for all).
@@ -618,8 +408,10 @@ impl HostEventBus {
         self.inner
             .read()
             .map(|g| {
-                g.subscriptions
-                    .iter()
+                g.layers
+                    .get(&ScopePath::Global)
+                    .into_iter()
+                    .flat_map(|layer| layer.subscriptions.values())
                     .map(|s| {
                         (
                             s.owner_plugin.clone(),
@@ -652,7 +444,7 @@ impl HostEventBus {
         } else {
             raw
         };
-        if let Ok(mut guard) = self.inner.write() {
+        self.inner.edit(|guard| {
             guard.audit_log.push_back(EventAuditEntry {
                 seq: env.seq,
                 event_id: env.event_id.clone(),
@@ -663,13 +455,13 @@ impl HostEventBus {
                 user_id: env.user_id.clone(),
                 delivered_count,
                 duration_ms,
-                error,
-                payload_preview: preview,
+                error: error.clone(),
+                payload_preview: preview.clone(),
             });
             while guard.audit_log.len() > MAX_EVENT_LOG_ENTRIES {
                 guard.audit_log.pop_front();
             }
-        }
+        });
     }
 }
 
@@ -726,3 +518,9 @@ pub fn redact_event_payload(val: &Value) -> Value {
 #[cfg(test)]
 #[path = "event_bus_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod scope_tests;
+
+#[cfg(test)]
+mod mode_tests;

@@ -23,8 +23,9 @@ use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_CATALOG, TOPIC_TOOLS_PIPELINE,
 };
 use agistack_harness::{
-    ExecutionMode, HarnessConfig, HarnessRuntime, PermissionPreset, PlanService, PresetCatalog,
+    ExecutionMode, HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog,
 };
+use agistack_plan_todo::PlanService;
 use agistack_plugins::{PluginFactory, PluginInstallRequest, PluginManager, PluginTaskStatus};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
@@ -203,6 +204,7 @@ impl PlanPolicyPlugin {
             "route:register:/sessions/*".into(),
         ];
         m.events.intercepts = vec![EventInterceptSpec {
+            short_circuit: false,
             topic: TOPIC_TOOLS_PIPELINE.into(),
             priority: 10,
             description: "Block write in Plan Mode".into(),

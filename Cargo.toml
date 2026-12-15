@@ -4,7 +4,19 @@ members = [
     "crates/core",
     "crates/bot-protocol",
     "crates/bot-runtime",
+    "crates/plugin-abi",
+    "crates/plugin-sdk",
+    "crates/plugin-sdk-macros",
+    "plugins/agistack.agent-runtime/contracts",
+    "plugins/agistack.dev-workspace/contracts",
+    "plugins/agistack.dev-workspace/backend",
+    "plugins/agistack.deliverables/contracts",
+    "plugins/agistack.deliverables/backend",
+    "plugins/agistack.plan-todo/contracts",
+    "plugins/agistack.plan-todo/backend",
+    "plugins/agistack.observability/backend",
     "crates/runtime",
+    "plugins/agistack.observability/contracts",
     "crates/contracts",
     "crates/net-guard",
     "crates/llm",
@@ -33,6 +45,7 @@ members = [
     "apps/host",
     "tests/snapshots",
     "tests/bench",
+    "tests/bench/guest/backend",
 ]
 
 [workspace.package]

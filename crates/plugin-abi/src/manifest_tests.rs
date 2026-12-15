@@ -1,0 +1,137 @@
+use super::*;
+
+#[test]
+fn memory_limit_is_opt_in_for_schema_2_1_and_bounded() {
+    let mut manifest =
+        PluginManifestV2::new("memory", "Memory", "1.0.0", PluginRuntimeKind::WasmJs);
+    let old = serde_json::to_value(&manifest).unwrap();
+    assert!(old["runtime"]["limits"].get("max_memory_bytes").is_none());
+    manifest.runtime.limits.max_memory_bytes = Some(1_048_576);
+    assert!(manifest.validate().is_err());
+    manifest.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
+    for (size, valid) in [
+        (1_048_575, false),
+        (1_048_576, true),
+        (16_777_216, true),
+        (268_435_456, true),
+        (268_435_457, false),
+    ] {
+        manifest.runtime.limits.max_memory_bytes = Some(size);
+        assert_eq!(manifest.validate().is_ok(), valid);
+    }
+}
+
+fn spec_with(read_only: bool, mutating: bool, elevated: bool) -> PluginToolSpec {
+    PluginToolSpec {
+        name: "t".into(),
+        description: String::new(),
+        input_schema: default_tool_schema(),
+        read_only,
+        mutating,
+        elevated,
+    }
+}
+
+#[test]
+fn plugin_tool_spec_effective_risk_flags_truth_table_and_json_defaults() {
+    // Explicit read_only only -> read_only.
+    assert_eq!(
+        spec_with(true, false, false).effective_risk_flags(),
+        (true, false, false)
+    );
+    // Explicit mutating only -> workspace_write.
+    assert_eq!(
+        spec_with(false, true, false).effective_risk_flags(),
+        (false, true, false)
+    );
+    // All other 6 combinations fail closed to elevated.
+    assert_eq!(
+        spec_with(false, false, false).effective_risk_flags(),
+        (false, true, true)
+    );
+    assert_eq!(
+        spec_with(false, false, true).effective_risk_flags(),
+        (false, true, true)
+    );
+    assert_eq!(
+        spec_with(false, true, true).effective_risk_flags(),
+        (false, true, true)
+    );
+    assert_eq!(
+        spec_with(true, true, false).effective_risk_flags(),
+        (false, true, true)
+    );
+    assert_eq!(
+        spec_with(true, false, true).effective_risk_flags(),
+        (false, true, true)
+    );
+    assert_eq!(
+        spec_with(true, true, true).effective_risk_flags(),
+        (false, true, true)
+    );
+
+    let unannotated: PluginToolSpec =
+        serde_json::from_value(json!({ "name": "unannotated" })).unwrap();
+    assert_eq!(unannotated.effective_risk_flags(), (false, true, true));
+
+    let ro: PluginToolSpec =
+        serde_json::from_value(json!({ "name": "ro", "read_only": true })).unwrap();
+    assert_eq!(ro.effective_risk_flags(), (true, false, false));
+
+    let ws: PluginToolSpec =
+        serde_json::from_value(json!({ "name": "ws", "mutating": true })).unwrap();
+    assert_eq!(ws.effective_risk_flags(), (false, true, false));
+}
+
+#[test]
+fn settings_scope_ordering_and_secret_field_detection() {
+    assert!(SettingsScope::Global < SettingsScope::Tenant);
+    assert!(SettingsScope::Tenant < SettingsScope::User);
+    assert!(SettingsScope::User < SettingsScope::Workspace);
+
+    let mut manifest = PluginManifestV2::new(
+        "demo.secrets",
+        "Secrets",
+        "1.0.0",
+        PluginRuntimeKind::WasmJs,
+    );
+    manifest.settings.secret_fields = vec!["explicit_secret".into(), "  ".into()];
+    manifest.settings.schema = Some(json!({
+        "type": "object",
+        "properties": {
+            "api_token": { "type": "string", "format": "password" },
+            "webhook_key": { "type": "string", "secret": true },
+            "signing_key": { "type": "string", "writeOnly": true },
+            "prefix": { "type": "string" },
+            "auth": {
+                "type": "object",
+                "properties": {
+                    "client_secret": { "type": "string", "format": "password" },
+                    "client_id": { "type": "string" }
+                }
+            }
+        }
+    }));
+    manifest.settings.ui_schema = json!({
+        "ui:order": ["prefix", "ui_pw"],
+        "ui_pw": { "widget": "password" },
+        "nested": {
+            "pin": { "ui:widget": "password" }
+        }
+    });
+
+    let detected = collect_secret_field_names(&manifest);
+    assert!(detected.contains("explicit_secret"));
+    assert!(detected.contains("api_token"));
+    assert!(detected.contains("webhook_key"));
+    assert!(detected.contains("signing_key"));
+    assert!(detected.contains("auth.client_secret"));
+    assert!(detected.contains("ui_pw"));
+    assert!(detected.contains("nested.pin"));
+    assert!(!detected.contains("prefix"));
+    assert!(!detected.contains("auth.client_id"));
+    assert_eq!(
+        manifest.settings.effective_secret_fields().len(),
+        detected.len()
+    );
+}

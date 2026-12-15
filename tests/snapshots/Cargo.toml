@@ -8,6 +8,9 @@ rust-version.workspace = true
 publish = false
 
 [dev-dependencies]
+agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", default-features = false }
+agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", default-features = false }
+agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend" }
 agistack-api = { path = "../../crates/api" }
 agistack-core = { path = "../../crates/core" }
 agistack-harness = { path = "../../crates/harness" }

@@ -1,0 +1,17 @@
+[package]
+name = "agistack-plugin-sdk-macros"
+description = "Validate and embed the plugin source manifest at compile time"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+agistack-plugin-abi = { path = "../plugin-abi" }
+quote = "1"
+syn = { version = "2", features = ["full"] }
+serde_json.workspace = true
+toml = "0.9"

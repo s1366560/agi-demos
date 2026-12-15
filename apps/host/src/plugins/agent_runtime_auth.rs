@@ -14,80 +14,9 @@ use serde_json::Value;
 
 use super::agent_runtime::{AgentRuntimePlugin, AGENT_RUNTIME_PLUGIN_ID};
 
-pub(super) fn normalize_tenant_id(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        "default".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-const MAX_SESSION_ID_LEN: usize = 128;
-
-pub(super) fn validate_session_id(raw: &str) -> Result<&str, SessionAuthError> {
-    if raw.is_empty() {
-        return Err(SessionAuthError::BadRequest(
-            "session_id must not be empty".to_string(),
-        ));
-    }
-    if raw.len() > MAX_SESSION_ID_LEN {
-        return Err(SessionAuthError::BadRequest(
-            "session_id must not exceed 128 bytes".to_string(),
-        ));
-    }
-    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(SessionAuthError::BadRequest(
-            "session_id must not contain control characters or whitespace".to_string(),
-        ));
-    }
-    if raw.contains('/') || raw.contains('\\') || raw.contains("..") {
-        return Err(SessionAuthError::BadRequest(
-            "session_id must not contain '/', '\\', or '..'".to_string(),
-        ));
-    }
-    if raw
-        .as_bytes()
-        .get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"tenant:"))
-    {
-        return Err(SessionAuthError::BadRequest(
-            "session_id must not start with reserved prefix 'tenant:'".to_string(),
-        ));
-    }
-    Ok(raw)
-}
-
-pub(super) enum SessionAuthError {
-    BadRequest(String),
-    NotFound(String),
-    Forbidden(String),
-    Internal(String),
-}
-
-impl SessionAuthError {
-    pub(super) fn into_http_response(self) -> PluginHttpResponse {
-        match self {
-            Self::BadRequest(msg) => PluginHttpResponse::error(400, msg),
-            Self::NotFound(msg) => PluginHttpResponse::error(404, msg),
-            Self::Forbidden(msg) => PluginHttpResponse::error(403, msg),
-            Self::Internal(msg) => PluginHttpResponse::error(500, msg),
-        }
-    }
-
-    pub(super) fn into_runtime_error(self) -> RuntimeError {
-        match self {
-            Self::Forbidden(reason) => RuntimeError::PermissionDenied {
-                plugin: AGENT_RUNTIME_PLUGIN_ID.to_string(),
-                capability: "session:tenant_isolation".to_string(),
-                reason,
-            },
-            Self::BadRequest(msg) | Self::NotFound(msg) | Self::Internal(msg) => {
-                RuntimeError::Other(msg)
-            }
-        }
-    }
-}
+pub(super) use agistack_agent_runtime_contracts::{
+    authorize_session_via_bus, normalize_tenant_id, validate_session_id, SessionAuthError,
+};
 
 pub(super) fn check_visibility(
     header: &agistack_core::agent::session::SessionHeader,
@@ -285,41 +214,6 @@ pub(super) fn map_tenant_write_runtime_error(
         }
     } else {
         RuntimeError::Other(msg)
-    }
-}
-
-/// Cross-plugin helper authorizing an existing session via `TOPIC_AGENT_CMD_AUTHORIZE`
-/// (`create_if_missing: false`), mapping `PermissionDenied` -> 403, missing -> 404,
-/// invalid `session_id` -> 400, and unavailable runtime -> 503.
-pub(super) async fn authorize_session_via_bus(
-    host: &ScopedHostApi,
-    principal: &PrincipalContext,
-    session_id: &str,
-) -> Result<String, PluginHttpResponse> {
-    let sid = validate_session_id(session_id).map_err(SessionAuthError::into_http_response)?;
-    match host
-        .events_request(
-            principal,
-            agistack_harness::event_contracts::TOPIC_AGENT_CMD_AUTHORIZE,
-            serde_json::json!({ "session_id": sid, "create_if_missing": false }),
-        )
-        .await
-    {
-        Ok(val) => Ok(val
-            .get("tenant_id")
-            .and_then(Value::as_str)
-            .map(normalize_tenant_id)
-            .unwrap_or_else(|| normalize_tenant_id(&principal.tenant_id))),
-        Err(RuntimeError::PermissionDenied { reason, .. }) => {
-            Err(PluginHttpResponse::error(403, reason))
-        }
-        Err(RuntimeError::Other(msg)) if msg.contains("not found") => {
-            Err(PluginHttpResponse::error(404, msg))
-        }
-        Err(RuntimeError::Other(msg)) if msg.contains("session_id must not") => {
-            Err(PluginHttpResponse::error(400, msg))
-        }
-        Err(err) => Err(PluginHttpResponse::error(503, err.to_string())),
     }
 }
 

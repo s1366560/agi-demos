@@ -718,3 +718,6 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
 
 #[path = "agent_turn_workspace_tests.rs"]
 mod turn_workspace;
+
+#[path = "cloud_approval_tests.rs"]
+mod cloud_approval;

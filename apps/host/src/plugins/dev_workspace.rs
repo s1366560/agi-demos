@@ -3,6 +3,7 @@
 //! (HTTP + WebSocket via `ScopedHostApi::ws_register`).
 
 mod files;
+mod review;
 mod snapshot;
 
 use std::path::PathBuf;
@@ -30,7 +31,7 @@ use super::dev_workspace_registry::{
     checked_roots, validate_and_canonicalize_folder, validated_folders, WorkspaceRegistryState,
 };
 
-pub const DEV_WORKSPACE_PLUGIN_ID: &str = "agistack.dev-workspace";
+pub use agistack_dev_workspace_contracts::DEV_WORKSPACE_PLUGIN_ID;
 
 #[derive(Clone)]
 pub struct DevWorkspacePlugin {
@@ -111,13 +112,16 @@ impl DevWorkspacePlugin {
             input_schema: None,
             output_schema: None,
         });
+        review::declare(&mut m);
         m.events.publishes = vec![
             EventPublishSpec {
+                mode: None,
                 topic: TOPIC_WORKSPACE_SWITCHED.into(),
                 description: "Emitted when active workspace root or mounted folders change".into(),
                 payload_schema: None,
             },
             EventPublishSpec {
+                mode: None,
                 topic: TOPIC_WORKSPACE_RELOAD.into(),
                 description: "Emitted to trigger reload of workspace skills/rules/workflows".into(),
                 payload_schema: None,
@@ -277,6 +281,7 @@ impl ZeroPrivilegePlugin for DevWorkspacePlugin {
             });
         }
         self.restore(host).await?;
+        self.bind_review(host)?;
         {
             let st = Arc::clone(&self.state);
             host.routes_register(

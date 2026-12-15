@@ -74,6 +74,7 @@ impl LspPlugin {
             "route:register:/status".into(),
         ];
         m.events.intercepts = vec![EventInterceptSpec {
+            short_circuit: false,
             topic: TOPIC_TOOLS_CATALOG.into(),
             priority: 35,
             description: "Advertise lsp tool when language server is active".into(),
@@ -463,10 +464,12 @@ impl ZeroPrivilegePlugin for BrowserAdapterPlugin {
             "enabled": true,
         });
         let connected = match host
-            .events_request(
+            .events_request_with_cleanup(
                 &PrincipalContext::system(),
                 TOPIC_MCP_CONNECT,
                 json!({ "plugin_id": BROWSER_PLUGIN_ID, "config": cfg }),
+                TOPIC_MCP_DISCONNECT,
+                json!({ "name": BROWSER_MCP_SERVER_NAME }),
             )
             .await
         {
@@ -481,17 +484,6 @@ impl ZeroPrivilegePlugin for BrowserAdapterPlugin {
                 false
             }
         };
-
-        let host_dispose = host.clone();
-        host.on_dispose_async(move || async move {
-            let _ = host_dispose
-                .events_request(
-                    &PrincipalContext::system(),
-                    TOPIC_MCP_DISCONNECT,
-                    json!({ "name": BROWSER_MCP_SERVER_NAME }),
-                )
-                .await;
-        });
 
         host.routes_register(
             "GET",
@@ -613,10 +605,12 @@ impl ZeroPrivilegePlugin for CuaAdapterPlugin {
             "enabled": true,
         });
         let connected = match host
-            .events_request(
+            .events_request_with_cleanup(
                 &PrincipalContext::system(),
                 TOPIC_MCP_CONNECT,
                 json!({ "plugin_id": CUA_PLUGIN_ID, "config": cfg }),
+                TOPIC_MCP_DISCONNECT,
+                json!({ "name": CUA_MCP_SERVER_NAME }),
             )
             .await
         {
@@ -630,17 +624,6 @@ impl ZeroPrivilegePlugin for CuaAdapterPlugin {
                 false
             }
         };
-
-        let host_dispose = host.clone();
-        host.on_dispose_async(move || async move {
-            let _ = host_dispose
-                .events_request(
-                    &PrincipalContext::system(),
-                    TOPIC_MCP_DISCONNECT,
-                    json!({ "name": CUA_MCP_SERVER_NAME }),
-                )
-                .await;
-        });
 
         host.routes_register(
             "GET",

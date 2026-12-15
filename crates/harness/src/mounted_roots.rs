@@ -1,5 +1,5 @@
 //! A mount is resolved once when granted. Moving a directory and replacing
-//! it with a symlink must not retarget Git operations or terminal launches.
+//! it with a symlink must not retarget terminal launches.
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -49,23 +49,20 @@ impl MountedRoots {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use crate::{TerminalManager, WorkspaceChangesService};
+    use crate::TerminalManager;
     use std::fs;
 
     #[test]
-    fn redirected_mount_cannot_be_used_for_git_or_terminal() {
+    fn redirected_mount_cannot_be_used_for_terminal() {
         let dir = tempfile::tempdir().unwrap();
         let mounted = dir.path().join("mounted");
         let other = dir.path().join("other");
         fs::create_dir(&mounted).unwrap();
         fs::create_dir(&other).unwrap();
         fs::write(other.join("notes"), "private").unwrap();
-        let changes = WorkspaceChangesService::new(&mounted);
         let terminal = TerminalManager::new(&mounted);
         fs::remove_dir(&mounted).unwrap();
         std::os::unix::fs::symlink(&other, &mounted).unwrap();
-        assert!(changes.list_changes().unwrap().is_empty());
-        assert!(changes.revert_file("notes").is_err());
         assert!(terminal.workspace_roots().is_empty());
         assert_eq!(fs::read_to_string(other.join("notes")).unwrap(), "private");
     }

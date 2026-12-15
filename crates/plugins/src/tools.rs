@@ -220,6 +220,7 @@ impl PluginToolsPlugin {
             "event:request:host.plugins.*".into(),
         ];
         m.events.intercepts.push(EventInterceptSpec {
+            short_circuit: false,
             topic: "tools.catalog".into(),
             priority: 40,
             description: "Advertise plugin management and inspection tools".into(),

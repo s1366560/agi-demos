@@ -31,6 +31,7 @@ pub enum EffectState {
 }
 
 enum Disposer {
+    Registration(Arc<dyn Fn() + Send + Sync>),
     Sync(SyncDisposer),
     Async(AsyncDisposer),
 }
@@ -136,6 +137,55 @@ impl std::fmt::Debug for EffectStack {
 }
 
 impl EffectStack {
+    pub(crate) fn same_stack(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Only registry-owned, repeatable removals can run on a private draft.
+    /// Plugin cleanup stays on the live stack until publication succeeds.
+    pub(crate) fn push_registration(&self, remove: impl Fn() + Send + Sync + 'static) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.state != EffectState::Active {
+            drop(inner);
+            remove();
+            return;
+        }
+        let id = inner.next_id;
+        inner.next_id = id.saturating_add(1);
+        inner.entries.push(DisposerEntry {
+            id,
+            disposer: Disposer::Registration(Arc::new(remove)),
+        });
+    }
+
+    pub(crate) fn detach_registrations(&self) {
+        let removals: Vec<_> = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .iter()
+            .rev()
+            .filter_map(|entry| match &entry.disposer {
+                Disposer::Registration(remove) => Some(Arc::clone(remove)),
+                _ => None,
+            })
+            .collect();
+        for remove in removals {
+            remove();
+        }
+    }
+
+    /// This stack's registry tables were discarded. Never replay its
+    /// removals against a later registration of the same row.
+    pub(crate) fn forget_registrations(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .retain(|entry| !matches!(entry.disposer, Disposer::Registration(_)));
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -285,6 +335,7 @@ impl EffectStack {
 
         for entry in items.into_iter().rev() {
             match entry.disposer {
+                Disposer::Registration(remove) => remove(),
                 Disposer::Sync(f) => f(),
                 Disposer::Async(f) => f().await,
             }
@@ -334,8 +385,10 @@ impl EffectStack {
         };
 
         for entry in items.into_iter().rev() {
-            if let Disposer::Sync(f) = entry.disposer {
-                f();
+            match entry.disposer {
+                Disposer::Registration(remove) => remove(),
+                Disposer::Sync(f) => f(),
+                Disposer::Async(_) => unreachable!("checked before synchronous disposal"),
             }
         }
 

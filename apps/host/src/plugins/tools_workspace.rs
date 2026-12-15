@@ -120,6 +120,7 @@ impl WorkspaceToolsPlugin {
             "sandbox:exec".into(),
         ];
         m.events.intercepts = vec![EventInterceptSpec {
+            short_circuit: false,
             topic: TOPIC_TOOLS_CATALOG.into(),
             priority: 10,
             description: "Advertise workspace & sandbox tools".into(),

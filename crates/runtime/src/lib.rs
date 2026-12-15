@@ -15,7 +15,10 @@ pub mod event_bus;
 pub mod host_api;
 pub mod host_ports;
 pub mod journal;
-pub mod manifest;
+mod registry;
+pub use agistack_plugin_abi::{manifest, DispatchMode};
+pub mod scope;
+pub use scope::{ScopePath, ScopedLayers};
 pub mod plugin;
 pub mod routes;
 pub mod sandbox_duplex;
@@ -31,7 +34,7 @@ pub use event_bus::{
     redact_event_payload, topic_matches, EventAuditEntry, EventEnvelope, EventInterceptor,
     EventRequestHandler, EventSubscriber, HostEventBus, TopicCatalogEntry, TopicKind,
 };
-pub use host_api::{route_handler, HostKernel, ZeroPrivilegePlugin};
+pub use host_api::{route_handler, HostKernel, PluginFactory, ZeroPrivilegePlugin};
 pub use host_ports::{
     HostModelBinding, HostModelMetadata, InMemoryScopedStorage, JsExecOutcome, JsExecQuota,
     JsExecRequest, JsToolCallOutcome, JsToolInvoker, SandboxAvailability, SandboxExecRequest,
@@ -45,7 +48,7 @@ pub use manifest::{
     PluginPermissionsSpec, PluginRouteSpec, PluginRuntimeKind, PluginRuntimeLimits,
     PluginRuntimeSpec, PluginSettingsSpec, PluginToolSpec, PluginUiCommandSpec, PluginUiRenderer,
     PluginUiSlotSpec, PluginUiSpec, PluginUiViewChrome, PluginUiViewSpec, RouteAuthMode,
-    SettingsScope, PLUGIN_SCHEMA_VERSION_V2,
+    SettingsScope, PLUGIN_SCHEMA_VERSION_V2, PLUGIN_SCHEMA_VERSION_V2_1,
 };
 pub use plugin::{FiberInfo, FiberState, PluginMetadata, PluginRegistry};
 pub use routes::{

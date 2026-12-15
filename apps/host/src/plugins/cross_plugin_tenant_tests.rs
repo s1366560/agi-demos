@@ -789,3 +789,6 @@ async fn defect16_reserved_tenant_prefix_blocked_for_sessions_and_schedule_scope
     s.kernel.dispose().await;
     let _ = std::fs::remove_dir_all(&s.dir);
 }
+
+#[path = "plan_todo_authorization_tests.rs"]
+mod plan_todo_authorization_tests;

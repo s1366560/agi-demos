@@ -7,8 +7,13 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/contracts" }
+agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts" }
+agistack-plan-todo-contracts = { path = "../../plugins/agistack.plan-todo/contracts" }
+agistack-agent-runtime-contracts = { path = "../../plugins/agistack.agent-runtime/contracts" }
 agistack-core = { path = "../core" }
 agistack-mcp = { path = "../mcp" }
+agistack-observability-contracts = { path = "../../plugins/agistack.observability/contracts" }
 agistack-runtime = { path = "../runtime" }
 agistack-schedule = { path = "../schedule" }
 async-trait.workspace = true
@@ -26,6 +31,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", default-features = false }
 agistack-adapters-mem = { path = "../adapters-mem" }
 agistack-ptc-wasm = { path = "../ptc-wasm" }
 tempfile = "3"

@@ -100,6 +100,7 @@ impl MemoryGraphPlugin {
             },
         ];
         m.events.intercepts = vec![EventInterceptSpec {
+            short_circuit: false,
             topic: TOPIC_TOOLS_CATALOG.into(),
             priority: 25,
             description: "Advertise memory_save, memory_search, graph_query, graph_upsert tools"

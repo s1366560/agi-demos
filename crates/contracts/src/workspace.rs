@@ -171,36 +171,7 @@ pub struct WorkspaceFileEntryDto {
     pub folder_root: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
-pub struct WorkspaceChangeDto {
-    #[serde(default)]
-    #[ts(optional)]
-    pub revision: Option<u32>,
-    pub path: String,
-    pub status: String,
-    pub added_lines: usize,
-    pub removed_lines: usize,
-    pub diff: String,
-    #[serde(default)]
-    #[ts(optional)]
-    pub folder_name: Option<String>,
-    #[serde(default)]
-    #[ts(optional)]
-    pub folder_root: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
-pub struct RevertFileRequest {
-    #[serde(default)]
-    #[ts(optional)]
-    pub revision: Option<u32>,
-    pub path: String,
-    #[serde(default)]
-    #[ts(optional)]
-    pub folder_root: Option<String>,
-}
+pub use agistack_dev_workspace_contracts::{RevertFileRequest, WorkspaceChangeDto};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]

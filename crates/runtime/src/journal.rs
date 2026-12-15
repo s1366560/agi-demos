@@ -169,7 +169,7 @@ impl ScopedHostApi {
     pub fn provider_ready(&self, provider: &str, topic: &str) -> bool {
         self.effects().state() == EffectState::Active
             && self
-                .require_capability("default", &format!("event:request:{topic}"))
+                .require_capability(self.mount_tenant(), &format!("event:request:{topic}"))
                 .is_ok()
             && self.kernel.active_manifest(provider).is_some_and(|m| {
                 m.events
@@ -180,7 +180,7 @@ impl ScopedHostApi {
             && self
                 .kernel
                 .events()
-                .handled_topics()
+                .handled_topics_in(self.scope())
                 .into_iter()
                 .any(|(pattern, owner)| owner == provider && crate::topic_matches(&pattern, topic))
     }
@@ -294,7 +294,7 @@ impl ScopedHostApi {
         {
             return Err(denied());
         }
-        self.require_capability("default", JOURNAL_CAPABILITY)?;
+        self.require_capability(self.mount_tenant(), JOURNAL_CAPABILITY)?;
         let storage = self
             .kernel
             .journal
@@ -305,7 +305,7 @@ impl ScopedHostApi {
             .ok_or_else(denied)?;
         Ok(ScopedJournal {
             port: storage,
-            plugin: self.plugin_id.clone(),
+            plugin: self.resource_id.clone(),
             policy: Policy::Host {
                 host: Arc::new(self.clone()),
                 permission: permission.to_string(),
@@ -443,7 +443,7 @@ impl ScopedJournal {
             if principal.is_some() || host.effects().state() != EffectState::Active {
                 return Err(denied());
             }
-            host.require_capability("default", JOURNAL_CAPABILITY)?;
+            host.require_capability("*", JOURNAL_CAPABILITY)?;
         }
         let rows = self.port.due(&self.plugin, now, after.map(|a| a.0)).await?;
         let cursor = rows

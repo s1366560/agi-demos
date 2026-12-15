@@ -19,6 +19,9 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -26,17 +29,30 @@ jobs:
       - name: Strict clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Verify wasm32 portability for core and runtime
-        run: cargo build -p agistack-core -p agistack-runtime --target wasm32-unknown-unknown
+      - name: Verify wasm32 core, runtime, ABI and guest SDK
+        run: make wasm
 
-      - name: Run full Rust test suite and ts-rs contract export
-        run: cargo test --workspace --quiet
+      - name: Check plugin dependencies and repeatable exports before running Rust tests
+        run: make test-rust
 
-      - name: Verify generated TypeScript contracts have no drift
-        run: git diff --exit-code apps/web/src/generated
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - name: Run SDK example in the QuickJS host
+        run: |
+          pnpm --filter @agistack/plugin-sdk install --frozen-lockfile
+          make test-quickjs
+
+      - name: Detect changed, deleted and untracked TypeScript contracts
+        run: |
+          changes=$(git status --porcelain --untracked-files=all -- apps/web/src/generated packages/plugin-contracts/src/generated 'plugins/*/contracts/src/generated')
+          if [ -n "$changes" ]; then
+            printf '%s\n' "$changes"
+            exit 1
+          fi
 
       - name: Run compiled latency and RSS benchmarks
-        run: cargo test -p agistack-bench --release -- --nocapture
+        run: make bench
 
   frontend:
     name: Web SPA & Electron Shell
@@ -59,8 +75,8 @@ jobs:
       - name: Typecheck web and desktop
         run: pnpm -r typecheck
 
-      - name: Test web SPA
-        run: pnpm --filter @agistack/web test
+      - name: Test Web, plugin packages and import boundaries
+        run: make test-web
 
       - name: Build web SPA and enforce <500 KB gzipped JS budget
         run: |

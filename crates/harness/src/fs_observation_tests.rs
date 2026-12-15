@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::guards::{ApprovalLedger, PermissionPreset, PermissionPresetPolicy};
-use crate::plan_todo::{ExecutionMode, PlanModePolicy, PlanService};
+use agistack_plan_todo::{ExecutionMode, PlanModePolicy, PlanService};
 
 struct LocalDiskToolHost {
     ws: PathBuf,

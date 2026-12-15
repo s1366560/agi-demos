@@ -4,6 +4,7 @@ import { Power, RefreshCw, Save, ShieldCheck, Sliders, Trash2 } from 'lucide-rea
 import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
 
 import type { SaveSettings } from '@/host/useSettingsDraft';
+import type { PluginRuntimeKind } from '@/generated/PluginRuntimeKind';
 import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
 
 export interface PluginInstalledTabProps {
@@ -16,7 +17,7 @@ export interface PluginInstalledTabProps {
   onUninstall: (pluginId: string) => Promise<void>;
 }
 
-type KindFilter = 'all' | 'native_module' | 'wasm_js' | 'mcp' | 'declarative';
+type KindFilter = 'all' | PluginRuntimeKind;
 
 export function PluginInstalledTab({
   plugins,
@@ -86,6 +87,10 @@ export function PluginInstalledTab({
     {
       id: 'wasm_js',
       label: `WASM / JS (${plugins.filter((p) => p.kind === 'wasm_js').length})`,
+    },
+    {
+      id: 'wasm_module',
+      label: `Compiled WASM (${plugins.filter((p) => p.kind === 'wasm_module').length})`,
     },
     {
       id: 'mcp',
