@@ -5,6 +5,7 @@ use agistack_runtime::{EventRequestHandler, RuntimeError};
 
 pub(crate) const TARGETS: &str = "agent.command.targets";
 pub(crate) const OPEN_PRIVATE: &str = "agent.command.open_private";
+pub(crate) const STEER_PRIVATE: &str = "agent.command.steer_private";
 
 pub(crate) fn private_caller(
     env: &agistack_runtime::EventEnvelope,
@@ -38,6 +39,7 @@ pub(crate) fn checked(host: &ScopedHostApi, next: EventRequestHandler) -> EventR
                     && matches!(
                         env.topic.as_str(),
                         OPEN_PRIVATE
+                            | STEER_PRIVATE
                             | TOPIC_AGENT_CMD_SEND
                             | TOPIC_AGENT_CMD_CANCEL
                             | TOPIC_AGENT_CMD_STEER
@@ -59,6 +61,7 @@ pub(crate) fn checked(host: &ScopedHostApi, next: EventRequestHandler) -> EventR
 
 impl AgentRuntimePlugin {
     pub(crate) fn register_targets(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        self.register_live_input(host)?;
         let rt = self.harness.clone();
         register(
             host,

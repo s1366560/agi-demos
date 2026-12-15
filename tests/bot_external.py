@@ -65,8 +65,20 @@ def verify_network(host):
                   "bytes": len(first["content"].encode()), "versions": [1, 2]})
 
 
-def check_calculation(text):
-    plain = re.sub(r"[\s*\\]", "", unicodedata.normalize("NFKC", text))
+def check_calculation(text, *, require_inline=False):
+    plain = unicodedata.normalize("NFKC", text)
+    if require_inline:
+        # An operand in a later subtraction must not mask a wrong rate.
+        formulas = re.findall(r"\\\((.*?)\\\)(\s*(?:个百分点|\\?%))?", plain)
+        plain = ";".join(re.split(r"=|\\approx|≈", expr)[-1] + unit for expr, unit in formulas)
+    else:
+        # A labeled field already supplies the unit. Only normalize a whole
+        # numeric field, never a percent, expression or partial value.
+        plain = re.sub(r"(^|[;\n。])[ \t]*增加百分点:[ \t]*(\d+(?:\.\d+)?)[ \t]*(?=[;\n。]|$)",
+                       r"\g<1>\g<2>个百分点", plain)
+    plain = re.sub(r"[\s*]|\\[!,;:]", "", plain).replace(r"\%", "%")
+    plain = plain.replace(r"\text{个百分点}", "个百分点")
+    plain = re.sub(r"(?:\\[)\]]|\${1,2})(?=个百分点|%)", "", plain)
     for number in [r"(?<![\d.])14(?:\.0+)?%", r"(?<![\d.])16(?:\.0+)?%",
                    r"(?<![\d.])2(?:\.0+)?个百分点", r"(?<![\d.])14\.29%"]:
         assert re.search(number, plain), "Expected numerical result missing: " + number
@@ -96,15 +108,21 @@ def verify_team(client, cursor, recovery_db=None):
         targets.add("acp:cursor")
     peers = "@独立复核 和 acp:cursor" if cursor else "@独立复核"
     question = (
-        f"请实际并行委派给{peers}，让每位各自独立核算一次。只发给他们以下虚构数字与计算要求，"
+        f"请实际并行委派给 {peers}，让每位各自独立核算一次。只发给他们以下虚构数字与计算要求，"
         "不用工具、禁止访问任何文件。上周访问600注册84，本周访问800注册128。"
-        "每位用中文写出两周注册率、增加几个百分点及相对增长百分比，百分数保留两位小数。"
+        "每位用中文写出两周注册率、增加几个百分点及注册率的相对增长百分比，百分数保留两位小数。"
         "收齐后核对并简明汇总全部四个数字，区分实际结果与未完成项。失败不得重试。"
     )
+    if cursor:
+        question += (
+            r"主持最终请用中文逐项列出四个数值，每项使用独立的行内 LaTeX 公式 \(…\) 写出算式和数值结果。"
+            r"使用 \frac 排版分数。百分号写成 \%。百分点差这一项用两周注册率的小数之差乘以 100，"
+            "结果只写数字，不带百分号，在公式外紧跟中文单位“个百分点”。"
+        )
     if recovery_db:
         from bot_team_recovery import lose_ack, resume_events, verify_recovery
         question += (
-            "先说明计划，首轮用一次 delegate 的 assignments 同时发给两位。"
+            "先在聊天中向我公开说明计划，首轮用一次 delegate 的 assignments 同时发给两位。"
             "第一位结果返回、另一位尚未返回时，请主动发一次阶段汇报，说明已收到什么、还在等谁，无需我追问。"
             "两份复核都是必需项。待两份有效结果都到后再独立验算，在最终答复中明确列出两位的复核结论及简短公式。"
         )
@@ -169,10 +187,11 @@ def verify_results(client, root, tasks, targets, cursor, issues):
         role = "host" if task["task_id"] == root else (
             "Cursor" if task["target"] == "acp:cursor" else "reviewer")
         try:
-            check_calculation(task["result"])
+            check_calculation(task["result"], require_inline=cursor and role == "host")
             print(role, "verified all four values")
         except AssertionError:
-            issues.append(f"{role} reported completed without the four required values")
+            layout = " in inline LaTeX" if cursor and role == "host" else ""
+            issues.append(f"{role} reported completed without the four required values{layout}")
         exchange = client.api("exchange?task_id=" + task["task_id"])
         kinds = [event["type"] for event in exchange]
         assert kinds.count("task.result") == 1

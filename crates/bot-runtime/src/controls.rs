@@ -10,6 +10,7 @@ impl Job {
     pub(crate) fn can_route_control(&self) -> bool {
         self.context.repository.is_none()
             && !self.once_workspace
+            && self.acp_selection.is_none()
             && self.context.revision == 0
             && self.depth == 0
             && self.task.parent_task_id.is_none()

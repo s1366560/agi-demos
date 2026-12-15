@@ -27,6 +27,10 @@ impl PgStore {
 }
 #[async_trait]
 impl ScopedJournalPort for PgJournal {
+    fn shared_scheduling(&self) -> bool {
+        true
+    }
+
     async fn load(&self, k: JournalScope) -> RuntimeResult<Option<(i64, String)>> {
         check(&k)?;
         sqlx::query_as("SELECT rev,body FROM plugin_journal_state WHERE plugin_id=$1 AND tenant=$2 AND owner=$3")

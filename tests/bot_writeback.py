@@ -48,7 +48,7 @@ def body(c, name):
     grant = next(e for e in c.api("capabilities")["endpoints"] if e["target"] == AGENT)
     assert grant["available"] and grant["workspace"] == "changes" and not grant["allow_network"]
     return c.api("bots", {"name": name, "targets": [AGENT], "workspace": "limited",
-                          "tools": ["read", "write"], "acp_grants": [grant]})
+                          "tools": ["read", "list", "write"], "acp_grants": [grant]})
 
 
 def proposed(c, root, path, timeout=15):
@@ -93,11 +93,61 @@ def test_proposals(c, folder):
         print("Docker writeback verified", name)
 
 
+def test_selection(c, folder):
+    document, source, new = folder / "document", folder / "source.rs", folder / "new"
+    document.write_text("original")
+    source.write_text("selected source")
+    new.unlink(missing_ok=True)
+    for i in range(255):
+        (folder / f"private-{i}").write_text("unselected")
+    assert len(list(folder.iterdir())) == 257
+    prefix = "p/agistack.bot/acp/"
+    bot = c.bot.removeprefix("bot:")
+    assert "source.rs" in c.api(prefix + "files?bot_id=" + bot)
+    whole = c.wait(c.send("oversized"), AGENT, "failed")
+    assert whole["failure"]["code"] == "ACP_SNAPSHOT_REJECTED"
+    assert whole["failure"]["effect"] == "none"
+
+    request = {"bot_id": bot, "target": AGENT, "paths": ["document", "source.rs"],
+               "editable": ["document"], "create": ["new"]}
+    def preview():
+        result = c.api(prefix + "preview", request)
+        assert [f["path"] for f in result["files"]] == request["paths"]
+        assert all("content" not in f for f in result["files"])
+        assert not result["allow_network"]
+        return result
+
+    def submit(text, scope):
+        message = {"message_id": "msg-" + text, "text": text, "conversation_id": c.bot,
+                   "acp_selection": scope}
+        receipt = c.api(prefix + "messages", message, expected=202)
+        assert receipt == c.api(prefix + "messages", message, expected=202)
+        return receipt["task_id"]
+
+    stale = preview()
+    source.write_text("changed")
+    failure = c.wait(submit("selected stale", stale), AGENT, "failed")["failure"]
+    assert failure["code"] == "ACP_SELECTION_CHANGED" and failure["effect"] == "none"
+    source.write_text("selected source")
+    scoped = submit("selected files", preview())
+    control(c, c.wait(scoped, AGENT, "waiting_approval"), "approve")
+    control(c, proposed(c, scoped, "document"), "approve")
+    control(c, proposed(c, scoped, "new"), "deny")
+    done = c.wait(scoped, AGENT, "failed")
+    assert [row["status"] for row in done["changes"]] == ["applied", "rejected"]
+    assert document.read_text() == "updated" and not new.exists()
+    assert (folder / "private-1").read_text() == "unselected"
+    print("Docker selection verified: 257 files, two shared, stale version blocked, second change denied")
+
+
 def run(port, root):
     host = ROOT / "target/debug/agistack-host"
     folder = root / "limited"
     folder.mkdir()
     script = PEER.read_text().replace('        update("second")', '''
+        if request.startswith("selected"):
+            assert sorted(p.name for p in pathlib.Path(".").iterdir()) == ["document", "source.rs"]
+            assert pathlib.Path("source.rs").read_text() == "selected source"
         assert pathlib.Path("document").read_text() == "original"
         pathlib.Path("document").write_text("updated")
         pathlib.Path("new").write_text("new file")
@@ -109,6 +159,7 @@ def run(port, root):
         configure(c, port)
         c.bot = "bot:" + body(c, "Coordinator")["id"]
         test_proposals(c, folder)
+        test_selection(c, folder)
         (folder / "document").write_text("common baseline")
         first_bot = c.bot
         first = c.send("writer A")

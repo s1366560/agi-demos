@@ -116,10 +116,12 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let scoped = host.clone();
             register(
                 TOPIC_AGENT_CMD_SEND,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
+                    let scoped = scoped.clone();
                     Box::pin(async move {
                         let sid = env
                             .payload
@@ -169,13 +171,29 @@ impl AgentRuntimePlugin {
                                     .collect()
                             })
                             .unwrap_or_default();
+                        let authorized = || {
+                            scoped
+                                .check_principal_permission(
+                                    &env.to_principal(),
+                                    "agistack.agent-runtime:write",
+                                )
+                                .is_ok()
+                        };
+                        let fence = super::agent_runtime::live_input::run_fence(
+                            &rt,
+                            &env,
+                            sid,
+                            &authorized,
+                        )
+                        .await?;
                         let res = rt
-                            .send_message_with_attachments_for_tenant(
+                            .send_operation_for_tenant(
                                 sid,
                                 &owner_tenant,
                                 msg,
                                 preset,
                                 &attachments,
+                                fence,
                             )
                             .await
                             .map_err(|e| map_tenant_write_runtime_error(&e))?;

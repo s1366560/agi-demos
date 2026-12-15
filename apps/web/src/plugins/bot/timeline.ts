@@ -1,17 +1,42 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { errorText, mergeMessages, type BotClient } from './client';
 
 import type { BotEnvelope } from '@/generated/BotEnvelope';
 
-// Conversation and exchange components are keyed by their scope. The server
-// returns ascending pages. The scrolling cursor is independent of live polling.
+const windowSize = 300;
+interface WindowPage { rows:BotEnvelope[]; more:boolean; archived:boolean }
+
+function latestPage(items: BotEnvelope[], more: boolean): WindowPage {
+  return {rows:items.slice(-windowSize), more:more || items.length > windowSize, archived:false};
+}
+
+// Conversation and exchange components are keyed by their scope. Keep a
+// contiguous window. When paging would evict the tail, keep the reader in
+// history until they explicitly return to the latest page.
 export function useTimeline(live: BotEnvelope[], page: BotClient['page'], query: string) {
-  const [history, setHistory] = useState<BotEnvelope[]>([]);
-  const [before, setBefore] = useState<number>();
+  const [history, setHistory] = useState(() => latestPage(live, false));
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const request = useRef<AbortController | null>(null);
+  const anchor = useRef<string | undefined>(undefined);
+  const latest = useRef(live);
+  latest.current = live;
+  useLayoutEffect(() => {
+    setHistory(prev => {
+      if (prev.archived || !live.length) return prev;
+      const floor = prev.more ? prev.rows[0]?.seq ?? 0 : 0;
+      const merged = mergeMessages(prev.rows,live.filter(item => item.seq >= floor));
+      const next = latestPage(merged,prev.more);
+      if (anchor.current && prev.rows.some(item => item.message_id === anchor.current) &&
+          !next.rows.some(item => item.message_id === anchor.current)) {
+        return {...prev,archived:true};
+      }
+      return next.rows.length === prev.rows.length && next.rows.every((row,i) =>
+        row.message_id === prev.rows[i].message_id) ? prev : next;
+    });
+  },[live]);
+
   const load = useCallback(async (cursor?: number) => {
     request.current?.abort();
     const abort = new AbortController();
@@ -21,14 +46,19 @@ export function useTimeline(live: BotEnvelope[], page: BotClient['page'], query:
     try {
       const entries = await page(query, cursor, abort.signal);
       if (abort.signal.aborted) return;
-      // Ignore an unchanged page cursor (including proxies replaying the same
-      // page). A request for a missing historic message must terminate.
-      if (cursor != null && entries.length && entries[0].seq >= cursor) {
-        setBefore(undefined);
-        return;
+      if (cursor == null) {
+        const floor = entries.length === 50 ? entries[0].seq : 0;
+        const tail = latest.current.filter(item => item.seq >= floor);
+        setHistory(latestPage(mergeMessages(entries, tail), entries.length === 50));
+      } else {
+        setHistory(prev => {
+          // A proxy replaying the same page must terminate a bookmark search.
+          if (entries.length && entries[0].seq >= cursor) return {...prev, more:false};
+          const rows = mergeMessages(entries,prev.rows);
+          return {rows:rows.slice(0,windowSize), more:entries.length === 50,
+            archived:prev.archived || rows.length > windowSize};
+        });
       }
-      setHistory(prev => mergeMessages(entries, prev));
-      setBefore(entries.length === 50 ? entries[0].seq : undefined);
     } catch (e) {
       if (!abort.signal.aborted) setError(errorText(e));
     } finally {
@@ -39,8 +69,8 @@ export function useTimeline(live: BotEnvelope[], page: BotClient['page'], query:
     void load();
     return () => request.current?.abort();
   }, [load]);
-  const messages = useMemo(() => mergeMessages(history, live), [live, history]);
-  return { messages, error, loading, more: before != null, fetchOlder: () => void load(before) };
+  return {messages:history.rows, error, loading, more:history.more, archived:history.archived, anchor,
+    reloadLatest: () => load(), fetchOlder: () => void load(history.more ? history.rows[0]?.seq : undefined)};
 }
 
 // A visibility change, switching to an exchange, or an overlay can prevent the
@@ -130,16 +160,18 @@ export function useReadingPosition(
   function remember() {
     const el = viewport.current;
     if (!el || !visible || pending.current) return;
-    const away = el.scrollHeight - el.scrollTop - el.clientHeight >= 60;
+    const away = timeline.archived || el.scrollHeight - el.scrollTop - el.clientHeight >= 60;
     detach(away);
     if (!away) {
       bookmarks.delete(scope);
+      timeline.anchor.current = undefined;
       return;
     }
     const top = el.getBoundingClientRect().top;
     for (const row of el.querySelectorAll<HTMLElement>('[data-message-id]')) {
       const box = row.getBoundingClientRect();
       if (box.bottom > top) {
+        timeline.anchor.current = row.dataset.messageId;
         bookmarks.set(scope, { messageId:row.dataset.messageId!, offset:box.top - top });
         break;
       }
@@ -178,6 +210,11 @@ export function useReadingPosition(
       pending.current = jump;
       setMissing(false);
       seek(true);
+      if (timeline.archived) {
+        timeline.anchor.current = undefined;
+        void timeline.reloadLatest();
+        return;
+      }
     }
     const position = bookmarks.get(scope);
     const target: Location | undefined = pending.current ?? position;
@@ -196,6 +233,7 @@ export function useReadingPosition(
       if (target === position) bookmarks.delete(scope);
       setMissing(true);
     } else if (target === position) {
+      timeline.anchor.current = position.messageId;
       const delta = row.getBoundingClientRect().top - el.getBoundingClientRect().top - position.offset;
       if (Math.abs(delta) > 0.5) el.scrollTop += delta;
     } else {
@@ -217,5 +255,5 @@ export function useReadingPosition(
     setMissing(false);
     if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
   }
-  return {remember, detached, seeking, missing, latest};
+  return {remember, detached:detached || timeline.archived, seeking, missing, latest};
 }

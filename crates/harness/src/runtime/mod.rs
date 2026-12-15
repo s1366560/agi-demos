@@ -23,6 +23,7 @@ pub struct InputFence<'a> {
 
 pub mod durable_inbox;
 pub mod lease_fence;
+pub mod live_input;
 pub mod prompt_assembler;
 mod session_delete;
 pub mod snapshot;

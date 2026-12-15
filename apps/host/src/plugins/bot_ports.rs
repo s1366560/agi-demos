@@ -4,13 +4,14 @@
 
 mod changes;
 mod folders;
-pub(super) use changes::dispatch_acp;
+pub(super) use changes::{dispatch_acp, preview_acp};
 mod inference;
 mod inventory;
 mod model_options;
 mod pipeline;
 mod providers;
 mod read_receipt;
+mod selection;
 
 use agistack_runtime::{
     DeclaredPermission, EventEnvelope, EventHandleSpec, PluginManifestV2, PrincipalContext,

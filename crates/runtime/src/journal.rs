@@ -83,6 +83,11 @@ pub struct JournalScope {
 
 #[async_trait]
 pub trait ScopedJournalPort: Send + Sync {
+    /// Whether independent Host processes can compete for the same due work.
+    fn shared_scheduling(&self) -> bool {
+        false
+    }
+
     async fn load(&self, scope: JournalScope) -> RuntimeResult<Option<(i64, String)>>;
     async fn page(
         &self,
@@ -329,6 +334,10 @@ pub struct ScopedJournal {
 }
 
 impl ScopedJournal {
+    pub fn shared_scheduling(&self) -> bool {
+        self.port.shared_scheduling()
+    }
+
     /// For a standalone caller supplying its own, isolated storage. A hosted
     /// plugin cannot access the HostKernel's backend through this constructor.
     pub fn owned(plugin: &str, port: Arc<dyn ScopedJournalPort>) -> Self {

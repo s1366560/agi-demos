@@ -24,7 +24,10 @@ pub(super) fn migrate_grants(manager: &agistack_plugins::PluginManager) {
     manager.rename_legacy_grant(ID, "storage:bot:self", STORE);
 }
 
-const ROUTES: [(&str, &str); 23] = [
+const ROUTES: [(&str, &str); 26] = [
+    ("GET", "/acp/files"),
+    ("POST", "/acp/preview"),
+    ("POST", "/acp/messages"),
     ("GET", "/memories"),
     ("POST", "/memories/control"),
     ("GET", "/operations/{id}"),
@@ -357,6 +360,11 @@ impl Ports for Providers {
                 h.events_request_to(&p, "agistack.bot-agent-bridge", topic, input)
                     .await
             }
+            "acp.preview" => {
+                h.check_principal_permission(&p, "agistack.bot-acp:use")
+                    .map_err(|_| "ACP unavailable or denied")?;
+                bot_ports::preview_acp(h, &p, input).await
+            }
             "bot.acp.v1" => {
                 h.check_principal_permission(&p, "agistack.bot-acp:use")
                     .map_err(|_| "ACP unavailable or denied")?;
@@ -398,6 +406,13 @@ impl ZeroPrivilegePlugin for BotFactory {
             )?;
         }
         for (method, path) in ROUTES {
+            if path.starts_with("/acp/")
+                && host
+                    .require_capability("default", &format!("route:register:{path}"))
+                    .is_err()
+            {
+                continue;
+            }
             let backend = rt.clone();
             let service = ports.clone();
             host.routes_register_journal(method, path, move |req, journal| {
@@ -530,6 +545,9 @@ async fn handle(
             rt.suggest(&c, r.json_body()?, ports.capabilities(&c).await)
                 .await?
         ),
+        "/history" if r.query.get("kind").is_some_and(|v| v == "tasks") => {
+            json!(rt.task_history(key, channel, before).await?)
+        }
         "/history" if !channel.is_empty() => json!(rt.history(key, channel, task, before).await?),
         "/exchange" if !task.is_empty() => json!(rt.history(key, channel, task, before).await?),
         "/deliveries" => json!(rt.deliveries(key, channel, before).await?),
@@ -559,7 +577,19 @@ async fn handle(
                 .transpose()
                 .map_err(|_| "invalid cursor")?
                 .unwrap_or(0);
-            if r.relative_path == "/events" {
+            if r.relative_path == "/events" && r.query.get("page").is_some_and(|v| v == "1") {
+                let wait_ms = r
+                    .query
+                    .get("wait_ms")
+                    .map(|ms| ms.parse::<u64>())
+                    .transpose()
+                    .map_err(|_| "invalid wait")?
+                    .unwrap_or_default();
+                let page = rt.event_page(key, after, wait_ms).await;
+                // Waiting can straddle a role change or plugin revocation.
+                ports.principal(&c)?;
+                json!(page?)
+            } else if r.relative_path == "/events" {
                 json!(rt.changes(key, after).await?)
             } else {
                 json!(rt.snapshot(key, after).await?)
@@ -587,6 +617,18 @@ async fn handle(
             json!(rt.save_definition(&c, r.json_body()?, confirm_auto).await?)
         }
         "/rooms" => json!(rt.room(key, r.json_body()?).await?),
+        "/acp/files" => json!(
+            rt.acp_files(&c, r.query.get("bot_id").ok_or("missing bot")?)
+                .await?
+        ),
+        "/acp/preview" => json!(rt.preview_acp(&c, r.json_body()?).await?),
+        "/acp/messages" => {
+            let message: BotMessage = r.json_body()?;
+            if message.acp_selection.is_none() {
+                return Err("missing ACP selection".into());
+            }
+            return Ok(PluginHttpResponse::json(202, &rt.send(&c, message).await?));
+        }
         "/messages" => {
             return Ok(PluginHttpResponse::json(
                 202,

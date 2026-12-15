@@ -89,7 +89,7 @@ impl SessionAuthError {
     }
 }
 
-fn check_visibility(
+pub(super) fn check_visibility(
     header: &agistack_core::agent::session::SessionHeader,
     caller: Option<&agistack_runtime::EventEnvelope>,
 ) -> Result<(), SessionAuthError> {

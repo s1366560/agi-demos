@@ -263,3 +263,37 @@ fn repository_scope_is_not_downgraded_to_a_sample_by_a_verified_answer() {
     assert!(a.decide(&mut j, premature, &tools).is_err());
     assert!(!a.events.iter().any(|e| e.kind == BotKind::Result));
 }
+
+#[test]
+fn acp_preflight_rejection_differs_from_lost_dispatch() {
+    for (action, lost, state) in [
+        ("start", false, BotState::Failed),
+        ("start", true, BotState::Unknown),
+        ("poll", false, BotState::Unknown),
+    ] {
+        let (mut a, mut j) = working(Phase::Bridge(action.into()));
+        j.task.target = "acp:review".into();
+        a.jobs.insert(j.task.task_id.clone(), j.clone());
+        let reply = if lost {
+            Err("dispatch interrupted".to_owned())
+        } else {
+            Ok((
+                json!({"execution":"not_started","code":"ACP_SNAPSHOT_REJECTED"}),
+                vec![],
+            ))
+        };
+        a.complete(&j, &reply).unwrap();
+        let task = &a.jobs[&j.task.task_id].task;
+        assert_eq!(task.state, state);
+        let failure = task.failure.as_ref().unwrap();
+        if state == BotState::Failed {
+            assert_eq!(failure.code, "ACP_SNAPSHOT_REJECTED");
+            assert_eq!(
+                failure.effect,
+                agistack_contracts::recovery::EffectStatus::None
+            );
+        } else {
+            assert_eq!(failure.code, "OUTCOME_UNKNOWN");
+        }
+    }
+}

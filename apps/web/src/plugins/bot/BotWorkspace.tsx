@@ -82,7 +82,14 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     (!outbox.draft.nonce || outbox.requiresWorkspace) && !mentions.length;
   const name = room?.name ?? bot?.name;
   const groups = useMemo(() => groupRequests(tasks), [tasks]);
-  const pending = groups.filter(group => group.attention && group.primary.state === 'waiting_approval');
+  const pending = tasks.filter(task => task.state === 'waiting_approval');
+  const affected = new Set(pending.map(task => task.root_task_id)).size;
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    if (!key || opened.current || !input.current) return;
+    opened.current = true;
+    if (document.activeElement === document.body) input.current.focus({preventScroll:true});
+  }, [key]);
   const running = groups.some(group => group.active && !group.attention);
   useLayoutEffect(() => {
     if (narrow && guide && key) inspector.current?.focus({preventScroll:true});
@@ -225,8 +232,12 @@ function Workspace({ sdk, host }: WorkspaceProps) {
           {room && <span className="pill"><Users size={13} />{members.length}</span>}
         </div>
         {key && <div className="bot-row">
-          {pending.length > 0 && <button className="btn sm" onClick={() => inspect(pending[0].primary)}>
-            <CircleAlert size={14} /> {pending.length} {copy('待审批', 'pending')}
+          {pending.length > 0 && <button className="btn sm" onClick={() => {
+            const index = pending.findIndex(task => guide && task.task_id === detail);
+            inspect(pending[(index + 1) % pending.length]);
+          }}>
+            <CircleAlert size={14} /> {copy(`${pending.length} 待审批 · ${affected} 个请求`,
+              `${pending.length} pending · ${affected} ${affected === 1 ? 'request' : 'requests'}`)}
           </button>}
           <button className="btn ghost icon-only" aria-label={settings} title={settings}
             onClick={() => edit(room ?? bot)}><Settings2 size={16} /></button>
@@ -234,6 +245,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
             aria-expanded={guide} onClick={() => setGuide(!guide)}><PanelRight size={16} /></button>
         </div>}
       </header>
+      {client.syncing && !client.offline && <div role="status" className="bot-banner">{copy('正在同步消息和任务…','Syncing messages and tasks…')}</div>}
       {client.offline && <div role="alert" className="bot-banner">
         <CloudOff size={17} /><span>{
           client.offline === 'auth' ? copy('请重新登录以恢复同步。','Sign in again to resume sync.')

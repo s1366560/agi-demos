@@ -51,6 +51,36 @@ const receipt: BotEnvelope = {...outgoing, type: 'task.result', visible:false, m
   from:'bot:peer', to:'bot:host', payload:{...message.payload, text:'Confidential assessment'}};
 
 describe('Bot collaboration and recovery', () => {
+  it('separates the current wait from the receipt of each follow-up', async () => {
+    mount([{...owner,state:'running',activity:'peer',steer_receipts:[
+      {steer_id:'first',revision:1,status:'accepted'},
+      {steer_id:'second',revision:2,status:'unknown'},
+    ]}],[]);
+    const panel = within(await screen.findByRole('complementary'));
+    fireEvent.click(panel.getByText('Evaluate changes'));
+    expect(panel.getByText('Awaiting agent response')).toBeVisible();
+    expect(panel.getByText(/Follow-up 1 · Received by agent/)).toBeVisible();
+    expect(panel.getByText(/Follow-up 2 · Receipt unconfirmed/)).toBeVisible();
+  });
+
+  it('counts individual decisions and uses the declared kind, even for a misleading title', async () => {
+    const pending = {...child, target:'agent:other', state:'waiting_approval' as const};
+    mount([owner, {...pending, approval_id:'a', approval_text:'ask_user\nPermission',
+      approval:{kind:'peer',target:pending.target}},
+      {...pending, task_id:'second', approval_id:'b', approval_text:'Provide context',
+        approval:{kind:'question',target:pending.target}}], []);
+    expect(await screen.findByRole('button',{name:'2 pending · 1 request'})).toBeVisible();
+    expect(screen.getAllByRole('button',{name:'Approve once'})[0]).toBeEnabled();
+    expect(screen.getAllByRole('button',{name:'Send answer'})[0]).toBeDisabled();
+  });
+
+  it('leaves an unrecognized operation visible and deniable without enabling approval', async () => {
+    mount([owner, {...child, state:'waiting_approval', approval_id:'a', approval_text:'Check scope',
+      approval:{kind:'unknown',target:child.target}}], []);
+    expect((await screen.findAllByRole('button',{name:'Approve once'}))[0]).toBeDisabled();
+    expect(screen.getAllByRole('button',{name:'Deny'})[0]).toBeEnabled();
+  });
+
   it('keeps idle questions separate from background work, without a task bar or acknowledgements', async () => {
     const open = {...owner, state:'waiting_input' as const,objective:'Clarify the review'};
     const recent = task({task_id:'quick',root_task_id:'quick',state:'completed',objective:'Two plus two?'});

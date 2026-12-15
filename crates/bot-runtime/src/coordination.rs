@@ -11,6 +11,11 @@ impl Account {
     }
 
     pub(super) fn record_progress(&mut self, j: &mut Job, text: &str, announce: bool) {
+        self.record_status(j, text, announce, None);
+    }
+
+    fn record_status(&mut self, j: &mut Job, text: &str, announce: bool, code: Option<&str>) {
+        j.task.progress_code = code.map(str::to_owned);
         j.task.progress = text.to_owned();
         self.emit(j, BotKind::Progress, text);
         if announce {
@@ -155,8 +160,13 @@ impl Account {
                     }
                     self.append_from(&mut child, text, None)?;
                     if child.task.target.starts_with("agent:") {
-                        if let Some(last) = child.steer_revisions.last_mut() {
-                            *last = Some(j.context.revision);
+                        if let Some(last) = child
+                            .task
+                            .steer_receipts
+                            .as_mut()
+                            .and_then(|r| r.last_mut())
+                        {
+                            last.revision = Some(j.context.revision);
                         }
                     } else {
                         child.parent_revision = Some(j.context.revision);
@@ -184,7 +194,9 @@ impl Account {
     fn unsupported_steer(&mut self, j: &mut Job) {
         let note = "This ACP agent cannot accept changes during a turn. The coordinator will include your update in its review.";
         j.record(context::Kind::Status, None, note.into());
-        self.progress(j, note, j.depth == 0);
+        if j.task.progress_code.as_deref() != Some("acp_steer_unsupported") {
+            self.record_status(j, note, j.depth == 0, Some("acp_steer_unsupported"));
+        }
     }
 
     #[cfg(test)]
@@ -235,9 +247,7 @@ impl Account {
                 &format!("ACP cannot be steered. Include this in your review: {text}"),
             );
         } else if j.task.target.starts_with("agent:") {
-            j.steer_revisions.resize(j.followups.len(), None);
-            j.followups.push(text.into());
-            j.steer_revisions.push(None);
+            j.queue_steer(text);
         } else if j.task.state == BotState::WaitingChildren {
             if self.jobs.values().any(|x| {
                 x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
@@ -335,6 +345,7 @@ impl Account {
     }
 
     pub(super) fn publish_outcome(&mut self, j: &mut Job, state: BotState, text: &str) {
+        j.close_steers();
         j.baseline = None;
         for change in j
             .task
@@ -362,16 +373,5 @@ impl Account {
         };
         self.emit(j, kind, text);
         self.wake_owner(j, text);
-    }
-}
-
-impl Job {
-    // The remote peer only adopted a steer when its bridge acknowledged it.
-    pub(super) fn confirm_steer(&mut self) {
-        if !self.steer_revisions.is_empty() {
-            if let Some(revision) = self.steer_revisions.remove(0) {
-                self.parent_revision = Some(revision);
-            }
-        }
     }
 }

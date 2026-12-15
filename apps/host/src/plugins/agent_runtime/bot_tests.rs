@@ -157,3 +157,148 @@ async fn bot_bridges_agent_roundtrip_session_guard_and_read_only_recovery() {
     assert_eq!(submit(&k, &p, "list").await.unwrap()["targets"], json!([]));
     k.dispose().await;
 }
+
+#[tokio::test]
+async fn bot_bridges_live_steer_reads_only_matching_durable_splice_after_restart() {
+    use agistack_core::agent::{
+        loop_driver::ModelStepOutput,
+        session::{DerivedModelMessage, EpochHeader, SessionEventPayload},
+    };
+    use agistack_core::ports::CoreResult;
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+    use uuid::Uuid;
+
+    #[derive(Default)]
+    struct Gate {
+        started: Notify,
+        resume: Notify,
+        steps: AtomicUsize,
+    }
+    #[async_trait]
+    impl SurfaceModelPort for Gate {
+        async fn generate_step(
+            &self,
+            h: &EpochHeader,
+            m: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            if self.steps.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.started.notify_one();
+                self.resume.notified().await;
+            }
+            LocalEchoModel.generate_step(h, m).await
+        }
+    }
+
+    let model = Arc::new(Gate::default());
+    let db = SqliteStore::open_in_memory().unwrap();
+    let h = HarnessRuntime::new(
+        HarnessConfig::default(),
+        Arc::new(db.sessions()),
+        model.clone(),
+    )
+    .into_arc();
+    let k = HostKernel::new("steer-test");
+    let bridge = &bot_bridges::factories()[0];
+    k.mount_plugin(
+        Arc::new(AgentRuntimePlugin::new(h.clone(), "read_only".into())),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    k.mount_plugin(bridge.build(), None, None).await.unwrap();
+    let p = PrincipalContext::local_desktop();
+    let run = Uuid::new_v4().to_string();
+    let id = Uuid::new_v4().to_string();
+    let request = |action: &str, text: &str, run: &str| {
+        let mut data = json!({"task_id":"task","target":"agent:default","action":action});
+        if action == "start" {
+            data["run_id"] = json!(run);
+            data["message"] = json!("original");
+        } else {
+            data["steer"] = json!({"steer_id":id,"run_id":run,"task_id":"task","revision":1,
+                "target":"agent:default","digest":format!("{:x}",Sha256::digest(text.as_bytes()))});
+            if action == "steer_submit" {
+                data["message"] = json!(text);
+            }
+        }
+        EventEnvelope::new("bot.agent.v1", "agistack.bot", &p, data)
+    };
+    let send = |e| async { k.events().request(e).await.unwrap() };
+    send(request("start", "", &run)).await;
+    tokio::time::timeout(Duration::from_secs(4), model.started.notified())
+        .await
+        .unwrap();
+    let stale = Uuid::new_v4().to_string();
+    let wrong = send(request("steer_submit", "second", &stale)).await;
+    assert_eq!(wrong["steer_status"], "rejected", "{wrong}");
+    for verb in ["steer_submit", "steer_submit", "poll"] {
+        let result = send(request(verb, "second", &run)).await;
+        assert_eq!(result["steer_status"], "queued", "{result}");
+        assert!(result["steer_event_seq"].is_null());
+    }
+    let conflict = send(request("steer_submit", "different", &run)).await;
+    assert_eq!(conflict["steer_status"], "rejected");
+    model.resume.notify_one();
+    let done = tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let reply = send(request("poll", "second", &run)).await;
+            if reply["status"] != "running" {
+                break reply;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["steer_status"], "accepted", "{done}");
+    assert!(done["steer_event_seq"].as_u64().unwrap() > 0);
+    assert!(done["text"].as_str().unwrap().contains("second"));
+    let sid = h.active_session_ids().await.pop().unwrap();
+    let log = h.load_session(&sid).await.unwrap();
+    let splices = log.iter_events().filter(|event| {
+        matches!(&event.payload, SessionEventPayload::InboxSpliced { inserted, .. }
+            if inserted.iter().any(|input| input.message_id.contains(&id)))
+    });
+    assert_eq!(splices.count(), 1);
+    k.unload_plugin("agistack.bot-agent-bridge", false)
+        .await
+        .unwrap();
+    k.unload_plugin(AGENT_RUNTIME_PLUGIN_ID, false)
+        .await
+        .unwrap();
+    let restored = HarnessRuntime::new(
+        HarnessConfig::default(),
+        Arc::new(db.sessions()),
+        model.clone(),
+    )
+    .into_arc();
+    k.mount_plugin(
+        Arc::new(AgentRuntimePlugin::new(
+            restored.clone(),
+            "read_only".into(),
+        )),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    k.mount_plugin(bridge.build(), None, None).await.unwrap();
+    for verb in ["poll", "steer_submit"] {
+        let recovered = send(request(verb, "second", &run)).await;
+        assert_eq!(recovered["steer_status"], "accepted", "{recovered}");
+        assert_eq!(recovered["steer_event_seq"], done["steer_event_seq"]);
+    }
+    let late = send(request("poll", "second", &stale)).await;
+    assert_ne!(late["steer_status"], "accepted");
+    let conflict = send(request("steer_submit", "different", &run)).await;
+    assert_eq!(conflict["steer_status"], "rejected");
+    let mut other = request("poll", "second", &run);
+    other.user_id = "other-user".into();
+    assert_eq!(send(other).await["steer_status"], "unknown");
+    assert_eq!(model.steps.load(Ordering::SeqCst), 2);
+    k.dispose().await;
+}

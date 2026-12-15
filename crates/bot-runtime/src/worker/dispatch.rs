@@ -36,6 +36,7 @@ impl Runtime {
             Phase::Decide | Phase::Review | Phase::Observe => {
                 if j.phase != Phase::Observe
                     && j.task.memory_receipt.is_none()
+                    && j.acp_selection.is_none()
                     && !j.config.tools.is_empty()
                 {
                     let catalog = self
@@ -122,17 +123,7 @@ impl Runtime {
                 } else {
                     "bot.agent.v1"
                 };
-                let message = if action == "steer" {
-                    j.followups.first().unwrap_or(&j.task.objective)
-                } else {
-                    &j.task.objective
-                };
-                (
-                    topic,
-                    json!({"action":if action=="deny"{"approve"}else{action},
-                    "target":j.task.target,"task_id":j.task.task_id,"message":message,
-                    "approved":action=="approve","answer":j.answer,"approval_id":j.task.approval_id}),
-                )
+                (topic, j.bridge_command(action))
             }
             Phase::Idle => return Err("job paused".into()),
         };
@@ -146,6 +137,9 @@ impl Runtime {
                 .find(|e| e.target == j.task.target));
             payload["directory"] = json!(j.config.workspace);
             payload["tools"] = json!(j.config.tools);
+            if let Some(selection) = &j.acp_selection {
+                payload["selection"] = json!(selection);
+            }
         }
         // Bind one model dispatch to this lease after local preparation.
         if topic == "llm.bot.generate" {

@@ -203,6 +203,7 @@ impl HarnessRuntime {
         }
 
         if enqueue_user_prompt {
+            slot.inbox.live.open(operation.as_ref(), cancel);
             let user_blocks = self.build_user_content_blocks(session_id, prompt, attachment_ids)?;
             enqueue_session_input(
                 &mut session,

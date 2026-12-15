@@ -188,6 +188,9 @@ impl Job {
         if self.once_workspace {
             return self.once_valid(live);
         }
+        if self.acp_selection.is_some() && self.config.version != live.version {
+            return false;
+        }
         let original = &self.config;
         if self.task.target.starts_with("acp:") {
             let previous = original

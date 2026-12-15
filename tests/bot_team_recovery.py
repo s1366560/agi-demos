@@ -52,6 +52,18 @@ def resume_events(client, body, root, cursor):
     return client, (cursor, delta["revision"], caught)
 
 
+def final_answer(actions):
+    # Optional post-delivery history bookkeeping can follow the decision.
+    # Never search backwards past a newer failure or unverified answer.
+    if actions and actions[-1].get("action") in ("summary_skipped", "summary_saved"):
+        actions = actions[:-1]
+    assert actions and actions[-1].get("action") == "answer", "Missing final answer decision"
+    last = actions[-1]
+    assert last.get("checked") is True and last.get("verification_present") is True
+    assert last.get("observe") is False
+    return last
+
+
 def verify_recovery(client, db, body, receipt, snap, catch_up):
     root = receipt["task_id"]
     tasks = {t["task_id"]: t for t in snap["tasks"] if t["root_task_id"] == root}
@@ -127,13 +139,10 @@ def verify_recovery(client, db, body, receipt, snap, catch_up):
     reviewer, = (key for key, task in tasks.items()
                  if key != root and task["target"].startswith("bot:"))
     assert all(closed[key][1:] == ("deepseek", "deepseek-flash") for key in (root, reviewer))
-    check = json.loads(closed[reviewer][0])[-1]
-    assert check["action"] == "answer" and check["checked"] and check["verification"].strip()
+    final_answer(json.loads(closed[reviewer][0]))
     assert sum(a.get("action") == "delegate" for a in actions) == 1
-    last = actions[-1]
-    assert last["action"] == "answer" and last["checked"] and last["verification"].strip()
-    assert not last["observe"] and last["at"] >= max(e["created_at"] for e in events
-        if e["type"] == "task.result" and e["task_id"] != root)
+    last = final_answer(actions)
+    assert last["at"] >= max(e["created_at"] for e in events if e["seq"] in children)
     assert len(deliveries) == 1 and deliveries[0]["message_id"] == results[0]["message_id"]
     assert deliveries[0]["payload"]["text"] == tasks[root]["result"]
     print("Confirmed single delivery after both results and structured host review", flush=True)

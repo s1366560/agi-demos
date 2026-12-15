@@ -29,6 +29,16 @@ impl Account {
                 return Err("Unsafe or oversized proposal".into());
             }
             let original = files.iter().find(|f| f["path"] == path);
+            if let Some(selection) = &j.acp_selection {
+                let allowed = if original.is_some() {
+                    &selection.request.editable
+                } else {
+                    &selection.request.create
+                };
+                if !allowed.iter().any(|p| p == path) {
+                    return Err("Change outside selected paths".into());
+                }
+            }
             let version = original.and_then(|f| f["version"].as_str());
             if version != item["version"].as_str() || original.is_some() != version.is_some() {
                 return Err("Snapshot version mismatch".into());
@@ -149,6 +159,11 @@ mod tests {
         };
         assert_eq!(call["observation"]["version"], "v1");
         let approval = job.task.approval_id.clone();
+        assert_eq!(
+            job.task.approval.as_ref().unwrap().kind,
+            BotApprovalKind::File
+        );
+        assert!(job.task.approval.as_ref().unwrap().arguments.is_none());
         a.change_done(&mut job, "applied");
         assert_ne!(job.task.approval_id, approval);
         a.change_done(&mut job, "rejected");

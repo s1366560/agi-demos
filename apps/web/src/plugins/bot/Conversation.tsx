@@ -5,6 +5,7 @@ import {
 
 import { useI18n } from '@/i18n/localeRuntime';
 import { inChat, isActive, type BotClient } from './client';
+import { AcpSelection, sharingTargets } from './AcpSelection';
 import { ActionCard } from './ActionCard';
 import { legacyCheckpointNotice } from './budget';
 import { PrivateMemory } from './PrivateMemory';
@@ -88,6 +89,9 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
   const position = useReadingPosition(scroll, timeline, bookmarks, conversation, active, jump);
   useReadCursor(scroll, client.control, conversation, visible, active && !position.seeking);
   const [menu, setMenu] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const canShare = !room && !draft.reply && !draft.remember && !workspaceOnce && !mentions.length &&
+    (!draft.nonce || outbox.requiresAcp) && sharingTargets(bot).length > 0;
   const lastResponse = useMemo(() => {
     const last = new Map<string, number>();
     for (const item of visible) {
@@ -132,7 +136,7 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
 
   function send() {
     const text = draft.text.trim();
-    if (disabled || !text || privateMention || scopeConflict || reselect) return;
+    if (disabled || !text || privateMention || scopeConflict || reselect || outbox.requiresAcp) return;
     client.setError('');
     outbox.send(mentions, workspaceOnce);
     clearOnce();
@@ -251,6 +255,13 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
           <Plus size={15} />{room ? copy('管理成员', 'Manage members') : copy('管理连接', 'Configure connections')}
         </button>
       </section>}
+      {canShare && draft.text.trim() && <div className="bot-row bot-reply bot-wrap">
+        <span>{outbox.requiresAcp ? copy('请重新选择本次外发的文件。','Select files again before sending.')
+          : copy('普通发送沿用已授权的 ACP 目录范围。','Normal sends use existing ACP folder grants.')}</span>
+        <button className="btn sm" onClick={() => {setMenu(false);setSharing(true);}}>{copy('选择外发文件','Choose files for ACP')}</button>
+      </div>}
+      {sharing && canShare && bot && <AcpSelection key={bot.version} bot={bot} client={client} close={() => setSharing(false)}
+        send={scope => {outbox.send([], undefined, scope);setSharing(false);}} />}
       {workspaceOnce && <div className="bot-row bot-reply">
         <span className="bot-cut" title={workspaceOnce}>{copy('仅本次只读','Read only for this request')} · {workspaceOnce}</span>
         <button className="btn ghost icon-only sm" aria-label={copy('移除临时工作区','Remove temporary workspace')}
@@ -295,7 +306,7 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); setMenu(false); send(); }
           }} />
         <button className="btn primary icon-only" title={label} aria-label={label}
-          disabled={!draft.text.trim() || !!privateMention || scopeConflict || reselect} onClick={() => { setMenu(false); send(); }}><ArrowUp size={17} /></button>
+          disabled={!draft.text.trim() || !!privateMention || scopeConflict || reselect || outbox.requiresAcp} onClick={() => { setMenu(false); send(); }}><ArrowUp size={17} /></button>
       </div>
     </div>}
     </div>

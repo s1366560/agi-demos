@@ -73,6 +73,7 @@ fn tenant_matches(item_tenant: &Option<String>, active_tenant: Option<&str>) -> 
 #[derive(Default)]
 pub(crate) struct SessionInbox {
     inner: StdMutex<InboxInner>,
+    pub live: super::live_input::Mailbox,
 }
 
 impl SessionInbox {
@@ -590,6 +591,7 @@ impl ActiveTurnGuard {
 
     fn clear_state(&self) {
         self.slot.set_turn_running(false);
+        self.slot.inbox.live.close();
         self.slot.active_turn.store(false, Ordering::SeqCst);
         self.slot
             .active_tenant_scoped

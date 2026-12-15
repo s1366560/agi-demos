@@ -129,6 +129,11 @@ class Model(http.server.BaseHTTPRequestHandler):
                 phase = "observe" if context.get("observe") else context["review"]
                 self.server.calls.append((context["request"], phase))
                 result = getattr(self.server, "decide", decide)(context)
+                # These scripted conversations exercise individual operations.
+                # The workspace catalog also offers a full repository review.
+                schema = body["tools"][names.index(name)]["function"]["parameters"]
+                if "work_scope" in schema.get("required", []):
+                    result = {"work_scope": "other", **result}
             call = {
                 "index": 0, "id": "call-" + secrets.token_hex(4), "type": "function",
                 "function": {"name": name, "arguments": json.dumps(result)},
@@ -225,6 +230,24 @@ def desktop_host(host, workspace, *, provider_env=None, acp_targets=None):
                 child.kill()
 
 
+def exercise_sync(c, peer, intro):
+    """The opt-in page can omit an unchanged catalog without breaking v1 polling."""
+    snapshot = c.api("snapshot")
+    cursor = snapshot["revision"]
+    assert c.api("status")["revision"] == cursor
+    legacy = c.api(f"events?after={cursor}")
+    assert legacy["bots"] == snapshot["bots"] and "has_more" not in legacy
+    idle = c.api(f"events?after={cursor}&page=1&wait_ms=25")
+    assert idle["revision"] == cursor and idle["has_more"] is False
+    assert not any(idle[field] for field in ("bots", "rooms", "tasks", "messages"))
+    first = c.api("events?after=0&page=1")
+    assert first["revision"] == cursor and first["has_more"] is False
+    assert any(t["task_id"] == intro["task_id"] for t in first["tasks"])
+    runs = c.api(f"history?kind=tasks&conversation_id={peer}")
+    assert runs and all(r["task"]["conversation_id"] == peer for r in runs)
+    assert any(r["task"]["task_id"] == intro["task_id"] for r in runs)
+
+
 def exercise(c, model, workspace, hold):
     targets = c.api("capabilities")["targets"]
     assert {"agent:default", "acp:fixture", "acp:host"}.issubset(targets)
@@ -249,6 +272,7 @@ def exercise(c, model, workspace, hold):
                          "timeout_seconds": hold + 45, "concurrency": 4})
     c.bot = "bot:" + bot["id"]
 
+    exercise_sync(c, peer, intro)
     background = c.send(f"hold {hold}")
     c.wait(background, "acp:fixture", "running", progress="working")
     status = c.send("progress")
@@ -321,6 +345,10 @@ def exercise_remount(c, workspace):
     c.bot = "bot:" + bot["id"]
     root = c.send("write fixture")
     before = c.wait(root, c.bot, "waiting_approval")
+    approval = before["approval"]
+    assert approval["target"] == c.bot and approval["kind"] == "tool"
+    assert approval["workspace"] == "limited" and approval["tool"] == "write"
+    assert json.loads(approval["arguments"])["path"] == "approval.txt"
     assert not (folder / "approval.txt").exists()
     c.api("plugins/agistack.bot/toggle", {"enabled": False, "cascade": True})
     try:
@@ -334,6 +362,7 @@ def exercise_remount(c, workspace):
     assert root == c.send("write fixture")
     after = c.wait(root, c.bot, "waiting_approval")
     assert after["approval_id"] == before["approval_id"]
+    assert after["approval"] == approval
     assert not (folder / "approval.txt").exists()
     c.api("control", {"task_id": root, "action": "approve", "approval_id": after["approval_id"]})
     assert c.wait(root, c.bot, "completed")["result"] == "received tool output"

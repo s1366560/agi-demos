@@ -186,6 +186,25 @@ fn single_review_reports_an_actual_receipt_once_before_acceptance() {
 }
 
 #[test]
+fn observer_can_forward_the_exact_requirement_it_was_shown() {
+    let (mut a, root, child) = delegate("agent:peer");
+    let mut parent = a.jobs.remove(&root).unwrap();
+    parent.context.guarded = true;
+    let correction = "更正：C 组成功数改为 32，总数仍为 80。";
+    a.append(&mut parent, correction).unwrap();
+    assert_eq!(parent.phase, Phase::Observe);
+    let (requirements, _, _) = parent.context_inputs();
+    let latest = requirements.last().unwrap();
+    assert_eq!(latest["source"], "user");
+    assert_eq!(latest["revision"], parent.context.revision);
+    let steer = |text: &str| json!({"action":"steer","task_id":child,"text":text});
+    assert!(a.observe(&mut parent, &steer("C 组改为 32/80")).is_err());
+    a.observe(&mut parent, &steer(latest["text"].as_str().unwrap()))
+        .unwrap();
+    assert_eq!(a.jobs[&child].followups, vec![correction]);
+}
+
+#[test]
 fn superseded_supplement_is_not_forwarded_or_enqueued_twice() {
     let (mut a, root, child) = delegate("agent:peer");
     let mut parent = a.jobs.remove(&root).unwrap();
@@ -222,7 +241,12 @@ fn changed_requirements_invalidate_an_undispatched_write_proposal() {
     .unwrap();
     assert_eq!(j.task.state, BotState::WaitingApproval);
     assert!(j.task.approval_id.is_some());
+    let details = j.task.approval.as_ref().unwrap();
+    assert_eq!(details.kind, BotApprovalKind::Tool);
+    assert_eq!(details.tool.as_deref(), Some("write"));
+    assert_eq!(details.target, j.task.target);
     a.append(&mut j, "new wording").unwrap();
+    assert!(j.task.approval.is_none());
     assert_eq!(j.phase, Phase::Decide);
     assert!(j.task.approval_id.is_none());
     assert!(j.task.approval_text.is_empty());

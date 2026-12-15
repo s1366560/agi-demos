@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Check, Copy, Download, WrapText, X } from 'lucide-react';
 
 import { PLUGIN_IDS, pluginRouteUrl } from '@/services/httpBase';
+import { extractMath } from './MarkdownMath';
 
 export interface MarkdownBodyProps {
   text: string;
@@ -66,7 +67,7 @@ function parseListItem(rawLine: string): ListItemNode {
 }
 
 function parseBlocks(src: string): BlockNode[] {
-  const lines = src.replace(/\r\n/g, '\n').split('\n');
+  const lines = src.split('\n');
   const blocks: BlockNode[] = [];
   let i = 0;
 
@@ -192,6 +193,7 @@ function looksLikeWorkspacePath(token: string): boolean {
 
 function renderInline(
   text: string,
+  renderMath: (value: string) => React.ReactNode,
   onOpenImage?: (src: string, alt: string) => void,
   onOpenFile?: (path: string, line?: number) => void,
 ): React.ReactNode[] {
@@ -212,7 +214,7 @@ function renderInline(
     }
 
     if (match.index > lastIndex) {
-      out.push(text.slice(lastIndex, match.index));
+      out.push(renderMath(text.slice(lastIndex, match.index)));
     }
 
     if (onOpenImage && match[2]) {
@@ -275,11 +277,11 @@ function renderInline(
         );
       }
     } else if (match[6]) {
-      out.push(<strong key={`b-${key++}`}>{match[6]}</strong>);
+      out.push(<strong key={`b-${key++}`}>{renderMath(match[6])}</strong>);
     } else if (match[7]) {
-      out.push(<del key={`del-${key++}`}>{match[7]}</del>);
+      out.push(<del key={`del-${key++}`}>{renderMath(match[7])}</del>);
     } else if (match[8] || match[9]) {
-      out.push(<em key={`em-${key++}`}>{match[8] ?? match[9]}</em>);
+      out.push(<em key={`em-${key++}`}>{renderMath(match[8] ?? match[9])}</em>);
     } else if (match[10] && match[11] && isSafeHref(match[11])) {
       out.push(
         <a
@@ -300,7 +302,7 @@ function renderInline(
   }
 
   if (lastIndex < text.length) {
-    out.push(text.slice(lastIndex));
+    out.push(renderMath(text.slice(lastIndex)));
   }
   return out;
 }
@@ -390,7 +392,10 @@ export function MarkdownBody({
   onOpenFile,
 }: MarkdownBodyProps): React.JSX.Element {
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
-  const blocks = useMemo(() => parseBlocks(text), [text]);
+  const { blocks, renderMath, original } = useMemo(() => {
+    const { markdown, render, original } = extractMath(text.replace(/\r\n/g, '\n'));
+    return { blocks: parseBlocks(markdown), renderMath: render, original };
+  }, [text]);
   const isCompact = variant === 'compact';
 
   if (blocks.length === 0) {
@@ -399,7 +404,7 @@ export function MarkdownBody({
 
   const openImage = (src: string, alt: string): void => setLightbox({ src, alt });
   const renderLine = (line: string): React.ReactNode[] =>
-    renderInline(line, allowImages ? openImage : undefined, onOpenFile);
+    renderInline(line, renderMath, allowImages ? openImage : undefined, onOpenFile);
 
   return (
     <div className={`message-body md-body ${isCompact ? 'compact' : ''}`}>
@@ -444,7 +449,7 @@ export function MarkdownBody({
                         checked={item.checked}
                         readOnly
                         tabIndex={-1}
-                        aria-label={item.text}
+                        aria-label={original(item.text)}
                       />
                       <span className={item.checked ? 'md-task-done' : undefined}>
                         {renderLine(item.text)}

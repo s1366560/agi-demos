@@ -6,6 +6,12 @@ use agistack_runtime::journal::{
     DueCursor, JournalBatch, JournalEntry, JournalQuery, ScopedJournal,
 };
 
+#[path = "unread.rs"]
+mod unread;
+#[path = "wakeups.rs"]
+mod wakeups;
+pub(super) use unread::Unread;
+
 pub(super) struct Entry {
     pub category: &'static str,
     pub seq: i64,
@@ -124,15 +130,23 @@ impl Account {
 }
 
 #[derive(Clone)]
-pub struct Store(ScopedJournal);
+pub struct Store(ScopedJournal, wakeups::Wakeups);
 
 fn sql<E>(_error: E) -> String {
     tracing::warn!(code = "STORAGE_UNAVAILABLE", "Bot storage failure");
     "storage unavailable".into()
 }
 impl Store {
+    pub(super) fn shared_scheduling(&self) -> bool {
+        self.0.shared_scheduling()
+    }
+
     pub fn new(journal: ScopedJournal) -> Self {
-        Self(journal)
+        Self(journal, wakeups::Wakeups::default())
+    }
+
+    pub(super) fn with_journal(&self, store: Self) -> Self {
+        Self(store.0, self.1.clone())
     }
 
     pub(crate) async fn due(
@@ -150,7 +164,7 @@ impl Store {
                             tenant: k.tenant,
                             user: k.user,
                         },
-                        Self(j),
+                        Self(j, self.1.clone()),
                     )
                 })
                 .collect(),
@@ -161,13 +175,19 @@ impl Store {
     async fn load(&self, key: &Owner) -> Result<(i64, Account)> {
         let row = self.0.load(&key.tenant, &key.user).await.map_err(sql)?;
         match row {
-            None => Ok((0, Account::default())),
+            None => Ok((
+                0,
+                Account {
+                    unread: Some(Unread::default()),
+                    ..Default::default()
+                },
+            )),
             Some((rev, body)) => Ok((rev, serde_json::from_str(&body).map_err(sql)?)),
         }
     }
     pub(crate) async fn read(&self, key: &Owner) -> Result<Account> {
         let (_, a) = self.load(key).await?;
-        if a.journal_seq == 0 && !a.events.is_empty() {
+        if (a.journal_seq == 0 && !a.events.is_empty()) || a.unread.is_none() {
             self.update(key, |_| Ok(())).await?;
             return Ok(self.load(key).await?.1);
         }
@@ -247,36 +267,6 @@ impl Store {
         }
         Ok(())
     }
-    pub(super) async fn unread(&self, key: &Owner, a: &Account) -> Result<u32> {
-        let mut after = 0;
-        let mut count = 0u32;
-        loop {
-            let query = JournalQuery {
-                category: "notice".into(),
-                after,
-                through: a.seq,
-                limit: 256,
-                ..Default::default()
-            };
-            let rows = self
-                .0
-                .page(&key.tenant, &key.user, query)
-                .await
-                .map_err(sql)?;
-            let full = rows.len() == 256;
-            for e in rows {
-                after = e.seq;
-                if e.seq > a.read.get(&e.channel).copied().unwrap_or_default()
-                    && a.bots.get(&e.body).is_none_or(|b| b.muted != Some(true))
-                {
-                    count = count.saturating_add(1);
-                }
-            }
-            if !full {
-                return Ok(count);
-            }
-        }
-    }
     pub(crate) async fn update<T>(
         &self,
         key: &Owner,
@@ -334,6 +324,25 @@ impl Store {
                 .filter(|(k, v)| previous_read.get(*k) != Some(*v))
                 .map(|(k, v)| (k.clone(), *v))
                 .collect();
+            let mut unread = if let Some(mut index) = a.unread.take() {
+                for (channel, through) in &seen {
+                    let after = previous_read.get(channel).copied().unwrap_or_default();
+                    index.advance(self, key, channel, after, *through).await?;
+                }
+                index
+            } else {
+                // Rebuild already observes this mutation's read cursors.
+                Unread::rebuild(self, key, &a).await?
+            };
+            let entries = a.collect_entries()?;
+            for entry in &entries {
+                if entry.category == "notice"
+                    && entry.seq > a.read.get(&entry.channel).copied().unwrap_or_default()
+                {
+                    unread.add(&entry.channel, &entry.body, entry.seq);
+                }
+            }
+            a.unread = Some(unread);
             let batch = JournalBatch {
                 expected_revision: rev,
                 expires_at,
@@ -342,8 +351,7 @@ impl Store {
                     .map(|(channel, seq)| ("notice".into(), channel, seq))
                     .collect(),
                 due: a.next_due(),
-                append: a
-                    .collect_entries()?
+                append: entries
                     .into_iter()
                     .map(|e| JournalEntry {
                         category: e.category.into(),
@@ -361,6 +369,9 @@ impl Store {
                 .await
                 .map_err(sql)?
             {
+                if a.seq >= before {
+                    self.1.publish(key);
+                }
                 return Ok(result);
             }
             if expires_at.is_some_and(|expiry| expiry <= crate::now()) {
@@ -382,3 +393,7 @@ pub(crate) mod postgres;
 #[cfg(test)]
 #[path = "../tests/common/sqlite.rs"]
 pub(crate) mod sqlite;
+
+#[cfg(test)]
+#[path = "sync_tests.rs"]
+mod sync_tests;

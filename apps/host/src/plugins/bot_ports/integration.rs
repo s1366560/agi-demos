@@ -1,5 +1,6 @@
 //! Exercise the provider handlers through the actual zero-privilege kernel.
 //! There is deliberately no Agent runtime mounted in this fixture.
+mod acp;
 use super::*;
 use agistack_core::SandboxMode;
 use agistack_runtime::{HostKernel, PluginRuntimeKind, ZeroPrivilegePlugin};
@@ -24,6 +25,7 @@ impl ZeroPrivilegePlugin for Caller {
             PluginRuntimeKind::NativeModule,
         );
         manifest.permissions.required = [
+            "bot.acp.v1",
             "tools.catalog",
             "tools.pipeline",
             ROOT,

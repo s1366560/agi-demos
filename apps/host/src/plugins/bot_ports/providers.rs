@@ -155,7 +155,18 @@ pub(in crate::plugins) fn register_workspace(
                 }
                 if snapshot && env.payload.get("directory").is_none() {
                     let root = PathBuf::from(text(&result, "root")?);
-                    result["files"] = super::changes::snapshot(&root).await?;
+                    result["files"] = if let Some(paths) = env.payload.get("selected") {
+                        result["selected_files_v1"] = json!(true);
+                        super::selection::collect(
+                            &root,
+                            paths,
+                            env.payload["changes"] == true,
+                            env.payload["metadata_only"] == true,
+                        )
+                        .await?
+                    } else {
+                        super::changes::snapshot(&root).await?
+                    };
                 }
                 authorize(&h, &env, FILE_GRANT)?;
                 Ok(result)

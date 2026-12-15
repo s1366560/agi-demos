@@ -133,6 +133,13 @@ impl Job {
                 evidence.push(json!({"source":"legacy_untrusted","text":text}));
                 continue;
             };
+            // Observers copy excerpts verbatim. Show the same user text the
+            // forwarding check sees, without the journal's internal prefix.
+            let text = if self.phase == Phase::Observe {
+                source.user_text(text).unwrap_or(text)
+            } else {
+                text
+            };
             let mut item = json!({"source":source.kind,"reference":source.reference,"revision":source.revision,"text":text});
             match source.kind {
                 Kind::User | Kind::Coordinator => requirements.push(item),
@@ -660,11 +667,14 @@ impl Source {
     pub(super) fn peer_or_status(&self) -> bool {
         matches!(self.kind, Kind::Peer | Kind::Status)
     }
+    fn user_text<'a>(&self, row: &'a str) -> Option<&'a str> {
+        if self.kind != Kind::User {
+            return None;
+        }
+        row.strip_prefix("Additional instructions: ")
+    }
     pub(super) fn user_excerpt(&self, row: &str, text: &str) -> bool {
-        self.kind == Kind::User
-            && row
-                .strip_prefix("Additional instructions: ")
-                .is_some_and(|raw| raw.contains(text))
+        self.user_text(row).is_some_and(|raw| raw.contains(text))
     }
 }
 

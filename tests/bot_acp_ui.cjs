@@ -25,7 +25,11 @@ const peer = fs.readFileSync(path.join(__dirname,'bot_acp_fixture.py'),'utf8')
         assert os.getuid() == 65532 and os.getcwd() == "/workspace"
         routed = len(pathlib.Path("/proc/net/route").read_text().splitlines()) > 1
         assert routed == (${testBridge ? 'True' : 'False'} and request == "conflict")
-        assert os.listdir(".") == ["document"]
+        if request.startswith("selected"):
+            assert sorted(os.listdir(".")) == ["document", "source.rs"]
+            assert pathlib.Path("source.rs").read_text() == "selected source"
+        else:
+            assert os.listdir(".") == ["document"]
         assert pathlib.Path("document").read_text() == "original"
         pathlib.Path("document").write_text("updated")
         pathlib.Path("new").write_text("new file")
@@ -182,6 +186,47 @@ async function exercise(page,kind,port,folder,electron) {
     await shot('inspector-'+scenario);
     console.log(kind,scenario,'Docker isolation, per-file approval despite automatic writes, library and inspector verified.');
   }
+
+  // Exercise a restricted request after two ordinary directory grants. No
+  // file or write permission may carry over from the earlier requests.
+  if (testBridge) {
+    await click(app,'Connections');
+    await network.uncheck();
+    await click(dialog,'Save');
+    await dialog.waitFor({state:'hidden'});
+  }
+  fs.unlinkSync(added);
+  fs.writeFileSync(document,'original');
+  fs.writeFileSync(path.join(folder,'source.rs'),'selected source');
+  for (let i=0;i<255;i++) fs.writeFileSync(path.join(folder,'private-'+i),'unselected');
+  await app.locator('.bot-composer textarea').fill('selected files');
+  await click(app,'Choose files for ACP');
+  await dialog.getByLabel('Find a file or enter a relative path').fill('document');
+  await click(dialog,'Add path');
+  await dialog.getByLabel('Allow edits to document').check();
+  await dialog.getByRole('checkbox',{name:'source.rs',exact:true}).check();
+  await dialog.getByLabel(/New paths/).fill('new');
+  await click(dialog,'Preview sharing · 3');
+  await dialog.getByText(/No network/).waitFor();
+  assert(!(await dialog.innerText()).includes('private-'));
+  const sent = page.waitForResponse(r => r.url().endsWith('/agistack.bot/acp/messages'));
+  await shot('selection');
+  await click(dialog,'Confirm and send');
+  const response = await sent;
+  assert.equal(response.status(),202);
+  const {task_id} = await response.json();
+  const card = transcript.locator('.bot-alert');
+  await click(card.filter({hasText:'Edit document'}),'Approve once');
+  assert.equal(fs.readFileSync(document,'utf8'),'original');
+  await click(card.filter({hasText:'document'}).filter({hasText:'Write file'}),'Approve once');
+  await click(card.filter({hasText:'new'}).filter({hasText:'Write file'}),'Deny');
+  await card.getByText('Write file',{exact:false}).waitFor({state:'hidden'});
+  const peer = await waitForTask(page,api,t => t.parent_task_id === task_id && t.target === grant.target && t.state === 'failed');
+  assert.deepEqual(peer.changes.map(c => c.status),['applied','rejected']);
+  assert.equal(fs.readFileSync(document,'utf8'),'updated');
+  assert(!fs.existsSync(path.join(folder,'new')));
+  assert.equal(fs.readFileSync(path.join(folder,'private-1'),'utf8'),'unselected');
+  console.log(kind,'Docker received exactly 2 of 257 files. One change applied, creation denied.');
 }
 
 async function stop(child) {

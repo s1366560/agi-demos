@@ -6,6 +6,20 @@ import { task, message } from './fixtures';
 import type { BotSnapshot } from '@/generated/BotSnapshot';
 
 describe('Bot snapshot reconciliation', () => {
+  it('reconciles every accepted task when results and terminal summaries span pages', () => {
+    const tasks = Array.from({length:97}, (_,i)=>task({task_id:String(i)}));
+    const base: BotSnapshot = {revision:292, bots:[], rooms:[], tasks, messages:[]};
+    const page = (from:number, to:number, revision:number): BotSnapshot => ({
+      ...base, revision,
+      tasks: tasks.slice(from,to).map(t=>({...t,state:'completed'})),
+      messages: tasks.slice(from,to).map(t=>({...message,task_id:t.task_id,message_id:t.task_id})),
+    });
+    const first = page(0,31,387);
+    const done = combine(combine(base,first),page(31,97,583));
+    expect(done.tasks.filter(t=>t.state==='completed')).toHaveLength(97);
+    expect(done.messages).toHaveLength(97);
+    expect(combine(done,first)).toBe(done);
+  });
   it('shows an actionable memory quota error without echoing the body', () => {
     const error = errorText({ status: 400, failure: {code:'MEMORY_FULL'}, bodyText:'secret' });
     expect(error).toContain('Memory is full');

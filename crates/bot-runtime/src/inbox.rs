@@ -270,6 +270,7 @@ impl Runtime {
                         m.text.clone(),
                     )
                 };
+                job.restrict_acp(&m)?;
                 a.authorize_memory(&mut job, &m)?;
                 job.apply_once(once.as_ref().map_err(Clone::clone)?.as_ref())?;
                 if !followup {

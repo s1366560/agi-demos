@@ -30,10 +30,14 @@ dto!(BotMaterial {
     #[ts(type="number")] pub created_at:i64,
     #[ts(type="number")] pub seq:i64,
 });
+mod acp;
+pub use acp::*;
 mod routines;
 pub use routines::*;
 mod memory;
 pub use memory::*;
+mod steer;
+pub use steer::*;
 
 dto!(BotEndpoint {
     #[ts(optional)] pub available: Option<bool>,
@@ -139,7 +143,46 @@ dto!(BotReviewObligation {
     pub review_id:String, pub target:String, pub objective:String,
 });
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub enum BotApprovalKind {
+    Tool,
+    File,
+    Question,
+    Peer,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+dto!(BotApproval {
+    pub kind: BotApprovalKind, pub target: String,
+    #[ts(optional)] pub tool: Option<String>,
+    #[ts(optional)] pub workspace: Option<String>,
+    #[ts(optional)] pub network: Option<bool>,
+    #[ts(optional)] pub arguments: Option<String>,
+});
+
+/// Resource the active phase is waiting for, independent of model-authored progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../../apps/web/src/generated/")]
+pub enum BotActivity {
+    Tool,
+    Peer,
+    Model,
+}
+
 dto!(BotTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub activity: Option<BotActivity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub approval: Option<BotApproval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub progress_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub steer_receipts: Option<Vec<BotSteerReceipt>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)] pub once_workspace: Option<bool>,
     #[ts(optional)] pub control_action: Option<String>,
@@ -201,6 +244,8 @@ pub enum BotKind {
 }
 
 dto!(BotPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub progress_code: Option<String>,
     pub text: String, pub objective: String, pub deliverables: Vec<String>,
 });
 
@@ -241,6 +286,8 @@ impl BotEnvelope {
 
 dto!(BotMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub acp_selection: Option<BotAcpSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)] pub workspace_once: Option<String>,
     pub message_id: String, pub conversation_id: String, pub text: String,
     #[ts(optional)] pub reply_to: Option<String>,
@@ -269,6 +316,8 @@ dto!(BotControl {
 });
 
 dto!(BotSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub has_more: Option<bool>,
     #[ts(type="number")] pub revision: i64, pub bots: Vec<BotDefinition>,
     pub rooms: Vec<BotRoom>, pub tasks: Vec<BotTask>, pub messages: Vec<BotEnvelope>,
 });
@@ -293,3 +342,35 @@ dto!(BotCapabilities {
     #[ts(optional)] pub models: Option<Vec<BotModelOption>>,
     pub tools: Vec<String>, pub targets: Vec<String>, pub root: String,
 });
+
+#[cfg(test)]
+mod selected_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn future_decision_types_remain_readable_without_granting_authority() {
+        let task: BotTask = serde_json::from_value(json!({
+            "approval": {"kind":"future_tool","target":"peer"},
+            "steer_receipts":[{"steer_id":"one","status":"future_state"}]
+        }))
+        .unwrap();
+        assert_eq!(task.approval.unwrap().kind, BotApprovalKind::Unknown);
+        assert_eq!(
+            task.steer_receipts.unwrap()[0].status,
+            BotSteerStatus::Unknown
+        );
+    }
+
+    #[test]
+    fn acp_selection_is_in_message_identity_only_when_present() {
+        let value = json!({
+            "bot_version":1,"binding":"a","workspace":"changes","allow_network":false,
+            "request":{"bot_id":"x","target":"acp:review","paths":["a"],"editable":["a"],"create":["b"]},
+            "files":[{"path":"a","size":1,"version":"v1"}]
+        });
+        let msg: BotMessage = serde_json::from_value(json!({"acp_selection":value})).unwrap();
+        assert_eq!(json!(msg)["acp_selection"], value);
+        assert!(json!(BotMessage::default()).get("acp_selection").is_none());
+    }
+}

@@ -84,42 +84,6 @@ fn acp_delegation_obeys_the_authorized_endpoint_timeout() {
 }
 
 #[tokio::test]
-async fn cache_keeps_running_jobs_and_reclaims_finished_replies() {
-    let mut jobs = Jobs::default();
-    let (stop, mut rx) = watch::channel(false);
-    let (progress, _) = watch::channel(update("running", ""));
-    let (controls, _) = mpsc::channel(1);
-    let expires = Arc::new(OnceLock::new());
-    let finished = expires.clone();
-    let handle = tokio::spawn(async move {
-        rx.changed().await.unwrap();
-        finished
-            .set(Instant::now() + Duration::from_secs(300))
-            .unwrap();
-    });
-    jobs.entries.insert(
-        "job".into(),
-        Job {
-            digest: String::new(),
-            progress,
-            controls,
-            stop,
-            handle,
-            expires,
-        },
-    );
-    jobs.prune(Instant::now() + Duration::from_secs(3600));
-    let job = jobs.entries.get_mut("job").unwrap();
-    job.stop.send_replace(true);
-    (&mut job.handle).await.unwrap();
-    let expiry = *job.expires.get().unwrap();
-    jobs.prune(expiry - Duration::from_secs(1));
-    assert!(jobs.entries.contains_key("job"));
-    jobs.prune(expiry);
-    assert!(jobs.entries.is_empty());
-}
-
-#[tokio::test]
 async fn internal_delegation_can_be_cancelled_without_a_deadline_or_by_explicit_timeout() {
     for explicit in [false, true] {
         let k = HostKernel::new("test");
@@ -209,6 +173,25 @@ async fn independent_bridges_guard_source_principal_and_unload() {
     k.dispose().await;
 }
 
+#[test]
+fn legacy_clients_cannot_misread_permission_titles_as_questions() {
+    for title in [
+        "ask_user",
+        "  ask_user  \r\nAllow access?",
+        "\u{feff}ask_user\nOK?",
+    ] {
+        let card = approval("id", title, false);
+        assert_eq!(card["approval_kind"], "peer");
+        assert!(card["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Permission request\n"));
+    }
+    let question = approval("id", "ask_user\nWhere?", true);
+    assert_eq!(question["approval_kind"], "question");
+    assert_eq!(question["text"], "ask_user\nWhere?");
+}
+
 #[tokio::test]
 async fn internal_command_waits_for_approval_without_replaying() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -253,11 +236,15 @@ async fn internal_command_waits_for_approval_without_replaying() {
         "running"
     );
     let waiting = poll(&k, AGENT, target, "waiting_approval").await;
+    assert_eq!(waiting["approval_kind"], "peer");
     let mut approve = request(AGENT, "approve", target);
     approve.payload["approved"] = json!(true);
     approve.payload["approval_id"] = json!("stale");
     assert!(k.events().request(approve.clone()).await.is_err());
     approve.payload["approval_id"] = waiting["approval_id"].clone();
+    let mut mistaken = approve.clone();
+    mistaken.payload["answer"] = json!("A reply is not permission");
+    assert!(k.events().request(mistaken).await.is_err());
     k.events().request(approve).await.unwrap();
     assert_eq!(poll(&k, AGENT, target, "completed").await["text"], "done");
     assert_eq!(
@@ -289,11 +276,20 @@ async fn real_stdio_child_streams_and_waits_for_explicit_permission() {
         k.events().request(request(ACP, "list", "")).await.unwrap()["targets"],
         json!([target])
     );
+    // File preparation may be overtaken by cancellation. A late launch with
+    // that key must not create a peer, or block the next unrelated request.
+    for action in ["cancel", "start", "poll"] {
+        let mut early = request(ACP, action, target);
+        early.payload["task_id"] = json!("cancel-before-discovery");
+        let result = k.events().request(early).await.unwrap();
+        assert_eq!(result["status"], "unknown");
+    }
     k.events()
         .request(request(ACP, "start", target))
         .await
         .unwrap();
     let pending = poll(&k, ACP, target, "waiting_approval").await;
+    assert_eq!(pending["approval_kind"], "peer");
     assert_eq!(pending["text"], "Edit document");
     let mut approve = request(ACP, "approve", target);
     approve.payload["approval_id"] = pending["approval_id"].clone();

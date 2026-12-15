@@ -1,0 +1,142 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+
+import { createPluginUiSdk } from '@/host/PluginUiSdk';
+import { combine, draftBot, useBotClient } from './client';
+import { message, task } from './fixtures';
+import { useTimeline } from './timeline';
+
+import type { BotSnapshot } from '@/generated/BotSnapshot';
+
+const snapshot: BotSnapshot = {
+  revision: 1, bots: [{...draftBot(), id:'host'}], rooms: [], messages: [], tasks: [],
+};
+
+function clientWith(load: (path: string) => Promise<BotSnapshot>) {
+  const sdk = createPluginUiSdk('agistack.bot', { getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn() });
+  const fetch = vi.spyOn(sdk.routes, 'fetch').mockImplementation(load);
+  const result = renderHook(() => useBotClient(sdk));
+  return {...result, fetch};
+}
+
+describe('scoped Bot synchronization', () => {
+  it('drains negotiated pages, keeps configuration on idle responses and releases the synchronization hint only at the tail', async () => {
+    let finish!: (response: BotSnapshot) => void;
+    const tail = new Promise<BotSnapshot>(resolve => { finish = resolve; });
+    const client = clientWith(async path => {
+      if (path === '/snapshot') return snapshot;
+      const query = new URL(path, 'http://local').searchParams;
+      const after = Number(query.get('after'));
+      if (after === 1) return {...snapshot, revision:2, has_more:true, messages:[message]};
+      if (after === 2) return tail;
+      return {...snapshot, bots:[], revision:3, has_more:false};
+    });
+    await waitFor(() => expect(client.result.current.data).toEqual(snapshot));
+    await act(async () => { void client.result.current.refresh(); });
+    expect(client.fetch.mock.calls[1][0]).toContain('page=1');
+    expect(client.fetch.mock.calls[2][0]).toContain('after=2');
+    expect(client.result.current.syncing).toBe(true);
+    await act(async () => finish({...snapshot, revision:3, has_more:false, tasks:[task({state:'completed'})]}));
+    expect(client.result.current.syncing).toBe(false);
+    await act(async () => client.result.current.refresh());
+    expect(client.result.current.data?.bots).toEqual(snapshot.bots);
+    expect(client.result.current.data?.messages).toEqual([message]);
+    expect(client.result.current.data?.tasks[0].state).toBe('completed');
+    client.unmount();
+  });
+
+  it('yields between four-page batches and polls only after the final cursor', async () => {
+    const client = clientWith(async path => {
+      if (path === '/snapshot') return snapshot;
+      const after = Number(new URL(path,'http://local').searchParams.get('after'));
+      return {...snapshot,revision:after + 1,has_more:after<6};
+    });
+    await waitFor(() => expect(client.result.current.data).toEqual(snapshot));
+    vi.useFakeTimers();
+    try {
+      await act(async () => client.result.current.refresh());
+      expect(client.result.current.data?.revision).toBe(5);
+      expect(client.result.current.syncing).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(client.result.current.data?.revision).toBe(7);
+      expect(client.result.current.syncing).toBe(false);
+      expect(client.fetch.mock.calls[5][0]).toContain('wait_ms=0');
+      await act(async () => vi.advanceTimersByTimeAsync(150));
+      expect(client.fetch.mock.calls[7][0]).toContain('wait_ms=5000');
+    } finally {
+      client.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops a late page after permission loss even if the transport ignored abort', async () => {
+    let finish!: (response: BotSnapshot) => void;
+    let calls=0;
+    const client = clientWith(async path => {
+      if (path === '/snapshot') return snapshot;
+      if (++calls === 1) return new Promise<BotSnapshot>(resolve => { finish=resolve; });
+      throw Object.assign(new Error('Revoked'), {status:403});
+    });
+    await waitFor(() => expect(client.result.current.data).toEqual(snapshot));
+    await act(async () => { void client.result.current.refresh(); });
+    await act(async () => client.result.current.refresh());
+    await act(async () => finish({...snapshot, revision:8}));
+    expect(client.result.current.data).toBeNull();
+    expect(client.result.current.offline).toBe('permission');
+    client.unmount();
+  });
+
+  it('bounds completed work without losing active siblings or regressing a task revision', () => {
+    const base = {...snapshot, tasks:[
+      task({revision:9, state:'waiting_approval'}),
+      task({task_id:'review', parent_task_id:'task', revision:2, state:'completed'}),
+      task({task_id:'unknown', root_task_id:'unknown', state:'unknown'}),
+    ]};
+    const closed = Array.from({length:1000}, (_,i) => task({
+      task_id:String(i), root_task_id:String(i), revision:i+10, state:'completed',
+    }));
+    const messages = closed.map(({task_id},i) => ({...message,task_id,root_task_id:task_id,message_id:task_id,seq:i+10}));
+    const result = combine(base, {...snapshot,revision:1010,tasks:[...closed,task({revision:4})],messages});
+    expect(result.tasks.find(t => t.task_id==='task')?.state).toBe('waiting_approval');
+    expect(result.tasks.map(t => t.task_id)).toEqual(expect.arrayContaining(['review','unknown','999']));
+    expect(result.tasks.length).toBeLessThan(400);
+    expect(result.messages.length).toBeLessThanOrEqual(512);
+    expect(result.messages.at(-1)?.message_id).toBe('999');
+  });
+});
+
+it('bounds ordinary history pages and can reload the tail after reading older messages', async () => {
+  const pages=vi.fn(async (_query:string,before = 701) => Array.from({length:50},(_,i) => {
+    const seq=before-50+i;
+    return {...message,seq,message_id:String(seq)};
+  }));
+  const live = [{...message,seq:700,message_id:'700'}];
+  const view=renderHook(() => useTimeline(live,pages,'/history?conversation_id=bot%3Ahost'));
+  await waitFor(() => expect(view.result.current.more).toBe(true));
+  for (let i=0;i<11;i++) await act(async () => view.result.current.fetchOlder());
+  expect(view.result.current.messages[0].seq).toBe(101);
+  expect(view.result.current.messages.length).toBeLessThanOrEqual(300);
+  await act(async () => view.result.current.reloadLatest());
+  expect(view.result.current.messages.at(-1)?.seq).toBe(700);
+  expect(view.result.current.messages[0].seq).toBe(651);
+  view.unmount();
+});
+
+it('preserves a visible reader anchor across a long burst of updates', async () => {
+  const entries = (start:number, length:number) => Array.from({length},(_,i) => ({
+    ...message, seq:start+i, message_id:String(start+i),
+  }));
+  const page = vi.fn(async () => entries(1,50));
+  const view = renderHook((live) => useTimeline(live,page,'/history?conversation_id=bot%3Ahost'),
+    {initialProps:entries(1,50)});
+  await waitFor(() => expect(view.result.current.loading).toBe(false));
+  view.result.current.anchor.current = '13';
+  view.rerender(entries(501,400));
+  expect(view.result.current.archived).toBe(true);
+  expect(view.result.current.messages.some(row => row.message_id === '13')).toBe(true);
+  page.mockResolvedValueOnce(entries(851,50));
+  await act(async () => view.result.current.reloadLatest());
+  expect(view.result.current.archived).toBe(false);
+  expect(view.result.current.messages.at(-1)?.seq).toBe(900);
+  view.unmount();
+});

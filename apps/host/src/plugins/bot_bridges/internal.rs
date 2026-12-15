@@ -1,12 +1,12 @@
 //! No Agent imports. Only the public, owner-bound command/event protocol crosses here.
 use super::*;
 
-const PROVIDER: &str = "agistack.agent-runtime";
+pub(super) const PROVIDER: &str = "agistack.agent-runtime";
 const TARGETS: &str = "agent.command.targets";
 const OPEN: &str = "agent.command.open_private";
 const EVENTS: &str = "agent.session.events";
 const SEND: &str = "agent.command.send_message";
-const STEER: &str = "agent.command.steer";
+pub(super) const STEER: &str = "agent.command.steer_private";
 const APPROVE: &str = "agent.command.resolve_approval";
 const CANCEL: &str = "agent.command.cancel";
 pub(super) const TOPICS: [&str; 7] = [TARGETS, OPEN, EVENTS, SEND, STEER, APPROVE, CANCEL];
@@ -82,6 +82,31 @@ pub(super) async fn recover(host: &ScopedHostApi, p: &PrincipalContext, sid: &st
         Ok(snapshot) => replay(snapshot["events"].as_array().map_or(&[], Vec::as_slice)),
         Err(_) => update("unknown", "Agent history unavailable"),
     }
+}
+
+/// The harness has distinct typed question and permission records. A bare
+/// call ID (projection fallback) cannot authorize an operation.
+pub(super) fn question(kind: &Value, tool: &Value) -> Option<bool> {
+    match (kind.as_str()?, tool.as_str()?.trim()) {
+        ("ask_user", "ask_user") => Some(true),
+        ("tool_approval" | "approval", name) if !name.is_empty() && name != "ask_user" => {
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn unknown_approval_kinds_never_grant_permission() {
+    for kind in [Value::Null, json!("future_kind"), json!("ask_user")] {
+        assert_eq!(question(&kind, &json!("edit")), None);
+    }
+    assert_eq!(question(&json!("tool_approval"), &json!("ask_user")), None);
+    assert_eq!(question(&json!("ask_user"), &json!("ask_user")), Some(true));
+    assert_eq!(
+        question(&json!("approval"), &json!("workflow_approval_gate")),
+        Some(false)
+    );
 }
 
 pub(super) async fn drive(
@@ -177,26 +202,12 @@ async fn run_turn(
         .target
         .strip_prefix("agent:")
         .filter(|p| *p != "default");
-    let mut payload =
-        json!({"private":true,"session_id":sid,"message":req.message,"preset_id":preset});
+    let mut payload = json!({"private":true,"session_id":sid,"message":req.message,"preset_id":preset,
+            "run_id":req.run_id});
     let mut topic = SEND;
+    let mut reviewed = std::collections::BTreeSet::new();
     loop {
-        let operation = host.events_request_to(p, PROVIDER, topic, payload);
-        tokio::pin!(operation);
-        let reply = loop {
-            tokio::select! {
-                biased;
-                command = worker.commands.recv() => match command {
-                    Some(Control::Steer(message)) => {
-                        let r = host.events_request_to(p,PROVIDER,STEER,json!({"private":true,"session_id":sid,"message":message})).await;
-                        worker.progress.send_replace(update("running",if r.is_ok(){"Additional instructions sent"}else{"Agent could not accept instructions"}));
-                    }
-                    Some(Control::Approve{..}) => continue,
-                    None => return update("unknown","Adapter stopped"),
-                },
-                reply=&mut operation=>break reply,
-            }
-        };
+        let reply = host.events_request_to(p, PROVIDER, topic, payload).await;
         let Ok(reply) = reply else {
             return recover(host, p, sid).await;
         };
@@ -216,9 +227,18 @@ async fn run_turn(
             return update("unknown", "Agent approval unavailable");
         };
         let pending = &snapshot["pending_approvals"][0];
-        let Some(call_id) = pending["call_id"].as_str() else {
+        let Some(question) = question(&pending["kind"], &pending["tool_name"]) else {
+            return update("unknown", "Agent approval type unavailable");
+        };
+        let Some(call_id) = pending["call_id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+        else {
             return update("unknown", "Agent approval has expired");
         };
+        if !reviewed.insert(Sha256::digest(call_id)) {
+            return update("unknown", "Agent repeated a resolved approval");
+        }
         let id = Uuid::new_v4().to_string();
         let details = format!(
             "{}\n{}\n{}",
@@ -229,7 +249,9 @@ async fn run_turn(
         if details.len() > MAX_BYTES {
             return update("failed", "Approval details exceed limit");
         }
-        worker.progress.send_replace(approval(&id, &details));
+        worker
+            .progress
+            .send_replace(approval(&id, &details, question));
         let Some(Control::Approve {
             id: actual,
             approved,
@@ -241,7 +263,7 @@ async fn run_turn(
         if actual != id {
             return update("unknown", "Approval ID mismatch");
         }
-        let decision = approval_action(approved, pending["kind"] == "ask_user", &text);
+        let decision = approval_action(approved, question, &text);
         topic = APPROVE;
         payload = json!({"private":true,"session_id":sid,"call_id":call_id,"decision":decision,"text":text});
     }

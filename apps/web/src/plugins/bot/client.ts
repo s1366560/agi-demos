@@ -5,6 +5,8 @@ import { useRecoveryStore } from '@/host/useRecoveryStore';
 import { localeRuntime } from '@/i18n/localeRuntime';
 import type { HttpError } from '@/services/httpBase';
 import type { OperationReceipt } from '@/generated/OperationReceipt';
+import type { BotAcpPaths } from '@/generated/BotAcpPaths';
+import type { BotAcpSelection } from '@/generated/BotAcpSelection';
 import type { BotCapabilities } from '@/generated/BotCapabilities';
 import type { BotEnvelope } from '@/generated/BotEnvelope';
 import type { BotFolder } from '@/generated/BotFolder';
@@ -61,8 +63,36 @@ export function nameFor(target: string, bots: BotDefinition[]) {
 export function combine(current: BotSnapshot, change: BotSnapshot): BotSnapshot {
   if (change.revision <= current.revision) return current;
   const tasks = new Map(current.tasks.map((item) => [item.task_id, item]));
-  for (const item of change.tasks) tasks.set(item.task_id, item);
-  return { ...change, tasks: [...tasks.values()], messages: mergeMessages(current.messages, change.messages) };
+  for (const item of change.tasks) {
+    const previous = tasks.get(item.task_id);
+    if (previous?.revision != null && (item.revision == null || item.revision < previous.revision)) continue;
+    tasks.set(item.task_id, item);
+  }
+  const all = [...tasks.values()];
+  // Keep every member of open trees, including completed peers needed for
+  // review. Closed trees and ordinary events are recoverable by conversation.
+  const open = new Set(all.filter(t => isActive(t) || t.state === 'unknown').map(t => t.root_task_id));
+  const closed = all.filter(t => !open.has(t.root_task_id));
+  const recent = new Set(closed.sort((a,b) => (b.revision ?? 0) - (a.revision ?? 0))
+    .slice(0,256).map(t => t.task_id));
+  const kept = all.filter(t => open.has(t.root_task_id) || recent.has(t.task_id));
+  const messages = mergeMessages(current.messages, change.messages);
+  if (messages.length <= 512) return {...change, tasks:kept, messages};
+  // Only the latest outstanding action per task needs to survive eviction.
+  const pending = new Map<string, BotEnvelope>();
+  for (const event of messages) {
+    const state = tasks.get(event.task_id)?.state;
+    if ((state === 'waiting_input' && event.type === 'task.input_required') ||
+        (state === 'waiting_approval' && event.type === 'task.approval_required') ||
+        (state === 'unknown' && event.type === 'task.progress')) pending.set(event.task_id, event);
+  }
+  return {...change, tasks:kept, messages:messages.filter((event,i) =>
+    i >= messages.length - 512 || pending.get(event.task_id) === event)};
+}
+
+function executing(snapshot: BotSnapshot | null) {
+  return snapshot?.tasks.some(task => isActive(task) &&
+    !['waiting_approval','waiting_input','unknown'].includes(task.state));
 }
 
 function statusOf(e: unknown) {
@@ -106,33 +136,46 @@ export function useBotClient(sdk: PluginUiSdk) {
   const controller = useRef<AbortController | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const mounted = useRef(false);
-  const refresh = useCallback(async (reset = false) => {
+  const refresh = useCallback(async (reset = false, scheduled = false) => {
     if (!mounted.current) return;
     clearTimeout(timer.current);
     let retry = true;
     let retryAfter = 0;
-    const before = current.current;
+    let before = reset ? null : current.current;
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
-    const incremental = before && !reset;
+    let negotiated = false;
     const timeout = setTimeout(() => abort.abort('timeout'), 20000);
     try {
-      const next = await http.current.fetch<BotSnapshot>(
-        incremental ? '/events?after=' + before.revision : '/snapshot',
-        { signal: abort.signal, cache: 'no-store' },
-      );
-      if (abort.signal.aborted) return;
-      setOffline('');
-      if (failures.current) setReconnected(n => n + 1);
-      failures.current = 0;
-      if (incremental && next.revision === before.revision) return;
-      if (incremental && next.revision < before.revision) {
-        return void refresh(true);
+      // Yield to the renderer between batches, even on a loopback Host.
+      for (let page = 0; page < 4; page++) {
+        const wait = scheduled && page === 0 && !document.hidden && !before?.has_more
+          ? (executing(before) ? 1500 : 5000) : 0;
+        const next: BotSnapshot = await http.current.fetch<BotSnapshot>(
+          before ? '/events?after=' + before.revision + '&page=1&wait_ms=' + wait : '/snapshot',
+          { signal: abort.signal, cache: 'no-store' },
+        );
+        if (abort.signal.aborted) return;
+        negotiated = typeof next.has_more === 'boolean';
+        if (before && next.revision < before.revision) return void refresh(true);
+        if (before && next.revision === before.revision && next.has_more) throw new Error('Stalled cursor');
+        setOffline('');
+        if (failures.current) setReconnected(n => n + 1);
+        failures.current = 0;
+        if (before && next.revision === before.revision) {
+          // A compact idle reply carries no definitions. Retain the cache.
+          if (before.has_more) {
+            current.current = {...before, has_more:false};
+            setData(current.current);
+          }
+          return;
+        }
+        before = before ? combine(before, next) : next;
+        current.current = before;
+        setData(before);
+        if (!next.has_more) break;
       }
-      const merged = incremental ? combine(before, next) : next;
-      current.current = merged;
-      setData(merged);
     } catch (e) {
       if (abort.signal.aborted && abort.signal.reason !== 'timeout') return;
       const status = statusOf(e);
@@ -149,10 +192,10 @@ export function useBotClient(sdk: PluginUiSdk) {
     } finally {
       clearTimeout(timeout);
       if (retry && mounted.current && abort === controller.current) {
-        const moving = current.current?.tasks.some(isActive);
         const delay = failures.current ? 1000 * 2 ** (failures.current - 1) * (1 + Math.random() * 0.2)
-          : document.hidden ? 12000 : moving ? 800 : 3000;
-        timer.current = setTimeout(() => void refresh(), Math.max(delay, retryAfter));
+          : current.current?.has_more ? 0 : document.hidden ? 12000
+          : negotiated ? 150 : executing(current.current) ? 800 : 3000;
+        timer.current = setTimeout(() => void refresh(false,true), Math.max(delay, retryAfter));
       }
     }
   }, []);
@@ -176,7 +219,7 @@ export function useBotClient(sdk: PluginUiSdk) {
     if (!mounted.current) throw new DOMException('Workspace closed','AbortError');
     const result = await http.current.fetch<T>(path, {
       method: 'POST', body: JSON.stringify(payload),
-      signal: path === '/messages' || path === '/control' ? AbortSignal.timeout(20000) : undefined,
+      signal: path.endsWith('/messages') || path === '/control' ? AbortSignal.timeout(20000) : undefined,
     });
     if (!('action' in payload && payload.action === 'read')) void refresh(path.split('?')[0] === '/bots' || path === '/rooms');
     return result;
@@ -242,7 +285,7 @@ export function useBotClient(sdk: PluginUiSdk) {
     return http.current.fetch<BotEnvelope[]>(path, { signal, cache: 'no-store' });
   }, []);
   return {
-    page, data, offline, error, setError, refresh, control, operation, reconnected,
+    page, data, syncing:data?.has_more === true, offline, error, setError, refresh, control, operation, reconnected,
     memories: useCallback((bot: string, signal: AbortSignal) =>
       http.current.fetch<BotMemory[]>('/memories?bot_id=' + encodeURIComponent(bot), { signal, cache: 'no-store' }), []),
     controlMemory: (command: BotMemoryControl) => post<BotMemoryReceipt>('/memories/control', command),
@@ -265,7 +308,13 @@ export function useBotClient(sdk: PluginUiSdk) {
     saveBot: (bot: BotDefinition, confirmAuto = false) => post<BotDefinition>(
       confirmAuto ? '/bots?confirm_auto=true' : '/bots', { ...bot, token_budget:0, timeout_seconds:0 }),
     saveRoom: (room: BotRoom) => post<BotRoom>('/rooms', room),
-    send: (message: BotMessage) => post<BotReceipt>('/messages', message),
+    acpFiles: useCallback((bot: string, signal: AbortSignal) => http.current.fetch<string[]>(
+      '/acp/files?bot_id=' + encodeURIComponent(bot), {signal,cache:'no-store'}), []),
+    previewAcp: (request: BotAcpPaths) => http.current.fetch<BotAcpSelection>('/acp/preview', {
+      method:'POST', body:JSON.stringify(request), signal:AbortSignal.timeout(20000),
+    }),
+    // A host that predates file selection must reject this path, never ignore the restriction.
+    send: (message: BotMessage) => post<BotReceipt>(message.acp_selection ? '/acp/messages' : '/messages', message),
   };
 }
 

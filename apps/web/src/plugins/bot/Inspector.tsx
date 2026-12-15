@@ -19,6 +19,7 @@ import { FileChanges } from './FileChanges';
 import { Routines } from './Routines';
 import { Library } from './Library';
 import { Older } from './ThreadRows';
+import { TaskArchive } from './TaskArchive';
 import { useTimeline } from './timeline';
 import { Avatar, StateLabel, eventNames, useCopy } from './shared';
 
@@ -138,6 +139,8 @@ function Activity({ messages, bots, task, page }: ActivityProps) {
       </section>;
     })}
     <Older timeline={timeline} />
+    {timeline.archived && <button className="btn ghost sm" onClick={() => void timeline.reloadLatest()}>
+      {copy('跳到最新消息','Jump to latest')}</button>}
   </>;
 }
 
@@ -242,6 +245,11 @@ export function Inspector({ sdk, conversation, client, exchange, data, bot, room
           <ArrowLeft size={13}/><span className="bot-cut">{group.root.objective}</span>
         </button>}
         <strong className="bot-text">{task.objective}</strong>
+        {task.activity && <small role="status">{{
+          tool: copy('等待工具结果', 'Awaiting tool result'),
+          peer: copy('等待执行者回复', 'Awaiting agent response'),
+          model: copy('等待模型回复', 'Awaiting model response'),
+        }[task.activity]}</small>}
         <ReviewProgress task={task} members={group?.members} bots={data.bots}/>
         <ReadEvidence tasks={task.parent_task_id ? [task] : group?.members ?? [task]} bots={data.bots}/>
         <RecoveryActions checkpointRevision={prompt?.requirements_revision} control={control} task={task} tasks={tasks} bots={data.bots} settings={settings} reply={reply}/>
@@ -249,6 +257,14 @@ export function Inspector({ sdk, conversation, client, exchange, data, bot, room
         <FileChanges files={task.changes} />
         {ordinaryQuestion(task) && prompt?.payload.text && <p className="bot-text">{prompt.payload.text}</p>}
         {task.progress && isActive(task) && task.state !== 'waiting_input' && <p className="bot-text">{task.progress}</p>}
+        {task.steer_receipts?.map(item => <small key={item.steer_id} className="bot-text">
+          {copy('补充要求', 'Follow-up')} {item.revision} · {{
+            queued: copy('等待执行者确认', 'Awaiting receipt'),
+            accepted: copy('执行者已收件，待验收', 'Received by agent, subject to review'),
+            rejected: copy('未能送达', 'Not delivered'),
+            unknown: copy('收件情况待核实', 'Receipt unconfirmed'),
+          }[item.status]}
+        </small>)}
         {task.failure && task.state === 'failed' ? <FailureNotice failure={task.failure} fallback={task.result} />
           : task.result && task.state !== 'unknown' && task.state !== 'waiting_input' && <MarkdownBody text={task.result} variant="compact" allowImages={false} />}
         <div className="bot-row bot-wrap">
@@ -290,6 +306,7 @@ export function Inspector({ sdk, conversation, client, exchange, data, bot, room
             <TaskNode key={item.task_id} task={item} descendants={descendants} bots={data.bots} select={setDetail} />)}
           {!roots.size && <div className="bot-empty">{search ? copy('没有匹配的任务', 'No matching tasks')
             : copy('开始对话后，可在这里跟踪进度。', 'Start a conversation to track progress here.')}</div>}
+          <TaskArchive key={conversation} sdk={sdk} conversation={conversation} bots={data.bots} />
         </>}
         {mode === 'library' && <Library sdk={sdk} conversation={conversation} data={data} tasks={tasks}
           inspect={item => setDetail(item.task_id)} />}

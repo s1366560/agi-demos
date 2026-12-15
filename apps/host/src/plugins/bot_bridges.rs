@@ -2,8 +2,10 @@
 //! to the caller. Only a live delegation and its last progress are retained here.
 
 mod acp;
+mod admission;
 mod internal;
 mod receipts;
+mod steer;
 use agistack_runtime::journal::ScopedJournal;
 use receipts::Receipts;
 use sha2::{Digest, Sha256};
@@ -163,7 +165,9 @@ impl ZeroPrivilegePlugin for Bridge {
                         && (target == "agistack.bot"
                             || internal && target == "agistack.agent-runtime")
                     {
-                        for job in active.lock().await.entries.values() {
+                        let mut state = active.lock().await;
+                        state.window.deactivated = Some(Instant::now());
+                        for job in state.entries.values() {
                             job.stop.send_replace(true);
                         }
                     }
@@ -206,6 +210,8 @@ struct Request {
     approved: Option<bool>,
     answer: Option<String>,
     approval_id: Option<String>,
+    run_id: Option<String>,
+    steer: Option<agistack_bot_protocol::AgentSteer>,
     timeout_ms: Option<u64>,
     #[serde(default)]
     binding: String,
@@ -242,6 +248,8 @@ impl Request {
 
 #[derive(Default)]
 struct Jobs {
+    window: admission::LaunchWindow,
+    admission: admission::Admission,
     entries: BTreeMap<String, Job>,
     closed: bool,
 }
@@ -269,7 +277,6 @@ enum Control {
         approved: bool,
         text: String,
     },
-    Steer(String),
 }
 
 struct Runtime {
@@ -297,8 +304,22 @@ fn approval_action(approved: bool, question: bool, answer: &str) -> &'static str
     }
 }
 
-fn approval(id: &str, text: &str) -> Value {
-    json!({"status":"waiting_approval","text":text,"approval_id":id})
+fn approval(id: &str, text: &str, question: bool) -> Value {
+    // Legacy clients reserve the first line "ask_user" for a question.
+    // A standard ACP permission title is peer-provided display text.
+    let first = text
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let prefix = match (question, first == "ask_user") {
+        (false, true) => "Permission request\n",
+        (true, false) => "ask_user\n",
+        _ => "",
+    };
+    let text = format!("{prefix}{text}");
+    json!({"status":"waiting_approval","text":text,"approval_id":id,
+        "approval_kind": if question { "question" } else { "peer" }})
 }
 
 impl Runtime {
@@ -307,6 +328,7 @@ impl Runtime {
         env: EventEnvelope,
         journal: Option<ScopedJournal>,
     ) -> RuntimeResult<Value> {
+        let began = Instant::now();
         if env.source_plugin != "agistack.bot" {
             return Err(error("only the Bot plugin may use this adapter"));
         }
@@ -357,24 +379,33 @@ impl Runtime {
         {
             return Err(error("invalid target, task ID or message length"));
         }
+        if matches!(self.bridge, Bridge::Internal) && req.steer.is_some() {
+            return self.steer_request(p, req).await;
+        }
         let key = req.key(p);
         let receipts = journal.map(|j| Receipts::new(j, p, &key));
         // Discovery and the durable launch reservation can both block on I/O.
         // Leave the job table available for concurrent cancellation and approval.
-        let (saved, endpoint_ms) = if matches!(self.bridge, Bridge::Acp) && req.action == "start" {
-            {
-                let mut jobs = self.jobs.lock().await;
-                if jobs.closed {
-                    return Err(error("adapter unloading"));
-                }
-                if let Some(job) = jobs.entries.get(&key) {
-                    return job.respond(req, &digest);
-                }
-                if req.message.trim().is_empty() {
-                    return Err(error("empty delegation"));
-                }
-                jobs.check_capacity()?;
+        let permit = if req.action == "start" {
+            let mut jobs = self.jobs.lock().await;
+            if jobs.closed {
+                return Err(error("adapter unloading"));
             }
+            jobs.prune(Instant::now());
+            if let Some(job) = jobs.entries.get(&key) {
+                return job.respond(req, &digest);
+            }
+            if req.message.trim().is_empty() {
+                return Err(error("empty delegation"));
+            }
+            if !jobs.window.allows(&key, began, Instant::now()) {
+                return Ok(receipts::unknown());
+            }
+            Some(jobs.admission.acquire(&p.tenant_id, &p.user_id)?)
+        } else {
+            None
+        };
+        let (saved, endpoint_ms) = if matches!(self.bridge, Bridge::Acp) && permit.is_some() {
             let limit = acp::validate_start(&self.host, p, &req).await?;
             let saved = receipts
                 .as_ref()
@@ -389,10 +420,13 @@ impl Runtime {
         if jobs.closed {
             return Err(error("adapter unloading"));
         }
-        if let Some(job) = jobs.entries.get(&key) {
+        if let Some(job) = jobs.lookup(&key) {
             return job.respond(req, &digest);
         }
         if req.action != "start" {
+            if req.action == "cancel" {
+                jobs.window.cancel(key.clone(), Instant::now());
+            }
             drop(jobs);
             if req.action == "poll" && matches!(self.bridge, Bridge::Internal) {
                 return Ok(internal::recover(&self.host, p, &key).await);
@@ -402,13 +436,12 @@ impl Runtime {
             }
             return Ok(receipts::unknown());
         }
-        if req.message.trim().is_empty() {
-            return Err(error("empty delegation"));
-        }
         if let Some(result) = saved {
             return Ok(result);
         }
-        jobs.check_capacity()?;
+        if !jobs.window.allows(&key, began, Instant::now()) {
+            return Ok(receipts::unknown());
+        }
         let until = req.deadline(Instant::now(), endpoint_ms);
         // Allocating the adapter's worker is not yet a peer acknowledgement.
         let queued = json!({"status":"running","text":"","accepted":false});
@@ -428,16 +461,21 @@ impl Runtime {
         let finish = {
             let expiry = expires.clone();
             let done = progress.clone();
-            move |result| {
+            let table = Arc::downgrade(&self.jobs);
+            move |result| async move {
                 done.send_replace(result);
+                drop(permit);
                 expiry.get_or_init(|| Instant::now() + Duration::from_secs(300));
+                if let Some(table) = table.upgrade() {
+                    table.lock().await.prune(Instant::now());
+                }
             }
         };
         let handle = match &self.bridge {
             Bridge::Internal => {
                 let host = self.host.clone();
                 tokio::spawn(async move {
-                    finish(internal::drive(host, principal, req, worker).await);
+                    finish(internal::drive(host, principal, req, worker).await).await;
                 })
             }
             Bridge::Acp => {
@@ -452,7 +490,7 @@ impl Runtime {
                     } else {
                         receipts::unknown()
                     };
-                    finish(published);
+                    finish(published).await;
                 })
             }
         };
@@ -468,21 +506,6 @@ impl Runtime {
             },
         );
         Ok(queued)
-    }
-}
-
-impl Jobs {
-    fn prune(&mut self, now: Instant) {
-        self.entries
-            .retain(|_, j| !j.handle.is_finished() || j.expires.get().is_some_and(|at| *at > now));
-    }
-
-    fn check_capacity(&mut self) -> RuntimeResult<()> {
-        self.prune(Instant::now());
-        if self.entries.len() >= 512 {
-            return Err(error("adapter busy"));
-        }
-        Ok(())
     }
 }
 
@@ -519,6 +542,15 @@ impl Job {
                 if last["status"] != "waiting_approval" || last["approval_id"] != id {
                     return Err(error("stale approval ID"));
                 }
+                if req.approved == Some(true) {
+                    let answered = req.answer.as_ref().is_some_and(|s| !s.trim().is_empty());
+                    if !matches!(
+                        (last["approval_kind"].as_str(), answered),
+                        (Some("question"), true) | (Some("peer"), false)
+                    ) {
+                        return Err(error("approval does not match the requested action"));
+                    }
+                }
                 let decision = Control::Approve {
                     id,
                     approved: req
@@ -540,15 +572,6 @@ impl Job {
                 }) {
                     permit.send(decision);
                 }
-            }
-            "steer"
-                if req.target.starts_with("agent:")
-                    && last["status"] == "running"
-                    && !req.message.trim().is_empty() =>
-            {
-                self.controls
-                    .try_send(Control::Steer(req.message))
-                    .map_err(|_| error("agent cannot accept steering"))?;
             }
             "poll" | "start" => (),
             _ => return Err(error("unsupported delegation action")),

@@ -33,6 +33,7 @@ function setup(snapshot: Partial<BotSnapshot>, firstUnconfirmed = false, models?
   const fetch = vi.spyOn(sdk.routes, 'fetch').mockImplementation(async (path, init) => {
     const input = init?.body ? JSON.parse(String(init.body)) : null;
     if (path.startsWith('/history?')) return [];
+    if (path.startsWith('/events?after=12&page=1&wait_ms=')) return data;
     if (path.startsWith('/operations/')) return { operation_id: path.slice(12), status:'not_found' };
     if (path.startsWith('/exchange?task_id=')) return data.messages.filter(e => e.task_id === 'analysis');
     switch (path) {
@@ -40,7 +41,6 @@ function setup(snapshot: Partial<BotSnapshot>, firstUnconfirmed = false, models?
         tools: ['bash'], targets: ['agent:default'], preapproved: ['bash'], allow_network: true, workspace: '.', memory: 'private' };
       case '/routines': return [];
       case '/snapshot': return {...data};
-      case '/events?after=12': return data;
       case '/messages':
         sent.push(input);
         if (firstUnconfirmed && sent.length === 1) throw new Error('No acknowledgement');
@@ -182,7 +182,7 @@ describe('Isolated Bot workspace', () => {
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[0]).toEqual(sent[1]);
     expect(sent[0]).toMatchObject({conversation_id: 'room:board', mentions: ['research']});
-    expect(fetch.mock.calls.some(([path]) => path === '/events?after=12')).toBe(true);
+    expect(fetch.mock.calls.some(([path]) => path.startsWith('/events?after=12&page=1'))).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Assistant' }));
     await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue('Later'));
   });

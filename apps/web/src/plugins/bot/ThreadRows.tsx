@@ -32,6 +32,7 @@ export function Outgoing({ outbox }: { outbox: Outbox }) {
     const failed = item.status === 'unsaved' || item.status === 'unknown' || item.status === 'absent';
     const status = item.status === 'unsaved' ? copy('消息未发送，无法保存到本机。','Not sent. Could not save this message locally.')
       : item.status === 'unknown' ? copy('投递结果待确认，未重复发送。','Delivery unknown. No duplicate sent.')
+      : reselect && item.reselect === 'acp' ? copy('未查到受理记录。请重选外发文件。','No acknowledgement. Select files again.')
       : reselect ? copy('未查到受理记录。恢复原文后请重选目录。','No acknowledgement. Restore the text and select the folder again.')
       : item.status === 'absent' ? copy('未查到受理记录，可以重新发送。','No acknowledgement. You can resend.')
       : item.status === 'checking' ? copy('正在核对回执…','Checking delivery…') : copy('正在发送…', 'Sending…');
@@ -86,7 +87,7 @@ export function ThreadRow({ event, task, bots, reply, exchange, controls }: Prop
   const [zh, en] = eventNames[event.type];
   const raw = event.payload.text || event.payload.objective;
   const text = event.type === 'task.progress' &&
-    raw === 'This ACP agent cannot accept changes during a turn. The coordinator will include your update in its review.'
+    event.payload.progress_code === 'acp_steer_unsupported'
     ? copy('该 ACP 执行者不支持中途追加，主持 Bot 会在验收时纳入补充要求。', raw)
     : raw;
   const replyButton = task && task.state !== 'unknown' && task.state !== 'cancelling' &&

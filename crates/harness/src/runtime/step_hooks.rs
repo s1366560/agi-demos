@@ -264,6 +264,10 @@ pub(crate) struct BroadcastLoopHook {
 
 impl BroadcastLoopHook {
     fn drain_next_step_inbox(&self, session: &mut SessionLog) -> CoreResult<()> {
+        if let Some(input) = self.inbox.live.take() {
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            enqueue_session_input(session, InboxTarget::NextStep, input, now_ms)?;
+        }
         let queued = self
             .inbox
             .drain_target_for_tenant(InboxTarget::NextStep, self.tenant_id.as_deref());

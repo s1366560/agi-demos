@@ -51,7 +51,8 @@ pub(super) fn contract(observe: bool, direct: bool) -> Value {
         return json!({"name":"bot_decide","description":"Assess this change without ending the request.",
             "parameters":{"type":"object","required":["action","text"],"properties":{
                 "action":{"type":"string","enum":["wait","update","steer"]},
-                "task_id":{"type":"string"},"text":{"type":"string"}}}});
+                "task_id":{"type":"string"},
+                "text":{"type":"string","description":"For steer, copy an exact relevant substring of requirements[].text with source=user at the current revision. Preserve punctuation and spacing. Do not rephrase or add a prefix."}}}});
     }
     if direct {
         // Only a final answer needs verification. Let decide() retain an
@@ -66,7 +67,8 @@ pub(super) fn contract(observe: bool, direct: bool) -> Value {
     json!({"name":"bot_decide","description":"Choose a single next action or verify and deliver.",
     "parameters":{"type":"object","required":["action","text"],"properties":{
         "action":{"type":"string","enum":["answer","ask","fail","message","delegate","tool","append","status","cancel"]},
-        "text":{"type":"string"},"announce":{"type":"boolean"},"verified":{"type":"boolean","description":"Required true for answer"},"verification":{"type":"string","description":"Required nonempty basis for answer"},
+        "text":{"type":"string"},"announce":{"type":"boolean","description":"True shows the requested plan in chat. False hides it."},
+        "verified":{"type":"boolean","description":"Required true for answer"},"verification":{"type":"string","description":"Required nonempty basis for answer"},
         "report_first":{"type":"string","enum":["zh","en","off"],"description":"For single or parallel delegation: announce the first receipt in the user's language when requested or useful."},
         "memory":{"type":"string"},"task_id":{"type":"string","description":"Required for append, status and cancel. Copy one exact active_tasks task_id or ask if uncertain."},"tool":{"type":"string","description":"For action=tool, copy the catalog name and supply arguments in the same call."},
         "arguments":{"type":"object","description":"Required for action=tool. Object matching the selected tool's parameters. Nest every argument here, even if the object is empty."},"assignments":{"type":"array","description":"Required for delegate and message. One entry per allowed target.","minItems":1,"items":{
@@ -186,6 +188,12 @@ impl Account {
             j.task.conversation_id.clone(),
             objective,
         );
+        if let Some(selection) = &j.acp_selection {
+            if target != selection.request.target {
+                return Err("ACP recipient changed".into());
+            }
+            child.acp_selection = Some(selection.clone());
+        }
         child.depth = j.depth + 1;
         child.config.max_depth = child.config.max_depth.min(j.config.max_depth);
         child.trail = j.trail.clone();
@@ -196,6 +204,9 @@ impl Account {
         child.task.root_task_id = j.task.root_task_id.clone();
         if !target.starts_with("bot:") {
             child.phase = Phase::Bridge("start".into());
+        }
+        if target.starts_with("agent:") {
+            child.agent_run_id = Some(id());
         }
         child.parent_revision = Some(j.context.revision);
         Ok(child)

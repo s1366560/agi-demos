@@ -49,6 +49,40 @@ impl Runtime {
             .map(|s| decode(s))
             .collect()
     }
+    /// Read-only terminal summaries, independent of the hot scheduling window.
+    pub async fn task_history(
+        &self,
+        key: &Owner,
+        channel: &str,
+        before: i64,
+    ) -> Result<Vec<BotRun>> {
+        if channel.is_empty() || before < 0 {
+            return Err("invalid task history".into());
+        }
+        self.store.read(key).await?;
+        self.store
+            .journal_rows(
+                key,
+                agistack_runtime::journal::JournalQuery {
+                    category: "summary".into(),
+                    channel: channel.into(),
+                    through: if before > 0 { before - 1 } else { i64::MAX },
+                    reverse: true,
+                    limit: 20,
+                    ..Default::default()
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|entry| {
+                Ok(BotRun {
+                    seq: entry.seq,
+                    task: decode(&entry.body)?,
+                })
+            })
+            .collect()
+    }
+
     pub async fn routine_history(
         &self,
         key: &Owner,

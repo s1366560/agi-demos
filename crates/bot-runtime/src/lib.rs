@@ -1,4 +1,5 @@
 //! Independent, protocol-driven Bot coordinator. No Agent session dependencies.
+mod acp;
 mod changes;
 mod context;
 mod controls;
@@ -17,6 +18,7 @@ mod recovery;
 mod repository;
 mod review;
 mod routines;
+mod steering;
 mod store;
 mod templates;
 mod worker;
@@ -34,7 +36,7 @@ use tokio::sync::Notify;
 
 pub type Result<T> = std::result::Result<T, String>;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Owner {
     pub tenant: String,
     pub user: String,
@@ -122,6 +124,14 @@ struct Account {
     additions: Vec<store::Entry>,
     receipts: BTreeMap<String, (String, BotReceipt)>,
     read: BTreeMap<String, i64>,
+    #[serde(default)]
+    unread: Option<store::Unread>,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+struct BridgeOwner {
+    instance: String,
+    generation: u64,
+    heartbeat: i64,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct Job {
@@ -133,6 +143,8 @@ struct Job {
     // Legacy task deadlines apply only to an outstanding cancellation.
     deadline: i64,
     fence: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bridge_owner: Option<BridgeOwner>,
     seq: i64,
     steps: u32,
     depth: u32,
@@ -159,8 +171,10 @@ struct Job {
     pending_supplement: bool,
     #[serde(default)]
     once_workspace: bool,
-    #[serde(default)]
-    steer_revisions: Vec<Option<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_steer: Option<AgentSteer>,
     #[serde(default)]
     parent_revision: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,6 +199,8 @@ struct Job {
     approval_bindings: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     baseline: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    acp_selection: Option<BotAcpSelection>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 enum Phase {
@@ -232,7 +248,7 @@ impl Runtime {
     /// already bound to the authenticated route principal.
     pub fn with_store(&self, store: Store) -> Self {
         Self {
-            store,
+            store: self.store.with_journal(store),
             ..self.clone()
         }
     }
@@ -242,26 +258,42 @@ impl Runtime {
     }
 
     pub async fn snapshot(&self, key: &Owner, after: i64) -> Result<BotSnapshot> {
-        self.project(key, after, after > 0).await
+        self.project(key, after, after > 0, false).await
     }
     // A client can disconnect before receiving its first event. Unlike a
     // fresh snapshot, an explicit zero cursor must replay from the beginning.
     pub async fn changes(&self, key: &Owner, after: i64) -> Result<BotSnapshot> {
-        self.project(key, after, true).await
+        self.project(key, after, true, false).await
     }
-    async fn project(&self, key: &Owner, after: i64, replay: bool) -> Result<BotSnapshot> {
+    async fn project(
+        &self,
+        key: &Owner,
+        after: i64,
+        replay: bool,
+        paged: bool,
+    ) -> Result<BotSnapshot> {
         if after < 0 {
             return Err("invalid cursor".into());
         }
         let a = self.store.read(key).await?;
+        if paged && after == a.seq {
+            return Ok(BotSnapshot {
+                revision: a.seq,
+                has_more: Some(false),
+                ..Default::default()
+            });
+        }
         let mut snap = BotSnapshot {
+            has_more: None,
             revision: a.seq,
             bots: a.bots.into_values().collect(),
             rooms: a.rooms.into_values().collect(),
             tasks: Vec::new(),
             messages: Vec::new(),
         };
-        if replay && a.events.first().is_some_and(|e| after < e.seq) {
+        // The recent event window can still cover this cursor after a
+        // terminal task has been evicted. Page both streams on every delta.
+        if replay && after < a.seq {
             self.store.catch_up(key, after, &mut snap).await?;
         } else {
             snap.messages = a.events.into_iter().filter(|e| e.seq > after).collect();
@@ -273,10 +305,22 @@ impl Runtime {
         for (id, mut j) in a.jobs {
             if j.seq > after && j.seq <= snap.revision {
                 j.project_retry();
+                // Project the resource at read time. A lease or partial text
+                // does not establish that a model has delivered an answer.
+                j.task.activity = match (&j.phase, j.task.state) {
+                    (Phase::Tool(_), BotState::Running) => Some(BotActivity::Tool),
+                    (Phase::Bridge(_), BotState::Running) => Some(BotActivity::Peer),
+                    (
+                        Phase::Decide | Phase::Review | Phase::Introduce,
+                        BotState::Planning | BotState::Reviewing,
+                    ) if j.context.repository.is_none() => Some(BotActivity::Model),
+                    _ => None,
+                };
                 tasks.insert(id, j.task);
             }
         }
         snap.tasks = tasks.into_values().collect();
+        snap.has_more = paged.then_some(snap.revision < a.seq);
         Ok(snap)
     }
     pub async fn status(&self, key: &Owner) -> Result<BotStatus> {
@@ -288,7 +332,7 @@ impl Runtime {
                 .values()
                 .filter(|j| j.task.state == BotState::WaitingApproval)
                 .count() as u32,
-            unread: self.store.unread(key, &a).await?,
+            unread: a.unread.as_ref().ok_or("storage unavailable")?.count(&a),
         })
     }
 }
@@ -357,6 +401,11 @@ impl Account {
             requirements_revision: Some(job.parent_revision.unwrap_or(job.context.revision)),
             reply_to,
             payload: BotPayload {
+                progress_code: if kind == BotKind::Progress {
+                    t.progress_code.clone()
+                } else {
+                    None
+                },
                 text: text.into(),
                 objective: if kind == BotKind::Delegate {
                     t.objective.clone()
@@ -418,8 +467,28 @@ impl Job {
         }
         self.inference_started = false;
         self.phase = phase;
+        if !matches!(self.phase, Phase::Bridge(_)) {
+            self.bridge_owner = None;
+        }
         self.due = now();
         self.fence.clear();
+        if s != BotState::WaitingApproval {
+            self.task.approval = None;
+        } else if let Phase::Tool(call) = &self.phase {
+            let file = self.task.changes.is_some();
+            self.task.approval = Some(BotApproval {
+                kind: if file {
+                    BotApprovalKind::File
+                } else {
+                    BotApprovalKind::Tool
+                },
+                target: self.task.target.clone(),
+                tool: call["tool"].as_str().map(str::to_owned),
+                workspace: Some(self.config.workspace.clone()),
+                network: Some(self.config.allow_network),
+                arguments: (!file).then(|| call["arguments"].to_string()),
+            });
+        }
         if s != BotState::WaitingApproval && !matches!(self.phase, Phase::Bridge(_)) {
             self.task.approval_id = None;
             self.task.approval_text.clear()
@@ -448,6 +517,7 @@ impl Job {
             phase: Phase::Decide,
             due: t,
             fence: String::new(),
+            bridge_owner: None,
             seq: 0,
             steps: 0,
             depth: 0,
@@ -468,7 +538,8 @@ impl Job {
             offered_revisions: BTreeMap::new(),
             pending_supplement: false,
             once_workspace: false,
-            steer_revisions: vec![],
+            agent_run_id: None,
+            pending_steer: None,
             parent_revision: None,
             report_first: None,
             last_observed_at: 0,
@@ -480,9 +551,12 @@ impl Job {
             observations: BTreeMap::new(),
             approval_bindings: None,
             baseline: None,
+            acp_selection: None,
         }
     }
 }
 
+#[cfg(test)]
+mod replay_tests;
 #[cfg(test)]
 mod replies_tests;

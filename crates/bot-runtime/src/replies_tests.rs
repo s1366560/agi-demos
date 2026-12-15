@@ -256,7 +256,9 @@ fn agent_steering_preserves_the_request_and_advances_once() {
     assert_eq!(steer.followups, vec!["add formulas"]);
     a.complete(&steer, &Ok((json!({"status":"running"}), vec![])))
         .unwrap();
-    assert!(a.jobs[&child].followups.is_empty());
+    // A legacy adapter's live status is never a receipt for this supplement.
+    assert_eq!(a.jobs[&child].followups, vec!["add formulas"]);
+    assert_eq!(a.jobs[&child].task.requirements_revision, Some(0));
     assert_eq!(a.jobs[&child].phase, Phase::Bridge("poll".into()));
 }
 
@@ -428,6 +430,31 @@ fn waiting_peer(target: &str) -> (Account, String, String) {
 }
 
 #[test]
+fn typed_approval_is_stable_even_when_titles_are_identical() {
+    let (mut a, _, child) = delegate("agent:peer");
+    let launch = a.claim().unwrap().unwrap();
+    let reply = |kind| {
+        Ok((
+            json!({"status":"waiting_approval","approval_id":"first",
+        "approval_kind":kind,"text":"ask_user\nApprove access?"}),
+            vec![],
+        ))
+    };
+    a.complete(&launch, &reply("peer")).unwrap();
+    let j = a.jobs.get_mut(&child).unwrap();
+    assert_eq!(
+        j.task.approval.as_ref().unwrap().kind,
+        BotApprovalKind::Peer
+    );
+    j.due = 0;
+    let poll = a.claim().unwrap().unwrap();
+    assert_eq!(poll.task.task_id, child);
+    a.complete(&poll, &reply("question")).unwrap();
+    assert_eq!(a.jobs[&child].task.state, BotState::Unknown);
+    assert!(a.jobs[&child].task.approval.is_none());
+}
+
+#[test]
 fn peer_approval_polls_once_per_interval_and_disconnect_wakes_owner_after_restart() {
     for target in ["acp:peer", "agent:peer"] {
         let (a, root, child) = waiting_peer(target);
@@ -539,4 +566,7 @@ fn peer_approval_survives_startup_but_not_loss_of_authority_or_mutated_content()
 mod review;
 
 mod context;
+mod ownership;
 mod privacy;
+
+mod steer;

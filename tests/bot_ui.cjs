@@ -137,21 +137,46 @@ async function exerciseDeepSeek(page, kind, workspace) {
   assert.equal(response.status(),202);
   const {task_id} = await response.json();
   const ack = Date.now() - started;
-  const reply = app.locator('.bot-thread .bot-response').last();
-  await reply.locator('.pill').waitFor({ timeout: 125000 });
-  const snapshot = await api(page,'p/agistack.bot/snapshot');
-  const task = snapshot.tasks.find(t => t.task_id === task_id);
-  assert(task?.state === 'completed', 'DeepSeek task did not complete');
-  assert.equal(snapshot.messages.filter(m => m.type === 'task.result' && m.task_id === task_id).length,1);
+  const {task, snapshot} = await verifyDeepSeekAnswer(page, kind, task_id);
   assert.equal(snapshot.messages.filter(m => m.from === 'user').length,1);
-  const visible = (await reply.innerText()).normalize('NFKC').replace(/\s/g,'');
-  await screenshot(page,kind,'deepseek-answer');
-  for (const field of [/14(?:\.0+)?%/, /16(?:\.0+)?%/, /2(?:\.0+)?个百分点/, /14\.29%/]) {
-    assert(field.test(visible), 'Unexpected conversion result, inspect the answer screenshot');
-  }
   assert.deepEqual(fs.readdirSync(workspace),[]);
   console.log(kind, 'DeepSeek Flash, Agent disabled, 14%, 16%, +2 pp and +14.29% verified.',
     {ack_ms:ack, elapsed_ms:Date.now()-started, tokens:task.tokens});
+}
+
+async function verifyDeepSeekAnswer(page, kind, task_id) {
+  // The chat row has no status badge. Match the persisted result to its
+  // rendered message so a progress update cannot satisfy this check.
+  const deadline = Date.now() + 125000;
+  let snapshot, task;
+  do {
+    snapshot = await api(page,'p/agistack.bot/snapshot');
+    task = snapshot.tasks.find(t => t.task_id === task_id);
+    if (task && ['completed','failed','cancelled','unknown','waiting_input','waiting_approval'].includes(task.state)) break;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  } while (Date.now() < deadline);
+  assert(task?.state === 'completed', 'DeepSeek task did not complete');
+  const results = snapshot.messages.filter(m => m.type === 'task.result' && m.task_id === task_id);
+  assert.equal(results.length,1);
+  assert.equal(snapshot.messages.filter(m => m.from === 'user' && m.task_id === task_id).length,1);
+  const reply = page.locator('.bot-thread [data-message-id="' + results[0].message_id + '"] .bot-response .message-body');
+  await reply.waitFor({state:'visible'});
+  // The renderer loads on demand. Check the actual typeset output before
+  // reading numbers so a raw TeX fallback cannot pass as a rendered result.
+  const formulas = task.result.match(/\\\(.*?\\\)/g) ?? [];
+  if (formulas.length) {
+    await reply.locator('.katex-html').nth(formulas.length - 1).waitFor({state:'visible'});
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    assert.equal(await reply.locator('.md-formula').evaluateAll(items =>
+      items.filter(item => item.scrollHeight > item.clientHeight).length), 0, 'Clipped formula');
+  }
+  const visible = (await reply.innerText()).normalize('NFKC').replace(/\s/g,'')
+    .replace(/\\%/g,'%').replace(/\\[()]/g,'');
+  await screenshot(page,kind,'deepseek-answer');
+  for (const field of [/(?<![\d.])14(?:\.0+)?%/, /(?<![\d.])16(?:\.0+)?%/, /(?<![\d.])2(?:\.0+)?个百分点/, /(?<![\d.])14\.29%/]) {
+    assert(field.test(visible), 'Unexpected conversion result, inspect the answer screenshot');
+  }
+  return {task, snapshot};
 }
 
 async function exercise(page, kind, model, workspace, shell) {

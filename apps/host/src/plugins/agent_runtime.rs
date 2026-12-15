@@ -36,6 +36,7 @@ use crate::plugins::model_handle::BoundModelHandle;
 #[cfg(test)]
 mod bot_tests;
 pub(super) mod events;
+pub(super) mod live_input;
 mod operations;
 
 pub const AGENT_RUNTIME_PLUGIN_ID: &str = "agistack.agent-runtime";
@@ -219,6 +220,7 @@ impl AgentRuntimePlugin {
         for topic in [
             events::TARGETS,
             events::OPEN_PRIVATE,
+            events::STEER_PRIVATE,
             TOPIC_AGENT_CMD_AUTHORIZE,
             TOPIC_AGENT_CMD_SNAPSHOT,
             TOPIC_AGENT_CMD_SEND,

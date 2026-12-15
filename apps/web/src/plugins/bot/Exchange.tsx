@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ArrowLeft, ArrowRight, ArrowDown, ListTree, LockKeyhole } from 'lucide-react';
 import { useI18n } from '@/i18n/localeRuntime';
+import { MathText } from '@/components/MarkdownMath';
 import { isActive, nameFor, type BotClient } from './client';
 import { eventNames, StateLabel, useCopy } from './shared';
 import { useReadingPosition, useTimeline, type Bookmarks } from './timeline';
@@ -110,7 +111,8 @@ export function Exchange({ target, tasks, bots, live, page, close, inspect, open
             <div className="bot-exchange-type">{copy(zh,en)}
               {event.requirements_revision != null && <span> · {copy('要求','Requirements')} v{event.requirements_revision}</span>}
             </div>
-            {body && <div className="bot-text">{exchangeText(body)}</div>}
+            {body && <div className="bot-text">{event.type === 'task.result'
+              ? <MathText text={exchangeText(body)} /> : exchangeText(body)}</div>}
           </article>;
         })}
       </div>

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowDownAZ, ArrowDownWideNarrow, ChevronRight, FileCheck2, FileDiff, FolderOpen, Plus, Search } from 'lucide-react';
 
 import { useI18n } from '@/i18n/localeRuntime';
+import { MathText } from '@/components/MarkdownMath';
 import { useBotPage } from './useBotPage';
 import { FileChanges } from './FileChanges';
 import { MaterialEditor, MaterialPreview, materialIcons } from './Materials';
@@ -156,7 +157,7 @@ export function Library({ sdk, conversation, data, tasks, inspect }: Props) {
           <time>{new Date(preview.date).toLocaleString(locale)}</time>
           {preview.changes
             ? <FileChanges files={currentChanges?.changes} />
-            : <pre className="bot-material-text">{preview.excerpt}</pre>}
+            : <pre className="bot-material-text"><MathText text={preview.excerpt} /></pre>}
         </div>
         <footer className="bot-row">
           {bot && !preview.changes && <button className="btn sm" onClick={() => edit(preview)}>{copy('另存为页面', 'Save as page')}</button>}

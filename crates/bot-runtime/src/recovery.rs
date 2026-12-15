@@ -174,6 +174,18 @@ impl Account {
                 )?;
                 let allow = cmd.action == "approve";
                 if allow {
+                    if let Some(details) = &j.task.approval {
+                        check(
+                            details.target == j.task.target
+                                && details.kind != BotApprovalKind::Unknown,
+                            "unsupported approval",
+                        )?;
+                        if details.kind == BotApprovalKind::Question {
+                            check(!text.trim().is_empty(), "answer required")?;
+                        } else {
+                            check(text.trim().is_empty(), "unexpected approval answer")?;
+                        }
+                    }
                     check(
                         j.grants_still_valid(a.active(&j.task.bot_id)?),
                         "approval grant changed",
@@ -240,6 +252,7 @@ impl Account {
                     j.task.objective.clone(),
                 );
                 next.approval_bindings = j.approval_bindings.clone();
+                next.acp_selection = j.acp_selection.clone();
                 next.mentions = j.mentions.clone();
                 check(
                     j.history_before == 0 && a.memory_cutoff(&j.config.id) == 0

@@ -1,10 +1,12 @@
 use super::*;
 use tokio::task::JoinSet;
+mod ownership;
 
 impl Job {
     pub(super) fn holds(&self, claim: &Job) -> bool {
         !self.fence.is_empty()
             && self.fence == claim.fence
+            && self.bridge_epoch() == claim.bridge_epoch()
             && self.due == claim.due
             && self.due > now()
     }
@@ -105,8 +107,19 @@ impl Account {
         self.claim_slot(false, false, |_, _| true)
     }
 
+    #[cfg(test)]
     pub(super) fn claim_slot(
         &mut self,
+        reserved: bool,
+        starting: bool,
+        gate: impl Fn(&Value, &str) -> bool,
+    ) -> Result<Option<Job>> {
+        self.claim_on(None, reserved, starting, gate)
+    }
+
+    pub(super) fn claim_on(
+        &mut self,
+        instance: Option<&str>,
         reserved: bool,
         starting: bool,
         gate: impl Fn(&Value, &str) -> bool,
@@ -117,6 +130,7 @@ impl Account {
             .jobs
             .iter()
             .filter(|(_, j)| j.runnable() && j.due <= t && (!reserved || j.interactive()))
+            .filter(|(_, j)| j.can_claim_bridge(instance, t))
             .filter(|(_, j)| j.eligible(t, starting, &gate))
             .min_by_key(|(_, j)| (!j.stopping(), !j.interactive(), j.due, j.task.created_at))
             .map(|(k, _)| k.clone());
@@ -128,6 +142,9 @@ impl Account {
             };
         };
         let mut j = self.jobs.remove(&key).ok_or("no work")?;
+        if j.bridge_owner.is_some() {
+            j.claim_bridge(instance, t);
+        }
         if j.awaiting_peer() {
             // Legacy accounts parked these cards in Idle. Never re-send a start
             // or a decision. A concurrent user command clears this poll's fence.
@@ -182,6 +199,11 @@ impl Account {
             j.due = t + 100;
             self.jobs.insert(key, j);
             return Ok(None);
+        }
+        // Capacity deferral is not a launch. Another Host can still start an
+        // unclaimed job if this scheduler exits while the queue is full.
+        if j.bridge_owner.is_none() {
+            j.claim_bridge(instance, t);
         }
         if j.task.state == BotState::Accepted {
             j.task.state = if j.external() {
@@ -260,12 +282,16 @@ impl Account {
             && self.may_use_reviews(j, &j.context.historical_peers)
     }
     fn apply_bridge(&mut self, j: &mut Job, reply: &Value) {
+        if self.acp_not_started(j, reply) {
+            return;
+        }
         if let Some(baseline) = reply.get("baseline") {
             j.baseline = Some(baseline.clone());
         }
         let text = reply["text"].as_str().unwrap_or_default();
         let approval = reply["approval_id"].as_str();
         let status = reply["status"].as_str();
+        j.observe_steer(reply);
         let changes = reply["changes"].as_array().is_some_and(|c| !c.is_empty());
         if status == Some("completed")
             && (reply["accepted"] == false || !changes && text.trim().is_empty())
@@ -300,7 +326,16 @@ impl Account {
             Some("failed") => self.finish(j, BotState::Failed, text),
             Some("waiting_approval") if approval.is_some_and(|id| !id.is_empty()) => {
                 let repeated = j.awaiting_peer() && j.task.approval_id.as_deref() == approval;
-                if repeated && j.task.approval_text != text {
+                let details = reply.get("approval_kind").map(|value| BotApproval {
+                    target: j.task.target.clone(),
+                    kind: match value.as_str() {
+                        Some("question") => BotApprovalKind::Question,
+                        Some("peer") => BotApprovalKind::Peer,
+                        _ => BotApprovalKind::Unknown,
+                    },
+                    ..Default::default()
+                });
+                if repeated && (j.task.approval_text != text || j.task.approval != details) {
                     self.finish(
                         j,
                         BotState::Unknown,
@@ -309,6 +344,7 @@ impl Account {
                     return;
                 }
                 j.task.approval_id = approval.map(String::from);
+                j.task.approval = details;
                 j.task.approval_text = text.into();
                 j.set(BotState::WaitingApproval, Phase::Bridge("poll".into()));
                 j.due += 2000;
@@ -321,15 +357,7 @@ impl Account {
                 j.task.approval_id = None;
                 j.task.approval_text.clear();
                 self.progress(j, text, false);
-                if matches!(&j.phase,Phase::Bridge(a) if a=="steer") && !j.followups.is_empty() {
-                    j.followups.remove(0);
-                    j.confirm_steer();
-                }
-                let next = if !j.followups.is_empty() && j.task.target.starts_with("agent:") {
-                    "steer"
-                } else {
-                    "poll"
-                };
+                let next = if j.prepare_steer() { "steer" } else { "poll" };
                 j.set(BotState::Running, Phase::Bridge(next.into()));
                 j.due += 500;
             }
@@ -355,6 +383,9 @@ impl Account {
             .filter(|j| j.holds(claim))
             .ok_or("stale lease")?;
         j.fence.clear();
+        if let Some(owner) = &mut j.bridge_owner {
+            owner.heartbeat = now();
+        }
         if claim.phase == Phase::Observe {
             let result = match reply {
                 Ok((response, tools)) if self.valid(&j) => {
@@ -386,6 +417,11 @@ impl Account {
                 }
             }
             match reply {
+                Err(_) if matches!(&claim.phase, Phase::Bridge(a) if a=="steer") => {
+                    // Dispatch may have reached the peer. Never submit twice.
+                    j.observe_steer(&Value::Null);
+                    j.set(BotState::Running, Phase::Bridge("poll".into()));
+                }
                 Err(e) if j.context.repository.is_none() && j.reject_invalid_proposal(e) => {}
                 Err(e) => {
                     let uncertain = claim.phase.effect() || j.external();
@@ -502,6 +538,7 @@ impl Runtime {
     /// Aborting this future on unload also aborts the JoinSet. Unfinished
     /// calls are fenced, and ambiguous side effects require reconciliation.
     pub async fn serve(&self) {
+        let instance = self.store.shared_scheduling().then(id);
         let mut workers = JoinSet::new();
         const EXECUTION: usize = 64;
         const CAPACITY: usize = EXECUTION + 8;
@@ -541,20 +578,21 @@ impl Runtime {
                     .update(&key, |a| {
                         let blocked = std::cell::Cell::new(false);
                         let starting = startup.elapsed() < Duration::from_secs(5);
-                        let claim = a.claim_slot(reserved, starting, |auth, topic| {
-                            let caller = Caller {
-                                owner: key.clone(),
-                                auth: auth.clone(),
-                            };
-                            if !self.ports.authorized(&caller, topic) {
-                                return false;
-                            }
-                            let ready = topic.is_empty() || self.ports.ready(topic);
-                            if !ready {
-                                blocked.set(true);
-                            }
-                            ready
-                        });
+                        let claim =
+                            a.claim_on(instance.as_deref(), reserved, starting, |auth, topic| {
+                                let caller = Caller {
+                                    owner: key.clone(),
+                                    auth: auth.clone(),
+                                };
+                                if !self.ports.authorized(&caller, topic) {
+                                    return false;
+                                }
+                                let ready = topic.is_empty() || self.ports.ready(topic);
+                                if !ready {
+                                    blocked.set(true);
+                                }
+                                ready
+                            });
                         missing |= blocked.get();
                         claim
                     })

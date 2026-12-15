@@ -21,6 +21,8 @@ Use [operation receipts and recovery](docs/recovery.md) to check delivery, revie
 
 Open **Bot** in the upper-right corner of the Web or desktop client to create personal Bots, set up a group coordinator and follow delegated tasks. The Bot runtime can operate with the Agent plugin disabled. See the [workspace and library guide](docs/bots.md), [reply and delegation protocol](docs/bot-coordination.md), [routines and reports](docs/bot-routines.md), [tool permissions](docs/bot-tools.md) and [Agent adapters](docs/bot-bridges.md). The [Grok Bot study](docs/bot-grok-observations.md) distinguishes desktop observations from client protocol analysis.
 
+The [Bot architecture guide](docs/bot-architecture.md) covers reconnects, per-message receipts, file sharing and multi-Host scheduling. It includes a reproducible SQLite experiment and a [static analysis of Grok Bot’s desktop client](docs/bot-architecture/grok.md).
+
 ## Quick Start
 
 ### Prerequisites

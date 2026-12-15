@@ -10,6 +10,7 @@ use agistack_runtime::{
 
 use super::*;
 
+mod agi;
 mod cursor;
 
 pub(super) fn authorize(host: &ScopedHostApi, p: &PrincipalContext) -> RuntimeResult<()> {
@@ -53,7 +54,9 @@ pub(super) async fn list(host: &ScopedHostApi, p: &PrincipalContext) -> RuntimeR
             "allow_network":ep.allow_network,"binding":ep.binding,"available":ep.available,
         }));
     }
-    Ok(json!({"status":"completed","text":"","targets":targets,"endpoints":descriptions}))
+    Ok(
+        json!({"status":"completed","text":"","targets":targets,"endpoints":descriptions,"selected_files_v1":true}),
+    )
 }
 
 pub(super) async fn validate_start(
@@ -118,6 +121,7 @@ pub(super) async fn drive(
         answer: String::new(),
         prompt_id: None,
         agistack: false,
+        approvals: Default::default(),
         cursor: false,
     };
     let mut response = tokio::select! {
@@ -165,6 +169,7 @@ struct Client {
     answer: String,
     prompt_id: Option<u32>,
     agistack: bool,
+    approvals: agi::Approvals,
     cursor: bool,
 }
 
@@ -244,6 +249,9 @@ impl Client {
                 .await?;
             loop {
                 let frame = self.read().await?;
+                if self.agistack && self.approvals.inline_ack(&frame) {
+                    continue;
+                }
                 if frame["method"] == "session/update"
                     && frame["params"]["sessionId"] == self.session
                 {
@@ -316,53 +324,24 @@ impl Client {
             .session(&self.session)
             .await
             .map_err(|_| invalid())?;
-        let mut id: u32 = 3;
+        let id: u32 = 3;
         self.prompt_id = Some(id);
         self.write(json!({"id":id,"method":"session/prompt","params":{
             "sessionId":self.session, "prompt":[{"type":"text","text":message}]
         }}))
         .await?;
-        loop {
-            let result = self.response(id, worker).await?;
-            match result["stopReason"].as_str() {
-                Some("end_turn" | "completed") => return Ok(self.prompt_receipt(&result)),
-                Some("cancelled" | "aborted") => {
-                    return Ok(update("cancelled", "Agent cancelled the turn"))
-                }
-                Some("awaitinghuman" | "awaiting_human") if self.agistack && id < 256 => {
-                    let approval = self.pending.take().ok_or_else(invalid)?;
-                    let call_id = approval["callId"].as_str().ok_or_else(invalid)?;
-                    let details = format!(
-                        "{}\n{}",
-                        approval["toolName"].as_str().unwrap_or_default(),
-                        approval["reason"].as_str().unwrap_or_default()
-                    );
-                    let (approved, text) = decision(self, worker, &details).await?;
-                    id += 1;
-                    self.prompt_id = Some(id);
-                    let action =
-                        approval_action(approved, approval["toolName"] == "ask_user", &text);
-                    self.answer.clear();
-                    self.write(
-                        json!({"id":id,"method":"session/resolve_approval","params":{
-                            "sessionId":self.session,"callId":call_id,"text":text,
-                            "decision":action
-                        }}),
-                    )
-                    .await?;
-                }
-                Some("max_tokens" | "max_turn_requests" | "refusal" | "error" | "maxsteps") => {
-                    return Ok(update(
-                        "failed",
-                        "ACP agent stopped without completing the request",
-                    ))
-                }
-                _ => return Err(invalid()),
-            }
+        let result = self.response(id, worker).await?;
+        match result["stopReason"].as_str() {
+            Some("end_turn" | "completed") => Ok(self.prompt_receipt(&result)),
+            Some("cancelled" | "aborted") => Ok(update("cancelled", "Agent cancelled the turn")),
+            Some("max_tokens" | "max_turn_requests" | "refusal" | "error" | "maxsteps") => Ok(
+                update("failed", "ACP agent stopped without completing the request"),
+            ),
+            _ => Err(invalid()),
         }
     }
 
-    async fn response(&mut self, id: u32, worker: &mut Worker) -> io::Result<Value> {
+    async fn response(&mut self, mut id: u32, worker: &mut Worker) -> io::Result<Value> {
         loop {
             let frame = self.read().await?;
             let params = &frame["params"];
@@ -388,7 +367,8 @@ impl Client {
                             worker.progress.send_replace(update("running", title));
                         }
                         Some("approval_required") if self.agistack => {
-                            self.pending = Some(note.clone())
+                            self.resolve_agi(worker, note).await?;
+                            id = self.prompt_id.ok_or_else(invalid)?;
                         }
                         _ => {}
                     }
@@ -402,7 +382,7 @@ impl Client {
                     } else {
                         format!("{title}\n{}", tool["rawInput"])
                     };
-                    let (approved, _) = decision(self, worker, &details).await?;
+                    let (approved, _) = decision(self, worker, &details, false).await?;
                     let wanted = if approved {
                         "allow_once"
                     } else {
@@ -435,11 +415,16 @@ impl Client {
                 {
                     return Err(io::ErrorKind::PermissionDenied.into())
                 }
+                None if self.agistack && self.approvals.inline_ack(&frame) => (),
                 None if frame["id"] == id
                     && frame.get("error").is_none()
                     && frame["result"].is_object() =>
                 {
-                    return Ok(frame["result"].clone())
+                    if self.agistack && agi::paused(&frame, self.prompt_id) {
+                        id = self.resume_agi()?;
+                    } else {
+                        return Ok(frame["result"].clone());
+                    }
                 }
                 None => return Err(invalid()),
             }
@@ -451,12 +436,15 @@ async fn decision(
     client: &mut Client,
     worker: &mut Worker,
     details: &str,
+    question: bool,
 ) -> io::Result<(bool, String)> {
     if details.len() > MAX_BYTES {
         return Err(invalid());
     }
     let id = Uuid::new_v4().to_string();
-    worker.progress.send_replace(approval(&id, details));
+    worker
+        .progress
+        .send_replace(approval(&id, details, question));
     // A peer can disconnect while awaiting a human choice. Keep reading the
     // stream, preserving the approval card until a choice or an actual EOF.
     let response = loop {
@@ -464,10 +452,21 @@ async fn decision(
             command=worker.commands.recv()=>break command,
             frame=client.read()=>{
                 let frame=frame?;
+                if client.agistack && client.approvals.inline_ack(&frame) {
+                    continue;
+                }
+                if client.agistack && agi::paused(&frame, client.prompt_id) && !client.approvals.paused {
+                    client.approvals.paused=true;
+                    continue;
+                }
                 if frame["method"]!="session/update" || frame["params"]["sessionId"]!=client.session || !frame["id"].is_null(){
                     return Err(invalid());
                 }
                 let note=&frame["params"]["update"];
+                if client.agistack && note["sessionUpdate"]=="approval_required"
+                    && !client.approvals.duplicate(note) {
+                    return Err(invalid());
+                }
                 if note["sessionUpdate"]=="agent_message_chunk" && note["content"]["type"]=="text"{
                     let delta=note["content"]["text"].as_str().ok_or_else(invalid)?;
                     if client.answer.len()+delta.len()>MAX_BYTES {return Err(invalid());}
@@ -485,3 +484,6 @@ async fn decision(
         _ => Err(invalid()),
     }
 }
+
+#[cfg(test)]
+mod agi_tests;
