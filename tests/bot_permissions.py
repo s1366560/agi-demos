@@ -69,11 +69,17 @@ class Script:
         self.c = client
         self.steps = {}
         self.inputs = {}
+        self.received = {}
 
     def decide(self, ctx):
         name = ctx["request"]
         self.inputs[name] = ctx
-        if any("re-read and reassess" in update for update in ctx["updates"]):
+        # Earlier tool bodies may now be references. Keep the page actually
+        # observed at each model step rather than expecting a full replay.
+        for row in ctx["updates"]:
+            if row.get("tool") and row.get("text") is not None:
+                self.received.setdefault(name, {})[row["evidence_id"]] = row["text"]
+        if any("re-read and reassess" in (update["text"] or "") for update in ctx["updates"]):
             return {"action": "fail", "text": "Conflict detected"}
         index = len(ctx["updates"])
         if index < len(self.steps[name]):
@@ -87,7 +93,7 @@ class Script:
 
     def completed(self, name, task_id):
         assert self.c.wait(task_id, self.c.bot, "completed")["result"] == "done"
-        outputs = self.inputs[name]["updates"]
+        outputs = list(self.received.get(name, {}).values())
         assert len(outputs) == len(self.steps[name]), (name, outputs)
         return outputs
 

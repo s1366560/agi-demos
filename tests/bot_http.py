@@ -30,13 +30,43 @@ def answer(text):
 def decide(context):
     """A deterministic scripted model. Each step must see the expected context."""
     request = context["request"]
-    updates = str(context["updates"])
+    updates = str((context["updates"], context.get("reviews"), context.get("requirements")))
+
+    def assign(target, objective):
+        if context.get("restricted_sharing"):
+            return {"target": target, "excerpts": [request]}
+        return {"target": target, "objective": objective}
+
     if context.get("introduction"):
         return answer("I can check conversion rates. Send visits and registrations to begin.")
     if context.get("observe"):
         if request.startswith("hold ") and "follow-up" in updates:
             return {"action": "update", "text": "Checking the extra requirement."}
         return {"action": "wait", "text": ""}
+    if request == "Compare packages":
+        if not context["requirements"]:
+            return {"action": "ask", "text": "Compare both packages or only the first?"}
+        assert "Both packages" in context["requirements"][-1]["text"]
+        assert any(row["source"] == "question" and "only the first" in row["text"]
+                   for row in context["updates"])
+        return answer("Both packages checked.")
+    if request in ("Both packages", "How many days in a week?"):
+        waiting = next(row for row in context["active_tasks"] if row["objective"] == "Compare packages")
+        assert waiting["question"]["text"] == "Compare both packages or only the first?"
+        if request == "How many days in a week?":
+            return {**answer("Seven days."), "reply_to_question": "independent"}
+        return {"action": "append", "text": "Scope confirmed", "reply_to_question": waiting["task_id"]}
+    if request == "one-time read":
+        assert sorted(t["name"] for t in context["tools"]) == ["glob", "grep", "list", "read"]
+        assert not context["targets"]
+        if context["updates"]:
+            assert "evidence-line" in updates
+            return answer("Read the selected line.")
+        return {"action": "tool", "tool": "read", "text": "Read line two.",
+                "arguments": {"path": "one-time.txt", "offset_line": 2, "limit_lines": 1}}
+    if request == "check one-time access":
+        assert not context["tools"] and not context["targets"]
+        return answer("No workspace assigned.")
     if request == "write fixture":
         if context["updates"]:
             return answer("received tool output")
@@ -51,15 +81,19 @@ def decide(context):
             return answer("combined output")
         if request.startswith("hold "):
             assert "follow-up" in updates and "working finished" in updates
-            return answer("follow-up acknowledged")
+            return {**answer("follow-up acknowledged"), "review_applicability": [
+                {"task_id": receipt["task_id"], "applies": True} for receipt in context["reviews"]
+            ]}
         raise AssertionError("unexpected verification")
     if request == "progress":
-        active = next(t for t in context["active_tasks"] if t["progress"] == "working")
+        active = next(t for t in context["active_tasks"] if t["objective"].startswith("hold "))
         return {"action": "status", "task_id": active["task_id"], "text": "still working"}
+    if request == "review tables" and context["request_source"] == "delegation":
+        return answer("14% to 16%")
     if request == "review tables":
         peer = next(t["target"] for t in context["targets"] if t["target"].startswith("bot:"))
         return {"action": "delegate", "text": "I will ask for an independent check.",
-                "assignments": [{"target": peer, "objective": "check 84/600 and 128/800"}]}
+                "assignments": [assign(peer, "check 84/600 and 128/800")]}
     if request == "check 84/600 and 128/800":
         return answer("14% to 16%")
     if request in ("parallel", "standalone") or context.get("routine"):
@@ -69,7 +103,7 @@ def decide(context):
         targets.extend(("agent:default", "acp:host"))
     return {
         "action": "delegate", "text": "starting",
-        "assignments": [{"target": t, "objective": request} for t in targets],
+        "assignments": [assign(t, request) for t in targets],
     }
 
 
@@ -81,6 +115,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         names = [t.get("function", {}).get("name") for t in body.get("tools", [])]
         if "bot_suggest" in names or "bot_decide" in names:
+            assert body["parallel_tool_calls"] is False
             context = json.loads(body["messages"][-1]["content"])
             if "bot_suggest" in names:
                 name = "bot_suggest"

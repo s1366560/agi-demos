@@ -107,6 +107,7 @@ async function exerciseDeepSeek(page, kind, workspace) {
   const click = (scope, name) => scope.getByRole('button',{name, exact:true}).first().click();
   await launch.click();
   await click(app,'新建 Bot');
+  await click(dialog,'模板与高级设置');
   const select = dialog.getByRole('combobox',{name:'Bot 模型'});
   const option = select.locator('option').filter({hasText:'deepseek/deepseek-flash'});
   await option.waitFor({state:'attached'});
@@ -183,6 +184,7 @@ async function exercise(page, kind, model, workspace, shell) {
     kind === 'electron' ? shell : undefined);
   const createBot = async (name, selected) => {
     await click(app,'Create Bot');
+    await click(dialog,'Templates & advanced settings');
     await click(dialog,'Data analyst');
     await dialog.getByLabel('Bot name').fill(name);
     await click(dialog,'Suggest setup');
@@ -331,12 +333,24 @@ async function exercise(page, kind, model, workspace, shell) {
   const verified='Verified 84/600 = 14%, 128/800 = 16%. Up 2 percentage points.';
   await shown(transcript, verified);
   await shot('group');
-  await transcript.getByRole('button',{name:/View exchange.*Reviewer/}).first().click();
-  await shown(dialog,'Read-only');
-  await shown(dialog,'14% to 16%');
-  assert.equal(await dialog.locator('textarea,input').count(),0);
+  const sentCard = transcript.getByRole('button',{name:/View exchange.*Reviewer/}).first();
+  const exchange = app.getByRole('region',{name:'Collaboration transcript'});
+  await input.fill('Unsent follow-up');
+  await sentCard.click();
+  await shown(exchange,'Read-only');
+  await shown(exchange,'14% to 16%');
+  assert.equal(await exchange.locator('textarea,input').count(),0);
+  assert(await exchange.locator('article[aria-current=location]').first().isVisible());
   await shot('exchange');
-  await closeModal();
+  await click(exchange,'Back to conversation');
+  assert.equal(await input.inputValue(),'Unsent follow-up');
+  const receipt = transcript.getByRole('button',{name:/Result from Reviewer/}).first();
+  await receipt.click();
+  await shown(exchange.locator('article[aria-current=location]'),'14% to 16%');
+  await page.keyboard.press('Escape');
+  await exchange.waitFor({state:'hidden'});
+  assert(await receipt.evaluate(el => document.activeElement === el));
+  await input.fill('');
   console.log(kind, 'Agent disabled, scoped file preview, group delegation and read-only exchange');
 
   await inspector.locator('.bot-routine-preview').click();
@@ -362,6 +376,79 @@ async function exercise(page, kind, model, workspace, shell) {
   await shown(inspector,'review tables');
   await shot('library');
   await permissions.checkLegacy();
+
+  // Quick creation and single-request access must leave the Bot unbound.
+  await click(app,'Create Bot');
+  await dialog.getByLabel('Bot name').fill('Quick review');
+  assert.equal(await dialog.getByLabel('Bot model').count(),0);
+  await shot('quick-create');
+  await click(dialog,'Create Bot');
+  await dialog.waitFor({state:'hidden'});
+  await shown(transcript,'I can check conversion rates. Send visits and registrations to begin.');
+  const packageRequest = await reply('Compare packages');
+  await shown(transcript,'Compare both packages or only the first?');
+  await reply('How many days in a week?');
+  await shown(transcript,'Seven days.');
+  assert.equal(await app.locator('.bot-queue').count(),0);
+  assert.equal(await app.locator('.bot-main').getByText(/^(Needs input|Completed|Add details|Delivered)$/).count(),0);
+  assert.equal(await app.getByText('Needs input',{exact:true}).count(),0);
+  await shown(inspector,'Compare both packages or only the first?');
+  await shot('question');
+  const packageReply = await reply('Both packages');
+  await shown(transcript,'Both packages checked.');
+  const packagesDone = await api(page,'p/agistack.bot/snapshot');
+  assert.equal(packagesDone.tasks.find(t => t.task_id === packageRequest).state,'completed');
+  assert.equal(packagesDone.tasks.find(t => t.task_id === packageReply).related_task_id,packageRequest);
+  assert.equal(await transcript.getByText('Scope confirmed').count(),0);
+  assert.equal(await app.locator('.bot-main').getByText(/^(Needs input|Completed|Add details|Delivered)$/).count(),0);
+  await shot('continued');
+  console.log(kind,'plain response continued the right task after an independent question, no status badges or duplicate answer');
+  fs.writeFileSync(path.join(workspace,'review-alpha','one-time.txt'),'first\nevidence-line\nlast\n');
+  await input.fill('one-time read');
+  await click(app,'Mention or reply');
+  await click(app,'Choose workspace');
+  await permissions.chooseFolder('review-alpha');
+  await click(dialog,'Read only for this request');
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(await input.inputValue(),'one-time read');
+  const pending = await api(page,'p/agistack.bot/snapshot');
+  assert(!pending.tasks.some(t => t.objective === 'one-time read'));
+  await shot('one-time');
+  const reading = await reply('one-time read');
+  await shown(transcript,'Read the selected line.');
+  const after = await api(page,'p/agistack.bot/snapshot');
+  const readTask = after.tasks.find(t => t.task_id === reading);
+  assert.equal(readTask.once_workspace,true);
+  const proof = readTask.read_receipts[0];
+  assert.equal(proof.path,'one-time.txt');
+  assert.deepEqual(proof.model_ranges,[[2,2]]);
+  assert.equal(proof.returned_lines,1);
+  const quick = after.bots.find(b => b.name === 'Quick review');
+  assert(!quick.workspace && !quick.model && !quick.tools.length && !quick.targets.length);
+  await reply('check one-time access');
+  await shown(transcript,'No workspace assigned.');
+  console.log(kind,'quick creation, one-time read, original draft and next-request isolation verified');
+  if (kind === 'electron') {
+    if (await inspector.isVisible()) await click(inspector,'Close');
+    const zoom = value => shell.evaluate(({ BrowserWindow }, factor) => {
+      BrowserWindow.getAllWindows().find(w => w.isVisible()).webContents.setZoomFactor(factor);
+    }, value);
+    await input.fill('Keep text while zooming');
+    const width = await page.evaluate(() => window.innerWidth);
+    try {
+      await zoom(2);
+      await page.waitForFunction(w => innerWidth <= w / 2 + 1, width);
+      await input.focus();
+      assert(await input.isVisible());
+      assert.deepEqual(await app.locator('.bot-main,.bot-dock,.bot-top,.bot-thread,.bot-scroll').evaluateAll(nodes =>
+        nodes.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.className)), []);
+      await shot('zoom');
+    } finally { await zoom(1); }
+    await page.waitForFunction(w => innerWidth >= w - 1, width);
+    assert.equal(await input.inputValue(),'Keep text while zooming');
+    await input.fill('');
+    console.log(kind,'200% renderer zoom, text entry and horizontal overflow verified');
+  }
   await click(app,'Back to workbench');
   await locale(page,'zh-CN','light');
   await open.click();

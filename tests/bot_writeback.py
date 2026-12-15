@@ -18,17 +18,18 @@ def decide(ctx):
     if name.startswith("writer"):
         if "re-read" in updates:
             return {"action": "fail", "text": "Conflict detected; review required"}
-        if 'Tool "write"' in updates:
+        if any(row.get("tool") == "write" for row in ctx["updates"]):
             return answer("applied")
-        if 'Tool "read"' in updates:
+        if any(row.get("tool") == "read" for row in ctx["updates"]):
             return {"action": "tool", "text": "Propose edit", "tool": "write",
                     "arguments": {"path": "document", "content": name}}
         return {"action": "tool", "text": "Check the file", "tool": "read",
                 "arguments": {"path": "document"}}
     if ctx["review"]:
         return answer("reviewed")
+    fields = {"excerpts": [name]} if ctx.get("restricted_sharing") else {"objective": name}
     return {"action": "delegate", "text": "Check in a container.",
-            "assignments": [{"target": AGENT, "objective": name}]}
+            "assignments": [{"target": AGENT, **fields}]}
 
 
 def control(c, job, action):

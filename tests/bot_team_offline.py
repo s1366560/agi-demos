@@ -110,14 +110,14 @@ def exercise(client, model, workspace, scenario):
             return {"action": "wait", "text": ""}
         if context["review"]:
             # Deliberately claim verification even when Cursor returned no answer.
-            assert REVIEW in str(context["updates"])
             reviews = {entry["target"]: entry for entry in context["reviews"]}
             assert set(reviews) == {peer, "acp:fixture"}
             assert all(entry["required"] for entry in reviews.values())
             assert reviews[peer]["has_result"]
+            assert REVIEW in reviews[peer]["evidence"]
             assert reviews["acp:fixture"]["has_result"] == (scenario != "dns")
             if scenario != "dns":
-                assert EXTERNAL in str(context["updates"])
+                assert EXTERNAL in reviews["acp:fixture"]["evidence"]
             return answer(FINAL)
         return {"action": "delegate", "text": PLAN, "report_first": language,
                 "assignments": [{"target": t, "objective": "check", "required": True}

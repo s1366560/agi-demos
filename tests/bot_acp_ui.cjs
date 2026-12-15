@@ -93,6 +93,7 @@ async function exercise(page,kind,port,folder,electron) {
   const transcript = app.locator('.bot-thread');
   const inspector = app.locator('.bot-inspector');
   await click(app,'Create Bot');
+  await click(dialog,'Templates & advanced settings');
   await dialog.getByLabel('Bot name').fill('Proofreader');
   await click(dialog,'Next');
   assert.equal(await dialog.getByRole('checkbox').count(),0);
