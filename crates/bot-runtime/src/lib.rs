@@ -1,6 +1,7 @@
 //! Independent, protocol-driven Bot coordinator. No Agent session dependencies.
 mod changes;
 mod context;
+mod controls;
 mod coordination;
 mod failure;
 mod history;
@@ -10,8 +11,10 @@ mod memory;
 mod metering;
 mod onboarding;
 mod permissions;
+mod questions;
 mod reasoning;
 mod recovery;
+mod repository;
 mod review;
 mod routines;
 mod store;
@@ -43,6 +46,17 @@ pub struct Caller {
     pub auth: Value,
 }
 
+/// Provider and model from a single authorized routing snapshot. Empty
+/// members are unknown, not instructions to change the active selection.
+#[derive(Debug, Clone, Default)]
+pub struct MeteringBinding {
+    pub provider: String,
+    pub model: String,
+    pub context_limit: Option<usize>,
+    pub input_limit: Option<usize>,
+    pub output_limit: Option<usize>,
+}
+
 #[async_trait]
 pub trait Ports: Send + Sync {
     /// Host implementations consult live membership and capability grants.
@@ -52,6 +66,26 @@ pub trait Ports: Send + Sync {
 
     fn ready(&self, _topic: &str) -> bool {
         true
+    }
+
+    async fn metering_model(&self, _c: &Caller, _provider: &str, _model: &str) -> Option<String> {
+        None
+    }
+
+    async fn metering_binding(
+        &self,
+        c: &Caller,
+        provider: &str,
+        model: &str,
+    ) -> Result<MeteringBinding> {
+        Ok(MeteringBinding {
+            provider: provider.trim().to_owned(),
+            model: self
+                .metering_model(c, provider, model)
+                .await
+                .unwrap_or_default(),
+            ..Default::default()
+        })
     }
 
     /// Best-effort invalidation only. All messages remain recoverable by cursor.
@@ -96,6 +130,7 @@ struct Job {
     auth: Value,
     phase: Phase,
     due: i64,
+    // Legacy task deadlines apply only to an outstanding cancellation.
     deadline: i64,
     fence: String,
     seq: i64,
@@ -118,6 +153,16 @@ struct Job {
     followups: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     reviews: BTreeMap<String, review::Review>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    offered_revisions: BTreeMap<String, i64>,
+    #[serde(default)]
+    pending_supplement: bool,
+    #[serde(default)]
+    once_workspace: bool,
+    #[serde(default)]
+    steer_revisions: Vec<Option<u32>>,
+    #[serde(default)]
+    parent_revision: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     report_first: Option<review::Language>,
     #[serde(default)]
@@ -225,8 +270,9 @@ impl Runtime {
         for task in snap.tasks.drain(..) {
             tasks.insert(task.task_id.clone(), task);
         }
-        for (id, j) in a.jobs {
+        for (id, mut j) in a.jobs {
             if j.seq > after && j.seq <= snap.revision {
+                j.project_retry();
                 tasks.insert(id, j.task);
             }
         }
@@ -308,6 +354,7 @@ impl Account {
             parent_task_id: t.parent_task_id.clone(),
             root_task_id: t.root_task_id.clone(),
             delegation_id: t.parent_task_id.as_ref().map(|_| t.task_id.clone()),
+            requirements_revision: Some(job.parent_revision.unwrap_or(job.context.revision)),
             reply_to,
             payload: BotPayload {
                 text: text.into(),
@@ -340,15 +387,35 @@ impl Account {
         self.event(j, kind, text, &target, &recipient)
     }
     fn save(&mut self, mut j: Job) {
+        j.project_retry();
+        j.task.once_workspace = j.once_workspace.then_some(true);
+        self.project_reviews(&mut j);
         j.seq = self.tick();
         j.task.revision = Some(j.seq);
         j.task.updated_at = now();
+        let parent = j
+            .task
+            .parent_task_id
+            .clone()
+            .filter(|_| j.task.state.terminal());
         self.jobs.insert(j.task.task_id.clone(), j);
+        // wake_owner runs before the terminal child is saved. Refresh its
+        // owner's projection in this same transaction with the actual receipt.
+        if let Some(mut owner) = parent.and_then(|key| self.jobs.remove(&key)) {
+            self.project_reviews(&mut owner);
+            self.jobs.insert(owner.task.task_id.clone(), owner);
+        }
     }
 }
 impl Job {
     fn set(&mut self, s: BotState, phase: Phase) {
         self.task.state = s;
+        self.context.question = None;
+        if s != BotState::WaitingInput {
+            self.task.budget_block = None;
+            self.task.pending_control = None;
+            self.task.related_candidates = None;
+        }
         self.inference_started = false;
         self.phase = phase;
         self.due = now();
@@ -375,7 +442,7 @@ impl Job {
                 updated_at: t,
                 ..Default::default()
             },
-            deadline: t + i64::from(config.timeout_seconds) * 1000,
+            deadline: 0,
             config,
             auth,
             phase: Phase::Decide,
@@ -398,6 +465,11 @@ impl Job {
             mentions: vec![],
             followups: vec![],
             reviews: BTreeMap::new(),
+            offered_revisions: BTreeMap::new(),
+            pending_supplement: false,
+            once_workspace: false,
+            steer_revisions: vec![],
+            parent_revision: None,
             report_first: None,
             last_observed_at: 0,
             peer_accepted: false,

@@ -2,7 +2,7 @@ use super::*;
 use tokio::task::JoinSet;
 
 impl Job {
-    fn holds(&self, claim: &Job) -> bool {
+    pub(super) fn holds(&self, claim: &Job) -> bool {
         !self.fence.is_empty()
             && self.fence == claim.fence
             && self.due == claim.due
@@ -30,10 +30,10 @@ impl Job {
         }
     }
 
-    // Reconciliation and deadline handling must run even if the original
+    // Reconciliation and cancellation must run even if the original
     // provider disappeared. No new effect is dispatched along these paths.
     fn eligible(&self, t: i64, starting: bool, gate: &impl Fn(&Value, &str) -> bool) -> bool {
-        if self.deadline <= t
+        if self.stopping() && self.deadline <= t
             || (!self.fence.is_empty() && self.phase.effect())
             || (!starting && self.awaiting_peer())
         {
@@ -90,10 +90,7 @@ impl Job {
         self.stopping()
             || self.awaiting_peer()
             || self.phase == Phase::Observe
-            || (self.depth == 0
-                && self.task.routine_id.is_none()
-                && self.phase == Phase::Decide
-                && self.steps == 0)
+            || self.can_route_control()
             || matches!(&self.phase,Phase::Bridge(a) if matches!(a.as_str(),"approve"|"deny"|"steer"))
     }
 
@@ -135,7 +132,7 @@ impl Account {
             // Legacy accounts parked these cards in Idle. Never re-send a start
             // or a decision. A concurrent user command clears this poll's fence.
             j.phase = Phase::Bridge("poll".into());
-            if j.deadline > t && !gate(&j.auth, j.provider()) {
+            if !gate(&j.auth, j.provider()) {
                 self.finish(
                     &mut j,
                     BotState::Unknown,
@@ -145,7 +142,7 @@ impl Account {
                 return Ok(None);
             }
         }
-        let timed_out = j.deadline <= t;
+        let timed_out = j.stopping() && j.deadline <= t;
         let stale = !j.fence.is_empty();
         let (busy, executing) = self
             .jobs
@@ -167,37 +164,15 @@ impl Account {
             self.save(j);
             return Ok(None);
         }
-        if !j.stopping() && (timed_out || stale && (j.phase.effect() || j.inference_started)) {
-            if j.phase == Phase::Observe {
-                j.set(BotState::WaitingChildren, Phase::Idle);
-            } else if j.external() && j.task.changes.is_none() {
+        if stale && j.phase.effect() {
+            if j.external() && j.task.changes.is_none() {
                 j.set(BotState::Running, Phase::Bridge("poll".into()));
-                if timed_out {
-                    self.finish(
-                        &mut j,
-                        BotState::Unknown,
-                        "Agent deadline exceeded. Verify the outcome.",
-                    );
-                }
-            } else if j.inference_started && stale {
-                self.finish(&mut j,BotState::Failed,"Model response was interrupted and may have been billed. Confirm before retrying.");
-            } else if j.phase.effect() && stale {
+            } else {
                 self.finish(
                     &mut j,
                     BotState::Unknown,
                     "Execution interrupted. Confirm the outcome before continuing.",
                 );
-            } else {
-                self.finish(&mut j, BotState::Failed, "Deadline exceeded")
-            }
-            self.save(j);
-            return Ok(None);
-        }
-        if !j.stopping() && (j.steps >= 32 || j.task.tokens >= j.config.token_budget) {
-            if j.phase == Phase::Observe {
-                j.set(BotState::WaitingChildren, Phase::Idle);
-            } else {
-                self.finish(&mut j, BotState::Failed, "Execution budget exhausted");
             }
             self.save(j);
             return Ok(None);
@@ -220,6 +195,12 @@ impl Account {
         }
         if j.phase == Phase::Observe {
             j.last_observed_at = t;
+        }
+        // Model calls only propose decisions. Reclaiming a lost inference
+        // lease cannot dispatch the old proposal, whose fence is now invalid.
+        if stale && j.inference_started {
+            j.audit.push(json!({"action":"inference_reclaimed","at":t}));
+            j.inference_started = false;
         }
         j.fence = id();
         j.due = t + if matches!(j.phase, Phase::Bridge(_)) {
@@ -274,7 +255,9 @@ impl Account {
                 return false;
             }
         }
-        j.grants_still_valid(b) && self.may_use_reviews(j, &j.context.historical_peers)
+        j.archived_grants(b)
+            && j.grants_still_valid(b)
+            && self.may_use_reviews(j, &j.context.historical_peers)
     }
     fn apply_bridge(&mut self, j: &mut Job, reply: &Value) {
         if let Some(baseline) = reply.get("baseline") {
@@ -328,7 +311,7 @@ impl Account {
                 j.task.approval_id = approval.map(String::from);
                 j.task.approval_text = text.into();
                 j.set(BotState::WaitingApproval, Phase::Bridge("poll".into()));
-                j.due = (j.due + 2000).min(j.deadline);
+                j.due += 2000;
                 if !repeated {
                     self.emit(j, BotKind::Approval, text);
                     self.wake_owner(j, text);
@@ -340,6 +323,7 @@ impl Account {
                 self.progress(j, text, false);
                 if matches!(&j.phase,Phase::Bridge(a) if a=="steer") && !j.followups.is_empty() {
                     j.followups.remove(0);
+                    j.confirm_steer();
                 }
                 let next = if !j.followups.is_empty() && j.task.target.starts_with("agent:") {
                     "steer"
@@ -395,16 +379,14 @@ impl Account {
                 "Grant changed during execution",
             )
         } else {
-            match reply {
-                Err(e)
-                    if e == metering::OVERFLOW
-                        && matches!(claim.phase, Phase::Decide | Phase::Review) =>
-                {
-                    j.audit.push(json!({"action":"context_limit","at":now()}));
-                    j.set(BotState::WaitingInput, Phase::Idle);
-                    self.emit(&mut j, BotKind::Input, metering::OVERFLOW);
-                    self.wake_owner(&j, metering::OVERFLOW);
+            if let Phase::Tool(call) = &claim.phase {
+                match reply {
+                    Ok((response, _)) => j.capture_read(call, response),
+                    Err(_) => j.capture_read(call, &json!({"denied":true})),
                 }
+            }
+            match reply {
+                Err(e) if j.context.repository.is_none() && j.reject_invalid_proposal(e) => {}
                 Err(e) => {
                     let uncertain = claim.phase.effect() || j.external();
                     self.finish(
@@ -418,7 +400,14 @@ impl Account {
                     );
                 }
                 Ok((response, tools)) => match &claim.phase {
+                    Phase::Decide | Phase::Review if j.context.repository.is_some() => {
+                        if let Err(reason) = self.accept_repository_step(&mut j, response) {
+                            self.finish(&mut j, BotState::Failed, &reason);
+                        }
+                    }
                     Phase::Decide | Phase::Review | Phase::Introduce => {
+                        j.context.billed = None;
+                        j.confirm_lines();
                         if let Err(e) = self.decide(&mut j, response.clone(), tools) {
                             self.finish(&mut j, BotState::Failed, &e)
                         }
@@ -451,6 +440,17 @@ impl Account {
                         j.record(context::Kind::Tool,call["call_id"].as_str().map(String::from),format!("File conflict on {path}. Nothing written. Before proposing another edit, re-read and reassess the current file."));
                         j.set(BotState::Reviewing, Phase::Review);
                     }
+                    Phase::Tool(call)
+                        if call["tool"] == "bash"
+                            && response["denied"] == true
+                            && response["code"] == "SANDBOX_UNAVAILABLE"
+                            && response["execution"] == "not_started" =>
+                    {
+                        j.audit.push(json!({"action":"terminal_not_started","call_id":call["call_id"],"at":now()}));
+                        j.record(context::Kind::Status,call["call_id"].as_str().map(String::from),
+                            "Terminal unavailable. Command not started. Use available alternatives or explain the remaining limits.".into());
+                        j.set(BotState::Reviewing, Phase::Review);
+                    }
                     Phase::Tool(_) if response["denied"] == true => {
                         self.finish(
                             &mut j,
@@ -472,11 +472,7 @@ impl Account {
                         {
                             j.context.untrusted_material = true;
                         }
-                        j.record(
-                            context::Kind::Tool,
-                            call["call_id"].as_str().map(String::from),
-                            format!("Tool {} returned: {output}", call["tool"]),
-                        );
+                        self.archive_tool(&mut j, call, output);
                         j.audit.push(
                             json!({"tool":call["tool"],"call_id":call["call_id"],"at":now()}),
                         );
@@ -583,10 +579,14 @@ impl Runtime {
             owner: key.clone(),
             auth: j.auth.clone(),
         };
+        // Each RPC must finish before its lease. No wall clock limit spans
+        // multiple steps, user approvals or waits for other participants.
         let limit = if j.stopping() {
-            10000
+            10_000
+        } else if j.external() {
+            12_000
         } else {
-            (j.deadline - now()).clamp(1, if j.external() { 12000 } else { 125000 })
+            125_000
         };
         let request = self.dispatch(&c, &j);
         tokio::pin!(request);
@@ -599,9 +599,16 @@ impl Runtime {
                 _=tokio::time::sleep(Duration::from_millis(300))=>{
                     let Ok(a)=self.store.read(&key).await else {return};
                     if !self.ports.authorized(&c, j.provider()) || a.jobs.get(&j.task.task_id).is_none_or(|v|!v.holds(&j)){return}
-                    if !a.valid(&j){break Err("Grant revoked".into())}
+                    if !a.valid(&j) || !j.archived_authorized(self.ports.as_ref(),&c) {break Err("Grant revoked".into())}
                 }
             }
+        };
+        let (result, block) = match result {
+            Ok(v) => (Ok(v), None),
+            Err(metering::Failure::Block(block, binding)) => {
+                (Err(metering::OVERFLOW.to_owned()), Some((block, binding)))
+            }
+            Err(metering::Failure::Other(e)) => (Err(e), None),
         };
         let committed = self
             .store
@@ -610,7 +617,26 @@ impl Runtime {
                     return Err("stale lease".into());
                 }
                 let before = a.events.len();
-                a.complete(&j, &result)?;
+                if !j.archived_authorized(self.ports.as_ref(), &c) {
+                    a.complete(&j, &Err("Grant revoked".into()))?;
+                } else if let Some((block, binding)) = block
+                    .as_ref()
+                    .filter(|_| matches!(j.phase, Phase::Decide | Phase::Review) && a.valid(&j))
+                {
+                    let mut current = a
+                        .jobs
+                        .remove(&j.task.task_id)
+                        .filter(|v| v.holds(&j))
+                        .ok_or("stale lease")?;
+                    current.context.metered_model =
+                        (!binding.model.is_empty()).then(|| binding.model.clone());
+                    current.context.metered_provider =
+                        (!binding.provider.is_empty()).then(|| binding.provider.clone());
+                    a.pause_budget(&mut current, block);
+                    a.save(current);
+                } else {
+                    a.complete(&j, &result)?;
+                }
                 Ok((a.events.len() != before).then_some(a.seq))
             })
             .await;
@@ -629,156 +655,10 @@ impl Runtime {
             _ => {}
         }
     }
-    async fn dispatch(&self, c: &Caller, j: &Job) -> Result<(Value, Vec<Value>)> {
-        let a = self.store.read(&c.owner).await?;
-        if !self.ports.authorized(c, j.provider())
-            || !a.valid(j)
-            || a.jobs.get(&j.task.task_id).is_none_or(|v| !v.holds(j))
-        {
-            return Err("Grant or lease expired".into());
-        }
-        let mut tools = vec![];
-        let mut diagnostic = Value::Null;
-        let mut guarded = false;
-        let mut material = false;
-        let mut historical_peers = j.context.historical_peers.clone();
-        let (topic, payload) = match &j.phase {
-            Phase::Introduce => {
-                let mut payload = onboarding::introduction(j);
-                let budget = metering::fixed(&mut payload, &j.config, j.task.tokens)?;
-                diagnostic = json!({"action":"context","template":format!("introduce.v{}",j.context.generation()?),"budget":budget});
-                ("llm.bot.generate", payload)
-            }
-            Phase::Decide | Phase::Review | Phase::Observe => {
-                if j.phase != Phase::Observe
-                    && j.task.memory_receipt.is_none()
-                    && !j.config.tools.is_empty()
-                {
-                    let catalog = self
-                        .ports
-                        .request(c, "tools.catalog", json!({"workspace":j.config.workspace}))
-                        .await?;
-                    tools = catalog["tools"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|t| {
-                            let name = t["name"].as_str().unwrap_or_default();
-                            a.active(&j.task.bot_id)
-                                .is_ok_and(|live| j.permits_tool(live, name))
-                        })
-                        .cloned()
-                        .collect();
-                }
-                // Private library excerpts belong to this Bot's own conversation.
-                // Group and delegated requests have a separate audience.
-                let reference = if j.phase == Phase::Observe
-                    || j.context.report
-                    || j.task.routine_id.is_some()
-                    || j.task.memory_receipt.is_some()
-                    || j.depth != 0
-                    || j.task.conversation_id != bot(&j.config.id)
-                {
-                    String::new()
-                } else {
-                    self.reference_context(&c.owner, &a, j).await?
-                };
-                material = !reference.is_empty();
-                let history = self.history_context(&c.owner, &a, j).await?;
-                // Initial tokenizer construction and large contexts are CPU-bound.
-                let job = j.clone();
-                let catalog = tools.clone();
-                let prepared = tokio::task::spawn_blocking(move || {
-                    a.prepare_context(&job, &catalog, reference, history)
-                })
-                .await
-                .map_err(|_| "Context preparation unavailable")??;
-                guarded = prepared.guarded;
-                historical_peers = prepared.historical_peers;
-                diagnostic = prepared.diagnostic;
-                ("llm.bot.generate", prepared.payload)
-            }
-            Phase::Tool(call) => ("tools.invoke", call.clone()),
-            Phase::Bridge(action) => {
-                let topic = if j.task.target.starts_with("acp:") {
-                    "bot.acp.v1"
-                } else {
-                    "bot.agent.v1"
-                };
-                let message = if action == "steer" {
-                    j.followups.first().unwrap_or(&j.task.objective)
-                } else {
-                    &j.task.objective
-                };
-                (
-                    topic,
-                    json!({"action":if action=="deny"{"approve"}else{action},
-                    "target":j.task.target,"task_id":j.task.task_id,"message":message,
-                    "approved":action=="approve","answer":j.answer,"approval_id":j.task.approval_id,"timeout_ms":(j.deadline-now()).max(1)}),
-                )
-            }
-            Phase::Idle => return Err("job paused".into()),
-        };
-        let mut payload = payload;
-        if topic == "bot.acp.v1" && payload["action"] == "start" {
-            payload["grant"] = json!(j
-                .config
-                .acp_grants
-                .iter()
-                .flatten()
-                .find(|e| e.target == j.task.target));
-            payload["directory"] = json!(j.config.workspace);
-            payload["tools"] = json!(j.config.tools);
-        }
-        // Persist dispatch intent only after local preparation. A preflight
-        // crash may be retried, a billed inference must never silently repeat.
-        if topic == "llm.bot.generate" {
-            let offered: Vec<String> =
-                serde_json::from_str::<Value>(payload["prompt"].as_str().unwrap_or(""))
-                    .ok()
-                    .into_iter()
-                    .flat_map(|v| v["active_tasks"].as_array().cloned().unwrap_or_default())
-                    .filter_map(|v| v["task_id"].as_str().map(String::from))
-                    .collect();
-            self.store
-                .update_guarded(&c.owner, None, None, Some(j.due), |a| {
-                    if !self.ports.authorized(c, topic)
-                        || !a.valid(j)
-                        || !a.may_use_reviews(j, &historical_peers)
-                    {
-                        return Err("Grant revoked".into());
-                    }
-                    let current = a
-                        .jobs
-                        .get_mut(&j.task.task_id)
-                        .filter(|job| job.holds(j) && !job.inference_started)
-                        .ok_or("stale lease")?;
-                    current.context.offered_tasks = Some(offered.clone());
-                    current
-                        .context
-                        .historical_peers
-                        .clone_from(&historical_peers);
-                    current.context.guarded = guarded;
-                    current.context.untrusted_material |= material;
-                    current.audit.push(diagnostic.clone());
-                    current.inference_started = true;
-                    Ok(())
-                })
-                .await?;
-        }
-        let materials = (topic == "llm.bot.generate").then(|| library::offered(&payload));
-        let history = (topic == "llm.bot.generate").then(|| history::offered(&payload));
-        let mut response = self.ports.request(c, topic, payload).await?;
-        if let Some(offered) = history {
-            offered.validate(&mut response)?;
-        }
-        if let Some(offered) = materials {
-            offered.validate(&response)?;
-        }
-        Ok((response, tools))
-    }
 }
 
 #[cfg(test)]
 #[path = "worker_tests.rs"]
 mod tests;
+
+mod dispatch;

@@ -3,4 +3,4 @@ import type { BotAudience } from "./BotAudience";
 import type { BotKind } from "./BotKind";
 import type { BotPayload } from "./BotPayload";
 
-export type BotEnvelope = { version: string, message_id: string, type: BotKind, from: string, to: string, conversation_id: string, request_id: string, task_id: string, parent_task_id: string | null, root_task_id: string, delegation_id: string | null, reply_to: string | null, payload: BotPayload, visible?: boolean, audience?: BotAudience, seq: number, created_at: number, };
+export type BotEnvelope = { requirements_revision?: number, version: string, message_id: string, type: BotKind, from: string, to: string, conversation_id: string, request_id: string, task_id: string, parent_task_id: string | null, root_task_id: string, delegation_id: string | null, reply_to: string | null, payload: BotPayload, visible?: boolean, audience?: BotAudience, seq: number, created_at: number, };

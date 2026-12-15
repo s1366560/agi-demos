@@ -2,6 +2,9 @@
 //! and mandatory proof separate from disposable chat and progress.
 use super::*;
 use reasoning::{allows_artifact, contract};
+mod archive;
+mod evidence;
+pub(crate) use evidence::Presentation;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -11,6 +14,14 @@ pub(super) struct RequestContext {
     pub origin: Option<String>,
     pub revision: u32,
     pub report: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<repository::Plan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_progress: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) question: Option<questions::Question>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) offered_questions: BTreeMap<String, String>,
     pub pending_reminder: bool,
     pub pending_preference_zh: Option<bool>,
     pub guarded: bool,
@@ -18,6 +29,17 @@ pub(super) struct RequestContext {
     pub historical_peers: BTreeMap<String, i64>,
     pub untrusted_material: bool,
     pub sources: BTreeMap<usize, Source>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) archives: BTreeMap<String, archive::Archive>,
+    pub presentation: Presentation,
+    pub(super) selected: Option<(String, usize)>,
+    pub resume_review: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billed: Option<metering::BilledDecision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metered_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metered_provider: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -32,6 +54,7 @@ pub(super) struct Source {
 pub(super) enum Kind {
     User,
     Coordinator,
+    Question,
     Peer,
     Tool,
     Approval,
@@ -42,6 +65,24 @@ pub(super) enum Kind {
 }
 
 impl RequestContext {
+    pub(super) fn verify_binding(&self, binding: &MeteringBinding) -> Result<()> {
+        // Old persisted checkpoints only had a model name. Validate what
+        // was recorded and pin the provider at the next authorized call.
+        if binding.provider.len() > 256
+            || binding.model.len() > 256
+            || self
+                .metered_model
+                .as_ref()
+                .is_some_and(|v| *v != binding.model)
+            || self
+                .metered_provider
+                .as_ref()
+                .is_some_and(|v| *v != binding.provider)
+        {
+            return Err("MODEL_BINDING_CHANGED".into());
+        }
+        Ok(())
+    }
     pub fn generation(&self) -> Result<u8> {
         match self.template_generation.unwrap_or(1) {
             v @ (1 | 2) => Ok(v),
@@ -51,7 +92,16 @@ impl RequestContext {
 
     pub fn retry(&self) -> Self {
         Self {
+            question: None,
+            initial_progress: None,
+            offered_questions: BTreeMap::new(),
             guarded: false,
+            selected: None,
+            presentation: Default::default(),
+            resume_review: false,
+            billed: None,
+            metered_model: None,
+            metered_provider: None,
             ..self.clone()
         }
     }
@@ -73,7 +123,7 @@ impl Job {
         self.input.push(text);
     }
 
-    fn context_inputs(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    pub(super) fn context_inputs(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
         let mut requirements = Vec::new();
         let mut evidence = Vec::new();
         let mut optional = Vec::new();
@@ -83,10 +133,16 @@ impl Job {
                 evidence.push(json!({"source":"legacy_untrusted","text":text}));
                 continue;
             };
-            let item = json!({"source":source.kind,"reference":source.reference,"revision":source.revision,"text":text});
+            let mut item = json!({"source":source.kind,"reference":source.reference,"revision":source.revision,"text":text});
             match source.kind {
                 Kind::User | Kind::Coordinator => requirements.push(item),
                 Kind::Peer | Kind::Status => optional.push(item),
+                Kind::Tool => {
+                    if let Some(id) = source.reference.as_ref() {
+                        self.tool_row(id, &mut item);
+                    }
+                    evidence.push(item);
+                }
                 _ => evidence.push(item),
             }
         }
@@ -126,7 +182,17 @@ impl Job {
             let text = part
                 .as_str()
                 .map(str::trim)
-                .filter(|t| !t.is_empty() && self.task.objective.contains(t))
+                .filter(|t| {
+                    !t.is_empty()
+                        && (self.task.objective.contains(t)
+                            || self.context.sources.iter().any(|(i, source)| {
+                                source.revision == self.context.revision
+                                    && self
+                                        .input
+                                        .get(*i)
+                                        .is_some_and(|v| source.user_excerpt(v, t))
+                            }))
+                })
                 .ok_or("Delegation excerpts must come from the current request")?;
             if !message.is_empty() {
                 message.push('\n');
@@ -145,6 +211,7 @@ pub(super) struct Prepared {
     pub diagnostic: Value,
     pub historical_peers: BTreeMap<String, i64>,
     pub guarded: bool,
+    pub presentation: Presentation,
 }
 
 impl Account {
@@ -171,11 +238,13 @@ impl Account {
                     && x.task.task_id != j.task.task_id
                     && !x.task.state.terminal()
                     && x.task.control != Some(true)
+                    && x.task.pending_control.is_none()
                     && x.task.memory_receipt.is_none()
                     && if j.phase == Phase::Observe {
                         x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
                     } else {
                         j.depth == 0
+                            && x.task.bot_id == j.task.bot_id
                             && x.depth == 0
                             && (cutoff == 0 || x.history_before > cutoff)
                             && j.task.routine_id.is_none()
@@ -190,25 +259,46 @@ impl Account {
             )
         });
         active.into_iter().map(|x|{
-            json!({"task_id":x.task.task_id,"root_task_id":x.task.root_task_id,
+            let mut row=json!({"task_id":x.task.task_id,"root_task_id":x.task.root_task_id,"revision":x.task.revision,
                 "objective":clip(&x.task.objective,512),"target":x.task.target,
                 "can_steer":!x.task.target.starts_with("acp:") && !matches!(x.task.state,BotState::Unknown|BotState::Cancelling),
-                "state":x.task.state,"awaits_reminder_permission":x.context.pending_reminder,"progress":clip(&x.task.progress,512)})
+                "state":x.task.state,"awaits_reminder_permission":x.context.pending_reminder,"progress":clip(&x.task.progress,512)});
+            if j.steps == 0 {
+                if let Some(q)=self.question_for(j,x) {
+                    row["question"]=json!(q);
+                    row.as_object_mut().unwrap().remove("progress");
+                }
+            }
+            row
         }).collect()
     }
 
+    #[cfg(test)]
     pub(super) fn prepare_context(
+        &self,
+        j: &Job,
+        tools: &[Value],
+        reference: String,
+        history: Vec<Value>,
+    ) -> metering::Preparation<Prepared> {
+        self.assemble_context(j, tools, reference, history, None)
+    }
+
+    pub(crate) fn assemble_context(
         &self,
         j: &Job,
         tools: &[Value],
         mut reference: String,
         history: Vec<Value>,
-    ) -> Result<Prepared> {
+        binding: Option<&MeteringBinding>,
+    ) -> metering::Preparation<Prepared> {
+        let metered_model = binding.map(|b| b.model.as_str()).filter(|m| !m.is_empty());
         let observe = j.phase == Phase::Observe;
         let b = &j.config;
         let personal = j.task.memory_receipt.is_some();
-        let tools = if personal { &[][..] } else { tools };
-        let tasks = if personal {
+        let recovery = j.check_prior_work();
+        let tools = if personal || recovery { &[][..] } else { tools };
+        let tasks = if personal || recovery {
             vec![]
         } else {
             self.active_context(j)
@@ -236,16 +326,59 @@ impl Account {
             || !j.reviews.is_empty()
             || j.depth != 0;
         let generation = j.context.generation()?;
-        let (version, system) = templates::select(j, direct, guarded, generation);
-        let mut tool = decision_tool(j, direct, guarded, !reference.is_empty());
-        if generation == 2 && !history.is_empty() {
+        let (version, mut system, mut tool) = if recovery {
+            templates::recovery()
+        } else {
+            let (version, system) = templates::select(j, direct, guarded, generation);
+            (
+                version,
+                system,
+                decision_tool(j, direct, guarded, !reference.is_empty()),
+            )
+        };
+        if !tools.is_empty() && !observe {
+            system.push_str(templates::TOOL_DECISIONS);
+            if !tools.iter().any(|t| t["name"] == "bash") {
+                system.push_str("\nNo terminal is available. Use the listed tools only. Do not claim command execution.");
+            }
+            if !j.context.archives.is_empty() {
+                system.push_str(templates::CONTINUE_WORK);
+            }
+            let mut names = tools
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .collect::<Vec<_>>();
+            names.push("");
+            tool["parameters"]["properties"]["tool"]["enum"] = json!(names);
+            if j.correction() == Some("tool_arguments_required") {
+                tool["parameters"]["required"] = json!(["action", "tool", "arguments", "text"]);
+                system.push_str(templates::CORRECT_TOOL);
+            }
+        }
+        if !recovery && generation == 2 && !history.is_empty() {
             history::offer_read(j, &mut tool);
         }
-        let (requirements, mut updates, optional) = j.context_inputs();
+        j.restrict_decision(&mut tool, !tasks.is_empty());
+        if !recovery && repository::eligible(j, &tools) {
+            repository::offer(&mut system, &mut tool);
+        }
+        let (requirements, mut updates, mut optional) = j.context_inputs();
+        // Completed receipts have a versioned authoritative source below.
+        // Do not re-add the same response as another unversioned update.
+        optional.retain(|v| {
+            !v["reference"].as_str().is_some_and(|id| {
+                v["source"] == "peer"
+                    && self
+                        .jobs
+                        .get(id)
+                        .is_some_and(|p| p.task.state == BotState::Completed)
+            })
+        });
         let counts = [history.len(), tasks.len(), memories.len(), optional.len()];
-        let (required_history, chat): (Vec<_>, Vec<_>) = history
+        let (required_history, mut chat): (Vec<_>, Vec<_>) = history
             .into_iter()
             .partition(|h| h["source"] == "related" || h["source"] == "selected_history");
+        history::focus_on_execution(j, &mut chat);
         let reviews = self.review_context(j);
         if !requirements.is_empty() {
             updates.push(json!({"source":"status","revision":j.context.revision,"text":"See requirements for the user supplement."}));
@@ -263,6 +396,29 @@ impl Account {
             "updates":updates,"history":required_history,"active_tasks":[],"targets":targets,"tools":tools,
             "review":j.phase==Phase::Review,"observe":observe,"routine":j.task.routine_id.is_some(),
             "output":"Call bot_decide exactly once."});
+        if recovery {
+            ctx["targets"] = json!([]);
+            ctx["review"] = json!(true);
+        }
+        if !j.context.archives.is_empty() && !j.task.progress.is_empty() {
+            // Keep the last plan across tool pages, separate from verified
+            // evidence and user instructions.
+            ctx["prior_progress_unverified"] = json!(clip(&j.task.progress, 768));
+            if let Some(initial) = &j.context.initial_progress {
+                if ctx["prior_progress_unverified"] != *initial {
+                    ctx["initial_progress_unverified"] = json!(initial);
+                }
+            }
+        }
+        match j.correction() {
+            Some("tool_arguments_required") => {
+                ctx["correction"] = json!("No tool ran for the last proposal. Supply both tool and arguments. Use tools[].parameters and include every required input. Keep prior results.");
+            }
+            Some(_) => {
+                ctx["correction"] = json!("The last response was rejected in full. No tool ran. Return exactly one bot_decide call. Give a concise verified answer now if the evidence suffices, otherwise select just one next action.");
+            }
+            None => {}
+        }
         if !reviews.is_empty() {
             ctx["reviews"] = json!(reviews);
         }
@@ -272,24 +428,62 @@ impl Account {
         if guarded && !targets.is_empty() {
             ctx["restricted_sharing"] = json!(true);
         }
-        let meter = metering::Meter::new(b, j.task.tokens, if observe { 768 } else { 8192 });
-        let overhead = meter.overhead(&system, &tool);
-        let fits = |ctx: &Value| meter.fits(meter.total(overhead, &ctx.to_string()));
+        let mut tasks = tasks;
+        tasks.sort_by_key(|t| t["question"].is_null());
+        let pages = evidence::Pages::collect(&mut ctx, j, &mut tool);
+        let mut meter =
+            metering::Meter::with_model(b, if observe { 768 } else { 8192 }, metered_model);
+        if let Some(binding) = binding {
+            meter.apply_limits(binding);
+        }
+        // Put open questions ahead of optional history, documents and status
+        // lines. Offer the routing field only for questions that actually fit.
+        let mut overhead = meter.overhead(&system, &tool);
+        if tasks.first().is_some_and(|t| !t["question"].is_null()) {
+            let mut with_questions = system.clone();
+            let mut schema = tool.clone();
+            templates::offer_questions(&mut with_questions, &mut schema);
+            let cost = meter.overhead(&with_questions, &schema);
+            let mut admitted = 0;
+            let mut size = meter.total(cost, &ctx.to_string());
+            for t in tasks.iter().take_while(|t| !t["question"].is_null()) {
+                size += meter.total(1, &t.to_string());
+                if !meter.fits(size) {
+                    break;
+                }
+                admitted += 1;
+            }
+            if admitted > 0 {
+                ctx["active_tasks"] = Value::Array(tasks.drain(..admitted).collect());
+                overhead = cost;
+                system = with_questions;
+                tool = schema;
+            }
+            tasks.retain(|t| t["question"].is_null());
+        }
         if !reference.is_empty() {
             ctx["untrusted_references"] = json!(reference);
-            while !fits(&ctx) && library::shrink(&mut reference) {
+            // Shrink optional library entries before they crowd out a newly
+            // requested tool page or an outstanding peer receipt.
+            let reserve = pages.reserve(meter.limit);
+            while !meter.fits(meter.total(overhead, &ctx.to_string()) + reserve)
+                && library::shrink(&mut reference)
+            {
                 ctx["untrusted_references"] = json!(reference);
             }
         }
-        if !fits(&ctx) {
-            return Err(metering::OVERFLOW.into());
+        let fixed = meter.total(overhead, &ctx.to_string());
+        if !meter.fits(fixed) {
+            return Err(meter.block(fixed, j.task.tokens));
         }
+        let presentation = pages.pack(&mut ctx, &meter, fixed, j)?;
         // Optional data is added in whole records only. Keep the most recent
         // records in chronological order. Never split UTF-8 or a JSON document.
         let optional_limit = meter
             .limit
             .saturating_sub(meter.ceiling.min(meter.limit / 3));
-        let mut measured = meter.total(overhead, &ctx.to_string());
+        let packed = meter.total(overhead, &ctx.to_string());
+        let mut measured = packed;
         let mut add = |key: &str, item: Value, front: bool| {
             let bytes = item.to_string();
             let delta = meter.total(1, &bytes);
@@ -365,10 +559,18 @@ impl Account {
         let prompt = ctx.to_string();
         let input = meter.total(overhead, &prompt);
         let mut payload = json!({"model":b.model,"provider":b.provider,"reasoning_effort":b.reasoning,
-            "system":system,"prompt":prompt,"tool":tool,"timeout_ms":(j.deadline-now()).clamp(1,120000)});
-        let budget = meter.finish(&mut payload, input)?;
+            "system":system,"prompt":prompt,"tool":tool,"timeout_ms":120_000});
+        if let Some(model) = metered_model {
+            payload["metered_model"] = json!(model);
+        }
+        let budget = meter
+            .finish(&mut payload, input)
+            .map_err(|_| meter.block(input, j.task.tokens))?;
         let diagnostic = json!({"action":"context","template":version,"definition_version":b.version,
             "revision":j.context.revision,"budget":budget,"candidates":counts,
+            "estimated_tokens":{"system_and_schema":overhead,"base_context":fixed.saturating_sub(overhead),
+                "evidence":packed.saturating_sub(fixed),"optional":input.saturating_sub(packed)},
+            "pending_evidence_pages":presentation.pending(),"archived_tools":j.context.archives.len(),
             "history":ctx["history"].as_array().map(Vec::len),"truncated_history":truncated_history,
             "requirements":ctx["requirements"].as_array().map(Vec::len),"required_history":required_count,
             "omitted_for_budget":counts[0]+counts[1]+counts[2]+counts[3]
@@ -384,6 +586,7 @@ impl Account {
             payload,
             diagnostic,
             guarded,
+            presentation,
         })
     }
 
@@ -436,7 +639,7 @@ fn decision_tool(j: &Job, direct: bool, guarded: bool, reference: bool) -> Value
     if !direct && guarded {
         let item = &mut props["assignments"]["items"];
         item["required"] = json!(["target", "excerpts"]);
-        item["properties"]["excerpts"] = json!({"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16,"description":"Only exact excerpts from the current request. Never forward history, memory or answers."});
+        item["properties"]["excerpts"] = json!({"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16,"description":"Only exact excerpts from the current request or latest explicit user supplement. Never forward history, memory or answers."});
     }
     if !j.reviews.is_empty() {
         props["review_applicability"] = json!({"type":"array","items":{"type":"object","required":["task_id","applies"],"properties":{"task_id":{"type":"string"},"applies":{"type":"boolean"}}}});
@@ -451,6 +654,12 @@ fn decision_tool(j: &Job, direct: bool, guarded: bool, reference: bool) -> Value
 }
 
 impl Source {
+    pub(super) fn user_revision(&self) -> Option<u32> {
+        (self.kind == Kind::User).then_some(self.revision)
+    }
+    pub(super) fn peer_or_status(&self) -> bool {
+        matches!(self.kind, Kind::Peer | Kind::Status)
+    }
     pub(super) fn user_excerpt(&self, row: &str, text: &str) -> bool {
         self.kind == Kind::User
             && row
@@ -458,3 +667,6 @@ impl Source {
                 .is_some_and(|raw| raw.contains(text))
     }
 }
+
+#[cfg(test)]
+mod checkpoint_tests;

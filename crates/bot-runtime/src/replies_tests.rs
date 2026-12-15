@@ -306,11 +306,12 @@ fn private_verified_answers_can_deliver_requested_file_or_page() {
         );
         assert_eq!(props.get("assignments").is_none(), direct);
     }
-    let mut answer = json!({"arguments":{"action":"answer","text":"Saved the report",
+    let mut answer = json!({"arguments":{"action":"draft","text":"Saved the report",
         "artifact":{"title":"report.md","content":"# Report","kind":"file"}}});
     a.decide(&mut j, answer.clone(), &[]).unwrap();
     assert_eq!(j.phase, Phase::Review);
     assert!(a.additions.is_empty());
+    answer["arguments"]["action"] = json!("answer");
     answer["arguments"]["verified"] = json!(true);
     answer["arguments"]["verification"] = json!("checked title and body");
     a.decide(&mut j, answer, &[]).unwrap();

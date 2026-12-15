@@ -15,6 +15,9 @@ impl Account {
         self.emit(j, BotKind::Progress, text);
         if announce {
             if j.depth == 0 {
+                if j.context.initial_progress.is_none() && !text.trim().is_empty() {
+                    j.context.initial_progress = Some(clip(text, 768));
+                }
                 if let Some(e) = self.events.last_mut() {
                     e.visible = Some(true);
                     e.audience = Some(BotAudience::User);
@@ -38,11 +41,7 @@ impl Account {
         else {
             return;
         };
-        if owner.task.state == BotState::WaitingChildren
-            && owner.phase == Phase::Idle
-            && owner.task.tokens.saturating_add(1024) < owner.config.token_budget
-            && owner.steps < 30
-        {
+        if owner.task.state == BotState::WaitingChildren && owner.phase == Phase::Idle {
             owner.phase = Phase::Observe;
             owner.due = now().max(owner.last_observed_at + 30_000);
         }
@@ -77,10 +76,19 @@ impl Account {
                 // needs no additional inference. Blockers still wake the owner.
                 let reported = self.report_receipt(&mut parent, child);
                 if !pending && state.terminal() {
-                    parent.set(BotState::Reviewing, Phase::Review);
-                } else if reported && state == BotState::Completed {
+                    parent.pending_supplement = false;
+                    if self.missing_inherited_review(&parent) {
+                        self.await_review_confirmation(&mut parent);
+                    } else {
+                        parent.set(BotState::Reviewing, Phase::Review);
+                    }
+                } else if reported && state == BotState::Completed && !parent.pending_supplement {
                     parent.set(BotState::WaitingChildren, Phase::Idle);
-                } else {
+                } else if !parent.pending_supplement
+                    || parent.phase != Phase::Observe
+                    || parent.fence.is_empty()
+                {
+                    // Preserve any already-running assessment of this supplement.
                     parent.set(BotState::WaitingChildren, Phase::Observe);
                 }
             }
@@ -115,22 +123,44 @@ impl Account {
                 let mut child = self
                     .jobs
                     .get(id)
-                    .filter(|x| x.task.parent_task_id.as_ref() == Some(&j.task.task_id))
+                    .filter(|x| {
+                        x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
+                            && x.task.request_id == j.task.request_id
+                            && x.task.root_task_id == j.task.root_task_id
+                            && self.targets(j).contains(&x.task.target)
+                            && self.valid(x)
+                            && j.context
+                                .offered_tasks
+                                .as_ref()
+                                .is_none_or(|ids| ids.iter().any(|item| item == id))
+                    })
                     .ok_or("unrelated child")?
                     .clone();
-                if child.task.target.starts_with("acp:") {
+                if j.audit.iter().any(|row| {
+                    row["action"] == "supplement_queued"
+                        && row["child"] == id
+                        && row["revision"] == j.context.revision
+                }) {
+                    // Already delivered to a Bot or queued at this Agent's bridge.
+                } else if child.task.target.starts_with("acp:") {
                     self.unsupported_steer(j);
                 } else {
                     if j.context.guarded
-                        && !j
-                            .context
-                            .sources
-                            .iter()
-                            .any(|(&i, s)| s.user_excerpt(&j.input[i], text))
+                        && !j.context.sources.iter().any(|(&i, s)| {
+                            s.user_revision() == Some(j.context.revision)
+                                && j.input.get(i).is_some_and(|raw| s.user_excerpt(raw, text))
+                        })
                     {
                         return Err("Only the current user supplement can be forwarded".into());
                     }
                     self.append_from(&mut child, text, None)?;
+                    if child.task.target.starts_with("agent:") {
+                        if let Some(last) = child.steer_revisions.last_mut() {
+                            *last = Some(j.context.revision);
+                        }
+                    } else {
+                        child.parent_revision = Some(j.context.revision);
+                    }
                     let recipient = child.task.target.clone();
                     self.event(
                         &mut child,
@@ -139,11 +169,14 @@ impl Account {
                         &j.task.target,
                         &recipient,
                     );
+                    j.audit.push(json!({"action":"supplement_queued","revision":j.context.revision,"child":id,
+                        "seq":child.seq,"at":now()}));
                     self.save(child);
                 }
             }
             _ => return Err("invalid observation".into()),
         }
+        j.pending_supplement = false;
         j.set(BotState::WaitingChildren, Phase::Idle);
         Ok(())
     }
@@ -164,11 +197,23 @@ impl Account {
         text: &str,
         origin: Option<String>,
     ) -> Result<()> {
+        if j.context.billed.is_some() {
+            return Err(
+                "Resume or cancel the saved model decision before changing this task".into(),
+            );
+        }
         if j.task.control == Some(true)
             || j.task.state.terminal()
             || matches!(j.task.state, BotState::Unknown | BotState::Cancelling)
         {
             return Err("task cannot accept changes in this state".into());
+        }
+        if let Some(question) = self.open_question(j) {
+            j.record(
+                context::Kind::Question,
+                Some(question.message_id),
+                question.text,
+            );
         }
         let kind = if origin.is_some() {
             context::Kind::User
@@ -190,7 +235,9 @@ impl Account {
                 &format!("ACP cannot be steered. Include this in your review: {text}"),
             );
         } else if j.task.target.starts_with("agent:") {
+            j.steer_revisions.resize(j.followups.len(), None);
             j.followups.push(text.into());
+            j.steer_revisions.push(None);
         } else if j.task.state == BotState::WaitingChildren {
             if self.jobs.values().any(|x| {
                 x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
@@ -199,10 +246,29 @@ impl Account {
             }) {
                 self.unsupported_steer(j);
             }
+            j.pending_supplement = true;
             j.set(BotState::WaitingChildren, Phase::Observe);
-        } else if j.task.state == BotState::WaitingInput {
-            self.resume(j);
+        } else if j.task.state == BotState::WaitingApproval
+            && j.task.changes.is_none()
+            && matches!(j.phase, Phase::Tool(_))
+        {
+            // A pending, undispatched tool proposal was made against older
+            // requirements. A later click must not authorize the old action.
+            j.audit.push(
+                json!({"action":"approval_superseded","revision":j.context.revision,"at":now()}),
+            );
             j.set(BotState::Planning, Phase::Decide);
+        } else if j.task.state == BotState::WaitingInput {
+            if j.task.budget_block.is_some() {
+                // Recheck the window when resuming with the new requirements.
+                j.audit.push(
+                    json!({"action":"budget_supplement","revision":j.context.revision,"at":now()}),
+                );
+            } else if self.missing_inherited_review(j) {
+                self.await_review_confirmation(j);
+            } else {
+                j.set(BotState::Planning, Phase::Decide);
+            }
         } else if matches!(j.phase, Phase::Decide | Phase::Review) {
             j.set(BotState::Planning, Phase::Decide);
         }
@@ -296,5 +362,16 @@ impl Account {
         };
         self.emit(j, kind, text);
         self.wake_owner(j, text);
+    }
+}
+
+impl Job {
+    // The remote peer only adopted a steer when its bridge acknowledged it.
+    pub(super) fn confirm_steer(&mut self) {
+        if !self.steer_revisions.is_empty() {
+            if let Some(revision) = self.steer_revisions.remove(0) {
+                self.parent_revision = Some(revision);
+            }
+        }
     }
 }

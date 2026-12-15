@@ -33,6 +33,35 @@ fn private(j: &Job) -> bool {
         && j.task.target == j.task.conversation_id
 }
 
+// Once a private request has its own tool results, earlier runs are
+// navigable by task, not evidence of work performed in this execution.
+// Explicit replies and selected pages remain pinned by the context builder.
+pub(super) fn focus_on_execution(j: &Job, chat: &mut Vec<Value>) {
+    if !private(j) || j.context.template_generation != Some(2) || j.context.archives.is_empty() {
+        return;
+    }
+    let mut indexed = std::collections::BTreeSet::new();
+    chat.retain_mut(|row| {
+        if !matches!(row["source"].as_str(), Some("chat" | "summary")) {
+            return true;
+        }
+        let Some(id) = row["task_id"].as_str() else {
+            return false;
+        };
+        if !indexed.insert(id.to_owned()) {
+            return false;
+        }
+        let title = if row["from"] == "user" {
+            clip(row["text"].as_str().unwrap_or_default(), 96)
+        } else {
+            String::new()
+        };
+        *row = json!({"source":"index","task_id":id,"request_id":row["request_id"],
+            "seq":row["seq"],"text":title});
+        true
+    });
+}
+
 pub(super) fn offer_summary(j: &Job, tool: &mut Value) {
     if private(j) && matches!(j.phase, Phase::Decide | Phase::Review) {
         tool["parameters"]["properties"]["task_summary"] = json!({

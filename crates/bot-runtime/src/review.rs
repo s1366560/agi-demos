@@ -2,14 +2,38 @@
 //! The model chooses the plan and judges the evidence. A missing receipt
 //! cannot be replaced by a claim that the review succeeded.
 use super::*;
+mod retry;
 use agistack_contracts::recovery::{FailureDomain, FailureInfo};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Review {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    objective: String,
+    #[serde(default)]
+    prior: Option<retry::Prior>,
     pub target: String,
     pub required: bool,
     #[serde(default)]
     pub revision: u32,
+}
+
+impl Review {
+    pub(super) fn new(child: &Job, required: bool, revision: u32) -> Self {
+        Self {
+            id: id(),
+            target: child.task.target.clone(),
+            objective: child.task.objective.clone(),
+            required,
+            revision,
+            prior: None,
+        }
+    }
+
+    fn needs_recheck(&self, parent: &Job) -> bool {
+        self.required && (self.prior.is_some() || self.revision != parent.context.revision)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -20,6 +44,30 @@ pub(super) enum Language {
 }
 
 impl Job {
+    // Never mark an original-only assignment as covering a later supplement.
+    pub(super) fn delegated_revision(&self, text: &str) -> u32 {
+        if self.input.is_empty() {
+            // The initial snapshot may itself have a nonzero revision.
+            return self.context.revision;
+        }
+        let mut covered = 0u32;
+        for (&index, source) in &self.context.sources {
+            if let Some(revision) = source.user_revision() {
+                if Some(revision) != covered.checked_add(1)
+                    || !self
+                        .input
+                        .get(index)
+                        .and_then(|s| s.strip_prefix("Additional instructions: "))
+                        .is_some_and(|s| text.contains(s))
+                {
+                    break;
+                }
+                covered = revision;
+            }
+        }
+        covered
+    }
+
     fn label(&self) -> String {
         if self.external() {
             return self.task.target.clone();
@@ -32,8 +80,8 @@ impl Job {
 
     pub(super) fn plan_reports(&mut self, d: &Value, count: usize) {
         self.report_first = match (self.depth, count, d["report_first"].as_str()) {
-            (0, 2.., Some("zh")) => Some(Language::Zh),
-            (0, 2.., Some("en")) => Some(Language::En),
+            (0, 1.., Some("zh")) => Some(Language::Zh),
+            (0, 1.., Some("en")) => Some(Language::En),
             _ => None,
         };
     }
@@ -43,26 +91,35 @@ impl Account {
     // The tree of an active job stays resident even when old messages are
     // paged out. Also cover in-flight jobs persisted before plans were pinned.
     pub(super) fn adopt_legacy_reviews(&self, parent: &mut Job) {
-        for j in self
-            .jobs
-            .values()
-            .filter(|j| j.task.parent_task_id.as_ref() == Some(&parent.task.task_id))
-        {
-            parent
+        for j in self.jobs.values().filter(|j| {
+            j.task.parent_task_id.as_ref() == Some(&parent.task.task_id)
+                && j.task.request_id == parent.task.request_id
+                && j.task.root_task_id == parent.task.root_task_id
+                && j.task.conversation_id == parent.task.conversation_id
+        }) {
+            let plan = parent
                 .reviews
                 .entry(j.task.task_id.clone())
-                .or_insert_with(|| Review {
-                    target: j.task.target.clone(),
-                    required: true,
-                    revision: 0,
-                });
+                .or_insert_with(|| Review::new(j, true, 0));
+            if plan.id.is_empty() {
+                plan.id = id();
+            }
+            if plan.objective.is_empty() && plan.target == j.task.target {
+                plan.objective.clone_from(&j.task.objective);
+            }
         }
     }
 
     fn peer<'a>(&'a self, parent: &Job, id: &str, review: &Review) -> Option<&'a Job> {
         self.jobs.get(id).filter(|child| {
             let t = &child.task;
-            t.task_id == id
+            review.prior.is_none()
+                && t.conversation_id == parent.task.conversation_id
+                && self.targets(parent).contains(&review.target)
+                && self
+                    .active(&t.bot_id)
+                    .is_ok_and(|live| child.archived_grants(live) && child.grants_still_valid(live))
+                && t.task_id == id
                 && t.parent_task_id.as_ref() == Some(&parent.task.task_id)
                 && t.root_task_id == parent.task.root_task_id
                 && t.request_id == parent.task.request_id
@@ -73,11 +130,14 @@ impl Account {
     pub(super) fn review_context(&self, parent: &Job) -> Vec<Value> {
         parent.reviews.iter().map(|(id, review)| {
             let receipt = self.peer(parent,id,review);
+            let evidence = receipt.filter(|p|Self::has_result(p)).map(|p|p.task.result.as_str())
+                .or_else(||review.history(self,parent));
             json!({"task_id":id, "target":review.target, "required":review.required,
-                "input_revision":review.revision,"needs_recheck":review.required && review.revision!=parent.context.revision,
-                "evidence":receipt.filter(|p|Self::has_result(p)).map(|p|p.task.result.as_str()),
-                "receipt_revision":receipt.and_then(|p|p.task.revision),
-                "state":receipt.map(|p|p.task.state), "has_result":receipt.is_some_and(Self::has_result)})
+                "input_revision":review.revision,"needs_recheck":review.needs_recheck(parent),
+                "historical":review.prior.is_some(),"source_task_id":review.prior_task(),
+                "evidence":evidence,
+                "receipt_revision":receipt.and_then(|p|p.task.revision).or_else(||review.prior_revision()),
+                "state":receipt.map(|p|p.task.state), "has_result":evidence.is_some()})
         }).collect()
     }
 
@@ -86,7 +146,7 @@ impl Account {
     pub(super) fn stale_review(&mut self, parent: &mut Job, d: &Value) -> bool {
         let mut stale = false;
         for (id, review) in &parent.reviews {
-            if !review.required || review.revision == parent.context.revision {
+            if !review.needs_recheck(parent) {
                 continue;
             }
             let mut checks = d["review_applicability"]
@@ -125,12 +185,19 @@ impl Account {
                 parent.set(BotState::WaitingChildren, Phase::Idle);
                 return true;
             }
-            if review.required && !peer.is_some_and(Self::has_result) {
+            if review.required
+                && !peer.is_some_and(Self::has_result)
+                && review.history(self, parent).is_none()
+            {
                 blocked.push(review.target.as_str());
             }
         }
         if blocked.is_empty() || action == "ask" {
             return false;
+        }
+        if parent.task.retry_of.is_some() {
+            self.await_review_confirmation(parent);
+            return true;
         }
         let targets = blocked.join(", ");
         parent
@@ -170,9 +237,6 @@ impl Account {
                     && !p.task.state.terminal()
             })
             .collect::<Vec<_>>();
-        if pending.is_empty() {
-            return false;
-        }
         let names = pending
             .iter()
             .map(|p| p.label())
@@ -187,7 +251,11 @@ impl Account {
                     BotState::Cancelled => "已取消",
                     _ => "执行结果待核实",
                 };
-                format!("{sender} {status}。还在等待 {names} 的确认。")
+                if pending.is_empty() {
+                    format!("{sender} {status}。")
+                } else {
+                    format!("{sender} {status}。还在等待 {names} 的确认。")
+                }
             }
             Language::En => {
                 let status = match state {
@@ -196,7 +264,11 @@ impl Account {
                     BotState::Cancelled => "was cancelled",
                     _ => "has an unconfirmed outcome",
                 };
-                format!("{sender} {status}. Still pending confirmation from {names}.")
+                if pending.is_empty() {
+                    format!("{sender} {status}.")
+                } else {
+                    format!("{sender} {status}. Still pending confirmation from {names}.")
+                }
             }
         };
         let others = pending
@@ -209,6 +281,7 @@ impl Account {
         parent.last_observed_at = now();
         parent.audit.push(
             json!({"action":"first_report","seq":parent.seq,"child":child.task.task_id,
+            "request":parent.task.request_id,"revision":parent.context.revision,"source_seq":child.seq,
             "pending":others,"state":state,"at":now()}),
         );
         parent.record(

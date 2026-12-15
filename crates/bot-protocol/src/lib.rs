@@ -122,13 +122,43 @@ pub enum BotOutcome {
     Uncertain,
 }
 
+// Evidence is metadata produced by the scoped provider. It contains no host
+// path, source body, model-generated file claims, or reusable authorization.
+dto!(BotReadReceipt {
+    pub call_id:String, pub workspace:String, pub path:String, pub version:String,
+    #[ts(optional)] pub requested_offset:Option<u32>,
+    #[ts(optional)] pub requested_limit:Option<u32>,
+    pub offset_line:u32, pub returned_lines:u32, pub delivered_lines:u32,
+    pub model_lines:u32, pub truncated:bool, pub failed:bool,
+    #[ts(optional)] pub model_ranges: Option<Vec<[u32; 2]>>,
+});
+dto!(BotBudgetBlock {
+    pub reason:String, pub limit:u32, pub input_estimate:u32, pub reserve:u32, pub used:u32,
+});
+dto!(BotReviewObligation {
+    pub review_id:String, pub target:String, pub objective:String,
+});
+
 dto!(BotTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub once_workspace: Option<bool>,
+    #[ts(optional)] pub control_action: Option<String>,
+    #[ts(optional)] pub related_candidates: Option<Vec<String>>,
+    #[ts(optional)] pub pending_control: Option<String>,
+    #[ts(optional)] pub requirements_revision: Option<u32>,
+    #[ts(optional)] pub required_reviews: Option<u32>,
+    #[ts(optional)] pub satisfied_reviews: Option<u32>,
+    #[ts(optional)] pub pending_reviews: Option<Vec<BotReviewObligation>>,
+    #[ts(optional)] pub budget_block: Option<BotBudgetBlock>,
+    #[ts(optional)] pub read_receipts: Option<Vec<BotReadReceipt>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)] pub memory_receipt: Option<BotMemoryReceipt>,
     #[ts(optional, type="number")] pub revision: Option<i64>,
     #[ts(optional)] pub failure: Option<agistack_contracts::recovery::FailureInfo>,
     #[ts(optional)] pub successor_id: Option<String>,
     #[ts(optional)] pub retry_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub retry_requires_confirmation: Option<bool>,
     #[ts(optional)] pub tracking_stopped: Option<bool>,
     #[ts(optional)] pub outcome: Option<BotOutcome>,
     #[ts(optional)] pub evidence: Option<String>,
@@ -184,6 +214,7 @@ pub enum BotAudience {
 }
 
 dto!(BotEnvelope {
+    #[ts(optional)] pub requirements_revision: Option<u32>,
     pub version: String, pub message_id: String,
     #[serde(rename = "type")] pub kind: BotKind,
     pub from: String, pub to: String, pub conversation_id: String,
@@ -209,6 +240,8 @@ impl BotEnvelope {
 }
 
 dto!(BotMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub workspace_once: Option<String>,
     pub message_id: String, pub conversation_id: String, pub text: String,
     #[ts(optional)] pub reply_to: Option<String>,
     #[ts(optional)] pub mentions: Option<Vec<String>>,
@@ -222,6 +255,10 @@ dto!(BotReceipt {
 });
 
 dto!(BotControl {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub related_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub review_id: Option<String>,
     #[ts(optional)] pub operation_id: Option<String>,
     #[ts(optional, type="number")] pub expected_revision: Option<i64>,
     #[ts(optional)] pub outcome: Option<BotOutcome>,

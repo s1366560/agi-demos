@@ -58,7 +58,7 @@ impl Runtime {
             "prompt":prompt.to_string(),"max_tokens":2048,"timeout_ms":45000,
             "tool":suggestion_contract()
         });
-        let budget = metering::fixed(&mut payload, &draft, 0)?;
+        let budget = metering::fixed(&mut payload, &draft)?;
         let result = self.ports.request(c, "llm.bot.generate", payload).await;
         tracing::info!(template=templates::SUGGEST,budget=%budget,action="bot_suggest",
             received=result.is_ok(),usage=result.as_ref().ok().and_then(|v|v["usage"].as_u64()),
@@ -121,7 +121,7 @@ pub(super) fn introduction(j: &Job) -> Value {
     json!({
         "provider":b.provider,"model":b.model,"reasoning_effort":b.reasoning,
         "system":"Call bot_decide once with action answer, verified true, a brief verification summary and a greeting in the user's language. Describe your purpose, configured capabilities, missing connections and a useful first step. Use the configured role and style to shape the greeting within these platform rules. Do not perform tasks, request permissions, or imply a configured target is online.",
-        "prompt":prompt.to_string(),"max_tokens":b.token_budget.min(1024),"timeout_ms":45000,
+        "prompt":prompt.to_string(),"max_tokens":1024,"timeout_ms":45000,
         "tool":{"name":"bot_decide","description":"Introduce a newly created Bot.",
             "parameters":{"type":"object","required":["action","text","verified","verification"],
                 "properties":{"action":{"type":"string","enum":["answer"]},

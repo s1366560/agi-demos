@@ -1,6 +1,7 @@
 //! Derive the workspace portion of a definition on the trusted side. The
 //! resulting grant lists remain the execution snapshot used by v1 workers.
 use super::*;
+mod once;
 
 fn mcp(name: &str) -> bool {
     name.starts_with("mcp__")
@@ -171,6 +172,9 @@ impl Account {
 
 impl Job {
     pub(super) fn permits_tool(&self, live: &BotDefinition, name: &str) -> bool {
+        if self.once_workspace {
+            return self.once_valid(live) && self.config.tools.iter().any(|n| n == name);
+        }
         self.config.tools.iter().any(|n| n == name)
             && live.tools.iter().any(|n| n == name)
             && (name != "bash" || !self.config.allow_network || live.allow_network)
@@ -181,6 +185,9 @@ impl Job {
     /// An expanded policy cannot grant an existing job new powers, or consume
     /// its pending approval. Its original snapshot still gates the tool call.
     pub(super) fn grants_still_valid(&self, live: &BotDefinition) -> bool {
+        if self.once_workspace {
+            return self.once_valid(live);
+        }
         let original = &self.config;
         if self.task.target.starts_with("acp:") {
             let previous = original
@@ -219,6 +226,7 @@ mod tests {
         let mut acct = Account::default();
         let mut cfg = BotDefinition {
             id: "lead".into(),
+            token_budget: 64000,
             workspace: ".".into(),
             version: 1,
             approval_mode: Some(BotApprovalMode::Auto),

@@ -181,7 +181,6 @@ impl Account {
                 }
                 j.audit
                     .push(json!({"approval":j.task.approval_id,"allowed":allow,"at":now()}));
-                a.resume(&mut j);
                 if j.task.changes.is_some() {
                     if allow {
                         j.set(BotState::Running, j.phase.clone())
@@ -203,6 +202,9 @@ impl Account {
                 }
             }
 
+            "select_target" => a.select_target(&mut j, cmd)?,
+            "retry_review" => a.retry_review(&mut j, cmd)?,
+            "resume_budget" if j.task.state == BotState::WaitingInput => j.resume_budget(a)?,
             "stop_tracking" if j.task.state == BotState::Unknown => {
                 j.task.tracking_stopped = Some(true);
                 if let Some(failure) = &mut j.task.failure {
@@ -217,6 +219,10 @@ impl Account {
             }
             "retry" if j.task.state == BotState::Failed && j.task.control != Some(true) => {
                 check(j.task.parent_task_id.is_none(), "retry via root task")?;
+                check(
+                    !j.once_workspace,
+                    "Start a new request to confirm temporary workspace access",
+                )?;
                 check(
                     j.config.workspace == a.active(&j.task.bot_id)?.workspace && a.valid(&j),
                     "workspace or grant changed",
@@ -241,9 +247,22 @@ impl Account {
                     "private context changed, start a new request",
                 )?;
                 next.context = j.context.retry();
+                next.inherit_read_index(&j);
                 next.memory_pins = j.memory_pins.clone();
                 next.task.memory_receipt = j.task.memory_receipt.clone();
                 next.input = j.input.clone();
+                a.inherit_reviews(&mut j, &mut next)?;
+                // A previous coordinator's optional progress, peer excerpts
+                // and model claims are never proof of a new review.
+                if !next.reviews.is_empty() {
+                    for (&index, source) in &next.context.sources {
+                        if source.peer_or_status() {
+                            if let Some(row) = next.input.get_mut(index) {
+                                row.clear();
+                            }
+                        }
+                    }
+                }
                 next.record(context::Kind::Reconciliation, Some(j.task.task_id.clone()), format!("Explicit retry of {}. Prior result: {}. Check prior effects before acting. Never repeat completed actions.",j.task.task_id,clip(&j.task.result,2048)));
                 next.task.retry_of = Some(j.task.task_id.clone());
                 j.task.successor_id = Some(next.task.task_id.clone());
@@ -251,6 +270,9 @@ impl Account {
                 receipt.task_id = next.task.task_id.clone();
                 receipt.request_id = next.task.request_id.clone();
                 a.emit(&mut next, BotKind::Accepted, "");
+                if a.missing_inherited_review(&next) {
+                    a.await_review_confirmation(&mut next);
+                }
                 a.save(next);
             }
             _ => return Err("invalid control or task state".into()),
@@ -286,7 +308,6 @@ impl Account {
         )?;
         j.task.tracking_stopped = None;
         j.task.failure = None;
-        self.resume(j);
         match outcome {
             BotOutcome::Verified if !j.external() => {
                 self.active(&j.task.bot_id)?;

@@ -18,6 +18,29 @@ fn working(phase: Phase) -> (Account, Job) {
     (a, j)
 }
 #[test]
+fn only_confirmed_sandbox_non_start_returns_to_review() {
+    for (execution, expected) in [
+        ("not_started", BotState::Reviewing),
+        ("unknown", BotState::Failed),
+    ] {
+        let (mut a, mut j) = working(Phase::Tool(json!({"tool":"bash","call_id":"c"})));
+        j.config.tools = vec!["read".into(), "bash".into()];
+        j.config.workspace = ".".into();
+        a.bots.insert(j.config.id.clone(), j.config.clone());
+        a.jobs.insert(j.task.task_id.clone(), j.clone());
+        let response = json!({"denied":true, "code":"SANDBOX_UNAVAILABLE","execution":execution});
+        a.complete(&j, &Ok((response, vec![]))).unwrap();
+        let result = &a.jobs[&j.task.task_id];
+        assert_eq!(result.task.state, expected);
+        if execution == "not_started" {
+            assert_eq!(result.phase, Phase::Review);
+            assert!(result.input.last().unwrap().contains("not started"));
+            assert_eq!(result.config.tools, j.config.tools);
+        }
+    }
+}
+
+#[test]
 fn optional_catalogs_do_not_permanently_block_conversation() {
     let (_, mut job) = working(Phase::Decide);
     job.fence.clear();
@@ -51,14 +74,19 @@ fn expired_write_is_never_replayed_and_late_success_is_fenced() {
     assert_eq!(late.unwrap_err(), "stale lease");
 }
 #[test]
-fn dispatched_model_lease_requires_explicit_retry() {
+fn reclaimed_model_lease_cannot_apply_a_late_decision() {
     let (mut a, j) = working(Phase::Decide);
     let stale = a.jobs.get_mut(&j.task.task_id).unwrap();
     stale.due = 0;
     stale.inference_started = true;
-    assert!(a.claim().unwrap().is_none());
-    assert_eq!(a.jobs[&j.task.task_id].task.state, BotState::Failed);
-    assert_eq!(a.next_due(), None);
+    let next = a.claim().unwrap().unwrap();
+    assert_ne!(next.fence, j.fence);
+    assert!(!next.inference_started);
+    let mut late: Account = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
+    assert!(late
+        .complete(&j, &Ok((json!({"arguments":{"action":"answer"}}), vec![])))
+        .is_err());
+    assert!(a.jobs[&j.task.task_id].holds(&next));
 }
 #[test]
 fn expired_model_leases_are_replaced() {
@@ -77,4 +105,161 @@ fn sender_cannot_delegate_to_itself_or_a_forged_agent() {
         assert!(a.decide(&mut j, decision, &[]).is_err());
         assert_eq!(a.jobs.len(), 1);
     }
+}
+
+#[test]
+fn local_work_outlives_legacy_deadline_steps_and_usage() {
+    let (mut account, first) = working(Phase::Review);
+    let id = &first.task.task_id;
+    let old = account.jobs.get_mut(id).unwrap();
+    old.fence.clear();
+    old.due = 0;
+    old.deadline = 1;
+    old.steps = 45;
+    old.task.tokens = 91_000;
+    let claim = account.claim().unwrap().expect("continue working");
+    let reply = json!({"usage":1100,"arguments":{"action":"answer","verified":true,"text":"delivered","verification":"checked evidence"}});
+    account.complete(&claim, &Ok((reply, vec![]))).unwrap();
+    let job = &account.jobs[id];
+    assert_eq!(job.task.state, BotState::Completed);
+    assert_eq!(job.task.tokens, 92_100);
+    assert_eq!(job.steps, 46);
+}
+
+#[test]
+fn incomplete_search_is_corrected_before_dispatch() {
+    let (mut account, mut j) = working(Phase::Review);
+    j.config.workspace = ".".into();
+    j.config.tools = vec!["grep".into()];
+    account.bots.insert("a".into(), j.config.clone());
+    let tools = [
+        json!({"name":"grep","parameters":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string","minLength":1}}}}),
+    ];
+    let missing = json!({"usage":9119,"arguments":{"action":"tool","tool":"grep","announce":true,"text":"not executed"}});
+    account.decide(&mut j, missing.clone(), &tools).unwrap();
+    assert_eq!(j.phase, Phase::Review);
+    assert_eq!(j.task.tokens, 9119);
+    assert!(j.task.approval_id.is_none() && j.task.progress.is_empty());
+    assert_eq!(j.audit.last().unwrap()["action"], "tool_arguments_required");
+    let prompt = account.prompt(&j, &tools, "");
+    assert!(prompt["prompt"].as_str().unwrap().contains("No tool ran"));
+    let mut invalid = j.clone();
+    assert!(account.decide(&mut invalid, missing, &tools).is_err());
+    assert_eq!(invalid.task.tokens, 18238);
+    let valid = json!({"usage":1700,"arguments":{"action":"tool","tool":"grep","arguments":{"pattern":"example"},"text":"searching"}});
+    account.decide(&mut j, valid, &tools).unwrap();
+    assert!(matches!(&j.phase,Phase::Tool(v) if v["arguments"]["pattern"]=="example"));
+    assert_eq!(j.task.tokens, 10819);
+}
+
+#[test]
+fn retry_prompt_depends_on_effects_not_model_usage() {
+    let (mut account, mut j) = working(Phase::Review);
+    j.task.tokens = 320_000;
+    j.audit.push(json!({"action":"tool","tool":"list"}));
+    j.audit.push(json!({"action":"tool","tool":"grep"}));
+    account.finish(&mut j, BotState::Failed, "invalid tool arguments");
+    j.project_retry();
+    assert_eq!(j.task.retry_requires_confirmation, Some(false));
+    for event in [
+        json!({"action":"delegate"}),
+        json!({"action":"tool","tool":"write"}),
+        json!({"tool":"mcp__x"}),
+        json!({"action":"tool"}),
+    ] {
+        let mut prior = j.clone();
+        prior.audit.insert(0, event);
+        prior.project_retry();
+        assert_eq!(prior.task.retry_requires_confirmation, Some(true));
+    }
+}
+
+#[test]
+fn missing_tool_name_can_be_corrected_after_restart() {
+    let (mut a, mut j) = working(Phase::Review);
+    let tools = [json!({"name":"read","parameters":{"type":"object","required":["path"]}})];
+    let missing = json!({"usage":8558,"arguments":{"action":"tool","text":"plan"}});
+    a.decide(&mut j, missing, &tools).unwrap();
+    let mut j: Job = serde_json::from_slice(&serde_json::to_vec(&j).unwrap()).unwrap();
+    assert_eq!(j.phase, Phase::Review);
+    assert_eq!(j.task.tokens, 8558);
+    assert!(j.task.progress.is_empty());
+    let prompt = a.prompt(&j, &tools, "");
+    let schema = &prompt["tool"]["parameters"];
+    for key in ["tool", "arguments"] {
+        assert!(schema["required"].as_array().unwrap().contains(&json!(key)));
+    }
+    j.audit.push(json!({"action":"context"}));
+    let done = json!({"arguments":{"action":"answer","verified":true,"tool":"","arguments":{},"verification":"existing evidence","text":"done"}});
+    a.decide(&mut j, done, &tools).unwrap();
+    assert_eq!(j.task.state, BotState::Completed);
+}
+
+#[test]
+fn discarded_multiple_decisions_resume_the_same_job_without_running_a_tool() {
+    let (mut account, claim) = working(Phase::Review);
+    let id = &claim.task.task_id;
+    account.jobs.get_mut(id).unwrap().inference_started = true;
+    account
+        .complete(&claim, &Err("MULTIPLE_DECISION_CALLS".into()))
+        .unwrap();
+    let mut account: Account =
+        serde_json::from_slice(&serde_json::to_vec(&account).unwrap()).unwrap();
+    let j = &account.jobs[id];
+    assert_eq!(j.phase, Phase::Review);
+    assert!(j.task.approval_id.is_none());
+    assert_eq!(j.audit.last().unwrap()["action"], "decision_rejected");
+    assert!(account.prompt(j, &[], "")["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("one bot_decide"));
+    let next = account.claim().unwrap().unwrap();
+    let good = json!({"arguments":{"action":"answer","text":"delivered","verified":true,"verification":"source checked"}});
+    account.complete(&next, &Ok((good, vec![]))).unwrap();
+    assert_eq!(account.jobs[id].task.state, BotState::Completed);
+    assert_eq!(account.jobs.len(), 1);
+}
+
+#[test]
+fn malformed_output_never_reissues_effects_or_loops_without_progress() {
+    for phase in [Phase::Review, Phase::Tool(json!({"tool":"write"}))] {
+        let (mut a, first) = working(phase.clone());
+        let err = Err("MULTIPLE_DECISION_CALLS".into());
+        a.jobs
+            .get_mut(&first.task.task_id)
+            .unwrap()
+            .inference_started = phase == Phase::Review;
+        a.complete(&first, &err).unwrap();
+        if phase == Phase::Review {
+            let second = a.claim().unwrap().unwrap();
+            a.jobs
+                .get_mut(&second.task.task_id)
+                .unwrap()
+                .inference_started = true;
+            a.complete(&second, &err).unwrap();
+            assert_eq!(a.jobs[&first.task.task_id].task.state, BotState::Failed);
+        } else {
+            assert_eq!(a.jobs[&first.task.task_id].task.state, BotState::Unknown);
+        }
+        assert!(a.next_due().is_none());
+    }
+}
+
+#[test]
+fn repository_scope_is_not_downgraded_to_a_sample_by_a_verified_answer() {
+    let (mut a, mut j) = working(Phase::Decide);
+    j.config.workspace = ".".into();
+    j.config.tools = vec!["read".into(), "list".into()];
+    a.bots.insert(j.config.id.clone(), j.config.clone());
+    let tools = [
+        json!({"name":"read","binding":"r"}),
+        json!({"name":"list","binding":"l"}),
+    ];
+    let premature = json!({"arguments":{"work_scope":"repository","action":"answer","verified":true,
+        "verification":"one partial read","text":"single-file sample"}});
+    a.decide(&mut j, premature.clone(), &tools).unwrap();
+    assert_eq!(j.phase, Phase::Review);
+    assert_ne!(j.task.state, BotState::Completed);
+    assert!(a.decide(&mut j, premature, &tools).is_err());
+    assert!(!a.events.iter().any(|e| e.kind == BotKind::Result));
 }

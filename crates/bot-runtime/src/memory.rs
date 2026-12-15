@@ -17,7 +17,8 @@ pub(super) struct MemoryBook {
 }
 
 fn private_job(j: &Job) -> bool {
-    j.depth == 0
+    !j.once_workspace
+        && j.depth == 0
         && j.task.parent_task_id.is_none()
         && j.task.control != Some(true)
         && j.task.routine_id.is_none()

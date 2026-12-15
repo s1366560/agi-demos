@@ -99,9 +99,11 @@ impl Runtime {
         }
         b.concurrency = limit(b.concurrency, 3, 1, 8);
         b.max_depth = limit(b.max_depth, 3, 1, 6);
-        b.timeout_seconds = limit(b.timeout_seconds, 600, 10, 3600);
+        // Retain the wire fields for old clients. A request can span many
+        // model windows and long waits without a cumulative quota.
+        b.timeout_seconds = 0;
         b.context_tokens = limit(b.context_tokens, 16000, 1024, 128000);
-        b.token_budget = limit(b.token_budget, 64000, 1024, 1_000_000);
+        b.token_budget = 0;
         let result = self
             .store
             .update(key, |a| {
@@ -190,6 +192,7 @@ impl Runtime {
                 && m.text.len() <= 65536,
             "invalid message",
         )?;
+        let once = self.prepare_once(c, &m).await;
         let digest = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&m).map_err(|_| "invalid message")?)
@@ -255,6 +258,7 @@ impl Runtime {
                         a.jobs.insert(task.clone(), old);
                         next
                     } else {
+                        check(a.valid(&old), "target grant changed")?;
                         followup = true;
                         old
                     }
@@ -267,6 +271,7 @@ impl Runtime {
                     )
                 };
                 a.authorize_memory(&mut job, &m)?;
+                job.apply_once(once.as_ref().map_err(Clone::clone)?.as_ref())?;
                 if !followup {
                     job.context.origin = Some(m.message_id.clone());
                 }
@@ -275,6 +280,9 @@ impl Runtime {
                 a.event(&mut job, BotKind::Message, &m.text, "user", &recipient);
                 if let Some(e) = a.events.last_mut() {
                     e.message_id = m.message_id.clone();
+                    if followup {
+                        e.requirements_revision = Some(job.context.revision.saturating_add(1));
+                    }
                 }
                 job.last_message_id = Some(m.message_id.clone());
                 if followup {
@@ -301,23 +309,6 @@ impl Runtime {
 }
 
 impl Account {
-    // A human wait is outside the execution budget of this chain. Never
-    // change a sibling lease or extend another conversation's deadlines.
-    pub(super) fn resume(&mut self, j: &mut Job) {
-        let at = now();
-        j.deadline = at + i64::from(j.config.timeout_seconds) * 1000;
-        let mut next = j.task.parent_task_id.clone();
-        while let Some(parent) = next.and_then(|id| self.jobs.get_mut(&id)) {
-            if parent.task.state != BotState::WaitingChildren {
-                break;
-            }
-            parent.deadline = parent
-                .deadline
-                .max(at + i64::from(parent.config.timeout_seconds) * 1000);
-            next = parent.task.parent_task_id.clone();
-        }
-    }
-
     pub(super) fn active(&self, id: &str) -> Result<&BotDefinition> {
         self.bots
             .get(id)

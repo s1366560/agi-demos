@@ -160,6 +160,7 @@ dependencies = [
  "agistack-storage-sqlite",
  "async-trait",
  "chrono",
+ "futures",
  "rusqlite",
  "serde",
  "serde_json",

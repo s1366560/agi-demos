@@ -181,7 +181,7 @@ impl Ports for WorkspaceCatalog {
         if self.offline.load(Ordering::SeqCst) {
             return Err("offline".into());
         }
-        Ok(json!({"root":self.root,"tools":[]}))
+        Ok(json!({"root":self.root,"tools":[{"name":"read","binding":"pinned"}]}))
     }
 }
 
@@ -282,4 +282,88 @@ async fn absolute_workspace_rechecks_on_activation_but_can_be_revoked_offline() 
         .unwrap()
         .workspace
         .is_empty());
+}
+
+#[tokio::test]
+async fn one_time_access_requires_an_authorized_private_request_and_reconciles_offline() {
+    let (runtime, caller, catalog) = absolute_fixture();
+    let saved = runtime
+        .save_definition(
+            &caller,
+            BotDefinition {
+                name: "Once".into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let msg = BotMessage {
+        message_id: "once-1".into(),
+        text: "read".into(),
+        conversation_id: format!("bot:{}", saved.id),
+        workspace_once: Some(catalog.root.clone()),
+        ..Default::default()
+    };
+    for invalid in [
+        BotMessage {
+            workspace_once: Some("../other".into()),
+            ..msg.clone()
+        },
+        BotMessage {
+            workspace_once: Some(format!("{}/other", catalog.root)),
+            ..msg.clone()
+        },
+        BotMessage {
+            reply_to: Some("active".into()),
+            ..msg.clone()
+        },
+        BotMessage {
+            conversation_id: "room:group".into(),
+            ..msg.clone()
+        },
+        BotMessage {
+            mentions: Some(vec!["other".into()]),
+            ..msg.clone()
+        },
+        BotMessage {
+            remember: Some("read".into()),
+            ..msg.clone()
+        },
+    ] {
+        assert!(runtime.send(&caller, invalid).await.is_err());
+    }
+    let receipt = runtime.send(&caller, msg.clone()).await.unwrap();
+    let snapshot = runtime.snapshot(&caller.owner, 0).await.unwrap();
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|t| t.task_id == receipt.task_id)
+        .unwrap();
+    assert_eq!(task.once_workspace, Some(true));
+    catalog.offline.store(true, Ordering::SeqCst);
+    assert_eq!(
+        runtime.send(&caller, msg.clone()).await.unwrap().request_id,
+        receipt.request_id
+    );
+    assert!(runtime
+        .send(
+            &caller,
+            BotMessage {
+                workspace_once: None,
+                ..msg.clone()
+            }
+        )
+        .await
+        .is_err());
+    assert!(runtime
+        .send(
+            &caller,
+            BotMessage {
+                message_id: "once-2".into(),
+                ..msg
+            }
+        )
+        .await
+        .is_err());
 }

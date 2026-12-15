@@ -12,6 +12,7 @@ impl Ports for Model {
         assert_eq!(topic, "llm.bot.generate");
         let prompt: Value = serde_json::from_str(data["prompt"].as_str().unwrap()).unwrap();
         if data["tool"]["name"] == "bot_suggest" {
+            assert_eq!(data["max_tokens"], 2048);
             assert_eq!(prompt["purpose"], "verify tables");
             assert!(!prompt.to_string().contains("private"));
             return Ok(json!({"arguments":{
@@ -22,6 +23,7 @@ impl Ports for Model {
             }}));
         }
         assert_eq!(data["tool"]["name"], "bot_decide");
+        assert_eq!(data["max_tokens"], 1024);
         assert_eq!(prompt["introduction"], true);
         assert_eq!(prompt["granted_tools"], json!(["list"]));
         assert_eq!(prompt["granted_targets"], json!(["agent:default"]));
@@ -54,6 +56,7 @@ async fn drafts_are_unprivileged_and_introductions_are_one_time_control_messages
     let draft = BotDefinition {
         description: "verify tables".into(),
         memory: "private text".into(),
+        token_budget: 1, // A retired field must not constrain a new model turn.
         ..Default::default()
     };
     let caps = BotCapabilities {

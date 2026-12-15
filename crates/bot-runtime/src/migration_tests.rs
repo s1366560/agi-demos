@@ -104,6 +104,3 @@ async fn postgres_concurrent_v1_migration() {
     )
     .await;
 }
-
-#[path = "../tests/common/postgres.rs"]
-mod postgres;

@@ -288,7 +288,15 @@ async fn group_snapshot_verification_and_permission_revocation() {
     );
     assert!(!snap.messages[4].in_chat());
     let bad = r.send(&c, msg(&a, "bad")).await.unwrap();
-    wait(&r, &c, &bad.task_id, BotState::Failed).await;
+    let paused = wait(&r, &c, &bad.task_id, BotState::WaitingInput).await;
+    assert!(paused.result.is_empty());
+    assert!(!r
+        .snapshot(&c.owner, 0)
+        .await
+        .unwrap()
+        .messages
+        .iter()
+        .any(|m| m.task_id == bad.task_id && m.kind == BotKind::Result));
     let write = r.send(&c, msg(&a, "write")).await.unwrap();
     let task = wait(&r, &c, &write.task_id, BotState::WaitingApproval).await;
     a.tools.clear();
@@ -479,3 +487,9 @@ async fn saturated_pool_resumes_the_remaining_owners_before_restarting_the_page(
     .unwrap();
     worker.abort();
 }
+
+#[path = "workflow/coordination.rs"]
+mod coordination;
+
+#[path = "workflow/answers.rs"]
+mod answers;

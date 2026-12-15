@@ -3,6 +3,32 @@ use super::*;
 use agistack_contracts::recovery::{EffectStatus, FailureDomain, FailureInfo, RecoveryAction};
 
 impl Job {
+    // A failed model request alone never requires a payment dialog. Only
+    // omit confirmation if the whole execution history supports that choice.
+    pub(super) fn project_retry(&mut self) {
+        self.task.retry_requires_confirmation = (self.task.state == BotState::Failed).then(|| {
+            self.external()
+                || self.task.changes.is_some()
+                || self.task.outcome.is_some()
+                || self.task.retry_of.is_some()
+                || self.task.routine_id.is_some()
+                || self.task.failure.is_none()
+                || !self.reviews.is_empty()
+                || self
+                    .context
+                    .archives
+                    .values()
+                    .any(|a| !is_workspace_read(&a.tool))
+                || self.audit.iter().any(|row| {
+                    matches!(
+                        row["action"].as_str(),
+                        Some("delegate" | "message" | "schedule" | "steer")
+                    ) || (row["action"] == "tool" || row["tool"].is_string())
+                        && !row["tool"].as_str().is_some_and(is_workspace_read)
+                })
+        });
+    }
+
     pub(super) fn record_failure(&mut self, state: BotState, detail: &str) {
         use FailureDomain::*;
         if !matches!(state, BotState::Failed | BotState::Unknown) {
@@ -39,10 +65,26 @@ impl Job {
                 | "EMPTY_RESPONSE"
                 | "ABORTED"
                 | "MODEL_REFUSAL"
+                | "NO_DECISION_CALL"
+                | "MULTIPLE_DECISION_CALLS"
+                | "MODEL_BINDING_CHANGED"
+                | "PROVIDER_UNAVAILABLE"
+                | "PROVIDER_REQUEST_REJECTED"
+                | "PROVIDER_STREAM_REJECTED"
+                | "TLS_FAILED"
+                | "DNS_LOOKUP_FAILED"
+                | "CONNECT_FAILED"
+                | "TRANSPORT_FAILED"
+                | "PROVIDER_GATEWAY_UNAVAILABLE"
+                | "PROVIDER_GATEWAY_TIMEOUT"
+                | "PROVIDER_OVERLOADED"
+                | "MODEL_CLIENT_UNAVAILABLE"
+                | "PROVIDER_SERVER_FAILED"
+                | "PROVIDER_INVALID_STATUS"
+                | "PROVIDER_REDIRECT"
+                | "MODEL_PORT_FAILED"
                 | "PROVIDER_FAILURE" => detail,
                 "Bot inference timed out" | "Operation timed out" => "MODEL_TIMEOUT",
-                "Execution budget exhausted" => "BUDGET_EXHAUSTED",
-                "Deadline exceeded" => "DEADLINE_EXCEEDED",
                 _ if detail.starts_with("SSRF_DENIED: ") => "SSRF_DENIED",
                 _ => code,
             };

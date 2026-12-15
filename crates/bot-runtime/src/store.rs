@@ -377,5 +377,8 @@ impl Store {
 mod migration_tests;
 
 #[cfg(test)]
+#[path = "../tests/common/postgres.rs"]
+pub(crate) mod postgres;
+#[cfg(test)]
 #[path = "../tests/common/sqlite.rs"]
 pub(crate) mod sqlite;
