@@ -185,7 +185,7 @@ test('T1-CORE-03: WS 3-frame wire protocol, Subscribe after_seq lossless replay,
   assert.ok(replayedEvents.every((seq) => seq > afterSeq), 'Replay must only emit events > after_seq');
 });
 
-test('T1-CORE-04: Session event pagination traverses backward with X-Has-More and X-Oldest-Seq to seq 1', async (t) => {
+test('T1-CORE-04: Session event pagination traverses backward with X-Has-More and X-Oldest-Seq to seq 0', async (t) => {
   const { host, mockLlm } = await startDesktopWithMockLlm(t);
   const { session_id: sessionId } = await host.createSession({ title: 'Event Pagination' });
 
@@ -228,10 +228,18 @@ test('T1-CORE-04: Session event pagination traverses backward with X-Has-More an
     if (hasMore === 'false') break;
   }
 
-  assert.equal(collected[0].seq, 1, 'Expected pagination to walk all the way back to seq 1');
+  assert.equal(collected[0].seq, 0, 'Expected pagination to include the initial event');
+  assert.deepEqual(collected.map(e => e.seq), Array.from({ length: allEvents.length }, (_, i) => i));
+  const exhausted = await host.request(
+    'GET', `/api/v1/p/agistack.agent-runtime/sessions/${sessionId}/events`, { query: { before_seq: 0 } },
+  );
+  assert.equal(exhausted.status, 200);
+  assert.deepEqual(exhausted.json, []);
+  assert.equal(exhausted.headers.get('x-has-more'), 'false');
+  assert.equal(exhausted.headers.has('x-oldest-seq'), false);
   assert.deepEqual(
-    collected.map((e) => e.seq),
-    allEvents.map((e) => e.seq),
+    collected,
+    allEvents,
   );
 });
 

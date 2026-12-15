@@ -155,6 +155,47 @@ export async function installSignedPluginAndWait(host, fixture, { auth } = {}) {
   }
 }
 
+// Tenant owners cannot publish arbitrary platform events. Exercise real guest
+// grants and request-bound tenant propagation through a signed test plugin.
+export async function installTenantPublisher(host, adminAuth, topics) {
+  const id = 'e2e.tenant-events';
+  const dirs = await createEphemeralDirs('agistack-tenant-events-');
+  try {
+    const root = dirs.workspaceDir;
+    await fsp.mkdir(path.join(root, 'backend'));
+    await fsp.writeFile(path.join(root, 'agistack-plugin.json'), JSON.stringify({
+      schema_version: '2.1', id, name: 'Tenant event fixture', version: '1.0.0',
+      runtime: { kind: 'wasm_js', entry: 'backend/entry.mjs' },
+      permissions: {
+        required: ['route:register:/emit', ...topics.map(topic => `event:publish:${topic}`)],
+        declares: [{ id: `${id}:emit`, description: 'Emit a fixture event', default_roles: ['owner'] }],
+      },
+      events: { publishes: topics.map(topic => ({ topic, description: 'Fixture event' })) },
+      routes: [{ method: 'POST', path: '/emit', auth: 'required', permission: `${id}:emit` }],
+    }));
+    await fsp.writeFile(path.join(root, 'backend/entry.mjs'), `
+      async function handleRoute(request) {
+        const result = await host.events.publish(request.body.topic, request.body.payload);
+        return { status: 200, body: result };
+      }
+    `);
+    const task = await installSignedPluginAndWait(host, root, { auth: adminAuth });
+    assert.equal(task.status, 'done', task.error);
+  } finally {
+    await dirs.cleanup();
+  }
+  return (auth, topic, payload) =>
+    host.json('POST', `/api/v1/p/${id}/emit`, { auth, json: { topic, payload } });
+}
+
+export async function selectLocalEcho(host, auth) {
+  // Never send fixture prompts to a configured external model.
+  const result = await host.json('POST', '/api/v1/p/agistack.llm-router/configure', {
+    auth, json: { provider_id: 'local', model: 'echo', activate: true },
+  });
+  assert.equal(result.provider_id, 'local');
+}
+
 export async function readProfilePatchYaml(dataDir, profile = 'desktop') {
   const patchPath = path.join(dataDir, 'profiles', profile, 'profile.patch.yaml');
   if (!fs.existsSync(patchPath)) {

@@ -28,9 +28,11 @@ import {
   getEventData,
   installLocalPluginAndWait,
   installSignedPluginAndWait,
+  installTenantPublisher,
   provisionTenantActors,
   readProfilePatchYaml,
   registerCleanup,
+  selectLocalEcho,
   startCloudWithSuperadmin,
   startDesktopWithMockLlm,
   verifyHitlOutcome,
@@ -44,10 +46,8 @@ import {
 
 test('T3-COMB-01: Cloud multi-tenant full isolation across HTTP sessions, WS tickets, and SSE streams', async (t) => {
   const { host, adminAuth, cleanup } = await startCloudWithSuperadmin(t);
-  const mockLlm = await startMockLlm();
-  cleanup.add(() => mockLlm.close());
-  await host.configureMockLlm(mockLlm, { auth: adminAuth });
-  mockLlm.setDefaultTurn({ text: 'Isolated tenant response' });
+  await selectLocalEcho(host, adminAuth);
+  const publish = await installTenantPublisher(host, adminAuth, ['comb.notice']);
 
   const alpha = await provisionTenantActors(host, adminAuth, {
     tenantId: 'comb-alpha',
@@ -90,14 +90,8 @@ test('T3-COMB-01: Cloud multi-tenant full isolation across HTTP sessions, WS tic
     }),
   ]);
 
-  await host.json('POST', '/api/v1/events/publish', {
-    auth: beta.owner.auth,
-    json: { topic: 'comb.notice', payload: { secret: 'BETA_ONLY_SECRET' } },
-  });
-  await host.json('POST', '/api/v1/events/publish', {
-    auth: alpha.owner.auth,
-    json: { topic: 'comb.notice', payload: { secret: 'ALPHA_ONLY_OK' } },
-  });
+  await publish(beta.owner.auth, 'comb.notice', { marker: 'BETA_ONLY_SECRET' });
+  await publish(alpha.owner.auth, 'comb.notice', { marker: 'ALPHA_ONLY_OK' });
 
   await sseA.waitForEvent((ev) => ev.data.includes('ALPHA_ONLY_OK'), 10_000);
   assert.equal(sseA.events.some((e) => e.data.includes('BETA_ONLY_SECRET')), false);

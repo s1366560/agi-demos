@@ -37,9 +37,11 @@ import {
   findToolResults,
   getEventData,
   installLocalPluginAndWait,
+  installTenantPublisher,
   provisionTenantActors,
   readProfilePatchYaml,
   registerCleanup,
+  selectLocalEcho,
   startCloudWithSuperadmin,
   startDesktopWithMockLlm,
 } from '../lib/scenario_helpers.mjs';
@@ -233,10 +235,8 @@ test('T4-SCEN-01: Desktop Workbench full session lifecycle with WS ticket, FsObs
 
 test('T4-SCEN-02: Cloud multi-tenant enterprise workspace with isolated orgs, roles, WS, SSE, and audit logs', async (t) => {
   const { host, adminAuth, cleanup } = await startCloudWithSuperadmin(t);
-  const mockLlm = await startMockLlm();
-  cleanup.add(() => mockLlm.close());
-  await host.configureMockLlm(mockLlm, { auth: adminAuth });
-  mockLlm.setDefaultTurn({ text: 'Enterprise tenant response OK' });
+  await selectLocalEcho(host, adminAuth);
+  const publish = await installTenantPublisher(host, adminAuth, ['org.audit']);
 
   const orgAlpha = await provisionTenantActors(host, adminAuth, {
     tenantId: 'org-alpha',
@@ -301,14 +301,8 @@ test('T4-SCEN-02: Cloud multi-tenant enterprise workspace with isolated orgs, ro
     }),
   ]);
 
-  await host.json('POST', '/api/v1/events/publish', {
-    auth: orgBeta.owner.auth,
-    json: { topic: 'org.audit', payload: { org: 'BETA_CONFIDENTIAL' } },
-  });
-  await host.json('POST', '/api/v1/events/publish', {
-    auth: orgAlpha.owner.auth,
-    json: { topic: 'org.audit', payload: { org: 'ALPHA_CONFIRMED' } },
-  });
+  await publish(orgBeta.owner.auth, 'org.audit', { org: 'BETA_CONFIDENTIAL' });
+  await publish(orgAlpha.owner.auth, 'org.audit', { org: 'ALPHA_CONFIRMED' });
   await sseAlpha.waitForEvent((ev) => ev.data.includes('ALPHA_CONFIRMED'), 10_000);
   assert.equal(sseAlpha.events.some((e) => e.data.includes('BETA_CONFIDENTIAL')), false);
 
@@ -664,7 +658,7 @@ test('T4-SCEN-05: High-throughput streaming, mid-stream cancel, backward paginat
     assert.equal((await cancelTurn).reason, 'aborted');
     await wsCancel.close();
 
-    // Verify interrupted assistant_message, WS after_seq catch-up, and backward pagination to seq 1.
+    // Verify interrupted assistant_message, WS after_seq catch-up, and backward pagination to seq 0.
     const ws = await connectRawWs(`${host.wsUrl}/api/v1/ws`, { headers: host.authHeaders() });
     cleanup.add(() => ws.close());
     ws.sendJson({ type: 'subscribe', session_id: primaryId, after_seq: pivotSeq });
@@ -674,7 +668,7 @@ test('T4-SCEN-05: High-throughput streaming, mid-stream cancel, backward paginat
     );
 
     const walked = await collectAllPagedEvents(host, primaryId, { limit: 4, maxPages: 30 });
-    assert.equal(walked[0].seq, 1);
+    assert.equal(walked[0].seq, 0);
     const interrupted = findEventsByType(walked, 'assistant_message')
       .map(getEventData)
       .find((m) => m.interrupted === true);
@@ -753,11 +747,8 @@ test('T4-SCEN-06: Full architecture, 3 standalone sidecars, pure boundaries, web
   // 4. Electron build & security invariants.
   assertElectronReleaseInvariants(auditDesktopElectron(REPO_ROOT));
 
-  // 5. CI arch constraints guard & synced documentation.
-  const guard = runArchConstraintsGuard(REPO_ROOT);
-  assert.equal(guard.exists, true);
-  assert.equal(guard.hasMakefileTarget, true);
-  assert.equal(guard.exitCode, 0, `${guard.stdout}\n${guard.stderr}`);
+  // 5. Exercise plugin boundaries and verify CI checks repeatable ts-rs exports.
+  runArchConstraintsGuard(REPO_ROOT);
 
   const docs = auditDocsAndSymlinks(REPO_ROOT);
   assert.deepEqual(docs.productForbidden, []);

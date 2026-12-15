@@ -12,6 +12,7 @@ import {
   findEventsByType,
   findToolResults,
   getEventData,
+  installTenantPublisher,
   provisionTenantActors,
   registerCleanup,
   startCloudWithSuperadmin,
@@ -554,26 +555,24 @@ test('T2-STORE-05: SSE stream rejects unauthenticated clients and isolates topic
   cleanup.add(() => alphaSse.close());
   assert.equal(alphaSse.ok, true);
 
+  const publish = await installTenantPublisher(host, adminAuth, ['e2e.alpha', 'e2e.beta']);
+  const denied = await host.request('POST', '/api/v1/events/publish', {
+    auth: alpha.owner.auth, json: { topic: 'e2e.alpha', payload: {} },
+  });
+  assert.equal(denied.status, 403);
   // Publish non-matching topic in Tenant A and matching topic in Tenant B — neither should arrive.
-  await host.json('POST', '/api/v1/events/publish', {
-    auth: alpha.owner.auth,
-    json: { topic: 'e2e.beta', payload: { secret: 'wrong-topic' } },
-  });
-  await host.json('POST', '/api/v1/events/publish', {
-    auth: beta.owner.auth,
-    json: { topic: 'e2e.alpha', payload: { secret: 'wrong-tenant' } },
-  });
+  await publish(alpha.owner.auth, 'e2e.beta', { marker: 'wrong-topic' });
+  await publish(beta.owner.auth, 'e2e.alpha', { marker: 'wrong-tenant' });
   // Publish matching topic in Tenant A as a fence marker.
-  await host.json('POST', '/api/v1/events/publish', {
-    auth: alpha.owner.auth,
-    json: { topic: 'e2e.alpha', payload: { secret: 'right-tenant-topic' } },
-  });
+  await publish(alpha.owner.auth, 'e2e.alpha', { marker: 'right-tenant-topic', secret: 'redaction-probe' });
 
   const got = await alphaSse.waitForEvent(
     (ev) => ev.data.includes('right-tenant-topic'),
     10_000,
   );
   assert.match(got.data, /right-tenant-topic/);
+  assert.match(got.data, /\[REDACTED\]/);
+  assert.ok(!got.data.includes('redaction-probe'));
 
   const allData = alphaSse.events.map((e) => e.data).join('\n');
   assert.equal(allData.includes('wrong-topic'), false, 'Topic filter leaked e2e.beta');

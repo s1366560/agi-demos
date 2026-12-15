@@ -235,9 +235,8 @@ export function auditKeychainDependencies(repoRoot) {
 
   const tomlPaths = [
     path.join(repoRoot, 'Cargo.toml'),
-    ...walkFiles(path.join(repoRoot, 'crates'), (_p, n) => n === 'Cargo.toml'),
-    ...walkFiles(path.join(repoRoot, 'apps'), (_p, n) => n === 'Cargo.toml'),
-    ...walkFiles(path.join(repoRoot, 'tests'), (_p, n) => n === 'Cargo.toml'),
+    ...['crates', 'apps', 'tests', 'plugins', 'packages'].flatMap((dir) =>
+      walkFiles(path.join(repoRoot, dir), (_p, n) => n === 'Cargo.toml')),
   ].filter((p) => fs.existsSync(p));
 
   for (const tomlPath of tomlPaths) {
@@ -262,7 +261,8 @@ export function auditKeychainDependencies(repoRoot) {
 
   const pkgJsonPaths = [
     path.join(repoRoot, 'package.json'),
-    ...walkFiles(path.join(repoRoot, 'apps'), (_p, n) => n === 'package.json'),
+    ...['apps', 'plugins', 'packages'].flatMap((dir) =>
+      walkFiles(path.join(repoRoot, dir), (_p, n) => n === 'package.json')),
   ].filter((p) => fs.existsSync(p));
 
   for (const pkgPath of pkgJsonPaths) {
@@ -272,6 +272,7 @@ export function auditKeychainDependencies(repoRoot) {
       ...(pkg.dependencies || {}),
       ...(pkg.devDependencies || {}),
       ...(pkg.optionalDependencies || {}),
+      ...(pkg.peerDependencies || {}),
     };
     for (const dep of forbiddenEverywhere) {
       if (Object.prototype.hasOwnProperty.call(allDeps, dep)) {
@@ -670,11 +671,8 @@ export function auditClippyExemptions(repoRoot) {
     path.join(repoRoot, '.github/workflows/ci.yml'),
   ].filter((p) => fs.existsSync(p));
 
-  const rustTargets = [
-    ...walkFiles(path.join(repoRoot, 'crates'), (p) => p.endsWith('.rs')),
-    ...walkFiles(path.join(repoRoot, 'apps'), (p) => p.endsWith('.rs')),
-    ...walkFiles(path.join(repoRoot, 'tests'), (p) => p.endsWith('.rs')),
-  ].filter((p) => fs.existsSync(p));
+  const rustTargets = ['crates', 'apps', 'tests', 'plugins', 'packages'].flatMap((dir) =>
+    walkFiles(path.join(repoRoot, dir), (p) => p.endsWith('.rs')));
 
   const cliAllowRe = /-A\s+clippy::[A-Za-z0-9_]+/;
   for (const file of configTargets) {
@@ -740,33 +738,34 @@ export function auditDocsAndSymlinks(repoRoot) {
   };
 }
 
+// Exercise the Rust graph and Web import checks against the real workspace.
+// Make expands prerequisites for us. Verify that both CI entry points run the
+// same non-writing contract check without regenerating every DTO in each tier.
 export function runArchConstraintsGuard(repoRoot) {
-  const scriptPath = path.join(repoRoot, 'scripts/check-arch-constraints.mjs');
-  const exists = fs.existsSync(scriptPath);
-  const makefileText = fs.readFileSync(path.join(repoRoot, 'Makefile'), 'utf8');
-  const hasMakefileTarget = /^check-arch:/m.test(makefileText);
-
-  if (!exists) {
-    return {
-      exists: false,
-      hasMakefileTarget,
-      exitCode: -1,
-      stdout: '',
-      stderr: `Missing architectural guard script: ${scriptPath}`,
-    };
+  function make(...args) {
+    const proc = spawnSync('make', args, {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      timeout: 120_000,
+    });
+    if (proc.error) throw proc.error;
+    if (proc.status !== 0) {
+      throw new Error('make ' + args.join(' ') + ' failed:\n' + proc.stdout + '\n' + proc.stderr);
+    }
+    return proc.stdout;
   }
 
-  const proc = spawnSync(process.execPath, [scriptPath], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    timeout: 30_000,
-  });
-
-  return {
-    exists: true,
-    hasMakefileTarget,
-    exitCode: proc.status ?? -1,
-    stdout: proc.stdout || '',
-    stderr: proc.stderr || '',
-  };
+  fs.accessSync(path.join(repoRoot, 'scripts/export-ts.mjs'), fs.constants.R_OK);
+  for (const target of ['check-export-ts', 'test-rust', 'ci']) {
+    const commands = make('-n', target);
+    if (!/^node\s+scripts\/export-ts\.mjs\s+--check\s*$/m.test(commands)) {
+      throw new Error('make ' + target + ' must check repeatable ts-rs exports');
+    }
+  }
+  const boundaries = make('-n', 'check-plugins');
+  if (!/^node\s+scripts\/plugin-workspace\.mjs\s*$/m.test(boundaries)
+    || !/^pnpm\s+--filter\s+@agistack\/web\s+check:plugins\s*$/m.test(boundaries)) {
+    throw new Error('make check-plugins must run both Rust and Web boundary checks');
+  }
+  make('check-plugins');
 }

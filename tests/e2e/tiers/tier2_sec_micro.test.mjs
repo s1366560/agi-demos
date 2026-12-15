@@ -192,7 +192,9 @@ test('T2-SEC-04: Route RBAC denies viewer on mutating/privileged HTTP routes and
     attachment_ids: [],
   });
   const errFrame = await ws.waitForJson((f) => f.wire === 'error', 5000);
-  assert.match(errFrame.message, /forbidden/i);
+  assert.equal(errFrame.session_id, sessionId);
+  assert.equal(errFrame.failure?.code, 'PERMISSION_DENIED');
+  assert.match(errFrame.message, /permission denied \(agistack\.agent-runtime:write\)/i);
 });
 
 test('T2-SEC-05: One-time WS ticket rejects replay reuse and forged tickets with HTTP 401', async (t) => {
