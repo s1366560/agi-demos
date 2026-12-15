@@ -53,6 +53,136 @@ async fn poll(kernel: &HostKernel, topic: &str, target: &str, expected: &str) ->
     panic!("did not reach {expected}, last update {last}");
 }
 
+#[test]
+fn internal_delegation_only_expires_on_explicit_timeout() {
+    let mut req: Request = serde_json::from_value(json!({"action":"start"})).unwrap();
+    let now = Instant::now();
+    assert_eq!(req.deadline(now, None), None);
+    req.timeout_ms = Some(42_000);
+    assert_eq!(req.deadline(now, None), Some(now + Duration::from_secs(42)));
+}
+
+#[test]
+fn acp_delegation_obeys_the_authorized_endpoint_timeout() {
+    let mut req: Request = serde_json::from_value(json!({"action":"start"})).unwrap();
+    let now = Instant::now();
+    let limit = Some(900_000);
+    assert_eq!(
+        req.deadline(now, limit),
+        Some(now + Duration::from_secs(900))
+    );
+    req.timeout_ms = Some(1_800_000);
+    assert_eq!(
+        req.deadline(now, limit),
+        Some(now + Duration::from_secs(900))
+    );
+    req.timeout_ms = Some(42_000);
+    assert_eq!(
+        req.deadline(now, limit),
+        Some(now + Duration::from_secs(42))
+    );
+}
+
+#[tokio::test]
+async fn cache_keeps_running_jobs_and_reclaims_finished_replies() {
+    let mut jobs = Jobs::default();
+    let (stop, mut rx) = watch::channel(false);
+    let (progress, _) = watch::channel(update("running", ""));
+    let (controls, _) = mpsc::channel(1);
+    let expires = Arc::new(OnceLock::new());
+    let finished = expires.clone();
+    let handle = tokio::spawn(async move {
+        rx.changed().await.unwrap();
+        finished
+            .set(Instant::now() + Duration::from_secs(300))
+            .unwrap();
+    });
+    jobs.entries.insert(
+        "job".into(),
+        Job {
+            digest: String::new(),
+            progress,
+            controls,
+            stop,
+            handle,
+            expires,
+        },
+    );
+    jobs.prune(Instant::now() + Duration::from_secs(3600));
+    let job = jobs.entries.get_mut("job").unwrap();
+    job.stop.send_replace(true);
+    (&mut job.handle).await.unwrap();
+    let expiry = *job.expires.get().unwrap();
+    jobs.prune(expiry - Duration::from_secs(1));
+    assert!(jobs.entries.contains_key("job"));
+    jobs.prune(expiry);
+    assert!(jobs.entries.is_empty());
+}
+
+#[tokio::test]
+async fn internal_delegation_can_be_cancelled_without_a_deadline_or_by_explicit_timeout() {
+    for explicit in [false, true] {
+        let k = HostKernel::new("test");
+        let effects = EffectStack::new();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let aborted = Arc::new(tokio::sync::Notify::new());
+        for topic in internal::TOPICS {
+            let started = started.clone();
+            let aborted = aborted.clone();
+            k.events()
+                .handle(
+                    "agistack.agent-runtime",
+                    topic,
+                    Arc::new(move |env| {
+                        let started = started.clone();
+                        let aborted = aborted.clone();
+                        Box::pin(async move {
+                            Ok(match env.topic.as_str() {
+                                "agent.command.targets" => json!({"targets":["agent:default"]}),
+                                "agent.command.open_private" => json!({"opened":true}),
+                                "agent.session.events" => json!({"events":[]}),
+                                "agent.command.send_message" => {
+                                    started.notify_one();
+                                    aborted.notified().await;
+                                    json!({"reason":"aborted"})
+                                }
+                                "agent.command.cancel" => {
+                                    aborted.notify_one();
+                                    json!({"cancelled":true})
+                                }
+                                _ => unreachable!(),
+                            })
+                        })
+                    }),
+                    &effects,
+                )
+                .unwrap();
+        }
+        k.mount_plugin(Arc::new(Bridge::Internal), None, None)
+            .await
+            .unwrap();
+        let target = "agent:default";
+        let mut start = request(AGENT, "start", target);
+        if explicit {
+            start.payload["timeout_ms"] = json!(150);
+        } else {
+            start.payload.as_object_mut().unwrap().remove("timeout_ms");
+        }
+        k.events().request(start).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .unwrap();
+        if !explicit {
+            k.events()
+                .request(request(AGENT, "cancel", target))
+                .await
+                .unwrap();
+        }
+        poll(&k, AGENT, target, "cancelled").await;
+        k.dispose().await;
+    }
+}
+
 #[tokio::test]
 async fn independent_bridges_guard_source_principal_and_unload() {
     let k = HostKernel::new("test");
@@ -576,10 +706,11 @@ async fn waiting_permission_obeys_endpoint_timeout_and_live_revocation() {
         k.mount_plugin(Arc::new(Bridge::Acp), None, None)
             .await
             .unwrap();
-        k.events()
-            .request(request(ACP, "start", target))
-            .await
-            .unwrap();
+        let mut start = request(ACP, "start", target);
+        if scenario == "timeout" {
+            start.payload.as_object_mut().unwrap().remove("timeout_ms");
+        }
+        k.events().request(start).await.unwrap();
         let previous = poll(&k, ACP, target, "waiting_approval").await;
         let mut decision = request(ACP, "approve", target);
         decision.payload["approved"] = json!(true);

@@ -59,8 +59,8 @@ pub(super) async fn list(host: &ScopedHostApi, p: &PrincipalContext) -> RuntimeR
 pub(super) async fn validate_start(
     host: &ScopedHostApi,
     p: &PrincipalContext,
-    req: &mut Request,
-) -> RuntimeResult<()> {
+    req: &Request,
+) -> RuntimeResult<u64> {
     let endpoint = endpoints(host, p)
         .await?
         .into_iter()
@@ -74,8 +74,8 @@ pub(super) async fn validate_start(
                 && (req.files.is_empty() || req.workspace != WorkspaceAccess::None)
         })
         .ok_or_else(|| error("ACP endpoint unavailable, changed or denied"))?;
-    req.timeout_ms = Some(req.timeout_ms.unwrap_or(300_000).min(endpoint.timeout_ms));
-    authorize(host, p)
+    authorize(host, p)?;
+    Ok(endpoint.timeout_ms)
 }
 
 pub(super) async fn drive(
@@ -88,7 +88,9 @@ pub(super) async fn drive(
         return update("cancelled", "Cancelled before launch");
     }
     let mut stop = worker.stop.clone();
-    let until = worker.until;
+    let Some(until) = worker.until else {
+        return update("failed", "ACP endpoint timeout unavailable");
+    };
     let launch = SandboxOpen {
         name: req.target.trim_start_matches("acp:").to_string(),
         binding: req.binding,

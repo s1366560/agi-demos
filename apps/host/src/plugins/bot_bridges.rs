@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use agistack_plugins::PluginFactory;
@@ -218,6 +218,14 @@ struct Request {
 }
 
 impl Request {
+    fn deadline(&self, now: Instant, endpoint_ms: Option<u64>) -> Option<Instant> {
+        let ms = match (self.timeout_ms, endpoint_ms) {
+            (Some(request), Some(limit)) => request.min(limit),
+            (request, limit) => request.or(limit)?,
+        };
+        Some(now + Duration::from_millis(ms.clamp(1, 86_400_000)))
+    }
+
     fn key(&self, principal: &PrincipalContext) -> String {
         let name = json!([
             principal.tenant_id,
@@ -244,7 +252,7 @@ struct Job {
     controls: mpsc::Sender<Control>,
     stop: watch::Sender<bool>,
     handle: tokio::task::JoinHandle<()>,
-    expires: Instant,
+    expires: Arc<OnceLock<Instant>>,
 }
 
 struct Worker {
@@ -252,7 +260,7 @@ struct Worker {
     progress: watch::Sender<Value>,
     commands: mpsc::Receiver<Control>,
     stop: watch::Receiver<bool>,
-    until: Instant,
+    until: Option<Instant>,
 }
 
 enum Control {
@@ -323,7 +331,7 @@ impl Runtime {
         } else {
             String::new()
         };
-        let mut req: Request =
+        let req: Request =
             serde_json::from_value(env.payload).map_err(|_| error("invalid delegation request"))?;
         let permission = match self.bridge {
             Bridge::Internal => "agistack.agent-runtime:write",
@@ -353,7 +361,7 @@ impl Runtime {
         let receipts = journal.map(|j| Receipts::new(j, p, &key));
         // Discovery and the durable launch reservation can both block on I/O.
         // Leave the job table available for concurrent cancellation and approval.
-        let saved = if matches!(self.bridge, Bridge::Acp) && req.action == "start" {
+        let (saved, endpoint_ms) = if matches!(self.bridge, Bridge::Acp) && req.action == "start" {
             {
                 let mut jobs = self.jobs.lock().await;
                 if jobs.closed {
@@ -367,14 +375,15 @@ impl Runtime {
                 }
                 jobs.check_capacity()?;
             }
-            acp::validate_start(&self.host, p, &mut req).await?;
-            receipts
+            let limit = acp::validate_start(&self.host, p, &req).await?;
+            let saved = receipts
                 .as_ref()
                 .ok_or_else(|| error("ACP receipts unavailable"))?
                 .reserve(&digest)
-                .await?
+                .await?;
+            (saved, Some(limit))
         } else {
-            None
+            (None, None)
         };
         let mut jobs = self.jobs.lock().await;
         if jobs.closed {
@@ -400,8 +409,7 @@ impl Runtime {
             return Ok(result);
         }
         jobs.check_capacity()?;
-        let until = Instant::now()
-            + Duration::from_millis(req.timeout_ms.unwrap_or(300_000).clamp(1, 86_400_000));
+        let until = req.deadline(Instant::now(), endpoint_ms);
         // Allocating the adapter's worker is not yet a peer acknowledgement.
         let queued = json!({"status":"running","text":"","accepted":false});
         let (progress, _) = watch::channel(queued.clone());
@@ -414,12 +422,22 @@ impl Runtime {
             stop: rx,
             until,
         };
-        let done = progress.clone();
+        // Retain the terminal reply for late polls, even when the live turn
+        // ran longer than the retention interval or had no deadline at all.
+        let expires = Arc::new(OnceLock::new());
+        let finish = {
+            let expiry = expires.clone();
+            let done = progress.clone();
+            move |result| {
+                done.send_replace(result);
+                expiry.get_or_init(|| Instant::now() + Duration::from_secs(300));
+            }
+        };
         let handle = match &self.bridge {
             Bridge::Internal => {
                 let host = self.host.clone();
                 tokio::spawn(async move {
-                    done.send_replace(internal::drive(host, principal, req, worker).await);
+                    finish(internal::drive(host, principal, req, worker).await);
                 })
             }
             Bridge::Acp => {
@@ -434,7 +452,7 @@ impl Runtime {
                     } else {
                         receipts::unknown()
                     };
-                    done.send_replace(published);
+                    finish(published);
                 })
             }
         };
@@ -446,7 +464,7 @@ impl Runtime {
                 controls,
                 stop,
                 handle,
-                expires: until + Duration::from_secs(300),
+                expires,
             },
         );
         Ok(queued)
@@ -454,10 +472,13 @@ impl Runtime {
 }
 
 impl Jobs {
-    fn check_capacity(&mut self) -> RuntimeResult<()> {
-        let now = Instant::now();
+    fn prune(&mut self, now: Instant) {
         self.entries
-            .retain(|_, j| j.expires > now || !j.handle.is_finished());
+            .retain(|_, j| !j.handle.is_finished() || j.expires.get().is_some_and(|at| *at > now));
+    }
+
+    fn check_capacity(&mut self) -> RuntimeResult<()> {
+        self.prune(Instant::now());
         if self.entries.len() >= 512 {
             return Err(error("adapter busy"));
         }

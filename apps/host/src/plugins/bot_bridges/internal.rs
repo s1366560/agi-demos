@@ -101,7 +101,12 @@ pub(super) async fn drive(
     let cancelled = tokio::select! {
         biased;
         _ = stop.changed() => true,
-        _ = tokio::time::sleep_until(until) => false,
+        _ = async {
+            match until {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        } => false,
         answer = &mut run => return answer,
     };
     // Let the Agent close its turn and synthesize interrupted tool results.
