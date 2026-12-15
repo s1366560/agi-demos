@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render as renderView, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createPluginUiSdk } from '@/host/PluginUiSdk';
@@ -8,6 +9,12 @@ import { draftBot } from './client';
 import { task, message } from './fixtures';
 import BotWorkspace from './BotWorkspace';
 import { BotHeaderAction } from './BotHeaderAction';
+
+function render(element: ReactElement) {
+  const owner = crypto.randomUUID();
+  return renderView(element, { wrapper: ({children}) =>
+    <RecoveryOwner.Provider value={owner}>{children}</RecoveryOwner.Provider> });
+}
 
 import type { BotEnvelope } from '@/generated/BotEnvelope';
 import type { BotSnapshot } from '@/generated/BotSnapshot';
@@ -67,6 +74,7 @@ describe('Bot model selection', () => {
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
     const wizard = within(screen.getByRole('dialog'));
+    fireEvent.click(wizard.getByText('Templates & advanced settings'));
     await wizard.findByRole('option', {name:/System default.*Active model/, selected:true});
     const select = wizard.getByRole('combobox', {name:'Bot model'});
     const option = wizard.getByRole('option', {name:/DeepSeek V4.1 Flash.*deepseek/}) as HTMLOptionElement;
@@ -119,6 +127,7 @@ describe('Bot model selection', () => {
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
     const wizard = within(screen.getByRole('dialog'));
+    fireEvent.click(wizard.getByText('Templates & advanced settings'));
     fireEvent.click(wizard.getByText('Research assistant'));
     fireEvent.click(wizard.getByRole('button', {name:'Suggest setup'}));
     await wizard.findByText('Apply suggestions');
@@ -134,6 +143,20 @@ describe('Bot model selection', () => {
 });
 
 describe('Isolated Bot workspace', () => {
+  it('starts a private chat directly with no project or external grants', async () => {
+    const {sdk,saved} = setup({bots:[]});
+    render(<BotWorkspace sdk={sdk} host={{}} />);
+    await screen.findByText('Create your first Bot');
+    fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
+    const wizard = within(screen.getByRole('dialog'));
+    expect(wizard.queryByLabelText('Bot model')).toBeNull();
+    fireEvent.change(wizard.getByLabelText('Bot name'), {target:{value:'Brief'}});
+    fireEvent.change(wizard.getByLabelText('Purpose (optional)'), {target:{value:'Summarize notes'}});
+    fireEvent.click(wizard.getByRole('button', {name:'Create Bot'}));
+    await waitFor(() => expect(saved[0]).toMatchObject({name:'Brief',description:'Summarize notes',
+      model:'',workspace:'',tools:[],targets:[],allow_network:false,approval_mode:'ask_before_action'}));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
   it('opens scoped status and exposes unread and approval counts', async () => {
     const { sdk } = setup({});
     const open = vi.fn();
@@ -156,6 +179,7 @@ describe('Isolated Bot workspace', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('No acknowledgement');
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
+    await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[0]).toEqual(sent[1]);
     expect(sent[0]).toMatchObject({conversation_id: 'room:board', mentions: ['research']});
     expect(fetch.mock.calls.some(([path]) => path === '/events?after=12')).toBe(true);
@@ -182,12 +206,31 @@ describe('Isolated Bot workspace', () => {
     }));
   });
 
+  it('keeps coordination and per-request context settings without legacy spend or duration limits', async () => {
+    expect(draftBot()).toMatchObject({timeout_seconds:0,token_budget:0});
+    const {sdk,saved} = setup({bots:[{...bot,token_budget:64000,timeout_seconds:90,concurrency:2,max_depth:2}]});
+    render(<BotWorkspace sdk={sdk} host={{}} />);
+    fireEvent.click(await screen.findByRole('button',{name:'Bot settings'}));
+    const form = within(screen.getByRole('dialog'));
+    fireEvent.click(form.getByRole('button',{name:'3. Review & save'}));
+    expect(form.queryByText(/Execution limits|Timeout in seconds|Task token budget|Max steps/)).toBeNull();
+    expect(form.getByLabelText('Parallel tasks')).toHaveValue(2);
+    expect(form.getByLabelText('Delegation depth')).toHaveValue(2);
+    const context = form.getByLabelText('Context window (tokens)');
+    fireEvent.change(context,{target:{value:32000}});
+    fireEvent.click(form.getByRole('button',{name:'Save'}));
+    await waitFor(() => expect(saved[0]).toMatchObject({
+      timeout_seconds:0,token_budget:0,concurrency:2,max_depth:2,context_tokens:32000,
+    }));
+  });
+
   it('exposes only a workspace and approval mode, deriving tool grants on the server', async () => {
     const { sdk, saved } = setup({ bots: [] });
     render(<BotWorkspace sdk={sdk} host={{}} />);
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
     const wizard = within(screen.getByRole('dialog'));
+    fireEvent.click(wizard.getByText('Templates & advanced settings'));
     fireEvent.change(wizard.getByLabelText('Bot name'), { target: { value: 'Research' } });
     fireEvent.click(wizard.getByText('Next'));
     expect(wizard.getByText('2. Permissions')).toHaveAttribute('aria-pressed','true');
@@ -234,12 +277,12 @@ describe('Bot timeline and management', () => {
     }));
     expect(commands.some(c => c.through_seq === 3)).toBe(false);
     fireEvent.click(log.getByRole('button', { name: /View exchange/ }));
-    const chat = within(await screen.findByRole('dialog'));
+    const chat = within(await screen.findByRole('region', { name: 'Collaboration transcript' }));
     expect(await chat.findByText('Checking input in background')).toBeVisible();
     expect(chat.getByText('Read-only')).toBeVisible();
     expect(chat.queryByRole('textbox')).toBeNull();
-    fireEvent.click(chat.getByRole('button', { name: 'Close' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(chat.getByRole('button', { name: 'Back to conversation' }));
+    expect(screen.queryByRole('region', { name: 'Collaboration transcript' })).toBeNull();
   });
 
   it('shows each outgoing message immediately, permits sending another before receipt and retries independently', async () => {
@@ -252,8 +295,8 @@ describe('Bot timeline and management', () => {
     expect(within(screen.getByRole('log')).getByText('First')).toBeInTheDocument();
     fireEvent.change(draft, { target: { value: 'Second' } });
     fireEvent.click(send);
-    expect(await screen.findByText('Delivered')).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(sent).toHaveLength(3));
     expect(sent[0]).toEqual(sent[2]);
     expect(sent[1].message_id).not.toBe(sent[0].message_id);
@@ -266,6 +309,7 @@ describe('Bot timeline and management', () => {
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
     const wizard = within(screen.getByRole('dialog'));
+    fireEvent.click(wizard.getByText('Templates & advanced settings'));
     expect(await wizard.findByLabelText('Purpose')).toHaveAccessibleDescription(/suggest a role, skills and connections/);
     expect(wizard.getByLabelText('Role')).toHaveAccessibleDescription(/introduces itself.*responsibilities/);
     expect(wizard.getByLabelText('Behavior instructions')).toHaveAccessibleDescription(
@@ -300,6 +344,7 @@ describe('Bot timeline and management', () => {
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
     const wizard = within(screen.getByRole('dialog'));
+    fireEvent.click(wizard.getByText('Templates & advanced settings'));
     fireEvent.change(wizard.getByLabelText('Purpose'), { target: { value: 'Review weekly figures' } });
     fireEvent.click(wizard.getByRole('button', { name: 'Suggest setup' }));
     fireEvent.click(await wizard.findByRole('button', { name: 'Apply suggestions' }));
@@ -391,7 +436,8 @@ describe('Bot timeline and management', () => {
     const log = within(await screen.findByRole('log'));
     expect(log.getByText('Cancellation requested. Awaiting confirmation.')).toBeVisible();
     expect(log.queryByText('Cancelled')).toBeNull();
-    fireEvent.click(log.getByRole('button', { name: 'Cancelling' }));
+    expect(log.queryByRole('button', { name: 'Cancelling' })).toBeNull();
+    fireEvent.click(within(screen.getByRole('complementary')).getByText('Review'));
     await screen.findByText('Task details');
     expect(screen.queryByText('Cancel task')).toBeNull();
   });
@@ -414,7 +460,7 @@ describe('Bot timeline and management', () => {
     expect(draft).toHaveValue('');
     fireEvent.change(draft, { target: { value: 'Second' } });
     fireEvent.click(send);
-    await screen.findByText('Delivered');
+    await waitFor(() => expect(sent).toBe(2));
     await act(async () => rejectFirst(new Error('Old request interrupted')));
     expect(await screen.findByRole('alert')).toHaveTextContent('No acknowledgement');
     expect(draft).toHaveValue('');
@@ -436,7 +482,7 @@ describe('Bot timeline and management', () => {
     const receipt = log.getByRole('button', { name:/Result from acp:review/ });
     await waitFor(() => expect(commands.map(c => c.through_seq)).toEqual([1]));
     fireEvent.click(receipt);
-    const view = within(await screen.findByRole('dialog'));
+    const view = within(await screen.findByRole('region', {name: 'Collaboration transcript'}));
     expect(view.getByText('Read-only')).toBeVisible();
     expect(view.getAllByText('Internal calculation note')[0]).toBeVisible();
   });
@@ -471,7 +517,9 @@ describe('Bot operation recovery', () => {
     render(<BotWorkspace sdk={sdk} host={{}} />);
     fireEvent.change(await screen.findByPlaceholderText('Send a message…'), {target:{value:'One request'}});
     fireEvent.click(screen.getByRole('button', {name:'Send message'}));
-    expect(await screen.findByText('Delivered')).toBeVisible();
+    await waitFor(() => expect(fetch.mock.calls.some(([path]) => path === '/operations/' + sent[0]?.message_id)).toBe(true));
+    await waitFor(() => expect(screen.queryByText('Checking delivery…')).toBeNull());
+    expect(screen.queryByText('Delivered')).toBeNull();
     expect(sent).toHaveLength(1);
     expect(fetch.mock.calls.some(([path]) => path === '/operations/' + sent[0].message_id)).toBe(true);
     expect(screen.queryByRole('button', {name:'Retry'})).toBeNull();

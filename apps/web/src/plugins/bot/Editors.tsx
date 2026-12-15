@@ -164,20 +164,20 @@ function Review({ value, patch, catalog }: Fields & { catalog?: BotCapabilities 
       onChange={e => patch({ muted: e.target.checked })} />{copy('静音通知', 'Mute notifications')}</label>
     <p>{copy('静音后不再显示未读提醒。待审批的操作仍会单独提示。',
       'Muting hides unread notifications. Pending approvals still appear separately.')}</p>
-    <strong>{copy('执行限制', 'Execution limits')}</strong>
+    <strong>{copy('协作与上下文', 'Collaboration and context')}</strong>
     <div className="bot-fields">
       {([
         ['concurrency', copy('并发数', 'Parallel tasks'), 1, 8],
         ['max_depth', copy('委派深度', 'Delegation depth'), 1, 6],
-        ['timeout_seconds', copy('超时秒数', 'Timeout in seconds'), 10, 3600],
-        ['context_tokens', copy('上下文 token 数', 'Context tokens'), 1024, 128000],
-        ['token_budget', copy('任务 token 预算', 'Task token budget'), 1024, 1000000],
+        ['context_tokens', copy('上下文窗口（token）', 'Context window (tokens)'), 1024, 128000],
       ] as const).map(([key, label, min, max]) => <label key={key}>{label}
         <input className="text-input" type="number" value={value[key] || ''} min={min} max={max}
           onChange={e => patch({ [key]: Number(e.target.value) })}
           onBlur={() => patch({ [key]: Math.max(min, Math.min(max, Math.floor(value[key]))) })} />
       </label>)}
     </div>
+    <small>{copy('上下文窗口决定模型每次能处理的内容量，实际大小以模型支持的范围为准。',
+      'The context window applies to one request at a time, up to the model’s supported size.')}</small>
     <PermissionSummary value={value} root={catalog?.root} />
     {value.id && <>
       <label className="bot-check"><input type="checkbox" checked={value.disabled}
@@ -190,17 +190,20 @@ function Review({ value, patch, catalog }: Fields & { catalog?: BotCapabilities 
 }
 
 interface BotEditorProps extends EditorProps<BotDefinition> {
+  initialStep?: number;
+  onSelectOnce?: (root: string) => void;
   access?: boolean;
   recommendations?: string[];
   remember?: (id: string, suggestions: string[]) => void;
 }
 
-export function BotEditor({ initial, bots, client, close, select, access, recommendations, remember }: BotEditorProps) {
+export function BotEditor({ initial, bots, client, close, select, access, recommendations, remember, initialStep, onSelectOnce }: BotEditorProps) {
   const copy = useCopy();
   const roleHint = useId();
   const instructionsHint = useId();
   const [value, setValue] = useState(initial);
-  const [step, setStep] = useState(0);
+  const [quick, setQuick] = useState(!initial.id && initialStep === undefined && !access);
+  const [step, setStep] = useState(initialStep ?? 0);
   const [confirmAuto, setConfirmAuto] = useState(false);
   const [resolveEndpoint, setResolveEndpoint] = useState(false);
   const [suggested, setSuggested] = useState<string[]>(recommendations ?? []);
@@ -248,7 +251,35 @@ export function BotEditor({ initial, bots, client, close, select, access, recomm
       archived: false, tools: [], preapproved: [], allow_network: false, allow_public_links: false, targets: [], acp_grants:[], memory: '' });
     setStep(0);
   }
+  const identity = <div className="bot-row bot-identity">
+    <Avatar bot={value} />
+    <label>{copy('名称', 'Bot name')}<input autoFocus className="text-input" maxLength={60}
+      value={value.name} onChange={e => patch({ name: e.target.value })} /></label>
+    <label>{copy('头像缩写', 'Monogram')}<input className="text-input" value={value.avatar} maxLength={2}
+      onChange={e => patch({ avatar: e.target.value })} /></label>
+  </div>;
   const saveDisabled = saving || !value.name.trim() || (stale && !value.disabled && !value.archived);
+  if (quick) return <Modal title={create} close={close}>
+    <form className="bot-stack" onSubmit={e => { e.preventDefault(); if (!saveDisabled) void save(); }}>
+      <div className="bot-form bot-stack">
+        {identity}
+        <label>{copy('用途（可选）', 'Purpose (optional)')}
+          <textarea className="text-area" rows={3} value={value.description}
+            placeholder={copy('你希望它帮你做什么？', 'What should this Bot help with?')}
+            onChange={e => patch({description:e.target.value})}/>
+        </label>
+        <p>{copy('仅自己可见，使用系统默认模型。需要读文件时再选择工作区。',
+          'Private to you. Uses the system default model. Select a workspace later to read files.')}</p>
+      </div>
+      {error && <div role="alert" className="bot-banner">{error}</div>}
+      <footer className="bot-row bot-wrap">
+        <button type="button" className="btn ghost" disabled={saving} onClick={() => setQuick(false)}>
+          {copy('模板与高级设置', 'Templates & advanced settings')}</button>
+        <button type="button" className="btn ghost" onClick={close}>{copy('取消', 'Cancel')}</button>
+        <button type="submit" className="btn primary" disabled={saveDisabled}>{create}</button>
+      </footer>
+    </form>
+  </Modal>;
   if (access || resolveEndpoint) return <Modal title={copy('连接', 'Connections')} close={close}>
     <div className="bot-form bot-stack">
       <div className="bot-row"><Avatar bot={value} /><strong>{value.name}</strong></div>
@@ -275,13 +306,7 @@ export function BotEditor({ initial, bots, client, close, select, access, recomm
         <ModelSettings value={value} patch={patch} models={catalog?.models} />
         <Purpose key={JSON.stringify([value.provider, value.model, value.reasoning])}
           value={value} patch={patch} suggest={client.suggest} recommend={setSuggested} />
-        <div className="bot-row">
-          <Avatar bot={value} />
-          <label>{copy('头像缩写', 'Monogram')}<input className="text-input" value={value.avatar} maxLength={2}
-            onChange={e => patch({ avatar: e.target.value })} /></label>
-          <label>{copy('名称', 'Bot name')}<input autoFocus className="text-input" maxLength={60}
-            value={value.name} onChange={e => patch({ name: e.target.value })} /></label>
-        </div>
+        {identity}
         <label>{copy('角色', 'Role')}<input className="text-input" aria-describedby={roleHint}
           value={value.role} onChange={e => patch({ role: e.target.value })} /></label>
         <small id={roleHint}>{copy('说明 Bot 首次介绍时的身份和执行任务时的职责。',
@@ -303,6 +328,14 @@ export function BotEditor({ initial, bots, client, close, select, access, recomm
       </>}
       {step === 1 && <Permissions value={value} root={catalog?.root} system={catalog?.system_folders === true} list={client.directories}
         change={(fields, confirmed) => { setConfirmAuto(confirmed); patch(fields); }} />}
+      {step === 1 && onSelectOnce && value.id && !initial.workspace && !!value.workspace &&
+        <div className="bot-proposal bot-stack">
+          <strong>{copy('仅当前请求', 'Just this request')}</strong>
+          <p>{copy('仅允许读取所选目录，不使用连接或联网。返回对话后，由你确认发送。不会保存以上设置。',
+            'Read this folder without connections or network access. Send when ready. These settings will not be saved.')}</p>
+          <button className="btn" disabled={saving} onClick={() => onSelectOnce(value.workspace)}>
+            {copy('仅本次只读', 'Read only for this request')}</button>
+        </div>}
       {step === 2 && <>
         <Review catalog={catalog} value={value} patch={patch} />
         {stale && !value.disabled && !value.archived && <div className="bot-alert bot-stack">

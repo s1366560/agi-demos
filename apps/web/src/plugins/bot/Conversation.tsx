@@ -4,12 +4,15 @@ import {
 } from 'lucide-react';
 
 import { useI18n } from '@/i18n/localeRuntime';
-import { inChat, isActive, memberMentions, type BotClient } from './client';
+import { inChat, isActive, type BotClient } from './client';
 import { ActionCard } from './ActionCard';
+import { legacyCheckpointNotice } from './budget';
 import { PrivateMemory } from './PrivateMemory';
-import { Exchange, Older, Outgoing, ThreadRow } from './ThreadRows';
-import { useReadCursor, useTimeline } from './timeline';
-import { Avatar, StateLabel, useCopy } from './shared';
+import { RecoveryActions } from './RecoveryActions';
+import { Exchange, type ExchangeTarget } from './Exchange';
+import { Older, Outgoing, ThreadRow } from './ThreadRows';
+import { useReadCursor, useReadingPosition, useTimeline, type Bookmarks, type Location } from './timeline';
+import { Avatar, useCopy } from './shared';
 
 import type { BotDefinition } from '@/generated/BotDefinition';
 import type { BotEnvelope } from '@/generated/BotEnvelope';
@@ -26,13 +29,21 @@ interface Props {
   room?: BotRoom;
   tasks: BotTask[];
   messages: BotEnvelope[];
-  members: BotDefinition[];
+  authorized: BotDefinition[];
+  mentions: string[];
   client: BotClient;
   input: React.RefObject<HTMLTextAreaElement | null>;
   outbox: Outbox;
   foreground: boolean;
-  exchangeId: string;
-  exchange: (taskId: string) => void;
+  exchangeTarget?: ExchangeTarget;
+  exchange: (target?: ExchangeTarget) => void;
+  select: (conversation:string) => void;
+  settings: (bot: BotDefinition) => void;
+  jump?: Location;
+  bookmarks: Bookmarks;
+  workspace: () => void;
+  workspaceOnce?: string;
+  clearOnce: () => void;
   library: () => void;
   inspect: (task: BotTask) => void;
   reply: (task: BotTask) => void;
@@ -40,8 +51,9 @@ interface Props {
   connections: () => void;
 }
 
-export function Conversation({ data, conversation, bot, tasks, messages, members, client, input,
-  outbox, foreground, exchangeId, exchange, inspect, reply, room, edit, connections, library }: Props) {
+export function Conversation({ data, conversation, bot, tasks, messages, authorized, mentions, client, input,
+  outbox, foreground, exchangeTarget, exchange, inspect, reply, room, edit, connections, library,
+  select, settings, jump, bookmarks, workspace, workspaceOnce, clearOnce }: Props) {
   const copy = useCopy();
   const { t, locale } = useI18n();
   const { draft, setDraft } = outbox;
@@ -49,7 +61,17 @@ export function Conversation({ data, conversation, bot, tasks, messages, members
   const byId = useMemo(() => new Map(tasks.map(item => [item.task_id, item])), [tasks]);
   const visible = useMemo(() => {
     const received = new Set<string>();
+    const approvals = new Map<string,number>();
+    for (const e of timeline.messages) {
+      if (e.type === 'task.approval_required' && inChat(e)) approvals.set(e.task_id,e.seq);
+    }
     return timeline.messages.filter(event => {
+      if (event.type === 'task.accepted') return false;
+      if (legacyCheckpointNotice(event) && !byId.get(event.task_id)?.budget_block) return false;
+      if (event.type === 'task.approval_required') {
+        const task = byId.get(event.task_id);
+        return approvals.get(event.task_id) === event.seq && task?.state === 'waiting_approval' && !task.tracking_stopped;
+      }
       if (inChat(event)) return true;
       // A direct result produces a receipt only. Its internal body remains
       // confined to the read-only exchange and is not a user read cursor.
@@ -62,9 +84,9 @@ export function Conversation({ data, conversation, bot, tasks, messages, members
     });
   }, [timeline.messages, byId]);
   const scroll = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
-  const [showJump, setShowJump] = useState(false);
-  useReadCursor(scroll, client.control, conversation, visible, foreground && !exchangeId);
+  const active = foreground && !exchangeTarget;
+  const position = useReadingPosition(scroll, timeline, bookmarks, conversation, active, jump);
+  useReadCursor(scroll, client.control, conversation, visible, active && !position.seeking);
   const [menu, setMenu] = useState(false);
   const lastResponse = useMemo(() => {
     const last = new Map<string, number>();
@@ -74,12 +96,22 @@ export function Conversation({ data, conversation, bot, tasks, messages, members
     return last;
   }, [visible]);
   const target = draft.reply ? byId.get(draft.reply) : undefined;
-  const authorized = room ? members.filter(m => m.id !== bot?.id)
-    : data.bots.filter(item => !item.disabled && !item.archived && bot?.targets.includes('bot:' + item.id));
-  const privateMention = draft.remember && memberMentions(draft.text.trim(), authorized).length > 0;
+  const privateMention = draft.remember && mentions.length > 0;
+  const reselect = outbox.requiresWorkspace && !workspaceOnce;
+  const scopeConflict = !!workspaceOnce && !!(mentions.length || draft.reply || draft.remember || room || bot?.workspace);
   const disabled = !bot || bot.disabled || bot.archived;
-  const available = tasks.filter(task => isActive(task) && !task.control);
-  const attention = available.filter(task => task.state === 'waiting_approval' || task.state === 'unknown');
+  // Pin each decision to its original turn so a newer independent answer
+  // stays last. Older, unpaged actions are still available above the thread.
+  const attention = tasks.filter(t => !t.control && isActive(t) && (t.state === 'waiting_approval' || t.state === 'unknown'));
+  const decisionAt = useMemo(() => {
+    const positions = new Map<string,number>();
+    for (const e of visible) {
+      const task = byId.get(e.task_id);
+      if (e.type === 'task.approval_required' ||
+          (task?.state === 'unknown' && !task.tracking_stopped && e.type === 'task.progress')) positions.set(e.task_id, e.seq);
+    }
+    return positions;
+  }, [visible,byId]);
   const introducing = !visible.length && tasks.some(task => task.control && isActive(task));
   const label = copy('发送消息', 'Send message');
   const prompt = room || authorized.length
@@ -87,20 +119,23 @@ export function Conversation({ data, conversation, bot, tasks, messages, members
     : copy('发送消息…', 'Send a message…');
 
   useLayoutEffect(() => {
-    if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [visible.length, outbox.items.length, attention.length]);
-  useLayoutEffect(() => {
     if (!input.current) return;
     input.current.style.height = 'auto';
     input.current.style.height = Math.min(input.current.scrollHeight, 175) + 'px';
-  }, [draft.text, input]);
+  }, [draft.text, input, exchangeTarget]);
+
+  useLayoutEffect(() => {
+    if (active && !position.detached && !position.seeking && scroll.current) {
+      scroll.current.scrollTop = scroll.current.scrollHeight;
+    }
+  }, [active, position.detached, position.seeking, visible.length, outbox.items.length, attention.length]);
 
   function send() {
     const text = draft.text.trim();
-    if (disabled || !text || privateMention) return;
+    if (disabled || !text || privateMention || scopeConflict || reselect) return;
     client.setError('');
-    follow.current = true;
-    outbox.send(memberMentions(text, authorized));
+    outbox.send(mentions, workspaceOnce);
+    clearOnce();
   }
 
   function mention(botName: string) {
@@ -124,35 +159,54 @@ export function Conversation({ data, conversation, bot, tasks, messages, members
     area?.focus();
   }
 
-  const activeExchange = byId.get(exchangeId);
+  function planRoutine() {
+    setMenu(false);
+    if (draft.text || draft.reply || draft.nonce || workspaceOnce) {
+      client.setError(copy('已保留当前草稿。请先处理草稿或回复关联，再安排例行任务。',
+        'Your draft is safe. Finish the draft or remove the current reply before planning a routine.'));
+    } else {
+      setDraft({text:copy('请帮我规划一项例行任务，先确认时间、重复规则和内容。任务内容是',
+        'Help me plan a routine. Confirm the time, frequency and instructions before scheduling. The task is ')});
+    }
+    input.current?.focus();
+  }
+
   return <>
-    <div className="bot-scroll" ref={scroll} role="log"
-      onScroll={e => {
-        const el = e.currentTarget;
-        follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-        setShowJump(!follow.current);
-      }}>
+    {exchangeTarget && <Exchange key={exchangeTarget.taskId} target={exchangeTarget} bookmarks={bookmarks}
+      tasks={tasks} page={client.page} bots={data.bots} live={timeline.messages}
+      close={() => exchange()} open={exchange} inspect={inspect} select={select}/>}
+    <div className="bot-conversation" hidden={!!exchangeTarget}>
+    <div className="bot-scroll" ref={scroll} role="log" onScroll={position.remember}>
+      {position.missing && <p role="status">{copy('原消息已不在当前可查看的记录中。','Original message not available in this history.')}</p>}
       {visible.length || outbox.items.length || attention.length || timeline.more || timeline.error
         ? <div className="bot-thread">
           <Older timeline={timeline} />
+          {attention.filter(t => !decisionAt.has(t.task_id)).map(task =>
+            <ActionCard key={task.approval_id ?? task.task_id} task={task} control={client.control} bots={data.bots}/>)}
           {visible.map((event, i) => {
             const task = byId.get(event.task_id);
+            const latest = lastResponse.get(event.task_id) === event.seq;
+            const showRecovery = task && latest && !task.control && inChat(event);
+            const related = task?.related_task_id ? byId.get(task.related_task_id) : undefined;
             const when = new Date(event.created_at);
             const day = !i || new Date(visible[i - 1].created_at).toDateString() !== when.toDateString();
-            return <div key={event.message_id} id={'bot-event-' + event.message_id} data-bot-seq={inChat(event) ? event.seq : undefined} data-bot-task={event.task_id}>
+            return <div key={event.message_id} id={'bot-event-' + event.message_id} data-bot-seq={inChat(event) ? event.seq : undefined} data-bot-task={event.task_id}
+              data-message-id={event.message_id} tabIndex={-1}>
               {day && <div className="bot-day">
                 {when.toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric' })}
               </div>}
-              <ThreadRow event={event} bots={data.bots} inspect={inspect} reply={reply} exchange={exchange}
-                latest={lastResponse.get(event.task_id) === event.seq}
-                task={task?.related_task_id ? byId.get(task.related_task_id) : task?.control ? undefined : task} />
+              {task && decisionAt.get(task.task_id) === event.seq
+                ? <ActionCard key={task.approval_id ?? task.task_id} task={task} control={client.control} bots={data.bots}/>
+                : <ThreadRow event={event} bots={data.bots} reply={reply} exchange={exchange}
+                    task={task?.control ? related : task}
+                    controls={showRecovery && <RecoveryActions compact task={task} tasks={tasks} control={client.control}
+                      checkpointRevision={event.type === 'task.input_required' ? event.requirements_revision : undefined}
+                      settings={settings} bots={data.bots} reply={reply}/>}/>}
               {!room && bot && task?.memory_receipt && lastResponse.get(event.task_id) === event.seq &&
                 <PrivateMemory client={client} bot={bot.id} receipt={task.memory_receipt} />}
             </div>;
           })}
           <Outgoing outbox={outbox} />
-          {attention.map(task => <ActionCard key={task.approval_id ?? task.task_id}
-            task={task} control={client.control} bots={data.bots} />)}
         </div>
         : <div className="bot-welcome">
           <Avatar bot={bot} group={!!room} />
@@ -160,27 +214,20 @@ export function Conversation({ data, conversation, bot, tasks, messages, members
           <p>{introducing ? copy('正在准备介绍，你可以直接发送消息。', 'Preparing an introduction. You can send a message now.')
             : room ? copy('主持 Bot', 'Coordinator') + ' · ' + bot?.name
             : bot?.greeting || bot?.description || bot?.role || copy('今天想做什么？', 'What would you like to work on?')}</p>
+          {!room && bot && !disabled && <div className="bot-row bot-wrap">
+            {!bot.workspace && <button className="btn sm" onClick={workspace}>{copy('选择工作区','Choose workspace')}</button>}
+            <button className="btn sm" onClick={connections}>{copy('管理连接','Configure connections')}</button>
+          </div>}
           {room && <div className="bot-row bot-wrap">{authorized.map(member =>
             <button className="btn sm" key={member.id} onClick={() => mention(member.name)}>@{member.name}</button>)}</div>}
         </div>}
     </div>
-    {exchangeId && <Exchange key={exchangeId} id={exchangeId} page={client.page} bots={data.bots}
-      live={timeline.messages} close={() => exchange('')}
-      inspect={activeExchange ? () => { exchange(''); inspect(activeExchange); } : undefined} />}
     {disabled ? <div className="bot-banner">
       <CircleAlert size={16} />{copy('负责此会话的 Bot 已停用', 'The coordinating Bot is unavailable')}
       <button className="btn sm" onClick={edit}>{copy('修改设置', 'Edit settings')}</button>
     </div> : <div className="bot-dock">
-      {showJump && <button className="btn icon-only bot-latest" aria-label={copy('跳到最新消息', 'Jump to latest')}
-        onClick={() => {
-          if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-          follow.current = true;
-          setShowJump(false);
-        }}><ArrowDown size={16} /></button>}
-      {available.length > 0 && <div className="bot-queue">{available.map(task =>
-        <button className="btn ghost sm" key={task.task_id} onClick={() => inspect(task)}>
-          <StateLabel state={task.state} /><span className="bot-cut">{task.objective}</span>
-        </button>)}</div>}
+      {position.detached && <button className="btn icon-only bot-latest" aria-label={copy('跳到最新消息', 'Jump to latest')}
+        onClick={position.latest}><ArrowDown size={16} /></button>}
       {menu && <section className="bot-popover">
         <div className="bot-row">
           <strong>{copy('提及或回复', 'Mention or reply')}</strong>
@@ -188,20 +235,29 @@ export function Conversation({ data, conversation, bot, tasks, messages, members
         </div>
         {authorized.map(item => <button className="bot-entry bot-row" key={item.id} onClick={() => mention(item.name)}>
           <AtSign size={14} />{item.name}</button>)}
+        {!room && <button className="bot-entry bot-row" onClick={() => { setMenu(false); workspace(); }}>
+          <Plus size={14}/>{copy('选择工作区','Choose workspace')}
+        </button>}
+        <button className="bot-entry bot-row" onClick={planRoutine}>
+          <Plus size={14}/>{copy('安排例行任务','Plan a routine')}
+        </button>
         {!room && <button className="bot-entry bot-row" onClick={() => { setMenu(false); library(); }}>
           <Plus size={14} />{copy('添加文件或公开链接', 'Add file or public link')}
         </button>}
-        {!room && !draft.reply && draft.text.trim() && <button className="bot-entry bot-row" onClick={chooseMemory}>
+        {!room && !draft.reply && !workspaceOnce && draft.text.trim() && <button className="bot-entry bot-row" onClick={chooseMemory}>
           <Plus size={14} />{copy('将选中文字加入私人记忆', 'Remember selected text privately')}
         </button>}
-        {tasks.filter(t => !t.control).slice(0, 12).map(task => <button className="bot-entry bot-row" key={task.task_id}
-          onClick={() => { setMenu(false); reply(task); }}><Reply size={14} /><span className="bot-cut">{task.objective}</span></button>)}
         <button className="bot-entry bot-row" onClick={() => { setMenu(false); if (room) edit(); else connections(); }}>
           <Plus size={15} />{room ? copy('管理成员', 'Manage members') : copy('管理连接', 'Configure connections')}
         </button>
       </section>}
+      {workspaceOnce && <div className="bot-row bot-reply">
+        <span className="bot-cut" title={workspaceOnce}>{copy('仅本次只读','Read only for this request')} · {workspaceOnce}</span>
+        <button className="btn ghost icon-only sm" aria-label={copy('移除临时工作区','Remove temporary workspace')}
+          onClick={clearOnce}><X size={14}/></button>
+      </div>}
       {target && <div className="bot-row bot-reply">
-        <Reply size={14} /><span className="bot-cut">{target.objective}</span>
+        <Reply size={14} /><span className="bot-cut">{copy('补充给','Follow up on')} · {target.objective}</span>
         <button className="btn ghost icon-only sm" aria-label={copy('取消关联', 'Remove reply')}
           onClick={() => setDraft({reply: undefined})}><X size={14} /></button>
       </div>}
@@ -214,6 +270,15 @@ export function Conversation({ data, conversation, bot, tasks, messages, members
         <CircleAlert size={16} />
         <span>{copy('请将私人记忆和 @ 提及分开发送。移除提及后，重新选中要记住的文字。',
           'Send private memories separately from @mentions. Remove the mention, then select the text to remember again.')}</span>
+      </div>}
+      {reselect && <div className="bot-banner" role="alert">
+        <span>{copy('临时授权不会保存。发送前请重新选择只读目录。','Temporary access was not saved. Select a read-only folder before sending.')}</span>
+        <button className="btn sm" onClick={workspace}>{copy('选择工作区','Choose workspace')}</button>
+      </div>}
+      {scopeConflict && <div className="bot-banner" role="alert">
+        <CircleAlert size={16} />
+        <span>{copy('临时工作区仅限单独的新请求。请移除 @ 提及或移除临时工作区。',
+          'Temporary access is for one private request. Remove @mentions or the temporary workspace.')}</span>
       </div>}
       <div className="bot-composer">
         <button className="btn ghost icon-only" title={copy('提及或回复', 'Mention or reply')}
@@ -230,8 +295,9 @@ export function Conversation({ data, conversation, bot, tasks, messages, members
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); setMenu(false); send(); }
           }} />
         <button className="btn primary icon-only" title={label} aria-label={label}
-          disabled={!draft.text.trim() || !!privateMention} onClick={() => { setMenu(false); send(); }}><ArrowUp size={17} /></button>
+          disabled={!draft.text.trim() || !!privateMention || scopeConflict || reselect} onClick={() => { setMenu(false); send(); }}><ArrowUp size={17} /></button>
       </div>
     </div>}
+    </div>
   </>;
 }

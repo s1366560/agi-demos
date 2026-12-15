@@ -1,13 +1,19 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowLeft, CalendarClock, ChevronRight, MessageSquarePlus, MessagesSquare,
-  RotateCcw, Search, Settings, X,
+  Search, Settings, X,
 } from 'lucide-react';
 
 import { MarkdownBody } from '@/components/MarkdownBody';
 import { useI18n } from '@/i18n/localeRuntime';
-import { isActive, nameFor, type BotClient } from './client';
+import { inChat, isActive, nameFor, type BotClient } from './client';
 import { FailureNotice } from './FailureNotice';
+import { RecoveryActions } from './RecoveryActions';
+import { checkpointHints, contextBlocked, legacyCheckpointNotice } from './budget';
+import { useDecision } from './ActionSessions';
+import type { RequestGroup } from './requests';
+import type { OpenExchange } from './Exchange';
+import { ReadEvidence, ReviewProgress } from './Evidence';
 import { ActionCard } from './ActionCard';
 import { FileChanges } from './FileChanges';
 import { Routines } from './Routines';
@@ -29,7 +35,10 @@ interface Props {
   sdk: PluginUiSdk;
   conversation: string;
   client: BotClient;
-  exchange: (id: string) => void;
+  exchange: OpenExchange;
+  settings: (bot: BotDefinition) => void;
+  groups: RequestGroup[];
+  jumpToMessage: (task: BotTask) => void;
   data: BotSnapshot;
   bot?: BotDefinition;
   room?: BotRoom;
@@ -46,6 +55,31 @@ interface Props {
   reply: (task: BotTask) => void;
 }
 
+function CancelAction({task,control}: {task: BotTask; control: BotClient['control']}) {
+  const copy = useCopy();
+  const { working, submit } = useDecision(task, control);
+  return <button className="btn danger sm" disabled={working} onClick={() => void submit('cancel')}>
+    {copy('取消任务', 'Cancel task')}
+  </button>;
+}
+
+function ordinaryQuestion(task: BotTask) {
+  return task.state === 'waiting_input' && !task.pending_control && !task.budget_block && !task.pending_reviews?.length;
+}
+
+function TaskState({ task, bots, checkpoint }: {task: BotTask; bots: BotDefinition[]; checkpoint?: BotEnvelope}) {
+  const copy = useCopy();
+  if (task.state === 'waiting_input' && !task.budget_block) {
+    if (task.pending_control) return <span className="pill warn">{copy('请选择任务','Choose a task')}</span>;
+    if (task.pending_reviews?.length) return <span className="pill warn">{copy('还需复核','Review needed')}</span>;
+  }
+  if (!task.budget_block || task.state !== 'waiting_input') return <StateLabel state={task.state} />;
+  const bot = bots.find(item => item.id === task.bot_id);
+  const blocked = contextBlocked(task.budget_block,bot,task.requirements_revision,checkpoint?.requirements_revision);
+  return <span className="pill warn">{!bot || bot.disabled ? copy('Bot 不可用','Bot unavailable')
+    : blocked ? copy('上下文受限','Context limit') : copy('可继续','Ready to resume')}</span>;
+}
+
 function TaskNode({ task, descendants, bots, select }: {
   task: BotTask; descendants: Map<string, BotTask[]>; bots: BotDefinition[]; select: (id: string) => void;
 }) {
@@ -53,7 +87,7 @@ function TaskNode({ task, descendants, bots, select }: {
     <button className="bot-entry" onClick={() => select(task.task_id)}>
       <span className="bot-row">
         <strong className="bot-cut">{nameFor(task.target, bots)}</strong>
-        <StateLabel state={task.state} />
+        <TaskState task={task} bots={bots}/>
       </span>
       <span className="bot-cut">{task.objective}</span>
     </button>
@@ -62,15 +96,35 @@ function TaskNode({ task, descendants, bots, select }: {
   </div>;
 }
 
-function Activity({ messages, bots, task, page }: {
-  messages: BotEnvelope[]; bots: BotDefinition[]; task: BotTask; page: BotClient['page'];
-}) {
+interface ActivityProps {
+  messages: BotEnvelope[];
+  bots: BotDefinition[];
+  task: BotTask;
+  page: BotClient['page'];
+}
+
+function TaskDetails(props: ActivityProps) {
+  const copy = useCopy();
+  const [expanded, setExpanded] = useState(false);
+  const {task,bots} = props;
+  return <details onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary>{copy('任务详情','Task details')}</summary>
+    {expanded && <>
+      <small>{nameFor(task.target, bots)}</small>
+      <div className="bot-text"><code>{task.request_id}<br />{task.task_id}</code></div>
+      <Activity {...props}/>
+    </>}
+  </details>;
+}
+
+function Activity({ messages, bots, task, page }: ActivityProps) {
   const copy = useCopy();
   const { locale } = useI18n();
   const query = '/history?conversation_id=' + encodeURIComponent(task.conversation_id) + '&task_id=' + encodeURIComponent(task.task_id);
   const timeline = useTimeline(messages, page, query);
   return <>
     {timeline.messages.slice().reverse().map(event => {
+      if (legacyCheckpointNotice(event)) return null;
       const [zh, en] = eventNames[event.type];
       const by = event.from === 'user' ? copy('你', 'You') : nameFor(event.from, bots);
       return <section key={event.seq} className="bot-activity">
@@ -87,44 +141,64 @@ function Activity({ messages, bots, task, page }: {
   </>;
 }
 
-function Section({ title, tasks, bots, select }: {
-  title: string; tasks: BotTask[]; bots: BotDefinition[]; select: (id: string) => void;
+function Section({ title, tasks, bots, select, prompts }: {
+  prompts: Map<string,BotEnvelope>;
+  title: string; tasks: RequestGroup[]; bots: BotDefinition[]; select: (id: string) => void;
 }) {
   const copy = useCopy();
   const [limit, setLimit] = useState(5);
   if (!tasks.length) return null;
   return <section className="bot-section">
     <h2 className="bot-row">{title}<span>{tasks.length}</span></h2>
-    {tasks.slice(0, limit).map(task => <button className="bot-entry" key={task.task_id} onClick={() => select(task.task_id)}>
-      <span className="bot-row">
-        {task.routine_id && <CalendarClock size={14} />}
-        <strong className="bot-cut">{task.objective}</strong>
-        <ChevronRight size={13} />
-      </span>
-      <span className="bot-row">
-        <StateLabel state={task.state} />
-        <span className="bot-cut">{nameFor(task.target, bots)}</span>
-      </span>
-      {!!(task.progress || task.result) && <span className="bot-cut">{task.result || task.progress}</span>}
-    </button>)}
+    {tasks.slice(0, limit).map(({root, primary:task, members}) => {
+      const prompt = prompts.get(task.task_id);
+      const question = ordinaryQuestion(task) ? prompt?.payload.text.trim() : undefined;
+      const summary = task.state === 'waiting_input' ? question
+        : task.state === 'failed' && task.failure?.code === 'BUDGET_EXHAUSTED'
+          ? copy(...checkpointHints.BUDGET_EXHAUSTED) : task.result || task.progress;
+      return <button className="bot-entry" key={root.task_id} onClick={() => select(task.task_id)}>
+        <span className="bot-row">
+          {root.routine_id && <CalendarClock size={14} />}
+          <strong className="bot-cut">{root.objective}</strong>
+          <ChevronRight size={13} />
+        </span>
+        {(!question || members.length > 1) && <span className="bot-row">
+          {task.state !== 'completed' && !question && <TaskState task={task} bots={bots} checkpoint={prompt}/>}
+          <span className="bot-cut">{nameFor(task.target, bots)}</span>
+          {members.length > 1 && <small>{members.length-1} {copy('项协作','delegated')}</small>}
+        </span>}
+        {summary && summary !== root.objective && <span className={question ? 'bot-question' : 'bot-cut'}>{summary}</span>}
+      </button>;
+    })}
     {tasks.length > limit && <button className="btn ghost sm" onClick={() => setLimit(n => n + 10)}>
       {copy('显示更多', 'Show more')}</button>}
   </section>;
 }
 
 export function Inspector({ sdk, conversation, client, exchange, data, bot, room, members, tasks, messages, control, mode, change, edit, close,
-  detail, setDetail, reply }: Props) {
+  detail, setDetail, reply, settings, groups, jumpToMessage }: Props) {
   const copy = useCopy();
   const { t } = useI18n();
   const task = tasks.find(item => item.task_id === detail);
+  const prompts = useMemo(() => {
+    const byTask = new Map<string, BotEnvelope>();
+    for (const event of messages) {
+      if (event.type !== 'task.input_required' || event.conversation_id !== conversation) continue;
+      if (event.to !== 'user' || event.audience === 'agent' || !inChat(event)) byTask.delete(event.task_id);
+      else byTask.set(event.task_id,event);
+    }
+    return byTask;
+  }, [messages, conversation]);
+  const prompt = task && prompts.get(task.task_id);
   const labels = { activity: copy('动态', 'Activity'), tasks: copy('任务', 'Tasks'), library: copy('资料库', 'Library') };
   const [search, setSearch] = useState('');
   const work = tasks.filter(item => !item.control);
-  const active = work.filter(isActive);
-  const attention = work.filter(t => !t.tracking_stopped && !t.successor_id && ['waiting_approval', 'waiting_input', 'unknown', 'failed'].includes(t.state));
-  const running = active.filter(t => !attention.includes(t));
-  const latest = work.filter(t => t.state === 'completed' && !t.parent_task_id)
-    .sort((a, b) => b.updated_at - a.updated_at).slice(0, 5);
+  const active = groups.filter(group => group.active);
+  const attention = groups.filter(group => group.attention);
+  const running = active.filter(group => !group.attention);
+  const latest = groups.filter(group => !group.attention && group.root.state === 'completed')
+    .sort((a,b) => b.root.updated_at-a.root.updated_at).slice(0,5);
+  const group = groups.find(g => g.root.task_id === task?.root_task_id);
   const roots = new Set(work.filter(t => [t.objective, t.result, nameFor(t.target, data.bots)]
     .join(' ').toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())).map(t => t.root_task_id));
   const selected = task?.task_id;
@@ -138,16 +212,6 @@ export function Inspector({ sdk, conversation, client, exchange, data, bot, room
     }
     return byParent;
   }, [tasks]);
-  function jumpToMessage(item: BotTask) {
-    const row = Array.from(document.querySelectorAll<HTMLElement>('.bot-thread [data-bot-task]'))
-      .find(el => el.dataset.botTask === item.task_id);
-    if (!row) {
-      exchange(item.task_id);
-      return;
-    }
-    row.scrollIntoView({ block: 'center' });
-    if (window.innerWidth < 900) close();
-  }
   return <>
     <div className="bot-row bot-inspector-head">
       <Avatar bot={bot} group={!!room} />
@@ -172,43 +236,47 @@ export function Inspector({ sdk, conversation, client, exchange, data, bot, room
       {task ? <div className="bot-stack">
         <div className="bot-row">
           <button className="btn ghost sm" onClick={() => setDetail('')}><ArrowLeft size={14} />{labels[mode]}</button>
-          <StateLabel state={task.state} />
+          {!task.budget_block && <TaskState task={task} bots={data.bots}/>}
         </div>
+        {task.parent_task_id && group && <button className="btn ghost sm bot-origin" onClick={() => setDetail(group.root.task_id)}>
+          <ArrowLeft size={13}/><span className="bot-cut">{group.root.objective}</span>
+        </button>}
         <strong className="bot-text">{task.objective}</strong>
-        <small>{nameFor(task.target, data.bots)} · {task.tokens} tokens</small>
+        <ReviewProgress task={task} members={group?.members} bots={data.bots}/>
+        <ReadEvidence tasks={task.parent_task_id ? [task] : group?.members ?? [task]} bots={data.bots}/>
+        <RecoveryActions checkpointRevision={prompt?.requirements_revision} control={control} task={task} tasks={tasks} bots={data.bots} settings={settings} reply={reply}/>
         <ActionCard key={task.approval_id} task={task} control={control} bots={data.bots} />
         <FileChanges files={task.changes} />
-        {task.progress && isActive(task) && <p className="bot-text">{task.progress}</p>}
+        {ordinaryQuestion(task) && prompt?.payload.text && <p className="bot-text">{prompt.payload.text}</p>}
+        {task.progress && isActive(task) && task.state !== 'waiting_input' && <p className="bot-text">{task.progress}</p>}
         {task.failure && task.state === 'failed' ? <FailureNotice failure={task.failure} fallback={task.result} />
-          : task.result && task.state !== 'unknown' && <MarkdownBody text={task.result} variant="compact" allowImages={false} />}
+          : task.result && task.state !== 'unknown' && task.state !== 'waiting_input' && <MarkdownBody text={task.result} variant="compact" allowImages={false} />}
         <div className="bot-row bot-wrap">
-          {task.state !== 'cancelling' && task.state !== 'unknown' && <button className="btn sm" onClick={() => reply(task)}>
+          {task.state !== 'cancelling' && task.state !== 'unknown' && !task.budget_block && <button className="btn sm" onClick={() => reply(task)}>
             <MessageSquarePlus size={13} />{copy('补充要求', 'Follow up')}</button>}
-          {task.parent_task_id && <button className="btn sm" onClick={() => exchange(task.task_id)}>
+          {task.parent_task_id && <button className="btn sm" onClick={e => exchange({taskId:task.task_id,opener:e.currentTarget})}>
             <MessagesSquare size={13} />{copy('查看交流', 'View exchange')}</button>}
           {task.successor_id && <button className="btn sm" onClick={() => setDetail(task.successor_id!)}>
             {copy('查看重试任务','View retry')}</button>}
-          {task.state === 'failed' && !task.parent_task_id && !task.successor_id && <button className="btn sm"
-            onClick={() => {
-              if (!window.confirm(copy('重新执行可能产生模型费用或再次修改文件。请确认已经核对之前的操作。','Retrying may incur model charges or repeat changes. Confirm that you checked previous effects.'))) return;
-              void control({task_id: task.task_id, expected_revision:task.revision, action: 'retry'}).then(ok => { if (ok) change('tasks'); });
-            }}>
-            <RotateCcw size={13} />{copy('重试', 'Retry')}</button>}
-          {isActive(task) && task.state !== 'cancelling' && task.state !== 'unknown' && <button className="btn danger sm"
-            onClick={() => void control({ task_id: task.task_id, expected_revision:task.revision, action: 'cancel' })}>{copy('取消任务', 'Cancel task')}</button>}
+          {task.retry_of && <button className="btn sm" onClick={() => setDetail(task.retry_of!)}>
+            {copy('查看原任务','View original request')}</button>}
+          {isActive(task) && task.state !== 'cancelling' && task.state !== 'unknown' &&
+            <CancelAction task={task} control={control}/>}
           <button className="btn ghost sm" onClick={() => jumpToMessage(task)}>{copy('查看对话', 'View in chat')}</button>
         </div>
-        <details><summary>{copy('任务详情', 'Task details')}</summary>
-          <code className="bot-text">{task.request_id}<br />{task.task_id}</code>
-        </details>
-        <Activity key={task.task_id} task={task} page={client.page} messages={messages.filter(m => m.task_id === task.task_id)} bots={data.bots} />
+        {descendants.get(task.task_id)?.map(child => <button key={child.task_id} className="bot-entry bot-row"
+          onClick={() => setDetail(child.task_id)}>
+          <strong className="bot-cut">{nameFor(child.target,data.bots)}</strong><TaskState task={child} bots={data.bots}/><ChevronRight size={13}/>
+        </button>)}
+        <TaskDetails key={task.task_id} task={task} page={client.page}
+          messages={messages.filter(m => m.task_id === task.task_id)} bots={data.bots}/>
       </div> : <>
         {mode === 'activity' && <>
-          <Section title={copy('需要你处理', 'Needs attention')} tasks={attention} bots={data.bots} select={setDetail} />
-          <Section title={copy('正在进行', 'In progress')} tasks={running} bots={data.bots} select={setDetail} />
+          <Section prompts={prompts} title={copy('需要你处理', 'Needs attention')} tasks={attention} bots={data.bots} select={setDetail} />
+          <Section prompts={prompts} title={copy('正在进行', 'In progress')} tasks={running} bots={data.bots} select={setDetail} />
+          <Section prompts={prompts} title={copy('近期交付', 'Recent results')} tasks={latest} bots={data.bots} select={setDetail} />
           <Routines sdk={sdk} conversation={conversation} tasks={tasks} data={data}
             inspect={item => setDetail(item.task_id)} refresh={client.refresh} />
-          <Section title={copy('近期交付', 'Recent results')} tasks={latest} bots={data.bots} select={setDetail} />
           {!active.length && !attention.length && !latest.length && <div className="bot-empty">
             {copy('工作进展和待处理事项会出现在这里。', 'Work in progress and requests for your attention will appear here.')}
           </div>}

@@ -1,3 +1,4 @@
+import { checkpointHints } from './budget';
 import { createContext, useContext, useState } from 'react';
 import { CircleAlert } from 'lucide-react';
 
@@ -8,7 +9,14 @@ import type { ClientPluginViewProps } from '@/host/PluginUiSdk';
 type OpenSettings = ClientPluginViewProps['host']['onOpenSettings'];
 export const BotSettings = createContext<OpenSettings | undefined>(undefined);
 
-const messages: Record<string, [string,string]> = {
+const messages: Record<string, readonly [string,string]> = {
+  ...checkpointHints,
+  NO_DECISION_CALL: ['模型没有返回结构化决策。请查看已保存的进度。','No structured decision was returned. Check the saved progress.'],
+  MULTIPLE_DECISION_CALLS: ['模型一次返回了多个决策，本步未派发操作。请核对已有记录。','Multiple decisions were returned. No action was dispatched in this step. Review the existing records.'],
+  MODEL_BINDING_CHANGED: ['模型配置已变化。请核对当前模型和已完成的工作后再继续。','The model binding changed. Check the selected model and prior work before continuing.'],
+  REQUIRED_REVIEW_MISSING: ['还缺必需的复核结果。请先核对已收到的记录，重试时仍需补齐复核。', 'A required review is missing. Check the existing replies before retrying. The missing review will still be required.'],
+  DECISION_FAILED: ['这次决策未完成，已保留之前的记录。请查看任务中的进展和回执。', 'The decision failed. Check the task for progress and saved receipts.'],
+  CONTROL_TARGET_REQUIRED: ['请先选择目标任务。尚未执行操作。', 'Choose the intended task. No action taken.'],
   SSRF_DENIED: ['模型连接被网络安全策略阻止。检查服务商地址和网络设置后再重试。', 'Network policy blocked the model. Check your provider endpoint and network settings.'],
   AUTH_ERROR: ['模型凭据无效，请检查服务商设置。','Check the credentials for this model provider.'],
   INSUFFICIENT_QUOTA: ['模型额度不足。请检查服务商账户。', 'Model quota exhausted. Check the provider account.'],
@@ -23,7 +31,7 @@ const messages: Record<string, [string,string]> = {
   CONTEXT_WINDOW_EXCEEDED: ['超出上下文限制，请缩短输入。','Context limit reached. Shorten the input.'],
 };
 
-export function FailureNotice({ failure, fallback }: {failure: FailureInfo; fallback: string}) {
+export function FailureNotice({ failure, fallback, compact }: {failure: FailureInfo; fallback: string; compact?: boolean}) {
   const copy = useCopy();
   const settings = useContext(BotSettings);
   const [copied, setCopied] = useState(false);
@@ -37,14 +45,14 @@ export function FailureNotice({ failure, fallback }: {failure: FailureInfo; fall
         onClick={() => settings('models', network ? {
           viewId:'agistack.llm-router:models-config', tab:'network', params:{diagnosticId:failure.diagnostic_id},
         } : undefined)}>{network ? copy('检查网络设置','Check network settings') : copy('模型设置','Model settings')}</button>}
-      <details>
+      {!compact && <details>
         <summary>{copy('查看诊断','View diagnostic')}</summary>
         <code className="bot-text">{failure.code} · {failure.diagnostic_id}</code>
         {navigator.clipboard && <button className="btn sm" onClick={() => {
           void navigator.clipboard.writeText(failure.code + ' ' + failure.diagnostic_id)
             .then(() => setCopied(true)).catch(() => setCopied(false));
         }}>{copied ? copy('已复制','Copied') : copy('复制诊断编号','Copy diagnostic ID')}</button>}
-      </details>
+      </details>}
     </div>
   </section>;
 }

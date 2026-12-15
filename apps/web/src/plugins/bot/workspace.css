@@ -60,7 +60,7 @@
 }
 .bot-switch .status-dot { position: absolute; top: 9px; right: 14px; box-shadow: 0 0 0 2px var(--bg-sidebar); }
 
-.bot-main { display: flex; flex-direction: column; min-width: 0; height: 100%; min-height: 0; }
+.bot-main { container: bot-main / inline-size; display: flex; flex-direction: column; min-width: 0; height: 100%; min-height: 0; }
 .bot-top { min-height: 56px; padding: 0 18px 0 24px; justify-content: space-between; font-size: 15px; }
 .bot-banner {
   display: flex; align-items: center; padding: 10px 16px; gap: 8px;
@@ -70,6 +70,15 @@
 .bot-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-inline: var(--bot-gutter); }
 .bot-thread { max-width: var(--bot-measure); margin-inline: auto; padding: 36px 0; }
 .bot-thread .md-body { overflow-wrap: anywhere; }
+/* A resized inspector or document zoom can narrow the chat on a wide display. */
+@container bot-main (max-width: 420px) {
+  .bot-conversation, .bot-exchange-view { --bot-gutter: 12px; }
+  .bot-thread .bot-transfer { flex-wrap: wrap; }
+  .bot-thread .bot-transfer .bot-cut { white-space: normal; overflow-wrap: anywhere; }
+  .bot-transfer-link { display: none; }
+  .bot-older > .btn, .bot-recovery .btn { white-space: normal; height: auto; max-width: 100%; }
+  .bot-sent, .bot-alert .bot-row { flex-wrap: wrap; }
+}
 .bot-main .bot-scroll { min-height: 0; }
 .bot-main .bot-dock { flex-shrink: 0; }
 .bot-welcome, .bot-empty {
@@ -90,7 +99,6 @@
 .bot-sent { color: var(--text-muted); font-size: 11px; gap: 4px; padding-right: 4px; }
 .bot-sent.failed { color: var(--danger-text); max-width: 100%; font-size: 12px; }
 .bot-sent > span { overflow-wrap: anywhere; }
-.bot-sent > time { margin-right: 4px; }
 .bot-day { text-align: center; font-size: 12px; color: var(--text-muted); margin-bottom: 18px; }
 .bot-muted { display: inline-flex; color: var(--text-secondary); }
 .bot-thread > [data-bot-seq] { scroll-margin-top: 18px; }
@@ -107,7 +115,11 @@
 .bot-response { margin-block: 18px; }
 .bot-response > .bot-row { margin-block: 6px; }
 .bot-response > .bot-row:first-child { font-size: 13px; }
-.bot-response > .bot-row:last-child > .btn { color: var(--text-muted); padding-left: 0; }
+/* Secondary actions stay discoverable by keyboard and on touch devices. */
+@media (hover: hover) and (pointer: fine) {
+  .bot-user-line:not(:hover):not(:focus-within) .bot-reply-action,
+  .bot-response:not(:hover):not(:focus-within) .bot-reply-action { opacity: 0; }
+}
 .bot-thread .bot-transfer {
   color: var(--text-secondary); font-size: 13px; text-align: left; margin-block: 8px;
   width: min(100%, 500px); padding: 10px 14px; gap: 7px;
@@ -133,8 +145,6 @@
   margin-inline: auto; width: calc(100% - 2 * var(--bot-gutter)); max-width: var(--bot-measure);
   margin-bottom: clamp(16px, 4vh, 42px); position: relative;
 }
-.bot-queue { display: flex; overflow-x: auto; padding-bottom: 8px; }
-.bot-queue .btn { max-width: 245px; min-width: 0; }
 .bot-reply { padding: 6px 12px; font-size: 12px; color: var(--text-secondary); }
 .bot-reply > button { margin-left: auto; }
 .bot-composer {
@@ -158,6 +168,10 @@
 
 .bot-inspector {
   position: relative; border-left: 1px solid var(--border-hairline); font-size: 13px;
+}
+.bot-question {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow-wrap: anywhere; overflow: hidden; color: var(--text-secondary);
 }
 .bot-inspector-head { padding: 18px 13px 14px 20px; }
 .bot-identity { flex: 1; min-width: 0; }
@@ -292,7 +306,6 @@
   .bot-top .bot-row { gap: 4px; }
   .bot-modal { width: 100vw; height: 100dvh; max-height: none; border-radius: 0; border: none; }
   .bot-modal .bot-form, .bot-manage, .bot-modal-title, .bot-modal footer { padding: 14px 16px; }
-  .bot-modal .bot-exchange { flex: 1; }
   .bot-modal .bot-tabs { padding-inline: 8px; }
   .bot-modal .bot-tabs button, .bot-modal .btn { font-size: 12px; }
   .bot-modal .btn { padding-inline: 8px; }
@@ -303,7 +316,6 @@
   .bot-transfer .pill { margin-left: auto; }
   .bot-modal .bot-purpose > .bot-row > p { flex-basis: 100%; }
   .bot-thread { padding-block: 12px; }
-  .bot-queue .btn { max-width: 90%; }
 }
 
 .bot-folders {
@@ -324,3 +336,76 @@
 .bot-private-memory article + article { border-top: 1px solid var(--border-subtle); padding-top: 10px; }
 .bot-private-memory small { color: var(--text-secondary); }
 .bot-private-memory textarea { resize: vertical; width: 100%; }
+
+/* The transcript occupies the same middle column as the chat. Keep the chat
+   mounted while it is hidden, including unsent text and the reading position. */
+.bot-conversation:not([hidden]), .bot-exchange-view {
+  display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0;
+}
+.bot-conversation[hidden] { display: none; }
+.bot-exchange-view { position: relative; }
+.bot-exchange-view > header, .bot-exchange-links {
+  margin: 0 auto; width: calc(100% - 2 * var(--bot-gutter)); max-width: var(--bot-measure);
+  padding-block: 10px; gap: 8px;
+}
+.bot-exchange-view > header { border-top: 1px solid var(--border-hairline); }
+.bot-exchange-view .bot-readonly { margin-right: 0; gap: 5px; }
+.bot-exchange-pair { flex: 1; justify-content: center; flex-wrap: wrap; font-size: 14px; }
+.bot-exchange-pair .btn { min-width: 0; flex-shrink: 1; }
+.bot-exchange-links { padding-top: 2px; }
+.bot-exchange-links > .bot-cut, .bot-exchange-links > select {
+  min-width: 0; flex: 1 1 124px; font-size: 13px;
+}
+.bot-exchange-view .bot-exchange { min-height: 0; background: var(--bg-canvas); }
+.bot-exchange .bot-thread { padding-block: 20px 52px; }
+.bot-exchange-line { padding: 16px 12px; scroll-margin-block: 18px; font-size: 14px; }
+.bot-exchange-line:first-child { padding-top: 16px; }
+.bot-exchange-line[aria-current=location] {
+  background: var(--bg-surface); box-shadow: inset 2px 0 var(--accent);
+  border-radius: var(--radius-sm);
+}
+.bot-exchange-view > footer {
+  justify-content: center; padding: 10px var(--bot-gutter); color: var(--text-secondary);
+  font-size: 12px; border-top: 1px solid var(--border-hairline);
+}
+.bot-scroll { overflow-anchor: none; }
+.bot-app [data-message-id]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.bot-transfer time { white-space: nowrap; }
+.bot-review-summary, .bot-origin { color: var(--text-secondary); font-size: 12px; }
+.bot-review-summary { padding-block: 3px; }
+.bot-review-summary span + span { padding-inline-start: 8px; border-inline-start: 1px solid var(--border-strong); }
+.bot-recovery {
+  gap: 10px; padding: 14px; align-items: flex-start; background: var(--bg-surface);
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-md); font-size: 13px;
+  overflow-wrap: anywhere; margin-block: 10px;
+}
+.bot-recovery > .bot-row { width: 100%; }
+.bot-recovery > .bot-row .btn { white-space: normal; height: auto; min-height: 30px; }
+.bot-evidence { font-size: 13px; color: var(--text-secondary); margin-block: 8px; overflow-wrap: anywhere; }
+.bot-evidence summary { cursor: pointer; font-size: 12px; }
+.bot-evidence summary svg { vertical-align: -2px; margin-right: 6px; }
+.bot-evidence-file {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; border-inline-start: 2px solid var(--border-strong);
+  padding-inline-start: 12px; margin-block: 10px;
+}
+.bot-evidence-file strong, .bot-evidence-file code { color: var(--text-primary); }
+.bot-evidence-file dl {
+  display: grid; grid-template-columns: minmax(0, auto) minmax(52px, 1fr); gap: 3px 10px;
+  font-size: 12px; font-variant-numeric: tabular-nums; margin: 4px 0;
+}
+.bot-evidence-file dd { margin: 0; color: var(--text-primary); }
+.bot-evidence-file .bot-read-failed { color: var(--danger-text); }
+@media (max-width: 600px) {
+  .bot-exchange-view > header { gap: 4px; }
+  .bot-exchange-pair { order: 3; flex-basis: 100%; }
+  .bot-exchange-view .bot-readonly { margin-left: auto; }
+  .bot-exchange-links > .bot-cut, .bot-exchange-links > select { flex-basis: 100%; }
+  .bot-sent, .bot-top, .bot-alert .bot-row { flex-wrap: wrap; }
+  .bot-top { gap: 4px; padding-block: 5px; }
+  .bot-rail { overflow-y: auto; }
+  .bot-rail-scroll { min-height: 70px; }
+  .bot-thread .bot-transfer { gap: 5px; padding: 9px; flex-wrap: wrap; }
+  .bot-thread .bot-transfer .bot-cut { white-space: normal; overflow-wrap: anywhere; }
+  .bot-reply > span { min-width: 0; }
+  .bot-composer textarea { max-height: 28vh; }
+}

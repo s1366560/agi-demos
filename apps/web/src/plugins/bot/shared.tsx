@@ -10,14 +10,14 @@ import type { BotState } from '@/generated/BotState';
 export const eventNames = {
   'message.send': ['消息', 'Message'], 'task.delegate': ['分派任务', 'Delegated'],
   'task.accepted': ['已接收', 'Accepted'], 'task.progress': ['执行进度', 'Progress'],
-  'task.input_required': ['等待补充', 'Needs input'], 'task.approval_required': ['请求审批', 'Approval requested'],
+  'task.input_required': ['等你回复', 'Awaiting your reply'], 'task.approval_required': ['请求审批', 'Approval requested'],
   'task.result': ['交付结果', 'Result'], 'task.failed': ['执行失败', 'Failed'],
   'task.cancel': ['请求取消', 'Cancel requested'], 'task.cancelled': ['已取消', 'Cancelled'],
 } as const satisfies Record<BotKind, readonly [string, string]>;
 
 export const states = {
   accepted: ['已接收', 'Accepted'], planning: ['规划中', 'Planning'], running: ['执行中', 'Running'],
-  waiting_input: ['等待补充', 'Needs input'], waiting_approval: ['等待审批', 'Needs approval'],
+  waiting_input: ['等你回复', 'Awaiting your reply'], waiting_approval: ['等待审批', 'Needs approval'],
   waiting_children: ['等待协作', 'Delegated'], reviewing: ['验收中', 'Reviewing'],
   completed: ['已完成', 'Completed'], failed: ['已失败', 'Failed'], cancelled: ['已取消', 'Cancelled'],
   cancelling: ['正在取消', 'Cancelling'], unknown: ['结果待确认', 'Needs verification'],

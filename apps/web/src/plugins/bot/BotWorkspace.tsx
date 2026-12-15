@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, BellOff, Bot, ChevronRight, CircleAlert, CloudOff, PanelRight, Plug, Search,
   Plus, Settings2, Users, X,
@@ -12,7 +12,11 @@ import { BotEditor, RoomEditor } from './Editors';
 import { Inspector, type InspectorMode } from './Inspector';
 import { Avatar, Modal, useCopy } from './shared';
 import { useOutbox } from './useOutbox';
-import { draftBot, isActive, useBotClient } from './client';
+import { ActionSessions } from './ActionSessions';
+import type { ExchangeTarget } from './Exchange';
+import type { Bookmarks, Location } from './timeline';
+import { groupRequests } from './requests';
+import { draftBot, memberMentions, useBotClient } from './client';
 import './workspace.css';
 
 import type { BotDefinition } from '@/generated/BotDefinition';
@@ -47,9 +51,17 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const [guide, setGuide] = useState(() => window.innerWidth >= 900);
   const [width, setWidth] = useState(334);
   const [query, setQuery] = useState('');
-  const [exchangeId, exchange] = useState('');
+  const [exchangeTarget, setExchange] = useState<ExchangeTarget>();
+  const forward = useRef<ExchangeTarget | undefined>(undefined);
+  const [jump, setJump] = useState<Location>();
+  const [bookmarks] = useState<Bookmarks>(() => new Map());
+  const opener = useRef<HTMLElement | undefined>(undefined);
+  const [editorStep, setEditorStep] = useState<number>();
+  const [once, setOnce] = useState<{scope:string; root:string}>();
   const [narrow, setNarrow] = useState(() => window.innerWidth < 900);
   const input = useRef<HTMLTextAreaElement>(null);
+  const inspector = useRef<HTMLElement>(null);
+  const returnFocus = useRef<HTMLElement>(null);
   const entries = useMemo(() => [
     ...data?.bots.filter(b => !b.archived).map(b => ({ key: 'bot:' + b.id, bot: b, room: undefined })) ?? [],
     ...data?.rooms.filter(r => !r.archived).map(r => ({ key: 'room:' + r.id, room: r, bot: undefined })) ?? [],
@@ -63,10 +75,60 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const tasks = useMemo(() => data?.tasks.filter(t => t.conversation_id === key)
     .sort((a, b) => b.created_at - a.created_at) ?? [], [data, key]);
   const outbox = useOutbox(client, key, data?.messages);
+  const authorized = room ? members.filter(m => m.id !== bot?.id) : data?.bots.filter(item =>
+    !item.disabled && !item.archived && bot?.targets.includes('bot:' + item.id)) ?? [];
+  const mentions = memberMentions(outbox.draft.text.trim(), authorized);
+  const canChooseOnce = !room && !bot?.workspace && !outbox.draft.reply && !outbox.draft.remember &&
+    (!outbox.draft.nonce || outbox.requiresWorkspace) && !mentions.length;
   const name = room?.name ?? bot?.name;
-  const pending = tasks.filter(task => task.state === 'waiting_approval').length;
-
-  const running = tasks.some(task => isActive(task) && !task.control);
+  const groups = useMemo(() => groupRequests(tasks), [tasks]);
+  const pending = groups.filter(group => group.attention && group.primary.state === 'waiting_approval');
+  const running = groups.some(group => group.active && !group.attention);
+  useLayoutEffect(() => {
+    if (narrow && guide && key) inspector.current?.focus({preventScroll:true});
+  },[narrow, guide, key]);
+  function closeInspector() {
+    setGuide(false);
+    const target = returnFocus.current;
+    if (narrow) requestAnimationFrame(() => {
+      if (target?.isConnected) target.focus({preventScroll:true});
+      else input.current?.focus({preventScroll:true});
+    });
+  }
+  useLayoutEffect(() => {
+    if (!exchangeTarget && opener.current) {
+      const target = opener.current;
+      opener.current = undefined;
+      if (target.isConnected) target.focus({preventScroll:true});
+      else input.current?.focus({preventScroll:true});
+    }
+  }, [exchangeTarget]);
+  function exchange(target?: ExchangeTarget) {
+    // Restore the reader's bookmark on forward. Only a new receipt click
+    // explicitly jumps to the original event.
+    forward.current = !target && exchangeTarget
+      ? {taskId:exchangeTarget.taskId, opener:exchangeTarget.opener} : undefined;
+    if (target) {
+      opener.current = target.opener;
+      if (narrow) setGuide(false);
+    }
+    setExchange(target);
+  }
+  function jumpToMessage(task: BotTask) {
+    opener.current = undefined;
+    setExchange(undefined);
+    setJump({taskId:task.task_id});
+    if (narrow) setGuide(false);
+  }
+  function openContextSettings(owner: BotDefinition) {
+    setEditorStep(2);
+    edit(owner);
+  }
+  function openWorkspace() {
+    if (!entry?.bot) return;
+    setEditorStep(1);
+    edit(entry.bot);
+  }
   useEffect(() => {
     const resize = () => setNarrow(window.innerWidth < 900);
     window.addEventListener('resize', resize);
@@ -74,16 +136,24 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   }, []);
 
   function select(next: string) {
+    forward.current = undefined;
     edit(undefined);
     setAccess(false);
     setSelected(next);
-    exchange('');
+    opener.current = undefined;
+    setExchange(undefined);
+    setJump(undefined);
+    setEditorStep(undefined);
+    if (next !== key) setOnce(undefined);
     setDetail('');
     setMode('activity');
     client.setError('');
     if (window.innerWidth < 900) setGuide(false);
   }
   function reply(task: BotTask) {
+    opener.current = undefined;
+    setExchange(undefined);
+    setOnce(undefined);
     outbox.setDraft({ reply: task.task_id });
     if (window.innerWidth < 900) setGuide(false);
     requestAnimationFrame(() => input.current?.focus());
@@ -109,7 +179,15 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const back = copy('返回工作台', 'Back to workbench');
   const settings = room ? copy('群组设置', 'Group settings') : copy('Bot 设置', 'Bot settings');
   const details = copy('查看动态、任务和资料库', 'Show activity, tasks and library');
-  return <div className={'bot-app' + (guide && key ? ' bot-guide-open' : '')}
+  return <ActionSessions tasks={data?.tasks}><div className={'bot-app' + (guide && key ? ' bot-guide-open' : '')}
+    onKeyDown={event => {
+      if (editor || exchangeTarget || event.defaultPrevented || event.nativeEvent.isComposing ||
+          (narrow && guide) || !forward.current || (event.target as HTMLElement).closest('input,textarea,[contenteditable]')) return;
+      const next = (event.altKey && event.key === 'ArrowRight') || (event.metaKey && event.key === ']');
+      if (!next || !tasks.some(task => task.task_id === forward.current?.taskId)) return;
+      event.preventDefault();
+      exchange(forward.current);
+    }}
     style={{ '--bot-width': width + 'px' } as React.CSSProperties}>
     <nav className="bot-rail" inert={narrow && guide && !!key} aria-label={manage}>
       <button className="btn ghost icon-only" title={back} aria-label={back} onClick={host.onCloseView}><ArrowLeft size={18} /></button>
@@ -118,8 +196,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       <div className="bot-rail-scroll">
         {entries.map(item => {
           const target = item.bot ?? item.room;
-          const warning = data?.tasks.some(x => x.conversation_id === item.key &&
-            !x.tracking_stopped && ['waiting_input', 'waiting_approval', 'unknown'].includes(x.state));
+          const warning = groupRequests(data?.tasks.filter(t => t.conversation_id === item.key) ?? [])
+            .some(group => group.attention);
           return <button key={item.key} className="bot-switch" aria-current={item.key === key}
             title={target.name} aria-label={target.name} onClick={() => select(item.key)}>
             <Avatar bot={item.bot} group={!!item.room} />
@@ -137,7 +215,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
         onClick={() => edit('manage')} disabled={!data}><Settings2 size={17} /></button>
     </nav>
 
-    <main className="bot-main" inert={narrow && guide && !!key && !exchangeId}>
+    <main className="bot-main" inert={narrow && guide && !!key}
+      onFocusCapture={event => { returnFocus.current = event.target; }}>
       <header className="bot-top bot-row">
         <div className="bot-row">
           <strong className="bot-cut">{name || copy('我的 Bot', 'My Bots')}</strong>
@@ -146,8 +225,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
           {room && <span className="pill"><Users size={13} />{members.length}</span>}
         </div>
         {key && <div className="bot-row">
-          {pending > 0 && <button className="btn sm" onClick={() => inspect(tasks.find(x => x.state === 'waiting_approval')!)}>
-            <CircleAlert size={14} /> {pending} {copy('待审批', 'pending')}
+          {pending.length > 0 && <button className="btn sm" onClick={() => inspect(pending[0].primary)}>
+            <CircleAlert size={14} /> {pending.length} {copy('待审批', 'pending')}
           </button>}
           <button className="btn ghost icon-only" aria-label={settings} title={settings}
             onClick={() => edit(room ?? bot)}><Settings2 size={16} /></button>
@@ -178,19 +257,29 @@ function Workspace({ sdk, host }: WorkspaceProps) {
           {data.bots.length > 0 && <button className="btn ghost" onClick={() => edit('manage')}>{manage}</button>}
         </div>
         : <Conversation key={key} conversation={key} bot={bot} data={data} client={client}
-            tasks={tasks} messages={messages} room={room} members={members} connections={openConnections} edit={() => edit(room ?? bot)}
+            tasks={tasks} messages={messages} room={room} authorized={authorized} mentions={mentions}
+            connections={openConnections} edit={() => edit(room ?? bot)}
             inspect={inspect} reply={reply} input={input} outbox={outbox} foreground={!editor && !(narrow && guide)}
-            exchangeId={exchangeId} exchange={exchange}
+            exchangeTarget={exchangeTarget} exchange={exchange} select={select} settings={openContextSettings}
+            bookmarks={bookmarks} jump={jump} workspace={openWorkspace}
+            workspaceOnce={once?.scope === key ? once.root : undefined} clearOnce={() => setOnce(undefined)}
             library={() => { setMode('library'); setDetail(''); setGuide(true); }} />}
     </main>
 
-    {guide && key && data && <aside className="bot-inspector">
+    {guide && key && data && <aside ref={inspector} className="bot-inspector" tabIndex={-1}
+      aria-label={details} onKeyDown={event => {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing ||
+            (event.target as HTMLElement).closest('dialog[open]')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeInspector();
+      }}>
       <ResizeHandle side="right" label={copy('调整详情栏宽度', 'Resize details')}
         onDragDelta={dx => setWidth(w => Math.min(Math.round(window.innerWidth * 0.48), Math.max(300, w + dx)))} />
       <Inspector key={key} sdk={sdk} conversation={key} client={client} exchange={exchange} data={data} tasks={tasks} messages={messages} bot={bot} room={room} members={members}
         mode={mode} change={next => { setMode(next); setDetail(''); }} control={control}
-        edit={() => edit(room ?? bot)} close={() => setGuide(false)}
-        detail={detail} setDetail={setDetail} reply={reply} />
+        edit={() => edit(room ?? bot)} close={closeInspector}
+        detail={detail} setDetail={setDetail} reply={reply} settings={openContextSettings} groups={groups} jumpToMessage={jumpToMessage}/>
     </aside>}
 
     {editor && data && (editor === 'search'
@@ -234,7 +323,23 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       </Modal>
       : 'host_id' in editor
         ? <RoomEditor initial={editor} bots={data.bots} client={client} select={select} close={() => edit(undefined)} />
-        : <BotEditor initial={editor} bots={data.bots} client={client} select={select} access={access}
+        : <BotEditor initial={editor} bots={data.bots} client={client} access={access}
+          initialStep={editorStep}
+          select={next => {
+            if (editorStep !== 2 || next !== 'bot:' + editor.id) return select(next);
+            // A member's context window may be edited from a group conversation.
+            // Do not switch into that Bot's private chat on save.
+            edit(undefined);
+            setEditorStep(undefined);
+            client.setError('');
+          }}
+          onSelectOnce={key === 'bot:' + editor.id && canChooseOnce ? (root:string) => {
+            setOnce({scope:key,root});
+            edit(undefined);
+            setAccess(false);
+            setEditorStep(undefined);
+            requestAnimationFrame(() => input.current?.focus({preventScroll:true}));
+          } : undefined}
           recommendations={suggestions.get(editor.id)}
           remember={(id, list) => setSuggestions(previous => {
             const next = new Map(previous);
@@ -242,6 +347,6 @@ function Workspace({ sdk, host }: WorkspaceProps) {
             else next.delete(id);
             return next;
           })}
-          close={() => { setAccess(false); edit(undefined); }} />)}
-  </div>;
+          close={() => { setAccess(false); setEditorStep(undefined); edit(undefined); }} />)}
+  </div></ActionSessions>;
 }

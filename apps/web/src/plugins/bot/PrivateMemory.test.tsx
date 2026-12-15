@@ -30,8 +30,10 @@ describe('private memory', () => {
     expect(controlMemory).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByText('Confirm removal'));
     expect(controlMemory).toHaveBeenLastCalledWith({bot_id:'one',id:'proposal',version:4,action:'delete'});
-    await waitFor(() => expect(screen.queryByText('Use short summaries')).toBeNull());
-    expect(memories).toHaveBeenCalledTimes(3);
+    // The previous rows are hidden before the refresh effect runs.
+    await waitFor(() => expect(memories).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.queryByText('Checking memories…')).toBeNull());
+    expect(screen.queryByText('Use short summaries')).toBeNull();
   });
 
   it('checks the latest version after a lost acknowledgement without resubmitting', async () => {

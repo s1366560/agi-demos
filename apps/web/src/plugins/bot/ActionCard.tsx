@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useDecision } from './ActionSessions';
 import { Check, ShieldAlert } from 'lucide-react';
 
 import { nameFor, type BotClient } from './client';
@@ -41,23 +41,13 @@ function ApprovalBody({ task }: { task: BotTask }) {
 
 export function ActionCard({ task, control, bots }: { task: BotTask; bots: BotDefinition[]; control: BotClient['control'] }) {
   const copy = useCopy();
-  const [working, setWorking] = useState(false);
-  const [result, setResult] = useState(task.state === 'unknown' ? task.evidence ?? '' : '');
-  const [outcome, setOutcome] = useState<BotOutcome>();
+  const {text:result, outcome, working, patch, submit} = useDecision(task, control);
   const choices: [BotOutcome,string][] = [
     ['verified', copy('已执行，结果符合要求','Executed and verified')],
     ['unsatisfactory', copy('已执行，结果不符合要求','Executed but unsatisfactory')],
     ['not_executed', copy('已确认没有执行','Confirmed not executed')],
     ['uncertain', copy('仍然无法确认','Still uncertain')],
   ];
-  async function submit(action: string) {
-    setWorking(true);
-    await control({
-      task_id: task.task_id, action, expected_revision:task.revision, approval_id:task.approval_id ?? undefined,
-      text:action === 'stop_tracking' ? undefined : result || undefined, outcome:action === 'resolve' ? outcome : undefined,
-    });
-    setWorking(false);
-  }
   const approval = task.state === 'waiting_approval';
   const question = approval && task.approval_text.split('\n')[0].trim() === 'ask_user';
   if (!approval && task.state !== 'unknown') return null;
@@ -66,9 +56,10 @@ export function ActionCard({ task, control, bots }: { task: BotTask; bots: BotDe
       {approval ? copy('需要你的审批', 'Approval needed') : copy('需要核对执行结果', 'Verify the outcome')}
     </strong>
     <span>{nameFor(task.target, bots)} · {task.objective}</span>
+    {working && <small role="status">{copy('正在核对操作回执…','Checking the operation receipt…')}</small>}
     {approval ? <ApprovalBody task={task} /> : <pre>{task.result || task.progress}</pre>}
     {question && <textarea className="text-area" placeholder={copy('输入回复', 'Enter your answer')}
-      value={result} onChange={e => setResult(e.target.value)} />}
+      value={result} disabled={working} onChange={e => patch({text:e.target.value})} />}
     {approval ? <div className="bot-row">
       <button className="btn primary sm" disabled={working || !task.approval_id || (question && !result.trim())}
         onClick={() => void submit('approve')}><Check size={14} />{question ? copy('提交回复', 'Send answer') : copy('仅批准本次', 'Approve once')}</button>
@@ -78,11 +69,11 @@ export function ActionCard({ task, control, bots }: { task: BotTask; bots: BotDe
       <fieldset className="bot-outcome">
         <legend>{copy('选择已核实的情况','Choose the verified outcome')}</legend>
         {choices.map(([id,label]) => <label className="bot-row bot-check" key={id}>
-          <input type="radio" checked={outcome === id} onChange={() => setOutcome(id)} />{label}
+          <input type="radio" disabled={working} checked={outcome === id} onChange={() => patch({outcome:id})} />{label}
         </label>)}
       </fieldset>
       <textarea className="text-area" placeholder={copy('核实依据', 'Evidence')}
-        value={result} onChange={e => setResult(e.target.value)} />
+        value={result} disabled={working} onChange={e => patch({text:e.target.value})} />
       <div className="bot-row bot-wrap">
       {!task.tracking_stopped && <button className="btn sm" disabled={working}
         onClick={() => void submit('stop_tracking')}>{copy('停止跟进','Stop tracking')}</button>}

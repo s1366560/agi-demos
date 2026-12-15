@@ -1,3 +1,4 @@
+import { checkpointHints } from './budget';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useRecoveryStore } from '@/host/useRecoveryStore';
@@ -24,7 +25,7 @@ export function draftBot(): BotDefinition {
     id: '', version: 0, name: '', avatar: '', description: '', role: '', instructions: '', greeting: '',
     provider: '', model: '', reasoning: '', context_tokens: 16000, memory: '', skills: [],
     workspace: '', approval_mode: 'ask_before_action', tools: [], preapproved: [], allow_network: false, allow_public_links: false, targets: [], concurrency: 3,
-    max_depth: 3, timeout_seconds: 600, token_budget: 64000, disabled: false, archived: false, introduce: true, muted: false,
+    max_depth: 3, timeout_seconds: 0, token_budget: 0, disabled: false, archived: false, introduce: true, muted: false,
   };
 }
 
@@ -73,7 +74,12 @@ function copy(zh: string, en: string) {
 }
 
 export function errorText(e: unknown) {
-  if ((e as HttpError | null)?.failure?.code === 'MEMORY_FULL') {
+  const code = (e as HttpError | null)?.failure?.code;
+  if (code && Object.hasOwn(checkpointHints,code)) {
+    const [zh,en] = checkpointHints[code as keyof typeof checkpointHints];
+    return copy(zh,en);
+  }
+  if (code === 'MEMORY_FULL') {
     return copy('私人记忆容量不足，未保存。请缩短内容或先移除旧条目。', 'Memory is full. Shorten the note or remove an older entry before saving.');
   }
   switch (statusOf(e)) {
@@ -205,7 +211,7 @@ export function useBotClient(sdk: PluginUiSdk) {
     const id = read ? undefined : request.operation_id ?? crypto.randomUUID();
     if (id) {
       setError('');
-      await controlStore.remember({kind:'control', id});
+      if (!await controlStore.remember({kind:'control', id})) return false;
     }
     try {
       await post('/control', { ...request, operation_id:id });
@@ -255,7 +261,9 @@ export function useBotClient(sdk: PluginUiSdk) {
     suggest: (request: BotDefinition) => http.current.fetch<BotDefinition>('/suggest', {
       method: 'POST', body: JSON.stringify(request),
     }),
-    saveBot: (bot: BotDefinition, confirmAuto = false) => post<BotDefinition>(confirmAuto ? '/bots?confirm_auto=true' : '/bots', bot),
+    // Keep the wire fields for older definitions without reapplying their caps.
+    saveBot: (bot: BotDefinition, confirmAuto = false) => post<BotDefinition>(
+      confirmAuto ? '/bots?confirm_auto=true' : '/bots', { ...bot, token_budget:0, timeout_seconds:0 }),
     saveRoom: (room: BotRoom) => post<BotRoom>('/rooms', room),
     send: (message: BotMessage) => post<BotReceipt>('/messages', message),
   };
