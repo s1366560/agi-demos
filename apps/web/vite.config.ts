@@ -7,7 +7,9 @@ import { sharedModuleMap } from './scripts/shared-modules';
 
 const repo = path.resolve(__dirname, '../..');
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  // The Rust host replaces this placeholder with a fresh nonce per HTML response.
+  html: { cspNonce: command === 'build' ? '__AGISTACK_CSP_NONCE__' : undefined },
   plugins: [pluginBoundaries(repo), sharedModuleMap(), react()],
   resolve: {
     dedupe: ['react', 'react-dom', 'zustand', '@agistack/plugin-ui-sdk', '@agistack/ui-primitives'],
@@ -41,4 +43,4 @@ export default defineConfig({
     globals: true,
     setupFiles: ['./src/testSetup.ts'],
   },
-});
+}));

@@ -97,6 +97,8 @@ function installDependencies(scopes: Record<string, Record<string, string>>) {
   if (!Object.keys(pending).length) return;
   const map = document.createElement('script');
   map.type = 'importmap';
+  const nonce = document.head.querySelector<HTMLMetaElement>('meta[property="csp-nonce"]')?.nonce;
+  if (nonce) map.nonce = nonce;
   map.textContent = JSON.stringify({ scopes: pending });
   document.head.append(map);
   for (const [url, imports] of Object.entries(pending)) installed.set(url, JSON.stringify(imports));

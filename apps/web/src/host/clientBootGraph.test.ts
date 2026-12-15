@@ -10,7 +10,34 @@ const row = (id: string, external_imports: string[] = []) => ({
 });
 
 describe('authorized module graph', () => {
-  afterEach(() => { setHostAuthToken(null); vi.unstubAllGlobals(); });
+  afterEach(() => {
+    setHostAuthToken(null);
+    vi.unstubAllGlobals();
+    document.head.querySelectorAll('meta[property="csp-nonce"], script[type="importmap"]')
+      .forEach(node => node.remove());
+  });
+
+  it.each([
+    { id: 'production', nonce: 'test-nonce' },
+    { id: 'development', nonce: '' },
+  ])('uses the document nonce for scoped import maps when present in $id', async ({ id, nonce }) => {
+    if (nonce) {
+      const meta = document.createElement('meta');
+      meta.setAttribute('property', 'csp-nonce');
+      // Browsers can hide the attribute value while exposing the nonce property.
+      Object.defineProperty(meta, 'nonce', { value: nonce });
+      document.head.append(meta);
+    }
+    const plugins = [row(id, ['base']), row('base')];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ plugins })));
+    await loadClientEntry(id, entry(id), async () => ({}));
+    const map = document.head.querySelector<HTMLScriptElement>('script[type="importmap"]');
+    expect(map?.nonce).toBe(nonce);
+    expect(map?.hasAttribute('nonce')).toBe(Boolean(nonce));
+    expect(JSON.parse(map?.textContent ?? '')).toEqual({
+      scopes: { [`/api/v1/plugins/${id}/modules/${rev}/`]: { base: entry('base') } },
+    });
+  });
 
   it('resolves only exact owner, authorized path and revision, and sorts declared dependencies', () => {
     const plugins = [row('demo', ['react', 'base']), row('base')];

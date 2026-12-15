@@ -7,8 +7,9 @@
 
 use std::time::Instant;
 
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
@@ -60,11 +61,57 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
 
     if let Some(dir) = static_web_dir {
         let index = dir.join("index.html");
-        router =
-            router.fallback_service(ServeDir::new(dir).not_found_service(ServeFile::new(index)));
+        let web = Router::new()
+            .fallback_service(ServeDir::new(dir).not_found_service(ServeFile::new(index)))
+            .layer(middleware::map_response(spa_script_policy));
+        router = router.merge(web);
     }
 
     router
+}
+
+/// Only transform HTML from the static Web distribution. Plugin assets have their own policies.
+async fn spa_script_policy(response: Response) -> Result<Response, StatusCode> {
+    const MARKER: &str = "__AGISTACK_CSP_NONCE__";
+    if response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_none_or(|value| value != "text/html")
+    {
+        return Ok(response);
+    }
+    // A fragment of the template cannot be bound to a fresh per-document nonce.
+    if response.headers().contains_key(header::CONTENT_RANGE) {
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+    let (mut parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Leave older distributions without Vite's nonce template intact.
+    let Ok(template) = std::str::from_utf8(&bytes) else {
+        return Ok(Response::from_parts(parts, Body::from(bytes)));
+    };
+    if !template.is_empty() && !template.contains(MARKER) {
+        return Ok(Response::from_parts(parts, Body::from(bytes)));
+    }
+    // 16 bytes encode to 22 URL-safe characters, the same width as MARKER.
+    // Keep ServeDir's Content-Length, including on bodyless HEAD responses.
+    let nonce = agistack_vault_auth::secrets::try_generate_urlsafe_token(16)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let policy = format!("script-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'none'");
+    let headers = &mut parts.headers;
+    headers.remove(header::LAST_MODIFIED);
+    headers.remove(header::ACCEPT_RANGES);
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_str(&policy).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+    );
+    Ok(Response::from_parts(
+        parts,
+        Body::from(template.replace(MARKER, &nonce)),
+    ))
 }
 
 fn build_cors_layer(origins: &[String]) -> CorsLayer {

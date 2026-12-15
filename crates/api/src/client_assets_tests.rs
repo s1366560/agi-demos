@@ -4,6 +4,81 @@ use agistack_vault_auth::{sign_session_token, AuthClaims};
 use axum::response::Response;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[tokio::test]
+async fn spa_documents_bind_the_script_policy_to_each_response() {
+    let (state, dir) = make_api_state("desktop", false);
+    let web = dir.join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    let html = r#"<meta property="csp-nonce" nonce="__AGISTACK_CSP_NONCE__"><script nonce="__AGISTACK_CSP_NONCE__"></script>"#;
+    std::fs::write(web.join("index.html"), html).unwrap();
+    std::fs::write(web.join("app.js"), "export default 1").unwrap();
+    std::fs::write(web.join("other.html"), "<script>init()</script>").unwrap();
+    let app = build_router(state, Some(web));
+    let mut seen = std::collections::HashSet::new();
+    for (path, status) in [
+        ("/", 200),
+        ("/", 200),
+        ("/index.html", 200),
+        ("/missing", 404),
+    ] {
+        let response = fetch(&app, path, "").await;
+        assert_eq!(response.status(), status);
+        let headers = response.headers();
+        let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        let nonce = policy
+            .split_once("'nonce-")
+            .unwrap()
+            .1
+            .split_once('\'')
+            .unwrap()
+            .0;
+        assert!(nonce.len() >= 22 && seen.insert(nonce.to_owned()));
+        assert!(policy.contains("script-src 'self'"));
+        assert!(!policy.contains("unsafe-"));
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert!(!headers.contains_key(header::LAST_MODIFIED));
+        assert!(!headers.contains_key(header::ACCEPT_RANGES));
+        let expected = html.replace("__AGISTACK_CSP_NONCE__", nonce);
+        assert_eq!(headers[header::CONTENT_LENGTH], expected.len().to_string());
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(body, expected);
+    }
+    let head = app
+        .clone()
+        .oneshot(Request::head("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(head.status(), 200);
+    assert_eq!(
+        head.headers()[header::CONTENT_LENGTH],
+        html.len().to_string()
+    );
+    assert!(axum::body::to_bytes(head.into_body(), 0)
+        .await
+        .unwrap()
+        .is_empty());
+    let other = fetch(&app, "/other.html", "").await;
+    assert!(!other
+        .headers()
+        .contains_key(header::CONTENT_SECURITY_POLICY));
+    assert_eq!(
+        axum::body::to_bytes(other.into_body(), 4096).await.unwrap(),
+        "<script>init()</script>"
+    );
+    let asset = fetch(&app, "/app.js", "").await;
+    assert_eq!(asset.status(), 200);
+    assert!(!asset
+        .headers()
+        .contains_key(header::CONTENT_SECURITY_POLICY));
+    assert_eq!(
+        axum::body::to_bytes(asset.into_body(), 4096).await.unwrap(),
+        "export default 1"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 async fn fetch(app: &Router, path: &str, credentials: &str) -> Response {
     let mut request = Request::builder().uri(path);
     if credentials.starts_with("Bearer ") {

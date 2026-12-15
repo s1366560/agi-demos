@@ -97,7 +97,14 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
       failures.push([pathname, response.status()]);
     }
   });
-  await page.goto(host.url);
+  const documentResponse = await page.goto(host.url);
+  const policy = await documentResponse.headerValue('content-security-policy');
+  const nonce = await page.locator('meta[property="csp-nonce"]').evaluate(meta => meta.nonce);
+  assert.ok(nonce && policy?.includes(`'nonce-${nonce}'`), 'expected the host to bind the Vite nonce');
+  assert.ok(await page.locator('script:not([src])').evaluateAll(
+    (scripts, expected) => scripts.length > 0 && scripts.every(script => script.nonce === expected),
+    nonce,
+  ), 'the inline startup script and import map must use the document nonce');
   await page.locator('input[name=email]').fill(adminEmail);
   await page.locator('input[name=password]').fill(adminPassword);
   await page.getByTestId('host-login-submit').click();
