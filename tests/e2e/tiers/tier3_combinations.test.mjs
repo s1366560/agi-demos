@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  REPO_ROOT,
   assertBinaryExists,
   createEphemeralDirs,
   randomSecret,
@@ -488,53 +490,21 @@ test('T3-COMB-07: External wasm_js plugin sandboxed UI asset, permission revocat
   assert.equal(health.active_plugins.includes(pkg.id), false);
 });
 
-test('T3-COMB-08: HITL approval flow enforces agent-runtime:write RBAC (viewer denied 403, member approves)', async (t) => {
-  // Part 1: Cloud HITL RBAC (viewer denied 403, member resolves with deny — no Docker daemon dependency).
+test('T3-COMB-08: HITL approval enforces Cloud RBAC (viewer 403, member denies) and Desktop approve_once', async (t) => {
+  // Cloud rejects loopback providers. Exercise the actual binary's policy,
+  // then run the same HTTP approval flow against the Cloud router with an
+  // in-process scripted model. Never enable a network exception for the mock.
   const { host: cloud, adminAuth, cleanup } = await startCloudWithSuperadmin(t);
   const cloudLlm = await startMockLlm();
   cleanup.add(() => cloudLlm.close());
-  await cloud.configureMockLlm(cloudLlm, { auth: adminAuth });
-  await cloud.json('PUT', '/api/v1/p/agistack.agent-runtime/permissions', {
-    auth: adminAuth,
-    json: { preset: 'workspace_write' },
-  });
-
-  const actors = await provisionTenantActors(cloud, adminAuth, {
-    tenantId: 'hitl-tenant',
-    tenantName: 'HITL Tenant',
-  });
-  const { session_id: cloudSess } = await cloud.createSession({ title: 'HITL RBAC' }, actors.member.auth);
-  cloudLlm.enqueueTurns([
-    { toolCalls: [{ id: 'hitl_cloud_bash', name: 'bash', arguments: { command: 'echo denied' } }] },
-    { text: 'Command denied cleanly' },
-  ]);
-  const cloudTurn = cloud.request(
-    'POST',
-    `/api/v1/p/agistack.agent-runtime/sessions/${cloudSess}/messages`,
-    { auth: actors.member.auth, json: { message: 'Attempt bash in Cloud' } },
-  );
-  const cloudPending = await waitForPendingApproval(cloud, cloudSess, { auth: actors.member.auth });
-  assert.equal(cloudPending[0].tool_name, 'bash');
-
-  const viewerAttempt = await cloud.request(
-    'POST',
-    `/api/v1/p/agistack.agent-runtime/sessions/${cloudSess}/approvals/${cloudPending[0].call_id}`,
-    { auth: actors.viewer.auth, json: { decision: 'approve_once' } },
-  );
-  assert.equal(viewerAttempt.status, 403);
-
-  await cloud.json(
-    'POST',
-    `/api/v1/p/agistack.agent-runtime/sessions/${cloudSess}/approvals/${cloudPending[0].call_id}`,
-    { auth: actors.member.auth, json: { decision: 'deny' } },
-  );
-  const cloudTurnRes = await cloudTurn;
-  assert.equal(cloudTurnRes.status, 200);
-  assert.equal(cloudTurnRes.json?.reason, 'completed');
-  await verifyHitlOutcome(cloud, cloudSess, 'hitl_cloud_bash', {
-    auth: actors.member.auth,
-    expectError: true,
-  });
+  await assert.rejects(cloud.configureMockLlm(cloudLlm, { auth: adminAuth }), /400: .*SSRF_DENIED/);
+  const cloudCase = 'plugins::agent_runtime_workspace_tests::cloud_approval::' +
+    'cloud_viewer_cannot_approve_and_member_deny_finishes_the_original_turn';
+  const output = execFileSync('cargo', [
+    'test', '--locked', '--quiet', '-p', 'agistack-host', '--bin', 'agistack-host',
+    cloudCase, '--', '--exact',
+  ], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 300_000 });
+  assert.match(output, /test result: ok\. 1 passed; 0 failed;/, 'Cloud HTTP approval test must run');
 
   // Part 2: Desktop HITL execution (workspace_write + bash -> approve_once -> hitl_ok).
   const { host: desktop, mockLlm: deskLlm } = await startDesktopWithMockLlm(t);
