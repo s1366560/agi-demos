@@ -1,6 +1,6 @@
 import { RecoveryBanner } from './RecoveryBanner';
 import { useViewCommands } from './useViewCommands';
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Boxes,
   ChevronDown,
@@ -415,7 +415,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     return created;
   }, []);
 
-  useEffect(() => {
+  // Remove revoked actions and their SDK before the newly active UI can be painted.
+  useLayoutEffect(() => {
     const active = new Set(assembly.active_plugins);
     for (const [id, sdk] of sdkCacheRef.current) {
       if (active.has(id)) continue;
@@ -424,7 +425,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     }
   }, [assembly.active_plugins]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     syncPluginUiSlots(
       slotRegistry,
       assembly.slots.filter(s => assembly.active_plugins.includes(s.plugin_id)),
@@ -432,7 +433,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       makeSdk,
     );
   }, [assembly.slots, assembly.active_plugins, slotRegistry, setActiveViewId, makeSdk]);
-  useEffect(() => () => clearPluginUiSlots(slotRegistry), [slotRegistry]);
+  useLayoutEffect(() => () => clearPluginUiSlots(slotRegistry), [slotRegistry]);
 
   const columns = useMemo(
     () =>
