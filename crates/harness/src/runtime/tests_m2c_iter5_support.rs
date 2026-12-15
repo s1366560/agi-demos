@@ -303,6 +303,7 @@ impl ToolHost for GatedEchoTool {
 
     fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
         (name == "echo").then(|| ToolDefinition {
+            exclusive: false,
             name: "echo".into(),
             description: Some("Read-only gated echo tool".into()),
             input_schema: Some(json!({ "type": "object", "properties": {} })),
@@ -382,6 +383,7 @@ impl ToolHost for ElevatedBashTool {
 
     fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
         (name == "bash").then(|| ToolDefinition {
+            exclusive: false,
             name: "bash".into(),
             description: Some("Elevated bash tool".into()),
             input_schema: Some(json!({

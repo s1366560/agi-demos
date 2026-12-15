@@ -215,6 +215,9 @@ impl AnthropicClient {
                 }
             }
             body["tools"] = Value::Array(tools);
+            if req.tools.iter().any(|t| t.exclusive) {
+                body["tool_choice"] = json!({"type":"auto","disable_parallel_tool_use":true});
+            }
         }
 
         body

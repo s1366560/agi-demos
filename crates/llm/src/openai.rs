@@ -87,13 +87,15 @@ impl OpenAiCompatibleClient {
             body["temperature"] = json!(temp);
         }
         if let Some(effort) = &req.header.reasoning_effort {
-            if !effort.trim().is_empty() {
+            if req.header.provider == "deepseek" && effort == "none" {
+                body["thinking"] = json!({"type":"disabled"});
+            } else if !effort.trim().is_empty() {
                 body["reasoning_effort"] = json!(effort);
             }
         }
         if !req.tools.is_empty() {
             body["tools"] = json!(req.tools.iter().map(encode_openai_tool).collect::<Vec<_>>());
-            body["parallel_tool_calls"] = json!(true);
+            body["parallel_tool_calls"] = json!(!req.tools.iter().any(|t| t.exclusive));
         }
         body
     }

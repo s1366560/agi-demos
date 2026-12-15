@@ -110,6 +110,9 @@ fn transport_error(err: reqwest::Error) -> CoreError {
             None => error.source(),
         };
     }
+    if err.is_connect() {
+        return CoreError::Llm("CONNECT_FAILED: model connection failed".into());
+    }
     CoreError::Llm("TRANSPORT_FAILED: model request failed".into())
 }
 

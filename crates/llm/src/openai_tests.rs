@@ -376,3 +376,32 @@ fn models_url_strips_endpoint_suffixes_cleanly() {
         "https://api.openai.com/v1/models"
     );
 }
+
+#[test]
+fn deepseek_fast_pass_is_per_request() {
+    let client =
+        OpenAiCompatibleClient::new(LlmProviderConfig::deepseek("", "deepseek-flash")).unwrap();
+    let make = |provider: &str, effort: Option<&str>| {
+        let header = EpochHeader {
+            provider: provider.into(),
+            model: "deepseek-flash".into(),
+            reasoning_effort: effort.map(String::from),
+            max_tokens: Some(8192),
+            tool_names: vec![],
+        };
+        client.build_chat_request_body(&ModelStepRequest {
+            header: &header,
+            messages: &[],
+            tools: &[],
+            cache_hints: vec![],
+            turn: 1,
+            step: 1,
+        })
+    };
+    assert_eq!(
+        make("deepseek", Some("none"))["thinking"]["type"],
+        "disabled"
+    );
+    assert!(make("deepseek", None).get("thinking").is_none());
+    assert_eq!(make("openai", Some("none"))["reasoning_effort"], "none");
+}

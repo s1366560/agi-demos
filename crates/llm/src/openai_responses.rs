@@ -227,7 +227,7 @@ pub fn build_responses_request_body(
             .iter()
             .map(encode_responses_tool)
             .collect::<Vec<_>>());
-        body["parallel_tool_calls"] = json!(true);
+        body["parallel_tool_calls"] = json!(!req.tools.iter().any(|t| t.exclusive));
     }
     body
 }

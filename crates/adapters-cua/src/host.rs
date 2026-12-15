@@ -319,6 +319,7 @@ impl ToolHost for CuaToolHost {
     fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
         let raw = self.definitions.get(name)?;
         Some(ToolDefinition {
+            exclusive: false,
             name: name.into(),
             description: raw["description"].as_str().map(str::to_string),
             input_schema: Some(raw["inputSchema"].clone()),
