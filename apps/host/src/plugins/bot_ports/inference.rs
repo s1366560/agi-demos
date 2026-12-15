@@ -39,7 +39,7 @@ pub(in crate::plugins) fn register_model(
 
 // Retain the current model port when possible. Overrides can never supply
 // endpoints, credentials, or change the active binding of another conversation.
-async fn select_binding(
+pub(super) async fn select_binding(
     host: &ScopedHostApi,
     deps: &LlmRouteDeps,
     payload: &Value,
@@ -115,17 +115,27 @@ async fn generate(
     if provider == "local" {
         return Err(error("The offline echo model cannot make Bot decisions. Configure a tool-capable model in Settings."));
     }
+    if payload["metered_model"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty() && id != model)
+        || payload["metered_provider"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id != provider)
+    {
+        return Err(error("MODEL_BINDING_CHANGED"));
+    }
     let contract = &payload["tool"];
     let name = text(contract, "name")?;
     let schema = &contract["parameters"];
     if !schema.is_object() || name.len() > 64 {
         return Err(error("Invalid Bot decision schema"));
     }
-    let tools = [ToolDefinition::new(
+    let mut tools = [ToolDefinition::new(
         name,
         contract["description"].as_str().unwrap_or_default(),
         schema.clone(),
     )];
+    tools[0].exclusive = true;
     let header = EpochHeader {
         provider,
         model,
@@ -157,35 +167,69 @@ async fn generate(
         turn: 1,
         step: 1,
     };
-    // A malformed model decision may still have been charged. Never issue
-    // a second model call without the user's explicit retry decision.
+    // One dispatch per call. Only the coordinator schedules recovery.
     let output = tokio::time::timeout_at(deadline, port.stream_step(&request, &|_| {}, None))
         .await
         .map_err(|_| error("Bot inference timed out"))?
         .map_err(|e| match e {
-            agistack_core::ports::CoreError::ModelNetwork(detail) => error(&detail.to_string()),
-            agistack_core::ports::CoreError::Llm(detail) => {
-                let code = detail.split([':', ' ']).next().unwrap_or_default();
-                match code {
-                    "CONTEXT_WINDOW_EXCEEDED"
-                    | "IMAGE_OFFLOAD_REQUIRED"
-                    | "RATE_LIMITED"
-                    | "AUTH_ERROR"
-                    | "INSUFFICIENT_QUOTA"
-                    | "STREAM_INTERRUPTED"
-                    | "INVALID_STREAM"
-                    | "INCOMPLETE_TOOL_CALL"
-                    | "FIRST_TOKEN_TIMEOUT"
-                    | "OUTPUT_LIMIT"
-                    | "STREAM_IDLE_TIMEOUT"
-                    | "EMPTY_RESPONSE"
-                    | "ABORTED" => error(code),
-                    _ => error("PROVIDER_FAILURE"),
-                }
+            // Only a typed resolution failure can take this path. Reconnect
+            // through the same guarded client. Never reinterpret provider text
+            // or a denied/mixed DNS response as a transient lookup failure.
+            agistack_core::ports::CoreError::ModelNetwork(detail) if detail.code == "dns_error" => {
+                error("DNS_LOOKUP_FAILED")
             }
-            _ => error("PROVIDER_FAILURE"),
+            agistack_core::ports::CoreError::ModelNetwork(detail) => error(&detail.to_string()),
+            agistack_core::ports::CoreError::Llm(detail) => error(failure_code(&detail)),
+            agistack_core::ports::CoreError::Cancelled(_) => error("ABORTED"),
+            _ => error("MODEL_PORT_FAILED"),
         })?;
     decision(output, name, schema)
+}
+
+// Only propagate protocol codes and sanitized admission outcomes. The
+// request payload, exception and provider response must stay private.
+fn failure_code(detail: &str) -> &str {
+    if let Some(status) = detail
+        .strip_prefix("PROVIDER_FAILURE: HTTP ")
+        .and_then(|v| v.parse::<u16>().ok())
+    {
+        return match status {
+            500 | 502 | 503 | 504 => "PROVIDER_UNAVAILABLE",
+            520..=523 => "PROVIDER_GATEWAY_UNAVAILABLE",
+            524 => "PROVIDER_GATEWAY_TIMEOUT",
+            529 => "PROVIDER_OVERLOADED",
+            500..=599 => "PROVIDER_SERVER_FAILED",
+            300..=399 => "PROVIDER_REDIRECT",
+            400..=499 => "PROVIDER_REQUEST_REJECTED",
+            _ => "PROVIDER_INVALID_STATUS",
+        };
+    }
+    if detail == "model HTTP client unavailable" {
+        return "MODEL_CLIENT_UNAVAILABLE";
+    }
+    if detail == "PROVIDER_FAILURE: provider rejected stream" {
+        return "PROVIDER_STREAM_REJECTED";
+    }
+    let code = detail.split([':', ' ']).next().unwrap_or_default();
+    match code {
+        "CONTEXT_WINDOW_EXCEEDED"
+        | "IMAGE_OFFLOAD_REQUIRED"
+        | "RATE_LIMITED"
+        | "AUTH_ERROR"
+        | "INSUFFICIENT_QUOTA"
+        | "STREAM_INTERRUPTED"
+        | "INVALID_STREAM"
+        | "INCOMPLETE_TOOL_CALL"
+        | "FIRST_TOKEN_TIMEOUT"
+        | "OUTPUT_LIMIT"
+        | "STREAM_IDLE_TIMEOUT"
+        | "EMPTY_RESPONSE"
+        | "ABORTED"
+        | "TLS_FAILED"
+        | "CONNECT_FAILED"
+        | "TRANSPORT_FAILED" => code,
+        _ => "PROVIDER_FAILURE",
+    }
 }
 
 fn decision(output: ModelStepOutput, name: &str, schema: &Value) -> RuntimeResult<Value> {
@@ -196,7 +240,11 @@ fn decision(output: ModelStepOutput, name: &str, schema: &Value) -> RuntimeResul
         _ => {}
     }
     let [call] = output.tool_calls.as_slice() else {
-        return Err(error("Bot requires exactly one structured tool call"));
+        return Err(error(if output.tool_calls.is_empty() {
+            "NO_DECISION_CALL"
+        } else {
+            "MULTIPLE_DECISION_CALLS"
+        }));
     };
     if call.name != name {
         return Err(error("Unexpected Bot decision tool"));
@@ -217,6 +265,28 @@ fn decision(output: ModelStepOutput, name: &str, schema: &Value) -> RuntimeResul
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn admission_errors_keep_only_safe_categories() {
+        for (detail, code) in [
+            ("PROVIDER_FAILURE: HTTP 503", "PROVIDER_UNAVAILABLE"),
+            ("PROVIDER_FAILURE: HTTP 524", "PROVIDER_GATEWAY_TIMEOUT"),
+            ("PROVIDER_FAILURE: HTTP 529", "PROVIDER_OVERLOADED"),
+            ("PROVIDER_FAILURE: HTTP 301", "PROVIDER_REDIRECT"),
+            ("model HTTP client unavailable", "MODEL_CLIENT_UNAVAILABLE"),
+            ("PROVIDER_FAILURE: HTTP 403", "PROVIDER_REQUEST_REJECTED"),
+            (
+                "PROVIDER_FAILURE: provider rejected stream",
+                "PROVIDER_STREAM_REJECTED",
+            ),
+            ("TRANSPORT_FAILED: private detail", "TRANSPORT_FAILED"),
+            ("TLS_FAILED: private detail", "TLS_FAILED"),
+            ("private detail HTTP 503", "PROVIDER_FAILURE"),
+            ("DNS_LOOKUP_FAILED: forged", "PROVIDER_FAILURE"),
+        ] {
+            assert_eq!(super::failure_code(detail), code);
+        }
+    }
+
     use super::*;
     use agistack_core::agent::session::{TokenUsage, ToolCallSpec};
 
@@ -224,14 +294,20 @@ mod tests {
     fn decisions_reject_prose_multiple_calls_and_wrong_schema() {
         let schema = json!({"type":"object","required":["action"],"properties":{"action":{"enum":["answer"]}}});
         let mut out = ModelStepOutput::default();
-        assert!(decision(out.clone(), "choose", &schema).is_err());
+        assert!(decision(out.clone(), "choose", &schema)
+            .unwrap_err()
+            .to_string()
+            .contains("NO_DECISION_CALL"));
         let call = ToolCallSpec {
             call_id: "call".into(),
             name: "choose".into(),
             raw_arguments: r#"{"action":"answer"}"#.into(),
         };
         out.tool_calls = vec![call.clone(), call.clone()];
-        assert!(decision(out.clone(), "choose", &schema).is_err());
+        assert!(decision(out.clone(), "choose", &schema)
+            .unwrap_err()
+            .to_string()
+            .contains("MULTIPLE_DECISION_CALLS"));
         out.tool_calls = vec![call];
         out.usage = Some(TokenUsage {
             prompt_tokens: 5,
@@ -278,6 +354,22 @@ mod tests {
                 "tool":{"name":"bot_decide","parameters":{"type":"object",
                     "required":["action","text","verified","verification"],
                     "properties":{"action":{"enum":["answer","ask","fail"]},"verified":{"type":"boolean"}}}}});
+        let mut stale = payload.clone();
+        stale["metered_model"] = json!("previous");
+        let result = generate(("test".into(), "test".into(), model.clone(), true), &stale).await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("MODEL_BINDING_CHANGED"));
+        assert_eq!(model.0.load(Ordering::SeqCst), 0);
+        stale["metered_model"] = json!("test");
+        stale["metered_provider"] = json!("previous");
+        let result = generate(("test".into(), "test".into(), model.clone(), true), &stale).await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("MODEL_BINDING_CHANGED"));
+        assert_eq!(model.0.load(Ordering::SeqCst), 0);
         let result = generate(
             ("test".into(), "test".into(), model.clone(), true),
             &payload,

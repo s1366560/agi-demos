@@ -1,7 +1,7 @@
 //! Bot plugin. Only this boundary knows the Host, user roles and plugin topics.
 use super::bot_ports;
 use agistack_bot_protocol::*;
-use agistack_bot_runtime::{Caller, Owner, Ports, Runtime, Store};
+use agistack_bot_runtime::{Caller, MeteringBinding, Owner, Ports, Runtime, Store};
 use agistack_contracts::recovery::{FailureDomain, FailureInfo};
 use agistack_plugins::PluginFactory;
 use agistack_runtime::{
@@ -241,6 +241,40 @@ impl Providers {
 }
 #[async_trait]
 impl Ports for Providers {
+    async fn metering_binding(
+        &self,
+        c: &Caller,
+        provider: &str,
+        model: &str,
+    ) -> Result<MeteringBinding, String> {
+        let snapshot = self
+            .request(
+                c,
+                bot_ports::MODELS,
+                json!({"metering":true,"provider":provider,"model":model}),
+            )
+            .await?;
+        let field = |key: &str| {
+            snapshot[key]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| "Model unavailable".to_string())
+        };
+        let limit = |key: &str| {
+            snapshot["limits"][key]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+        };
+        Ok(MeteringBinding {
+            provider: field("provider")?,
+            model: field("model")?,
+            context_limit: limit("context"),
+            input_limit: limit("input"),
+            output_limit: limit("output"),
+        })
+    }
+
     fn authorized(&self, caller: &Caller, topic: &str) -> bool {
         let Ok(principal) = self.principal(caller) else {
             return false;
@@ -292,7 +326,17 @@ impl Ports for Providers {
         let p = self.principal(c)?;
         let h = &self.host;
         let result = match topic {
+            "tools.inventory" => {
+                let folder = input["workspace"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("Missing authorized workspace")?;
+                bot_ports::source_inventory(h, &p, folder).await
+            }
             "tools.catalog" => match input["workspace"].as_str().filter(|w| !w.is_empty()) {
+                Some(ws) if input["check_terminal"] == true => {
+                    bot_ports::checked_catalog(h, &p, ws, true).await
+                }
                 Some(ws) => bot_ports::catalog_for(h, &p, ws).await,
                 None => bot_ports::catalog(h, &p).await,
             },
@@ -393,6 +437,8 @@ fn failure_response(msg: &str) -> PluginHttpResponse {
         "workspace or grant changed" | "approval grant changed" => {
             (409, Workspace, "WORKSPACE_CHANGED")
         }
+        "Insufficient context window. Increase the context window or narrow the scope before continuing." =>
+            (409, Model, "CONTEXT_WINDOW_INSUFFICIENT"),
         "reconcile child outcomes first" => (409, Coordination, "OUTCOME_UNKNOWN"),
         "memory full" => (400, Client, "MEMORY_FULL"),
         "invalid private memory excerpt" => (400, Client, "INVALID_MEMORY_EXCERPT"),
@@ -403,6 +449,21 @@ fn failure_response(msg: &str) -> PluginHttpResponse {
         | "STREAM_IDLE_TIMEOUT"
         | "AUTH_ERROR"
         | "INSUFFICIENT_QUOTA"
+        | "PROVIDER_GATEWAY_UNAVAILABLE"
+        | "PROVIDER_GATEWAY_TIMEOUT"
+        | "PROVIDER_OVERLOADED"
+        | "MODEL_CLIENT_UNAVAILABLE"
+        | "PROVIDER_SERVER_FAILED"
+        | "PROVIDER_INVALID_STATUS"
+        | "PROVIDER_REDIRECT"
+        | "MODEL_PORT_FAILED"
+        | "TLS_FAILED"
+        | "DNS_LOOKUP_FAILED"
+        | "CONNECT_FAILED"
+        | "TRANSPORT_FAILED"
+        | "PROVIDER_REQUEST_REJECTED"
+        | "PROVIDER_STREAM_REJECTED"
+        | "PROVIDER_UNAVAILABLE"
         | "PROVIDER_FAILURE"
         | "RATE_LIMITED"
         | "OUTPUT_LIMIT"

@@ -6,9 +6,11 @@ mod changes;
 mod folders;
 pub(super) use changes::dispatch_acp;
 mod inference;
+mod inventory;
 mod model_options;
 mod pipeline;
 mod providers;
+mod read_receipt;
 
 use agistack_runtime::{
     DeclaredPermission, EventEnvelope, EventHandleSpec, PluginManifestV2, PrincipalContext,
@@ -17,7 +19,10 @@ use agistack_runtime::{
 use serde_json::Value;
 
 pub(super) use inference::register_model;
-pub(super) use pipeline::{catalog, catalog_for, directories, execute, mcp_enabled, system_folder};
+pub(super) use inventory::source_inventory;
+pub(super) use pipeline::{
+    catalog, catalog_for, checked_catalog, directories, execute, mcp_enabled, system_folder,
+};
 pub(super) use providers::{register_mcp, register_reference, register_workspace};
 
 pub(super) const MODELS: &str = "llm.bot.models";

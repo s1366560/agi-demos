@@ -160,6 +160,25 @@ async fn catalog_invoke_cancel_deny_and_unmount_without_agent() {
     let receipt = execute(&host, &owner, req.clone()).await.unwrap();
     assert!(receipt["presentation"].is_object());
     assert_eq!(std::fs::read_to_string(root.join("saved")).unwrap(), "bot");
+    let read = &entries.iter().find(|t| t["name"] == "read").unwrap()["binding"];
+    let proof = execute(
+        &host,
+        &owner,
+        json!({
+            "tool":"read","workspace":".","binding":read,"call_id":"call-1",
+            "arguments":{"path":"saved","limit_lines":10}
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(proof["read_receipt"]["call_id"], "call-1");
+    assert_eq!(proof["read_receipt"]["delivered_lines"], 1);
+    assert_eq!(proof["read_receipt"]["model_lines"], 0);
+    assert_eq!(
+        proof["read_receipt"]["version"],
+        receipt["observation"]["version"]
+    );
+    assert!(!proof["output"].as_str().unwrap().contains("resolved"));
     let original = receipt["observation"].clone();
     assert!(original["version"].is_string());
     std::fs::write(root.join("saved"), "parallel change").unwrap();
@@ -437,6 +456,61 @@ async fn stdio_grants_are_pinned_and_revoked_on_unmount() {
 }
 
 #[tokio::test]
+async fn terminal_unavailable_preserves_bindings_and_never_launches() {
+    let (kernel, host) = fixture().await;
+    let owner = PrincipalContext::local_desktop();
+    let root = tempfile::tempdir().unwrap();
+    let plugin = WorkspaceToolsPlugin::from_config(
+        root.path().canonicalize().unwrap(),
+        "local".into(),
+        SandboxMode::WorkspaceWrite,
+        false,
+        30000,
+        "missing:latest".into(),
+    );
+    kernel
+        .mount_plugin(Arc::new(plugin), None, None)
+        .await
+        .unwrap();
+    let data = catalog(&host, &owner).await.unwrap();
+    let tools = data["tools"].as_array().unwrap();
+    let shell = tools.iter().find(|t| t["name"] == "bash").unwrap();
+    assert!(shell["binding"].is_string());
+    assert!(tools.iter().any(|t| t["name"] == "read"));
+    let live = checked_catalog(&host, &owner, ".", true).await.unwrap();
+    let terminal = live["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "bash")
+        .unwrap();
+    assert_eq!(terminal["binding"], shell["binding"]);
+    assert_eq!(terminal["available"], false);
+    let result = execute(
+        &host,
+        &owner,
+        json!({"tool":"bash","workspace":".",
+        "binding":shell["binding"],"arguments":{"command":"echo test"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["denied"], true);
+    assert_eq!(result["code"], "SANDBOX_UNAVAILABLE");
+    assert_eq!(result["execution"], "not_started");
+    let changed = execute(
+        &host,
+        &owner,
+        json!({"tool":"bash","workspace":".",
+        "binding":"changed","arguments":{"command":"echo test"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(changed["code"], "BOT_GRANT");
+    assert!(changed.get("execution").is_none());
+    kernel.dispose().await;
+}
+
+#[tokio::test]
 #[ignore = "requires a local Docker engine and AGISTACK_TEST_DOCKER_IMAGE"]
 async fn terminal_uses_docker_even_when_global_backend_is_local() {
     let image = std::env::var("AGISTACK_TEST_DOCKER_IMAGE").unwrap();
@@ -684,3 +758,6 @@ async fn desktop_can_bind_an_independent_folder_without_moving_agent_roots() {
     }
     kernel.dispose().await;
 }
+
+#[path = "inventory_acceptance.rs"]
+mod inventory_acceptance;

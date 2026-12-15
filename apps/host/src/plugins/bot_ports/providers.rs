@@ -106,9 +106,19 @@ pub(in crate::plugins) fn register_workspace(
                     None
                 };
                 let snapshot = env.payload["snapshot"] == true;
+                let inventory = env.payload["source_inventory"] == true;
+                if inventory && (snapshot || directory.is_some()) {
+                    return Err(error("Conflicting workspace requests"));
+                }
+                if inventory {
+                    text(&env.payload, "workspace")?;
+                }
                 let folder = env.payload["workspace"].as_str().unwrap_or(".").to_string();
                 let system = env.payload["system"] == true;
                 let resolve_only = env.payload["resolve"] == true;
+                let image = tools.docker_image();
+                let probe =
+                    (env.payload["check_terminal"] == true).then(|| (actor.clone(), image.clone()));
                 let mut result = tokio::task::spawn_blocking(move || {
                     if let Some(dir) = directory {
                         return Ok(json!(allowed.browse(&actor, &dir, system, resolve_only)?));
@@ -117,22 +127,32 @@ pub(in crate::plugins) fn register_workspace(
                     let root = match allowed.workspace(&actor, &folder) {
                         Ok(root) => root,
                         // A missing/blocked startup root cannot disable the local picker.
-                        Err(_) if system_folders && folder == "." && !snapshot => {
+                        Err(_) if system_folders && folder == "." && !snapshot && !inventory => {
                             return Ok(json!({"system_folders":true}));
                         }
                         Err(e) => return Err(e),
                     };
                     let mut bindings = json!({});
-                    let image = tools.docker_image();
                     for &name in NAMES {
                         if let Some(def) = tools.tool_definition(name) {
                             bindings[name] = json!(fingerprint(&root, &def, &image)?);
                         }
                     }
+                    if inventory {
+                        return super::inventory::collect(&root, &bindings);
+                    }
                     Ok(json!({"root":root,"bindings":bindings,"system_folders":system_folders}))
                 })
                 .await
                 .map_err(|_| error("Workspace directory worker unavailable"))??;
+                if let Some((actor, image)) =
+                    probe.filter(|_| result["bindings"]["bash"].is_string())
+                {
+                    result["terminal_available"] = json!(h
+                        .sandbox_image_available(&actor, &image)
+                        .await
+                        .unwrap_or(false));
+                }
                 if snapshot && env.payload.get("directory").is_none() {
                     let root = PathBuf::from(text(&result, "root")?);
                     result["files"] = super::changes::snapshot(&root).await?;

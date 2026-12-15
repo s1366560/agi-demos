@@ -71,12 +71,21 @@ pub(in crate::plugins) async fn catalog_for(
     principal: &PrincipalContext,
     folder: &str,
 ) -> RuntimeResult<Value> {
+    checked_catalog(host, principal, folder, false).await
+}
+
+pub(in crate::plugins) async fn checked_catalog(
+    host: &ScopedHostApi,
+    principal: &PrincipalContext,
+    folder: &str,
+    check_terminal: bool,
+) -> RuntimeResult<Value> {
     let workspace = host
         .events_request_to(
             principal,
             TOOLS_PLUGIN_ID,
             ROOT,
-            json!({"workspace":folder}),
+            json!({"workspace":folder,"check_terminal":check_terminal}),
         )
         .await
         .unwrap_or(Value::Null);
@@ -102,10 +111,14 @@ pub(in crate::plugins) async fn catalog_for(
         if binding.as_str().is_none_or(|b| b.len() != 64) {
             continue;
         }
-        tools.push(json!({
+        let mut tool = json!({
             "name":name, "description":entry["description"], "parameters":entry["input_schema"],
             "binding":binding, "risk":serde_json::from_value::<ToolRiskMetadata>(entry.clone()).unwrap_or_default(),
-        }));
+        });
+        if check_terminal && name == "bash" {
+            tool["available"] = json!(workspace["terminal_available"] == true);
+        }
+        tools.push(tool);
     }
     Ok(json!({
         "tools":tools,
@@ -120,6 +133,7 @@ struct Dispatch {
     payload: Value,
     name: String,
     limit: Duration,
+    terminal_ready: Option<bool>,
     uncertain: AtomicBool,
     observation: std::sync::OnceLock<Value>,
 }
@@ -145,6 +159,7 @@ impl PreExecutePolicy for Dispatch {
             return PreToolDecision::Cancel;
         }
         if !self.authorized()
+            || (self.name == "bash" && self.terminal_ready.is_none())
             || self.payload["binding"]
                 .as_str()
                 .is_none_or(|v| v.is_empty())
@@ -164,6 +179,15 @@ impl PreExecutePolicy for Dispatch {
             Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
         );
         match tokio::time::timeout(self.limit, policy).await {
+            Ok(Ok(reply))
+                if reply.get("denied_reason") == Some(&Value::Null)
+                    && self.terminal_ready == Some(false) =>
+            {
+                PreToolDecision::Deny {
+                    code: "SANDBOX_UNAVAILABLE".into(),
+                    reason: "Terminal sandbox unavailable. Command not started.".into(),
+                }
+            }
             Ok(Ok(reply)) if reply.get("denied_reason") == Some(&Value::Null) => {
                 PreToolDecision::Allow
             }
@@ -232,6 +256,9 @@ impl ToolHost for Dispatch {
         };
         if reply["observation"].is_object() && owner == TOOLS_PLUGIN_ID {
             let _ = self.observation.set(reply["observation"].clone());
+            if tool == "read" {
+                return super::read_receipt::bound(&reply, &self.payload);
+            }
         }
         reply["output"]
             .as_str()
@@ -287,18 +314,19 @@ pub(in crate::plugins) async fn execute(
     );
     // Derive risk from the current provider catalog, never from the request.
     // Both providers independently revalidate the exact binding before dispatch.
-    let risk = if payload["cancelled"] == true {
-        ToolRiskMetadata::fail_closed()
+    let (risk, terminal_ready) = if payload["cancelled"] == true {
+        (ToolRiskMetadata::fail_closed(), None)
     } else {
         tokio::time::timeout(
             limit,
-            catalog_for(
+            checked_catalog(
                 host,
                 principal,
                 payload["workspace"]
                     .as_str()
                     .filter(|v| !v.is_empty())
                     .unwrap_or("."),
+                name == "bash",
             ),
         )
         .await
@@ -309,9 +337,10 @@ pub(in crate::plugins) async fn execute(
                 .as_array()?
                 .iter()
                 .find(|entry| entry["name"] == name && entry["binding"] == payload["binding"])?;
-            serde_json::from_value(entry["risk"].clone()).ok()
+            let risk = serde_json::from_value(entry["risk"].clone()).unwrap_or_default();
+            Some((risk, entry["available"].as_bool()))
         })
-        .unwrap_or_default()
+        .unwrap_or((ToolRiskMetadata::fail_closed(), None))
     };
     let step = ToolStep::from_definitions(vec![ToolDefinition::name_only(&name)], &[])
         .with_risk(&name, risk);
@@ -321,6 +350,7 @@ pub(in crate::plugins) async fn execute(
         payload,
         name,
         limit,
+        terminal_ready,
         uncertain: AtomicBool::new(false),
         observation: std::sync::OnceLock::new(),
     });
@@ -337,7 +367,18 @@ pub(in crate::plugins) async fn execute(
     if outcome.is_error && dispatch.uncertain.load(Ordering::Relaxed) {
         return Err(RuntimeError::Other(text.clone()));
     }
-    Ok(
-        json!({"output":text,"observation":dispatch.observation.get(),"presentation":outcome.meta,"denied":outcome.is_error,"code":outcome.error.as_ref().map(|e|&e.code)}),
-    )
+    let read_receipt = (dispatch.name == "read").then(|| {
+        super::read_receipt::receipt(
+            &dispatch.payload,
+            &call.call_id,
+            text,
+            outcome.is_error || dispatch.observation.get().is_none(),
+        )
+    });
+    let code = outcome.error.as_ref().map(|e| e.code.as_str());
+    let mut response = json!({"output":text,"read_receipt": read_receipt,"observation":dispatch.observation.get(),"presentation":outcome.meta,"denied":outcome.is_error,"code":code});
+    if dispatch.terminal_ready == Some(false) && code == Some("SANDBOX_UNAVAILABLE") {
+        response["execution"] = json!("not_started");
+    }
+    Ok(response)
 }

@@ -23,6 +23,18 @@ pub(super) fn register(host: &ScopedHostApi, deps: LlmRouteDeps) -> RuntimeResul
             let deps = deps.clone();
             Box::pin(async move {
                 authorize(&h, &env, LLM_GRANT)?;
+                if env.payload["metering"] == true {
+                    // Capture both members from the same authorized selection.
+                    // An explicit provider can have its own default model.
+                    let (provider, model, _, _) =
+                        super::inference::select_binding(&h, &deps, &env.payload).await?;
+                    let catalog = deps.registry.snapshot();
+                    let limits = catalog
+                        .provider(&provider)
+                        .and_then(|p| p.models.get(&model))
+                        .and_then(|m| m.limit.as_ref());
+                    return Ok(json!({"provider":provider,"model":model,"limits":limits}));
+                }
                 let (provider, model) = {
                     let slot = deps
                         .active_meta
