@@ -1,46 +1,18 @@
 //! The workspace provider alone resolves a review request to mounted paths.
-use super::*;
+use std::sync::Arc;
+
+use super::WorkspaceRoutes;
+use crate::{WorkspaceChangesService, WorkspaceFolderPort};
 use agistack_deliverables_contracts::DELIVERABLES_PLUGIN_ID;
-use agistack_dev_workspace::WorkspaceChangesService;
 use agistack_dev_workspace_contracts::{
-    ReviewRequest, ReviewResponse, WorkspaceSnapshot, TOPIC_WORKSPACE_CHANGES,
-    TOPIC_WORKSPACE_REVERT,
+    ReviewRequest, ReviewResponse, TOPIC_WORKSPACE_CHANGES, TOPIC_WORKSPACE_REVERT,
 };
-use agistack_runtime::{EventHandleSpec, PrincipalContext};
+use agistack_plugin_sdk::native::{PrincipalContext, RuntimeResult, ScopedHostApi};
+use serde_json::json;
 
-const OPERATIONS: [(&str, &str); 2] = [
-    (
-        TOPIC_WORKSPACE_CHANGES,
-        "Inspect the currently authorized workspace",
-    ),
-    (
-        TOPIC_WORKSPACE_REVERT,
-        "Revert a reviewed file in the active workspace",
-    ),
-];
-
-pub(super) fn declare(manifest: &mut PluginManifestV2) {
-    manifest
-        .events
-        .metadata_only_topics
-        .push("workspace.*".into());
-    for (topic, description) in OPERATIONS {
-        manifest
-            .permissions
-            .required
-            .push(format!("event:handle:{topic}"));
-        manifest.events.handles.push(EventHandleSpec {
-            topic: topic.into(),
-            description: description.into(),
-            input_schema: None,
-            output_schema: None,
-        });
-    }
-}
-
-impl DevWorkspacePlugin {
+impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
     pub(super) fn bind_review(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        for (topic, _) in OPERATIONS {
+        for topic in [TOPIC_WORKSPACE_CHANGES, TOPIC_WORKSPACE_REVERT] {
             let scoped = host.clone();
             let provider = self.clone();
             host.events_handle(
@@ -89,11 +61,9 @@ impl DevWorkspacePlugin {
         topic: &str,
         request: ReviewRequest,
     ) -> ReviewResponse {
-        let Ok(state) = self.state.read() else {
-            return ReviewResponse::Unavailable;
-        };
-        let Ok(current) = serde_json::from_value::<WorkspaceSnapshot>(state.event_payload()) else {
-            return ReviewResponse::Unavailable;
+        let (current, roots) = match self.state.read() {
+            Ok(state) => (state.snapshot(), state.active_roots()),
+            Err(_) => return ReviewResponse::Unavailable,
         };
         if current != request.snapshot {
             return ReviewResponse::Conflict;
@@ -104,16 +74,13 @@ impl DevWorkspacePlugin {
         } else {
             "agistack.dev-workspace:read"
         };
-        let roots = state.active_roots();
         WorkspaceChangesService::from_snapshot(current).review(request.file.as_ref(), || {
             host.require_capability(&principal.tenant_id, &capability)
                 .is_ok()
                 && host
                     .check_principal_permission(principal, permission)
                     .is_ok()
-                && roots
-                    .iter()
-                    .all(|r| crate::plugins::dev_workspace_fs::validate_mounted_root(r).is_ok())
+                && roots.iter().all(|r| P::mounted(r).is_ok())
         })
     }
 }

@@ -274,10 +274,15 @@ name = "agistack-dev-workspace"
 version = "0.2.0"
 dependencies = [
  "agistack-core",
+ "agistack-deliverables-contracts",
  "agistack-dev-workspace-contracts",
+ "agistack-plugin-sdk",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 

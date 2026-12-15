@@ -19,7 +19,6 @@ import {
   directoryRequest,
   folderBasename,
   formatShortPath,
-  workspaceInfoFromSwitch,
 } from '@/components/workspace/workspaceUtils';
 import { useI18n } from '@/i18n/localeRuntime';
 import { resolveWorkspaceClient } from '@/plugins/dev-workspace/workspaceClient';
@@ -29,7 +28,8 @@ import type { CreateWorktreeRequest } from '@/generated/CreateWorktreeRequest';
 import type { DirectoryListResponse } from '@/generated/DirectoryListResponse';
 import { useMcpCommands } from '@/plugins/mcp/McpProvider';
 import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
-import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
+import { commitWorkspaceSelection } from '@agistack/dev-workspace-ui/runtime';
+import { useFolderSelection, WorkspaceStagedFolders } from '@agistack/dev-workspace-ui/folders';
 import type { WorktreeDto } from '@/generated/WorktreeDto';
 import type { MillerDirectoryModalProps } from './MillerDirectoryModal';
 
@@ -57,7 +57,6 @@ export function DirectoryDialog({
   const [leftCol, setLeftCol] = useState<DirectoryListResponse | null>(null);
   const [rightCol, setRightCol] = useState<DirectoryListResponse | null>(null);
   const [selectedPath, setSelectedPath] = useState<string>(initialPath ?? '');
-  const [stagedPaths, setStagedPaths] = useState<string[]>([]);
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState('');
   const [creatingDir, setCreatingDir] = useState(false);
@@ -78,7 +77,10 @@ export function DirectoryDialog({
   const [execdTarget, setExecdTarget] = useState('');
   const [execdWorkspace, setExecdWorkspace] = useState('/workspace');
 
-  const mountedSet = useMemo(() => new Set(mountedFolders ?? []), [mountedFolders]);
+  const {
+    mountedSet, stagedPaths, toggleStagePath, effectiveTargets,
+    selectedIsStaged, selectedIsMounted, modalTitle, confirmLabel,
+  } = useFolderSelection({ open, isAddFolder, selectedPath, mountedFolders, translate: t });
 
   useEffect(() => {
     setRecentList(recentWorkspaces);
@@ -86,7 +88,6 @@ export function DirectoryDialog({
 
   useEffect(() => {
     if (open) {
-      setStagedPaths([]);
       setTab('local');
       setError(null);
       setEditingPath(false);
@@ -140,15 +141,6 @@ export function DirectoryDialog({
 
   if (!open) return null;
 
-  const toggleStagePath = (dirPath: string): void => {
-    const clean = dirPath.trim();
-    if (!clean) return;
-    if (isAddFolder && mountedSet.has(clean)) return;
-    setStagedPaths((prev) =>
-      prev.includes(clean) ? prev.filter((item) => item !== clean) : [...prev, clean],
-    );
-  };
-
   const handleSelectLeftDir = async (dirPath: string): Promise<void> => {
     setError(null);
     setSelectedPath(dirPath);
@@ -187,40 +179,17 @@ export function DirectoryDialog({
   };
 
   const commitFolders = async (paths: string[]): Promise<void> => {
-    const unique: string[] = [];
-    for (const raw of paths) {
-      const clean = raw.trim();
-      if (!clean || unique.includes(clean)) continue;
-      if (isAddFolder && mountedSet.has(clean)) continue;
-      unique.push(clean);
-    }
-    if (unique.length === 0) return;
-
     setBusy(true);
     setError(null);
     try {
-      if (isAddFolder) {
-        let latest: WorkspaceInfoDto | null = null;
-        for (const folderPath of unique) {
-          latest = await workspaceClient.addWorkspaceFolder({
-            path: folderPath,
-            workspace_root: targetWorkspaceRoot,
-            make_primary: false,
-          });
-        }
-        if (latest) {
-          onWorkspaceUpdated?.(latest);
-        }
-        onClose();
-      } else {
-        const res = await workspaceClient.switchWorkspace({
-          path: unique[0],
-          folders: unique.length > 1 ? unique : undefined,
-        });
-        onSwitched?.(res);
-        onWorkspaceUpdated?.(workspaceInfoFromSwitch(res));
-        onClose();
-      }
+      const result = await commitWorkspaceSelection(workspaceClient, paths, isAddFolder
+        ? { mode: 'add-folder', root: targetWorkspaceRoot, mounted: mountedSet }
+        : { mode: 'workspace' },
+      );
+      if (!result) return;
+      if (result.switched) onSwitched?.(result.switched);
+      onWorkspaceUpdated?.(result.info);
+      onClose();
     } catch (err) {
       setError(String(err));
     } finally {
@@ -292,23 +261,6 @@ export function DirectoryDialog({
   const leftDirs = (leftCol?.entries ?? []).filter((e) => e.is_dir);
   const rightEntries = rightCol?.entries ?? [];
   const meta = rightCol?.metadata;
-  const effectiveTargets =
-    stagedPaths.length > 0
-      ? stagedPaths
-      : selectedPath.trim() && !(isAddFolder && mountedSet.has(selectedPath.trim()))
-        ? [selectedPath.trim()]
-        : [];
-  const selectedIsStaged = Boolean(selectedPath && stagedPaths.includes(selectedPath));
-  const selectedIsMounted = Boolean(isAddFolder && selectedPath && mountedSet.has(selectedPath));
-  const modalTitle = isAddFolder ? t('workspace.addFolderModalTitle') : t('workspace.modalTitle');
-  const confirmLabel = isAddFolder
-    ? effectiveTargets.length > 1
-      ? t('workspace.addFoldersConfirm', { count: effectiveTargets.length })
-      : t('workspace.addFolderConfirm')
-    : effectiveTargets.length > 1
-      ? t('workspace.addWorkspaceWithFolders', { count: effectiveTargets.length })
-      : t('workspace.addAndOpen');
-
   return (
     <div
       className="modal-backdrop"
@@ -576,30 +528,12 @@ export function DirectoryDialog({
               </div>
             </div>
 
-            {stagedPaths.length > 0 && (
-              <div className="miller-stage-strip" data-testid="miller-staged-folders">
-                <span className="miller-recent-label">
-                  {t('workspace.stagedFolders')} ({stagedPaths.length}):
-                </span>
-                {stagedPaths.map((p, idx) => (
-                  <span key={p} className="miller-stage-chip" title={p}>
-                    <Folder size={11} />
-                    <span className="mono">{folderBasename(p)}</span>
-                    {!isAddFolder && idx === 0 && (
-                      <span className="ws-primary-pill">{t('workspace.primaryBadge')}</span>
-                    )}
-                    <button
-                      type="button"
-                      className="miller-recent-del"
-                      aria-label={`${t('workspace.remove')} ${folderBasename(p)}`}
-                      onClick={() => toggleStagePath(p)}
-                    >
-                      <X size={10} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
+            <WorkspaceStagedFolders
+              paths={stagedPaths}
+              add={isAddFolder}
+              translate={t}
+              onRemove={toggleStagePath}
+            />
 
             {meta && (
               <div className="miller-meta-strip">

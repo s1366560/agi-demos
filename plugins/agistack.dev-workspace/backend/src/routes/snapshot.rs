@@ -1,8 +1,17 @@
 //! Desktop owns its scoped settings, including upgrades from path-keyed profiles.
-use super::*;
-use crate::plugins::workspace_sync::SNAPSHOT;
+use std::sync::Arc;
 
-impl DevWorkspacePlugin {
+use agistack_dev_workspace_contracts::{
+    TOPIC_WORKSPACE_SNAPSHOT as SNAPSHOT, TOPIC_WORKSPACE_SWITCHED,
+};
+use agistack_plugin_sdk::native::{
+    PluginHttpResponse, PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi,
+};
+
+use super::WorkspaceRoutes;
+use crate::{validated_folders, WorkspaceFolderPort, WorkspaceRegistryState};
+
+impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
     pub(super) async fn restore(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         let poison = || RuntimeError::Other("workspace lock poisoned".into());
         let mut state = self.state.read().map_err(|_| poison())?.clone();
@@ -11,7 +20,7 @@ impl DevWorkspacePlugin {
         }
         host.storage_set("default", "workspaces", state.persist_json())
             .await?;
-        self.terminals.set_workspace_roots(state.active_roots());
+        (self.set_terminal_roots)(state.active_roots());
         *self.state.write().map_err(|_| poison())? = state;
         let registry = self.state.clone();
         host.events_handle(
@@ -28,8 +37,7 @@ impl DevWorkspacePlugin {
                     }
                     let state = registry.read().map_err(|_| poison())?;
                     for root in state.active_roots() {
-                        crate::plugins::dev_workspace_fs::validate_mounted_root(&root)
-                            .map_err(RuntimeError::Other)?;
+                        P::mounted(&root).map_err(RuntimeError::Other)?;
                     }
                     Ok(state.event_payload())
                 })
@@ -42,9 +50,9 @@ impl DevWorkspacePlugin {
     pub(super) async fn update_workspace(
         &self,
         host: &ScopedHostApi,
-        principal: &agistack_runtime::PrincipalContext,
+        principal: &PrincipalContext,
         revision: Option<u32>,
-        update: impl FnOnce(&mut WorkspaceRegistryState) -> Result<bool, String>,
+        update: impl FnOnce(&mut WorkspaceRegistryState<P>) -> Result<bool, String>,
     ) -> PluginHttpResponse {
         if !principal.is_platform_superadmin() || principal.tenant_id != "default" {
             return PluginHttpResponse::error(403, "workspace changes require platform superadmin");
@@ -70,7 +78,7 @@ impl DevWorkspacePlugin {
         };
         let roots = next.active_roots();
         if active {
-            match validated_folders(&next.active_root_strings()) {
+            match validated_folders::<P>(&next.active_root_strings()) {
                 Ok(canonical) if canonical == roots => (),
                 Ok(_) => return PluginHttpResponse::error(403, "workspace folder target changed"),
                 Err((code, msg)) => return PluginHttpResponse::error(code, msg),
@@ -96,7 +104,7 @@ impl DevWorkspacePlugin {
             Err(_) => return PluginHttpResponse::error(500, "workspace lock poisoned"),
         }
         if active {
-            self.terminals.set_workspace_roots(roots);
+            (self.set_terminal_roots)(roots);
         }
         if let Err(err) = host
             .events_publish(principal, TOPIC_WORKSPACE_SWITCHED, payload)

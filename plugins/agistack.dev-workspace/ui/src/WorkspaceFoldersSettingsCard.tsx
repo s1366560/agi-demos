@@ -1,32 +1,38 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Folder, FolderOpen, FolderPlus, Layers, Star, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { MillerDirectoryModal } from '@/components/workspace/MillerDirectoryModal';
-import {
-  folderBasename,
-  getActiveWorkspaceFolders,
-  normalizeWorkspaceInfo,
-  workspaceInfoFromSwitch,
-} from '@/components/workspace/workspaceUtils';
-import { useI18n } from '@/i18n/localeRuntime';
-import type { PluginUiSdk } from '@/host/PluginUiSdk';
-import { resolveWorkspaceClient } from '@/plugins/dev-workspace/workspaceClient';
-import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
+import { usePluginScope, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/WorkspaceInfoDto';
+import { folderBasename, getActiveWorkspaceFolders } from './workspaceUtils';
+import { useWorkspaceSelection } from './WorkspaceProvider';
+import { commitWorkspaceSelection } from './selection';
+import './settings.css';
 
-import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
-
-export interface WorkspaceFoldersSettingsCardProps {
-  sdk?: PluginUiSdk;
-  onNotify: (message: string) => void;
+interface WorkspaceFoldersSettingsCardProps {
+  sdk: PluginUiSdk;
+  pickWorkspaceFolders?: () => Promise<string[]>;
+  DirectoryPicker?: React.ComponentType<{
+    sdk: PluginUiSdk;
+    open: boolean;
+    mode: 'add-folder';
+    initialPath?: string;
+    targetWorkspaceRoot?: string;
+    mountedFolders: string[];
+    recentWorkspaces: string[];
+    onClose: () => void;
+    onWorkspaceUpdated: (info: WorkspaceInfoDto) => void;
+    onNotify: (message: string) => void;
+  }>;
 }
 
 export function WorkspaceFoldersSettingsCard({
-  sdk,
-  onNotify,
+  sdk, pickWorkspaceFolders, DirectoryPicker,
 }: WorkspaceFoldersSettingsCardProps): React.JSX.Element {
-  const workspaceClient = useMemo(() => resolveWorkspaceClient(sdk), [sdk]);
-  const { t } = useI18n();
+  const { client: workspaceClient, store: useWorkspaceStore } = useWorkspaceSelection(sdk);
+  usePluginScope(sdk);
+  const { translate: t, notify: onNotify } = sdk.ui;
+  const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
 
@@ -46,39 +52,33 @@ export function WorkspaceFoldersSettingsCard({
     }
   }, [workspaceInfo, setWorkspaceInfo, workspaceClient]);
 
-  const normalized = workspaceInfo ? normalizeWorkspaceInfo(workspaceInfo) : null;
+  const normalized = workspaceInfo;
   const folders = getActiveWorkspaceFolders(normalized);
   const workspaces = normalized?.workspaces ?? [];
   const mountedPaths = folders.map((f) => f.path);
 
-  const handleAddFolder = async (): Promise<void> => {
-    if (window.agistackDesktop?.pickWorkspaceFolders) {
-      const picked = await window.agistackDesktop.pickWorkspaceFolders();
-      if (picked.length === 0) return;
-      setBusy(true);
-      try {
-        let latest: WorkspaceInfoDto | null = null;
-        for (const folderPath of picked) {
-          latest = await workspaceClient.addWorkspaceFolder({
-            path: folderPath,
-            workspace_root: normalized?.current_root,
-            make_primary: false,
-          });
-        }
-        if (latest) {
-          setWorkspaceInfo(latest);
-          onNotify(
-            `Added ${picked.map(folderBasename).join(', ')} to workspace`,
-          );
-        }
-      } catch (err) {
-        onNotify(String(err));
-      } finally {
-        setBusy(false);
-      }
+  const handleAddFolder = async (paths?: string[]): Promise<void> => {
+    if (!paths && !pickWorkspaceFolders) {
+      setAddModalOpen(true);
       return;
     }
-    setAddModalOpen(true);
+    setBusy(true);
+    try {
+      const picked = paths ?? await pickWorkspaceFolders?.();
+      if (!picked?.length) return;
+      const result = await commitWorkspaceSelection(workspaceClient, picked, {
+        mode: 'add-folder', root: normalized?.current_root, mounted: new Set(mountedPaths),
+      });
+      if (result) {
+        setAddModalOpen(false);
+        setDraft('');
+        onNotify(`Added ${picked.map(folderBasename).join(', ')} to workspace`);
+      }
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSetPrimary = async (folderPath: string): Promise<void> => {
@@ -86,11 +86,10 @@ export function WorkspaceFoldersSettingsCard({
     const reordered = [folderPath, ...mountedPaths.filter((p) => p !== folderPath)];
     setBusy(true);
     try {
-      const updated = await workspaceClient.updateWorkspaceFolders({
+      await workspaceClient.updateWorkspaceFolders({
         workspace_root: normalized.current_root,
         folders: reordered,
       });
-      setWorkspaceInfo(updated);
       onNotify(`Primary folder set to ${folderBasename(folderPath)}`);
     } catch (err) {
       onNotify(String(err));
@@ -103,8 +102,7 @@ export function WorkspaceFoldersSettingsCard({
     if (!normalized || folders.length <= 1) return;
     setBusy(true);
     try {
-      const updated = await workspaceClient.removeWorkspaceFolder(folderPath, normalized.current_root);
-      setWorkspaceInfo(updated);
+      await workspaceClient.removeWorkspaceFolder(folderPath, normalized.current_root);
       onNotify(`Removed ${folderBasename(folderPath)} from workspace`);
     } catch (err) {
       onNotify(String(err));
@@ -118,7 +116,6 @@ export function WorkspaceFoldersSettingsCard({
     setBusy(true);
     try {
       const res = await workspaceClient.switchWorkspace({ path: primaryRoot });
-      setWorkspaceInfo(workspaceInfoFromSwitch(res));
       onNotify(`Switched workspace to ${folderBasename(res.current_root)}`);
     } catch (err) {
       onNotify(String(err));
@@ -228,7 +225,22 @@ export function WorkspaceFoldersSettingsCard({
         )}
       </div>
 
-      <MillerDirectoryModal
+      {addModalOpen && !DirectoryPicker && (
+        <form onSubmit={event => {
+          event.preventDefault();
+          void handleAddFolder([draft]);
+        }}>
+          <input className="text-input" aria-label={t('workspace.addFolder')}
+            value={draft} onChange={event => setDraft(event.target.value)} />
+          <button type="submit" className="btn" disabled={busy || !draft.trim()}>
+            {t('workspace.addFolder')}
+          </button>
+          <button type="button" className="btn" onClick={() => setAddModalOpen(false)}>
+            {t('common.cancel')}
+          </button>
+        </form>
+      )}
+      {DirectoryPicker && addModalOpen && <DirectoryPicker
         sdk={sdk}
         open={addModalOpen}
         mode="add-folder"
@@ -242,7 +254,7 @@ export function WorkspaceFoldersSettingsCard({
           onNotify(t('workspace.foldersCount', { count: info.folders.length }));
         }}
         onNotify={onNotify}
-      />
+      />}
     </section>
   );
 }

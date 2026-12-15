@@ -12,7 +12,8 @@
 - **执行与测试**　[执行适配器](../crates/plugins/src/execution/mod.rs)与 [UI 组装](../crates/plugins/src/ui/mod.rs)已分开。Rust 与 QuickJS 共享[工具和事件绑定](../crates/runtime/src/scoped_api/guest.rs)。[插件公共类型](../packages/plugin-contracts/src/index.ts)由 Rust 测试依赖 `ts-rs` 导出，[离线测试工具](../packages/plugin-testkit/src/index.ts)可直接运行 [TypeScript SDK](../packages/plugin-sdk/src/index.ts) 插件。
 - **Phase 3**　[UI SDK](../packages/plugin-ui-sdk/src/index.ts)、[通用组件](../packages/ui-primitives/src/)、[构建预设](../packages/plugin-bundler/src/index.mjs)与三个试点的 UI 已迁出宿主。通过[启动图](../crates/api/src/client_assets.rs)、[资源票据](../crates/api/src/client_tickets.rs)、[受限事件流](../crates/api/src/plugin_events.rs)和[会话投影](../crates/harness/src/runtime/plugin_projections.rs)接入 Web 与 Desktop。详见[前端与实时协议](#前端与实时协议)。
 - **Phase 4**　[开发者 CLI](plugin-cli.md) 支持五种模板和八个子命令。[制品与信任校验](../crates/plugins/src/agipkg/)覆盖打包、签名、安装、重启和重新挂载。[静态市场](plugin-market.md)支持本地包、Git Releases、OCI、npm 和 DSH v1 源。`make test-plugin-cli` 在仓库外构建模板，并用独立的真实宿主验证调试、签名、路由与升级失败恢复。安装仍按 Profile 生效，Cloud 仅接纳受信外部包，租户级开发豁免待安装范围可隔离后再开放。
-- **后续阶段**　其余内置插件和会话动态扩展按第 8 章推进。
+- **Phase 5 首批**　[多目录工作区](../plugins/agistack.dev-workspace/README.md)已迁移清单、目录注册表、七个目录管理接口、快照、交付物审阅与回退授权、公开契约，以及工作区切换器、设置、文件夹列表和前端状态。目录授权、终端和文件能力由宿主适配器提供。切换接口返回 `WorkspaceInfoDto`，重载接口返回 `WorkspaceReloadNotificationDto`，保留旧聚合响应类型供兼容使用。
+- **后续阶段**　工作区的文件、Git 工作树和终端处理仍在宿主。后续按第 8 章继续拆分，再迁移模型、工具、其余业务提供方和会话动态扩展。
 
 ### 当前补丁与管理接口
 
@@ -79,21 +80,22 @@ rows:
 - **实时通道**　普通用户订阅 `/api/v1/p/{plugin_id}/events/stream?topic=...` 需要 `<plugin_id>:read`。只发送同一租户中由该插件声明 `client_visible = true` 且具备发布权限的事件。会话事件另检查访问权。管理流仍要求 `host:events:inspect`。流式路由声明 `response_mode`，前端通过 `sdk.routes.stream(path, body, {signal})` 迭代和取消。
 - **投影**　全局挂载的插件凭 `projection:register:<id>` 注册投影。通过 `event:request:agent.command.plugin_event` 写入自有事件时，Agent Runtime 校验来源、调用主体写权限和既有会话归属，拒绝私有会话和正在写入的会话。投影只处理自有自定义事件及允许的生命周期标记。快照按 `<plugin_id>:<projection_id>` 存放在 `plugin_projections`，仍通过原 `projection` 帧发送。重连及 Fork 按对应日志重放。自动挂载会话级插件留在 Phase 5。
 
-### 试点验证
+### 试点与工作区验证
 
 从仓库根目录执行。`make ci` 覆盖格式检查、Clippy、类型检查、双目标构建、契约双轮生成、工作区测试、SDK、编译基准和 Web 产物预算。单独复验可使用以下命令。
 
 ```sh
 make check-plugins check-export-ts
 make wasm test-quickjs
-make test-plugin-clients
+make test-plugin-cli test-plugin-clients
+pnpm --filter @agistack/dev-workspace-ui test
 pnpm --filter @agistack/plugin-testkit test
 make bench
 cargo build --locked -p agistack-host
-node --test --test-concurrency=1 --test-name-pattern='T1-MICRO-07|T2-CORE-04|T2-CORE-07' tests/e2e/tiers/tier1_sec_micro.test.mjs tests/e2e/tiers/tier2_core_store.test.mjs
+node --test --test-concurrency=1 --test-name-pattern='T1-MICRO-0[78]|T2-CORE-04|T2-CORE-07' tests/e2e/tiers/tier1_sec_micro.test.mjs tests/e2e/tiers/tier2_core_store.test.mjs
 ```
 
-[客户端验收](../apps/web/scripts/plugin-browser.mjs)使用隔离的临时目录，运行生产 Web 构建、真实 Chrome 与 Electron。需要本机安装 Chrome（也可用 `CHROME_BIN` 指定路径）和 Electron 运行文件。`make test-plugin-clients` 单独运行这两个用例。`T3-COMB-08` 另需 Cargo，先验证 Cloud 对回环模型地址的拒绝，再对注入脚本模型的 Cloud HTTP 路由执行审批测试，最后验证桌面审批。
+[客户端验收](../apps/web/scripts/plugin-browser.mjs)使用隔离的临时目录，运行生产 Web 构建、真实 Chrome 与 Electron。需要本机安装 Chrome（也可用 `CHROME_BIN` 指定路径）和 Electron 运行文件。`make test-plugin-clients` 在 Cloud 和 Desktop 分别验证安装预检与发布者风险提示。Electron 还会在重启后读取原有目录，通过设置页移除附加目录，核对请求修订号和磁盘目录。`T3-COMB-08` 另需 Cargo，先验证 Cloud 对回环模型地址的拒绝，再对注入脚本模型的 Cloud HTTP 路由执行审批测试，最后验证桌面审批。
 
 [编译基准](../tests/bench/tests/plugin_engines.rs)在原生、Rust Guest、QuickJS 源码与热实例上分别调用同一工具和拦截器各 1,000 次，逐次验证结果。P95 包含事件总线、授权、参数转换和拦截链，不包含编译。报告的 VmRSS 是各轮测量结束时整个基准进程的驻留内存。在 macOS 上从 `ps` 读取 RSS，在 Linux 上读取 `/proc/self/status`。工具和拦截器分别要求热调用 P95 比源码入口至少降低 80%。
 

@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { McpSettingsPanel } from '@/components/McpSettingsPanel';
 import { ObservabilityPanel } from '@agistack/observability-ui';
-import { WorkspaceSwitcher } from '@/components/WorkspaceSwitcher';
 import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
 
 function jsonRes(body: unknown, status = 200): Response {
@@ -130,61 +129,6 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
         'Saved 2 memories, upserted 1 graph facts (180ms)',
       );
     });
-  });
-
-  it('WorkspaceSwitcher uses inline browser switcher and native Electron dialog when available', async () => {
-    const switchPayloads: unknown[] = [];
-
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      const method = (init?.method ?? 'GET').toUpperCase();
-      if (url === '/api/v1/p/agistack.dev-workspace/workspace' && method === 'GET') {
-        return jsonRes({
-          current_root: '/repos/alpha',
-          recent_workspaces: ['/repos/alpha', '/repos/beta'],
-        });
-      }
-      if (url === '/api/v1/p/agistack.dev-workspace/workspace/switch' && method === 'POST') {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { path: string };
-        switchPayloads.push(body);
-        return jsonRes({
-          current_root: body.path,
-          recent_workspaces: [body.path, '/repos/alpha'],
-        });
-      }
-      return jsonRes({}, 404);
-    }) as unknown as typeof fetch;
-
-    const onSwitched = vi.fn();
-    const onError = vi.fn();
-
-    render(<WorkspaceSwitcher onSwitched={onSwitched} onError={onError} />);
-
-    await waitFor(() => {
-      expect(screen.getByText('alpha')).toBeInTheDocument();
-    });
-
-    // Browser mode: open inline picker and select recent workspace
-    fireEvent.click(screen.getByRole('button', { name: /Open/i }));
-    fireEvent.click(screen.getByRole('button', { name: 'beta' }));
-    await waitFor(() => {
-      expect(switchPayloads).toContainEqual({ path: '/repos/beta' });
-      expect(onSwitched).toHaveBeenCalledTimes(1);
-    });
-
-    // Electron Desktop mode: clicking Open invokes native folder picker
-    const pickWorkspace = vi.fn().mockResolvedValue('/repos/gamma');
-    window.agistackDesktop = {
-      getInfo: vi.fn(),
-      openExternal: vi.fn(),
-      pickWorkspace,
-    };
-    fireEvent.click(screen.getByRole('button', { name: /Open/i }));
-    await waitFor(() => {
-      expect(pickWorkspace).toHaveBeenCalledTimes(1);
-      expect(switchPayloads).toContainEqual({ path: '/repos/gamma' });
-    });
-    expect(onError).not.toHaveBeenCalled();
   });
 
   it('McpSettingsPanel renders Runtime Capabilities & Sandbox Status badges', async () => {

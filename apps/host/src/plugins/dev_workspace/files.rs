@@ -10,7 +10,7 @@ fn select_root(
     let state = state
         .read()
         .map_err(|_| PluginHttpResponse::error(500, "workspace lock poisoned"))?;
-    if revision.is_some_and(|v| v != state.revision) {
+    if revision.is_some_and(|v| v != state.revision()) {
         return Err(PluginHttpResponse::error(409, "workspace revision changed"));
     }
     let roots = state.active_roots();

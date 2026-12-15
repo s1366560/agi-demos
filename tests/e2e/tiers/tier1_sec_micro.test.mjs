@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdir, realpath } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { createEphemeralDirs, randomSecret } from '../lib/env.mjs';
 import { computeSecretFingerprint, createWasmPluginPackage } from '../lib/fixtures.mjs';
@@ -525,4 +527,70 @@ test('T1-MICRO-07: A versioned two-row toggle preserves the observability pilot 
   const list = await after.json('GET', audit);
   assert.ok(Array.isArray(list) && list.length <= 1);
   assert.equal((await after.request('GET', status)).status, 200);
+});
+
+test('T1-MICRO-08: one multi-folder writer wins, reload and restart retain the authorized workspace', async t => {
+  const cleanup = registerCleanup(t);
+  const dirs = await createEphemeralDirs('agistack-folders-');
+  cleanup.add(() => dirs.cleanup());
+  const primary = await realpath(dirs.workspaceDir);
+  const first = path.join(primary, 'one');
+  const second = path.join(primary, 'two');
+  await Promise.all([mkdir(first), mkdir(second)]);
+  const opts = {
+    profile: 'desktop', workspaceDir: primary, dataDir: dirs.dataDir,
+    allowedWorkspaceRoots: [primary], ipcSecret: randomSecret(32),
+  };
+  const boot = async () => {
+    const host = await startHost(opts);
+    cleanup.add(() => host.stop({ keepDirs: true }));
+    return host;
+  };
+  const prefix = '/api/v1/p/agistack.dev-workspace/workspace';
+  const host = await boot();
+  const before = await host.json('GET', prefix);
+  assert.equal(before.current_root, primary);
+  const add = folder => host.request('POST', prefix + '/folders', {
+    json: { revision: before.revision, path: folder },
+  });
+  const forbidden = await add(dirs.dataDir);
+  assert.equal(forbidden.status, 403);
+  const writes = await Promise.all([add(first), add(second)]);
+  assert.deepEqual(writes.map(r => r.status).sort(), [200, 409]);
+  const won = writes.find(r => r.status === 200).json;
+  assert.equal(won.revision, before.revision + 1);
+  assert.equal(won.workspace_id, before.workspace_id);
+  assert.equal(won.folders.length, 2);
+  const next = await host.json('PUT', prefix + '/folders', {
+    json: { revision: won.revision, folders: [primary, second, first] },
+  });
+  assert.deepEqual(next.folders.map(f => f.path), [primary, second, first]);
+  const query = new URLSearchParams({ path: second, revision: next.revision });
+  const removed = await host.json('DELETE', prefix + '/folders?' + query);
+  assert.deepEqual(removed.folders.map(f => f.path), [primary, first]);
+  const reloaded = await host.json('POST', prefix + '/reload');
+  assert.equal(reloaded.root, primary);
+  assert.deepEqual(reloaded.roots, [primary, first]);
+  assert.ok(Number.isInteger(reloaded.notified));
+  const switched = await host.json('POST', prefix + '/switch', {
+    json: { revision: removed.revision, path: second },
+  });
+  assert.equal(switched.current_root, second);
+  await host.stop({ keepDirs: true });
+  const restarted = await boot();
+  const current = await restarted.json('GET', prefix);
+  assert.equal(current.current_root, second);
+  assert.equal(current.workspace_id, switched.workspace_id);
+  const original = current.workspaces.find(w => w.workspace_id === before.workspace_id);
+  assert.deepEqual(original.folders.map(f => f.path), [primary, first]);
+  const recent = new URLSearchParams({ path: primary, revision: current.revision });
+  const saved = await restarted.json('DELETE', prefix + '/recent?' + recent);
+  assert.ok(!saved.recent_workspaces.includes(primary));
+  assert.ok(!saved.workspaces.some(w => w.workspace_id === before.workspace_id));
+  assert.equal(saved.current_root, second);
+  assert.equal(await realpath(first), first, 'forgetting a workspace must keep the directory');
+  const stale = await restarted.request('POST', prefix + '/switch', {
+    json: { revision: before.revision, path: primary },
+  });
+  assert.equal(stale.status, 409);
 });

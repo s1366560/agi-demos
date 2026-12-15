@@ -23,6 +23,9 @@ importers:
       '@agistack/deliverables-ui':
         specifier: workspace:*
         version: link:../../plugins/agistack.deliverables/ui
+      '@agistack/dev-workspace-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.dev-workspace/ui
       '@agistack/observability-ui':
         specifier: workspace:*
         version: link:../../plugins/agistack.observability/ui
@@ -278,6 +281,58 @@ importers:
         version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
 
   plugins/agistack.dev-workspace/contracts: {}
+
+  plugins/agistack.dev-workspace/ui:
+    dependencies:
+      '@agistack/dev-workspace-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
+      zustand:
+        specifier: ^5.0.5
+        version: 5.1.0(@types/react@19.3.3)(react@19.3.1)
 
   plugins/agistack.observability/contracts: {}
 

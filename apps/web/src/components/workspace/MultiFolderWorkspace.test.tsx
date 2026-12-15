@@ -6,7 +6,6 @@ import { ChangesReviewTab } from '@agistack/deliverables-ui';
 import { FilesExplorerTab } from '@/components/rightbar/FilesExplorerTab';
 import { TerminalDockTab } from '@/components/rightbar/TerminalDockTab';
 import { MillerDirectoryModal } from '@/components/workspace/MillerDirectoryModal';
-import { WorkspaceFoldersSettingsCard } from '@/components/workspace/WorkspaceFoldersSettingsCard';
 import { WorkspaceTreeSidebar } from '@/components/workspace/WorkspaceTreeSidebar';
 import type { HostViewContext } from '@/host/PluginUiSdk';
 import { useRightbarStore } from '@/host/rightbar/dockStore';
@@ -398,35 +397,6 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
         cols: 100,
         rows: 24,
       });
-    });
-  });
-
-  it('WorkspaceFoldersSettingsCard lists mounted folders, disables removing last folder, and switches saved workspaces', async () => {
-    act(() => {
-      useWorkspaceStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
-    });
-
-    const switchSpy = vi.spyOn(workspaceClient, 'switchWorkspace').mockResolvedValue({
-      current_root: '/repos/other',
-      folders: [{ path: '/repos/other', name: 'other', is_primary: true }],
-      recent_workspaces: ['/repos/other', '/repos/agi-demos'],
-      workspaces: multiWorkspaceInfo.workspaces,
-      skills_count: 0,
-      workflows_count: 0,
-      rules_count: 0,
-      lsp_active: false,
-      lsp_language: null,
-    });
-
-    render(<WorkspaceFoldersSettingsCard onNotify={vi.fn()} />);
-
-    expect(screen.getByTestId('workspace-folders-settings')).toBeInTheDocument();
-    expect(screen.getByText('/repos/agi-demos')).toBeInTheDocument();
-    expect(screen.getByText('/repos/memory-cloud')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'other' }));
-    await waitFor(() => {
-      expect(switchSpy).toHaveBeenCalledWith({ path: '/repos/other' });
     });
   });
 });

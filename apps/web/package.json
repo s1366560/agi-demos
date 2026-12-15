@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@agistack/dev-workspace-ui": "workspace:*",
     "@agistack/deliverables-ui": "workspace:*",
     "@agistack/observability-ui": "workspace:*",
     "@agistack/plan-todo-ui": "workspace:*",

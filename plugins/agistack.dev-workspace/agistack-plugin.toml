@@ -1,0 +1,221 @@
+schema_version = "2.0"
+id = "agistack.dev-workspace"
+name = "Developer Workspace & Terminals"
+version = "0.2.0"
+description = "Multi-folder workspace switcher, file browser, Git worktrees, and live PTY terminals."
+category = "developer-tools"
+provides = ["capability:dev-workspace", "capability:terminals"]
+
+[runtime]
+kind = "native_module"
+
+[permissions]
+required = [
+  "event:handle:workspace.snapshot",
+  "event:publish:workspace.switched",
+  "event:publish:workspace.reload",
+  "route:register:/workspace*",
+  "event:request:agent.command.authorize",
+  "route:register:/files*",
+  "route:register:/fs/*",
+  "route:register:/worktrees*",
+  "route:register:/terminals*",
+  "storage:kv:self",
+  "ui:view",
+  "event:handle:workspace.changes",
+  "event:handle:workspace.revert"
+]
+
+[[permissions.declares]]
+id = "agistack.dev-workspace:read"
+description = "Inspect workspace files, directories, worktrees, and terminals"
+default_roles = ["owner", "admin", "member", "viewer"]
+
+[[permissions.declares]]
+id = "agistack.dev-workspace:write"
+description = "Switch workspace root, manage mounted folders, and Git worktrees"
+default_roles = ["owner", "admin", "member"]
+
+[[permissions.declares]]
+id = "agistack.dev-workspace:exec"
+description = "Spawn and interact with embedded PTY shell terminals"
+default_roles = ["owner", "admin", "member"]
+
+[events]
+metadata_only_topics = ["workspace.*"]
+
+[[events.handles]]
+topic = "workspace.snapshot"
+description = "Read the current authorized desktop mounts and revision"
+
+[[events.handles]]
+topic = "workspace.changes"
+description = "Inspect the currently authorized workspace"
+
+[[events.handles]]
+topic = "workspace.revert"
+description = "Revert a reviewed file in the active workspace"
+
+[[events.publishes]]
+topic = "workspace.switched"
+description = "Emitted when active workspace root or mounted folders change"
+
+[[events.publishes]]
+topic = "workspace.reload"
+description = "Emitted to trigger reload of workspace skills/rules/workflows"
+
+[[routes]]
+method = "GET"
+path = "/workspace"
+auth = "required"
+permission = "agistack.dev-workspace:read"
+description = "Inspect active workspace folders, primary root, and saved workspaces"
+
+[[routes]]
+method = "POST"
+path = "/workspace/switch"
+auth = "required"
+permission = "agistack.dev-workspace:write"
+description = "Switch active workspace root and optional multi-folder set"
+
+[[routes]]
+method = "POST"
+path = "/workspace/folders"
+auth = "required"
+permission = "agistack.dev-workspace:write"
+description = "Add a folder to the active or target workspace"
+
+[[routes]]
+method = "DELETE"
+path = "/workspace/folders"
+auth = "required"
+permission = "agistack.dev-workspace:write"
+description = "Remove a mounted folder from the active or target workspace"
+
+[[routes]]
+method = "PUT"
+path = "/workspace/folders"
+auth = "required"
+permission = "agistack.dev-workspace:write"
+description = "Reorder or replace folders in the active or target workspace"
+
+[[routes]]
+method = "DELETE"
+path = "/workspace/recent"
+auth = "required"
+permission = "agistack.dev-workspace:write"
+description = "Remove a workspace path from recent workspaces list (non-destructive)"
+
+[[routes]]
+method = "POST"
+path = "/workspace/reload"
+auth = "required"
+permission = "agistack.dev-workspace:write"
+description = "Broadcast workspace reload event across all mounted folders"
+
+[[routes]]
+method = "GET"
+path = "/files"
+auth = "required"
+permission = "agistack.dev-workspace:read"
+description = "List files across all mounted folders in the active workspace"
+
+[[routes]]
+method = "GET"
+path = "/files/content"
+auth = "required"
+permission = "agistack.dev-workspace:read"
+description = "Read bounded UTF-8 file content strictly inside any mounted workspace folder"
+
+[[routes]]
+method = "GET"
+path = "/fs/list"
+auth = "required"
+permission = "agistack.dev-workspace:read"
+description = "List directory entries and project metadata for Miller directory browser"
+
+[[routes]]
+method = "POST"
+path = "/fs/mkdir"
+auth = "required"
+permission = "agistack.dev-workspace:write"
+description = "Create a new subfolder inside an existing directory"
+
+[[routes]]
+method = "GET"
+path = "/worktrees"
+auth = "required"
+permission = "agistack.dev-workspace:read"
+description = "List Git worktrees"
+
+[[routes]]
+method = "POST"
+path = "/worktrees"
+auth = "required"
+permission = "agistack.dev-workspace:write"
+description = "Create a Git worktree"
+
+[[routes]]
+method = "DELETE"
+path = "/worktrees"
+auth = "required"
+permission = "agistack.dev-workspace:write"
+description = "Remove a Git worktree"
+
+[[routes]]
+method = "GET"
+path = "/terminals"
+auth = "required"
+permission = "agistack.dev-workspace:read"
+description = "List active PTY terminals"
+
+[[routes]]
+method = "POST"
+path = "/terminals"
+auth = "required"
+permission = "agistack.dev-workspace:exec"
+description = "Spawn a new PTY terminal"
+
+[[routes]]
+method = "DELETE"
+path = "/terminals/{id}"
+auth = "required"
+permission = "agistack.dev-workspace:exec"
+description = "Close a PTY terminal"
+
+[[routes]]
+method = "WS"
+path = "/terminals/{id}"
+auth = "required"
+permission = "agistack.dev-workspace:exec"
+description = "Stream interactive PTY terminal over WebSocket"
+
+[settings]
+category = "workspace"
+schema = { type = "object", properties = {} }
+
+[[ui.views]]
+id = "terminal"
+title = "Terminals"
+description = "Embedded PTY shells, Git worktrees, and workspace switcher"
+icon = "terminal"
+nav_group = "workspace"
+order = 30
+chrome = "standard"
+renderer = "client_module"
+
+[ui.settings_view]
+id = "workspace-folders"
+title = "Workspace folders"
+description = "Add, remove and reorder workspace folders."
+icon = "folder"
+nav_group = "settings"
+order = 30
+chrome = "standard"
+renderer = "client_module"
+
+[[ui.commands]]
+id = "open-terminal"
+title = "Open Terminal & Workspaces"
+keywords = ["terminal", "shell", "worktree", "workspace"]
+view_id = "agistack.dev-workspace:terminal"

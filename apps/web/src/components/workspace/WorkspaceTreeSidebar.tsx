@@ -19,7 +19,8 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { workspaceClient as standaloneClient } from '@/plugins/dev-workspace/workspaceClient';
 import { useWorkspaceRuntime } from '@/plugins/dev-workspace/WorkspaceProvider';
-import { WorkspaceFoldersTray } from '@/components/workspace/WorkspaceFoldersTray';
+import { WorkspaceFoldersTray } from '@agistack/dev-workspace-ui/folders';
+import { commitWorkspaceSelection } from '@agistack/dev-workspace-ui/runtime';
 import {
   defaultSessionWorkspaceRoot,
   folderBasename,
@@ -230,11 +231,8 @@ export function WorkspaceTreeSidebar({
       const picked = await window.agistackDesktop.pickWorkspaceFolders();
       if (picked.length > 0) {
         try {
-          const res = await workspaceClient.switchWorkspace({
-            path: picked[0],
-            folders: picked.length > 1 ? picked : undefined,
-          });
-          handleWorkspaceSwitched(res);
+          const selection = await commitWorkspaceSelection(workspaceClient, picked, { mode: 'workspace' });
+          if (selection?.switched) handleWorkspaceSwitched(selection.switched);
         } catch (err) {
           host.onNotify(String(err));
         }
@@ -265,17 +263,10 @@ export function WorkspaceTreeSidebar({
       const picked = await window.agistackDesktop.pickWorkspaceFolders();
       if (picked.length === 0) return;
       try {
-        let latest: WorkspaceInfoDto | null = null;
-        for (const folderPath of picked) {
-          latest = await workspaceClient.addWorkspaceFolder({
-            path: folderPath,
-            workspace_root: workspaceRoot,
-            make_primary: false,
-          });
-        }
-        if (latest) {
-          handleWorkspaceUpdated(latest);
-        }
+        const selection = await commitWorkspaceSelection(workspaceClient, picked, {
+          mode: 'add-folder', root: workspaceRoot, mounted: new Set(mountedFolders),
+        });
+        if (selection) handleWorkspaceUpdated(selection.info);
       } catch (err) {
         host.onNotify(String(err));
       }
@@ -615,7 +606,7 @@ export function WorkspaceTreeSidebar({
                   <div className="ws-group-items">
                     {hasMultiFolders && (
                       <WorkspaceFoldersTray
-                        workspaceKey={group.key}
+                        translate={t}
                         workspaceLabel={group.label}
                         folders={group.folders}
                         collapsed={trayCollapsed}

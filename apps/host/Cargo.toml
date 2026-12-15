@@ -14,7 +14,7 @@ path = "src/main.rs"
 agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", features = ["in-host"] }
 agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", features = ["in-host"] }
 agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/contracts" }
-agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend" }
+agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend", features = ["in-host"] }
 agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts" }
 agistack-agent-runtime-contracts = { path = "../../plugins/agistack.agent-runtime/contracts", features = ["in-host"] }
 agistack-bot-protocol = { path = "../../crates/bot-protocol" }

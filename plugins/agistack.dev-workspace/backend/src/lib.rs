@@ -1,4 +1,10 @@
-//! Scoped Git inspection and per-file revert for the workspace provider.
+//! Multi-folder workspace state, scoped Git inspection and per-file revert.
+mod registry;
+pub use registry::{validated_folders, WorkspaceFolderPort, WorkspaceRegistryState};
+#[cfg(feature = "in-host")]
+mod routes;
+#[cfg(feature = "in-host")]
+pub use routes::{checked_roots, WorkspaceRoutes};
 mod version;
 pub use agistack_dev_workspace_contracts::ReviewResponse;
 use agistack_dev_workspace_contracts::{RevertFileRequest, WorkspaceSnapshot};
@@ -303,4 +309,10 @@ fn truncate_diff(diff: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     format!("{}\n... (diff truncated)", &diff[..end])
+}
+
+/// The same native metadata drives both factory discovery and activation.
+#[cfg(feature = "in-host")]
+pub fn build_manifest() -> agistack_plugin_sdk::native::PluginManifestV2 {
+    agistack_plugin_sdk::plugin_manifest!()
 }

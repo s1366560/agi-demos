@@ -1,43 +1,34 @@
 import React, { useEffect, useState } from 'react';
 import { FolderOpen, Layers, RefreshCw } from 'lucide-react';
 
-import {
-  folderBasename,
-  getActiveWorkspaceFolders,
-  normalizeWorkspaceInfo,
-  workspaceInfoFromSwitch,
-} from '@/components/workspace/workspaceUtils';
-import { useWorkspaceRuntime } from '@/plugins/dev-workspace/WorkspaceProvider';
-import { workspaceClient as standaloneClient } from '@/plugins/dev-workspace/workspaceClient';
-
-import type { SwitchWorkspaceResponse } from '@/generated/SwitchWorkspaceResponse';
-import type { WorkspaceInfoDto } from '@/generated/WorkspaceInfoDto';
+import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import type { SwitchWorkspaceResponse } from '@agistack/dev-workspace-contracts/SwitchWorkspaceResponse';
+import { folderBasename, getActiveWorkspaceFolders } from './workspaceUtils';
+import { useWorkspaceSelection } from './WorkspaceProvider';
 
 interface WorkspaceSwitcherProps {
+  sdk: PluginUiSdk;
+  pickWorkspace?: () => Promise<string | null>;
   onSwitched: (res: SwitchWorkspaceResponse) => void;
   onError: (msg: string) => void;
 }
 
 export function WorkspaceSwitcher({
-  onSwitched,
-  onError,
+  sdk, pickWorkspace, onSwitched, onError,
 }: WorkspaceSwitcherProps): React.JSX.Element {
-  const workspace = useWorkspaceRuntime();
-  const workspaceClient = workspace?.client ?? standaloneClient;
-  const [info, setInfo] = useState<WorkspaceInfoDto | null>(null);
+  const { client: workspaceClient, store: useStore } = useWorkspaceSelection(sdk);
+  const info = useStore(state => state.workspaceInfo);
   const [open, setOpen] = useState(false);
   const [draftPath, setDraftPath] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    void workspaceClient.getWorkspaceInfo()
-      .then((res) => {
-        const norm = normalizeWorkspaceInfo(res);
-        setInfo(norm);
-        setDraftPath(norm.current_root);
-      })
-      .catch(() => null);
-  }, []);
+    if (info) {
+      setDraftPath(info.current_root);
+    } else {
+      void workspaceClient.getWorkspaceInfo().then(useStore.getState().setWorkspaceInfo).catch(() => {});
+    }
+  }, [info, useStore, workspaceClient]);
 
   const performSwitch = async (targetPath: string): Promise<void> => {
     const trimmed = targetPath.trim();
@@ -45,7 +36,6 @@ export function WorkspaceSwitcher({
     setBusy(true);
     try {
       const res = await workspaceClient.switchWorkspace({ path: trimmed });
-      setInfo(workspaceInfoFromSwitch(res));
       setDraftPath(res.current_root);
       setOpen(false);
       onSwitched(res);
@@ -57,8 +47,8 @@ export function WorkspaceSwitcher({
   };
 
   const handleOpenClick = async (): Promise<void> => {
-    if (window.agistackDesktop?.pickWorkspace) {
-      const picked = await window.agistackDesktop.pickWorkspace();
+    if (pickWorkspace) {
+      const picked = await pickWorkspace();
       if (picked) {
         await performSwitch(picked);
       }

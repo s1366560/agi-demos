@@ -1,12 +1,12 @@
 import React from 'react';
 import { ChevronRight, Folder, FolderOpen, Plus, Star, X } from 'lucide-react';
 
-import { useI18n } from '@/i18n/localeRuntime';
+import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
-import type { WorkspaceFolderDto } from '@/generated/WorkspaceFolderDto';
+import type { WorkspaceFolderDto } from '@agistack/dev-workspace-contracts/WorkspaceFolderDto';
 
 export interface WorkspaceFoldersTrayProps {
-  workspaceKey: string;
+  translate: PluginUiSdk['ui']['translate'];
   workspaceLabel: string;
   folders: WorkspaceFolderDto[];
   collapsed: boolean;
@@ -18,6 +18,7 @@ export interface WorkspaceFoldersTrayProps {
 }
 
 export function WorkspaceFoldersTray({
+  translate: t,
   workspaceLabel,
   folders,
   collapsed,
@@ -27,8 +28,6 @@ export function WorkspaceFoldersTray({
   onSetPrimary,
   onRemoveFolder,
 }: WorkspaceFoldersTrayProps): React.JSX.Element {
-  const { t } = useI18n();
-
   return (
     <div className="ws-folders-tray" data-testid={`ws-folders-tray-${workspaceLabel}`}>
       <div className="ws-folders-tray-head">

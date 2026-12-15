@@ -1,4 +1,11 @@
 //! Public contracts for agistack.dev-workspace.
+mod folders;
+
+pub use folders::{
+    AddWorkspaceFolderRequest, SwitchWorkspaceRequest, SwitchWorkspaceResponse,
+    UpdateWorkspaceFoldersRequest, WorkspaceFolderDto, WorkspaceInfoDto, WorkspaceProfileDto,
+    WorkspaceReloadNotificationDto, WorkspaceReloadResponse,
+};
 use serde::{Deserialize, Serialize};
 
 pub const DEV_WORKSPACE_PLUGIN_ID: &str = "agistack.dev-workspace";

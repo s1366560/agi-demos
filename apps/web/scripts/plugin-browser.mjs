@@ -1,6 +1,6 @@
 // Run against the production SPA and a fresh Cloud host. No persisted browser profile.
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -134,13 +134,21 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
   assert.ok(await preview.getByRole('button', { name: 'Install', exact: true }).isEnabled());
 });
 
-test('Electron renders the same external slot from a fresh Desktop profile with IPC injection', {timeout: 90000}, async t => {
+test('Electron restores workspace folders, checks install consent and renders the external slot through IPC', {timeout: 90000}, async t => {
   const dirs = await createEphemeralDirs('agistack-electron-');
   t.after(() => dirs.cleanup());
   const desktop = path.join(REPO_ROOT, 'apps/desktop');
   const pkg = await buildFixture(dirs.rootDir);
+  const secondary = path.join(await realpath(dirs.workspaceDir), 'secondary-project');
+  await mkdir(secondary);
+  const workspace = '/api/v1/p/agistack.dev-workspace/workspace';
   const seed = await startHost({ profile: 'desktop', dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir });
   try {
+    const current = await seed.json('GET', workspace);
+    const snapshot = await seed.json('POST', workspace + '/folders', {
+      json: { path: secondary, revision: current.revision },
+    });
+    assert.equal(snapshot.folders.length, 2);
     const task = await installLocalPluginAndWait(seed, pkg);
     assert.equal(task.status, 'done', task.error);
   } finally {
@@ -170,6 +178,24 @@ test('Electron renders the same external slot from a fresh Desktop profile with 
     await page.waitForFunction(() => getComputedStyle(document.querySelector('#browser-fixture')).letterSpacing === '3.125px');
     assert.ok(await page.evaluate(() => Boolean(window.agistackDesktop) && typeof window.require === 'undefined'));
     await inspectDevelopmentPackage(page, pkg, 'desktop');
+    await page.getByTestId('nav-host:settings').click();
+    await page.getByTestId('settings-cat-workspace').click();
+    const folders = page.getByTestId('workspace-folders-settings');
+    const remove = folders.getByRole('button', { name: /secondary-project$/ });
+    await remove.waitFor({ timeout: 10000 });
+    const changed = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === workspace + '/folders' && response.request().method() === 'DELETE';
+    }, { timeout: 10000 });
+    await remove.click();
+    const response = await changed;
+    assert.equal(response.status(), 200);
+    const url = new URL(response.url());
+    assert.equal(url.searchParams.get('path'), secondary);
+    assert.match(url.searchParams.get('revision') ?? '', /^\d+$/);
+    assert.equal((await response.json()).folders.length, 1);
+    await remove.waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(await realpath(secondary), secondary);
   } finally {
     await app.close();
   }
