@@ -60,7 +60,10 @@ export function DeliveryNotice({sid, input, routes, restore}: {
     {input.text && <button className="btn sm" disabled={busy}
       onClick={() => restore(input.text)}>{zh ? '复制到草稿' : 'Copy to draft'}</button>}
     <button className="btn sm" disabled={busy} onClick={() => {
-      void storage.forget(input.id); useSessionStore.getState().clearPendingInput(sid,input.id);
+      void storage.forget(input.id).then(saved => {
+        if (saved) useSessionStore.getState().clearPendingInput(sid,input.id);
+        else setMessage(zh ? '未能保存停止跟进状态，请重试。' : 'Could not save your choice. Try again.');
+      });
     }}>{zh ? '停止跟进' : 'Stop tracking'}</button>
   </section>;
 }

@@ -28,8 +28,8 @@ export interface AgentRuntimeActions {
     update: Partial<UpdateSessionMetaRequest>,
   ) => Promise<void>;
   readonly handleDeleteSession: (sessionId: string) => Promise<void>;
-  readonly handleSendMessage: (message: string, attachmentIds?: string[]) => Promise<void>;
-  readonly handleSteer: (message: string) => Promise<void>;
+  readonly handleSendMessage: (message: string, attachmentIds?: string[]) => Promise<boolean | void>;
+  readonly handleSteer: (message: string) => Promise<boolean | void>;
   readonly handleCancel: () => Promise<void>;
   readonly handleFork: () => Promise<void>;
   readonly handleResolveApproval: (
@@ -585,7 +585,7 @@ export function useAgentRuntimeController(
   );
 
   const handleSendMessage = useCallback(
-    async (message: string, attachmentIds: string[] = []): Promise<void> => {
+    async (message: string, attachmentIds: string[] = []): Promise<boolean> => {
       let sid = activeSessionId;
       if (!sid) {
         const created = await client.createSession();
@@ -602,7 +602,7 @@ export function useAgentRuntimeController(
           updateSessionTitle(sid, trimmed.slice(0, 80));
         }
       }
-      await send(sid, {id:crypto.randomUUID(),kind:'send',text:message,attachmentIds,preset:selectedPresetId});
+      return send(sid, {id:crypto.randomUUID(),kind:'send',text:message,attachmentIds,preset:selectedPresetId});
     },
     [
       activeSessionId,
@@ -617,9 +617,9 @@ export function useAgentRuntimeController(
   );
 
   const handleSteer = useCallback(
-    async (message: string): Promise<void> => {
-      if (!activeSessionId) return;
-      await send(activeSessionId, {id:crypto.randomUUID(),kind:'steer',text:message,
+    async (message: string): Promise<boolean> => {
+      if (!activeSessionId) return false;
+      return send(activeSessionId, {id:crypto.randomUUID(),kind:'steer',text:message,
         turn:useSessionStore.getState().snapshotsBySession[activeSessionId]?.current_turn});
     },
     [activeSessionId, send],
@@ -656,7 +656,10 @@ export function useAgentRuntimeController(
       const toolName = approval.tool_name;
       markApprovalResolving(sid, callId, toolName, decision, text);
       try {
-        await storage.remember({id,kind:'approval',turn});
+        if (!await storage.remember({id,kind:'approval',turn})) {
+          clearApprovalResolving(sid,callId);
+          return;
+        }
         if (useSessionStore.getState().resolvingApprovalsBySession[sid]?.[callId] === undefined) return;
         await client.resolveApproval(sid, callId, {
           decision, text: text ?? null, operation_id:id, expected_turn:turn, expected_approval_ms:approval.created_at_ms,

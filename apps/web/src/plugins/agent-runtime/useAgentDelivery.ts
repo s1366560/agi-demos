@@ -24,11 +24,23 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
   const owner = useContext(RecoveryOwner);
   const mounted = useRef(false);
   const syncing = useRef(new Set<string>());
-  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const timers = useRef(new Set<() => void>());
+  const watch = useCallback((sid: string, id: string, stop: () => void) => {
+    const dispose = () => {
+      remove();
+      timers.current.delete(dispose);
+      stop();
+    };
+    const remove = recoveryStore(owner,plugin,sid).onForget(other => {
+      if (id === other) dispose();
+    });
+    timers.current.add(dispose);
+    return dispose;
+  }, [owner]);
   useEffect(() => {
     mounted.current = true;
     const scheduled = timers.current;
-    return () => { mounted.current = false; scheduled.forEach(clearTimeout); scheduled.clear(); };
+    return () => { mounted.current = false; scheduled.forEach(stop => stop()); scheduled.clear(); };
   }, [owner]);
   const refresh = useCallback(async (sid: string) => {
     if (syncing.current.has(sid)) return;
@@ -56,7 +68,7 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     state().ingestWireFrame(frame);
   }, [owner, refresh]);
 
-  const check = useCallback(async (sid: string, op: LocalOperation) => {
+  const reconcile = useCallback(async (sid: string, op: LocalOperation, currentRun: () => boolean) => {
     const storage = recoveryStore(owner, plugin, sid);
     const echoed = () => state().eventsBySession[sid]?.some(e => e.payload.type === 'user_message'
       && e.payload.data.message_id === 'op-' + op.id);
@@ -66,12 +78,12 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
       receipt = await sdk.routes.fetch<OperationReceipt>(
         '/operations/' + encodeURIComponent(op.id) + '?session_id=' + encodeURIComponent(sid));
     } catch { /* A failed lookup cannot prove non-delivery. */ }
-    if (!mounted.current || state().activeSessionId !== sid) return;
+    if (!currentRun()) return;
     if (echoed()) return storage.forget(op.id);
     if (receipt && receipt.operation_id === op.id && receipt.session_id === sid &&
         ['accepted','running','completed','cancelled','failed','awaiting_user'].includes(receipt.status)) {
       await refresh(sid);
-      if (!mounted.current) return;
+      if (!currentRun()) return;
       if (echoed() || (['cancel','approval'].includes(op.kind) &&
           ['failed','cancelled','completed'].includes(receipt.status))) {
         state().clearPendingInput(sid, op.id);
@@ -90,6 +102,19 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     }
   }, [owner, refresh, sdk]);
 
+  const check = useCallback(async (sid: string, op: LocalOperation) => {
+    let stopped = false;
+    const dispose = watch(sid, op.id, () => { stopped = true; });
+    const currentRun = () => !stopped && mounted.current && state().activeSessionId === sid;
+    try {
+      // An earlier entry in the reconnect batch may have been awaiting I/O
+      // while this one was stopped. Never revive it from the stale batch.
+      const saved = await recoveryStore(owner,plugin,sid).load();
+      if (currentRun() && saved.operations.some(item => item.id === op.id))
+        await reconcile(sid,op,currentRun);
+    } finally { dispose(); }
+  }, [owner,watch,reconcile]);
+
   useEffect(() => {
     if (!active || !online) return;
     let cancelled = false;
@@ -105,21 +130,22 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
   const send = useCallback(async (sid: string, op: LocalOperation) => {
     const storage = recoveryStore(owner, plugin, sid);
     const ws = socket.current;
-    await storage.remember(op, true);
-    if (!mounted.current || !ws || socket.current !== ws) return;
+    if (!await storage.remember(op, true)) return false;
+    if (!mounted.current) return true;
     if (op.kind !== 'cancel') state().addPendingInput(sid, {
       id:op.id, operationId:op.id, text:op.text ?? '', placement:op.kind === 'steer' ? 'steering' : 'turn',
       attachmentIds:op.attachmentIds ?? [],createdAtMs:Date.now(),
     });
     const base = {session_id:sid, operation_id:op.id};
-    const sent = ws.send(op.kind === 'cancel' ? { ...base,type:'cancel',expected_turn:op.turn }
+    const sent = ws && socket.current === ws && ws.send(op.kind === 'cancel' ? { ...base,type:'cancel',expected_turn:op.turn }
       : op.kind === 'steer' ? {...base,type:'steer',message:op.text ?? '',expected_turn:op.turn}
       : {...base,type:'send_message',message:op.text ?? '',preset_id:op.preset ?? null,attachment_ids:op.attachmentIds ?? []});
     const timer = setTimeout(() => {
-      timers.current.delete(timer);
+      clear();
       if (mounted.current && state().activeSessionId === sid) void check(sid,op);
     },sent ? 10000 : 0);
-    timers.current.add(timer);
-  }, [owner, socket, check]);
+    const clear = watch(sid,op.id,() => clearTimeout(timer));
+    return true;
+  }, [owner, socket, check, watch]);
   return {send, ingest, owner};
 }

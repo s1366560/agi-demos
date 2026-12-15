@@ -6,7 +6,7 @@ import type { BotMessage } from '@/generated/BotMessage';
 import type { BotClient } from './client';
 
 export type Draft = { text: string; reply?: string; nonce?: string; remember?: string };
-type Pending = { message: BotMessage; status: 'sending' | 'delivered' | 'checking' | 'unknown' | 'absent' };
+type Pending = { message: BotMessage; reselect?: boolean; status: 'saving' | 'unsaved' | 'sending' | 'delivered' | 'checking' | 'unknown' | 'absent' };
 
 // An operation keeps its exact payload until a durable receipt or authoritative
 // echo is seen. Reading a missing receipt never automatically issues a POST.
@@ -18,6 +18,11 @@ export function useOutbox(client: BotClient, conversation: string, events?: BotE
   const { operation, refresh } = client;
   const sending = useRef(new Set<string>());
   const lastSubmitted = useRef<Draft | undefined>(undefined);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const known = useRef(new Set<string>());
 
   function setDraft(change: Partial<Draft>) {
@@ -29,7 +34,7 @@ export function useOutbox(client: BotClient, conversation: string, events?: BotE
 
   const settle = useCallback((message: BotMessage, status: Pending['status']) => {
     const id = message.message_id;
-    setPending(list => list.map(item => item.message.message_id === id ? { message, status } : item));
+    setPending(list => list.map(item => item.message.message_id === id ? { ...item, status } : item));
     if (status === 'delivered') {
       void store.forget(id);
       setDrafts(prev => prev[conversation]?.nonce === id ? { ...prev, [conversation]: { text: '' } } : prev);
@@ -61,12 +66,12 @@ export function useOutbox(client: BotClient, conversation: string, events?: BotE
       if (!active) return;
       if (text) setDrafts(prev => prev[conversation] ? prev : { ...prev, [conversation]: { text } });
       for (const op of operations) {
-        if (op.kind !== 'message' || !op.text || sending.current.has(op.id)) continue;
+        if ((op.kind !== 'message' && op.kind !== 'workspace_message') || !op.text || sending.current.has(op.id)) continue;
         if (known.current.has(op.id)) { void store.forget(op.id); continue; }
         const message: BotMessage = {
           message_id: op.id, conversation_id: conversation, text: op.text, reply_to: op.reply, mentions: op.mentions,
         };
-        setPending(prev => prev.some(x => x.message.message_id === op.id) ? prev : [...prev, { message, status: 'checking' }]);
+        setPending(prev => prev.some(x => x.message.message_id === op.id) ? prev : [...prev, { message, reselect: op.kind === 'workspace_message', status: 'checking' }]);
         void check(message);
       }
     });
@@ -98,12 +103,24 @@ export function useOutbox(client: BotClient, conversation: string, events?: BotE
     const { message_id: id } = message;
     if (sending.current.has(id) || known.current.has(id)) return;
     sending.current.add(id);
-    const persisted = store.remember({
-      id, text: message.text, reply: message.reply_to, kind: 'message', mentions: message.mentions,
+    // Render an optimistic row immediately. Only the durable transaction
+    // unlocks transport. A later draft never belongs to this operation.
+    if (clear) setDrafts(prev => prev[conversation] === draft
+      ? { ...prev, [conversation]: { text: '', nonce: id } } : prev);
+    setPending(list => [...list.filter(item => item.message.message_id !== id), { message, status: 'saving' }]);
+    const persisted = await store.remember({
+      id, text: message.text, reply: message.reply_to, kind: message.workspace_once ? 'workspace_message' : 'message', mentions: message.mentions,
     }, clear);
-    if (clear) setDrafts(prev => ({ ...prev, [conversation]: { text: '', nonce: id } }));
-    setPending(list => [...list.filter(item => item.message.message_id !== id), { message, status: 'sending' }]);
-    await persisted;
+    if (!persisted) {
+      sending.current.delete(id);
+      if (lastSubmitted.current === draft) lastSubmitted.current = undefined;
+      if (clear) setDrafts(prev => prev[conversation]?.nonce === id
+        ? { ...prev, [conversation]: { text: message.text, reply: message.reply_to, nonce: id } } : prev);
+      settle(message, 'unsaved');
+      return;
+    }
+    if (!alive.current) return;
+    settle(message, 'sending');
     try {
       const receipt = await client.send(message);
       if (receipt.message_id !== id || !receipt.task_id) throw new Error('Invalid message receipt');
@@ -116,25 +133,32 @@ export function useOutbox(client: BotClient, conversation: string, events?: BotE
     }
   }
 
-  function send(mentions: string[]) {
-    if (!draft.text.trim() || draft === lastSubmitted.current) return;
-    const original = pending.find(item => item.message.message_id === draft.nonce);
-    if (original && original.status !== 'absent') return;
+  const original = pending.find(item => item.message.message_id === draft.nonce);
+  const requiresWorkspace = !!original?.reselect;
+  function send(mentions: string[], workspaceOnce?: string) {
+    if (!draft.text.trim() || draft === lastSubmitted.current || (requiresWorkspace && !workspaceOnce)) return;
+    if (original && original.status !== 'absent' && original.status !== 'unsaved') return;
     // Suppress two submissions before React commits the cleared composer.
     // A new draft, even with identical text, has its own operation ID.
     lastSubmitted.current = draft;
-    void submit(original?.message ?? {
+    void submit(original ? (requiresWorkspace ? {...original.message, workspace_once: workspaceOnce} : original.message) : {
       message_id: crypto.randomUUID(), conversation_id: conversation, text: draft.text.trim(),
-      reply_to: draft.reply, mentions, remember: draft.remember,
+      reply_to: draft.reply, mentions, remember: draft.remember, workspace_once: workspaceOnce,
     }, true);
   }
 
   const delivered = new Set(events?.map(e => e.message_id));
   return {
-    draft, setDraft, send, discard,
-    retry: (item: Pending) => item.status === 'absent'
-      ? void submit(item.message, item.message.message_id === draft.nonce)
-      : void check(item.message),
+    draft, setDraft, send, discard, requiresWorkspace,
+    retry(item: Pending) {
+      if (item.status !== 'absent' && item.status !== 'unsaved') return void check(item.message);
+      if (!item.reselect) return void submit(item.message, item.message.message_id === draft.nonce);
+      // The pending record already owns this text. Persisting it again as an
+      // ordinary draft would lose the selection requirement on the next reload.
+      setDrafts(prev => prev[conversation]?.text || prev[conversation]?.reply ? prev : {
+        ...prev, [conversation]: {text: item.message.text, nonce: item.message.message_id},
+      });
+    },
     items: pending.filter(item => item.message.conversation_id === conversation && !delivered.has(item.message.message_id)),
   };
 }

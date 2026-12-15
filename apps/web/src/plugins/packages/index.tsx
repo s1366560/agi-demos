@@ -92,8 +92,8 @@ function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React.JSX.El
   return (
     <LazyChatWorkbench
       sdk={sdk}
-      onSend={(msg, attachments) => void agentRuntime.handleSendMessage(msg, attachments)}
-      onSteer={(msg) => void agentRuntime.handleSteer(msg)}
+      onSend={agentRuntime.handleSendMessage}
+      onSteer={agentRuntime.handleSteer}
       onCancel={() => void agentRuntime.handleCancel()}
       onFork={() => void agentRuntime.handleFork()}
       onResolveApproval={(callId, decision, text) =>

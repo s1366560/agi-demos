@@ -15,7 +15,8 @@ export const RecoveryOwner = createContext('');
 export interface LocalRecovery { draft: string; operations: LocalOperation[] }
 const empty = (): LocalRecovery => ({ draft: '', operations: [] });
 type Update = { draft: string } | { put: LocalOperation; clearMatchingDraft: boolean } | { remove: string };
-const volatile = new Map<string, LocalRecovery>();
+const drafts = new Map<string, string>();
+const observers = new Map<string, Set<(id: string) => void>>();
 const pending = new Map<string, Promise<unknown>>();
 let database: Promise<IDBDatabase> | undefined;
 
@@ -67,28 +68,52 @@ async function transact(key: string, change?: Update): Promise<LocalRecovery> {
 
 export function recoveryStore(owner: string, plugin: string, session: string) {
   const key = JSON.stringify([owner, plugin, session]);
-  function apply(change?: Update): Promise<LocalRecovery> {
-    if (!owner || !session) return Promise.resolve(empty());
-    const task = (pending.get(key) ?? Promise.resolve()).then(async () => {
-      if (!volatile.has(key)) {
-        try { return await transact(key, change); }
-        catch {
-          window.dispatchEvent(new Event('agistack:draft-unavailable'));
-        }
+  async function apply(change?: Update) {
+    const receipt = !!change && 'put' in change;
+    const failed = () => {
+      if (owner && session && change && 'draft' in change) drafts.set(key, change.draft);
+      if (receipt || (owner && session)) {
+        window.dispatchEvent(new CustomEvent('agistack:draft-unavailable', {detail: {receipt}}));
       }
-      const next = update(volatile.get(key) ?? empty(), change);
-      volatile.set(key, next);
-      return next;
+      return {saved: false, data: {draft: drafts.get(key) ?? '', operations: [] as LocalOperation[]}};
+    };
+    if (!owner || !session) return failed();
+    const task = (pending.get(key) ?? Promise.resolve()).then(async () => {
+      try {
+        // Never manufacture or queue a submission receipt in volatile storage.
+        // Retry the real store on every interaction, including after an IPC failure.
+        const data = await transact(key, change);
+        if (change && 'put' in change && !data.operations.some(op => op.id === change.put.id)) return failed();
+        if (change && ('draft' in change || ('put' in change && change.clearMatchingDraft &&
+            drafts.get(key)?.trim() === change.put.text?.trim()))) drafts.delete(key);
+        return {saved:true, data: drafts.has(key) ? {...data, draft:drafts.get(key)!} : data};
+      } catch {
+        database = undefined;
+        return failed();
+      }
     });
     pending.set(key, task);
-    void task.finally(() => { if (pending.get(key) === task) pending.delete(key); });
-    return task;
+    try { return await task; }
+    finally { if (pending.get(key) === task) pending.delete(key); }
   }
   return {
-    load: () => apply(),
+    load: async () => (await apply()).data,
     saveDraft: async (draft: string) => { await apply({draft}); },
-    remember: async (put: LocalOperation, clearMatchingDraft = false) => { await apply({put,clearMatchingDraft}); },
-    forget: async (remove: string) => { await apply({remove}); },
+    remember: async (put: LocalOperation, clearMatchingDraft = false) =>
+      (await apply({put,clearMatchingDraft})).saved,
+    onForget: (callback: (id: string) => void) => {
+      const listeners = observers.get(key) ?? new Set();
+      observers.set(key,listeners);
+      listeners.add(callback);
+      return () => {
+        listeners.delete(callback);
+        if (!listeners.size) observers.delete(key);
+      };
+    },
+    forget: async (remove: string) => {
+      observers.get(key)?.forEach(listener => listener(remove));
+      return (await apply({remove})).saved;
+    },
   };
 }
 export function useRecoveryStore(plugin: string, session: string) {

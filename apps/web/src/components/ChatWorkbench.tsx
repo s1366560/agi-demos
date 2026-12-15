@@ -45,8 +45,8 @@ import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 export interface ChatWorkbenchProps {
   sdk?: PluginUiSdk;
-  onSend: (message: string, attachmentIds?: string[]) => void;
-  onSteer: (message: string) => void;
+  onSend: (message: string, attachmentIds?: string[]) => void | Promise<boolean | void>;
+  onSteer: (message: string) => void | Promise<boolean | void>;
   onCancel: () => void;
   onFork: () => void;
   onResolveApproval?: (callId: string, decision: string, text?: string) => void | Promise<void>;
@@ -387,24 +387,33 @@ export function ChatWorkbench({
     }
   };
 
-  const submit = (): void => {
+  const sending = useRef(false);
+  const submit = async () => {
+    if (sending.current) return;
     const trimmed = draft.trim();
     if (!trimmed && stagedAttachments.length === 0) return;
     if (trimmed.startsWith('/') && executeSlashCommand(trimmed.toLowerCase())) {
       if (activeSessionId) draftsBySessionRef.current.delete(activeSessionId);
       return;
     }
-    if (isTurnActivelyRunning && trimmed && stagedAttachments.length === 0) {
-      onSteer(trimmed);
-    } else if (stagedAttachments.length > 0) {
-      onSend(
-        trimmed,
-        stagedAttachments.map((a) => a.id),
-      );
-      setStagedAttachments([]);
-    } else {
-      onSend(trimmed);
+    const version = draftVersion.current;
+    sending.current = true;
+    try {
+      const result = isTurnActivelyRunning && trimmed && !stagedAttachments.length
+        ? onSteer(trimmed)
+        : stagedAttachments.length ? onSend(trimmed, stagedAttachments.map(a => a.id)) : onSend(trimmed);
+      if (result && await result === false) return;
+    } catch {
+      setUploadErr(locale === 'zh-CN' ? '发送失败，已保留输入。' : 'Send failed. Your draft is preserved.');
+      return;
+    } finally { sending.current = false; }
+    if (prevSessionIdRef.current !== activeSessionId) {
+      if (activeSessionId && draftsBySessionRef.current.get(activeSessionId) === draft)
+        draftsBySessionRef.current.delete(activeSessionId);
+      return;
     }
+    if (stagedAttachments.length) setStagedAttachments(prev => prev.filter(a => !stagedAttachments.includes(a)));
+    if (draftVersion.current !== version) return;
     // Persist the pending payload and consume its matching draft in one transaction.
     draftVersion.current++;
     setDraftValue('');
