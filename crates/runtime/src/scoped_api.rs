@@ -466,6 +466,18 @@ impl ScopedHostApi {
         port.exec(principal, &self.plugin_id, request).await
     }
 
+    pub async fn sandbox_image_available(
+        &self,
+        principal: &PrincipalContext,
+        image: &str,
+    ) -> RuntimeResult<bool> {
+        self.require_capability(&principal.tenant_id, "sandbox:exec")?;
+        let Some(port) = self.kernel.sandbox_port() else {
+            return Ok(false);
+        };
+        port.docker_image_available(image).await
+    }
+
     pub async fn sandbox_availability(
         &self,
         principal: &PrincipalContext,

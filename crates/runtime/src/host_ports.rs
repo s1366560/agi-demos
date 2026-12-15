@@ -126,6 +126,11 @@ pub struct SandboxAvailability {
 /// Host-owned execution confinement port (OS bwrap/Landlock/Seatbelt or Docker).
 #[async_trait]
 pub trait ScopedSandboxPort: Send + Sync {
+    /// Readiness only. Never pull an image or start a container for discovery.
+    async fn docker_image_available(&self, _image: &str) -> RuntimeResult<bool> {
+        Ok(false)
+    }
+
     /// Only endpoints provisioned for this plugin and this authenticated subject.
     async fn endpoints(
         &self,

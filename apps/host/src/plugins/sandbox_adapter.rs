@@ -222,6 +222,21 @@ impl ScopedSandboxPort for HostScopedSandboxAdapter {
         })
     }
 
+    async fn docker_image_available(&self, image: &str) -> RuntimeResult<bool> {
+        let image = match image.trim() {
+            "" => &self.config.default_docker_image,
+            image => image,
+        };
+        let ready = async {
+            let runtime = DockerContainerRuntime::connect().await?;
+            runtime.has_image(image).await
+        };
+        Ok(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), ready).await,
+            Ok(Ok(true))
+        ))
+    }
+
     async fn availability(&self) -> RuntimeResult<SandboxAvailability> {
         let docker_available = DockerContainerRuntime::connect().await.is_ok();
         Ok(SandboxAvailability {
