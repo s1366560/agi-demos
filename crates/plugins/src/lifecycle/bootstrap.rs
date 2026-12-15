@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::fiber_bridge::InstalledPackageState;
 use crate::manager::PluginManager;
-use crate::manifest::{load_package_manifest, verify_package_entries, CompatibilityState};
+use crate::manifest::{verify_package_entries, CompatibilityState};
 use crate::market::read_package_readme;
 
 /// Startup options controlling how [`PluginManager`] activates discovered plugins.
@@ -232,7 +232,7 @@ impl PluginManager {
                 .collect()
         };
         for dir in dirs {
-            let manifest = match load_package_manifest(&dir) {
+            let (manifest, package_binding) = match self.read_installed(&dir) {
                 Ok(m) => m,
                 Err(err) => {
                     self.logs.record(
@@ -293,6 +293,7 @@ impl PluginManager {
                 }
             };
             let pkg_state = InstalledPackageState {
+                package_binding,
                 client_assets,
                 dir,
                 manifest: manifest.clone(),

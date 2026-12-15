@@ -1,0 +1,209 @@
+use super::{build, dev, init};
+use agistack_runtime::PluginManifestV2;
+use std::fs;
+use tempfile::tempdir;
+
+#[test]
+fn five_templates_have_valid_source_manifests_and_refuse_overwrites() {
+    let workspace = tempdir().unwrap();
+    for (template, kind) in [
+        ("rust-wasm", "wasm_module"),
+        ("ts-fullstack", "wasm_js"),
+        ("ui-only", "declarative"),
+        ("mcp-bundle", "mcp"),
+        ("declarative", "declarative"),
+    ] {
+        let root = workspace.path().join(format!("acme.{template}"));
+        init(&root, template).unwrap();
+        let manifest = root.join("agistack-plugin.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        let source: PluginManifestV2 = toml::from_str(&text).unwrap();
+        source.validate().unwrap();
+        assert_eq!(source.runtime.kind.as_str(), kind);
+        assert_eq!(source.id, format!("acme.{template}"));
+        assert_eq!(source.schema_version, "2.1");
+        assert!(init(&root, "declarative").is_err());
+        assert_eq!(fs::read_to_string(manifest).unwrap(), text);
+    }
+    let absent = workspace.path().join("invalid");
+    assert!(init(&absent, "unknown").is_err());
+    assert!(!absent.exists());
+}
+
+#[test]
+fn declarative_and_mcp_stage_only_publishable_files() {
+    for template in ["declarative", "mcp-bundle"] {
+        let workspace = tempdir().unwrap();
+        let root = workspace.path().join("acme.example");
+        init(&root, template).unwrap();
+        fs::write(root.join(".env"), "IGNORED=yes").unwrap();
+        let stage = tempdir().unwrap();
+        let manifest = build(&root, stage.path(), true).unwrap();
+        assert!(stage.path().join("locale/en.json").is_file());
+        assert!(!stage.path().join(".env").exists());
+        assert!(!stage.path().join("agistack-plugin.toml").exists());
+        let package = workspace.path().join("build.agipkg");
+        agistack_plugins::agipkg::pack(stage.path(), &package).unwrap();
+        let checked = agistack_plugins::agipkg::verify(&fs::read(package).unwrap(), None).unwrap();
+        assert_eq!(checked.manifest, manifest);
+        agistack_plugins::verify_package_entries(stage.path(), &manifest).unwrap();
+    }
+}
+
+#[test]
+fn rejects_unknown_fields_broad_permissions_and_incomplete_locales() {
+    let workspace = tempdir().unwrap();
+    let root = workspace.path().join("acme.demo");
+    init(&root, "declarative").unwrap();
+    let manifest = root.join("agistack-plugin.toml");
+    let source = fs::read_to_string(&manifest).unwrap();
+    for bad in [
+        format!("unknown_field = true\n{source}"),
+        source.replace("required = [", "required = [\"*\", "),
+    ] {
+        fs::write(&manifest, bad).unwrap();
+        assert!(build(&root, tempdir().unwrap().path(), true).is_err());
+    }
+    fs::write(manifest, source).unwrap();
+    fs::write(root.join("locale/zh-CN.json"), "{}").unwrap();
+    assert!(build(&root, tempdir().unwrap().path(), true).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_symlinked_assets_and_manifests() {
+    use std::os::unix::fs::symlink;
+    let workspace = tempdir().unwrap();
+    let root = workspace.path().join("acme.demo");
+    init(&root, "declarative").unwrap();
+    let linked = root.join("docs/linked.md");
+    symlink(root.join("agistack-plugin.toml"), &linked).unwrap();
+    assert!(build(&root, tempdir().unwrap().path(), true).is_err());
+    fs::remove_file(linked).unwrap();
+    let original = workspace.path().join("original.toml");
+    fs::rename(root.join("agistack-plugin.toml"), &original).unwrap();
+    symlink(original, root.join("agistack-plugin.toml")).unwrap();
+    assert!(build(&root, tempdir().unwrap().path(), true).is_err());
+}
+
+#[tokio::test]
+async fn dev_is_loopback_only_before_any_build_or_network() {
+    let root = tempdir().unwrap();
+    for host in [
+        "https://example.org",
+        "http://user@localhost",
+        "http://127.0.0.1/private",
+    ] {
+        let error = dev(root.path(), host, true, true).await.unwrap_err();
+        assert!(error.contains("loopback"), "{error}");
+    }
+}
+
+#[test]
+#[ignore = "requires Node, the installed TS SDK and wasm32-unknown-unknown"]
+fn independent_sdk_examples_build_real_repeatable_artifacts() {
+    for (template, path) in [
+        ("ui-only", "ui/client.mjs"),
+        ("ts-fullstack", "backend/entry.mjs"),
+        ("rust-wasm", "backend/plugin.wasm"),
+    ] {
+        let workspace = tempdir().unwrap();
+        let root = workspace.path().join("acme.demo");
+        init(&root, template).unwrap();
+        let a = tempdir().unwrap();
+        let b = tempdir().unwrap();
+        build(&root, a.path(), true).unwrap();
+        build(&root, b.path(), true).unwrap();
+        let artifact = fs::read(a.path().join(path)).unwrap();
+        assert_eq!(artifact, fs::read(b.path().join(path)).unwrap());
+        if template == "rust-wasm" {
+            assert!(artifact.starts_with(b"\0asm"));
+        } else {
+            let entry = fs::read_to_string(a.path().join("ui/client.mjs")).unwrap();
+            assert!(entry.contains("@agistack/plugin-ui-sdk"));
+            let map = fs::read_to_string(a.path().join("ui/client.mjs.map")).unwrap();
+            assert!(map.contains("agistack-plugin://acme.demo@0.1.0/"));
+            assert!(!map.contains(root.to_str().unwrap()));
+            assert_eq!(
+                map,
+                fs::read_to_string(b.path().join("ui/client.mjs.map")).unwrap()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn dev_deploys_verified_package_and_waits_for_completion() {
+    use agistack_api::contracts_plugins::{PluginInstallRequestDto, PluginTaskDto};
+    use axum::{
+        routing::{get, post},
+        Json, Router,
+    };
+    use tokio::net::TcpListener;
+
+    fn view(status: &str) -> Json<PluginTaskDto> {
+        Json(PluginTaskDto {
+            id: "task-42".into(),
+            kind: "install".into(),
+            plugin_id: "acme.example".into(),
+            spec: String::new(),
+            status: status.to_owned(),
+            progress: 0,
+            stage: String::new(),
+            lines: vec![],
+            error: None,
+            needs_restart: false,
+            needs_reload: false,
+            created_at_ms: 0,
+            started_at_ms: None,
+            finished_at_ms: None,
+        })
+    }
+
+    let send = std::sync::Arc::new(std::sync::OnceLock::new());
+    let recv = send.clone();
+    let app = Router::new()
+        .route("/api/v1/plugins/inspect", post(|Json(req): Json<agistack_api::contracts_plugins::PluginInspectRequest>| async move {
+            let artifact = fs::read(req.spec).unwrap();
+            let verified = agistack_plugins::agipkg::verify(&artifact, None).unwrap();
+            Json(serde_json::json!({
+                "id": verified.manifest.id, "version": verified.manifest.version,
+                "name": "Example", "description": "", "category": "extensions",
+                "package_sha256": "a".repeat(64), "trusted": false, "requires_publisher_trust": true,
+                "kind": "declarative", "platforms": [], "provides": [], "dependencies": [],
+                "permissions_required": [], "declared_permissions": [], "declared_tools": [],
+                "declared_routes": [], "declared_ui_views": [], "declared_ui_slots": [],
+                "has_skills": false, "has_workflows": false, "has_rules": false, "has_ui_assets": false,
+                "entries_valid": true, "installed": false,
+                "compatibility": {"state":"compatible","host_api_version":"0.2.0","current_platform":"linux"}
+            }))
+        }))
+        .route(
+            "/api/v1/plugins/install",
+            post(move |Json(req): Json<PluginInstallRequestDto>| async move {
+                assert!(req.accept_risk && req.risk_reason.is_some());
+                assert!(!req.allow_incompatible);
+                send.set((req.spec, req.expected_sha256.unwrap())).unwrap();
+                view("pending")
+            }),
+        )
+        .route(
+            "/api/v1/plugins/tasks/task-42",
+            get(move || async move {
+                let (path, digest) = recv.get().unwrap();
+                let artifact = fs::read(path).unwrap();
+                assert_eq!(digest, &"a".repeat(64));
+                let verified = agistack_plugins::agipkg::verify(&artifact, None).unwrap();
+                assert_eq!(verified.manifest.id, "acme.example");
+                view("done")
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let workspace = tempdir().unwrap();
+    let root = workspace.path().join("acme.example");
+    init(&root, "declarative").unwrap();
+    dev(&root, &origin, true, true).await.unwrap();
+    server.abort();
+}

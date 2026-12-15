@@ -6,19 +6,32 @@
   "type": "object",
   "required": ["schema_version", "id", "name", "version", "runtime"],
   "additionalProperties": false,
+  "dependentRequired": { "artifact_hashes": ["sdk_api_version"], "sdk_api_version": ["artifact_hashes"] },
   "if": { "properties": { "schema_version": { "const": "2.0" } } },
   "then": {
     "properties": {
+      "sdk_api_version": false,
+      "artifact_hashes": false,
       "multi_instance": { "const": false },
       "runtime": {
         "properties": {
           "kind": { "not": { "const": "wasm_module" } },
+          "bytecode_entry": { "type": "null" },
           "limits": { "properties": { "max_memory_bytes": { "type": "null" } } }
         }
       }
     }
   },
   "properties": {
+    "sdk_api_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+].+)?$"
+    },
+    "artifact_hashes": {
+      "type": "object",
+      "propertyNames": { "not": { "enum": ["agistack-plugin.json", "SIGNATURE.ed25519", "CHECKSUMS.sha256"] } },
+      "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+    },
     "multi_instance": { "type": "boolean", "default": false },
     "schema_version": {
       "type": "string",
@@ -82,6 +95,10 @@
     "runtime": {
       "type": "object",
       "required": ["kind"],
+      "allOf": [{
+        "if": { "required": ["bytecode_entry"], "properties": { "bytecode_entry": { "type": "string" } } },
+        "then": { "required": ["entry"], "properties": { "kind": { "const": "wasm_js" }, "entry": { "type": "string", "minLength": 1 } } }
+      }],
       "if": { "properties": { "kind": { "const": "wasm_module" } } },
       "then": {
         "required": ["entry"],
@@ -93,6 +110,10 @@
           "type": "string",
           "enum": ["native_module", "wasm_js", "wasm_module", "mcp", "declarative"],
           "description": "Execution packaging format. All runtime kinds share identical zero-privilege security boundaries."
+        },
+        "bytecode_entry": {
+          "type": ["string", "null"],
+          "pattern": "^(?!.*\\.\\.)(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.qjsc$"
         },
         "entry": {
           "type": ["string", "null"],

@@ -68,6 +68,9 @@ Services started: PostgreSQL 16, Redis 7, MinIO (`pgsty/minio`), and `agistack-h
 See the [plugin workspace](plugins/README.md) for package discovery, dependency
 boundaries, and DTO generation. The [architecture design](docs/plugin-architecture-design.md)
 describes the staged migration from the native and Web registries.
+The [developer CLI guide](docs/plugin-cli.md) walks through all five project
+templates, reproducible builds, signing and local installation. Use the
+[market guide](docs/plugin-market.md) to generate a static package index.
 
 ## Verification Commands
 
@@ -75,6 +78,7 @@ describes the staged migration from the native and Web registries.
 make lint        # rustfmt --check + strict clippy -D warnings + TS typecheck
 make wasm        # Build core, runtime, ABI and the guest, then run it in Node and Wasmtime
 make test-quickjs # Build and install the TypeScript SDK example in a temporary profile
+make test-plugin-cli # Build, sign and install out-of-tree sample plugins
 make test-plugin-clients # Exercise the built SPA with real Chrome and Electron
 make test        # Full Rust workspace tests (auto-exports ts-rs contracts) + Web Vitest
 make bench       # Real compiled 200-turn replay, projection fold, zero-copy fork, and RSS budgets

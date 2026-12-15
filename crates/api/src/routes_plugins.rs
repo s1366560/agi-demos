@@ -172,12 +172,13 @@ async fn inspect_plugin(
 async fn install_plugin(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
-    Json(req): Json<PluginInstallRequestDto>,
+    Json(mut req): Json<PluginInstallRequestDto>,
 ) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let expected_sha256 = req.expected_sha256.take();
     let task = state
         .plugin_manager
-        .enqueue_install(req.into())
+        .enqueue_install_at_digest(req.into(), expected_sha256)
         .map_err(bad_request)?;
     Ok(Json(task.into()))
 }

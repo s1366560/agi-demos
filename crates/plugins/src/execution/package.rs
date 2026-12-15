@@ -15,6 +15,7 @@ pub(crate) struct PackageZeroPrivilegePlugin {
     pub(crate) package_dir: PathBuf,
     pub(crate) manifest: PluginManifestV2,
     pub(crate) ptc: Arc<dyn WasmJsExecutorPort>,
+    pub(crate) signed_js: Option<Vec<u8>>,
     pub(crate) compiled: Option<Arc<dyn ZeroPrivilegePlugin>>,
 }
 
@@ -39,16 +40,18 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
         if self.manifest.runtime.kind == PluginRuntimeKind::WasmJs {
             let mut manifest = self.manifest.clone();
             manifest.id = plugin_id.clone();
-            let wasm = WasmPluginToolHost::from_manifest(
-                &manifest,
+            let wasm = WasmPluginToolHost::from_runtime_spec_source(
+                &manifest.id,
                 &self.package_dir,
+                &manifest.runtime,
                 Arc::clone(&self.ptc),
                 host.settings_cell(),
             )
-            .map_err(RuntimeError::Other)?;
+            .map_err(RuntimeError::Other)?
+            .with_verified_code(self.signed_js.as_deref())?;
             // Fail while the package transaction can still restore the old
             // implementation, before registering any handlers or host access.
-            wasm.preflight(&manifest).await?;
+            wasm.preflight(&manifest, self.signed_js.as_deref()).await?;
             let wasm = Arc::new(wasm.with_host(host.clone()));
 
             let disposable = Arc::clone(&wasm);

@@ -27,6 +27,7 @@ import {
   findToolResults,
   getEventData,
   installLocalPluginAndWait,
+  installSignedPluginAndWait,
   provisionTenantActors,
   readProfilePatchYaml,
   registerCleanup,
@@ -136,8 +137,11 @@ test('T3-COMB-02: Plugin secret persistence + [REDACTED] echo + host restart + C
     tenantName: 'Comb02 Org',
   });
 
-  const task = await installLocalPluginAndWait(host, pkg.dir, { auth: adminAuth });
-  assert.equal(task.status, 'done');
+  const rejected = await installLocalPluginAndWait(host, pkg.dir, { auth: adminAuth, acceptRisk: true });
+  assert.equal(rejected.status, 'failed');
+  assert.match(rejected.error, /untrusted publisher/i);
+  const task = await installSignedPluginAndWait(host, pkg.dir, { auth: adminAuth });
+  assert.equal(task.status, 'done', task.error);
 
   const viewerPut = await host.request('PUT', `/api/v1/plugins/${pkg.id}/config`, {
     auth: actors.viewer.auth,
@@ -650,6 +654,9 @@ test('T3-COMB-11: Dynamic router scrubs Authorization, IPC secret, API key, and 
   // Desktop IPC check.
   const desktop = await startHost({ profile: 'desktop' });
   cleanup.add(() => desktop.stop());
+  const denied = await installLocalPluginAndWait(desktop, pkg.dir, { acceptRisk: false });
+  assert.equal(denied.status, 'failed');
+  assert.match(denied.error, /untrusted publisher/i);
   assert.equal((await installLocalPluginAndWait(desktop, pkg.dir)).status, 'done');
 
   const deskNonce = `desk-${randomSecret(8)}`;
@@ -670,7 +677,8 @@ test('T3-COMB-11: Dynamic router scrubs Authorization, IPC secret, API key, and 
 
   // Cloud auth + RBAC + Bearer JWT/Cookie scrubbing check.
   const { host: cloud, adminAuth } = await startCloudWithSuperadmin(t);
-  assert.equal((await installLocalPluginAndWait(cloud, pkg.dir, { auth: adminAuth })).status, 'done');
+  const signed = await installSignedPluginAndWait(cloud, pkg.dir, { auth: adminAuth });
+  assert.equal(signed.status, 'done', signed.error);
   const actors = await provisionTenantActors(cloud, adminAuth, {
     tenantId: 'comb11-org',
     tenantName: 'Comb11 Org',

@@ -1,6 +1,7 @@
 //! `agistack-plugins`: Zero-Privilege Host Plugin Lifecycle, Schema v2, Market Hub,
 //! QuickJS-NG WASM runtime, UI assembly metadata, FIFO TaskQueue, and Diagnostics.
 
+pub mod agipkg;
 pub mod archive;
 pub mod builtin_catalog;
 pub mod compat;
@@ -16,6 +17,8 @@ mod manager_ops;
 pub mod manifest;
 pub mod market;
 pub mod market_download;
+mod market_index;
+pub use market_index::generate_market_index;
 pub mod market_parsers;
 pub mod task_queue;
 pub mod tools;

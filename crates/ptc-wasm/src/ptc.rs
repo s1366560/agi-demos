@@ -98,6 +98,10 @@ struct GuestEvalEnvelope {
 pub struct WasmtimePtcRuntime;
 
 impl WasmtimePtcRuntime {
+    pub fn compile_plugin_bytecode(source: &str, driver: &str) -> Result<Vec<u8>, String> {
+        warm::cache::compile_artifact(source, driver).map_err(|e| e.to_string())
+    }
+
     pub fn new() -> Self {
         Self
     }
@@ -538,7 +542,19 @@ impl agistack_runtime::WasmJsExecutorPort for WasmtimePtcRuntime {
     ) -> agistack_runtime::RuntimeResult<
         Option<Arc<dyn agistack_runtime::host_ports::PreparedJsPlugin>>,
     > {
-        warm::prepare(source, wrapped_source, quota, cache_dir).map(Some)
+        warm::prepare(source, wrapped_source, quota, cache_dir, None).map(Some)
+    }
+
+    fn prepare_signed_js_plugin(
+        &self,
+        source: &str,
+        wrapped_source: &str,
+        quota: &agistack_runtime::JsExecQuota,
+        verified: &[u8],
+    ) -> agistack_runtime::RuntimeResult<
+        Option<Arc<dyn agistack_runtime::host_ports::PreparedJsPlugin>>,
+    > {
+        warm::prepare(source, wrapped_source, quota, None, Some(verified)).map(Some)
     }
 
     fn validate_js_syntax(&self, source: &str) -> agistack_runtime::RuntimeResult<()> {

@@ -162,6 +162,10 @@ pub struct PluginInspectRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct PluginInspectDto {
+    pub package_sha256: Option<String>,
+    pub signer_key_id: Option<String>,
+    pub trusted: bool,
+    pub requires_publisher_trust: bool,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -196,6 +200,10 @@ pub struct PluginInspectDto {
 impl From<PluginInspectResult> for PluginInspectDto {
     fn from(r: PluginInspectResult) -> Self {
         Self {
+            package_sha256: r.package_sha256,
+            signer_key_id: r.signer_key_id,
+            trusted: r.trusted,
+            requires_publisher_trust: r.requires_publisher_trust,
             id: r.id,
             name: r.name,
             version: r.version,
@@ -349,6 +357,9 @@ impl From<PluginConfigUpdateResult> for PluginConfigUpdateResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct PluginInstallRequestDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expected_sha256: Option<String>,
     pub spec: String,
     #[serde(default)]
     pub allow_incompatible: bool,
@@ -459,6 +470,12 @@ impl TryFrom<MarketIndexConfigDto> for MarketIndexConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct MarketVersionDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub signer_key_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sha256: Option<String>,
     pub version: String,
     pub engine_range: Option<String>,
     pub published_at: Option<String>,
@@ -468,6 +485,8 @@ pub struct MarketVersionDto {
 impl From<MarketVersionEntry> for MarketVersionDto {
     fn from(v: MarketVersionEntry) -> Self {
         Self {
+            signer_key_id: v.signer_key_id,
+            sha256: v.sha256,
             version: v.version,
             engine_range: v.engine_range,
             published_at: v.published_at,
@@ -479,6 +498,9 @@ impl From<MarketVersionEntry> for MarketVersionDto {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../apps/web/src/generated/")]
 pub struct MarketPluginSummaryDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, Record<string, unknown>>")]
+    pub locales: Option<std::collections::BTreeMap<String, serde_json::Value>>,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -509,6 +531,7 @@ pub struct MarketPluginSummaryDto {
 impl From<MarketPluginSummary> for MarketPluginSummaryDto {
     fn from(s: MarketPluginSummary) -> Self {
         Self {
+            locales: (!s.locales.is_empty()).then_some(s.locales),
             id: s.id,
             name: s.name,
             version: s.version,

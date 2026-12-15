@@ -8,7 +8,7 @@ use agistack_runtime::{is_valid_plugin_id, PluginManifestV2, PluginRuntimeKind};
 use chrono::Utc;
 use serde_json::json;
 
-use crate::archive::extract_archive_safe;
+use crate::agipkg;
 use crate::builtin_catalog::{find_curated_plugin, materialize_curated_plugin};
 use crate::diagnostics::{compute_dir_sha256, copy_dir_safe};
 use crate::fiber_bridge::{InstalledPackageState, PluginInstallRequest};
@@ -24,6 +24,14 @@ impl PluginManager {
         self: &Arc<Self>,
         req: PluginInstallRequest,
     ) -> Result<PluginTaskSnapshot, String> {
+        self.enqueue_install_at_digest(req, None)
+    }
+
+    pub fn enqueue_install_at_digest(
+        self: &Arc<Self>,
+        req: PluginInstallRequest,
+        expected_sha256: Option<String>,
+    ) -> Result<PluginTaskSnapshot, String> {
         let spec = req.spec.trim().to_string();
         if spec.is_empty() {
             return Err("install spec must not be empty".into());
@@ -36,7 +44,18 @@ impl PluginManager {
             PluginTaskKind::Install,
             target_label,
             spec,
-            move |ctx| async move { mgr.execute_install_task(ctx, req, &spec_for_task).await },
+            move |ctx| async move {
+                mgr.execute_install_task(
+                    ctx,
+                    req,
+                    &spec_for_task,
+                    agipkg::InstallBinding {
+                        expected_sha256: expected_sha256.as_deref(),
+                        update_id: None,
+                    },
+                )
+                .await
+            },
         )
     }
 
@@ -72,9 +91,20 @@ impl PluginManager {
         };
         self.tasks.enqueue(
             PluginTaskKind::Update,
-            pid,
+            pid.clone(),
             spec.clone(),
-            move |ctx| async move { mgr.execute_install_task(ctx, req, &spec).await },
+            move |ctx| async move {
+                mgr.execute_install_task(
+                    ctx,
+                    req,
+                    &spec,
+                    agipkg::InstallBinding {
+                        expected_sha256: None,
+                        update_id: Some(&pid),
+                    },
+                )
+                .await
+            },
         )
     }
 
@@ -155,6 +185,7 @@ impl PluginManager {
         ctx: TaskContext,
         req: PluginInstallRequest,
         spec: &str,
+        binding: agipkg::InstallBinding<'_>,
     ) -> Result<TaskCompletion, String> {
         ctx.report(
             10,
@@ -170,10 +201,11 @@ impl PluginManager {
         let _ = std::fs::remove_dir_all(&staging_dir);
         let mut staging_guard = TempDirCleanup::new(staging_dir.clone());
 
+        let mut download = None;
         let source_label = if let Some(local_src) = resolve_local_source(spec)? {
             match local_src {
                 LocalPluginSource::Directory(local_path) => {
-                    copy_dir_safe(&local_path, &staging_dir)?;
+                    agipkg::copy_source(&local_path, &staging_dir)?;
                     format!("local:{}", local_path.display())
                 }
                 LocalPluginSource::Archive(archive_path) => {
@@ -190,7 +222,11 @@ impl PluginManager {
                     let extract_target = staging_dir.clone();
                     tokio::task::spawn_blocking(move || {
                         let archive_bytes = read_local_archive_bounded(&path_for_read)?;
-                        extract_archive_safe(&archive_bytes, &extract_target)
+                        agipkg::extract(
+                            &archive_bytes,
+                            &extract_target,
+                            agipkg::is_package(&path_for_read.to_string_lossy()),
+                        )
                     })
                     .await
                     .map_err(|e| format!("local archive extraction task failed: {e}"))??;
@@ -204,7 +240,7 @@ impl PluginManager {
             ctx.report(
                 18,
                 "downloading",
-                Some(format!("Downloading remote archive '{}'", remote.url)),
+                Some("Downloading remote plugin archive".into()),
             );
             ctx.check_cancelled()?;
             let archive_bytes =
@@ -215,12 +251,15 @@ impl PluginManager {
                 Some("Extracting verified plugin archive".into()),
             );
             let extract_target = staging_dir.clone();
+            let portable = remote.requires_portable_package();
             tokio::task::spawn_blocking(move || {
-                extract_archive_safe(&archive_bytes, &extract_target)
+                agipkg::extract(&archive_bytes, &extract_target, portable)
             })
             .await
             .map_err(|e| format!("archive extraction task failed: {e}"))??;
-            remote.source_label
+            let label = remote.source_label.clone();
+            download = Some(remote);
+            label
         } else {
             return Err(format!(
                 "unable to resolve plugin spec '{spec}': pass an official catalog ID, market package, remote archive URL, or local directory/archive path"
@@ -228,7 +267,14 @@ impl PluginManager {
         };
 
         let result = self
-            .finalize_staged_install(&ctx, &staging_dir, &source_label, &req)
+            .finalize_staged_install(
+                &ctx,
+                &staging_dir,
+                &source_label,
+                &req,
+                download.as_ref(),
+                binding,
+            )
             .await;
         staging_guard.cleanup_now();
         result
@@ -240,6 +286,8 @@ impl PluginManager {
         staging_dir: &Path,
         source_label: &str,
         req: &PluginInstallRequest,
+        download: Option<&crate::ResolvedRemotePackage>,
+        binding: agipkg::InstallBinding<'_>,
     ) -> Result<TaskCompletion, String> {
         ctx.check_cancelled()?;
         ctx.report(
@@ -248,7 +296,27 @@ impl PluginManager {
             Some("Validating Schema v2 manifest & declared package entries".into()),
         );
 
-        let manifest = load_package_manifest(staging_dir)?;
+        let curated = download.is_none() && source_label == "market:agistack-official";
+        let (manifest, trust) = self.authorize_install(
+            staging_dir,
+            download,
+            curated,
+            req.accept_risk,
+            binding.update_id,
+        )?;
+        if trust.risk_accepted && req.allow_incompatible && binding.expected_sha256.is_none() {
+            return Err("publisher risk requires a separate package preview".into());
+        }
+        let package_binding = (self.requires_publisher_trust(&trust, download)
+            || binding.expected_sha256.is_some())
+        .then(|| trust.binding(staging_dir))
+        .transpose()?;
+        if binding
+            .expected_sha256
+            .is_some_and(|expected| package_binding.as_deref() != Some(expected))
+        {
+            return Err("package or publisher trust changed since inspection".into());
+        }
         if !is_valid_plugin_id(&manifest.id) {
             return Err(format!("invalid plugin id '{}'", manifest.id));
         }
@@ -262,6 +330,7 @@ impl PluginManager {
             Some("Evaluating SemVer & platform compatibility".into()),
         );
         let serial = self.lock_profile().await?;
+        self.prevent_downgrade(&manifest.id, &trust)?;
         let mut tx = self.begin_patch(None)?;
         if tx
             .next
@@ -344,7 +413,11 @@ impl PluginManager {
                         )),
                     );
                     copy_dir_safe(staging_dir, &target_dir)?;
+                    if compute_dir_sha256(&target_dir)? != sha256 {
+                        return Err("staged package changed during installation".into());
+                    }
                     let candidate = InstalledPackageState {
+                        package_binding,
                         client_assets,
                         dir: target_dir.clone(),
                         manifest: manifest.clone(),
@@ -368,7 +441,37 @@ impl PluginManager {
                         .cloned()
                         .collect();
                     change.remount(&dependents).await?;
-                    self.publish_patch(tx)?;
+                    let mut ledger = self
+                        .ledger
+                        .write()
+                        .map_err(|_| "package ledger unavailable")?;
+                    let mut next = ledger.clone();
+                    let now = Utc::now().timestamp_millis();
+                    let installed_at_ms = next
+                        .packages
+                        .get(&manifest.id)
+                        .map(|r| r.installed_at_ms)
+                        .unwrap_or(now);
+                    next.packages.insert(
+                        manifest.id.clone(),
+                        InstalledVersionRecord {
+                            plugin_id: manifest.id.clone(),
+                            version: manifest.version.clone(),
+                            source: source_label.to_owned(),
+                            installed_at_ms,
+                            updated_at_ms: now,
+                            sha256,
+                            package_trust: Some(trust),
+                        },
+                    );
+                    if let Err(error) = self.publish_patch_with(tx, || next.save(&self.ledger_path))
+                    {
+                        if error == crate::config::commit::RECOVERY_PENDING {
+                            ledger.save(&self.ledger_path)?;
+                        }
+                        return Err(error);
+                    }
+                    *ledger = next;
                     Ok::<_, String>(candidate)
                 }
                 .await;
@@ -400,27 +503,6 @@ impl PluginManager {
                 if let Ok(mut guard) = self.packages.write() {
                     guard.insert(manifest.id.clone(), pkg_state);
                 }
-                if let Ok(mut ledger) = self.ledger.write() {
-                    let now = Utc::now().timestamp_millis();
-                    let installed_at_ms = ledger
-                        .packages
-                        .get(&manifest.id)
-                        .map(|r| r.installed_at_ms)
-                        .unwrap_or(now);
-                    ledger.packages.insert(
-                        manifest.id.clone(),
-                        InstalledVersionRecord {
-                            plugin_id: manifest.id.clone(),
-                            version: manifest.version.clone(),
-                            source: source_label.to_string(),
-                            installed_at_ms,
-                            updated_at_ms: now,
-                            sha256,
-                        },
-                    );
-                    let _ = ledger.save(&self.ledger_path);
-                }
-
                 let needs_restart = manifest.assets.patch_file.is_some();
                 if needs_restart {
                     self.record_pending_restart(
@@ -576,7 +658,10 @@ fn is_supported_local_archive_name(path: &Path) -> bool {
         return false;
     };
     let lower = name.to_ascii_lowercase();
-    lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".zip")
+    lower.ends_with(".agipkg")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".zip")
 }
 
 pub(crate) fn resolve_local_source(spec: &str) -> Result<Option<LocalPluginSource>, String> {
@@ -604,70 +689,13 @@ pub(crate) fn resolve_local_source(spec: &str) -> Result<Option<LocalPluginSourc
     Ok(None)
 }
 
-/// TOCTOU-safe, symlink-rejecting, 16 MiB bounded local archive reader.
+/// Reject symlinks, limit legacy archives to 16 MiB and portable packages to 64 MiB.
 pub(crate) fn read_local_archive_bounded(path: &Path) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
-
-    let lmeta = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("stat local archive '{}': {e}", path.display()))?;
-    if lmeta.file_type().is_symlink() {
-        return Err(format!(
-            "refusing to read symlink local archive '{}'",
-            path.display()
-        ));
+    if agipkg::is_package(&path.to_string_lossy()) {
+        agipkg::read_archive(path)
+    } else {
+        agipkg::read_file(path, MAX_LOCAL_ARCHIVE_BYTES)
     }
-    if !lmeta.is_file() {
-        return Err(format!(
-            "local archive '{}' is not a regular file",
-            path.display()
-        ));
-    }
-    if lmeta.len() > MAX_LOCAL_ARCHIVE_BYTES {
-        return Err(format!(
-            "local archive '{}' exceeds maximum size ({MAX_LOCAL_ARCHIVE_BYTES} bytes)",
-            path.display()
-        ));
-    }
-
-    let file = std::fs::File::open(path)
-        .map_err(|e| format!("open local archive '{}': {e}", path.display()))?;
-    let fmeta = file
-        .metadata()
-        .map_err(|e| format!("fstat local archive '{}': {e}", path.display()))?;
-    if !fmeta.is_file() {
-        return Err(format!(
-            "local archive '{}' is not a regular file",
-            path.display()
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if lmeta.dev() != fmeta.dev() || lmeta.ino() != fmeta.ino() {
-            return Err(format!(
-                "local archive '{}' changed concurrently during open",
-                path.display()
-            ));
-        }
-    }
-    if fmeta.len() > MAX_LOCAL_ARCHIVE_BYTES {
-        return Err(format!(
-            "local archive '{}' exceeds maximum size ({MAX_LOCAL_ARCHIVE_BYTES} bytes)",
-            path.display()
-        ));
-    }
-
-    let mut bytes = Vec::with_capacity(fmeta.len().min(MAX_LOCAL_ARCHIVE_BYTES) as usize);
-    file.take(MAX_LOCAL_ARCHIVE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("read local archive '{}': {e}", path.display()))?;
-    if bytes.len() as u64 > MAX_LOCAL_ARCHIVE_BYTES {
-        return Err(format!(
-            "local archive '{}' exceeded maximum size ({MAX_LOCAL_ARCHIVE_BYTES} bytes)",
-            path.display()
-        ));
-    }
-    Ok(bytes)
 }
 
 fn guess_plugin_id_from_spec(spec: &str) -> String {
@@ -684,7 +712,7 @@ fn guess_plugin_id_from_spec(spec: &str) -> String {
             LocalPluginSource::Archive(p) => {
                 if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
                     let lower = name.to_ascii_lowercase();
-                    let stripped = if lower.ends_with(".tar.gz") {
+                    let stripped = if lower.ends_with(".tar.gz") || lower.ends_with(".agipkg") {
                         &name[..name.len() - 7]
                     } else if lower.ends_with(".tgz") || lower.ends_with(".zip") {
                         &name[..name.len() - 4]

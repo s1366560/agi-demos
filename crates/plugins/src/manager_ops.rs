@@ -7,7 +7,7 @@ use agistack_runtime::{FiberState, PluginManifestV2};
 use chrono::Utc;
 use serde_json::json;
 
-use crate::archive::extract_archive_safe;
+use crate::agipkg;
 use crate::builtin_catalog::find_curated_plugin;
 use crate::diagnostics::{check_dir_writable, IndexHealthCheck, PluginDiagnosticsReport};
 use crate::fiber_bridge::PluginInspectResult;
@@ -17,8 +17,8 @@ use crate::lifecycle::install::{
 use crate::log_store::{PluginLogEntry, PluginLogQuery};
 use crate::manager::PluginManager;
 use crate::manifest::{
-    current_host_platform, load_package_manifest, parse_manifest_value, verify_package_entries,
-    CompatibilityExemption, AGISTACK_PLUGIN_API_VERSION,
+    current_host_platform, parse_manifest_value, CompatibilityExemption,
+    AGISTACK_PLUGIN_API_VERSION,
 };
 use crate::market::{
     read_package_readme, MarketIndexConfig, MarketIndexKind, MarketSearchQuery,
@@ -34,17 +34,7 @@ impl PluginManager {
 
         // 1. Check installed disk package by ID.
         if let Some(pkg) = self.disk_package_for(trimmed) {
-            let mut entry_check = verify_package_entries(&pkg.dir, &pkg.manifest);
-            if entry_check.is_ok() {
-                entry_check = self.validate_package_runtime(&pkg.dir, &pkg.manifest).await;
-            }
-            return Ok(self.inspect_from_manifest(
-                &pkg.manifest,
-                pkg.readme,
-                entry_check,
-                true,
-                Some(pkg.manifest.version.clone()),
-            ));
+            return self.inspect_directory(&pkg.dir, Some(&pkg), None).await;
         }
 
         // 2. Check packaged native_module factory by ID.
@@ -69,20 +59,7 @@ impl PluginManager {
         if let Some(local_src) = resolve_local_source(trimmed)? {
             match local_src {
                 LocalPluginSource::Directory(local_path) => {
-                    let manifest = load_package_manifest(&local_path)?;
-                    let mut entry_check = verify_package_entries(&local_path, &manifest);
-                    if entry_check.is_ok() {
-                        entry_check = self.validate_package_runtime(&local_path, &manifest).await;
-                    }
-                    let readme = read_package_readme(&local_path);
-                    let inst_v = self.manifest_for(&manifest.id).map(|m| m.version);
-                    return Ok(self.inspect_from_manifest(
-                        &manifest,
-                        readme,
-                        entry_check,
-                        inst_v.is_some(),
-                        inst_v,
-                    ));
+                    return self.inspect_directory(&local_path, None, None).await;
                 }
                 LocalPluginSource::Archive(archive_path) => {
                     let inspect_dir = self
@@ -94,24 +71,15 @@ impl PluginManager {
                     let target_for_extract = inspect_dir.clone();
                     tokio::task::spawn_blocking(move || {
                         let bytes = read_local_archive_bounded(&path_for_read)?;
-                        extract_archive_safe(&bytes, &target_for_extract)
+                        agipkg::extract(
+                            &bytes,
+                            &target_for_extract,
+                            agipkg::is_package(&path_for_read.to_string_lossy()),
+                        )
                     })
                     .await
                     .map_err(|e| format!("local archive inspect task failed: {e}"))??;
-                    let manifest = load_package_manifest(&inspect_dir)?;
-                    let mut entry_check = verify_package_entries(&inspect_dir, &manifest);
-                    if entry_check.is_ok() {
-                        entry_check = self.validate_package_runtime(&inspect_dir, &manifest).await;
-                    }
-                    let readme = read_package_readme(&inspect_dir);
-                    let inst_v = self.manifest_for(&manifest.id).map(|m| m.version);
-                    return Ok(self.inspect_from_manifest(
-                        &manifest,
-                        readme,
-                        entry_check,
-                        inst_v.is_some(),
-                        inst_v,
-                    ));
+                    return self.inspect_directory(&inspect_dir, None, None).await;
                 }
             }
         }
@@ -129,7 +97,50 @@ impl PluginManager {
             ));
         }
 
-        Err(format!("plugin or package path '{spec}' not found"))
+        if let Some(remote) = self.market.resolve_remote_download(trimmed).await? {
+            let bytes =
+                crate::download_remote_archive(&remote.url, remote.expected_sha256.as_deref())
+                    .await?;
+            let dir = self
+                .profile_dir
+                .join("staging")
+                .join(format!("inspect-{}", uuid::Uuid::new_v4().simple()));
+            let _guard = TempDirCleanup::new(dir.clone());
+            let dest = dir.clone();
+            let portable = remote.requires_portable_package();
+            tokio::task::spawn_blocking(move || agipkg::extract(&bytes, &dest, portable))
+                .await
+                .map_err(|_| "archive inspection failed")??;
+            return self.inspect_directory(&dir, None, Some(&remote)).await;
+        }
+        Err("plugin or package path not found".into())
+    }
+
+    async fn inspect_directory(
+        &self,
+        dir: &std::path::Path,
+        installed: Option<&crate::fiber_bridge::InstalledPackageState>,
+        remote: Option<&crate::ResolvedRemotePackage>,
+    ) -> Result<PluginInspectResult, String> {
+        let (manifest, trust) = self.read_candidate(dir)?;
+        if installed.is_some_and(|old| old.manifest != manifest) {
+            return Err("installed package manifest changed".into());
+        }
+        trust.check_binding(&manifest, remote)?;
+        let entry_check = self
+            .inspect_entries(dir, &manifest, !trust.portable && remote.is_none())
+            .await;
+        let version = self.manifest_for(&manifest.id).map(|m| m.version);
+        let readme = installed
+            .map(|old| old.readme.clone())
+            .unwrap_or_else(|| read_package_readme(dir));
+        let mut result =
+            self.inspect_from_manifest(&manifest, readme, entry_check, version.is_some(), version);
+        result.requires_publisher_trust = self.requires_publisher_trust(&trust, remote);
+        result.package_sha256 = Some(trust.binding(dir)?);
+        result.signer_key_id = trust.signer_key_id;
+        result.trusted = trust.trusted;
+        Ok(result)
     }
 
     fn inspect_from_manifest(
@@ -141,6 +152,10 @@ impl PluginManager {
         installed_version: Option<String>,
     ) -> PluginInspectResult {
         PluginInspectResult {
+            trusted: false,
+            requires_publisher_trust: false,
+            signer_key_id: None,
+            package_sha256: None,
             id: manifest.id.clone(),
             name: manifest.name.clone(),
             version: manifest.version.clone(),

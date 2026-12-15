@@ -33,6 +33,11 @@ pub fn load_package_manifest(package_dir: &Path) -> Result<PluginManifestV2, Str
             .map_err(|e| format!("read {}: {e}", native_path.display()))?;
         let value: Value = serde_json::from_str(&raw)
             .map_err(|e| format!("parse {}: {e}", native_path.display()))?;
+        // Signed declarations are exact. Auto-discovering assets or permissions
+        // would widen a package beyond the publisher's signed manifest.
+        if crate::agipkg::has_metadata(&value) {
+            return parse_manifest_value(value);
+        }
         let mut manifest = parse_manifest_value(value)?;
         normalize_manifest_defaults(package_dir, &mut manifest)?;
         return Ok(manifest);
@@ -42,9 +47,8 @@ pub fn load_package_manifest(package_dir: &Path) -> Result<PluginManifestV2, Str
     if pkg_json_path.is_file() {
         let raw = std::fs::read_to_string(&pkg_json_path)
             .map_err(|e| format!("read {}: {e}", pkg_json_path.display()))?;
-        let pkg: DshPackageJson = serde_json::from_str(&raw)
+        let mut manifest = parse_package_json(raw.as_bytes())
             .map_err(|e| format!("parse {}: {e}", pkg_json_path.display()))?;
-        let mut manifest = convert_dsh_package_json(pkg)?;
         normalize_manifest_defaults(package_dir, &mut manifest)?;
         return Ok(manifest);
     }
@@ -186,6 +190,7 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
     let mut handles = Vec::new();
     let mut intercepts = Vec::new();
     let mut runtime = PluginRuntimeSpec {
+        bytecode_entry: None,
         kind,
         entry: None,
         tools: Vec::new(),
@@ -389,7 +394,8 @@ struct DshClientBlock {
     inject: Vec<String>,
 }
 
-fn convert_dsh_package_json(pkg: DshPackageJson) -> Result<PluginManifestV2, String> {
+pub(crate) fn parse_package_json(raw: &[u8]) -> Result<PluginManifestV2, String> {
+    let pkg: DshPackageJson = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
     if let Some(dsh) = &pkg.dsh {
         if let Some(mv) = dsh.manifest_version {
             if mv != 1 {

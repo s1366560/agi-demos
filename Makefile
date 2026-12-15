@@ -1,4 +1,4 @@
-.PHONY: help init build dev dev-web dev-desktop headless test test-rust test-web test-quickjs test-plugin-clients lint fmt wasm export-ts check-export-ts check-workspace check-plugins bench ci clean disk-usage
+.PHONY: help init build dev dev-web dev-desktop headless test test-rust test-web test-quickjs test-plugin-cli test-plugin-clients lint fmt wasm export-ts check-export-ts check-workspace check-plugins bench ci clean disk-usage
 
 help:
 	@echo "AGI Stack Unified Rust Workspace"
@@ -8,6 +8,7 @@ help:
 	@echo "  make dev-desktop  - Build Rust host + web bundle and launch Electron shell"
 	@echo "  make headless     - Run a quick headless smoke turn"
 	@echo "  make test         - Run all Rust tests (including ts-rs export) + Web tests"
+	@echo "  make test-plugin-cli - Build, sign and install external projects with the CLI"
 	@echo "  make test-plugin-clients - Verify the production SPA in Chrome and Electron"
 	@echo "  make lint         - Run rustfmt --check, strict clippy -D warnings, and TS typecheck"
 	@echo "  make wasm         - Build the wasm32 core and run the SDK guest through Node and Wasmtime"
@@ -59,6 +60,11 @@ test-rust: check-workspace check-export-ts
 
 test-web:
 	pnpm --filter @agistack/web test
+
+test-plugin-cli:
+	cargo build --locked -p agistack-host
+	cargo test --locked -p agistack-host --test plugin_cli
+	node --test tests/e2e/plugin_cli.mjs
 
 test-plugin-clients:
 	cargo build --locked -p agistack-host

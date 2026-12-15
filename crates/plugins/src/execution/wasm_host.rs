@@ -31,14 +31,19 @@ const HOST_PRELUDE: &str = include_str!("wasm_host/plugin_host.js");
 const PLUGIN_DRIVER: &str = include_str!("wasm_host/plugin_driver.js");
 mod activation;
 
+/// Shared by the development packager and the runtime.
+pub fn plugin_driver(source: &str) -> String {
+    let entry = PLUGIN_DRIVER.replacen("/*__PLUGIN_SOURCE__*/", source, 1);
+    format!("{HOST_PRELUDE}\n{entry}")
+}
+
 pub(crate) fn prepare_plugin(
     ptc: &dyn WasmJsExecutorPort,
     source: &str,
     quota: &JsExecQuota,
     cache_dir: Option<&Path>,
 ) -> RuntimeResult<Option<Arc<dyn PreparedJsPlugin>>> {
-    let entry = PLUGIN_DRIVER.replacen("/*__PLUGIN_SOURCE__*/", source, 1);
-    let wrapped = format!("{HOST_PRELUDE}\n{entry}");
+    let wrapped = plugin_driver(source);
     ptc.prepare_js_plugin(source, &wrapped, quota, cache_dir)
 }
 
@@ -339,14 +344,31 @@ impl WasmPluginToolHost {
     ) -> Result<Self, String> {
         let mut plugin =
             Self::from_runtime_spec_source(plugin_id, package_dir, spec, ptc, config_cell)?;
-        plugin.prepared = prepare_plugin(
-            plugin.ptc.as_ref(),
-            &plugin.source_code,
-            &plugin.quota,
-            None,
-        )
-        .map_err(|e| e.to_string())?;
+        plugin.prepared = plugin
+            .prepare(&plugin.quota, None)
+            .map_err(|e| e.to_string())?;
         Ok(plugin)
+    }
+
+    pub(super) fn prepare(
+        &self,
+        quota: &JsExecQuota,
+        signed: Option<&[u8]>,
+    ) -> RuntimeResult<Option<Arc<dyn PreparedJsPlugin>>> {
+        if let Some(bytes) = signed {
+            return self.ptc.prepare_signed_js_plugin(
+                &self.source_code,
+                &plugin_driver(&self.source_code),
+                quota,
+                bytes,
+            );
+        }
+        prepare_plugin(self.ptc.as_ref(), &self.source_code, quota, None)
+    }
+
+    pub(super) fn with_verified_code(mut self, code: Option<&[u8]>) -> RuntimeResult<Self> {
+        self.prepared = self.prepare(&self.quota, code)?;
+        Ok(self)
     }
 
     /// Original one-shot execution, retained for compatibility and benchmarking.

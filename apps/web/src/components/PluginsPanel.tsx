@@ -18,6 +18,7 @@ import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
 import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
+import type { PluginInstallRequestDto } from '@/generated/PluginInstallRequestDto';
 import type { PluginLogEntryDto } from '@/generated/PluginLogEntryDto';
 import type { PluginOverviewDto } from '@/generated/PluginOverviewDto';
 
@@ -106,20 +107,10 @@ export function PluginsPanel({
     return () => clearInterval(timer);
   }, [hasRunningTask, loadAll, onAssemblyChanged]);
 
-  const handleInstall = async (
-    spec: string,
-    allowIncompatible = false,
-    acceptRisk = false,
-    reason?: string,
-  ): Promise<void> => {
+  const handleInstall = async (request: PluginInstallRequestDto): Promise<void> => {
     try {
       setError(null);
-      const task = await hostApiClient.installPlugin({
-        spec,
-        allow_incompatible: allowIncompatible,
-        accept_risk: allowIncompatible ? true : acceptRisk,
-        risk_reason: reason ?? null,
-      });
+      const task = await hostApiClient.installPlugin(request);
       setNotice(`Queued install task ${task.id} for ${task.plugin_id}`);
       setSubTab('tasks');
       await loadAll();
@@ -287,9 +278,8 @@ export function PluginsPanel({
           onCategoryChange={setCategory}
           onSortChange={setSort}
           onSearch={() => void loadMarket()}
-          onInstall={(spec, allowIncompat) =>
-            handleInstall(spec, allowIncompat, Boolean(allowIncompat))
-          }
+          profile={diagnostics?.profile}
+          onInstall={handleInstall}
           onUpdate={handleUpdate}
           onInspect={handleInspect}
         />
@@ -310,9 +300,8 @@ export function PluginsPanel({
       {subTab === 'custom' && (
         <PluginCustomInstallTab
           onInspect={handleInspect}
-          onInstall={(spec, allowIncompat, acceptRisk, reason) =>
-            handleInstall(spec, allowIncompat, acceptRisk, reason)
-          }
+          profile={diagnostics?.profile}
+          onInstall={handleInstall}
         />
       )}
 

@@ -112,11 +112,12 @@ export function checkSignatures(source, manifest) {
   }
 }
 
-function typecheck(entry) {
+function typecheck(entry, sdkEntry) {
   const program = ts.createProgram([entry], {
     module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
     target: ts.ScriptTarget.ES2022, lib: ['lib.es2022.d.ts'], types: [],
     strict: true, noEmit: true, skipLibCheck: true,
+    paths: sdkEntry ? { '@agistack/plugin-sdk': [sdkEntry] } : undefined,
   });
   const diagnostics = ts.getPreEmitDiagnostics(program);
   if (diagnostics.length) {
@@ -127,15 +128,20 @@ function typecheck(entry) {
 }
 
 /** Compile one source plugin. The host appends its invocation footer to the
- * emitted function body, so handler and hook names must remain in the outer scope. */
-export async function buildPlugin(root, output) {
+ * emitted function body, so handler and hook names must remain in the outer scope.
+ * @param {string} root
+ * @param {string} output
+ * @param {{ sdkEntry?: string }} [options] Explicit SDK path for local CLI builds.
+ */
+export async function buildPlugin(root, output, { sdkEntry = undefined } = {}) {
   const entry = resolve(root, 'backend/src/index.ts');
   const manifest = parse(await readFile(join(root, 'agistack-plugin.toml'), 'utf8'));
   const source = await readFile(entry, 'utf8');
   checkSignatures(source, manifest);
-  typecheck(entry);
+  typecheck(entry, sdkEntry);
   const result = await build({
     stdin: { contents: source, loader: 'ts', resolveDir: dirname(entry), sourcefile: 'index.ts' },
+    alias: sdkEntry ? { '@agistack/plugin-sdk': sdkEntry } : undefined,
     platform: 'neutral', bundle: true, format: 'iife', globalName: '__pluginEntry',
     target: 'es2022', minify: true, write: false,
     logOverride: { 'unsupported-dynamic-import': 'error', 'unsupported-require-call': 'error' },

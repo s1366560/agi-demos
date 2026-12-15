@@ -1,6 +1,6 @@
 use super::{
-    prepare_plugin, EventBusPtcInvoker, JsExecRequest, PluginManifestV2, PrincipalContext,
-    RuntimeError, RuntimeResult, WasmPluginToolHost,
+    EventBusPtcInvoker, JsExecRequest, PluginManifestV2, PrincipalContext, RuntimeError,
+    RuntimeResult, WasmPluginToolHost,
 };
 use agistack_runtime::redact_value;
 use serde_json::json;
@@ -11,6 +11,7 @@ impl WasmPluginToolHost {
     pub(in crate::execution) async fn preflight(
         &self,
         manifest: &PluginManifestV2,
+        signed: Option<&[u8]>,
     ) -> RuntimeResult<()> {
         if self.prepared.is_none() {
             // One-shot executors do not support guest lifecycle hooks.
@@ -26,7 +27,8 @@ impl WasmPluginToolHost {
         quota.max_tool_calls = 0;
         // The cache authenticates both the entry and the complete wrapped
         // source. Only bytecode is shared with the real prepared instance.
-        let probe = prepare_plugin(self.ptc.as_ref(), &self.source_code, &quota, None)
+        let probe = self
+            .prepare(&quota, signed)
             .map_err(|_| failed())?
             .ok_or_else(failed)?;
         let secrets = manifest.settings.effective_secret_fields();

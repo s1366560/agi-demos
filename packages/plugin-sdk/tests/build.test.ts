@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,4 +54,19 @@ it.each([
   ['entry', toml.replace('backend/entry.mjs', '../escape.js')],
 ])('rejects missing or invalid source declarations for %s', (reason, input) => {
   expect(() => checkSignatures(source, parse(input))).toThrow(reason);
+});
+
+it('builds a standalone plugin with an explicit SDK path outside the workspace', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'standalone-plugin-'));
+  try {
+    cpSync(root, dir, { recursive: true });
+    const sdkEntry = fileURLToPath(new URL('../src/index.ts', import.meta.url));
+    await buildPlugin(dir, join(dir, 'dist'), { sdkEntry });
+    const bundle = readFileSync(join(dir, 'dist/backend/entry.mjs'), 'utf8');
+    expect(bundle).toContain('handleRoute');
+    expect(bundle).not.toContain(sdkEntry);
+    expect(bundle).not.toContain(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

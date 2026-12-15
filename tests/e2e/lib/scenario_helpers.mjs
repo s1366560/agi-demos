@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { DEFAULT_TIMEOUT_MS, createCleanupStack, waitUntil } from './env.mjs';
+import { assertBinaryExists, createEphemeralDirs, DEFAULT_TIMEOUT_MS, createCleanupStack, waitUntil } from './env.mjs';
 import { startHost } from './host_process.mjs';
 import { startMockLlm } from './mock_llm.mjs';
 
@@ -103,17 +104,55 @@ export async function provisionTenantActors(host, superadminAuth, { tenantId, te
   return actors;
 }
 
-export async function installLocalPluginAndWait(host, specPath, { auth, allowIncompatible = false } = {}) {
+// Test fixtures use private ephemeral profiles. Raw development fixtures require
+// explicit consent on Desktop. Never switch Cloud into a development profile.
+export async function installLocalPluginAndWait(host, specPath, {
+  auth, allowIncompatible = false, acceptRisk = host.profile === 'desktop',
+} = {}) {
   const task = await host.json('POST', '/api/v1/plugins/install', {
     auth,
     json: {
       spec: specPath,
       allow_incompatible: allowIncompatible,
-      accept_risk: allowIncompatible,
+      accept_risk: acceptRisk,
+      risk_reason: acceptRisk ? 'Local E2E fixture in a disposable profile' : null,
     },
   });
   assert.ok(task?.id, `Expected task id from install, got: ${JSON.stringify(task)}`);
   return host.pollPluginTask(task.id, { auth });
+}
+
+// Package even the legacy JS fixtures through the actual developer CLI. Only
+// the public key goes into the temporary host profile. Never replace a keyring.
+export async function installSignedPluginAndWait(host, fixture, { auth } = {}) {
+  const dirs = await createEphemeralDirs('agistack-signer-');
+  try {
+    const cwd = dirs.rootDir;
+    const stage = path.join(cwd, 'payload');
+    await fsp.cp(fixture, stage, { recursive: true });
+    const file = path.join(stage, 'agistack-plugin.json');
+    const manifest = JSON.parse(await fsp.readFile(file, 'utf8'));
+    if (manifest.runtime.entry === 'index.js') {
+      manifest.schema_version = '2.1';
+      manifest.runtime.entry = 'backend/entry.mjs';
+      await fsp.mkdir(path.join(stage, 'backend'));
+      await fsp.rename(path.join(stage, 'index.js'), path.join(stage, manifest.runtime.entry));
+      await fsp.writeFile(file, JSON.stringify(manifest));
+    }
+    const binary = assertBinaryExists('host');
+    const cli = (...args) => execFileSync(binary, ['plugin', ...args], { cwd, stdio: 'pipe' });
+    const pkg = path.join(cwd, 'dist', `${manifest.id}-${manifest.version}.agipkg`);
+    cli('pack', stage, '--prebuilt');
+    cli('keygen', '--out', 'publisher.key');
+    cli('sign', pkg, '--key', 'publisher.key');
+    const key = (await fsp.readFile(path.join(cwd, 'publisher.pub'), 'utf8')).trim();
+    const trust = path.join(host.dataDir, 'profiles', host.profile, 'trusted_publishers.json');
+    await fsp.writeFile(trust, JSON.stringify([key]), { flag: 'wx' });
+    cli('verify', pkg, '--trusted-keys', trust);
+    return await installLocalPluginAndWait(host, pkg, { auth, acceptRisk: false });
+  } finally {
+    await dirs.cleanup();
+  }
 }
 
 export async function readProfilePatchYaml(dataDir, profile = 'desktop') {

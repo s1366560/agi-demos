@@ -426,6 +426,18 @@ pub trait WasmJsExecutorPort: Send + Sync {
         Ok(None)
     }
 
+    /// Only invoked for bytes taken from a verified, trusted publisher.
+    /// Executors without a compatible bytecode format use the signed source.
+    fn prepare_signed_js_plugin(
+        &self,
+        source: &str,
+        wrapped_source: &str,
+        quota: &JsExecQuota,
+        _verified: &[u8],
+    ) -> RuntimeResult<Option<Arc<dyn PreparedJsPlugin>>> {
+        self.prepare_js_plugin(source, wrapped_source, quota, None)
+    }
+
     /// Compiled guests are opt-in. A JS-only host cannot silently activate one.
     fn compile_wasm_module(
         &self,

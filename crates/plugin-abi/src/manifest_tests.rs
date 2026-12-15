@@ -205,3 +205,29 @@ fn component_slots_are_canonical_scoped_and_cannot_import_private_paths() {
     manifest.ui.slots.push(slot);
     assert!(manifest.validate().is_err());
 }
+
+#[test]
+fn bundled_bytecode_has_a_portable_relative_path_and_requires_quickjs_source() {
+    let mut m = PluginManifestV2::new("demo", "Demo", "1.0.0", PluginRuntimeKind::WasmJs);
+    m.runtime.entry = Some("backend/entry.mjs".into());
+    m.runtime.bytecode_entry = Some("backend/entry.qjsc".into());
+    assert!(m.validate().is_err());
+    m.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
+    assert!(m.validate().is_ok());
+    for invalid in [
+        "/x.qjsc",
+        "../x.qjsc",
+        "a//x.qjsc",
+        "ui/entry.mjs",
+        "bad\\x.qjsc",
+    ] {
+        m.runtime.bytecode_entry = Some(invalid.into());
+        assert!(m.validate().is_err());
+    }
+    m.runtime.bytecode_entry = Some("entry.qjsc".into());
+    m.runtime.entry = None;
+    assert!(m.validate().is_err());
+    m.runtime.kind = PluginRuntimeKind::Declarative;
+    m.runtime.entry = Some("entry.mjs".into());
+    assert!(m.validate().is_err());
+}

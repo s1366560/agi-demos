@@ -1,10 +1,14 @@
-//! SSRF-safe remote plugin archive resolution, bounded download (16 MiB cap),
-//! redirect rejection, and strict SHA-256 verification.
+//! DNS-pinned remote plugin archive resolution and bounded SHA-256 verification.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use agistack_net_guard::{read_response_bytes_strict, NetGuardPolicy, ValidatedHttpClient};
+use crate::market_index::{
+    oci::Reference,
+    transport::{self, Client, Fetch},
+    MAX_PACKAGE,
+};
+use agistack_net_guard::NetGuardPolicy;
 use sha2::{Digest, Sha256};
 
 use crate::manifest::CompatibilityStore;
@@ -14,6 +18,9 @@ pub const MAX_REMOTE_ARCHIVE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedRemotePackage {
+    pub expected_plugin_id: Option<String>,
+    pub expected_version: Option<String>,
+    pub expected_signer_key_id: Option<String>,
     pub url: String,
     pub expected_sha256: Option<String>,
     pub source_label: String,
@@ -27,8 +34,23 @@ impl PluginMarketService {
         spec: &str,
     ) -> Result<Option<ResolvedRemotePackage>, String> {
         let trimmed = spec.trim();
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        if trimmed.starts_with("http://")
+            || trimmed.starts_with("https://")
+            || trimmed.starts_with("oci://")
+        {
+            let tag = if trimmed.starts_with("oci://") {
+                Some(Reference::parse(trimmed)?.tag)
+            } else {
+                let parsed = transport::web_url(trimmed, &NetGuardPolicy::strict())?;
+                if parsed.query().is_some() {
+                    return Err("direct market URL must not contain query credentials".into());
+                }
+                None
+            };
             return Ok(Some(ResolvedRemotePackage {
+                expected_plugin_id: None,
+                expected_version: tag,
+                expected_signer_key_id: None,
                 url: trimmed.to_string(),
                 expected_sha256: None,
                 source_label: format!("url:{trimmed}"),
@@ -51,8 +73,9 @@ impl PluginMarketService {
 
         let Some(found) = resp
             .items
-            .into_iter()
-            .find(|item| item.id == plugin_id || item.name == plugin_id)
+            .iter()
+            .find(|item| item.id == plugin_id)
+            .or_else(|| resp.items.iter().find(|item| item.name == plugin_id))
         else {
             return Ok(None);
         };
@@ -66,7 +89,12 @@ impl PluginMarketService {
                     format!("version '{ver}' of plugin '{plugin_id}' not found in market index")
                 })?
         } else {
-            let Some(latest) = found.versions.first() else {
+            let Some(latest) = found
+                .versions
+                .iter()
+                .find(|entry| entry.version == found.version)
+                .or_else(|| found.versions.first())
+            else {
                 return Ok(None);
             };
             latest
@@ -82,6 +110,9 @@ impl PluginMarketService {
         };
 
         Ok(Some(ResolvedRemotePackage {
+            expected_plugin_id: Some(found.id.clone()),
+            expected_version: Some(selected.version.clone()),
+            expected_signer_key_id: selected.signer_key_id.clone(),
             url: url.to_string(),
             expected_sha256: selected.sha256.clone(),
             source_label: format!("market:{}", found.index_id),
@@ -89,8 +120,7 @@ impl PluginMarketService {
     }
 }
 
-/// Download a remote plugin archive using strict SSRF IP-pinning, zero redirects,
-/// hard 16 MiB streaming cap, and strict SHA-256 verification when provided.
+/// Download bounded legacy archives (16 MiB) or AGI Stack packages (64 MiB).
 pub async fn download_remote_archive(
     url: &str,
     expected_sha256: Option<&str>,
@@ -104,44 +134,38 @@ pub(crate) async fn download_remote_archive_with_policy(
     expected_sha256: Option<&str>,
     policy: NetGuardPolicy,
 ) -> Result<Vec<u8>, String> {
-    let normalized_expected = match expected_sha256 {
+    let sri = expected_sha256.filter(|s| s.starts_with("sha512-") || s.starts_with("sha256-"));
+    let normalized_expected = match expected_sha256.filter(|_| sri.is_none()) {
         Some(raw) => Some(normalize_expected_sha256(raw)?),
         None => None,
     };
 
-    let (client, parsed_url) = ValidatedHttpClient::new(policy)
-        .prepare_url(url)
-        .await
-        .map_err(|e| format!("download '{url}': {e}"))?;
+    let client = Client(policy);
+    let bytes = if url.starts_with("oci://") {
+        Reference::parse(url)?.download(&client).await?
+    } else {
+        let limit = if transport::web_url(url, &client.0)?
+            .path()
+            .ends_with(".agipkg")
+        {
+            MAX_PACKAGE
+        } else {
+            MAX_REMOTE_ARCHIVE_BYTES
+        };
+        client
+            .get(url, "application/octet-stream", None, limit)
+            .await?
+            .body()?
+    };
 
-    let resp = client
-        .get(parsed_url)
-        .send()
-        .await
-        .map_err(|e| format!("download '{url}': {e}"))?;
-
-    if resp.status().is_redirection() {
-        return Err(format!(
-            "download '{url}' rejected HTTP redirect ({})",
-            resp.status().as_u16()
-        ));
+    if let Some(checksum) = sri {
+        crate::market_index::npm::integrity(checksum, &bytes)?;
     }
-    if !resp.status().is_success() {
-        return Err(format!(
-            "download '{url}' failed with HTTP {}",
-            resp.status().as_u16()
-        ));
-    }
-
-    let bytes = read_response_bytes_strict(resp, MAX_REMOTE_ARCHIVE_BYTES)
-        .await
-        .map_err(|e| format!("read archive '{url}': {e}"))?;
-
     if let Some(expected) = normalized_expected {
         let actual = sha256_hex(&bytes);
         if actual != expected {
             return Err(format!(
-                "SHA-256 verification failed for '{url}': expected {expected}, got {actual}"
+                "SHA-256 verification failed: expected {expected}, got {actual}"
             ));
         }
     }
@@ -149,11 +173,11 @@ pub(crate) async fn download_remote_archive_with_policy(
     Ok(bytes)
 }
 
-fn remote_download_net_guard_policy() -> NetGuardPolicy {
+pub(crate) fn remote_download_net_guard_policy() -> NetGuardPolicy {
     NetGuardPolicy::strict()
         .with_timeout(Duration::from_secs(30))
         .with_connect_timeout(Duration::from_secs(10))
-        .with_max_response_bytes(MAX_REMOTE_ARCHIVE_BYTES)
+        .with_max_response_bytes(MAX_PACKAGE)
         .with_user_agent(format!("agistack-plugins/{}", env!("CARGO_PKG_VERSION")))
 }
 

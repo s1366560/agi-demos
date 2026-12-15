@@ -1,6 +1,6 @@
 //! A prepared plugin belongs to exactly one mount. Only compiled code can be
 //! shared between mounts. Live contexts are further partitioned by principal.
-mod cache;
+pub(super) mod cache;
 mod guest;
 
 use std::collections::VecDeque;
@@ -53,6 +53,7 @@ pub(super) fn prepare(
     script: &str,
     quota: &JsExecQuota,
     cache: Option<&Path>,
+    verified: Option<&[u8]>,
 ) -> RuntimeResult<Arc<dyn PreparedJsPlugin>> {
     if !(1024 * 1024..=256 * 1024 * 1024).contains(&quota.max_memory_bytes)
         || quota.max_fuel == 0
@@ -60,7 +61,11 @@ pub(super) fn prepare(
     {
         return Err(RuntimeError::Other("invalid plugin execution quota".into()));
     }
-    let code = cache::get(source, script, cache).map_err(runtime_error)?;
+    // Never populate the process-wide cache with externally compiled bytes.
+    let code = match verified.and_then(|bytes| cache::compatible(source, script, bytes)) {
+        Some(code) => Arc::from(code),
+        None => cache::get(source, script, cache).map_err(runtime_error)?,
+    };
     Ok(Arc::new(Prepared(Arc::new(Pool {
         code,
         quota: quota.clone(),

@@ -687,3 +687,70 @@ async fn disk_rows_reuse_only_the_package_and_survive_restart_and_safe_mode() {
     assert!(pm.runtime().plugin_registry().is_active("demo.echo"));
     pm.kernel().dispose().await;
 }
+
+#[tokio::test]
+async fn plugin_install_http_binds_approval_to_inspected_package_and_publisher() {
+    use agistack_plugins::{agipkg, PluginTaskStatus};
+    use agistack_runtime::{PluginManifestV2, PluginRuntimeKind};
+    let tmp = tempfile::tempdir().unwrap();
+    let (pm, app) = open_desktop(tmp.path()).await;
+    let stage = tmp.path().join("stage");
+    let key = tmp.path().join("publisher.key");
+    let package = tmp.path().join("acme.review.agipkg");
+    std::fs::create_dir(&stage).unwrap();
+    let publisher = agipkg::keygen(&key).unwrap();
+    let publish = |name: &str| {
+        let mut manifest =
+            PluginManifestV2::new("acme.review", name, "1.0.0", PluginRuntimeKind::Declarative);
+        manifest.schema_version = "2.1".into();
+        std::fs::write(
+            stage.join("agistack-plugin.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        agipkg::pack(&stage, &package).unwrap();
+        assert_eq!(agipkg::sign(&package, &key).unwrap(), publisher);
+    };
+    publish("Approved");
+    for replaced in [true, false] {
+        let (status, preview) = send_json(
+            &app,
+            "POST",
+            "/api/v1/plugins/inspect",
+            Some(json!({"spec":package})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["signer_key_id"], publisher);
+        assert_eq!(preview["trusted"], false);
+        assert_eq!(preview["requires_publisher_trust"], true);
+        let digest = preview["package_sha256"].as_str().unwrap();
+        assert_eq!(digest.len(), 64);
+        if replaced {
+            std::fs::remove_file(&package).unwrap();
+            publish("Replacement");
+        }
+        let (status, task) = send_json(
+            &app,
+            "POST",
+            "/api/v1/plugins/install",
+            Some(json!({"spec":package,"expected_sha256":digest,"accept_risk":true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{task}");
+        let result = pm
+            .tasks()
+            .wait_for(task["id"].as_str().unwrap(), 30_000)
+            .await
+            .unwrap();
+        if replaced {
+            assert_eq!(result.status, PluginTaskStatus::Failed);
+            assert!(result.error.unwrap().contains("changed since inspection"));
+            assert!(!pm.runtime().plugin_registry().is_active("acme.review"));
+        } else {
+            assert_eq!(result.status, PluginTaskStatus::Done, "{:?}", result.error);
+            assert!(pm.runtime().plugin_registry().is_active("acme.review"));
+        }
+    }
+    pm.kernel().dispose().await;
+}

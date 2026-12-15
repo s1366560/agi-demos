@@ -51,6 +51,7 @@ pub enum PluginRowOp {
 /// Treats statically packaged `native_module` plugins and disk-installed
 /// external packages identically through `HostKernel::mount_plugin`.
 pub struct PluginManager {
+    pub(crate) strict_packages: std::sync::atomic::AtomicBool,
     pub(crate) profile_name: String,
     pub(crate) profile_dir: PathBuf,
     pub(crate) installed_dir: PathBuf,
@@ -97,6 +98,7 @@ impl PluginManager {
         let logs = Arc::new(PluginLogStore::open(log_path));
 
         let mgr = Arc::new(Self {
+            strict_packages: std::sync::atomic::AtomicBool::new(false),
             profile_name,
             profile_dir,
             installed_dir,
@@ -120,6 +122,13 @@ impl PluginManager {
         });
         mgr.register_host_event_handlers();
         mgr
+    }
+
+    /// Enable publisher verification for legacy local development directories as well.
+    /// Signed-format packages and remote downloads always enforce trust.
+    pub fn enforce_package_trust(&self) {
+        self.strict_packages
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub fn kernel(&self) -> &HostKernel {

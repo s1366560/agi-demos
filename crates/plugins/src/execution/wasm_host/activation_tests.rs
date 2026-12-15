@@ -25,6 +25,7 @@ fn write_package(dir: &Path, version: &str, js: &str) -> PackageZeroPrivilegePlu
         package_dir: dir.to_owned(),
         manifest: serde_json::from_value(spec).unwrap(),
         ptc: Arc::new(WasmtimePtcRuntime::new()),
+        signed_js: None,
         compiled: None,
     }
 }

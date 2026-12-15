@@ -68,7 +68,17 @@ pub fn parse_dsh_v1_index(
                                     .and_then(Value::as_str)
                                     .map(str::to_string)
                             });
+                        let engine_range = engine_range.or_else(|| {
+                            vo.get("compatibility")?
+                                .get("host_api")?
+                                .as_str()
+                                .map(str::to_owned)
+                        });
                         Some(MarketVersionEntry {
+                            signer_key_id: vo
+                                .get("signer_key_id")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
                             version: ver,
                             engine_range,
                             published_at: vo
@@ -115,13 +125,23 @@ pub fn parse_dsh_v1_index(
             .and_then(|e| e.get("agistack").or_else(|| e.get("dsh")))
             .and_then(Value::as_str)
             .map(str::to_string)
-            .or_else(|| versions.first().and_then(|v| v.engine_range.clone()));
+            .or_else(|| {
+                versions
+                    .iter()
+                    .find(|v| v.version == latest_version)
+                    .and_then(|v| v.engine_range.clone())
+            });
         let icon_url = p
             .get("icon")
             .and_then(Value::as_str)
             .map(|rel| resolve_relative_url(base_url, rel));
 
         out.push(MarketPluginSummary {
+            locales: p
+                .get("locales")
+                .and_then(Value::as_object)
+                .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default(),
             id: id.clone(),
             name: name.to_string(),
             version: latest_version,
@@ -162,7 +182,13 @@ pub fn parse_dsh_v1_index(
                 .and_then(Value::as_str)
                 .map(str::to_string),
             versions,
-            install_spec: name.to_string(),
+            install_spec: if p.get("install_spec").and_then(Value::as_str) == Some(&id)
+                && agistack_runtime::is_valid_plugin_id(&id)
+            {
+                id.clone()
+            } else {
+                name.to_string()
+            },
             installed: false,
             installed_version: None,
             update_available: false,
@@ -256,6 +282,7 @@ pub fn parse_dsh_hub_catalog(
         );
 
         out.push(MarketPluginSummary {
+            locales: Default::default(),
             id,
             name: name.to_string(),
             version: version.clone(),
@@ -274,6 +301,7 @@ pub fn parse_dsh_hub_catalog(
             icon_url: None,
             updated_at: updated_at.clone(),
             versions: vec![MarketVersionEntry {
+                signer_key_id: None,
                 version,
                 engine_range: None,
                 published_at: updated_at,
@@ -426,7 +454,11 @@ fn is_cjk(ch: char) -> bool {
 }
 
 fn resolve_relative_url(base_url: &str, rel: &str) -> String {
-    if rel.starts_with("http://") || rel.starts_with("https://") {
+    if rel.starts_with("oci://")
+        || rel.starts_with("data:image/svg+xml;base64,")
+        || rel.starts_with("http://")
+        || rel.starts_with("https://")
+    {
         return rel.to_string();
     }
     if let Some((prefix, _)) = base_url.rsplit_once('/') {

@@ -36,6 +36,27 @@ fn header(source: &str, wrapped: &str) -> Vec<u8> {
     out
 }
 
+pub(in crate::ptc) fn compile_artifact(source: &str, script: &str) -> CoreResult<Vec<u8>> {
+    let code = get(source, script, None)?;
+    let mut bytes = header(source, script);
+    bytes.extend_from_slice(&code);
+    Ok(bytes)
+}
+
+/// Only call after authenticating the archive and the publisher. A digest
+/// match binds this bytecode to the engine and driver but is not a signature.
+pub(super) fn compatible<'a>(source: &str, script: &str, bytes: &'a [u8]) -> Option<&'a [u8]> {
+    if bytes.len() > MAX_BYTES
+        || source.len() > MAX_VALIDATED_JS_SOURCE_BYTES
+        || script.len() > MAX_BYTES
+    {
+        return None;
+    }
+    bytes
+        .strip_prefix(header(source, script).as_slice())
+        .filter(|code| !code.is_empty())
+}
+
 impl Artifact {
     fn read(&self, header: &[u8]) -> Option<Arc<[u8]>> {
         match self {
@@ -148,5 +169,27 @@ mod tests {
         assert!(get("bad-js", "async (", Some(&dir)).is_err());
         fs::remove_file(file).unwrap();
         let _ = fs::remove_dir(dir);
+    }
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use super::*;
+
+    #[test]
+    fn portable_bytecode_requires_a_matching_engine_source_and_driver() {
+        let source = "const value = 7;";
+        let driver = "async function run(){return 7}";
+        let mut packed = compile_artifact(source, driver).unwrap();
+        assert_eq!(packed, compile_artifact(source, driver).unwrap());
+        assert!(compatible("other", driver, &packed).is_none());
+        assert!(compatible(source, "other", &packed).is_none());
+        assert!(compatible(source, driver, &packed[..10]).is_none());
+        assert_eq!(
+            compatible(source, driver, &packed).unwrap(),
+            &*get(source, driver, None).unwrap()
+        );
+        packed[FORMAT.len()] ^= 1;
+        assert!(compatible(source, driver, &packed).is_none());
     }
 }

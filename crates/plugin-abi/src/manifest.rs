@@ -169,6 +169,9 @@ pub struct PluginRuntimeSpec {
     pub kind: PluginRuntimeKind,
     #[serde(default)]
     pub entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub bytecode_entry: Option<String>,
     #[serde(default)]
     pub tools: Vec<PluginToolSpec>,
     #[serde(default)]
@@ -567,6 +570,7 @@ impl PluginManifestV2 {
             listed_by_default: true,
             compatibility: PluginCompatibilitySpec::default(),
             runtime: PluginRuntimeSpec {
+                bytecode_entry: None,
                 kind,
                 entry: None,
                 tools: Vec::new(),
@@ -617,6 +621,23 @@ impl PluginManifestV2 {
                 "unsupported schema_version '{}', expected 2.0 or 2.1",
                 self.schema_version
             ));
+        }
+        if let Some(path) = &self.runtime.bytecode_entry {
+            if self.schema_version != PLUGIN_SCHEMA_VERSION_V2_1
+                || self.runtime.kind != PluginRuntimeKind::WasmJs
+                || self
+                    .runtime
+                    .entry
+                    .as_deref()
+                    .is_none_or(|entry| entry.is_empty() || entry == path)
+                || !canonical_ui_path(path)
+                || !path.ends_with(".qjsc")
+            {
+                return Err(
+                    "bytecode_entry requires Schema 2.1 wasm_js source and a relative .qjsc file"
+                        .into(),
+                );
+            }
         }
         if self.runtime.kind == PluginRuntimeKind::WasmModule {
             let path = self.runtime.entry.as_deref().unwrap_or_default();

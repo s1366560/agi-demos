@@ -66,6 +66,7 @@ async fn package_disposes_mounts_in_reverse_order_on_unload_and_activation_timeo
         manifest.runtime.mcp_servers = vec![json!({"name": "sidecar"})];
         let plugin = Arc::new(crate::lifecycle::TimedActivation {
             plugin: Arc::new(PackageZeroPrivilegePlugin {
+                signed_js: None,
                 compiled: None,
                 package_dir: env!("CARGO_MANIFEST_DIR").into(),
                 manifest,
@@ -122,6 +123,7 @@ async fn wasm_package_catalog_emits_fail_closed_risk_flags() {
 
     let kernel = HostKernel::new("desktop");
     let plugin = Arc::new(PackageZeroPrivilegePlugin {
+        signed_js: None,
         compiled: None,
         package_dir: pkg_dir.clone(),
         manifest,
@@ -224,6 +226,7 @@ async fn wasm_package_wires_custom_handles_intercepts_and_real_tool_principal() 
 
     let kernel = HostKernel::new("desktop");
     let plugin = Arc::new(PackageZeroPrivilegePlugin {
+        signed_js: None,
         compiled: None,
         package_dir: pkg_dir.clone(),
         manifest,

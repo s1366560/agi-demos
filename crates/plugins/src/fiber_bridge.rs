@@ -55,6 +55,14 @@ pub struct InstalledPluginView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginInspectResult {
+    #[serde(default)]
+    pub package_sha256: Option<String>,
+    #[serde(default)]
+    pub signer_key_id: Option<String>,
+    #[serde(default)]
+    pub requires_publisher_trust: bool,
+    #[serde(default)]
+    pub trusted: bool,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -123,6 +131,7 @@ pub struct PluginPermissionsUpdateResult {
 
 #[derive(Debug, Clone)]
 pub(crate) struct InstalledPackageState {
+    pub(crate) package_binding: Option<String>,
     pub(crate) client_assets: Option<std::sync::Arc<crate::ui::ClientAssetIndex>>,
     pub(crate) dir: PathBuf,
     pub(crate) manifest: PluginManifestV2,

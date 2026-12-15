@@ -77,6 +77,7 @@ impl PluginManager {
         &self,
         pkg: &InstalledPackageState,
     ) -> Result<Arc<dyn ZeroPrivilegePlugin>, String> {
+        self.revalidate_mount(pkg)?;
         if pkg.manifest.runtime.kind == PluginRuntimeKind::NativeModule {
             return Err("disk package cannot load a native factory".into());
         }
@@ -85,8 +86,18 @@ impl PluginManager {
         } else {
             None
         };
+        let signed_js = if pkg.manifest.runtime.bytecode_entry.is_some() {
+            let profile = self.profile_dir.clone();
+            let dir = pkg.dir.clone();
+            tokio::task::spawn_blocking(move || crate::agipkg::trusted_bytecode(&dir, &profile))
+                .await
+                .map_err(|e| e.to_string())?
+        } else {
+            None
+        };
         Ok(Arc::new(PackageZeroPrivilegePlugin {
             compiled,
+            signed_js,
             package_dir: pkg.dir.clone(),
             manifest: pkg.manifest.clone(),
             ptc: Arc::clone(&self.ptc),

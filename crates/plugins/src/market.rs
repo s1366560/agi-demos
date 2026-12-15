@@ -51,6 +51,8 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketVersionEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_key_id: Option<String>,
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_range: Option<String>,
@@ -65,6 +67,8 @@ pub struct MarketVersionEntry {
 /// Normalized market plugin record across built-in, DSH v1, and `dsh-plugin.org` sources.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketPluginSummary {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub locales: BTreeMap<String, Value>,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -323,6 +327,7 @@ impl PluginMarketService {
     pub async fn versions_for(&self, plugin_id: &str) -> Result<Vec<MarketVersionEntry>, String> {
         if let Some(curated) = find_curated_plugin(plugin_id) {
             return Ok(vec![MarketVersionEntry {
+                signer_key_id: None,
                 version: curated.version,
                 engine_range: Some(curated.engine_range),
                 published_at: Some(curated.updated_at),
@@ -351,6 +356,7 @@ impl PluginMarketService {
                 return Ok(found.versions);
             }
             return Ok(vec![MarketVersionEntry {
+                signer_key_id: None,
                 version: found.version,
                 engine_range: found.engine_range,
                 published_at: found.updated_at,
@@ -371,6 +377,7 @@ impl PluginMarketService {
             return Ok(official_curated_plugins()
                 .into_iter()
                 .map(|c| MarketPluginSummary {
+                    locales: BTreeMap::new(),
                     id: c.id.clone(),
                     name: c.name,
                     version: c.version.clone(),
@@ -389,6 +396,7 @@ impl PluginMarketService {
                     icon_url: None,
                     updated_at: Some(c.updated_at.clone()),
                     versions: vec![MarketVersionEntry {
+                        signer_key_id: None,
                         version: c.version,
                         engine_range: Some(c.engine_range),
                         published_at: Some(c.updated_at),

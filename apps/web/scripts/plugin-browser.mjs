@@ -10,7 +10,7 @@ import { startHost } from '../../../tests/e2e/lib/host_process.mjs';
 import { build } from 'vite';
 import { pluginPreset } from '@agistack/plugin-bundler';
 import { createEphemeralDirs, randomSecret, REPO_ROOT } from '../../../tests/e2e/lib/env.mjs';
-import { installLocalPluginAndWait, startCloudWithSuperadmin } from '../../../tests/e2e/lib/scenario_helpers.mjs';
+import { installLocalPluginAndWait, installSignedPluginAndWait, startCloudWithSuperadmin } from '../../../tests/e2e/lib/scenario_helpers.mjs';
 
 const id = 'browser.demo';
 const webDist = path.join(REPO_ROOT, 'apps/web/dist');
@@ -47,6 +47,31 @@ async function buildFixture(root) {
   return pkg;
 }
 
+async function inspectDevelopmentPackage(page, pkg, profile) {
+  await page.getByTestId('nav-host:plugins').click({ timeout: 12000 });
+  const panel = page.getByTestId('plugins-panel');
+  await panel.getByText('Custom Install', { exact: true }).click();
+  const spec = panel.getByLabel('Custom plugin spec or local path');
+  const inspect = panel.getByRole('button', { name: 'Preflight Inspect' });
+  await spec.fill(pkg);
+  await inspect.click();
+  const preview = panel.getByTestId('custom-inspect-preview');
+  await preview.getByText('Unsigned package', { exact: true }).waitFor({ timeout: 10000 });
+  const install = preview.getByRole('button', { name: 'Accept Risk & Install' });
+  assert.ok(await install.isDisabled());
+  const consent = preview.getByRole('checkbox', { name: /Accept development risk/ });
+  if (profile === 'desktop') {
+    await consent.check();
+    assert.ok(await install.isEnabled());
+    await consent.uncheck();
+    assert.ok(await install.isDisabled());
+  } else {
+    assert.equal(await consent.count(), 0);
+    assert.match(await preview.getByRole('alert').textContent(), /requires a trusted publisher/);
+  }
+  return { spec, inspect, preview };
+}
+
 test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS and live disable', { timeout: 90000 }, async t => {
   const dirs = await createEphemeralDirs('agistack-browser-');
   t.after(() => dirs.cleanup());
@@ -54,7 +79,7 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
   const { host, adminAuth, adminEmail, adminPassword, cleanup } = await startCloudWithSuperadmin(t, {
     adminPassword: randomSecret(), hostOpts: { extraArgs: ['--web-dist', webDist] },
   });
-  const task = await installLocalPluginAndWait(host, pkg, { auth: adminAuth });
+  const task = await installSignedPluginAndWait(host, pkg, { auth: adminAuth });
   assert.equal(task.status, 'done', task.error);
   const executablePath = process.env.CHROME_BIN || (process.platform === 'darwin'
     ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : undefined);
@@ -101,6 +126,12 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
   assert.equal(await page.locator('head link[data-plugin="browser.demo"]').count(), 0);
   const status = await page.evaluate(async url => (await fetch(url, { cache: 'no-store' })).status, entry);
   assert.equal(status, 404);
+  const { spec, inspect, preview } = await inspectDevelopmentPackage(page, pkg, 'cloud');
+  await spec.fill(path.join(host.dataDir, 'profiles/cloud/installed', id));
+  await inspect.click();
+  await preview.getByText('Trusted publisher', { exact: true }).waitFor({ timeout: 10000 });
+  assert.match(await preview.textContent(), /Inspection SHA-256 [a-f0-9]{64}/);
+  assert.ok(await preview.getByRole('button', { name: 'Install', exact: true }).isEnabled());
 });
 
 test('Electron renders the same external slot from a fresh Desktop profile with IPC injection', {timeout: 90000}, async t => {
@@ -138,6 +169,7 @@ test('Electron renders the same external slot from a fresh Desktop profile with 
     assert.equal(await badge.textContent(), 'browser.demo:relative-import:true');
     await page.waitForFunction(() => getComputedStyle(document.querySelector('#browser-fixture')).letterSpacing === '3.125px');
     assert.ok(await page.evaluate(() => Boolean(window.agistackDesktop) && typeof window.require === 'undefined'));
+    await inspectDevelopmentPackage(page, pkg, 'desktop');
   } finally {
     await app.close();
   }

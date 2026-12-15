@@ -3,4 +3,4 @@ import type { PluginRuntimeKind } from "./PluginRuntimeKind";
 import type { PluginRuntimeLimits } from "./PluginRuntimeLimits";
 import type { PluginToolSpec } from "./PluginToolSpec";
 
-export type PluginRuntimeSpec = { kind: PluginRuntimeKind, entry: string | null, tools: Array<PluginToolSpec>, allowed_host_tools: Array<string>, mcp_servers: Array<import('../json').Json>, limits: PluginRuntimeLimits, };
+export type PluginRuntimeSpec = { kind: PluginRuntimeKind, entry: string | null, bytecode_entry?: string, tools: Array<PluginToolSpec>, allowed_host_tools: Array<string>, mcp_servers: Array<import('../json').Json>, limits: PluginRuntimeLimits, };

@@ -15,6 +15,7 @@
 mod adapters;
 mod cli;
 mod mock_model;
+mod plugin_cli;
 mod plugins;
 mod profile_lock;
 mod sandbox_wiring;
@@ -78,6 +79,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .with_writer(std::io::stderr)
         .init();
+
+    let mut arguments = std::env::args().skip(1);
+    if arguments.next().as_deref() == Some("plugin") {
+        plugin_cli::run(&arguments.collect::<Vec<_>>())
+            .await
+            .map_err(std::io::Error::other)?;
+        return Ok(());
+    }
 
     // 1. Parse CLI, strictly load & validate profile YAML, resolve bind address,
     //    and validate Cloud auth policy BEFORE touching storage (fail-closed security).
@@ -376,6 +385,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         kernel.clone(),
         Arc::clone(&ptc_runtime) as Arc<dyn agistack_runtime::WasmJsExecutorPort>,
     );
+    plugin_manager.enforce_package_trust();
     register_all_packaged_plugins(
         &plugin_manager,
         PackagedPluginsInput {
