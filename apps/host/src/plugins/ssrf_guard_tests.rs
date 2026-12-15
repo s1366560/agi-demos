@@ -15,9 +15,9 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::plugins::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID};
-use crate::plugins::mcp_plugin::{McpClientFactory, MCP_PLUGIN_ID};
-use crate::plugins::VaultScopedSecretAdapter;
+use crate::adapters::VaultScopedSecretAdapter;
+use agistack_llm_router::{LlmRouterFactory, LLM_PLUGIN_ID};
+use agistack_mcp_plugin::{McpClientFactory, MCP_PLUGIN_ID};
 
 pub(super) async fn call_plugin(
     kernel: &HostKernel,

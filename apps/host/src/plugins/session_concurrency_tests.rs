@@ -25,12 +25,12 @@ use agistack_vault_auth::ApplicationCredentialVault;
 use serde_json::{json, Value};
 use tokio::sync::Barrier;
 
+use crate::adapters::{SqliteScopedStorageAdapter, VaultScopedSecretAdapter};
 use crate::mock_model::LocalEchoModel;
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use crate::plugins::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID as LLM};
-use crate::plugins::model_handle::BoundModelHandle;
 use crate::plugins::test_support::TestLlmCapabilityFactory;
-use crate::plugins::{SqliteScopedStorageAdapter, VaultScopedSecretAdapter};
+use agistack_llm_router::{LlmRouterFactory, LLM_PLUGIN_ID as LLM};
+use agistack_llm_router_contracts::BoundModelHandle;
 
 async fn send_plugin_http(
     kernel: &HostKernel,

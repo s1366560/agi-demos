@@ -12,7 +12,10 @@ fn default_attachment_mime() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct PresetSummaryDto {
     pub id: String,
     pub name: String,
@@ -24,7 +27,10 @@ pub struct PresetSummaryDto {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct CreateSessionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -38,13 +44,19 @@ pub struct CreateSessionRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct CreateSessionResponse {
     pub session_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct SessionSummaryDto {
     pub session_id: String,
     pub title: Option<String>,
@@ -60,13 +72,19 @@ pub struct SessionSummaryDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct RenameSessionRequest {
     pub title: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct UpdateSessionMetaRequest {
     #[serde(default)]
     pub title: Option<String>,
@@ -79,7 +97,10 @@ pub struct UpdateSessionMetaRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct SendMessageRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -92,7 +113,10 @@ pub struct SendMessageRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct SendMessageResponse {
     pub session_id: String,
     pub turn: u32,
@@ -102,7 +126,10 @@ pub struct SendMessageResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct SteerRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -114,14 +141,20 @@ pub struct SteerRequest {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct ForkSessionRequest {
     #[serde(default)]
     pub child_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct TokenUsageDto {
     #[ts(type = "number")]
     pub prompt_tokens: u64,
@@ -136,7 +169,10 @@ pub struct TokenUsageDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 #[serde(tag = "card", rename_all = "snake_case")]
 pub enum ToolCardViewDto {
     Generic {
@@ -166,7 +202,10 @@ pub enum ToolCardViewDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct ToolCardDto {
     pub call_id: String,
     pub name: String,
@@ -178,7 +217,10 @@ pub struct ToolCardDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct TeamTaskDto {
     pub id: String,
     #[ts(type = "number")]
@@ -197,7 +239,10 @@ pub struct TeamTaskDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct SessionSnapshotDto {
     #[serde(default)]
     #[ts(type = "Record<string, unknown>")]
@@ -216,7 +261,10 @@ pub struct SessionSnapshotDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct PendingApprovalDto {
     pub call_id: String,
     pub session_id: String,
@@ -230,7 +278,10 @@ pub struct PendingApprovalDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct ResolveApprovalRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -248,13 +299,19 @@ pub struct ResolveApprovalRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct PermissionPresetDto {
     pub preset: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct SessionSearchHitDto {
     pub session_id: String,
     #[ts(type = "number")]
@@ -263,7 +320,10 @@ pub struct SessionSearchHitDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct SessionLineageDto {
     pub session_id: String,
     pub parent_session_id: Option<String>,
@@ -274,7 +334,10 @@ pub struct SessionLineageDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct AttachmentMetaDto {
     pub id: String,
     pub session_id: String,
@@ -289,7 +352,10 @@ pub struct AttachmentMetaDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct UploadAttachmentRequest {
     #[serde(default)]
     pub session_id: String,

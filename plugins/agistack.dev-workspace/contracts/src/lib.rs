@@ -1,5 +1,15 @@
 //! Public contracts for agistack.dev-workspace.
+#[cfg(feature = "in-host")]
+mod access;
+mod desktop;
 mod folders;
+#[cfg(feature = "in-host")]
+pub use access::{WorkspaceAccess, WorkspaceUpdate};
+pub use desktop::{
+    CreateDirectoryRequest, CreateTerminalRequest, CreateWorktreeRequest, DirectoryEntryDto,
+    DirectoryListResponse, FileContentResponse, TerminalSessionDto, WorkspaceFileEntryDto,
+    WorkspaceMetadataDto, WorktreeDto,
+};
 
 pub use folders::{
     AddWorkspaceFolderRequest, SwitchWorkspaceRequest, SwitchWorkspaceResponse,

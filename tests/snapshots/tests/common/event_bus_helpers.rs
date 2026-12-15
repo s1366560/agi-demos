@@ -10,11 +10,13 @@ use agistack_deliverables::{DeliverableItem, DeliverableStore, DeliverablesServi
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_SESSION_DELETED, TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_PIPELINE,
 };
-use agistack_harness::{GoalService, StatePersistencePort, WorkflowService};
+use agistack_harness::StatePersistencePort;
+use agistack_orchestration_plugin::GoalService;
 use agistack_plan_todo::{
     PersistedPlanState, PlanModePolicy, PlanPersistencePort, PlanService, TodoItem, TodoService,
 };
 use agistack_runtime::{EffectStack, HostEventBus};
+use agistack_workflows_plugin::WorkflowService;
 use serde_json::{json, Value};
 
 #[allow(dead_code)]
@@ -108,9 +110,15 @@ impl HydratedStateServices {
             .attach_persistence(Arc::new(CardStore(Arc::clone(&store))))
             .unwrap();
         let goals = GoalService::new();
-        goals.attach_persistence(Arc::clone(&store)).unwrap();
+        goals
+            .attach_persistence(agistack_harness::state_ports::goal_storage(Arc::clone(
+                &store,
+            )))
+            .unwrap();
         let workflows = WorkflowService::new();
-        workflows.attach_persistence(store).unwrap();
+        workflows
+            .attach_persistence(agistack_harness::state_ports::workflow_storage(store))
+            .unwrap();
         Self {
             plans,
             todos,

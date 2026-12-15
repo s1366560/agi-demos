@@ -21,8 +21,8 @@ use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 
-use crate::plugins::mcp_plugin::{McpClientFactory, MCP_PLUGIN_ID};
-use crate::plugins::VaultScopedSecretAdapter;
+use crate::adapters::VaultScopedSecretAdapter;
+use agistack_mcp_plugin::{McpClientFactory, MCP_PLUGIN_ID};
 
 struct TestTempDir(std::path::PathBuf);
 

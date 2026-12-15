@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Copy, FileCode2, FileDiff, PackageCheck, RefreshCw, RotateCcw } from 'lucide-react';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { Button, Panel } from '@agistack/ui-primitives';
-import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/WorkspaceChangeDto';
+import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceChangeDto';
 import { useChanges, changeKey as fileKey, diffLineClass } from './useChanges';
 
 function statusPillClass(status: string): string {

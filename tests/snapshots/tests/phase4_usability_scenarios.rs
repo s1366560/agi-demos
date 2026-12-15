@@ -22,17 +22,19 @@ use agistack_core::agent::session::{
     ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, StopReason,
 };
 use agistack_core::ports::{CoreResult, ToolHost};
-use agistack_harness::{
-    ExecutionMode, HarnessConfig, HarnessRuntime, PlanStatus, ProjectRulesCatalog, SessionGoal,
-    SkillCatalog, TodoItem, TodoStatus, WorkflowDefinition, WorkflowService, WorkflowStep,
-};
+use agistack_harness::{HarnessConfig, HarnessRuntime};
 use agistack_llm::{
     build_surface_model, probe_provider_models, AnthropicClient, ImageBlobResolver,
     LlmProviderConfig, ModelsDevRegistry, OpenAiCompatibleClient,
 };
+use agistack_orchestration_contracts::SessionGoal;
+use agistack_plan_todo_contracts::{ExecutionMode, PlanStatus, TodoItem, TodoStatus};
 use agistack_runtime::{Context, SettingsNamespaceSpec};
+use agistack_skills_rules_plugin::{ProjectRulesCatalog, SkillCatalog};
 use agistack_storage_sqlite::{SqliteAttachmentStore, SqliteStore};
 use agistack_tools_builtin::BuiltinToolsHost;
+use agistack_workflows_contracts::{WorkflowDefinition, WorkflowStep};
+use agistack_workflows_plugin::WorkflowService;
 use async_trait::async_trait;
 use base64::Engine;
 use phase4_bridge::SqliteStateBridge;

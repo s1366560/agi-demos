@@ -1,7 +1,7 @@
 //! Per-session `WorkspaceRootChanged` durable event emission, syntax validation,
 //! effective workspace root projection, and host-default workspace switching.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use agistack_core::agent::session::{SessionEventPayload, SessionMetaUpdate};
 use agistack_core::ports::CoreResult;
@@ -9,77 +9,7 @@ use agistack_core::ports::CoreResult;
 use crate::session_actor::{HarnessEvent, HarnessRuntime};
 use crate::session_ops::{normalize_tenant_id, WorkspaceReloadSummary};
 
-const BLOCKED_SYSTEM_ROOTS: &[&str] = &[
-    "/etc",
-    "/private/etc",
-    "/proc",
-    "/sys",
-    "/dev",
-    "/boot",
-    "/root",
-    "/run",
-    "/sbin",
-    "/usr/sbin",
-    "/var/run",
-    "/private/var/run",
-];
-
-const BLOCKED_HOME_SUBDIRS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube"];
-
-/// Validate session `workspace_root` metadata syntax and block sensitive system/credential roots.
-///
-/// Intentionally does NOT require `Path::is_dir()` at HTTP metadata create/update time so
-/// synthetic test paths remain accepted until real tool execution validates directory existence.
-pub fn validate_session_workspace_root_syntax(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("workspace_root cannot be empty".into());
-    }
-    if trimmed.chars().any(|c| c.is_control() || c == '\0') {
-        return Err("workspace_root contains invalid control characters".into());
-    }
-    let path = Path::new(trimmed);
-    for comp in path.components() {
-        if matches!(comp, Component::ParentDir) {
-            return Err("workspace_root cannot contain '..' path traversal".into());
-        }
-    }
-    if path.is_absolute() && path.parent().is_none() {
-        return Err("workspace_root cannot be filesystem root '/'".into());
-    }
-    for blocked in BLOCKED_SYSTEM_ROOTS {
-        let blocked_path = Path::new(blocked);
-        if path == blocked_path || path.starts_with(blocked_path) {
-            return Err(format!(
-                "workspace_root '{trimmed}' points into blocked system directory '{blocked}'"
-            ));
-        }
-    }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
-        let first_seg = Path::new(rest)
-            .components()
-            .next()
-            .and_then(|c| c.as_os_str().to_str());
-        if let Some(seg) = first_seg {
-            if BLOCKED_HOME_SUBDIRS.contains(&seg) {
-                return Err(format!(
-                    "workspace_root '{trimmed}' points into blocked sensitive directory '~/{seg}'"
-                ));
-            }
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        for sub in BLOCKED_HOME_SUBDIRS {
-            let blocked_home = home.join(sub);
-            if path == blocked_home || path.starts_with(&blocked_home) {
-                return Err(format!(
-                    "workspace_root '{trimmed}' points into blocked sensitive directory '~/{sub}'"
-                ));
-            }
-        }
-    }
-    Ok(trimmed.to_string())
-}
+pub use agistack_workspace_policy::dev_workspace_fs::validate_session_workspace_root_syntax;
 
 impl HarnessRuntime {
     /// Append and persist `SessionEventPayload::WorkspaceRootChanged` idempotently while

@@ -7,7 +7,7 @@ pub const VERSION: &str = "1.0";
 macro_rules! dto {
     ($name:ident { $($body:tt)* }) => {
         #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, TS)]
-        #[ts(export, export_to = "../../../apps/web/src/generated/")]
+        #[ts(export, export_to = "../../../plugins/agistack.bot/contracts/src/generated/")]
         #[serde(default)]
         pub struct $name { $($body)* }
     };
@@ -54,7 +54,10 @@ dto!(BotFileChange {
 /// separate grants and never inherit workspace automation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 pub enum BotApprovalMode {
     ReadOnly,
     AskBeforeAction,
@@ -92,7 +95,10 @@ dto!(BotRoom {
 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 #[serde(rename_all = "snake_case")]
 pub enum BotState {
     #[default]
@@ -118,7 +124,10 @@ impl BotState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 pub enum BotOutcome {
     Verified,
     Unsatisfactory,
@@ -145,7 +154,10 @@ dto!(BotReviewObligation {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 pub enum BotApprovalKind {
     Tool,
     File,
@@ -167,7 +179,10 @@ dto!(BotApproval {
 /// Resource the active phase is waiting for, independent of model-authored progress.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 pub enum BotActivity {
     Tool,
     Peer,
@@ -197,7 +212,9 @@ dto!(BotTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)] pub memory_receipt: Option<BotMemoryReceipt>,
     #[ts(optional, type="number")] pub revision: Option<i64>,
-    #[ts(optional)] pub failure: Option<agistack_contracts::recovery::FailureInfo>,
+    // Refer to the public protocol package, including during direct cargo test exports.
+    #[ts(optional, type = "import('@agistack/plugin-contracts/generated/FailureInfo').FailureInfo")]
+    pub failure: Option<agistack_contracts::recovery::FailureInfo>,
     #[ts(optional)] pub successor_id: Option<String>,
     #[ts(optional)] pub retry_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,7 +235,10 @@ dto!(BotTask {
 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 pub enum BotKind {
     #[default]
     #[serde(rename = "message.send")]
@@ -250,7 +270,10 @@ dto!(BotPayload {
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 #[serde(rename_all = "snake_case")]
 pub enum BotAudience {
     User,

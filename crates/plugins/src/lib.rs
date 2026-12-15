@@ -21,7 +21,6 @@ mod market_index;
 pub use market_index::generate_market_index;
 pub mod market_parsers;
 pub mod task_queue;
-pub mod tools;
 pub mod ui;
 pub use execution::wasm_host;
 
@@ -30,8 +29,8 @@ pub use builtin_catalog::{find_curated_plugin, official_curated_plugins, Curated
 pub use config::patch::{BundleSelection, BundleToggle};
 pub use diagnostics::{IndexHealthCheck, PluginDiagnosticsReport};
 pub use fiber_bridge::{
-    InstalledPluginView, PluginConfigUpdateResult, PluginFactory, PluginInspectResult,
-    PluginInstallRequest, PluginPermissionsUpdateResult, PluginToggleResult, UiAssemblyCommand,
+    InstalledPluginView, PluginConfigUpdateResult, PluginInspectResult, PluginInstallRequest,
+    PluginPermissionsUpdateResult, PluginToggleResult, UiAssemblyCommand,
     UiAssemblySettingsSection, UiAssemblySlot, UiAssemblySnapshot, UiAssemblyView,
 };
 pub use host_plugin_events::{
@@ -57,12 +56,6 @@ pub use market_download::{download_remote_archive, ResolvedRemotePackage};
 pub use task_queue::{
     PluginTaskKind, PluginTaskQueue, PluginTaskSnapshot, PluginTaskStatus, TaskCompletion,
     TaskContext,
-};
-#[cfg(test)]
-pub use tools::PluginToolsHost;
-pub use tools::{
-    PluginToolsFactory, PluginToolsPlugin, PLUGIN_MANAGER_TOOL, PLUGIN_MARKET_TOOL,
-    RUNTIME_INSPECT_TOOL,
 };
 pub use ui::{PluginAssetResponse, PERM_UI_CLIENT_MODULE};
 pub use wasm_host::WasmPluginToolHost;

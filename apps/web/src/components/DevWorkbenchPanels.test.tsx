@@ -1,12 +1,13 @@
+import { WorkspaceBindings } from '@/plugins/packages/WorkspaceProvider';
 import { createPluginUiSdk } from '@/host/PluginUiSdk';
-import { McpProvider } from '@/plugins/mcp/McpProvider';
-import { useWorkspaceStore } from '@/plugins/dev-workspace/workspaceStore';
+import { McpProvider } from '@agistack/mcp-ui/provider';
+import { useWorkspaceStore } from '@agistack/dev-workspace-ui/testing';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChangesDeliverablesPanel, DeliverablesProvider } from '@agistack/deliverables-ui';
-import { TerminalWorkspacesPanel } from '@/components/TerminalWorkspacesPanel';
-import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { TerminalWorkspacesPanel } from '@agistack/dev-workspace-ui/terminal';
+import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
 
 function jsonRes(body: unknown, status = 200): Response {
   return {
@@ -143,7 +144,9 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     });
     render(
       <McpProvider sdk={createPluginUiSdk('agistack.mcp', host)} hostRuntime={host}>
-        <TerminalWorkspacesPanel sdk={createPluginUiSdk('agistack.dev-workspace', host)} />
+        <WorkspaceBindings sdk={createPluginUiSdk('agistack.dev-workspace', host)}>
+          <TerminalWorkspacesPanel />
+        </WorkspaceBindings>
       </McpProvider>,
     );
 

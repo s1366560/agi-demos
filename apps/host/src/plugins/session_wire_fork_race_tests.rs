@@ -24,10 +24,10 @@ use serde_json::{json, Value};
 use tokio::sync::{Barrier, Notify};
 
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use crate::plugins::llm_and_tools::LLM_PLUGIN_ID as LLM;
-use crate::plugins::subagent_team::SubagentTeamFactory;
 use crate::plugins::test_support::TestLlmCapabilityFactory;
 use crate::wiring::SqliteAttachmentAdapter;
+use agistack_llm_router::LLM_PLUGIN_ID as LLM;
+use agistack_subagent_team_plugin::SubagentTeamFactory;
 
 pub(super) struct YieldingEchoModel;
 

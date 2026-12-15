@@ -5,11 +5,17 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::{async_trait, AgiStackPlugin, PluginError};
+pub use agistack_plugin_abi::management;
 pub use agistack_runtime::{
-    route_handler, EventEnvelope, PluginHttpRequest, PluginHttpResponse, PluginManifestV2,
-    PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi,
+    journal, route_handler, validate_json_schema, EventEnvelope, EventRequestHandler,
+    PluginHttpBody, PluginHttpRequest, PluginHttpResponse, PluginManifestV2, PluginRouteHandler,
+    PluginWsSession, PrincipalContext, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
+    WsFrame,
 };
-pub use agistack_runtime::{PluginFactory, ZeroPrivilegePlugin};
+pub use agistack_runtime::{
+    sandbox_duplex, EffectState, PluginFactory, PluginToolSpec, SandboxExecRequest,
+    ZeroPrivilegePlugin,
+};
 use serde_json::Value;
 
 pub struct GuestHostApi {

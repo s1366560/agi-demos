@@ -1,4 +1,4 @@
-import type { LocalRecovery } from '@/host/useRecoveryStore';
+import type { LocalRecovery } from '@agistack/plugin-ui-sdk';
 export interface AgiStackDesktopInfo {
   platform: string;
   appVersion: string;

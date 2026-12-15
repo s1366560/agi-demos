@@ -25,7 +25,8 @@ pub use ws_ticket::WsTicketStore;
 mod tests {
     use std::sync::Arc;
 
-    use agistack_plugins::{PluginFactory, PluginManager};
+    use agistack_plugins::PluginManager;
+    use agistack_runtime::PluginFactory;
     use agistack_runtime::{
         route_handler, DeclaredPermission, HostKernel, JsExecOutcome, JsExecRequest, JsToolInvoker,
         PluginBodyStream, PluginHttpResponse, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind,

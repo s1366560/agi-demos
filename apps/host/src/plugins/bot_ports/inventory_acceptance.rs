@@ -10,6 +10,7 @@ async fn source_inventory_is_scoped_bound_and_contains_only_metadata() {
     let folder = root.path().canonicalize().unwrap();
     std::fs::write(folder.join("main.rs"), "not model input").unwrap();
     let plugin = WorkspaceToolsPlugin::from_config(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         folder,
         "local".into(),
         SandboxMode::ReadOnly,
@@ -48,6 +49,7 @@ async fn inventory_read_all_sources() {
     let (kernel, host) = fixture().await;
     let owner = PrincipalContext::local_desktop();
     let plugin = WorkspaceToolsPlugin::from_config(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         folder.canonicalize().unwrap(),
         "local".into(),
         SandboxMode::ReadOnly,

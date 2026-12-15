@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 import { normalizeWorkspaceInfo } from './workspaceUtils';
-import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/WorkspaceInfoDto';
+import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceInfoDto';
 
 interface WorkspaceState {
   epoch: number;

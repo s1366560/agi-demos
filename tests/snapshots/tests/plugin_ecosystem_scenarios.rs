@@ -21,9 +21,10 @@ use agistack_harness::event_contracts::{
     TOPIC_SKILLS_UNMOUNT_DIR, TOPIC_WORKFLOWS_MOUNT_DIR, TOPIC_WORKFLOWS_UNMOUNT_DIR,
 };
 use agistack_harness::{HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog};
+use agistack_plugin_tools::PluginToolsFactory;
 use agistack_plugins::{
     parse_dsh_hub_catalog, parse_dsh_v1_index, PluginInstallRequest, PluginManager,
-    PluginTaskStatus, PluginToolsFactory,
+    PluginTaskStatus,
 };
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{HostKernel, PrincipalContext};
@@ -100,9 +101,9 @@ fn tool_call_step(call_id: &str, name: &str, args: serde_json::Value) -> ModelSt
 }
 
 struct TestCatalogs {
-    skills: agistack_harness::SkillCatalog,
-    project_rules: agistack_harness::ProjectRulesCatalog,
-    workflows: agistack_harness::WorkflowService,
+    skills: agistack_skills_rules_plugin::SkillCatalog,
+    project_rules: agistack_skills_rules_plugin::ProjectRulesCatalog,
+    workflows: agistack_workflows_plugin::WorkflowService,
 }
 
 async fn build_harness_and_pm(
@@ -135,9 +136,9 @@ async fn build_harness_and_pm(
         .into_arc();
 
     let catalogs = TestCatalogs {
-        skills: agistack_harness::SkillCatalog::new(),
-        project_rules: agistack_harness::ProjectRulesCatalog::new(),
-        workflows: agistack_harness::WorkflowService::new(),
+        skills: agistack_skills_rules_plugin::SkillCatalog::new(),
+        project_rules: agistack_skills_rules_plugin::ProjectRulesCatalog::new(),
+        workflows: agistack_workflows_plugin::WorkflowService::new(),
     };
 
     // Wire EventBus declarative directory mount handlers to standalone catalogs (mirroring

@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./provider": "./src/provider.tsx"
+    "./provider": "./src/provider.tsx",
+    "./styles.css": "./src/styles.css",
+    "./locale": "./src/locale.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -13,10 +15,9 @@
     "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
-    "@agistack/plugin-contracts": "workspace:*",
+    "@agistack/plan-todo-contracts": "workspace:*",
     "@agistack/plugin-ui-sdk": "workspace:*",
     "@agistack/ui-primitives": "workspace:*",
-    "@agistack/plan-todo-contracts": "workspace:*",
     "lucide-react": "^0.511.0"
   },
   "peerDependencies": {

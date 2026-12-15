@@ -133,6 +133,18 @@ export function pluginBoundaries(repo: string): Plugin {
       if (config.command === 'serve') scan = config.createResolver({ scan: true });
     },
     async buildStart() {
+      for (const filename of ts.sys.readDirectory(root, ['.json'], ignored, [
+        '*/ui/package.json', '*/contracts/package.json', '*/backend/package.json',
+      ])) {
+        const source = JSON.parse(readFileSync(filename, 'utf8'));
+        for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+          for (const dependency of Object.keys(source[field] ?? {})) {
+            if (owners.has(dependency) && owners.get(dependency) !== pluginId(root, filename)) {
+              throw new Error(`${path.relative(repo, filename)}: forbidden plugin dependency "${dependency}"`);
+            }
+          }
+        }
+      }
       // Check even disabled plugins and type-only imports that tree shaking would drop.
       for (const filename of ts.sys.readDirectory(root, sourceExtensions, ignored, ['*/**/*'])) {
         await check(filename, readFileSync(filename, 'utf8'), async (id) => {

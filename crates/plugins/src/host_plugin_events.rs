@@ -14,9 +14,9 @@ use crate::fiber_bridge::PluginInstallRequest;
 use crate::manager::PluginManager;
 use crate::market::MarketSearchQuery;
 
-pub const TOPIC_HOST_PLUGINS_MANAGE: &str = "host.plugins.manage";
-pub const TOPIC_HOST_PLUGINS_MARKET: &str = "host.plugins.market";
-pub const TOPIC_HOST_PLUGINS_RUNTIME_INSPECT: &str = "host.plugins.runtime_inspect";
+pub use agistack_runtime::management::{
+    TOPIC_HOST_PLUGINS_MANAGE, TOPIC_HOST_PLUGINS_MARKET, TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,
+};
 
 impl PluginManager {
     /// Register Host-owned `host.plugins.{manage,market,runtime_inspect}` EventBus

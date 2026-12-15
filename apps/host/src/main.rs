@@ -14,7 +14,8 @@
 
 mod adapters;
 mod cli;
-mod mock_model;
+#[cfg(test)]
+use agistack_llm::echo as mock_model;
 mod plugin_cli;
 mod plugins;
 mod profile_lock;
@@ -40,24 +41,29 @@ use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{EventEnvelope, HostKernel, PrincipalContext};
 use agistack_sandbox_docker::DockerContainerRuntime;
 use agistack_storage_sqlite::SqliteStore;
-use agistack_tools_builtin::{BuiltinToolsHost, CONCURRENCY_SAFE_BUILTIN_TOOLS};
+use agistack_tools_builtin::BuiltinToolsHost;
 use agistack_vault_auth::{ApplicationCredentialVault, TenantRole, TenantUserStore};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+use crate::adapters::{
+    load_legacy_settings_map, HostSandboxConfig, HostScopedSandboxAdapter,
+    SqliteScopedStorageAdapter, VaultScopedSecretAdapter,
+};
 use crate::cli::{HostCli, HostProfile};
 use crate::plugins::{
-    load_legacy_settings_map, migrate_legacy_provider_keys_to_plugin_secrets,
-    register_all_packaged_plugins, HostSandboxConfig, HostScopedSandboxAdapter,
-    PackagedPluginsInput, SqliteScopedStorageAdapter, VaultScopedSecretAdapter,
+    migrate_legacy_provider_keys_to_plugin_secrets, register_all_packaged_plugins,
+    PackagedPluginsInput,
 };
 use crate::sandbox_wiring::resolve_sandbox_config;
 use crate::storage_wiring::{open_storage, prepare_cloud_storage};
 use crate::wiring::{
-    build_local_embedder, build_model_from_settings_with_catalog, llm_allow_loopback_for_profile,
-    load_runtime_profile, resolve_initial_model_with_catalog, InitialModelSelection,
-    ModelBuildContext, SqliteAttachmentAdapter, SqliteAuditAdapter, SqliteScheduleAdapter,
-    SqliteStateAdapter,
+    build_local_embedder, load_runtime_profile, SqliteAttachmentAdapter, SqliteAuditAdapter,
+    SqliteScheduleAdapter, SqliteStateAdapter,
+};
+use agistack_llm_router::{
+    bootstrap::{select_initial_model, InitialModelSelection},
+    llm_allow_loopback_for_profile,
 };
 
 const BUILTIN_PRESETS_YAML: &str = include_str!("../../../profiles/presets/builtins.yaml");
@@ -116,12 +122,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let root = cli.workspace.canonicalize()?;
-    cli.workspace = plugins::dev_workspace_auth::authorize_workspace_root_for_execution(
-        &root,
-        Some(&root),
-        cli.profile == HostProfile::Cloud,
-        false,
-    )?;
+    cli.workspace =
+        agistack_workspace_policy::dev_workspace_auth::authorize_workspace_root_for_execution(
+            &root,
+            Some(&root),
+            cli.profile == HostProfile::Cloud,
+            false,
+        )?;
     let preconnected_cloud = prepare_cloud_storage(&cli, &profile_cfg, bind_addr).await?;
 
     std::fs::create_dir_all(&cli.data_dir)?;
@@ -214,13 +221,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None,
     ));
     let boot_catalog = models_registry.snapshot();
-    let saved_base_url = legacy
-        .get("llm")
-        .and_then(|v| v.get("base_url"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
     let llm_allow_loopback = llm_allow_loopback_for_profile(cli.profile.as_str());
     let InitialModelSelection {
         provider: provider_name,
@@ -228,51 +228,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         base_url: initial_base_url,
         port: model_port,
         enable_llm_intel,
-    } = if let Some(llm_val) = legacy.get("llm") {
-        let prov = llm_val
-            .get("provider")
-            .and_then(Value::as_str)
-            .unwrap_or("local");
-        let mdl = llm_val.get("model").and_then(Value::as_str).unwrap_or("");
-        match build_model_from_settings_with_catalog(
-            prov,
-            mdl,
-            Some(&saved_base_url),
-            None,
-            ModelBuildContext {
-                vault: vault.as_deref(),
-                image_resolver: Some(Arc::clone(&image_resolver)),
-                audit_log: None,
-                catalog: &boot_catalog,
-                allow_loopback: llm_allow_loopback,
-            },
-        ) {
-            Ok((provider, model, port, enable_llm_intel)) => InitialModelSelection {
-                base_url: if matches!(provider.as_str(), "local" | "auto") {
-                    String::new()
-                } else {
-                    saved_base_url.clone()
-                },
-                provider,
-                model,
-                port,
-                enable_llm_intel,
-            },
-            Err(_) => resolve_initial_model_with_catalog(
-                vault.as_deref(),
-                Some(Arc::clone(&image_resolver)),
-                &boot_catalog,
-                llm_allow_loopback,
-            ),
-        }
-    } else {
-        resolve_initial_model_with_catalog(
-            vault.as_deref(),
-            Some(Arc::clone(&image_resolver)),
-            &boot_catalog,
-            llm_allow_loopback,
-        )
-    };
+    } = select_initial_model(
+        legacy.get("llm"),
+        &crate::adapters::BootProviderKeys(vault.as_deref()),
+        Some(Arc::clone(&image_resolver)),
+        &boot_catalog,
+        llm_allow_loopback,
+    )
+    .await;
 
     let initial_perm_preset = legacy
         .get("permissions")
@@ -289,20 +252,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let mut pipeline = ToolExecutionPipeline::new(SpillPolicyConfig::default());
     pipeline.add_presenter(BuiltinToolsHost::presenter());
-    let mut safe_tools: Vec<String> = CONCURRENCY_SAFE_BUILTIN_TOOLS
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    safe_tools.extend([
-        "team_task_list".into(),
-        "lsp".into(),
-        "todo_read".into(),
-        "load_skill".into(),
-        "read_skill_resource".into(),
-        "session_search".into(),
-        "plugin_market".into(),
-        "runtime_inspect".into(),
-    ]);
+    // Only session-local tools are fixed. The current catalog supplies plugin risks.
+    let safe_tools = vec![
+        agistack_harness::TEAM_TASK_LIST_TOOL.into(),
+        agistack_harness::SESSION_SEARCH_TOOL.into(),
+    ];
 
     let harness_cfg = HarnessConfig {
         default_provider: provider_name.clone(),
@@ -330,7 +284,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(agistack_tools_builtin::LocalFileSystemAdapter::new(ws))
     }))
     .with_workspace_validator(Arc::new(move |ws, default_ws, is_superadmin| {
-        crate::plugins::dev_workspace_auth::authorize_workspace_root_for_execution(
+        agistack_workspace_policy::dev_workspace_auth::authorize_workspace_root_for_execution(
             ws,
             default_ws,
             is_cloud_profile,
@@ -366,18 +320,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             boot_context_limit,
         );
     }
-    match harness.recover_durable_inbox().await {
-        Ok(0) => {}
-        Ok(n) => tracing::info!(
-            recovered_steers = n,
-            "recovered pending durable steers into session logs on startup"
-        ),
-        Err(err) => tracing::warn!(
-            error = %err,
-            "failed to recover pending durable steers on startup"
-        ),
-    }
-
     // 6. Initialize unified Zero-Privilege PluginManager and bootstrap profile plugin stack.
     let plugin_manager = PluginManager::new(
         cli.profile.as_str(),

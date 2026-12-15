@@ -95,7 +95,7 @@ impl FixedWorkspaceReview for FixedReview {
                 ("agistack.deliverables:read", "route:register:/changes")
             };
             service.review(file.as_ref(), || {
-                super::dev_workspace_fs::validate_mounted_root(&root).is_ok()
+                agistack_workspace_policy::dev_workspace_fs::validate_mounted_root(&root).is_ok()
                     && host
                         .check_principal_permission(&principal, permission)
                         .is_ok()

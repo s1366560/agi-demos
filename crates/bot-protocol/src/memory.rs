@@ -2,7 +2,10 @@ use super::*;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 pub enum BotMemorySource {
     #[default]
     Setting,
@@ -12,7 +15,10 @@ pub enum BotMemorySource {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 pub enum BotMemoryStatus {
     #[default]
     Pending,
@@ -24,7 +30,10 @@ pub enum BotMemoryStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 pub enum BotMemoryAction {
     Confirm,
     Edit,
@@ -46,7 +55,10 @@ dto!(BotMemoryReceipt {
 });
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 pub struct BotMemoryControl {
     pub bot_id: String,
     pub id: String,

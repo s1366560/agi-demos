@@ -5,7 +5,11 @@
   "type": "module",
   "types": "./src/index.ts",
   "exports": {
-    ".": { "types": "./src/index.ts" },
-    "./generated/*": { "types": "./src/generated/*.ts" }
+    ".": {
+      "types": "./src/index.ts"
+    },
+    "./generated/*": {
+      "types": "./src/generated/*.ts"
+    }
   }
 }

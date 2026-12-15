@@ -31,10 +31,10 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use super::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID};
-use super::llm_and_tools::LLM_PLUGIN_ID;
 use super::plan_todo::{PlanTodoFactory, PLUGIN_ID as PLAN_TODO_PLUGIN_ID};
-use super::subagent_team::{SubagentTeamFactory, TEAM_PLUGIN_ID};
 use super::test_support::TestLlmCapabilityFactory;
+use agistack_llm_router::LLM_PLUGIN_ID;
+use agistack_subagent_team_plugin::{SubagentTeamFactory, TEAM_PLUGIN_ID};
 
 fn make_member_principal(tenant: &str) -> PrincipalContext {
     PrincipalContext {
@@ -399,7 +399,7 @@ async fn subagent_team_plugin_enforces_can_spawn_max_depth_catalog_event_cancel_
         "EventBus wait:true spawn must abort promptly on parent cancel"
     );
 
-    // Check 4: Zero-Privilege Hot-Disable removes ALL 4 subagent tools immediately; re-enable restores them.
+    // Step discovery must withdraw both subagent and team board tools on disable.
     pm.toggle_plugin(TEAM_PLUGIN_ID, false, false)
         .await
         .unwrap();
@@ -424,6 +424,9 @@ async fn subagent_team_plugin_enforces_can_spawn_max_depth_catalog_event_cancel_
             "wait_subagent",
             "list_subagents",
             "cancel_subagent",
+            "team_task_create",
+            "team_task_update",
+            "team_task_list",
         ] {
             assert!(
                 !disabled_tools.iter().any(|t| t == name),
@@ -453,6 +456,9 @@ async fn subagent_team_plugin_enforces_can_spawn_max_depth_catalog_event_cancel_
             "wait_subagent",
             "list_subagents",
             "cancel_subagent",
+            "team_task_create",
+            "team_task_update",
+            "team_task_list",
         ] {
             assert!(
                 enabled_tools.iter().any(|t| t == name),
@@ -460,6 +466,50 @@ async fn subagent_team_plugin_enforces_can_spawn_max_depth_catalog_event_cancel_
             );
         }
     }
+
+    // Existing persisted grants predate the team command handlers.
+    let full = agistack_subagent_team_plugin::manifest()
+        .permissions
+        .required;
+    let old = full
+        .iter()
+        .filter(|grant| !grant.starts_with("event:handle:tools.invoke.team_task_"))
+        .cloned()
+        .collect();
+    let actor = agistack_harness::event_bridge::session_tool_principal("default", "s-lead");
+    let topic = "tools.invoke.team_task_create";
+    let stale = kernel.events().bind_exact_request(topic, &actor).unwrap();
+    let command =
+        json!({"session_id":"s-lead","tool":"team_task_create","arguments":{"subject":"review"}});
+    assert!(stale
+        .request(AGENT_RUNTIME_PLUGIN_ID, command.clone())
+        .await
+        .is_ok());
+    assert!(stale.request("other", command.clone()).await.is_err());
+    let mut spoofed = command.clone();
+    spoofed["session_id"] = json!("other");
+    assert!(stale
+        .request(AGENT_RUNTIME_PLUGIN_ID, spoofed)
+        .await
+        .is_err());
+    pm.update_plugin_permissions(TEAM_PLUGIN_ID, old)
+        .await
+        .unwrap();
+    assert!(kernel.events().has_handler("tools.invoke.spawn_subagent"));
+    assert!(!kernel.events().has_handler(topic));
+    pm.toggle_plugin(TEAM_PLUGIN_ID, false, false)
+        .await
+        .unwrap();
+    pm.toggle_plugin(TEAM_PLUGIN_ID, true, false).await.unwrap();
+    assert!(!kernel.events().has_handler(topic));
+    pm.update_plugin_permissions(TEAM_PLUGIN_ID, full)
+        .await
+        .unwrap();
+    assert!(kernel.events().has_handler(topic));
+    assert!(stale
+        .request(AGENT_RUNTIME_PLUGIN_ID, command)
+        .await
+        .is_err());
 
     kernel.dispose().await;
     drop(sqlite);

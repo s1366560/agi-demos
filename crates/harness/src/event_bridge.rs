@@ -2,6 +2,7 @@
 //! assemble prompts/reminders, enforce guard interceptors, and invoke any active
 //! plugin's tools strictly through the Host's `HostEventBus` (zero direct coupling).
 
+use agistack_skills_rules_contracts::{LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -33,19 +34,12 @@ pub struct DiscoveredEventTool {
     pub elevated: bool,
 }
 
-/// Bind a turn to its ordered workspace grants without disclosing mount paths
-/// on the event bus. A digest is a consistency check, never an authorization.
-pub fn workspace_snapshot_digest(roots: &[std::path::PathBuf]) -> CoreResult<String> {
-    let input = serde_json::to_string(roots)
-        .map_err(|e| CoreError::Tool(format!("invalid workspace snapshot: {e}")))?;
-    agistack_core::tool_permission::permission_input_digest(&input)
-}
-
 /// Snapshot of tools dynamically advertised by all active plugins via `tools.catalog`.
 pub struct EventBusToolHost {
     session_id: String,
     bus: HostEventBus,
     principal: PrincipalContext,
+    requests: agistack_runtime::event_bus::RequestSnapshot,
     tools: BTreeMap<String, DiscoveredEventTool>,
     workspace_root: Option<String>,
     workspace_snapshot: Option<String>,
@@ -72,6 +66,7 @@ impl EventBusToolHost {
         allow_spawn: bool,
     ) -> Self {
         let session_id = session_id.into();
+        let requests = bus.request_snapshot(&principal);
         let catalog = bus
             .run_intercept(
                 EventEnvelope::new(
@@ -95,7 +90,9 @@ impl EventBusToolHost {
                 let Some(name) = item.get("name").and_then(Value::as_str) else {
                     continue;
                 };
-                if name.trim().is_empty() {
+                if name.trim().is_empty()
+                    || agistack_subagent_team_contracts::TEAM_TASK_TOOLS.contains(&name)
+                {
                     continue;
                 }
                 if !allow_spawn && name == SPAWN_SUBAGENT_TOOL {
@@ -151,6 +148,7 @@ impl EventBusToolHost {
             session_id,
             bus,
             principal,
+            requests,
             tools,
             workspace_root: None,
             workspace_snapshot: None,
@@ -186,8 +184,8 @@ impl EventBusToolHost {
         self.tools.values().map(|t| t.definition.clone()).collect()
     }
 
-    /// Drain allowlisted non-surface session events (`TeamTaskUpdated`,
-    /// `SubagentCatalogAdded`) returned alongside EventBus tool responses.
+    /// Only subagent entries for this session may originate in a tool reply.
+    /// Team mutations must pass through the session's own board and CAS checks.
     pub fn drain_session_events(&self) -> Vec<SessionEventPayload> {
         self.pending_session_events
             .lock()
@@ -211,9 +209,7 @@ impl ToolHost for EventBusToolHost {
     fn guarantees_read_only(&self, name: &str) -> bool {
         let owner = match name {
             "read" | "list" | "glob" | "grep" => "agistack.tools-workspace",
-            crate::skills::LOAD_SKILL_TOOL | crate::skills::READ_SKILL_RESOURCE_TOOL => {
-                "agistack.skills-rules"
-            }
+            LOAD_SKILL_TOOL | READ_SKILL_RESOURCE_TOOL => "agistack.skills-rules",
             _ => return false,
         };
         self.tools
@@ -318,12 +314,10 @@ impl ToolHost for EventBusToolHost {
                 )));
             }
             res = async {
-                if self.guarantees_read_only(tool) {
-                    self.bus.request_to(&self.tools[tool].plugin_id, env).await
+                if self.tools[tool].read_only {
+                    self.requests.request_to(&self.tools[tool].plugin_id, env).await
                 } else { self.bus.request(env).await }
-            } => {
-                res.map_err(|e| CoreError::Tool(e.to_string()))?
-            }
+            } => res.map_err(|e| CoreError::Tool(e.to_string()))?
         };
 
         if let Some(arr) = resp.get("session_events").and_then(Value::as_array) {
@@ -331,7 +325,6 @@ impl ToolHost for EventBusToolHost {
             for item in arr {
                 if let Ok(ev) = serde_json::from_value::<SessionEventPayload>(item.clone()) {
                     let permitted = match &ev {
-                        SessionEventPayload::TeamTaskUpdated { .. } => true,
                         SessionEventPayload::SubagentCatalogAdded { entry } => {
                             entry.parent_session_id == self.session_id
                         }

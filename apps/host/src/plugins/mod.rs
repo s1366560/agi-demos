@@ -6,76 +6,58 @@
 //! can be disabled, unloaded, or replaced by a third-party plugin.
 
 pub mod agent_runtime;
-mod agent_runtime_auth;
-mod agent_runtime_events;
-mod agent_runtime_routes;
-pub mod bot;
+use agistack_bot as bot;
 pub mod bot_bridges;
+#[cfg(test)]
 mod bot_ports;
 pub mod deliverables;
 pub mod dev_workspace;
-pub mod dev_workspace_auth;
-mod dev_workspace_fs;
 mod dev_workspace_registry;
-mod dev_workspace_ws;
-pub mod llm_and_tools;
-pub mod llm_catalog_config_routes;
-pub mod llm_catalog_dto;
-pub mod llm_catalog_routes;
-mod llm_network;
-pub mod llm_secrets;
-pub mod mcp_plugin;
-mod memory_graph_tools;
-pub mod memory_observability;
-pub mod model_handle;
-pub use agistack_observability as observability;
+#[cfg(test)]
+mod llm_catalog_routes_tests;
 pub mod optional_adapters;
 pub mod orchestration;
-mod orchestration_schedules;
 pub mod plan_todo;
-pub mod ptc_wasm_plugin;
+mod provider_migration;
 pub mod skills_workflows;
-pub mod subagent_team;
-pub mod tools_workspace;
 pub mod workflows;
 mod workspace_sync;
+#[cfg(test)]
+mod workspace_tools_tests;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use agistack_core::ports::{EmbeddingPort, GraphStore, MemoryRepository, VectorIndexPort};
 use agistack_core::SandboxMode;
-use agistack_harness::{HarnessRuntime, SchedulePersistencePort, StatePersistencePort};
+use agistack_harness::{HarnessRuntime, StatePersistencePort};
 use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
-use agistack_plugins::{PluginFactory, PluginManager, PluginToolsFactory};
+use agistack_orchestration_contracts::SchedulePersistencePort;
+use agistack_plugin_tools::PluginToolsFactory;
+use agistack_plugins::PluginManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
+use agistack_runtime::PluginFactory;
 use agistack_sandbox_docker::DockerHardeningPolicy;
 
-pub use self::llm_secrets::migrate_legacy_provider_keys_to_plugin_secrets;
-// Retain the existing import paths while packaged plugins move to their own crates.
-pub use crate::adapters::{
-    load_legacy_settings_map, sandbox_adapter, scoped_subprocess, SqliteScopedStorageAdapter,
-    VaultScopedSecretAdapter,
-};
-pub use sandbox_adapter::{HostSandboxConfig, HostScopedSandboxAdapter};
+pub use self::provider_migration::migrate_legacy_provider_keys_to_plugin_secrets;
 pub(crate) const DUPLEX_ENDPOINT_SOURCES: &[(&str, &str)] = &[bot_bridges::ACP_ENDPOINT_SOURCE];
 use crate::storage_wiring::TenantMemoryResolver;
 
 use self::agent_runtime::AgentRuntimeFactory;
 use self::deliverables::DeliverablesFactory;
 use self::dev_workspace::DevWorkspaceFactory;
-use self::llm_and_tools::LlmRouterFactory;
-use self::mcp_plugin::McpClientFactory;
-use self::memory_observability::MemoryGraphFactory;
-use self::observability::ObservabilityFactory;
 use self::optional_adapters::{BrowserAdapterFactory, CuaAdapterFactory, LspFactory};
 use self::orchestration::OrchestrationFactory;
 use self::plan_todo::PlanTodoFactory;
-use self::ptc_wasm_plugin::PtcWasmFactory;
 use self::skills_workflows::SkillsRulesFactory;
-use self::subagent_team::SubagentTeamFactory;
-use self::tools_workspace::WorkspaceToolsFactory;
 use self::workflows::WorkflowsFactory;
+use agistack_llm_router::LlmRouterFactory;
+use agistack_mcp_plugin::McpClientFactory;
+use agistack_memory_graph_plugin::MemoryGraphFactory;
+use agistack_observability::ObservabilityFactory;
+use agistack_ptc_wasm_plugin::PtcWasmFactory;
+use agistack_subagent_team_plugin::SubagentTeamFactory;
+use agistack_tools_workspace::WorkspaceToolsFactory;
 
 // ---------------------------------------------------------------------------
 // Packaged Plugin Registration (ZERO privileged handles!)
@@ -119,7 +101,8 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         memory_factory = memory_factory.with_memory_resolver(resolver);
     }
 
-    bot::migrate_grants(manager);
+    let (plugin, legacy, current) = bot::LEGACY_GRANT;
+    manager.rename_legacy_grant(plugin, legacy, current);
     let mut factories: Vec<Arc<dyn PluginFactory>> = vec![
         Arc::new(bot::BotFactory),
         Arc::new(LlmRouterFactory::new(
@@ -131,6 +114,7 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         )),
         Arc::new(
             WorkspaceToolsFactory::new(
+                std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
                 input.workspace_root.clone(),
                 input.default_sandbox_backend,
                 input.default_sandbox_mode,

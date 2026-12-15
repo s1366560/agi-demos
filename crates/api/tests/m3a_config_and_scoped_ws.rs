@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use agistack_api::{build_router, ApiState};
-use agistack_plugins::{PluginFactory, PluginManager};
+use agistack_plugins::PluginManager;
+use agistack_runtime::PluginFactory;
 use agistack_runtime::{
     HostKernel, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PluginWsSession,
     RouteAuthMode, RuntimeResult, ScopedHostApi, ScopedSecretPort, WsFrame, ZeroPrivilegePlugin,

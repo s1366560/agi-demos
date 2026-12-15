@@ -15,7 +15,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { CommandPalette, type CommandAction } from '@/components/CommandPalette';
 import { HostBootstrap, type HostSession } from '@/host/HostBootstrap';
 import { HostCanvasRenderer } from '@/host/HostCanvasRenderer';
-import { ResizeHandle } from '@/host/layout/ResizeHandle';
+import { ResizeHandle } from '@agistack/ui-primitives';
 import { ViewIcon } from '@/host/layout/ViewIcon';
 import { isStandalone, StandaloneView } from '@/host/StandaloneView';
 import {

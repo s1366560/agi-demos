@@ -1,0 +1,160 @@
+schema_version = "2.0"
+id = "agistack.skills-rules"
+name = "Skills & Project Rules"
+version = "0.2.0"
+description = "Progressive-disclosure SKILL.md catalog and workspace project rules (AGENTS.md / .agistack/rules)."
+category = "knowledge"
+keywords = []
+listed_by_default = true
+provides = [
+    "capability:skills",
+    "capability:project-rules",
+    "tool:load_skill",
+    "tool:read_skill_resource",
+]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[[dependencies]]
+target = "capability:dev-workspace"
+optional = true
+
+[permissions]
+required = [
+    "event:intercept:prompt.assemble",
+    "event:intercept:tools.catalog",
+    "event:handle:tools.invoke.load_skill",
+    "event:handle:tools.invoke.read_skill_resource",
+    "event:handle:skills.mount_dir",
+    "event:handle:skills.unmount_dir",
+    "event:handle:rules.mount_dir",
+    "event:handle:rules.unmount_dir",
+    "event:subscribe:workspace.switched",
+    "event:subscribe:workspace.reload",
+    "event:request:agent.command.authorize",
+    "route:register:/skills*",
+    "route:register:/rules*",
+    "route:register:/reload",
+    "event:request:workspace.snapshot",
+    "event:subscribe:host.plugin.activated",
+    "event:subscribe:host.plugin.deactivated",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.skills-rules:manage"
+description = "Enable or disable workspace skills"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+]
+
+[events]
+publishes = []
+
+[[events.subscribes]]
+topic = "workspace.switched"
+description = "Re-discover skills and rules on workspace switch"
+
+[[events.subscribes]]
+topic = "workspace.reload"
+description = "Reload skills and rules from disk"
+
+[[events.subscribes]]
+topic = "host.plugin.activated"
+description = "Reconcile the workspace provider lifecycle"
+
+[[events.subscribes]]
+topic = "host.plugin.deactivated"
+description = "Reconcile the workspace provider lifecycle"
+
+[[events.handles]]
+topic = "tools.invoke.load_skill"
+description = "Skills & Rules bus handler"
+
+[[events.handles]]
+topic = "tools.invoke.read_skill_resource"
+description = "Skills & Rules bus handler"
+
+[[events.handles]]
+topic = "skills.mount_dir"
+description = "Skills & Rules bus handler"
+
+[[events.handles]]
+topic = "skills.unmount_dir"
+description = "Skills & Rules bus handler"
+
+[[events.handles]]
+topic = "rules.mount_dir"
+description = "Skills & Rules bus handler"
+
+[[events.handles]]
+topic = "rules.unmount_dir"
+description = "Skills & Rules bus handler"
+
+[[events.intercepts]]
+topic = "prompt.assemble"
+priority = 15
+description = "Provide turn-scoped project rules and skills"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 25
+description = "Advertise load_skill and read_skill_resource tools"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/skills"
+auth = "required"
+description = "List discovered skills"
+
+[[routes]]
+response_mode = "unary"
+method = "PUT"
+path = "/skills/{name}"
+auth = "required"
+permission = "agistack.skills-rules:manage"
+description = "Enable or disable a skill"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/rules"
+auth = "required"
+description = "List discovered project rules"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/reload"
+auth = "required"
+permission = "agistack.skills-rules:manage"
+description = "Reload skills and rules from current root"
+
+[settings]
+scope = "tenant"
+secret_fields = []
+
+[settings.defaults]
+
+[settings.ui_schema]
+
+[ui]
+views = []
+slots = []
+commands = []
+external_imports = []
+
+[assets]

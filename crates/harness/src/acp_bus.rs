@@ -128,7 +128,7 @@ where
                                     "loadSession": true,
                                     "streamingUpdates": true,
                                     "promptCancellation": true,
-                                    "modes": ["execute", "plan"]
+                                    "modes": available_modes(Some(&bus))
                                 }
                             }
                         }),
@@ -151,6 +151,12 @@ where
                     .and_then(Value::as_str)
                     .and_then(ExecutionMode::parse)
                     .unwrap_or(ExecutionMode::Execute);
+                if !available_modes(Some(&bus)).contains(&mode.as_str()) {
+                    if let Some(id) = id {
+                        send_error(&out_tx, id, -32000, "plan mode unavailable").await;
+                    }
+                    continue;
+                }
                 if let Err(err) = bus
                     .request(EventEnvelope::new(
                         TOPIC_AGENT_CMD_AUTHORIZE,
@@ -169,9 +175,16 @@ where
                     }
                     continue;
                 }
-                let resolved_mode = bus_set_mode(&bus, &principal, &sid, mode)
-                    .await
-                    .unwrap_or(mode);
+                let resolved_mode =
+                    match bus_set_mode(&bus, ACP_SOURCE_ID, &principal, &sid, mode).await {
+                        Ok(resolved) => resolved,
+                        Err(error) => {
+                            if let Some(id) = id {
+                                send_error(&out_tx, id, -32000, &error).await;
+                            }
+                            continue;
+                        }
+                    };
                 if let Some(id) = id {
                     send_json(
                         &out_tx,
@@ -181,7 +194,7 @@ where
                             "result": {
                                 "sessionId": sid,
                                 "mode": resolved_mode.as_str(),
-                                "availableModes": ["execute", "plan"]
+                                "availableModes": available_modes(Some(&bus))
                             }
                         }),
                     )
@@ -247,7 +260,7 @@ where
                     .and_then(Value::as_str)
                     .unwrap_or("execute");
                 if let Some(mode) = ExecutionMode::parse(mode_str) {
-                    match bus_set_mode(&bus, &principal, &sid, mode).await {
+                    match bus_set_mode(&bus, ACP_SOURCE_ID, &principal, &sid, mode).await {
                         Ok(resolved) => {
                             if let Some(id) = id {
                                 send_json(
@@ -628,29 +641,41 @@ async fn run_prompt_via_bus(
     }
 }
 
-async fn bus_set_mode(
+pub(crate) fn available_modes(bus: Option<&HostEventBus>) -> &'static [&'static str] {
+    // Only a standalone harness without a plugin bus owns local mode state.
+    if bus.is_none_or(|bus| bus.has_handler(TOPIC_PLAN_MODE_SET)) {
+        &["execute", "plan"]
+    } else {
+        &["execute"]
+    }
+}
+
+pub(crate) async fn bus_set_mode(
     bus: &HostEventBus,
+    source: &str,
     principal: &PrincipalContext,
     session_id: &str,
     mode: ExecutionMode,
 ) -> Result<ExecutionMode, String> {
     if !bus.has_handler(TOPIC_PLAN_MODE_SET) {
-        return Ok(mode);
+        return match mode {
+            ExecutionMode::Execute => Ok(mode),
+            ExecutionMode::Plan => Err("plan mode unavailable".into()),
+        };
     }
     let resp = bus
         .request(EventEnvelope::new(
             TOPIC_PLAN_MODE_SET,
-            ACP_SOURCE_ID,
+            source,
             principal,
             json!({ "session_id": session_id, "mode": mode.as_str() }),
         ))
         .await
         .map_err(|e| e.to_string())?;
-    Ok(resp
-        .get("mode")
+    resp.get("mode")
         .and_then(Value::as_str)
         .and_then(ExecutionMode::parse)
-        .unwrap_or(mode))
+        .ok_or_else(|| "invalid plan mode response".into())
 }
 
 async fn bus_get_mode(

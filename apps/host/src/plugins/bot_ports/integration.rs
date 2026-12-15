@@ -8,9 +8,8 @@ use async_trait::async_trait;
 use serde_json::json;
 use std::sync::{Arc, OnceLock};
 
-use crate::plugins::{
-    tools_workspace::WorkspaceToolsPlugin, HostScopedSandboxAdapter, VaultScopedSecretAdapter,
-};
+use crate::adapters::{HostScopedSandboxAdapter, VaultScopedSecretAdapter};
+use agistack_tools_workspace::WorkspaceToolsPlugin;
 
 #[derive(Default)]
 struct Caller(OnceLock<ScopedHostApi>);
@@ -67,6 +66,7 @@ async fn catalog_invoke_cancel_deny_and_unmount_without_agent() {
     std::fs::create_dir(&root).unwrap();
     let root = root.canonicalize().unwrap();
     let plugin = WorkspaceToolsPlugin::from_config(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         root.clone(),
         "local".into(),
         SandboxMode::WorkspaceWrite,
@@ -131,7 +131,7 @@ async fn catalog_invoke_cancel_deny_and_unmount_without_agent() {
     let data = catalog(&host, &owner).await.unwrap();
     assert_eq!(data["root"], json!(root));
     let entries = data["tools"].as_array().unwrap();
-    assert_eq!(entries.len(), providers::NAMES.len());
+    assert_eq!(entries.len(), agistack_bot_protocol::WORKSPACE_TOOLS.len());
     let binding = &entries.iter().find(|t| t["name"] == "write").unwrap()["binding"];
     let mut req = json!({
         "tool":"write","workspace":".","binding":binding,
@@ -256,12 +256,12 @@ async fn catalog_invoke_cancel_deny_and_unmount_without_agent() {
 
 #[tokio::test]
 async fn mounted_llm_routes_structured_calls_without_rebinding() {
-    use crate::plugins::llm_and_tools::{LlmRouterPlugin, LLM_PLUGIN_ID};
-    use crate::plugins::model_handle::BoundModelHandle;
     use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
     use agistack_core::agent::session::{DerivedModelMessage, EpochHeader, ToolCallSpec};
     use agistack_core::ports::CoreResult;
     use agistack_llm::ModelsDevRegistry;
+    use agistack_llm_router::{LlmRouterPlugin, LLM_PLUGIN_ID};
+    use agistack_llm_router_contracts::BoundModelHandle;
 
     struct StructuredModel;
     #[async_trait]
@@ -348,6 +348,7 @@ async fn existing_explicit_grants_preserve_workspace_without_bot_access() {
     let (kernel, host) = fixture().await;
     let root = std::env::current_dir().unwrap().canonicalize().unwrap();
     let plugin = WorkspaceToolsPlugin::from_config(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         root,
         "local".into(),
         SandboxMode::WorkspaceWrite,
@@ -397,7 +398,7 @@ fn stdio_fixture() {
 
 #[tokio::test]
 async fn stdio_grants_are_pinned_and_revoked_on_unmount() {
-    use crate::plugins::mcp_plugin::{McpClientPlugin, MCP_PLUGIN_ID};
+    use agistack_mcp_plugin::{McpClientPlugin, MCP_PLUGIN_ID};
     let (kernel, host) = fixture().await;
     let owner = PrincipalContext::local_desktop();
     let dir = tempfile::tempdir().unwrap();
@@ -463,6 +464,7 @@ async fn terminal_unavailable_preserves_bindings_and_never_launches() {
     let owner = PrincipalContext::local_desktop();
     let root = tempfile::tempdir().unwrap();
     let plugin = WorkspaceToolsPlugin::from_config(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         root.path().canonicalize().unwrap(),
         "local".into(),
         SandboxMode::WorkspaceWrite,
@@ -523,6 +525,7 @@ async fn terminal_uses_docker_even_when_global_backend_is_local() {
     let root = root.canonicalize().unwrap();
     kernel.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::new(root.clone())));
     let plugin = WorkspaceToolsPlugin::from_config(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         root.clone(),
         "local".into(),
         SandboxMode::WorkspaceWrite,
@@ -586,6 +589,7 @@ async fn member_access_requires_a_matching_bot_workspace_grant() {
     let (kernel, host) = fixture().await;
     let startup = std::env::current_dir().unwrap().canonicalize().unwrap();
     let plugin = WorkspaceToolsPlugin::from_config(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         startup.clone(),
         "local".into(),
         SandboxMode::WorkspaceWrite,
@@ -641,6 +645,7 @@ async fn cloud_tenant_roles_do_not_inherit_startup_directory_or_mcp() {
     let (kernel, host) = fixture_for_profile("cloud").await;
     let root = tempfile::tempdir().unwrap();
     let plugin = WorkspaceToolsPlugin::from_config(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         root.path().canonicalize().unwrap(),
         "docker".into(),
         SandboxMode::WorkspaceWrite,
@@ -687,6 +692,7 @@ async fn desktop_can_bind_an_independent_folder_without_moving_agent_roots() {
     let (kernel, host) = fixture_for_profile("desktop").await;
     let owner = PrincipalContext::local_desktop();
     let plugin = WorkspaceToolsPlugin::from_config(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         startup.clone(),
         "local".into(),
         SandboxMode::WorkspaceWrite,

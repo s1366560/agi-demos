@@ -12,17 +12,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agistack_llm::ModelsDevRegistry;
-use agistack_plugins::PluginFactory;
+use agistack_runtime::PluginFactory;
 use agistack_runtime::{HostKernel, PluginHttpRequest, PrincipalContext};
 use agistack_vault_auth::ApplicationCredentialVault;
 use serde_json::{json, Value};
 
-use super::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID};
-use super::llm_secrets::{
-    migrate_legacy_provider_keys_to_plugin_secrets, provider_secret_key, LLM_SECRET_TENANT,
-};
-use super::VaultScopedSecretAdapter;
-use crate::wiring::resolve_provider_api_key;
+use super::migrate_legacy_provider_keys_to_plugin_secrets;
+use crate::adapters::VaultScopedSecretAdapter;
+use agistack_llm_router::llm_secrets::resolve_provider_api_key_via_host;
+use agistack_llm_router::llm_secrets::{provider_secret_key, LLM_SECRET_TENANT};
+use agistack_llm_router::{LlmRouterFactory, LLM_PLUGIN_ID};
 
 async fn call_llm_route(
     kernel: &HostKernel,
@@ -146,7 +145,13 @@ async fn legacy_migration_canonical_first_deletes_legacy_prevents_resurrection_a
 
     // Bootloader `resolve_provider_api_key` reads strictly from scoped vault keys.
     let catalog = ModelsDevRegistry::builtin_only().snapshot();
-    let resolved = resolve_provider_api_key("openai", &catalog, Some(&vault)).unwrap();
+    let resolved = resolve_provider_api_key_via_host(
+        &crate::adapters::BootProviderKeys(Some(&vault)),
+        "openai",
+        &catalog,
+    )
+    .await
+    .unwrap();
     assert_eq!(resolved.0, "sk-legacy-openai");
     assert_eq!(resolved.1, "vault");
 

@@ -1,12 +1,5 @@
-//! M3a Zero-Privilege Host & Plugin Ecosystem end-to-end integration tests:
-//! 1. `HostScopedSandboxAdapter` + `ScopedHostSubprocessAdapter` fail-closed `"sandbox:exec"` gate.
-//! 2. `HostKernel` `llm:bind` / `llm:use` capability enforcement & live rebind without `SharedModelSlot`.
-//! 3. `agistack.ptc-wasm` owning `run_code` purely over `HostEventBus` (`tools.catalog`,
-//!    `tools.invoke.run_code`, `ptc.callback.<uuid>`), disappearing on hot-unload.
-//! 4. Full packaged dependency graph (`capability:llm` -> `agent-runtime` -> dependents,
-//!    plus optional `memory-graph` degradation and cascade disable/re-enable).
-//! 5. `agistack.dev-workspace` WS route registered via `ScopedHostApi::ws_register` and auto-disposed.
-//! 6. Idempotent legacy vault provider key migration into `agistack.llm-router` scoped namespace.
+//! Exercise capability revocation, model rebinding, programmatic tool calling,
+//! dependency cascades, route cleanup and scoped credential migration.
 
 use std::sync::Arc;
 
@@ -19,8 +12,9 @@ use agistack_core::SandboxMode;
 use agistack_harness::event_contracts::{tool_invoke_topic, TOPIC_TOOLS_CATALOG};
 use agistack_harness::{HarnessConfig, HarnessRuntime, PermissionPreset};
 use agistack_llm::ModelsDevRegistry;
-use agistack_plugins::{PluginFactory, PluginManager};
+use agistack_plugins::PluginManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
+use agistack_runtime::PluginFactory;
 use agistack_runtime::{EventEnvelope, HostKernel, PrincipalContext, ScopedWsPort};
 use agistack_storage_sqlite::SqliteStore;
 use agistack_tools_builtin::DEFAULT_DOCKER_SANDBOX_IMAGE;
@@ -31,22 +25,20 @@ use serde_json::json;
 use super::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID};
 use super::deliverables::{DeliverablesFactory, DELIVERABLES_PLUGIN_ID};
 use super::dev_workspace::{DevWorkspaceFactory, DEV_WORKSPACE_PLUGIN_ID};
-use super::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID};
-use super::memory_observability::{MemoryGraphFactory, MEMORY_PLUGIN_ID};
-use super::observability::{ObservabilityFactory, OBSERVABILITY_PLUGIN_ID};
+use super::migrate_legacy_provider_keys_to_plugin_secrets;
 use super::optional_adapters::{BrowserAdapterFactory, BROWSER_PLUGIN_ID};
 use super::orchestration::{OrchestrationFactory, PLUGIN_ID as ORCH_PLUGIN_ID};
 use super::plan_todo::{PlanTodoFactory, PLUGIN_ID as PLAN_PLUGIN_ID};
-use super::ptc_wasm_plugin::{PtcWasmFactory, PTC_PLUGIN_ID};
-use super::subagent_team::{SubagentTeamFactory, TEAM_PLUGIN_ID};
 use super::test_support::TestLlmCapabilityFactory;
-use super::tools_workspace::{WorkspaceToolsFactory, TOOLS_PLUGIN_ID};
 use super::workflows::{WorkflowsFactory, WORKFLOWS_PLUGIN_ID};
-use super::{
-    migrate_legacy_provider_keys_to_plugin_secrets, HostScopedSandboxAdapter,
-    VaultScopedSecretAdapter,
-};
+use crate::adapters::{HostScopedSandboxAdapter, VaultScopedSecretAdapter};
 use crate::mock_model::LocalEchoModel;
+use agistack_llm_router::{LlmRouterFactory, LLM_PLUGIN_ID};
+use agistack_memory_graph_plugin::{MemoryGraphFactory, MEMORY_PLUGIN_ID};
+use agistack_observability::{ObservabilityFactory, OBSERVABILITY_PLUGIN_ID};
+use agistack_ptc_wasm_plugin::{PtcWasmFactory, PTC_PLUGIN_ID};
+use agistack_subagent_team_plugin::{SubagentTeamFactory, TEAM_PLUGIN_ID};
+use agistack_tools_workspace::{WorkspaceToolsFactory, TOOLS_PLUGIN_ID};
 
 #[tokio::test]
 async fn m3a_sandbox_exec_revocation_fails_closed_for_tools_workspace() {
@@ -58,6 +50,7 @@ async fn m3a_sandbox_exec_revocation_fails_closed_for_tools_workspace() {
     kernel.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::new(ws.clone())));
 
     let factory = WorkspaceToolsFactory::new(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         ws.clone(),
         "local".into(),
         SandboxMode::DangerFullAccess,
@@ -252,6 +245,7 @@ async fn m3a_ptc_wasm_plugin_owns_run_code_over_event_bus_and_disappears_on_unlo
     );
     pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
     pm.register_native_plugin(Arc::new(WorkspaceToolsFactory::new(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         ws.clone(),
         "local".into(),
         SandboxMode::WorkspaceWrite,
@@ -543,6 +537,7 @@ async fn query_tools_workspace_status(kernel: &HostKernel) -> serde_json::Value 
 
 fn default_tools_factory(ws: &std::path::Path) -> WorkspaceToolsFactory {
     WorkspaceToolsFactory::new(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         ws.to_path_buf(),
         "local".into(),
         SandboxMode::WorkspaceWrite,

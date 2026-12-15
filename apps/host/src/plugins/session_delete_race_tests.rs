@@ -25,9 +25,9 @@ use serde_json::{json, Value};
 use tokio::sync::{watch, Barrier};
 
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use crate::plugins::llm_and_tools::LLM_PLUGIN_ID as LLM;
 use crate::plugins::test_support::TestLlmCapabilityFactory;
 use crate::wiring::SqliteAttachmentAdapter;
+use agistack_llm_router::LLM_PLUGIN_ID as LLM;
 
 /// Echo model that yields across tokio worker threads before returning so
 /// concurrent `DELETE` and cross-tenant reclaim requests actively race in-flight turns.

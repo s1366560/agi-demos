@@ -1,4 +1,18 @@
 //! Multi-folder workspace state, scoped Git inspection and per-file revert.
+#[cfg(feature = "in-host")]
+mod desktop;
+#[cfg(feature = "in-host")]
+pub mod filesystem;
+#[cfg(feature = "in-host")]
+mod ports;
+#[cfg(feature = "in-host")]
+mod terminal_ws;
+#[cfg(feature = "in-host")]
+pub mod workspace_sync;
+#[cfg(feature = "in-host")]
+pub use desktop::{DevWorkspaceFactory, DevWorkspacePlugin};
+#[cfg(feature = "in-host")]
+pub use ports::{DesktopPort, TerminalPort};
 mod registry;
 pub use registry::{validated_folders, WorkspaceFolderPort, WorkspaceRegistryState};
 #[cfg(feature = "in-host")]

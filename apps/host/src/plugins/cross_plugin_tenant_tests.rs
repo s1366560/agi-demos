@@ -28,21 +28,21 @@ use agistack_storage_sqlite::SqliteStore;
 use agistack_tools_builtin::DEFAULT_DOCKER_SANDBOX_IMAGE;
 use serde_json::{json, Value};
 
+use crate::adapters::SqliteScopedStorageAdapter;
 use crate::mock_model::LocalEchoModel;
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
 use crate::plugins::deliverables::{DeliverablesFactory, DELIVERABLES_PLUGIN_ID as DELIV};
-use crate::plugins::llm_and_tools::LLM_PLUGIN_ID as LLM;
-use crate::plugins::memory_observability::{MemoryGraphFactory, MEMORY_PLUGIN_ID as MEM};
-use crate::plugins::observability::{ObservabilityFactory, OBSERVABILITY_PLUGIN_ID as OBS};
 use crate::plugins::orchestration::{OrchestrationFactory, PLUGIN_ID as ORCH};
 use crate::plugins::plan_todo::{PlanTodoFactory, PLUGIN_ID as PLAN};
 use crate::plugins::skills_workflows::{SkillsRulesFactory, SKILLS_PLUGIN_ID as SKILLS};
-use crate::plugins::subagent_team::{SubagentTeamFactory, TEAM_PLUGIN_ID as TEAM};
 use crate::plugins::test_support::TestLlmCapabilityFactory;
-use crate::plugins::tools_workspace::WorkspaceToolsFactory;
 use crate::plugins::workflows::{WorkflowsFactory, WORKFLOWS_PLUGIN_ID as WF};
-use crate::plugins::SqliteScopedStorageAdapter;
 use crate::wiring::{SqliteScheduleAdapter, SqliteStateAdapter};
+use agistack_llm_router::LLM_PLUGIN_ID as LLM;
+use agistack_memory_graph_plugin::{MemoryGraphFactory, MEMORY_PLUGIN_ID as MEM};
+use agistack_observability::{ObservabilityFactory, OBSERVABILITY_PLUGIN_ID as OBS};
+use agistack_subagent_team_plugin::{SubagentTeamFactory, TEAM_PLUGIN_ID as TEAM};
+use agistack_tools_workspace::WorkspaceToolsFactory;
 
 struct Stack {
     dir: PathBuf,
@@ -91,6 +91,7 @@ impl Stack {
 
         pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
         pm.register_native_plugin(Arc::new(WorkspaceToolsFactory::new(
+            std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
             ws.clone(),
             "local".into(),
             SandboxMode::WorkspaceWrite,

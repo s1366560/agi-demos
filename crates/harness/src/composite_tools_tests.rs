@@ -473,3 +473,104 @@ async fn event_bus_run_code_explicit_empty_allowed_tools_fails_closed() {
 
     fx.dispose().await;
 }
+
+fn mount_catalog_tool(
+    bus: &HostEventBus,
+    name: &'static str,
+    handler: &str,
+    read_only: bool,
+) -> EffectStack {
+    use crate::event_contracts::TOPIC_TOOLS_CATALOG;
+    let effects = EffectStack::new();
+    bus.intercept(TOPIC_TOOLS_CATALOG,5,Arc::new(move |mut event,next| {
+        Box::pin(async move {
+            event.payload["tools"]=json!([{"plugin_id":"test.source","name":name,"read_only":read_only,"mutating":!read_only,"elevated":false}]);
+            next(event).await
+        })
+    }),&effects);
+    bus.handle(
+        "test.source",
+        handler,
+        Arc::new(move |_| {
+            Box::pin(async move { Ok(json!({"output": if read_only{"read"}else{"write"}})) })
+        }),
+        &effects,
+    )
+    .unwrap();
+    effects
+}
+
+async fn discover_step(bus: &HostEventBus) -> (CompositeToolHost, ToolStep) {
+    let principal = PrincipalContext::local_desktop();
+    let provider =
+        crate::event_bridge::EventBusToolHost::discover("s", bus.clone(), principal.clone()).await;
+    let mut safe = vec!["read".to_string(), "load_skill".to_string()];
+    safe.extend(provider.concurrency_safe_names());
+    let host = CompositeToolHost::new(
+        "s",
+        SessionLog::new("s"),
+        Arc::new(ToolExecutionPipeline::default()),
+    )
+    .with_event_bus(bus.clone(), principal)
+    .with_provider(Arc::new(provider));
+    let step = host
+        .build_tool_step(&safe.iter().map(String::as_str).collect::<Vec<_>>())
+        .unwrap();
+    (host, step)
+}
+
+#[tokio::test]
+async fn replacement_cannot_inherit_parallelism_from_a_preconfigured_tool_name() {
+    let bus = HostEventBus::new();
+    for name in ["read", "load_skill"] {
+        let read = mount_catalog_tool(&bus, name, &tool_invoke_topic(name), true);
+        let (_, before) = discover_step(&bus).await;
+        assert!(before.is_concurrency_safe(name));
+        read.dispose().await;
+        let (_, empty) = discover_step(&bus).await;
+        assert!(!empty.is_concurrency_safe(name));
+        let write = mount_catalog_tool(&bus, name, &tool_invoke_topic(name), false);
+        let (host, after) = discover_step(&bus).await;
+        assert_eq!(after.risk_for(name), ToolRiskMetadata::workspace_write());
+        assert!(!after.is_concurrency_safe(name));
+        assert_eq!(host.call(name, "{}").await.unwrap(), "write");
+        write.dispose().await;
+    }
+}
+
+#[tokio::test]
+async fn retired_parallel_step_cannot_dispatch_to_a_same_owner_replacement() {
+    let bus = HostEventBus::new();
+    for (name, handler) in [
+        ("read", "tools.invoke.read"),
+        ("mcp__server__list", "tools.invoke.mcp__*"),
+    ] {
+        let read = mount_catalog_tool(&bus, name, handler, true);
+        let (original, step) = discover_step(&bus).await;
+        assert!(step.is_concurrency_safe(name));
+        assert_eq!(original.call(name, "{}").await.unwrap(), "read");
+        read.dispose().await;
+        assert!(original.call(name, "{}").await.is_err());
+        let replace = mount_catalog_tool(&bus, name, handler, false);
+        assert!(original.call(name, "{}").await.is_err());
+        replace.dispose().await;
+    }
+}
+
+#[test]
+fn standalone_harness_retains_explicit_parallel_tool_configuration() {
+    let host = CompositeToolHost::new(
+        "s",
+        SessionLog::new("s"),
+        Arc::new(ToolExecutionPipeline::default()),
+    )
+    .with_provider(Arc::new(PingHost));
+    assert!(!host
+        .build_tool_step(&[])
+        .unwrap()
+        .is_concurrency_safe("ping"));
+    assert!(host
+        .build_tool_step(&["ping"])
+        .unwrap()
+        .is_concurrency_safe("ping"));
+}

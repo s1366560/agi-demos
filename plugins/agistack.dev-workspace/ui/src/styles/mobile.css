@@ -1,0 +1,12 @@
+@media (max-width: 767px) {
+  .miller-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .miller-col:first-child {
+    border-right: none;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .files-preview-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

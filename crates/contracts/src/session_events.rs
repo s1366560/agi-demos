@@ -8,7 +8,21 @@ use ts_rs::TS;
 use crate::session::{TeamTaskDto, TokenUsageDto};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct LlmNetworkErrorDto {
+    pub code: String,
+    pub provider: String,
+    pub diagnostic_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContentBlockDto {
     Text {
@@ -37,7 +51,10 @@ pub enum ContentBlockDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MessageSourceDto {
     User,
@@ -58,7 +75,10 @@ pub enum MessageSourceDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CompactStreamFrameDto {
     TextDelta {
@@ -77,7 +97,10 @@ pub enum CompactStreamFrameDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct ToolCallSpecDto {
     pub call_id: String,
     pub name: String,
@@ -85,7 +108,10 @@ pub struct ToolCallSpecDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct ToolErrorInfoDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -98,7 +124,10 @@ pub struct ToolErrorInfoDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct EpochHeaderDto {
     pub provider: String,
     pub model: String,
@@ -113,7 +142,10 @@ pub struct EpochHeaderDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct QueuedInputDto {
     pub message_id: String,
     pub content: Vec<ContentBlockDto>,
@@ -121,7 +153,10 @@ pub struct QueuedInputDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct SubagentCatalogEntryDto {
     pub child_session_id: String,
     pub parent_session_id: String,
@@ -131,7 +166,10 @@ pub struct SubagentCatalogEntryDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum SessionEventPayloadDto {
     TurnStart {
@@ -199,7 +237,7 @@ pub enum SessionEventPayloadDto {
         failure: Option<crate::recovery::FailureInfo>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        network_error: Option<crate::llm::LlmNetworkErrorDto>,
+        network_error: Option<LlmNetworkErrorDto>,
         turn: u32,
         step: u32,
         stream: Vec<CompactStreamFrameDto>,
@@ -325,7 +363,10 @@ impl SessionEventPayloadDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct SessionEventDto {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]

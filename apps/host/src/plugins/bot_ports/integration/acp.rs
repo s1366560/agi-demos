@@ -13,6 +13,7 @@ async fn only_confirmed_files_reach_the_bridge_and_only_preflight_can_certify_no
     }
     k.mount_plugin(
         Arc::new(WorkspaceToolsPlugin::from_config(
+            std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
             root.clone(),
             "local".into(),
             SandboxMode::WorkspaceWrite,

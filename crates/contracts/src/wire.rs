@@ -7,7 +7,10 @@ use crate::session::SessionSnapshotDto;
 use crate::session_events::SessionEventDto;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum StreamFrameDto {
     Start {
@@ -42,7 +45,10 @@ pub enum StreamFrameDto {
 
 /// The 3 canonical WebSocket server-to-client wire frames (plus terminal error).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 #[serde(tag = "wire", rename_all = "snake_case")]
 pub enum ServerWireFrame {
     SessionEvent {
@@ -73,7 +79,10 @@ pub enum ServerWireFrame {
 
 /// Canonical WebSocket client-to-server commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientWireCommand {
     Subscribe {
@@ -162,7 +171,10 @@ pub fn valid_operation_id(id: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TerminalClientFrame {
     Input { data: String },
@@ -170,7 +182,10 @@ pub enum TerminalClientFrame {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TerminalServerFrame {
     Output { data: String },

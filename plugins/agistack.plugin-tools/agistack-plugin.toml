@@ -1,0 +1,75 @@
+schema_version = "2.0"
+id = "agistack.plugin-tools"
+name = "Agent Plugin & Runtime Tools"
+version = "0.2.0"
+description = "Exposes plugin_market, plugin_manager, and runtime_inspect tools to agents via Host Event Bus."
+category = "platform"
+keywords = []
+listed_by_default = true
+dependencies = []
+provides = [
+    "tool:plugin_market",
+    "tool:plugin_manager",
+    "tool:runtime_inspect",
+]
+routes = []
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[permissions]
+required = [
+    "event:intercept:tools.catalog",
+    "event:handle:tools.invoke.plugin_market",
+    "event:handle:tools.invoke.plugin_manager",
+    "event:handle:tools.invoke.runtime_inspect",
+    "event:request:host.plugins.*",
+]
+optional = []
+declares = []
+
+[events]
+publishes = []
+subscribes = []
+
+[[events.handles]]
+topic = "tools.invoke.plugin_market"
+description = "Invoke plugin_market"
+
+[[events.handles]]
+topic = "tools.invoke.plugin_manager"
+description = "Invoke plugin_manager"
+
+[[events.handles]]
+topic = "tools.invoke.runtime_inspect"
+description = "Invoke runtime_inspect"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 40
+description = "Advertise plugin management and inspection tools"
+
+[settings]
+scope = "tenant"
+secret_fields = []
+
+[settings.defaults]
+
+[settings.ui_schema]
+
+[ui]
+views = []
+slots = []
+commands = []
+external_imports = []
+
+[assets]

@@ -30,8 +30,8 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, watch, Notify};
 
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID};
-use crate::plugins::llm_and_tools::LLM_PLUGIN_ID;
 use crate::plugins::test_support::TestLlmCapabilityFactory;
+use agistack_llm_router::LLM_PLUGIN_ID;
 
 struct SqliteReadBarrier {
     inner: Arc<dyn SessionPersistencePort>,

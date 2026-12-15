@@ -8,6 +8,7 @@
 pub mod anthropic;
 pub mod broker;
 pub mod config;
+pub mod echo;
 pub mod embeddings;
 pub mod error;
 pub(crate) mod http_guard;

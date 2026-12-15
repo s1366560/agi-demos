@@ -6,6 +6,9 @@
   "exports": {
     "./*": {
       "types": "./src/generated/*.ts"
+    },
+    "./generated/*": {
+      "types": "./src/generated/*.ts"
     }
   }
 }

@@ -35,6 +35,7 @@ mod projections;
 mod publish;
 pub use projections::RegisteredProjection;
 mod request;
+pub use request::{BoundRequest, RequestSnapshot};
 
 pub use bail::EventBailHandler;
 pub use publish::SubscriptionOptions;

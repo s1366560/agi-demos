@@ -1,0 +1,18 @@
+[package]
+name = "agistack-orchestration-contracts"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[features]
+services = ["dep:agistack-core", "dep:agistack-schedule"]
+core-conversions = ["dep:agistack-core"]
+
+[dependencies]
+agistack-schedule = { version="0.2.0", path="../../../crates/schedule", optional=true }
+agistack-core = { version = "0.2.0", path = "../../../crates/core", optional = true }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }

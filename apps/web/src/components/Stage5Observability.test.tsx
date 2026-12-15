@@ -1,10 +1,11 @@
+import { render } from '@/integration/render';
 import { createPluginUiSdk } from '@/host/PluginUiSdk';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { McpSettingsPanel } from '@/components/McpSettingsPanel';
+import { McpSettingsPanel } from '@/integration/views';
 import { ObservabilityPanel } from '@agistack/observability-ui';
-import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
 
 function jsonRes(body: unknown, status = 200): Response {
   return {
@@ -131,7 +132,7 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
     });
   });
 
-  it('McpSettingsPanel renders Runtime Capabilities & Sandbox Status badges', async () => {
+  it('McpSettingsPanel displays disconnected and disabled capabilities as off', async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/api/v1/p/agistack.mcp/servers') return jsonRes([]);
@@ -151,7 +152,7 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
         return jsonRes({ sandbox_backend: 'local', docker_available: false });
       }
       if (url === '/api/v1/p/agistack.browser/status') return jsonRes({ connected: true });
-      if (url === '/api/v1/p/agistack.cua/status') return jsonRes({ mounted: false });
+      if (url === '/api/v1/p/agistack.cua/status') return jsonRes({ mounted: true, connected: false });
       return jsonRes({}, 404);
     }) as unknown as typeof fetch;
 
@@ -162,6 +163,7 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
     });
     expect(screen.getByText('local sandbox')).toBeInTheDocument();
     expect(screen.getByText('Browser: mounted')).toBeInTheDocument();
-    expect(screen.getByText('Hybrid Vector Index: on')).toBeInTheDocument();
+    expect(screen.getByText('Hybrid Vector Index: off')).toBeInTheDocument();
+    expect(screen.getByText('CUA: off')).toBeInTheDocument();
   });
 });

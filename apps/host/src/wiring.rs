@@ -4,20 +4,24 @@
 //! resolution (with encrypted vault persistence), and optional seams (LSP, Neo4j).
 
 use agistack_core::ports::{CoreError, CoreResult};
+use agistack_deliverables_contracts::DeliverableDto;
 use agistack_harness::{
     session_durable_inbox_prefix, AttachmentMeta, AttachmentStorePort, AuditEntry,
-    AuditPersistencePort, DeliverableItem, DurableInboxEntry, DurableInboxPort, ExecutionMode,
-    ManagedSchedule, PersistedPlanState, PlanDocument, PlanStatus, RuntimeProfileConfig,
-    SchedulePersistencePort, SessionGoal, StatePersistencePort, TodoItem, WorkflowDefinition,
-    WorkflowRunResult, DURABLE_INBOX_KEY_PREFIX,
+    AuditPersistencePort, DurableInboxEntry, DurableInboxPort, RuntimeProfileConfig,
+    StatePersistencePort, DURABLE_INBOX_KEY_PREFIX,
 };
 use agistack_llm::ImageBlobResolver;
+use agistack_orchestration_contracts::{ManagedSchedule, SchedulePersistencePort, SessionGoal};
+use agistack_plan_todo_contracts::{
+    ExecutionMode, PersistedPlanState, PlanDocument, PlanStatus, TodoItem,
+};
 use agistack_schedule::ScheduleSpec;
 use agistack_storage_sqlite::{
     SqliteAttachmentStore, SqliteScheduleStore, SqliteStateStore, StoredAttachment, StoredAuditRow,
     StoredDeliverableRow, StoredGoalRow, StoredPlanRow, StoredScheduleRow, StoredWorkflowRow,
     StoredWorkflowRunRow,
 };
+use agistack_workflows_contracts::{WorkflowDefinition, WorkflowRunResult};
 use base64::Engine;
 
 use crate::cli::HostProfile;
@@ -41,7 +45,7 @@ pub fn load_runtime_profile(profile: HostProfile) -> Result<RuntimeProfileConfig
     })
 }
 
-/// Bridges `SqliteScheduleStore` into `agistack_harness::SchedulePersistencePort`.
+/// Bridges `SqliteScheduleStore` into `agistack_orchestration_contracts::SchedulePersistencePort`.
 pub struct SqliteScheduleAdapter(pub SqliteScheduleStore);
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -205,7 +209,7 @@ impl SqliteStateAdapter {
         }
     }
 
-    fn deliverable_row(item: &DeliverableItem) -> StoredDeliverableRow {
+    fn deliverable_row(item: &DeliverableDto) -> StoredDeliverableRow {
         StoredDeliverableRow {
             id: item.id.clone(),
             session_id: item.session_id.clone(),
@@ -308,13 +312,13 @@ impl StatePersistencePort for SqliteStateAdapter {
         Ok(out)
     }
 
-    fn save_deliverable(&self, item: &DeliverableItem) -> CoreResult<()> {
+    fn save_deliverable(&self, item: &DeliverableDto) -> CoreResult<()> {
         self.0.insert_deliverable(&Self::deliverable_row(item))
     }
 
     fn save_deliverable_for_tenant(
         &self,
-        item: &DeliverableItem,
+        item: &DeliverableDto,
         expected_tenant: &str,
     ) -> CoreResult<bool> {
         self.0
@@ -325,12 +329,12 @@ impl StatePersistencePort for SqliteStateAdapter {
         self.0.delete_deliverables(session_id)
     }
 
-    fn load_deliverables(&self) -> CoreResult<Vec<DeliverableItem>> {
+    fn load_deliverables(&self) -> CoreResult<Vec<DeliverableDto>> {
         Ok(self
             .0
             .load_deliverables()?
             .into_iter()
-            .map(|r| DeliverableItem {
+            .map(|r| DeliverableDto {
                 id: r.id,
                 session_id: r.session_id,
                 title: r.title,

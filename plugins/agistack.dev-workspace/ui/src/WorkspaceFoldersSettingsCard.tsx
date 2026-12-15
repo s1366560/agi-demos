@@ -3,7 +3,7 @@ import { Folder, FolderOpen, FolderPlus, Layers, Star, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { usePluginScope, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
-import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/WorkspaceInfoDto';
+import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceInfoDto';
 import { folderBasename, getActiveWorkspaceFolders } from './workspaceUtils';
 import { useWorkspaceSelection } from './WorkspaceProvider';
 import { commitWorkspaceSelection } from './selection';

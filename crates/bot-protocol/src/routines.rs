@@ -2,7 +2,10 @@
 use super::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BotSchedule {
     Once {
@@ -52,7 +55,10 @@ dto!(BotRoutine {
 });
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 #[serde(rename_all = "snake_case")]
 pub enum BotRoutineAction {
     Pause,
@@ -62,7 +68,10 @@ pub enum BotRoutineAction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 pub struct BotRoutineControl {
     pub id: String,
     pub version: u32,

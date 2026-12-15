@@ -1,7 +1,7 @@
-import type { SwitchWorkspaceResponse } from '@agistack/dev-workspace-contracts/SwitchWorkspaceResponse';
-import type { WorkspaceFolderDto } from '@agistack/dev-workspace-contracts/WorkspaceFolderDto';
-import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/WorkspaceInfoDto';
-import type { WorkspaceProfileDto } from '@agistack/dev-workspace-contracts/WorkspaceProfileDto';
+import type { SwitchWorkspaceResponse } from '@agistack/dev-workspace-contracts/generated/SwitchWorkspaceResponse';
+import type { WorkspaceFolderDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceFolderDto';
+import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceInfoDto';
+import type { WorkspaceProfileDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceProfileDto';
 
 export function folderBasename(path: string): string {
   const clean = path.replace(/[\\/]+$/, '');

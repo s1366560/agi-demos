@@ -270,13 +270,13 @@ impl From<&SessionEventPayload> for SessionEventPayloadDto {
                     }
                     failure
                 }),
-                network_error: network_error
-                    .as_ref()
-                    .map(|e| crate::llm::LlmNetworkErrorDto {
+                network_error: network_error.as_ref().map(|e| {
+                    crate::session_events::LlmNetworkErrorDto {
                         provider: e.provider.clone(),
                         code: e.code.clone(),
                         diagnostic_id: e.diagnostic_id.clone(),
-                    }),
+                    }
+                }),
                 turn: *turn,
                 step: *step,
                 stream: stream.iter().map(CompactStreamFrameDto::from).collect(),

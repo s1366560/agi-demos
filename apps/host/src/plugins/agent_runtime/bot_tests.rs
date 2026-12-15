@@ -2,9 +2,14 @@
 use super::*;
 use crate::{mock_model::LocalEchoModel, plugins::bot_bridges};
 use agistack_core::agent::loop_driver::SurfaceModelPort;
+use agistack_harness::event_contracts::{TOPIC_AGENT_CMD_SNAPSHOT, TOPIC_AGENT_SESSION_EVENTS};
 use agistack_harness::HarnessConfig;
 use agistack_runtime::{EventEnvelope, HostKernel, PluginHttpRequest};
+use agistack_runtime::{PrincipalContext, RuntimeResult};
 use agistack_storage_sqlite::SqliteStore;
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::time::Duration;
 
 async fn submit(kernel: &HostKernel, who: &PrincipalContext, action: &str) -> RuntimeResult<Value> {
@@ -51,7 +56,7 @@ async fn bot_bridges_agent_roundtrip_session_guard_and_read_only_recovery() {
         HarnessRuntime::new(HarnessConfig::default(), Arc::new(db.sessions()), model).into_arc();
     let k = HostKernel::new("bot-bridge-roundtrip");
     k.mount_plugin(
-        Arc::new(AgentRuntimePlugin::new(harness.clone(), "read_only".into())),
+        Arc::new(test_agent(harness.clone(), "read_only".into())),
         None,
         None,
     )
@@ -202,7 +207,7 @@ async fn bot_bridges_live_steer_reads_only_matching_durable_splice_after_restart
     let k = HostKernel::new("steer-test");
     let bridge = &bot_bridges::factories()[0];
     k.mount_plugin(
-        Arc::new(AgentRuntimePlugin::new(h.clone(), "read_only".into())),
+        Arc::new(test_agent(h.clone(), "read_only".into())),
         None,
         None,
     )
@@ -277,10 +282,7 @@ async fn bot_bridges_live_steer_reads_only_matching_durable_splice_after_restart
     )
     .into_arc();
     k.mount_plugin(
-        Arc::new(AgentRuntimePlugin::new(
-            restored.clone(),
-            "read_only".into(),
-        )),
+        Arc::new(test_agent(restored.clone(), "read_only".into())),
         None,
         None,
     )

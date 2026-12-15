@@ -3,7 +3,7 @@ import { ChevronRight, Folder, FolderOpen, Plus, Star, X } from 'lucide-react';
 
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
-import type { WorkspaceFolderDto } from '@agistack/dev-workspace-contracts/WorkspaceFolderDto';
+import type { WorkspaceFolderDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceFolderDto';
 
 export interface WorkspaceFoldersTrayProps {
   translate: PluginUiSdk['ui']['translate'];

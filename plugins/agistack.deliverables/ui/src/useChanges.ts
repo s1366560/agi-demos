@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePluginScope, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
-import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/WorkspaceChangeDto';
-import type { RevertFileRequest } from '@agistack/dev-workspace-contracts/RevertFileRequest';
+import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceChangeDto';
+import type { RevertFileRequest } from '@agistack/dev-workspace-contracts/generated/RevertFileRequest';
 import { useDeliverables } from './provider';
 
 export const changeKey = (file: WorkspaceChangeDto) => JSON.stringify([file.folder_root, file.path]);

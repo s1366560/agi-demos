@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
-import type { DeliverableDto } from '@agistack/deliverables-contracts/DeliverableDto';
+import type { DeliverableDto } from '@agistack/deliverables-contracts/generated/DeliverableDto';
 
 const Context = createContext({
   active: false,

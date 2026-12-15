@@ -1,7 +1,8 @@
+import { useWorkspaceStore } from './activeWorkspace';
 import { createContext, useContext, useEffect, useMemo } from 'react';
 import type { ClientPluginProviderProps, PluginUiSdk } from '@agistack/plugin-ui-sdk';
-import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/WorkspaceInfoDto';
-import type { WorkspaceReloadNotificationDto } from '@agistack/dev-workspace-contracts/WorkspaceReloadNotificationDto';
+import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceInfoDto';
+import type { WorkspaceReloadNotificationDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceReloadNotificationDto';
 import { folderBasename } from './workspaceUtils';
 import { createWorkspaceClient, WORKSPACE_PLUGIN_ID } from './workspaceClient';
 import { createWorkspaceStore, type WorkspaceStore } from './workspaceStore';
@@ -119,4 +120,16 @@ export function WorkspaceProvider({
   }, [runtime, hostRuntime, sdk, desktop]);
 
   return <Context.Provider value={runtime}>{children}</Context.Provider>;
+}
+
+export function useWorkspaceRescan() {
+  const runtime = useWorkspaceRuntime();
+  return useMemo(() => runtime ? async () => {
+    await runtime.sdk.routes.fetch<WorkspaceReloadNotificationDto>('/workspace/reload', { method: 'POST' });
+    await runtime.refresh();
+  } : undefined, [runtime]);
+}
+
+export function MountedWorkspaceProvider(props: Omit<WorkspaceProviderProps, 'store'>) {
+  return <WorkspaceProvider {...props} store={useWorkspaceStore} />;
 }

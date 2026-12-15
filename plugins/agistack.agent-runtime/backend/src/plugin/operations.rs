@@ -1,0 +1,438 @@
+//! Client writes are journaled exactly once before they enter the harness.
+//! Acknowledgement loss or a dead process is never permission to re-dispatch.
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use agistack_contracts::{
+    recovery::{FailureDomain, FailureInfo, OperationReceipt, OperationStatus as Status},
+    wire::valid_operation_id,
+    ClientWireCommand as Command,
+};
+use agistack_core::agent::session::{SessionEventPayload as Event, TurnEndReason};
+use agistack_harness::{runtime::InputFence, HarnessRuntime};
+use agistack_plugin_sdk::native::{RuntimeError, RuntimeResult};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::auth::{authorize_existing_session, ensure_or_authorize_session};
+use super::parse_approval_decision;
+mod endpoints;
+mod review;
+mod store;
+use store::{Record, Store};
+
+#[derive(Clone)]
+pub(crate) struct Operations {
+    rt: Arc<HarnessRuntime>,
+    live: Arc<Mutex<BTreeSet<String>>>,
+}
+
+struct Attempt<'a>(&'a Operations, String);
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut live) = self.0.live.lock() {
+            live.remove(&self.1);
+        }
+    }
+}
+
+fn error(code: &str) -> RuntimeError {
+    RuntimeError::Other(code.into())
+}
+
+fn status(reason: TurnEndReason) -> Status {
+    match reason {
+        TurnEndReason::Completed => Status::Completed,
+        TurnEndReason::Aborted => Status::Cancelled,
+        TurnEndReason::AwaitingHuman => Status::AwaitingUser,
+        TurnEndReason::Refusal | TurnEndReason::Error | TurnEndReason::MaxSteps => Status::Failed,
+    }
+}
+
+impl Operations {
+    pub(super) fn new(rt: Arc<HarnessRuntime>) -> Self {
+        Self {
+            rt,
+            live: Default::default(),
+        }
+    }
+
+    async fn session(
+        &self,
+        store: &Store,
+        sid: &str,
+        create: bool,
+    ) -> RuntimeResult<(String, u64)> {
+        let p = &store.principal;
+        if create {
+            ensure_or_authorize_session(
+                &self.rt,
+                sid,
+                &p.tenant_id,
+                p.is_platform_superadmin(),
+                None,
+            )
+            .await
+        } else {
+            authorize_existing_session(
+                &self.rt,
+                sid,
+                &p.tenant_id,
+                p.is_platform_superadmin(),
+                None,
+            )
+            .await
+        }
+        .map_err(|e| e.into_runtime_error())?;
+        let header = self
+            .rt
+            .read_session_header(sid)
+            .await
+            .map_err(|_| error("OPERATION_STORAGE"))?
+            .filter(|h| {
+                h.visibility.is_public()
+                    && (p.is_platform_superadmin() || h.tenant_id == p.tenant_id)
+            })
+            .ok_or_else(|| error("STALE_OPERATION"))?;
+        Ok((header.tenant_id, header.created_at_ms))
+    }
+
+    async fn submit(&self, store: Store, cmd: Command) -> RuntimeResult<OperationReceipt> {
+        let id = cmd
+            .operation_id()
+            .filter(|id| valid_operation_id(id))
+            .ok_or_else(|| error("INVALID_OPERATION"))?;
+        let sid = cmd.session_id();
+        let send = matches!(&cmd, Command::SendMessage { .. });
+        let (owner, created) = self.session(&store, sid, send).await?;
+        let input = serde_json::to_string(&cmd).map_err(|_| error("INVALID_OPERATION"))?;
+        let digest = format!("{:x}", Sha256::digest(input.as_bytes()));
+        let mut receipt = OperationReceipt::new(id, Status::Accepted);
+        receipt.session_id = Some(sid.into());
+        if send || matches!(&cmd, Command::Steer { .. }) {
+            receipt.message_id = Some(format!("op-{id}"));
+        }
+        let snapshot = self
+            .rt
+            .snapshot(sid)
+            .await
+            .map_err(|_| error("OPERATION_STORAGE"))?;
+        let mut record = Record {
+            receipt,
+            digest,
+            session_owner: owner,
+            session_created: created,
+            attempt: Uuid::new_v4().to_string(),
+            floor: snapshot.event_count as u64,
+            cancel_turn: if let Command::Cancel { expected_turn, .. } = &cmd {
+                *expected_turn
+            } else {
+                None
+            },
+        };
+        self.live
+            .lock()
+            .map_err(|_| error("OPERATION_STORAGE"))?
+            .insert(record.attempt.clone());
+        let _attempt = Attempt(self, record.attempt.clone());
+        if let Some(old) = store.commit(&mut record, Some(&input)).await? {
+            return self.reconcile(&store, old).await;
+        }
+        let mut outcome = if store.authorized() {
+            self.run(&store, &cmd, &record).await
+        } else {
+            Status::Rejected
+        };
+        if matches!(
+            outcome,
+            Status::Unknown | Status::Failed | Status::Cancelling | Status::Cancelled
+        ) {
+            let durable = self.reconcile(&store, record.clone()).await?;
+            if durable
+                .failure
+                .as_ref()
+                .is_some_and(|f| f.code == "TOOL_OUTCOME_UNKNOWN")
+                || !matches!(
+                    durable.status,
+                    Status::Running | Status::Accepted | Status::Unknown
+                )
+            {
+                outcome = durable.status;
+            }
+            record.receipt.failure = durable.failure;
+        }
+        record.receipt.status = outcome;
+        if record.receipt.failure.is_none() {
+            let code = match outcome {
+                Status::Rejected => Some("STALE_OPERATION"),
+                Status::Failed => Some("AGENT_EXECUTION_FAILED"),
+                Status::Unknown => Some("OPERATION_UNCONFIRMED"),
+                _ => None,
+            };
+            if let Some(code) = code {
+                record.receipt.failure =
+                    Some(FailureInfo::new(FailureDomain::Coordination, code).operation(id));
+            }
+        }
+        store.commit(&mut record, None).await?;
+        if outcome == Status::Unknown
+            && record
+                .receipt
+                .failure
+                .as_ref()
+                .is_some_and(|f| f.code == "TOOL_OUTCOME_UNKNOWN")
+        {
+            return self.reconcile(&store, record).await;
+        }
+        Ok(record.receipt)
+    }
+
+    async fn run(&self, store: &Store, cmd: &Command, record: &Record) -> Status {
+        let sid = cmd.session_id();
+        let owner = &record.session_owner;
+        let authorized = || store.authorized();
+        let fence = InputFence {
+            message_id: record.receipt.message_id.as_deref().unwrap_or_default(),
+            session_created_at_ms: record.session_created,
+            authorized: &authorized,
+        };
+        match cmd {
+            Command::SendMessage {
+                message,
+                preset_id,
+                attachment_ids,
+                ..
+            } => self
+                .rt
+                .send_operation_for_tenant(
+                    sid,
+                    owner,
+                    message,
+                    preset_id.as_deref(),
+                    attachment_ids,
+                    Some(fence),
+                )
+                .await
+                .map_or(Status::Unknown, |r| status(r.reason)),
+            Command::Steer {
+                message,
+                expected_turn,
+                ..
+            } => {
+                if let Some(turn) = expected_turn {
+                    if self
+                        .rt
+                        .active_turn_token_for_tenant(sid, owner, *turn)
+                        .await
+                        .is_none()
+                    {
+                        return Status::Rejected;
+                    }
+                }
+                match self
+                    .rt
+                    .steer_operation_for_tenant(sid, owner, message, fence)
+                    .await
+                {
+                    Ok(()) => Status::Completed,
+                    Err(_) => Status::Unknown,
+                }
+            }
+            Command::Cancel {
+                expected_turn: Some(turn),
+                ..
+            } => {
+                let Some(token) = self
+                    .rt
+                    .active_turn_token_for_tenant(sid, owner, *turn)
+                    .await
+                else {
+                    return Status::Rejected;
+                };
+                if !store.authorized() {
+                    return Status::Rejected;
+                }
+                token.cancel();
+                Status::Cancelling
+            }
+            Command::ResolveApproval {
+                call_id,
+                decision,
+                text,
+                expected_turn: Some(turn),
+                expected_approval_ms: Some(ms),
+                ..
+            } => {
+                let Some(decision) = parse_approval_decision(decision, text.as_deref()) else {
+                    return Status::Rejected;
+                };
+                let Some(token) = self
+                    .rt
+                    .active_turn_token_for_tenant(sid, owner, *turn)
+                    .await
+                else {
+                    return Status::Rejected;
+                };
+                if token.is_cancelled() || !store.authorized() {
+                    return Status::Rejected;
+                }
+                match self.rt.approvals().resolve_waiter_at(
+                    sid,
+                    Some(owner),
+                    call_id,
+                    decision,
+                    Some(*ms),
+                ) {
+                    Ok(true) => Status::Completed,
+                    Ok(false) => Status::Rejected,
+                    Err(_) => Status::Unknown,
+                }
+            }
+            _ => Status::Rejected,
+        }
+    }
+
+    async fn query(&self, store: &Store, sid: &str, id: &str) -> RuntimeResult<OperationReceipt> {
+        if !valid_operation_id(id) {
+            return Err(error("INVALID_OPERATION"));
+        }
+        let (owner, created) = self.session(store, sid, false).await?;
+        let Some(record) = store.lookup(id).await?.filter(|r| {
+            r.receipt.session_id.as_deref() == Some(sid)
+                && r.session_owner == owner
+                && r.session_created == created
+        }) else {
+            let mut receipt = OperationReceipt::new(id, Status::NotFound);
+            receipt.session_id = Some(sid.into());
+            return Ok(receipt);
+        };
+        let result = self.reconcile(store, record).await?;
+        if !store.authorized() {
+            return Err(error("OPERATION_STORAGE"));
+        }
+        Ok(result)
+    }
+
+    /// A cancelled client request and a confirmed cancelled turn are different.
+    /// Recover from the exact message/turn pair only, never the latest assistant.
+    async fn reconcile(&self, store: &Store, record: Record) -> RuntimeResult<OperationReceipt> {
+        let mut r = record.receipt;
+        if !matches!(
+            r.status,
+            Status::Accepted | Status::Unknown | Status::Cancelling | Status::AwaitingUser
+        ) {
+            return Ok(r);
+        }
+        let sid = r
+            .session_id
+            .as_deref()
+            .ok_or_else(|| error("OPERATION_STORAGE"))?;
+        let live = self
+            .live
+            .lock()
+            .is_ok_and(|live| live.contains(&record.attempt));
+        let rows = self
+            .rt
+            .load_events_range(sid, record.floor, None)
+            .await
+            .map_err(|_| error("OPERATION_STORAGE"))?;
+        let mut current = None;
+        let mut target = None;
+        let mut cause = None;
+        for event in rows {
+            match event.payload {
+                Event::TurnStart { turn } => current = Some(turn),
+                Event::UserMessage { message_id, .. }
+                    if Some(&message_id) == r.message_id.as_ref() =>
+                {
+                    target = current
+                }
+                Event::ToolResult {
+                    turn,
+                    call_id,
+                    error: Some(e),
+                    ..
+                } if (target == Some(turn) || record.cancel_turn == Some(turn))
+                    && e.outcome_unknown() =>
+                {
+                    r.status = Status::Unknown;
+                    if r.failure
+                        .as_ref()
+                        .is_none_or(|f| f.code != "TOOL_OUTCOME_UNKNOWN")
+                    {
+                        let mut failure =
+                            FailureInfo::new(FailureDomain::Tool, "TOOL_OUTCOME_UNKNOWN")
+                                .operation(&r.operation_id);
+                        failure.diagnostic_id = record.attempt;
+                        r.failure = Some(failure);
+                    }
+                    // Only the originating input can review a durable unknown
+                    // attempt. A cancel or a blocked repeat has no new effect.
+                    if target == Some(turn) && e.code != "TOOL_OUTCOME_UNKNOWN" {
+                        store.restore_review(&mut r, call_id).await?;
+                    }
+                    return Ok(r);
+                }
+                Event::AssistantAttempt {
+                    turn,
+                    failure_code: Some(code),
+                    diagnostic_id,
+                    ..
+                } if target == Some(turn) => {
+                    let mut info =
+                        FailureInfo::new(FailureDomain::Model, &code).operation(&r.operation_id);
+                    if let Some(diagnostic) = diagnostic_id.filter(|v| valid_operation_id(v)) {
+                        info.diagnostic_id = diagnostic;
+                    }
+                    cause = Some(info);
+                }
+                Event::TurnEnd { turn, reason } if record.cancel_turn == Some(turn) => {
+                    r.status = if reason == TurnEndReason::Aborted {
+                        Status::Cancelled
+                    } else {
+                        Status::Rejected
+                    };
+                    return Ok(r);
+                }
+                Event::TurnEnd { turn, reason } if target == Some(turn) => {
+                    r.status = status(reason);
+                    r.failure = if r.status == Status::Failed {
+                        cause
+                    } else {
+                        None
+                    };
+                    return Ok(r);
+                }
+                _ => {}
+            }
+        }
+        r.status = if let Some(turn) = record.cancel_turn {
+            if self
+                .rt
+                .active_turn_token_for_tenant(sid, &record.session_owner, turn)
+                .await
+                .is_some_and(|t| t.is_cancelled())
+            {
+                Status::Cancelling
+            } else {
+                Status::Unknown
+            }
+        } else if live {
+            if target.is_some() {
+                Status::Running
+            } else {
+                Status::Accepted
+            }
+        } else {
+            Status::Unknown
+        };
+        if r.status == Status::Unknown && r.failure.is_none() {
+            let mut failure =
+                FailureInfo::new(FailureDomain::Coordination, "OPERATION_UNCONFIRMED")
+                    .operation(&r.operation_id);
+            failure.diagnostic_id = record.attempt;
+            r.failure = Some(failure);
+        }
+        Ok(r)
+    }
+}

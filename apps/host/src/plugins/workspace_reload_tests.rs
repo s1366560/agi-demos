@@ -4,7 +4,7 @@ use crate::plugins::{
 };
 use agistack_harness::event_bridge::{collect_event_bus_prompt_sections, session_tool_principal};
 use agistack_harness::event_contracts::TOPIC_WORKSPACE_SWITCHED;
-use agistack_plugins::PluginFactory;
+use agistack_runtime::PluginFactory;
 
 async fn legacy_workspace(
     kernel: &HostKernel,
@@ -101,7 +101,7 @@ async fn scope_regression_global_rules_never_enter_static_prompt() {
     let a_path = a.to_str().unwrap();
     let b_path = b.to_str().unwrap();
     let digest =
-        agistack_harness::event_bridge::workspace_snapshot_digest(&[a.clone(), b.clone()]).unwrap();
+        agistack_workspace_policy::workspace_snapshot_digest(&[a.clone(), b.clone()]).unwrap();
     let prompt = |path, digest| {
         agistack_harness::event_bridge::collect_scoped_prompt_sections(
             k.events(),
@@ -133,8 +133,8 @@ async fn scope_regression_global_rules_never_enter_static_prompt() {
 
 #[tokio::test]
 async fn workspace_snapshot_reconciles_both_boot_orders_and_provider_loss() {
-    use crate::plugins::tools_workspace::{WorkspaceToolsPlugin, TOOLS_PLUGIN_ID};
     use agistack_core::SandboxMode;
+    use agistack_tools_workspace::{WorkspaceToolsPlugin, TOOLS_PLUGIN_ID};
     for consumer_first in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().canonicalize().unwrap();
@@ -146,6 +146,7 @@ async fn workspace_snapshot_reconciles_both_boot_orders_and_provider_loss() {
         let workspace = legacy_workspace(&k, &a, &b).await;
         let tools = || {
             Arc::new(WorkspaceToolsPlugin::from_config(
+                std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
                 a.clone(),
                 "local".into(),
                 SandboxMode::WorkspaceWrite,
@@ -155,7 +156,7 @@ async fn workspace_snapshot_reconciles_both_boot_orders_and_provider_loss() {
             ))
         };
         let plugin = tools();
-        let grants = plugin.test_tools();
+        let grants = plugin.clone();
         if consumer_first {
             k.mount_plugin(plugin.clone(), None, None).await.unwrap();
         }
@@ -191,9 +192,43 @@ async fn workspace_snapshot_reconciles_both_boot_orders_and_provider_loss() {
             ))
             .await;
         assert_eq!(grants.workspace_roots(), vec![b.clone()]);
+        // If a mount disappears between notification and snapshot, the
+        // invalidation payload cannot grant it. Recover only by asking the
+        // live workspace authority, even if the revision has not changed.
+        let hidden = parent.join("hidden");
+        std::fs::rename(&b, &hidden).unwrap();
+        k.events()
+            .publish(EventEnvelope::new(
+                TOPIC_WORKSPACE_SWITCHED,
+                DEV_WORKSPACE_PLUGIN_ID,
+                &PrincipalContext::local_desktop(),
+                json!({"roots":[a],"revision":updated["revision"].as_u64().unwrap()+1}),
+            ))
+            .await;
+        assert!(grants.workspace_roots().is_empty());
+        std::fs::rename(&hidden, &b).unwrap();
+        k.events()
+            .publish(EventEnvelope::new(
+                TOPIC_WORKSPACE_SWITCHED,
+                DEV_WORKSPACE_PLUGIN_ID,
+                &PrincipalContext::local_desktop(),
+                json!({"roots":[a],"revision":updated["revision"]}),
+            ))
+            .await;
+        assert!(grants.workspace_roots().is_empty());
+        let (status, _) = call_plugin_json(
+            &k,
+            DEV_WORKSPACE_PLUGIN_ID,
+            "POST",
+            "/workspace/reload",
+            None,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(grants.workspace_roots(), vec![b.clone()]);
         k.unload_plugin(TOOLS_PLUGIN_ID, false).await.unwrap();
         let fresh = tools();
-        let grants = fresh.test_tools();
+        let grants = fresh.clone();
         k.mount_plugin(fresh, None, None).await.unwrap();
         assert_eq!(grants.workspace_roots(), vec![b.clone()]);
         k.unload_plugin(DEV_WORKSPACE_PLUGIN_ID, false)
@@ -243,7 +278,7 @@ async fn session_get(kernel: &HostKernel, plugin: &str, path: &str, sid: &str) -
 #[tokio::test]
 async fn workspace_autocomplete_obeys_authenticated_session_scope() {
     use crate::mock_model::LocalEchoModel;
-    use crate::plugins::agent_runtime::AgentRuntimePlugin;
+    use crate::plugins::agent_runtime::test_agent;
     use crate::plugins::skills_workflows::SKILLS_PLUGIN_ID;
     use agistack_harness::{HarnessConfig, HarnessRuntime};
     use agistack_storage_sqlite::SqliteStore;
@@ -283,7 +318,7 @@ async fn workspace_autocomplete_obeys_authenticated_session_scope() {
     .with_event_bus(k.events().clone())
     .into_arc();
     k.mount_plugin(
-        Arc::new(AgentRuntimePlugin::new(rt.clone(), "full_access".into())),
+        Arc::new(test_agent(rt.clone(), "full_access".into())),
         None,
         None,
     )

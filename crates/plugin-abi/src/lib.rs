@@ -1,5 +1,6 @@
 //! Shared, portable plugin data contracts. Host resources and async handlers stay in Runtime.
 
+pub mod management;
 pub mod manifest;
 mod scope;
 mod transport;

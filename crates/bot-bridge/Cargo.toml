@@ -1,0 +1,16 @@
+[package]
+name = "agistack-bot-bridge"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+agistack-bot-protocol = { path = "../bot-protocol" }
+agistack-plugin-sdk = { path = "../plugin-sdk", features = ["in-host"] }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+uuid.workspace = true

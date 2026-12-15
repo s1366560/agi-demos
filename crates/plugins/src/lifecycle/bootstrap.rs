@@ -363,7 +363,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::fiber_bridge::PluginFactory;
+    use agistack_runtime::PluginFactory;
 
     struct TempDirGuard(PathBuf);
     impl TempDirGuard {

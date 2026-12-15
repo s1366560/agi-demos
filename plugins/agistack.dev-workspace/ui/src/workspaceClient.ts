@@ -1,11 +1,11 @@
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { normalizeWorkspaceInfo } from './workspaceUtils';
 import type { WorkspaceStore } from './workspaceStore';
-import type { AddWorkspaceFolderRequest } from '@agistack/dev-workspace-contracts/AddWorkspaceFolderRequest';
-import type { SwitchWorkspaceRequest } from '@agistack/dev-workspace-contracts/SwitchWorkspaceRequest';
-import type { SwitchWorkspaceResponse } from '@agistack/dev-workspace-contracts/SwitchWorkspaceResponse';
-import type { UpdateWorkspaceFoldersRequest } from '@agistack/dev-workspace-contracts/UpdateWorkspaceFoldersRequest';
-import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/WorkspaceInfoDto';
+import type { AddWorkspaceFolderRequest } from '@agistack/dev-workspace-contracts/generated/AddWorkspaceFolderRequest';
+import type { SwitchWorkspaceRequest } from '@agistack/dev-workspace-contracts/generated/SwitchWorkspaceRequest';
+import type { SwitchWorkspaceResponse } from '@agistack/dev-workspace-contracts/generated/SwitchWorkspaceResponse';
+import type { UpdateWorkspaceFoldersRequest } from '@agistack/dev-workspace-contracts/generated/UpdateWorkspaceFoldersRequest';
+import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceInfoDto';
 
 type WorkspaceSdk = Pick<PluginUiSdk, 'pluginId'> & {
   readonly routes: Pick<PluginUiSdk['routes'], 'fetch'>;

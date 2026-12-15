@@ -212,7 +212,10 @@ impl DynamicEventBusToolStepProvider {
                 Arc::clone(&self.persistence),
                 self.session_tenant_id.clone(),
             )))
-            .with_provider(Arc::clone(&self.coordination) as Arc<dyn ToolHost>);
+            .with_provider(
+                self.coordination
+                    .for_step(self.event_bus.as_ref(), &self.tool_principal),
+            );
 
         if let Some(spill) = &self.spill {
             composite = composite.with_spill(Arc::clone(spill));

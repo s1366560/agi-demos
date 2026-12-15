@@ -10,6 +10,8 @@ export interface PluginScope {
   readonly workspaceRevision?: number;
   /** Local invalidation stamp, including provider reloads without a server revision. */
   readonly workspaceGeneration?: number;
+  /** Invalidate the capabilities panel when optional providers are enabled or revoked. */
+  readonly capabilityGeneration?: number;
   readonly folderCount: number;
   readonly locale: string;
   /** Only projections owned by the current plugin, keyed by local projection ID. */

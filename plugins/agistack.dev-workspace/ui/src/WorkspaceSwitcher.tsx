@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { FolderOpen, Layers, RefreshCw } from 'lucide-react';
 
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
-import type { SwitchWorkspaceResponse } from '@agistack/dev-workspace-contracts/SwitchWorkspaceResponse';
+import type { SwitchWorkspaceResponse } from '@agistack/dev-workspace-contracts/generated/SwitchWorkspaceResponse';
 import { folderBasename, getActiveWorkspaceFolders } from './workspaceUtils';
 import { useWorkspaceSelection } from './WorkspaceProvider';
 

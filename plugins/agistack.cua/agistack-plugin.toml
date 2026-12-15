@@ -1,0 +1,76 @@
+schema_version = "2.0"
+id = "agistack.cua"
+name = "Desktop Computer-Use Automation (MCP Sidecar)"
+version = "0.2.0"
+description = "Optional out-of-process MCP stdio sidecar (`agistack-cua-mcp`) for native Desktop Computer-Use."
+category = "automation"
+keywords = []
+listed_by_default = true
+provides = ["capability:cua"]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "mcp"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[[dependencies]]
+target = "agistack.mcp"
+optional = false
+
+[permissions]
+required = [
+    "event:request:mcp.server.*",
+    "route:register:/status",
+]
+optional = []
+declares = []
+
+[events]
+publishes = []
+subscribes = []
+handles = []
+intercepts = []
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/status"
+auth = "required"
+description = "Inspect desktop CUA MCP sidecar status"
+
+[settings]
+scope = "tenant"
+category = "skills-mcp"
+secret_fields = []
+
+[settings.schema]
+type = "object"
+
+[settings.schema.properties.helper_bin]
+title = "CUA Helper Binary Path (Optional)"
+type = "string"
+
+[settings.schema.properties.sidecar_bin]
+title = "agistack-cua-mcp Binary Path (Optional)"
+type = "string"
+
+[settings.defaults]
+helper_bin = ""
+sidecar_bin = ""
+
+[settings.ui_schema]
+
+[ui]
+views = []
+slots = []
+commands = []
+external_imports = []
+
+[assets]

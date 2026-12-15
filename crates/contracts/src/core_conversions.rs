@@ -9,10 +9,7 @@ use agistack_core::agent::session::{
     CompactStreamFrame, TeamTaskSnapshot, TeamTaskStatus, TokenUsage, TurnEndReason,
 };
 use agistack_core::agent::tool_pipeline::ToolCardView;
-use agistack_core::model::{GraphEntity, Memory, Relationship};
-use agistack_core::ports::ScheduledTriggerInfo;
 
-use crate::domain_plugins::{GraphEdgeDto, GraphNodeDto, MemoryItemDto, ScheduleDto};
 use crate::session::{
     SessionSnapshotDto, TeamTaskDto, TokenUsageDto, ToolCardDto, ToolCardViewDto,
 };
@@ -188,54 +185,6 @@ impl From<&AssistantStreamFrame> for StreamFrameDto {
                 step: *step,
                 interrupted: *interrupted,
             },
-        }
-    }
-}
-
-impl From<Memory> for MemoryItemDto {
-    fn from(m: Memory) -> Self {
-        Self {
-            id: m.id,
-            project_id: m.project_id,
-            title: m.title,
-            content: m.content,
-            tags: m.tags,
-            created_at_ms: m.created_at_ms,
-        }
-    }
-}
-
-impl From<GraphEntity> for GraphNodeDto {
-    fn from(e: GraphEntity) -> Self {
-        Self {
-            uuid: e.uuid,
-            name: e.name,
-            entity_type: e.entity_type,
-            summary: e.summary,
-        }
-    }
-}
-
-impl From<Relationship> for GraphEdgeDto {
-    fn from(r: Relationship) -> Self {
-        Self {
-            uuid: r.uuid,
-            source_uuid: r.source_uuid,
-            target_uuid: r.target_uuid,
-            relation_type: r.relation_type,
-            fact: r.fact,
-        }
-    }
-}
-
-impl From<ScheduledTriggerInfo> for ScheduleDto {
-    fn from(s: ScheduledTriggerInfo) -> Self {
-        Self {
-            id: s.id,
-            title: s.title,
-            kind: s.kind,
-            next_fire_at_ms: s.next_fire_at_ms,
-            active: s.active,
         }
     }
 }

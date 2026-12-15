@@ -15,6 +15,7 @@ pub mod event_bus;
 pub mod host_api;
 pub mod host_ports;
 pub mod journal;
+pub use agistack_plugin_abi::management;
 mod registry;
 pub use agistack_plugin_abi::{manifest, DispatchMode};
 pub mod scope;

@@ -18,7 +18,8 @@ use agistack_core::agent::session::{
 };
 use agistack_core::ports::CoreResult;
 use agistack_harness::event_contracts::{tool_invoke_topic, TOPIC_AGENT_CMD_SEND};
-use agistack_harness::{HarnessConfig, HarnessRuntime, JobsService};
+use agistack_harness::{HarnessConfig, HarnessRuntime};
+use agistack_orchestration_plugin::JobsService;
 use agistack_plugins::PluginManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
@@ -31,14 +32,14 @@ use tokio::sync::Barrier;
 
 use super::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
 use super::deliverables::{DeliverablesFactory, DELIVERABLES_PLUGIN_ID as DELIV};
-use super::llm_and_tools::LLM_PLUGIN_ID as LLM;
-use super::memory_observability::{MemoryGraphFactory, MEMORY_PLUGIN_ID as MEMORY};
-use super::observability::{ObservabilityFactory, OBSERVABILITY_PLUGIN_ID as OBS};
 use super::orchestration::{OrchestrationFactory, PLUGIN_ID as ORCH};
 use super::plan_todo::{PlanTodoFactory, PLUGIN_ID as PLAN};
 use super::test_support::TestLlmCapabilityFactory;
-use super::SqliteScopedStorageAdapter;
+use crate::adapters::SqliteScopedStorageAdapter;
 use crate::wiring::{SqliteAuditAdapter, SqliteScheduleAdapter, SqliteStateAdapter};
+use agistack_llm_router::LLM_PLUGIN_ID as LLM;
+use agistack_memory_graph_plugin::{MemoryGraphFactory, MEMORY_PLUGIN_ID as MEMORY};
+use agistack_observability::{ObservabilityFactory, OBSERVABILITY_PLUGIN_ID as OBS};
 
 struct TestStack {
     kernel: HostKernel,

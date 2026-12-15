@@ -25,10 +25,10 @@ use serde_json::{json, Value};
 
 use crate::mock_model::LocalEchoModel;
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID};
-use crate::plugins::llm_and_tools::LLM_PLUGIN_ID;
-use crate::plugins::memory_observability::{MemoryGraphFactory, MEMORY_PLUGIN_ID};
 use crate::plugins::test_support::TestLlmCapabilityFactory;
 use crate::wiring::SqliteAttachmentAdapter;
+use agistack_llm_router::LLM_PLUGIN_ID;
+use agistack_memory_graph_plugin::{MemoryGraphFactory, MEMORY_PLUGIN_ID};
 
 fn make_principal(tenant: &str, role: &str) -> PrincipalContext {
     let mut permissions = BTreeSet::new();

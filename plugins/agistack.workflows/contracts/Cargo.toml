@@ -1,0 +1,18 @@
+[package]
+name = "agistack-workflows-contracts"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[features]
+services = ["dep:agistack-core", "dep:async-trait"]
+
+[dependencies]
+async-trait = { version = "0.1", optional = true }
+agistack-core = { version = "0.2.0", path = "../../../crates/core", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }

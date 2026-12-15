@@ -3,8 +3,8 @@ import { Activity, Cpu, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { usePluginScope, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { Button, Panel } from '@agistack/ui-primitives';
 import type { CapabilitiesStatusDto, DistillSessionResponse } from '@agistack/plugin-contracts';
-import type { AuditEntryDto } from '@agistack/observability-contracts/AuditEntryDto';
-import type { TelemetrySummaryDto } from '@agistack/observability-contracts/TelemetrySummaryDto';
+import type { AuditEntryDto } from '@agistack/observability-contracts/generated/AuditEntryDto';
+import type { TelemetrySummaryDto } from '@agistack/observability-contracts/generated/TelemetrySummaryDto';
 
 const AUDIT_KINDS = [
   { id: 'all', label: 'All' },
@@ -17,7 +17,7 @@ const AUDIT_KINDS = [
 
 export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Element {
   const { routes, commands } = sdk;
-  const { sessionId: activeSessionId } = usePluginScope(sdk);
+  const { sessionId: activeSessionId, capabilityGeneration } = usePluginScope(sdk);
   const canDistill = commands.available('memory.distill');
   const [telemetry, setTelemetry] = useState<TelemetrySummaryDto | null>(null);
   const [capabilities, setCapabilities] = useState<CapabilitiesStatusDto | null>(null);
@@ -62,7 +62,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
   useEffect(() => {
     void load(kindFilter);
     return () => pending.current?.abort();
-  }, [kindFilter, load]);
+  }, [kindFilter, load, capabilityGeneration]);
 
   const handleDistill = async (): Promise<void> => {
     if (!activeSessionId || !canDistill) return;

@@ -1,8 +1,8 @@
 //! Route-level recovery tests. Use a persisted rule so no test changes
 //! process-wide DNS settings or sends provider credentials.
 use super::{as_user, LLM_PLUGIN_ID};
-use crate::plugins::llm_and_tools::LlmRouterPlugin;
 use agistack_llm::ModelsDevRegistry;
+use agistack_llm_router::LlmRouterPlugin;
 use agistack_runtime::{
     HostKernel, InMemoryScopedStorage, PrincipalContext, RuntimeError, RuntimeResult,
     ScopedStoragePort,

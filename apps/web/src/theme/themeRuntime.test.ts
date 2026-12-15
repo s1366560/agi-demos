@@ -33,20 +33,22 @@ describe('ThemeRuntime & Dual-Theme CSS Token Hygiene', () => {
     expect(themeRuntime.getSnapshot().fontSizes.text).toBe(18);
     themeRuntime.setFontSize('code', 4);
     expect(themeRuntime.getSnapshot().fontSizes.code).toBe(11);
-
-    themeRuntime.setTimelineDensity('detailed');
-    themeRuntime.setAutoCollapseTurns(false);
-    themeRuntime.setCollapseTiming('on_next_input');
-    expect(themeRuntime.getSnapshot().timelineDensity).toBe('detailed');
-    expect(themeRuntime.getSnapshot().autoCollapseTurns).toBe(false);
-    expect(themeRuntime.getSnapshot().collapseTiming).toBe('on_next_input');
   });
 
   it('enforces zero hardcoded hex/rgba color literals in feature CSS outside tokens.css', () => {
     const stylesDir = path.resolve(process.cwd(), 'src/styles');
-    const files = fs
-      .readdirSync(stylesDir)
-      .filter((name) => name.endsWith('.css') && name !== 'tokens.css');
+    const packageStyles = ['../../plugins', '../../packages/ui-primitives'].flatMap(root => {
+      const folder = path.resolve(process.cwd(), root);
+      return fs.readdirSync(folder).flatMap(child => {
+        const src = child === 'src' ? path.join(folder, child) : path.join(folder, child, 'ui/src');
+        if (!fs.existsSync(src)) return [];
+        return fs.readdirSync(src, { recursive: true, encoding: 'utf8' })
+          .filter(name => name.endsWith('.css')).map(name => path.join(src, name));
+      });
+    });
+    const files = [...fs.readdirSync(stylesDir)
+      .filter(name => name.endsWith('.css') && name !== 'tokens.css')
+      .map(name => path.join(stylesDir, name)), ...packageStyles];
 
     expect(files.length).toBeGreaterThan(0);
 
@@ -54,7 +56,7 @@ describe('ThemeRuntime & Dual-Theme CSS Token Hygiene', () => {
     const colorPattern = /#[0-9a-fA-F]{3,8}\b|rgba?\s*\(/g;
 
     for (const file of files) {
-      const content = fs.readFileSync(path.join(stylesDir, file), 'utf8');
+      const content = fs.readFileSync(file, 'utf8');
       const lines = content.split('\n');
       lines.forEach((line, idx) => {
         const trimmed = line.trim();

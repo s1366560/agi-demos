@@ -1,0 +1,71 @@
+schema_version = "2.0"
+id = "agistack.ptc-wasm"
+name = "QuickJS-NG WASM PTC Runtime"
+version = "0.2.0"
+description = "Zero-ambient-authority Wasmtime + QuickJS-NG engine powering run_code programmatic tool calling."
+category = "runtime"
+keywords = []
+listed_by_default = true
+dependencies = []
+provides = [
+    "capability:ptc-wasm",
+    "tool:run_code",
+]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[permissions]
+required = [
+    "route:register:/status",
+    "event:intercept:tools.catalog",
+    "event:handle:tools.invoke.run_code",
+    "event:request:ptc.callback.*",
+]
+optional = []
+declares = []
+
+[events]
+publishes = []
+subscribes = []
+
+[[events.handles]]
+topic = "tools.invoke.run_code"
+description = "Execute ES2023 async JavaScript inside Wasmtime QuickJS-NG"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 25
+description = "Advertise run_code WASM programmatic tool calling tool"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/status"
+auth = "required"
+description = "Inspect WASM PTC runtime readiness"
+
+[settings]
+scope = "tenant"
+secret_fields = []
+
+[settings.defaults]
+
+[settings.ui_schema]
+
+[ui]
+views = []
+slots = []
+commands = []
+external_imports = []
+
+[assets]

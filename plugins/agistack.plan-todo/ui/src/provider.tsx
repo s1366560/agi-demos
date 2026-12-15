@@ -1,10 +1,10 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { usePluginScope } from '@agistack/plugin-ui-sdk';
-import type { ApprovePlanRequest } from '@agistack/plan-todo-contracts/ApprovePlanRequest';
-import type { PlanDocumentDto } from '@agistack/plan-todo-contracts/PlanDocumentDto';
-import type { ExecutionModeDto } from '@agistack/plan-todo-contracts/ExecutionModeDto';
-import type { TodoItemDto } from '@agistack/plan-todo-contracts/TodoItemDto';
+import type { ApprovePlanRequest } from '@agistack/plan-todo-contracts/generated/ApprovePlanRequest';
+import type { PlanDocumentDto } from '@agistack/plan-todo-contracts/generated/PlanDocumentDto';
+import type { ExecutionModeDto } from '@agistack/plan-todo-contracts/generated/ExecutionModeDto';
+import type { TodoItemDto } from '@agistack/plan-todo-contracts/generated/TodoItemDto';
 
 type Snapshot = { mode: string; plan: PlanDocumentDto | null; todos: TodoItemDto[] };
 const initial: Snapshot = { mode: 'execute', plan: null, todos: [] };

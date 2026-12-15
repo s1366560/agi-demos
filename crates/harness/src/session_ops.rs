@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::composite_tools::CompositeToolHost;
 use crate::runtime::actor_registry::SlotLockGuard;
 use crate::runtime::HarnessRuntime;
-use crate::workflows::WorkflowExecutorPort;
+use agistack_workflows_contracts::WorkflowExecutorPort;
 
 /// Opaque RAII guard holding a session's live turn lock and waking waiting
 /// idle inbox flushers automatically on drop.

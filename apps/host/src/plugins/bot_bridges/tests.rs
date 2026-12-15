@@ -1,5 +1,12 @@
-use super::*;
+use super::factories;
+use agistack_bot_acp::{AcpBridge, PLUGIN_ID as ACP_PLUGIN, TOPIC as ACP};
+use agistack_bot_agent_bridge::{AgentBridge, PLUGIN_ID as AGENT_PLUGIN, TOPIC as AGENT};
+use agistack_bot_bridge::{approval, Request};
+use agistack_runtime::{sandbox_duplex::DUPLEX_CAPABILITY, EventEnvelope, PrincipalContext};
 use agistack_runtime::{EffectStack, HostKernel};
+use serde_json::{json, Value};
+use std::{sync::Arc, time::Duration};
+use tokio::time::Instant;
 
 struct Identity;
 impl agistack_runtime::ScopedIdentityPort for Identity {
@@ -18,7 +25,7 @@ fn acp_kernel(profile: &str, config: &Value) -> HostKernel {
             .unwrap()
             .journal(),
     ));
-    let adapter = crate::plugins::HostScopedSandboxAdapter::new(std::env::temp_dir())
+    let adapter = crate::adapters::HostScopedSandboxAdapter::new(std::env::temp_dir())
         .with_endpoints(ACP_PLUGIN, &config.to_string());
     kernel.attach_sandbox_port(Arc::new(adapter));
     kernel
@@ -90,7 +97,7 @@ async fn internal_delegation_can_be_cancelled_without_a_deadline_or_by_explicit_
         let effects = EffectStack::new();
         let started = Arc::new(tokio::sync::Notify::new());
         let aborted = Arc::new(tokio::sync::Notify::new());
-        for topic in internal::TOPICS {
+        for topic in agistack_bot_agent_bridge::TOPICS {
             let started = started.clone();
             let aborted = aborted.clone();
             k.events()
@@ -122,7 +129,7 @@ async fn internal_delegation_can_be_cancelled_without_a_deadline_or_by_explicit_
                 )
                 .unwrap();
         }
-        k.mount_plugin(Arc::new(Bridge::Internal), None, None)
+        k.mount_plugin(Arc::new(AgentBridge), None, None)
             .await
             .unwrap();
         let target = "agent:default";
@@ -198,7 +205,7 @@ async fn internal_command_waits_for_approval_without_replaying() {
     let k = HostKernel::new("test");
     let calls = Arc::new(AtomicUsize::new(0));
     let effects = EffectStack::new();
-    for topic in internal::TOPICS {
+    for topic in agistack_bot_agent_bridge::TOPICS {
         let calls = calls.clone();
         k.events().handle("agistack.agent-runtime", topic, Arc::new(move |env| {
             let n = calls.clone();
@@ -263,7 +270,7 @@ async fn real_stdio_child_streams_and_waits_for_explicit_permission() {
         "cwd":"/tmp","tenant_id":"default","user_id":"local-owner"
     }]);
     let k = acp_kernel("desktop", &config);
-    let bridge = Bridge::Acp;
+    let bridge = AcpBridge;
     k.mount_plugin(Arc::new(bridge), None, None).await.unwrap();
     let target = "acp:fixture";
     let mut impostor = request(ACP, "list", "");
@@ -300,7 +307,7 @@ async fn real_stdio_child_streams_and_waits_for_explicit_permission() {
         "first second"
     );
     k.unload_plugin(ACP_PLUGIN, false).await.unwrap();
-    k.mount_plugin(Arc::new(Bridge::Acp), None, None)
+    k.mount_plugin(Arc::new(AcpBridge), None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -324,7 +331,7 @@ async fn real_stdio_child_streams_and_waits_for_explicit_permission() {
     // A plugin cannot forge a Host event and cancel other users' jobs.
     for source in ["other", "host"] {
         let event = EventEnvelope::new(
-            DEACTIVATED,
+            "host.plugin.deactivated",
             source,
             &PrincipalContext::system(),
             json!({"plugin_id":"agistack.bot"}),
@@ -374,7 +381,7 @@ print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{"protocolVersion":0}}
     with_home["home"] = json!(chosen);
     let config = json!([with_home, endpoint("default", "")]);
     let k = acp_kernel("desktop", &config);
-    k.mount_plugin(Arc::new(Bridge::Acp), None, None)
+    k.mount_plugin(Arc::new(AcpBridge), None, None)
         .await
         .unwrap();
     for target in ["acp:default", "acp:chosen"] {
@@ -451,7 +458,7 @@ for line in sys.stdin:
             "cwd":"/tmp","tenant_id":"default","user_id":"local-owner"
         }]);
         let k = acp_kernel("desktop", &config);
-        let bridge = Bridge::Acp;
+        let bridge = AcpBridge;
         k.mount_plugin(Arc::new(bridge), None, None).await.unwrap();
         let target = "acp:fixture";
         k.events()
@@ -518,7 +525,7 @@ async fn cancellation_needs_the_original_prompt_receipt() {
             "cwd":"/tmp","tenant_id":"default","user_id":"local-owner"
         }]);
         let k = acp_kernel("desktop", &config);
-        let bridge = Bridge::Acp;
+        let bridge = AcpBridge;
         k.mount_plugin(Arc::new(bridge), None, None).await.unwrap();
         let target = "acp:fixture";
         let mut start = request(ACP, "start", target);
@@ -548,7 +555,7 @@ async fn cloud_skips_local_acp_even_after_reactivation() {
     }]);
     let kernel = acp_kernel("cloud", &config);
     for _ in 0..2 {
-        let bridge = Bridge::Acp;
+        let bridge = AcpBridge;
         kernel
             .mount_plugin(Arc::new(bridge), None, None)
             .await
@@ -608,7 +615,7 @@ async fn cloud_docker_acp_verified_stream_cancel_disconnect_and_unload() {
     let target = "acp:fixture";
     for message in ["edit", "read", "cancel", "disconnect", "unload"] {
         let k = acp_kernel("cloud", &config);
-        k.mount_plugin(Arc::new(Bridge::Acp), None, None)
+        k.mount_plugin(Arc::new(AcpBridge), None, None)
             .await
             .unwrap();
         let list = k.events().request(request(ACP, "list", "")).await.unwrap();
@@ -699,7 +706,7 @@ async fn waiting_permission_obeys_endpoint_timeout_and_live_revocation() {
             "timeout_ms":if scenario=="timeout" {1100} else {10000}
         }]);
         let k = acp_kernel("desktop", &config);
-        k.mount_plugin(Arc::new(Bridge::Acp), None, None)
+        k.mount_plugin(Arc::new(AcpBridge), None, None)
             .await
             .unwrap();
         let mut start = request(ACP, "start", target);

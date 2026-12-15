@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { usePluginScope, type HostViewContext, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { Button } from '@agistack/ui-primitives';
-import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/WorkspaceChangeDto';
+import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceChangeDto';
 import { changeKey, diffLineClass, useChanges } from './useChanges';
 
 export interface ChangesReviewTabProps {

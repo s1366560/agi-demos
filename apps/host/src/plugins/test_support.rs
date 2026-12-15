@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::SurfaceModelPort;
-use agistack_plugins::PluginFactory;
+use agistack_runtime::PluginFactory;
 use agistack_runtime::{
     PluginManifestV2, PluginRuntimeKind, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 
-use super::llm_and_tools::LLM_PLUGIN_ID;
-use super::model_handle::BoundModelHandle;
+use agistack_llm_router::LLM_PLUGIN_ID;
+use agistack_llm_router_contracts::BoundModelHandle;
 
 /// Lightweight test factory providing optional `capability:llm` in unit tests
 /// without clobbering custom mock models wired into `HarnessRuntime`.
@@ -83,10 +83,9 @@ pub(super) async fn boot_packaged_profile(
     use agistack_runtime::HostKernel;
     use agistack_storage_sqlite::SqliteStore;
 
+    use crate::adapters::SqliteScopedStorageAdapter;
     use crate::mock_model::LocalEchoModel;
-    use crate::plugins::{
-        register_all_packaged_plugins, PackagedPluginsInput, SqliteScopedStorageAdapter,
-    };
+    use crate::plugins::{register_all_packaged_plugins, PackagedPluginsInput};
     use crate::wiring::{load_runtime_profile, SqliteScheduleAdapter, SqliteStateAdapter};
 
     let ws = dir.join("workspace");
@@ -101,6 +100,9 @@ pub(super) async fn boot_packaged_profile(
         Arc::new(LocalEchoModel),
     )
     .with_event_bus(kernel.events().clone())
+    .with_durable_inbox(Arc::new(crate::wiring::SqliteDurableInboxAdapter(
+        sqlite.state(),
+    )))
     .into_arc();
 
     let ptc = Arc::new(WasmtimePtcRuntime::new());

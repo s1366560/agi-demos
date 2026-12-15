@@ -396,7 +396,7 @@ const ROW: &str = "/api/v1/plugins/rows/demo.extra";
 
 struct RowPlugin;
 
-impl agistack_plugins::PluginFactory for RowPlugin {
+impl agistack_runtime::PluginFactory for RowPlugin {
     fn manifest(&self) -> agistack_runtime::PluginManifestV2 {
         agistack_runtime::ZeroPrivilegePlugin::manifest(self)
     }

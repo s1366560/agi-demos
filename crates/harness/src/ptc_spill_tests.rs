@@ -13,7 +13,7 @@ use async_trait::async_trait;
 
 use crate::runtime::HarnessRuntime;
 use crate::runtime_types::HarnessConfig;
-use crate::workflows::WorkflowExecutorPort;
+use agistack_workflows_contracts::WorkflowExecutorPort;
 
 type SpillBlobMap = HashMap<(String, String, String), String>;
 

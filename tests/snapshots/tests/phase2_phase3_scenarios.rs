@@ -1,14 +1,11 @@
-//! Phase 2 (v0.4) & Phase 3 (v0.5) recorded end-to-end snapshot scenarios
-//! (snapshots 10 through 20, bringing the workspace total to 20 recorded snapshots):
-//! - Plan Mode read-only guard + submit_plan + approve_plan_and_resume
-//! - TodoWrite / TodoRead live checklist lifecycle
+//! Phase 2 & 3 recorded end-to-end snapshot scenarios 10–20:
+//! - Plan Mode read-only guard, submission, approval, resume and the TodoWrite / TodoRead lifecycle
 //! - Progressive SKILL.md discovery, change-only reminder, load_skill, containment
 //! - Workspace Git diff, safe single-file revert, and present_deliverable
 //! - Strictly local content-addressed AttachmentStore + Stage-1 ImageOffload compaction
 //! - SQLite FTS5 cross-session search, session fork lineage, and MD/JSONL export
 //! - Unified agistack-execd stdio MCP end-to-end tool call
-//! - Native Unix PTY interactive terminal lifecycle
-//! - Git Worktree listing & isolated branch creation
+//! - Unix PTY lifecycle, Git worktree listing and isolated branch creation
 //! - Declarative Workflow (Parallel + QuickJS-NG PTC + ApprovalGate)
 //! - Multimodal attachment turn persistence & replay
 
@@ -28,15 +25,18 @@ use agistack_core::agent::session::{
 };
 use agistack_core::ports::{CoreResult, ToolHost};
 use agistack_harness::{
-    build_execd_mcp_config, AttachmentMeta, AttachmentStorePort, ExecdMountSpec,
-    ExecdTransportMode, ExecutionMode, HarnessConfig, HarnessRuntime, PlanStatus, SkillCatalog,
-    TerminalManager, TodoStatus, WorkflowDefinition, WorkflowService, WorkflowStep,
+    AttachmentMeta, AttachmentStorePort, HarnessConfig, HarnessRuntime, TerminalManager,
     WorktreeService,
 };
 use agistack_mcp::McpManager;
+use agistack_mcp_plugin::{build_execd_mcp_config, ExecdMountSpec, ExecdTransportMode};
+use agistack_plan_todo_contracts::{ExecutionMode, PlanStatus, TodoStatus};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
+use agistack_skills_rules_plugin::{SkillCatalog, SkillTools};
 use agistack_storage_sqlite::{SqliteAttachmentStore, SqliteStore, StoredAttachment};
 use agistack_tools_builtin::BuiltinToolsHost;
+use agistack_workflows_contracts::{WorkflowDefinition, WorkflowStep};
+use agistack_workflows_plugin::WorkflowService;
 use async_trait::async_trait;
 use serde_json::json;
 use tempfile::tempdir;
@@ -368,7 +368,7 @@ async fn snapshot_12_progressive_skill_md_discovery_load_and_containment() {
     agistack_harness::event_bridge::mount_tool_host_on_bus(
         &bus,
         "agistack.skills-rules",
-        Arc::new(agistack_harness::SkillTools::new(skills.clone())),
+        Arc::new(SkillTools::new(skills.clone())),
         &effects,
     );
     let skills_prompt = skills.clone();

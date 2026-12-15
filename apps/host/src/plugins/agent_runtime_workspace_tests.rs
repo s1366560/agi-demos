@@ -23,12 +23,12 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use crate::mock_model::LocalEchoModel;
-use crate::plugins::agent_runtime::{AgentRuntimePlugin, AGENT_RUNTIME_PLUGIN_ID};
-use crate::plugins::dev_workspace_auth::{
+use crate::plugins::agent_runtime::{test_agent, AGENT_RUNTIME_PLUGIN_ID};
+use crate::plugins::test_support::TestLlmCapabilityFactory;
+use agistack_tools_workspace::WorkspaceToolsPlugin;
+use agistack_workspace_policy::dev_workspace_auth::{
     authorize_workspace_root_for_execution_with_env, validate_session_workspace_root_http_with_env,
 };
-use crate::plugins::test_support::TestLlmCapabilityFactory;
-use crate::plugins::tools_workspace::WorkspaceToolsPlugin;
 
 struct ScriptedModel {
     steps: Mutex<VecDeque<ModelStepOutput>>,
@@ -212,10 +212,7 @@ async fn http_workspace_root_hardening_rejects_symlinks_allowlist_and_cloud_esca
         .unwrap();
     kernel
         .mount_plugin(
-            Arc::new(AgentRuntimePlugin::new(
-                Arc::clone(&harness),
-                "full_access".into(),
-            )),
+            Arc::new(test_agent(Arc::clone(&harness), "full_access".into())),
             None,
             None,
         )
@@ -352,6 +349,7 @@ async fn fs_observation_policy_closes_file_existence_oracle_even_on_preseeded_un
             kernel
                 .mount_plugin(
                     Arc::new(WorkspaceToolsPlugin::from_config(
+                        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
                         ws_default.clone(),
                         "local".into(),
                         SandboxMode::WorkspaceWrite,
@@ -510,6 +508,7 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
     kernel
         .mount_plugin(
             Arc::new(WorkspaceToolsPlugin::from_config(
+                std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
                 ws1.clone(),
                 "local".into(),
                 SandboxMode::WorkspaceWrite,
@@ -586,10 +585,7 @@ async fn agent_runtime_follows_superadmin_workspace_switched_event_for_new_sessi
         .unwrap();
     kernel
         .mount_plugin(
-            Arc::new(AgentRuntimePlugin::new(
-                Arc::clone(&harness),
-                "full_access".into(),
-            )),
+            Arc::new(test_agent(Arc::clone(&harness), "full_access".into())),
             None,
             None,
         )

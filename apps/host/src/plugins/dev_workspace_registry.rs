@@ -1,13 +1,15 @@
 //! Native desktop folder grants and read-only Git metadata for the workspace plugin.
 use std::path::{Path, PathBuf};
 
-use super::dev_workspace_fs::{
-    read_git_branch, validate_mounted_root, validate_workspace_root_allowed,
-};
+use agistack_dev_workspace::filesystem::read_git_branch;
 use agistack_dev_workspace::WorkspaceFolderPort;
+use agistack_workspace_policy::dev_workspace_fs::{
+    validate_mounted_root, validate_workspace_root_allowed,
+};
+#[cfg(test)]
 use serde_json::Value;
 
-pub(super) use agistack_dev_workspace::checked_roots;
+#[cfg(test)]
 pub(super) type WorkspaceRegistryState =
     agistack_dev_workspace::WorkspaceRegistryState<DesktopFolders>;
 
@@ -54,44 +56,10 @@ pub(super) fn validate_and_canonicalize_folder(raw: &str) -> Result<PathBuf, (u1
     Ok(canon)
 }
 
-pub(super) fn validated_folders(raw: &[String]) -> Result<Vec<PathBuf>, (u16, String)> {
-    agistack_dev_workspace::validated_folders::<DesktopFolders>(raw)
-}
-
-/// Accept global workspace changes only from the authenticated workspace plugin.
-/// The single-root form remains valid for older publishers.
-pub(super) fn event_roots(env: &agistack_runtime::EventEnvelope) -> Vec<PathBuf> {
-    if !env.caller_superadmin || env.source_plugin != super::dev_workspace::DEV_WORKSPACE_PLUGIN_ID
-    {
-        return Vec::new();
-    }
-    let paths = match env.payload.get("roots") {
-        Some(roots) => match serde_json::from_value::<Vec<String>>(roots.clone()) {
-            Ok(paths) if !paths.is_empty() => paths,
-            _ => return Vec::new(),
-        },
-        None => match env.payload.get("root").and_then(Value::as_str) {
-            Some(path) => vec![path.to_string()],
-            None => return Vec::new(),
-        },
-    };
-    if env.payload.get("roots").is_some() {
-        let roots: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-        if roots
-            .iter()
-            .any(|root| validate_mounted_root(root).is_err())
-        {
-            return Vec::new();
-        }
-        roots
-    } else {
-        validated_folders(&paths).unwrap_or_default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agistack_dev_workspace::workspace_sync::event_roots;
     use serde_json::json;
     use std::collections::BTreeMap;
     fn path_to_string(path: &Path) -> String {
@@ -110,15 +78,18 @@ mod tests {
             &PrincipalContext::local_desktop(),
             json!({"root": dir}),
         );
-        assert_eq!(event_roots(&env), vec![dir.canonicalize().unwrap()]);
+        assert_eq!(
+            event_roots::<DesktopFolders>(&env),
+            vec![dir.canonicalize().unwrap()]
+        );
         env.payload = json!({"root": dir, "roots": [dir, "/"]});
-        assert!(event_roots(&env).is_empty());
+        assert!(event_roots::<DesktopFolders>(&env).is_empty());
         env.payload = json!({"roots": [dir], "caller_superadmin": true});
         env.caller_superadmin = false;
-        assert!(event_roots(&env).is_empty());
+        assert!(event_roots::<DesktopFolders>(&env).is_empty());
         env.caller_superadmin = true;
         env.source_plugin = "plugin.other".into();
-        assert!(event_roots(&env).is_empty());
+        assert!(event_roots::<DesktopFolders>(&env).is_empty());
         std::fs::remove_dir(dir).unwrap();
     }
 
@@ -252,8 +223,7 @@ mod tests {
             std::sync::Arc::new(crate::mock_model::LocalEchoModel),
         )
         .into_arc();
-        let agent =
-            crate::plugins::agent_runtime::AgentRuntimePlugin::new(harness, "read_only".into());
+        let agent = crate::plugins::agent_runtime::test_agent(harness, "read_only".into());
         kernel
             .mount_plugin(std::sync::Arc::new(agent), None, None)
             .await

@@ -170,11 +170,15 @@ export function extractRustTsExportNames(repoRoot, projects = rustTsProjects(rep
 }
 
 export function auditGeneratedDtos(repoRoot) {
-  const genDir = path.join(repoRoot, 'apps/web/src/generated');
-  const tsFiles = (fs.existsSync(genDir) ? fs.readdirSync(genDir) : [])
+  const genDir = path.join(repoRoot, 'packages/plugin-contracts/src/generated');
+  const plugins = path.join(repoRoot, 'plugins');
+  const dirs = [genDir, ...(fs.existsSync(plugins) ? fs.readdirSync(plugins) : [])
+    .map((id) => path.join(plugins, id, 'contracts/src/generated'))];
+  const tsFiles = dirs.flatMap((dir) => fs.existsSync(dir) ? fs.readdirSync(dir) : [])
     .filter((f) => f.endsWith('.ts'))
     .map((f) => path.basename(f, '.ts'))
     .sort();
+  if (tsFiles.length !== new Set(tsFiles).size) throw new Error('Duplicate generated DTO');
   const rustExports = extractRustTsExportNames(repoRoot);
   const rustSet = new Set(rustExports);
   const tsSet = new Set(tsFiles);

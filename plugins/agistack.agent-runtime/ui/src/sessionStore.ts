@@ -1,0 +1,613 @@
+import { create } from 'zustand';
+
+import { coveredByNetworkNotice, isTerminalNetworkError } from './networkFailure';
+import type { AttachmentMetaDto } from '@agistack/plugin-contracts/generated/AttachmentMetaDto';
+import type { HealthResponse } from '@agistack/plugin-contracts/generated/HealthResponse';
+import type { PendingApprovalDto } from '@agistack/plugin-contracts/generated/PendingApprovalDto';
+import type { PresetSummaryDto } from '@agistack/plugin-contracts/generated/PresetSummaryDto';
+import type { ServerWireFrame } from '@agistack/plugin-contracts/generated/ServerWireFrame';
+import type { SessionEventDto } from '@agistack/plugin-contracts/generated/SessionEventDto';
+import type { SessionSnapshotDto } from '@agistack/plugin-contracts/generated/SessionSnapshotDto';
+import type { SessionSummaryDto } from '@agistack/plugin-contracts/generated/SessionSummaryDto';
+import type { StreamFrameDto } from '@agistack/plugin-contracts/generated/StreamFrameDto';
+import type { UpdateSessionMetaRequest } from '@agistack/plugin-contracts/generated/UpdateSessionMetaRequest';
+
+import {
+  applyStreamFrame,
+  extractUserEventTexts,
+  isHumanUserMessage,
+  unwrapEventData,
+  type ActiveStreamState,
+  type ActiveStreamToolCall,
+  type PendingUserInput,
+  type ResolvingApproval,
+} from './sessionStreamHelpers';
+
+export type { ActiveStreamState, ActiveStreamToolCall, PendingUserInput, ResolvingApproval };
+
+interface PendingStreamBatch {
+  sessionId: string;
+  frame: StreamFrameDto;
+}
+
+let pendingStreamQueue: PendingStreamBatch[] = [];
+let rafHandle: number | null = null;
+
+function insertEventOrdered(
+  existing: readonly SessionEventDto[],
+  event: SessionEventDto,
+): SessionEventDto[] {
+  const n = existing.length;
+  if (n === 0 || existing[n - 1].seq < event.seq) {
+    return [...existing, event];
+  }
+  for (let i = n - 1; i >= 0; i -= 1) {
+    if (existing[i].seq === event.seq) {
+      return existing as SessionEventDto[];
+    }
+    if (existing[i].seq < event.seq) {
+      return [...existing.slice(0, i + 1), event, ...existing.slice(i + 1)];
+    }
+  }
+  return [event, ...existing];
+}
+
+export function mergeHydratedEvents(
+  existing: readonly SessionEventDto[] | undefined,
+  incoming: readonly SessionEventDto[],
+): SessionEventDto[] {
+  const bySeq = new Map<number, SessionEventDto>();
+  let maxIncomingSeq = -1;
+  for (const ev of incoming) {
+    bySeq.set(ev.seq, ev);
+    if (ev.seq > maxIncomingSeq) {
+      maxIncomingSeq = ev.seq;
+    }
+  }
+  if (existing) {
+    for (const ev of existing) {
+      if (ev.seq > maxIncomingSeq) {
+        bySeq.set(ev.seq, ev);
+      }
+    }
+  }
+  return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+}
+
+function consumeMatchingPendingInput(
+  pendingList: readonly PendingUserInput[],
+  event: SessionEventDto,
+): PendingUserInput[] {
+  if (pendingList.length === 0 || !isHumanUserMessage(event)) {
+    return pendingList as PendingUserInput[];
+  }
+  const { fullText, firstText, hasImages } = extractUserEventTexts(event);
+  const messageId = unwrapEventData(event).message_id;
+  const matchIdx = pendingList.findIndex((item) => {
+    if (item.operationId) return messageId === 'op-' + item.operationId;
+    // Only legacy, pre-upgrade optimistic rows may need a text fallback.
+    if (typeof messageId === 'string' && messageId.startsWith('op-')) return false;
+    const t = item.text.trim();
+    if (t && (t === fullText || t === firstText)) return true;
+    if (
+      !t &&
+      item.attachmentIds.length > 0 &&
+      (hasImages || fullText === '' || firstText.startsWith('[Attachment '))
+    ) {
+      return true;
+    }
+    return false;
+  });
+  if (matchIdx < 0) return pendingList as PendingUserInput[];
+  return pendingList.filter((_, idx) => idx !== matchIdx);
+}
+
+export interface SessionStoreState {
+  health: HealthResponse | null;
+  wsConnected: boolean;
+  sessions: string[];
+  sessionSummaries: Record<string, SessionSummaryDto>;
+  activeSessionId: string | null;
+  presets: PresetSummaryDto[];
+  selectedPresetId: string | null;
+  permissionPreset: string;
+  eventsBySession: Record<string, SessionEventDto[]>;
+  snapshotsBySession: Record<string, SessionSnapshotDto>;
+  approvalsBySession: Record<string, PendingApprovalDto[]>;
+  resolvingApprovalsBySession: Record<string, Record<string, ResolvingApproval>>;
+  attachmentsBySession: Record<string, AttachmentMetaDto[]>;
+  streamingBySession: Record<string, ActiveStreamState>;
+  pendingInputsBySession: Record<string, PendingUserInput[]>;
+  lastError: string | null;
+
+  setHealth: (health: HealthResponse) => void;
+  setWsConnected: (connected: boolean) => void;
+  setSessions: (sessions: string[]) => void;
+  setSessionSummaries: (rows: SessionSummaryDto[]) => void;
+  updateSessionTitle: (sessionId: string, title: string) => void;
+  updateSessionMetaLocal: (
+    sessionId: string,
+    update: Partial<UpdateSessionMetaRequest>,
+  ) => void;
+  removeSessionLocal: (sessionId: string) => void;
+  addSession: (sessionId: string) => void;
+  setActiveSession: (sessionId: string | null) => void;
+  setPresets: (presets: PresetSummaryDto[]) => void;
+  setSelectedPresetId: (presetId: string | null) => void;
+  setPermissionPreset: (preset: string) => void;
+  setApprovals: (sessionId: string, approvals: PendingApprovalDto[]) => void;
+  markApprovalResolving: (
+    sessionId: string,
+    callId: string,
+    toolName: string,
+    decision: string,
+    text?: string,
+  ) => void;
+  clearApprovalResolving: (sessionId: string, callId?: string) => void;
+  setSessionAttachments: (sessionId: string, attachments: AttachmentMetaDto[]) => void;
+  addPendingInput: (sessionId: string, input: PendingUserInput) => void;
+  clearPendingInput: (sessionId: string, inputId?: string) => void;
+  hydrateSession: (
+    sessionId: string,
+    events: SessionEventDto[],
+    snapshot: SessionSnapshotDto,
+  ) => void;
+  ingestWireFrame: (frame: ServerWireFrame) => void;
+  flushStreamBuffer: () => void;
+  clearError: () => void;
+  reset: () => void;
+}
+
+const initialState = {
+  health: null,
+  wsConnected: false,
+  sessions: [] as string[],
+  sessionSummaries: {} as Record<string, SessionSummaryDto>,
+  activeSessionId: null as string | null,
+  presets: [] as PresetSummaryDto[],
+  selectedPresetId: null as string | null,
+  permissionPreset: 'full_access',
+  eventsBySession: {} as Record<string, SessionEventDto[]>,
+  snapshotsBySession: {} as Record<string, SessionSnapshotDto>,
+  approvalsBySession: {} as Record<string, PendingApprovalDto[]>,
+  resolvingApprovalsBySession: {} as Record<string, Record<string, ResolvingApproval>>,
+  attachmentsBySession: {} as Record<string, AttachmentMetaDto[]>,
+  streamingBySession: {} as Record<string, ActiveStreamState>,
+  pendingInputsBySession: {} as Record<string, PendingUserInput[]>,
+  lastError: null as string | null,
+};
+
+export const useSessionStore = create<SessionStoreState>((set, get) => ({
+  ...initialState,
+
+  setHealth: (health) => set({ health }),
+
+  setWsConnected: (wsConnected) => set({ wsConnected }),
+
+  setSessions: (sessions) => set({ sessions }),
+
+  setSessionSummaries: (rows) =>
+    set((s) => {
+      const map: Record<string, SessionSummaryDto> = { ...s.sessionSummaries };
+      for (const row of rows) {
+        map[row.session_id] = row;
+      }
+      return { sessionSummaries: map };
+    }),
+
+  updateSessionTitle: (sessionId, title) =>
+    set((s) => {
+      const prev = s.sessionSummaries[sessionId];
+      const now = Date.now();
+      return {
+        sessionSummaries: {
+          ...s.sessionSummaries,
+          [sessionId]: {
+            session_id: sessionId,
+            title,
+            parent_session_id: prev?.parent_session_id ?? null,
+            agent_preset: prev?.agent_preset ?? null,
+            workspace_root: prev?.workspace_root ?? null,
+            pinned: prev?.pinned ?? false,
+            archived: prev?.archived ?? false,
+            created_at_ms: prev?.created_at_ms ?? now,
+            updated_at_ms: now,
+          },
+        },
+      };
+    }),
+
+  updateSessionMetaLocal: (sessionId, update) =>
+    set((s) => {
+      const prev = s.sessionSummaries[sessionId];
+      const now = Date.now();
+      const nextArchived = update.archived ?? prev?.archived ?? false;
+      const nextPinned = nextArchived ? false : (update.pinned ?? prev?.pinned ?? false);
+      return {
+        sessionSummaries: {
+          ...s.sessionSummaries,
+          [sessionId]: {
+            session_id: sessionId,
+            title:
+              update.title !== undefined && update.title !== null
+                ? update.title
+                : (prev?.title ?? null),
+            parent_session_id: prev?.parent_session_id ?? null,
+            agent_preset: prev?.agent_preset ?? null,
+            workspace_root:
+              update.workspace_root !== undefined && update.workspace_root !== null
+                ? update.workspace_root
+                : (prev?.workspace_root ?? null),
+            pinned: nextPinned,
+            archived: nextArchived,
+            created_at_ms: prev?.created_at_ms ?? now,
+            updated_at_ms: now,
+          },
+        },
+      };
+    }),
+
+  removeSessionLocal: (sessionId) =>
+    set((s) => {
+      const nextSessions = s.sessions.filter((id) => id !== sessionId);
+      const nextSummaries = { ...s.sessionSummaries };
+      delete nextSummaries[sessionId];
+      const nextEvents = { ...s.eventsBySession };
+      delete nextEvents[sessionId];
+      const nextSnaps = { ...s.snapshotsBySession };
+      delete nextSnaps[sessionId];
+      const nextApprovals = { ...s.approvalsBySession };
+      delete nextApprovals[sessionId];
+      const nextResolving = { ...s.resolvingApprovalsBySession };
+      delete nextResolving[sessionId];
+      const nextAttachments = { ...s.attachmentsBySession };
+      delete nextAttachments[sessionId];
+      const nextStreaming = { ...s.streamingBySession };
+      delete nextStreaming[sessionId];
+      const nextPending = { ...s.pendingInputsBySession };
+      delete nextPending[sessionId];
+      return {
+        sessions: nextSessions,
+        sessionSummaries: nextSummaries,
+        eventsBySession: nextEvents,
+        snapshotsBySession: nextSnaps,
+        approvalsBySession: nextApprovals,
+        resolvingApprovalsBySession: nextResolving,
+        attachmentsBySession: nextAttachments,
+        streamingBySession: nextStreaming,
+        pendingInputsBySession: nextPending,
+        activeSessionId:
+          s.activeSessionId === sessionId ? (nextSessions[0] ?? null) : s.activeSessionId,
+      };
+    }),
+
+  addSession: (sessionId) =>
+    set((s) => ({
+      sessions: s.sessions.includes(sessionId) ? s.sessions : [sessionId, ...s.sessions],
+    })),
+
+  setActiveSession: (activeSessionId) => set((s) => ({
+    activeSessionId,
+    lastError: activeSessionId && coveredByNetworkNotice(s.lastError, s.eventsBySession[activeSessionId])
+      ? null
+      : s.lastError,
+  })),
+
+  setPresets: (presets) =>
+    set((s) => ({
+      presets,
+      selectedPresetId: s.selectedPresetId ?? presets[0]?.id ?? null,
+    })),
+
+  setSelectedPresetId: (selectedPresetId) => set({ selectedPresetId }),
+
+  setPermissionPreset: (permissionPreset) => set({ permissionPreset }),
+
+  setApprovals: (sessionId, approvals) =>
+    set((s) => ({
+      approvalsBySession: { ...s.approvalsBySession, [sessionId]: approvals },
+    })),
+
+  markApprovalResolving: (sessionId, callId, toolName, decision, text) =>
+    set((s) => {
+      const existingApprovals = s.approvalsBySession[sessionId] ?? [];
+      const nextApprovals = existingApprovals.filter((a) => a.call_id !== callId);
+      const prevResolving = s.resolvingApprovalsBySession[sessionId] ?? {};
+      return {
+        approvalsBySession: {
+          ...s.approvalsBySession,
+          [sessionId]: nextApprovals,
+        },
+        resolvingApprovalsBySession: {
+          ...s.resolvingApprovalsBySession,
+          [sessionId]: {
+            ...prevResolving,
+            [callId]: {
+              callId,
+              toolName,
+              decision,
+              text,
+              startedAtMs: Date.now(),
+            },
+          },
+        },
+      };
+    }),
+
+  clearApprovalResolving: (sessionId, callId) =>
+    set((s) => {
+      const prev = s.resolvingApprovalsBySession[sessionId];
+      if (!prev) return s;
+      const nextMap = { ...s.resolvingApprovalsBySession };
+      if (!callId) {
+        delete nextMap[sessionId];
+      } else {
+        const nextForSession = { ...prev };
+        delete nextForSession[callId];
+        if (Object.keys(nextForSession).length === 0) {
+          delete nextMap[sessionId];
+        } else {
+          nextMap[sessionId] = nextForSession;
+        }
+      }
+      return { resolvingApprovalsBySession: nextMap };
+    }),
+
+  setSessionAttachments: (sessionId, attachments) =>
+    set((s) => ({
+      attachmentsBySession: { ...s.attachmentsBySession, [sessionId]: attachments },
+    })),
+
+  addPendingInput: (sessionId, input) =>
+    set((s) => ({
+      pendingInputsBySession: {
+        ...s.pendingInputsBySession,
+        [sessionId]: [...(s.pendingInputsBySession[sessionId] ?? []), input],
+      },
+    })),
+
+  clearPendingInput: (sessionId, inputId) =>
+    set((s) => {
+      const existing = s.pendingInputsBySession[sessionId];
+      if (!existing || existing.length === 0) return s;
+      const nextList = inputId ? existing.filter((it) => it.id !== inputId) : [];
+      const nextPending = { ...s.pendingInputsBySession };
+      if (nextList.length === 0) {
+        delete nextPending[sessionId];
+      } else {
+        nextPending[sessionId] = nextList;
+      }
+      return { pendingInputsBySession: nextPending };
+    }),
+
+  hydrateSession: (sessionId, events, snapshot) =>
+    set((s) => {
+      const mergedEvents = mergeHydratedEvents(s.eventsBySession[sessionId], events);
+      const nextSnap =
+        s.snapshotsBySession[sessionId] &&
+        s.snapshotsBySession[sessionId].event_count > snapshot.event_count &&
+        mergedEvents.length > events.length
+          ? s.snapshotsBySession[sessionId]
+          : snapshot;
+
+      let nextPending = s.pendingInputsBySession;
+      let pendingList = s.pendingInputsBySession[sessionId];
+      if (pendingList && pendingList.length > 0) {
+        for (const ev of mergedEvents) {
+          pendingList = consumeMatchingPendingInput(pendingList, ev);
+          if (pendingList.length === 0) break;
+        }
+        nextPending = { ...s.pendingInputsBySession };
+        if (pendingList.length === 0) {
+          delete nextPending[sessionId];
+        } else {
+          nextPending[sessionId] = pendingList;
+        }
+      }
+
+      let nextStreaming = s.streamingBySession;
+      const curStream = s.streamingBySession[sessionId];
+      if (
+        curStream &&
+        nextSnap.last_turn_end_reason !== null &&
+        curStream.turn <= nextSnap.current_turn &&
+        !curStream.active
+      ) {
+        nextStreaming = { ...s.streamingBySession };
+        delete nextStreaming[sessionId];
+      }
+
+      return {
+        sessions: s.sessions.includes(sessionId) ? s.sessions : [sessionId, ...s.sessions],
+        lastError: sessionId === s.activeSessionId && coveredByNetworkNotice(s.lastError, mergedEvents)
+          ? null
+          : s.lastError,
+        eventsBySession: { ...s.eventsBySession, [sessionId]: mergedEvents },
+        snapshotsBySession: { ...s.snapshotsBySession, [sessionId]: nextSnap },
+        pendingInputsBySession: nextPending,
+        streamingBySession: nextStreaming,
+      };
+    }),
+
+  flushStreamBuffer: () => {
+    if (rafHandle !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafHandle);
+      rafHandle = null;
+    }
+    if (pendingStreamQueue.length === 0) return;
+    const batch = pendingStreamQueue;
+    pendingStreamQueue = [];
+    set((s) => {
+      const nextStreaming = { ...s.streamingBySession };
+      for (const item of batch) {
+        nextStreaming[item.sessionId] = applyStreamFrame(
+          nextStreaming[item.sessionId],
+          item.frame,
+        );
+      }
+      return { streamingBySession: nextStreaming };
+    });
+  },
+
+  ingestWireFrame: (wireFrame) => {
+    switch (wireFrame.wire) {
+      case 'session_event': {
+        get().flushStreamBuffer();
+        const { session_id, event } = wireFrame;
+        set((s) => {
+          const existing = s.eventsBySession[session_id] ?? [];
+          const nextEvents = insertEventOrdered(existing, event);
+          if (nextEvents === existing) return s;
+          const nextStreaming = { ...s.streamingBySession };
+          const evType = event.event_type;
+          const data = unwrapEventData(event);
+          const evTurn = typeof data.turn === 'number' ? data.turn : 0;
+          const evStep = typeof data.step === 'number' ? data.step : 0;
+          const curStream = nextStreaming[session_id];
+
+          if (evType === 'turn_end' || evType === 'turn_ended') {
+            if (!curStream || evTurn === 0 || curStream.turn <= evTurn) {
+              delete nextStreaming[session_id];
+            }
+          } else if (
+            evType === 'assistant_message' ||
+            evType === 'step_end' ||
+            evType === 'assistant_attempt'
+          ) {
+            if (
+              !curStream ||
+              evTurn === 0 ||
+              curStream.turn < evTurn ||
+              (curStream.turn === evTurn && (evStep === 0 || curStream.step <= evStep))
+            ) {
+              delete nextStreaming[session_id];
+            }
+          }
+
+          let nextPending = s.pendingInputsBySession;
+          const pendingList = s.pendingInputsBySession[session_id];
+          if (pendingList && pendingList.length > 0 && isHumanUserMessage(event)) {
+            const remaining = consumeMatchingPendingInput(pendingList, event);
+            if (remaining !== pendingList) {
+              nextPending = { ...s.pendingInputsBySession };
+              if (remaining.length === 0) {
+                delete nextPending[session_id];
+              } else {
+                nextPending[session_id] = remaining;
+              }
+            }
+          }
+
+          let nextResolving = s.resolvingApprovalsBySession;
+          if (
+            nextResolving[session_id] &&
+            (evType === 'user_message' ||
+              evType === 'assistant_message' ||
+              ((evType === 'turn_end' || evType === 'turn_ended') &&
+                String(data.reason ?? '').toLowerCase() !== 'awaiting_human'))
+          ) {
+            nextResolving = { ...s.resolvingApprovalsBySession };
+            delete nextResolving[session_id];
+          }
+
+          return {
+            sessions: s.sessions.includes(session_id)
+              ? s.sessions
+              : [session_id, ...s.sessions],
+            lastError: session_id === s.activeSessionId &&
+              (evType === 'turn_end' || evType === 'assistant_attempt') &&
+              coveredByNetworkNotice(s.lastError, nextEvents)
+                ? null
+                : s.lastError,
+            eventsBySession: { ...s.eventsBySession, [session_id]: nextEvents },
+            streamingBySession: nextStreaming,
+            pendingInputsBySession: nextPending,
+            resolvingApprovalsBySession: nextResolving,
+          };
+        });
+        break;
+      }
+      case 'stream_frame': {
+        pendingStreamQueue.push({
+          sessionId: wireFrame.session_id,
+          frame: wireFrame.frame,
+        });
+        if (typeof requestAnimationFrame === 'function') {
+          if (rafHandle === null) {
+            rafHandle = requestAnimationFrame(() => {
+              rafHandle = null;
+              get().flushStreamBuffer();
+            });
+          }
+        } else {
+          get().flushStreamBuffer();
+        }
+        break;
+      }
+      case 'projection': {
+        set((s) => {
+          const sid = wireFrame.session_id;
+          let nextResolving = s.resolvingApprovalsBySession;
+          const curResolving = s.resolvingApprovalsBySession[sid];
+          if (
+            curResolving &&
+            wireFrame.snapshot.last_turn_end_reason !== 'awaiting_human'
+          ) {
+            const nextForSession: Record<string, ResolvingApproval> = {};
+            for (const [cid, rec] of Object.entries(curResolving)) {
+              if (wireFrame.snapshot.pending_hitl_calls.includes(cid)) {
+                nextForSession[cid] = rec;
+              }
+            }
+            nextResolving = { ...s.resolvingApprovalsBySession };
+            if (Object.keys(nextForSession).length === 0) {
+              delete nextResolving[sid];
+            } else {
+              nextResolving[sid] = nextForSession;
+            }
+          }
+          return {
+            snapshotsBySession: {
+              ...s.snapshotsBySession,
+              [sid]: wireFrame.snapshot,
+            },
+            resolvingApprovalsBySession: nextResolving,
+          };
+        });
+        break;
+      }
+      case 'error': {
+        set((s) => {
+          const sid = wireFrame.session_id;
+          const id = wireFrame.operation_id;
+          if (sid && sid !== s.activeSessionId) return s;
+          if (id && sid) {
+            const pending = s.pendingInputsBySession[sid];
+            if (pending?.some(item => item.operationId === id)) {
+              return { pendingInputsBySession: { ...s.pendingInputsBySession,
+                [sid]: pending.map(item => item.operationId === id ? { ...item, deferred: true } : item) } };
+            }
+            // A durable failed turn has its own inline notice.
+            if (s.eventsBySession[sid]?.some(ev => ev.payload.type === 'user_message' &&
+              ev.payload.data.message_id === 'op-' + id)) return s;
+          }
+          if (isTerminalNetworkError(wireFrame.message) && s.activeSessionId &&
+            coveredByNetworkNotice(wireFrame.message, s.eventsBySession[s.activeSessionId])) return s;
+          return { lastError: wireFrame.failure?.code ?? wireFrame.message };
+        });
+        break;
+      }
+    }
+  },
+
+  clearError: () => set({ lastError: null }),
+
+  reset: () => {
+    pendingStreamQueue = [];
+    if (rafHandle !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafHandle);
+      rafHandle = null;
+    }
+    set(initialState);
+  },
+}));

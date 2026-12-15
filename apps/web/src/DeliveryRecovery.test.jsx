@@ -43,8 +43,9 @@ afterEach(async () => {
 });
 
 async function recovery(plugin) {
-  const {RecoveryOwner, recoveryStore} = await import('./host/useRecoveryStore');
-  const wrapper = ({children}) => <RecoveryOwner.Provider value={owner}>{children}</RecoveryOwner.Provider>;
+  const {RecoveryProvider} = await import('./plugins/packages/RecoveryProvider');
+  const {recoveryStore} = await import('./host/useRecoveryStore');
+  const wrapper = ({children}) => <RecoveryProvider owner={owner}>{children}</RecoveryProvider>;
   return {wrapper, store: recoveryStore(owner, plugin, sid)};
 }
 
@@ -54,7 +55,7 @@ test('reselect a temporary workspace after reload without persisting its path or
     send: vi.fn(async msg => ({message_id:msg.message_id, task_id:'task'})),
   };
   const {wrapper, store} = await recovery(bot);
-  const {useOutbox} = await import('./plugins/bot/useOutbox');
+  const {useOutbox} = await import('@agistack/bot-ui/testing');
   const mount = () => renderHook(() => useOutbox(client, sid), {wrapper});
   const first = mount();
   client.send.mockRejectedValueOnce(new Error('Transport unavailable'));
@@ -89,7 +90,7 @@ for (const fail of [false,true]) {
     };
     const mountBot = async () => {
       const {wrapper, store} = await recovery(bot);
-      const {useOutbox} = await import('./plugins/bot/useOutbox');
+      const {useOutbox} = await import('@agistack/bot-ui/testing');
       const view = renderHook(() => useOutbox(client, sid), {wrapper});
       let saved;
       await act(async () => { saved = await store.load(); });
@@ -127,7 +128,7 @@ for (const fail of [false,true]) {
 
   test('Agent keeps an operation id after dispatch without echo, put failure = ' + fail, async () => {
     const {wrapper, store} = await recovery(agent);
-    const {useAgentDelivery} = await import('./plugins/agent-runtime/useAgentDelivery');
+    const {useAgentDelivery} = await import('@agistack/agent-runtime-ui/testing');
     const ws = {send:vi.fn(() => true)};
     await store.saveDraft(text);
     expect(await store.load()).toEqual({draft:text,operations:[]});
@@ -154,9 +155,9 @@ for (const fail of [false,true]) {
 for (const during of [false,true]) {
   test('Stopping tracking is final, receipt query already in flight = ' + during, async () => {
     const {wrapper, store} = await recovery(agent);
-    const {useAgentDelivery} = await import('./plugins/agent-runtime/useAgentDelivery');
-    const {useSessionStore} = await import('./plugins/agent-runtime/sessionStore');
-    const {DeliveryNotice} = await import('./plugins/agent-runtime/DeliveryNotice');
+    const {useAgentDelivery} = await import('@agistack/agent-runtime-ui/testing');
+    const {useSessionStore} = await import('@agistack/agent-runtime-ui/testing');
+    const {DeliveryNotice} = await import('@agistack/agent-runtime-ui/testing');
     useSessionStore.setState({activeSessionId:sid});
     const op = {id:'agent-stop',kind:'send',text};
     const deferred = Promise.withResolvers();

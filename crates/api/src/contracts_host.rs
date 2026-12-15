@@ -16,7 +16,10 @@ use serde_json::Value;
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct HealthResponse {
     pub status: String,
     pub profile: String,
@@ -26,7 +29,10 @@ pub struct HealthResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct AuthLoginRequest {
     pub email: String,
     pub password: String,
@@ -35,7 +41,10 @@ pub struct AuthLoginRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct AuthLoginResponse {
     pub token: String,
     pub user_id: String,
@@ -45,7 +54,10 @@ pub struct AuthLoginResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct MintApiKeyRequest {
     pub label: String,
     #[serde(default)]
@@ -53,7 +65,10 @@ pub struct MintApiKeyRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct MintApiKeyResponse {
     pub key_id: String,
     pub prefix: String,
@@ -94,7 +109,10 @@ impl From<PrincipalContext> for PrincipalDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct WsTicketResponse {
     pub ticket: String,
     #[ts(type = "number")]
@@ -102,7 +120,10 @@ pub struct WsTicketResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct TenantDto {
     pub id: String,
     pub name: String,
@@ -121,14 +142,20 @@ impl From<TenantRecord> for TenantDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct CreateTenantRequest {
     pub id: String,
     pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct UserDto {
     pub id: String,
     pub email: String,
@@ -149,7 +176,10 @@ impl From<UserRecord> for UserDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct CreateUserRequest {
     pub email: String,
     pub display_name: String,
@@ -159,7 +189,10 @@ pub struct CreateUserRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct MembershipDto {
     pub tenant_id: String,
     pub user_id: String,
@@ -182,14 +215,20 @@ impl From<TenantMembershipRecord> for MembershipDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct AssignMembershipRequest {
     pub user_id: String,
     pub role: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct ApiKeySummaryDto {
     pub id: String,
     pub tenant_id: String,
@@ -216,7 +255,10 @@ impl From<ApiKeySummary> for ApiKeySummaryDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct PermissionCatalogDto {
     pub id: String,
     pub owner: String,
@@ -236,7 +278,10 @@ impl From<CatalogPermissionEntry> for PermissionCatalogDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct SecurityAuditDto {
     #[ts(type = "number")]
     pub seq: u64,
@@ -261,7 +306,10 @@ impl From<SecurityAuditRecord> for SecurityAuditDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct UpdatePluginPermissionsRequest {
     pub granted_permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -270,7 +318,10 @@ pub struct UpdatePluginPermissionsRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct UpdatePluginPermissionsResponse {
     pub plugin_id: String,
     pub granted_permissions: Vec<String>,
@@ -288,7 +339,10 @@ impl From<PluginPermissionsUpdateResult> for UpdatePluginPermissionsResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct EventCatalogDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(
@@ -318,7 +372,10 @@ impl From<TopicCatalogEntry> for EventCatalogDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct EventAuditDto {
     #[ts(type = "number")]
     pub seq: u64,
@@ -373,7 +430,10 @@ pub struct EventStreamFrameDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct PublishEventRequest {
     pub topic: String,
     #[ts(type = "Record<string, unknown>")]
@@ -381,7 +441,10 @@ pub struct PublishEventRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct RegisteredRouteDto {
     #[ts(type = "\"unary\" | \"sse_stream\" | \"duplex_ws\"")]
     pub response_mode: String,
@@ -410,7 +473,10 @@ impl From<RegisteredRouteInfo> for RegisteredRouteDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct PluginRouteSpecDto {
     #[ts(type = "\"unary\" | \"sse_stream\" | \"duplex_ws\"")]
     pub response_mode: String,
@@ -472,7 +538,10 @@ impl From<PluginUiViewSpec> for PluginUiViewDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct PluginUiCommandDto {
     pub id: String,
     pub title: String,
@@ -494,7 +563,10 @@ impl From<PluginUiCommandSpec> for PluginUiCommandDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct UiAssemblyViewDto {
     pub plugin_id: String,
     pub plugin_name: String,
@@ -518,7 +590,10 @@ impl From<UiAssemblyView> for UiAssemblyViewDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct UiAssemblySlotDto {
     pub plugin_id: String,
     pub slot: String,
@@ -563,7 +638,10 @@ impl From<UiAssemblySlot> for UiAssemblySlotDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct UiAssemblyCommandDto {
     pub plugin_id: String,
     pub command: PluginUiCommandDto,
@@ -623,7 +701,10 @@ impl From<UiAssemblySettingsSection> for UiAssemblySettingsSectionDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct UiAssemblyDto {
     pub active_plugins: Vec<String>,
     pub views: Vec<UiAssemblyViewDto>,
@@ -691,7 +772,10 @@ pub fn format_ui_slot(s: PluginUiSlotSpec) -> crate::contracts_plugins::UiSlotCo
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct ClientBootPluginDto {
     pub plugin_id: String,
     pub rev: String,
@@ -702,7 +786,10 @@ pub struct ClientBootPluginDto {
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct ClientBootGraphDto {
     pub plugins: Vec<ClientBootPluginDto>,
 }

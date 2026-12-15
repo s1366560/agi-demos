@@ -1,7 +1,8 @@
 //! Exercise actual Agent -> EventBus -> workspace-tool requests across mounted roots.
 use super::*;
-use agistack_harness::event_bridge::{session_tool_principal, workspace_snapshot_digest};
+use agistack_harness::event_bridge::session_tool_principal;
 use agistack_harness::event_contracts::tool_invoke_topic;
+use agistack_workspace_policy::workspace_snapshot_digest;
 
 fn call(id: &str, name: &str, args: Value) -> ModelStepOutput {
     ModelStepOutput {
@@ -22,6 +23,7 @@ async fn mount_tools(kernel: &HostKernel, primary: &std::path::Path) {
     kernel
         .mount_plugin(
             Arc::new(WorkspaceToolsPlugin::from_config(
+                std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
                 primary.into(),
                 "local".into(),
                 SandboxMode::WorkspaceWrite,
@@ -93,10 +95,7 @@ async fn default_agent_uses_secondary_mount_while_explicit_primary_is_isolated()
     .into_arc();
     kernel
         .mount_plugin(
-            Arc::new(AgentRuntimePlugin::new(
-                harness.clone(),
-                "full_access".into(),
-            )),
+            Arc::new(test_agent(harness.clone(), "full_access".into())),
             None,
             None,
         )

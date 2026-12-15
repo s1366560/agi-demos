@@ -63,19 +63,34 @@ test('discovers nested Cargo members, renamed dependencies and macro invocations
   assert.throws(() => auditGeneratedDtos(project), /duplicate.*Note/i);
 });
 
-test('preserves one definition with Web re-exports and detects drift without git', t => {
+test('generated DTO imports stay local or use public package names', t => {
+  const generated = temp(t);
+  const note = `${plugin}/Note.ts`;
+  const withImport = (spec, type = 'Common') => binding('Note').replace('string;', `import("${spec}").${type};`);
+  write(generated, note, withImport('../other/Common'));
+  assert.throws(() => snapshot(generated), /Note.ts.*public package/);
+  write(generated, note, withImport('./Common'));
+  assert.throws(() => snapshot(generated), /Note.ts.*Common/);
+  write(generated, `${plugin}/Common.ts`, binding('Common'));
+  assert.equal(snapshot(generated).size, 2);
+  write(generated, note, withImport('@agistack/plugin-contracts/generated/FailureInfo', 'FailureInfo'));
+  assert.equal(snapshot(generated).size, 2);
+});
+
+test('preserves one public definition without Web re-exports and detects drift without git', t => {
   const project = temp(t);
   const generated = temp(t);
   write(generated, `${plugin}/Note.ts`, binding('Note'));
   write(generated, `${shared}/Common.ts`, binding('Common'));
-  write(generated, `${web}/Host.ts`, binding('Host'));
+
   const files = snapshot(generated);
   assert.throws(() => reconcile(project, files, true), /missing.*Note/);
   assert.equal(fs.existsSync(path.join(project, web)), false);
   reconcile(project, files, false);
   reconcile(project, files, true);
-  const compat = fs.readFileSync(path.join(project, web, 'Note.ts'), 'utf8');
-  assert.match(compat, /export type \{ Note \} from /);
+  assert.equal(fs.existsSync(path.join(project, web)), false);
+  write(generated, `${web}/Host.ts`, binding('Host'));
+  assert.throws(() => snapshot(generated), /public contract package/);
   assert.equal(fs.readFileSync(path.join(project, plugin, 'Note.ts'), 'utf8'), binding('Note'));
   write(project, `${plugin}/Note.ts`, binding('Note').replace('string', 'number'));
   write(project, `${shared}/Old.ts`, binding('Old'));
@@ -88,7 +103,7 @@ test('preserves one definition with Web re-exports and detects drift without git
 test('rejects a second owner and refuses to erase or overwrite handwritten files', t => {
   const project = temp(t);
   const generated = temp(t);
-  write(generated, `${web}/Note.ts`, binding('Note'));
+  write(generated, `${shared}/Note.ts`, binding('Note'));
   const files = snapshot(generated);
   write(generated, `${plugin}/Note.ts`, binding('Note'));
   assert.throws(() => snapshot(generated), /duplicate.*Note/i);

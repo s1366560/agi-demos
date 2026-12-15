@@ -4,13 +4,17 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./styles.css": "./src/styles.css"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run --environment jsdom"
   },
-  "dependencies": {},
+  "dependencies": {
+    "katex": "0.16.47",
+    "lucide-react": "^0.511.0"
+  },
   "peerDependencies": {
     "react": "^19.1.0"
   },

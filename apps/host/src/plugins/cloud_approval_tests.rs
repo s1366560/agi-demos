@@ -23,7 +23,7 @@ use uuid::Uuid;
 use super::ScriptedModel;
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID};
 use crate::plugins::test_support::TestLlmCapabilityFactory;
-use crate::plugins::tools_workspace::WorkspaceToolsFactory;
+use agistack_tools_workspace::WorkspaceToolsFactory;
 
 const TENANT: &str = "hitl-tenant";
 const CALL: &str = "hitl_cloud_bash";
@@ -139,6 +139,7 @@ async fn cloud_viewer_cannot_approve_and_member_deny_finishes_the_original_turn(
     )));
     manager.register_native_plugin(Arc::new(
         WorkspaceToolsFactory::new(
+            std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
             dir.path().into(),
             "docker".into(),
             SandboxMode::WorkspaceWrite,

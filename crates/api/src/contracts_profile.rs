@@ -6,7 +6,10 @@ use ts_rs::TS;
 
 #[derive(Clone, Copy, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub enum ProfileRowOperation {
     Patch,
     Insert,
@@ -15,7 +18,10 @@ pub enum ProfileRowOperation {
 
 #[derive(Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct ProfileRowChange {
     pub row_id: String,
     #[ts(optional)]
@@ -58,7 +64,10 @@ impl From<ProfileRowChange> for PluginRowChange {
 
 #[derive(Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct PluginProfilePatchRequest {
     #[ts(type = "number")]
     pub expected_patch_revision: u64,

@@ -21,14 +21,13 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::guards::ASK_USER_TOOL;
+mod team_tasks;
+use team_tasks::TeamTasks;
 
-pub const SPAWN_SUBAGENT_TOOL: &str = "spawn_subagent";
-pub const WAIT_SUBAGENT_TOOL: &str = "wait_subagent";
-pub const LIST_SUBAGENTS_TOOL: &str = "list_subagents";
-pub const CANCEL_SUBAGENT_TOOL: &str = "cancel_subagent";
-pub const TEAM_TASK_CREATE_TOOL: &str = "team_task_create";
-pub const TEAM_TASK_UPDATE_TOOL: &str = "team_task_update";
-pub const TEAM_TASK_LIST_TOOL: &str = "team_task_list";
+pub use agistack_subagent_team_contracts::{
+    CANCEL_SUBAGENT_TOOL, LIST_SUBAGENTS_TOOL, SPAWN_SUBAGENT_TOOL, TEAM_TASK_CREATE_TOOL,
+    TEAM_TASK_LIST_TOOL, TEAM_TASK_UPDATE_TOOL, WAIT_SUBAGENT_TOOL,
+};
 
 /// Outcome returned when `spawn_subagent` starts or completes a child subagent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,7 +139,9 @@ pub trait SubagentRunnerPort: Send + Sync {
 }
 
 /// Session-scoped interactive + multi-agent coordination tool host.
+#[derive(Clone)]
 pub struct CoordinationTools {
+    team_tasks: TeamTasks,
     session_id: String,
     can_spawn: bool,
     current_depth: u32,
@@ -163,6 +164,7 @@ impl CoordinationTools {
         let board = TeamTaskBoard::from_authorized_session(session_snapshot).unwrap_or_default();
         Self {
             session_id: session_id.into(),
+            team_tasks: TeamTasks::Offline,
             can_spawn,
             current_depth,
             max_spawn_depth,
@@ -218,12 +220,12 @@ fn default_wait_true() -> bool {
 #[async_trait]
 impl ToolHost for CoordinationTools {
     fn list_tools(&self) -> Vec<String> {
-        let mut out = vec![
-            ASK_USER_TOOL.into(),
-            TEAM_TASK_CREATE_TOOL.into(),
-            TEAM_TASK_UPDATE_TOOL.into(),
-            TEAM_TASK_LIST_TOOL.into(),
-        ];
+        let mut out = vec![ASK_USER_TOOL.into()];
+        for task in agistack_subagent_team_contracts::TEAM_TASK_TOOLS {
+            if self.team_tasks.available(task) {
+                out.push(task.into());
+            }
+        }
         if self.spawner.is_some() {
             out.push(LIST_SUBAGENTS_TOOL.into());
             out.push(WAIT_SUBAGENT_TOOL.into());
@@ -299,46 +301,7 @@ impl ToolHost for CoordinationTools {
                     }
                 }),
             )),
-            TEAM_TASK_CREATE_TOOL => Some(ToolDefinition::new(
-                TEAM_TASK_CREATE_TOOL,
-                "Create a new DAG-tracked team task in Pending state with optional dependencies and write scopes.",
-                json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["subject"],
-                    "properties": {
-                        "id": { "type": "string" },
-                        "subject": { "type": "string", "minLength": 1 },
-                        "description": { "type": "string" },
-                        "blocked_by": { "type": "array", "items": { "type": "string" } },
-                        "write_scopes": { "type": "array", "items": { "type": "string" } }
-                    }
-                }),
-            )),
-            TEAM_TASK_UPDATE_TOOL => Some(ToolDefinition::new(
-                TEAM_TASK_UPDATE_TOOL,
-                "Update an existing team task with optimistic CAS revision validation (pending -> in_progress -> completed).",
-                json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["id", "expected_revision", "status"],
-                    "properties": {
-                        "id": { "type": "string", "minLength": 1 },
-                        "expected_revision": { "type": "integer", "minimum": 1 },
-                        "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "deleted"] },
-                        "owner_id": { "type": "string" },
-                        "owner_name": { "type": "string" },
-                        "description": { "type": "string" },
-                        "blocked_by": { "type": "array", "items": { "type": "string" } },
-                        "write_scopes": { "type": "array", "items": { "type": "string" } }
-                    }
-                }),
-            )),
-            TEAM_TASK_LIST_TOOL => Some(ToolDefinition::new(
-                TEAM_TASK_LIST_TOOL,
-                "List all visible team DAG tasks, readiness status, and write-scope overlap warnings.",
-                json!({ "type": "object", "additionalProperties": false, "properties": {} }),
-            )),
+            task if self.team_tasks.available(task) => agistack_subagent_team_contracts::task_definition(task),
             _ => None,
         }
     }
@@ -374,6 +337,16 @@ impl ToolHost for CoordinationTools {
             return Err(CoreError::Cancelled(format!(
                 "TOOL_CANCELLED: '{tool}' cancelled before coordination dispatch"
             )));
+        }
+        if agistack_subagent_team_contracts::TEAM_TASK_TOOLS.contains(&tool) {
+            self.team_tasks
+                .validate(&self.session_id, tool, input_json)
+                .await?;
+            if cancel.is_some_and(LoopCancellation::is_cancelled) {
+                return Err(CoreError::Cancelled(format!(
+                    "TOOL_CANCELLED: '{tool}' cancelled before board commit"
+                )));
+            }
         }
         let text = match tool {
             ASK_USER_TOOL => {

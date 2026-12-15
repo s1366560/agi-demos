@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use agistack_contracts::{
+use agistack_llm::ModelsDevRegistry;
+use agistack_llm_router_contracts::{
     ConfigureLlmProviderResponse, LlmRouterStatusDto, ModelsDevCanonicalModelDto,
     ModelsDevCatalogResponseDto, ModelsDevCatalogStatusDto, ModelsDevProviderDetailDto,
 };
-use agistack_llm::ModelsDevRegistry;
 use agistack_plugins::PluginManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{HostKernel, PluginHttpRequest, PrincipalContext};
@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::plugins::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID};
-use crate::plugins::VaultScopedSecretAdapter;
+use crate::adapters::VaultScopedSecretAdapter;
+use agistack_llm_router::{LlmRouterFactory, LLM_PLUGIN_ID};
 
 async fn call_plugin_route(
     kernel: &HostKernel,
@@ -389,7 +389,7 @@ async fn openai_responses_configure_status_and_test_roundtrip_on_desktop() {
 async fn model_network_routes_only_use_configured_endpoints() {
     let kernel = HostKernel::new("desktop");
     let registry = Arc::new(ModelsDevRegistry::new(None, None).with_allow_loopback(true));
-    let router = crate::plugins::llm_and_tools::LlmRouterPlugin::new(
+    let router = agistack_llm_router::LlmRouterPlugin::new(
         registry,
         None,
         "openai_compatible".into(),

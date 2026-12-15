@@ -1,63 +1,55 @@
 import { PlanProvider } from '@agistack/plan-todo-ui/provider';
 import { DeliverablesProvider } from '@agistack/deliverables-ui/provider';
-import React, { useState } from 'react';
-import { useShallow } from 'zustand/react/shallow';
+import React from 'react';
+import { AgentProvider } from './AgentProvider';
+import { LlmProvider } from '@agistack/llm-router-ui/provider';
+import { LlmRouterSettingsAction } from '@agistack/llm-router-ui/action';
 
 import {
   clientPluginRegistry,
   type ClientPluginViewProps,
-  type PluginSettingsActionProps,
 } from '@/host/PluginUiSdk';
-import {
-  AgentRuntimeProvider,
-  useAgentRuntime,
-} from '@/plugins/agent-runtime/AgentRuntimeContext';
-import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
-import { BotHeaderAction } from '@/plugins/bot/BotHeaderAction';
+import { BotHeaderAction } from '@agistack/bot-ui/header';
 
-import { WorkspaceProvider, useWorkspaceRuntime } from '@/plugins/dev-workspace/WorkspaceProvider';
-import { WorkflowProvider } from '@/plugins/workflows/WorkflowProvider';
-import { SkillsProvider } from '@/plugins/skills-rules/SkillsProvider';
-import { McpProvider } from '@/plugins/mcp/McpProvider';
+import { SessionSidebar } from './SessionSidebar';
+import { WorkspaceProvider } from './WorkspaceProvider';
+import { WorkflowProvider } from '@agistack/workflows-ui/provider';
+import { SkillsProvider } from '@agistack/skills-rules-ui/provider';
+import { McpProvider } from '@agistack/mcp-ui/provider';
 
-const LazyBotWorkspace = React.lazy(() => import('@/plugins/bot/BotWorkspace'));
-const LazyChatWorkbench = React.lazy(() =>
-  import('@/components/ChatWorkbench').then((mod) => ({ default: mod.ChatWorkbench })),
-);
+const LazyBotWorkspace = React.lazy(() => import('@agistack/bot-ui'));
+const AgentChatPluginView = React.lazy(() => import('@agistack/agent-runtime-ui'));
 const LazyChangesDeliverablesPanel = React.lazy(() =>
   import('@agistack/deliverables-ui').then((mod) => ({
     default: mod.ChangesDeliverablesPanel,
   })),
 );
 const LazyTerminalWorkspacesPanel = React.lazy(() =>
-  import('@/components/TerminalWorkspacesPanel').then((mod) => ({
+  import('@agistack/dev-workspace-ui/terminal').then((mod) => ({
     default: mod.TerminalWorkspacesPanel,
   })),
 );
 const LazyTeamBoardPanel = React.lazy(() =>
-  import('@/components/TeamBoardPanel').then((mod) => ({ default: mod.TeamBoardPanel })),
+  import('@agistack/subagent-team-ui').then((mod) => ({ default: mod.TeamBoardView })),
 );
 const LazyMemoryGraphPanel = React.lazy(() =>
-  import('@/components/MemoryGraphPanel').then((mod) => ({ default: mod.MemoryGraphPanel })),
+  import('@agistack/memory-graph-ui').then((mod) => ({ default: mod.MemoryGraphPanel })),
 );
+const LazyWorkflowPanel = React.lazy(() => import('@agistack/workflows-ui').then(m => ({ default: m.WorkflowPanel })));
 const LazySchedulesPanel = React.lazy(() =>
-  import('@/components/SchedulesPanel').then((mod) => ({ default: mod.SchedulesPanel })),
+  import('@agistack/orchestration-ui').then((mod) => ({ default: mod.SchedulesPanel })),
 );
 const LazyMcpSettingsPanel = React.lazy(() =>
-  import('@/components/McpSettingsPanel').then((mod) => ({ default: mod.McpSettingsPanel })),
+  import('./McpView').then((mod) => ({ default: mod.McpView })),
 );
 const LazyObservabilityPanel = React.lazy(() =>
   import('@agistack/observability-ui').then((mod) => ({
     default: mod.ObservabilityPanel,
   })),
 );
-const LazyWorkspaceTreeSidebar = React.lazy(() =>
-  import('@/components/workspace/WorkspaceTreeSidebar').then((mod) => ({
-    default: mod.WorkspaceTreeSidebar,
-  })),
-);
+
 const LazyFilesExplorerTab = React.lazy(() =>
-  import('@/components/rightbar/FilesExplorerTab').then((mod) => ({
+  import('@agistack/dev-workspace-ui/files').then((mod) => ({
     default: mod.FilesExplorerTab,
   })),
 );
@@ -67,7 +59,7 @@ const LazyChangesReviewTab = React.lazy(() =>
   })),
 );
 const LazyTerminalDockTab = React.lazy(() =>
-  import('@/components/rightbar/TerminalDockTab').then((mod) => ({
+  import('@agistack/dev-workspace-ui/terminal').then((mod) => ({
     default: mod.TerminalDockTab,
   })),
 );
@@ -78,148 +70,20 @@ const LazyPlanPreviewTab = React.lazy(() =>
 );
 const LazyWorkspaceFoldersSettingsCard = React.lazy(() => import('@agistack/dev-workspace-ui'));
 const LazyDirectoryPicker = React.lazy(() =>
-  import('@/components/workspace/MillerDirectoryModal').then((mod) => ({
+  import('@agistack/dev-workspace-ui/picker').then((mod) => ({
     default: mod.MillerDirectoryModal,
   })),
 );
 const LazyLlmModelsSettingsPanel = React.lazy(() =>
-  import('@/components/LlmModelsSettingsPanel').then((mod) => ({
+  import('@agistack/llm-router-ui').then((mod) => ({
     default: mod.LlmModelsSettingsPanel,
   })),
 );
 
-function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React.JSX.Element {
-  const agentRuntime = useAgentRuntime();
-  const workspace = useWorkspaceRuntime();
-  return (
-    <LazyChatWorkbench
-      sdk={sdk}
-      onSend={agentRuntime.handleSendMessage}
-      onSteer={agentRuntime.handleSteer}
-      onCancel={() => void agentRuntime.handleCancel()}
-      onFork={() => void agentRuntime.handleFork()}
-      onResolveApproval={(callId, decision, text) =>
-        void agentRuntime.handleResolveApproval(callId, decision, text)
-      }
-      onChangePermissionPreset={(preset) =>
-        void agentRuntime.handleChangePermissionPreset(preset)
-      }
-      onSelectSession={(sid) => void agentRuntime.selectAndHydrate(sid)}
-      onReloadWorkspace={workspace?.reload}
-      onOpenCommandPalette={host.onOpenCommandPalette}
-      onOpenModelsSettings={(error) => host.onOpenSettings('models', error ? {
-        viewId: 'agistack.llm-router:models-config',
-        tab: 'network',
-        params: {
-          diagnosticId: error.diagnostic_id,
-          ...(error.provider && error.provider !== 'unknown' ? { provider: error.provider } : {}),
-        },
-      } : undefined)}
-      onOpenFile={host.onOpenFile}
-      onOpenChanges={host.onOpenChanges}
-      sidebarOpen={host.sidebarOpen}
-      onToggleSidebar={host.onToggleSidebar}
-      rightbarOpen={host.rightbarOpen}
-      onToggleRightbar={host.onToggleRightbar}
-    />
-  );
-}
-
-function DevWorkspaceTerminalPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
-  return (
-    <div className="workspace-body">
-      <LazyTerminalWorkspacesPanel sdk={sdk} />
-    </div>
-  );
-}
-
-function SubagentTeamPluginView(): React.JSX.Element {
-  const activeSnapshot = useSessionStore(
-    useShallow((s) => (s.activeSessionId ? s.snapshotsBySession[s.activeSessionId] : undefined)),
-  );
-  return (
-    <div className="workspace-body">
-      <LazyTeamBoardPanel tasks={activeSnapshot?.team_tasks ?? []} />
-    </div>
-  );
-}
-
-function MemoryGraphPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
-  return (
-    <div className="workspace-body">
-      <LazyMemoryGraphPanel sdk={sdk} />
-    </div>
-  );
-}
-
-function OrchestrationSchedulesPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
-  return (
-    <div className="workspace-body">
-      <LazySchedulesPanel sdk={sdk} />
-    </div>
-  );
-}
-
-function McpServersPluginView({ sdk }: ClientPluginViewProps): React.JSX.Element {
-  return (
-    <div className="workspace-body">
-      <LazyMcpSettingsPanel sdk={sdk} />
-    </div>
-  );
-}
-
-function WorkspaceSessionsSidebarWidget({
-  sdk,
-  host,
-}: ClientPluginViewProps): React.JSX.Element {
-  return <LazyWorkspaceTreeSidebar sdk={sdk} host={host} />;
-}
-
-function LlmRouterSettingsAction({ sdk, value }: PluginSettingsActionProps): React.JSX.Element {
-  const [probing, setProbing] = useState(false);
-  const [result, setResult] = useState<string | null>(null);
-
-  const handleTest = async (): Promise<void> => {
-    setProbing(true);
-    setResult(null);
-    try {
-      const res = await sdk.routes.fetch<{ ok: boolean; latency_ms: number; message: string }>(
-        '/test',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            provider: String(value.provider ?? 'local'),
-            model: String(value.model ?? ''),
-            base_url: value.base_url ? String(value.base_url) : null,
-            api_key: value.api_key ? String(value.api_key) : null,
-          }),
-        },
-      );
-      setResult(`${res.ok ? 'OK' : 'ERR'} (${res.latency_ms}ms): ${res.message}`);
-    } catch (err) {
-      setResult(`Error: ${String(err)}`);
-    } finally {
-      setProbing(false);
-    }
+function panel(Content: React.ComponentType<ClientPluginViewProps>) {
+  return function Panel(props: ClientPluginViewProps) {
+    return <div className="workspace-body"><Content {...props} /></div>;
   };
-
-  return (
-    <>
-      <button
-        type="button"
-        className="btn ghost sm"
-        disabled={probing}
-        onClick={() => void handleTest()}
-      >
-        {probing ? 'Testing...' : 'Test Connection'}
-      </button>
-      {result && (
-        <span className="pill mono" style={{ fontSize: 11 }}>
-          {result}
-        </span>
-      )}
-    </>
-  );
 }
 
 let registered = false;
@@ -235,7 +99,9 @@ export function registerPackagedClientPlugins(): void {
   registered = true;
 
   clientPluginRegistry.registerHeaderAction('agistack.bot:workspace', BotHeaderAction);
-  clientPluginRegistry.registerView('agistack.bot:workspace', LazyBotWorkspace);
+  clientPluginRegistry.registerView('agistack.bot:workspace', props => (
+    <LazyBotWorkspace {...props} pickWorkspace={window.agistackDesktop?.pickWorkspace} />
+  ));
 
   clientPluginRegistry.registerProvider({
     pluginId: 'agistack.dev-workspace',
@@ -244,7 +110,7 @@ export function registerPackagedClientPlugins(): void {
   });
   clientPluginRegistry.registerProvider({
     pluginId: 'agistack.mcp',
-    order: 6,
+    order: 4,
     provider: McpProvider,
   });
   clientPluginRegistry.registerProvider({
@@ -268,24 +134,29 @@ export function registerPackagedClientPlugins(): void {
     provider: DeliverablesProvider,
   });
   clientPluginRegistry.registerProvider({
+    pluginId: 'agistack.llm-router',
+    order: 9,
+    provider: LlmProvider,
+  });
+  clientPluginRegistry.registerProvider({
     pluginId: 'agistack.agent-runtime',
     order: 10,
-    provider: AgentRuntimeProvider,
+    provider: AgentProvider,
   });
 
   clientPluginRegistry.registerView('agistack.agent-runtime:chat', AgentChatPluginView);
   clientPluginRegistry.registerView('agistack.deliverables:changes', LazyChangesDeliverablesPanel);
   clientPluginRegistry.registerView(
     'agistack.dev-workspace:terminal',
-    DevWorkspaceTerminalPluginView,
+    panel(LazyTerminalWorkspacesPanel),
   );
-  clientPluginRegistry.registerView('agistack.subagent-team:team', SubagentTeamPluginView);
-  clientPluginRegistry.registerView('agistack.memory-graph:memory', MemoryGraphPluginView);
+  clientPluginRegistry.registerView('agistack.subagent-team:team', panel(LazyTeamBoardPanel));
+  clientPluginRegistry.registerView('agistack.memory-graph:memory', panel(LazyMemoryGraphPanel));
   clientPluginRegistry.registerView(
     'agistack.orchestration:schedules',
-    OrchestrationSchedulesPluginView,
+    panel(({ sdk }) => <LazySchedulesPanel sdk={sdk}><LazyWorkflowPanel /></LazySchedulesPanel>),
   );
-  clientPluginRegistry.registerView('agistack.mcp:mcp', McpServersPluginView);
+  clientPluginRegistry.registerView('agistack.mcp:mcp', panel(LazyMcpSettingsPanel));
   clientPluginRegistry.registerView(
     'agistack.observability:observability',
     LazyObservabilityPanel,
@@ -295,7 +166,7 @@ export function registerPackagedClientPlugins(): void {
     pluginId: 'agistack.agent-runtime',
     id: 'workspace-sessions',
     order: 10,
-    component: WorkspaceSessionsSidebarWidget,
+    component: SessionSidebar,
   });
 
   clientPluginRegistry.registerRightbarTab({
@@ -304,9 +175,7 @@ export function registerPackagedClientPlugins(): void {
     titleKey: 'rightbar.tab.files',
     icon: 'files',
     order: 10,
-    component: ({ sdk, host, params, revision }) => (
-      <LazyFilesExplorerTab sdk={sdk} host={host} params={params} revision={revision} />
-    ),
+    component: LazyFilesExplorerTab,
   });
 
   clientPluginRegistry.registerRightbarTab({
@@ -325,7 +194,7 @@ export function registerPackagedClientPlugins(): void {
     icon: 'terminal',
     order: 30,
     multiple: true,
-    component: ({ sdk }) => <LazyTerminalDockTab sdk={sdk} />,
+    component: LazyTerminalDockTab,
   });
 
   clientPluginRegistry.registerRightbarTab({

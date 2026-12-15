@@ -19,12 +19,13 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::acp_bus::{available_modes, bus_set_mode};
 use crate::acp_frames::{
     build_projection_resync_update, extract_prompt_text, extract_session_id,
     harness_event_to_acp_update, pending_approval_to_update, send_error, send_json, send_update,
     session_event_to_acp_update, ACP_OUTBOUND_CHANNEL_CAPACITY,
 };
-use crate::event_contracts::{TOPIC_PLAN_GET, TOPIC_PLAN_MODE_GET, TOPIC_PLAN_MODE_SET};
+use crate::event_contracts::{TOPIC_PLAN_GET, TOPIC_PLAN_MODE_GET};
 use crate::guards::ApprovalDecision;
 use crate::runtime_types::HarnessEvent;
 use crate::session_actor::HarnessRuntime;
@@ -49,8 +50,7 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let (out_tx, mut out_rx) = mpsc::channel::<String>(ACP_OUTBOUND_CHANNEL_CAPACITY);
-    // Standalone fallback used strictly when no `HostEventBus` / `agistack.plan-todo`
-    // handler is mounted on `HarnessRuntime` (e.g. minimal unit/snapshot harnesses).
+    // Local mode state belongs only to harnesses without a plugin event bus.
     let mut fallback_modes = BTreeMap::new();
 
     let writer_task = tokio::spawn(async move {
@@ -107,7 +107,7 @@ where
                                     "loadSession": true,
                                     "streamingUpdates": true,
                                     "promptCancellation": true,
-                                    "modes": ["execute", "plan"]
+                                    "modes": available_modes(harness.event_bus())
                                 }
                             }
                         }),
@@ -130,12 +130,25 @@ where
                     .and_then(Value::as_str)
                     .and_then(ExecutionMode::parse)
                     .unwrap_or(ExecutionMode::Execute);
+                if !available_modes(harness.event_bus()).contains(&mode.as_str()) {
+                    if let Some(id) = id {
+                        send_error(&out_tx, id, -32000, "plan mode unavailable").await;
+                    }
+                    continue;
+                }
                 let _ = harness
                     .create_session_header_if_absent_for_tenant(&sid, "default", None, None, None)
                     .await;
-                let resolved_mode = acp_set_mode(harness, &mut fallback_modes, &sid, mode)
-                    .await
-                    .unwrap_or(mode);
+                let resolved_mode =
+                    match acp_set_mode(harness, &mut fallback_modes, &sid, mode).await {
+                        Ok(resolved) => resolved,
+                        Err(error) => {
+                            if let Some(id) = id {
+                                send_error(&out_tx, id, -32000, &error).await;
+                            }
+                            continue;
+                        }
+                    };
                 if let Some(id) = id {
                     send_json(
                         &out_tx,
@@ -145,7 +158,7 @@ where
                             "result": {
                                 "sessionId": sid,
                                 "mode": resolved_mode.as_str(),
-                                "availableModes": ["execute", "plan"]
+                                "availableModes": available_modes(harness.event_bus())
                             }
                         }),
                     )
@@ -439,29 +452,15 @@ async fn acp_set_mode(
     session_id: &str,
     mode: ExecutionMode,
 ) -> Result<ExecutionMode, String> {
-    if let Some(bus) = harness
-        .event_bus()
-        .filter(|b| b.has_handler(TOPIC_PLAN_MODE_SET))
-    {
-        let principal = PrincipalContext::system();
-        let resp = bus
-            .request(EventEnvelope::new(
-                TOPIC_PLAN_MODE_SET,
-                "agistack.agent-runtime",
-                &principal,
-                json!({
-                    "session_id": session_id,
-                    "mode": mode.as_str(),
-                }),
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
-        let resolved = resp
-            .get("mode")
-            .and_then(Value::as_str)
-            .and_then(ExecutionMode::parse)
-            .unwrap_or(mode);
-        return Ok(resolved);
+    if let Some(bus) = harness.event_bus() {
+        return bus_set_mode(
+            bus,
+            "agistack.agent-runtime",
+            &PrincipalContext::system(),
+            session_id,
+            mode,
+        )
+        .await;
     }
     fallback.insert(session_id.to_owned(), mode);
     Ok(mode)

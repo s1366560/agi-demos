@@ -1,13 +1,44 @@
 use super::*;
 
+fn resolve_topic<'a, T>(handlers: &'a BTreeMap<String, T>, topic: &str) -> Option<&'a T> {
+    handlers.get(topic).or_else(|| {
+        handlers
+            .iter()
+            .find(|(pattern, _)| pattern.ends_with('*') && topic_matches(pattern, topic))
+            .map(|(_, entry)| entry)
+    })
+}
+
 impl EventLayer {
     fn handler(&self, topic: &str) -> Option<&HandlerEntry> {
-        self.handlers.get(topic).or_else(|| {
-            self.handlers
-                .iter()
-                .find(|(pattern, _)| pattern.ends_with('*') && topic_matches(pattern, topic))
-                .map(|(_, entry)| entry)
-        })
+        resolve_topic(&self.handlers, topic)
+    }
+}
+
+/// Capture only registration identities before asynchronous tool discovery.
+/// Keeping handlers here would retain plugin instances after unload.
+pub struct RequestSnapshot {
+    bus: HostEventBus,
+    tenant_id: String,
+    layers: Vec<BTreeMap<String, (String, u64)>>,
+}
+
+impl RequestSnapshot {
+    pub async fn request_to(&self, owner: &str, env: EventEnvelope) -> RuntimeResult<Value> {
+        let registration = self
+            .layers
+            .iter()
+            .find_map(|layer| resolve_topic(layer, &env.topic))
+            .filter(|(provider, _)| provider == owner && env.tenant_id == self.tenant_id)
+            .ok_or_else(|| {
+                RuntimeError::Other(format!(
+                    "no matching provider at discovery for '{}'",
+                    env.topic
+                ))
+            })?;
+        self.bus
+            .request_bound(&ScopePath::Global, env, registration.1)
+            .await
     }
 }
 
@@ -35,7 +66,89 @@ impl EventBusInner {
     }
 }
 
+/// A caller-specific handle to the exact registration resolved at discovery.
+/// Never retain a handler itself: a retired generation must stay unreachable.
+#[derive(Clone)]
+pub struct BoundRequest {
+    bus: HostEventBus,
+    principal: PrincipalContext,
+    topic: String,
+    registration: u64,
+}
+
+impl BoundRequest {
+    pub fn is_current(&self) -> bool {
+        self.bus.exact_registration(&self.topic, &self.principal) == Some(self.registration)
+    }
+
+    pub async fn request(&self, source: &str, payload: Value) -> RuntimeResult<Value> {
+        let env = EventEnvelope::new(&self.topic, source, &self.principal, payload);
+        let reply = self
+            .bus
+            .request_bound(&ScopePath::Global, env, self.registration)
+            .await?;
+        if !self.is_current() {
+            return Err(RuntimeError::Other(
+                "event provider changed during request".into(),
+            ));
+        }
+        Ok(reply)
+    }
+}
+
 impl HostEventBus {
+    /// Preserve tenant shadowing and wildcard precedence across discovery and dispatch.
+    pub fn request_snapshot(&self, principal: &PrincipalContext) -> RequestSnapshot {
+        let scope = ScopePath::for_tenant(&principal.tenant_id);
+        let mut layers = Vec::new();
+        if let (Ok(()), Ok(guard)) = (scope.validate(), self.inner.read()) {
+            for layer in scope.ancestors().iter().filter_map(|s| guard.layers.get(s)) {
+                layers.push(
+                    layer
+                        .handlers
+                        .iter()
+                        .map(|(topic, entry)| {
+                            (topic.clone(), (entry.owner_plugin.clone(), entry.id))
+                        })
+                        .collect(),
+                );
+            }
+        }
+        RequestSnapshot {
+            bus: self.clone(),
+            tenant_id: principal.tenant_id.clone(),
+            layers,
+        }
+    }
+
+    fn exact_registration(&self, topic: &str, principal: &PrincipalContext) -> Option<u64> {
+        let scope = ScopePath::for_tenant(&principal.tenant_id);
+        scope.validate().ok()?;
+        let guard = self.inner.read().ok()?;
+        for layer in scope.ancestors().iter().filter_map(|s| guard.layers.get(s)) {
+            if layer.handler(topic).is_some() {
+                // A wildcard shadows its parent but cannot claim a named capability.
+                return layer.handlers.get(topic).map(|entry| entry.id);
+            }
+        }
+        None
+    }
+
+    /// Use the same authenticated tenant lineage as request(), including shadowing.
+    pub fn bind_exact_request(
+        &self,
+        topic: &str,
+        principal: &PrincipalContext,
+    ) -> Option<BoundRequest> {
+        let registration = self.exact_registration(topic, principal)?;
+        Some(BoundRequest {
+            bus: self.clone(),
+            principal: principal.clone(),
+            topic: topic.into(),
+            registration,
+        })
+    }
+
     pub fn handle(
         &self,
         owner_plugin: impl Into<String>,

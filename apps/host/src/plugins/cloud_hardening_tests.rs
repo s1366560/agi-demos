@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 
 use crate::cli::HostProfile;
 use crate::plugins::dev_workspace::{DevWorkspaceFactory, DEV_WORKSPACE_PLUGIN_ID};
-use crate::plugins::mcp_plugin::{McpClientFactory, MCP_PLUGIN_ID};
 use crate::wiring::load_runtime_profile;
+use agistack_mcp_plugin::{McpClientFactory, MCP_PLUGIN_ID};
 
 async fn call_plugin_raw(
     kernel: &HostKernel,
@@ -450,7 +450,7 @@ async fn cloud_profile_enforces_docker_only_workspace_schema_and_rejects_local_d
     use agistack_core::SandboxMode;
     use agistack_sandbox_docker::DockerHardeningPolicy;
 
-    use crate::plugins::tools_workspace::{WorkspaceToolsFactory, TOOLS_PLUGIN_ID};
+    use agistack_tools_workspace::{WorkspaceToolsFactory, TOOLS_PLUGIN_ID};
 
     let dir = std::env::temp_dir().join(format!("agistack-cloud-dkr-{}", uuid::Uuid::new_v4()));
     let ws = dir.join("workspace");
@@ -472,6 +472,7 @@ async fn cloud_profile_enforces_docker_only_workspace_schema_and_rejects_local_d
         Arc::new(WasmtimePtcRuntime::new()),
     );
     let factory = WorkspaceToolsFactory::new(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         ws.clone(),
         "docker".into(),
         SandboxMode::WorkspaceWrite,
@@ -551,6 +552,7 @@ async fn cloud_profile_enforces_docker_only_workspace_schema_and_rejects_local_d
         Arc::new(WasmtimePtcRuntime::new()),
     );
     let tamper_factory = WorkspaceToolsFactory::new(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         tamper_ws,
         "docker".into(),
         SandboxMode::WorkspaceWrite,

@@ -17,12 +17,12 @@ use agistack_core::agent::session::{StopReason, ToolCallSpec};
 use agistack_harness::event_contracts::{
     tool_invoke_topic, TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_CATALOG, TOPIC_TOOLS_PIPELINE,
 };
-use agistack_harness::{
-    ExecutionMode, HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog,
-};
+use agistack_harness::{HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog};
 use agistack_plan_todo::PlanService;
-use agistack_plugins::{PluginFactory, PluginInstallRequest, PluginManager, PluginTaskStatus};
+use agistack_plan_todo_contracts::ExecutionMode;
+use agistack_plugins::{PluginInstallRequest, PluginManager, PluginTaskStatus};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
+use agistack_runtime::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EventInterceptSpec, HostKernel, PluginHttpResponse,
     PluginManifestV2, PluginRuntimeKind, PrincipalContext, RouteAuthMode, RuntimeError,

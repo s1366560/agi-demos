@@ -1,0 +1,19 @@
+[package]
+name = "agistack-plugin-tools"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[features]
+default = ["in-host"]
+in-host = [
+    "agistack-plugin-sdk/in-host",
+    "dep:async-trait",
+    "dep:serde_json",
+]
+
+[dependencies]
+agistack-plugin-sdk = { path = "../../../crates/plugin-sdk", version = "0.2.0" }
+async-trait = { version = "0.1", optional = true }
+serde_json = { version = "1", optional = true }

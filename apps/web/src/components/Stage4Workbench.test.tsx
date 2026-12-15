@@ -1,14 +1,15 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { render } from '@/integration/render';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createPluginUiSdk } from '@/host/PluginUiSdk';
-import { WorkspaceProvider } from '@/plugins/dev-workspace/WorkspaceProvider';
-import { ChatWorkbench } from '@/components/ChatWorkbench';
+import { WorkspaceProvider } from '../plugins/packages/WorkspaceProvider';
+import { ChatWorkbench } from '@/integration/views';
 import { CommandPalette } from '@/components/CommandPalette';
-import { MarkdownBody } from '@/components/MarkdownBody';
-import { McpSettingsPanel } from '@/components/McpSettingsPanel';
-import { ToolCard } from '@/components/ToolCard';
-import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { MarkdownBody } from '@agistack/ui-primitives';
+import { McpSettingsPanel } from '@/integration/views';
+import { ToolCard } from '@agistack/agent-runtime-ui/testing';
+import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
 
 function jsonRes(body: unknown, status = 200): Response {
   return {

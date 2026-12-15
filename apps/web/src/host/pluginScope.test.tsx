@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { PluginSdkProvider, usePluginProjection, usePluginScope } from '@agistack/plugin-ui-sdk';
-import { useSessionStore } from '@/plugins/agent-runtime/sessionStore';
+import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
 import { createPluginUiSdk } from './PluginUiSdk';
 
 function Probe() {

@@ -1,0 +1,10 @@
+[package]
+name = "agistack-ptc-wasm-contracts"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[dependencies]
+agistack-core = { version = "0.2.0", path = "../../../crates/core" }
+serde_json = "1"

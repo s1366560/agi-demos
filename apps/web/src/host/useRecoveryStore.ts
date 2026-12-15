@@ -1,18 +1,5 @@
-import { createContext, useContext, useMemo } from 'react';
+import type { LocalRecovery, LocalOperation } from '@agistack/plugin-ui-sdk';
 
-// Local UI state only. No token, tool arguments or attachment bytes.
-export interface LocalOperation {
-  id: string;
-  kind: string;
-  text?: string;
-  reply?: string;
-  attachmentIds?: string[];
-  mentions?: string[];
-  preset?: string | null;
-  turn?: number;
-}
-export const RecoveryOwner = createContext('');
-export interface LocalRecovery { draft: string; operations: LocalOperation[] }
 const empty = (): LocalRecovery => ({ draft: '', operations: [] });
 type Update = { draft: string } | { put: LocalOperation; clearMatchingDraft: boolean } | { remove: string };
 const drafts = new Map<string, string>();
@@ -115,8 +102,4 @@ export function recoveryStore(owner: string, plugin: string, session: string) {
       return (await apply({remove})).saved;
     },
   };
-}
-export function useRecoveryStore(plugin: string, session: string) {
-  const owner = useContext(RecoveryOwner);
-  return useMemo(() => recoveryStore(owner, plugin, session), [owner, plugin, session]);
 }

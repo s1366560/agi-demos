@@ -22,11 +22,11 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use crate::mock_model::LocalEchoModel;
-use crate::plugins::agent_runtime::{AgentRuntimePlugin, AGENT_RUNTIME_PLUGIN_ID};
+use crate::plugins::agent_runtime::{test_agent, AGENT_RUNTIME_PLUGIN_ID};
 use crate::plugins::plan_todo::{adapt_plan_store, PlanTodoPlugin, PLUGIN_ID as PLAN_PLUGIN_ID};
 use crate::plugins::test_support::TestLlmCapabilityFactory;
-use crate::plugins::tools_workspace::WorkspaceToolsPlugin;
 use crate::wiring::SqliteStateAdapter;
+use agistack_tools_workspace::WorkspaceToolsPlugin;
 
 struct ScriptedModel {
     steps: std::sync::Mutex<std::collections::VecDeque<ModelStepOutput>>,
@@ -121,7 +121,7 @@ async fn plan_todo_plugin_enforces_dynamic_risk_flags_and_rejects_invalid_mode_s
         .mount_plugin(TestLlmCapabilityFactory::passthrough().build(), None, None)
         .await
         .unwrap();
-    let agent_plugin = Arc::new(AgentRuntimePlugin::new(
+    let agent_plugin = Arc::new(test_agent(
         Arc::clone(&harness),
         PermissionPreset::FullAccess.as_str().into(),
     ));
@@ -248,6 +248,7 @@ async fn two_sessions_with_distinct_workspaces_run_isolated_with_read_before_wri
     let kernel = HostKernel::new("desktop");
 
     let ws_plugin = Arc::new(WorkspaceToolsPlugin::from_config(
+        std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
         ws_default.clone(),
         "local".into(),
         SandboxMode::WorkspaceWrite,
@@ -403,8 +404,8 @@ async fn mcp_plugin_propagates_dynamic_annotations_and_image_media_end_to_end() 
     use agistack_harness::event_bridge::EventBusToolHost;
     use agistack_vault_auth::ApplicationCredentialVault;
 
-    use crate::plugins::mcp_plugin::{McpClientPlugin, MCP_PLUGIN_ID};
-    use crate::plugins::VaultScopedSecretAdapter;
+    use crate::adapters::VaultScopedSecretAdapter;
+    use agistack_mcp_plugin::{McpClientPlugin, MCP_PLUGIN_ID};
 
     let dir = tempfile::tempdir().unwrap();
     let script_path = dir.path().join("mock_annotated_mcp.sh");
@@ -531,7 +532,7 @@ async fn mount_minimal_agent_runtime(kernel: &HostKernel, session_id: &str) {
         .unwrap();
     kernel
         .mount_plugin(
-            Arc::new(AgentRuntimePlugin::new(harness, "full_access".into())),
+            Arc::new(test_agent(harness, "full_access".into())),
             None,
             None,
         )
@@ -688,7 +689,7 @@ async fn spawn_subagent_and_schedule_create_blocked_in_plan_mode_and_read_only()
     use agistack_runtime::Volatile;
 
     use crate::plugins::orchestration::OrchestrationPlugin;
-    use crate::plugins::subagent_team::SubagentTeamPlugin;
+    use agistack_subagent_team_plugin::SubagentTeamPlugin;
 
     let kernel = HostKernel::new("desktop");
     mount_minimal_agent_runtime(&kernel, "sess-plan-sub").await;

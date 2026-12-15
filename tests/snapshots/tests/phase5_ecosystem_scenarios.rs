@@ -16,13 +16,13 @@ use agistack_core::agent::session::EpochHeader;
 use agistack_core::agent::types::{Role, TranscriptEntry};
 use agistack_core::ports::{GraphStore, MemoryRepository, ToolHost};
 use agistack_harness::acp::run_acp_io;
-use agistack_harness::{
-    detect_workspace_lsps, AuditRecordInput, HarnessConfig, HarnessRuntime, LlmSupervisor,
-    ProjectRulesCatalog, SkillCatalog, WorkflowService,
-};
+use agistack_harness::{AuditRecordInput, HarnessConfig, HarnessRuntime, LlmSupervisor};
 use agistack_llm::{AutoBroker, LocalHashEmbedder, ModelTarget, ModelTargetMeta};
+use agistack_lsp_plugin::detect::detect_workspace_lsps;
+use agistack_skills_rules_plugin::{ProjectRulesCatalog, SkillCatalog};
 use agistack_storage_sqlite::SqliteStore;
 use agistack_tools_builtin::BuiltinToolsHost;
+use agistack_workflows_plugin::WorkflowService;
 use phase5_models::{
     AcpTestModel, DistillScriptedModel, DynamicPingHost, DynamicToolCallerModel,
     RouterScriptedModel, SqliteAuditBridge, SupervisorVerdictModel, UsageReportingModel,

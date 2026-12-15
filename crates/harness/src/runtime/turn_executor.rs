@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::attachments::LocalImageOffloadAuthority;
 use crate::composite_tools::CompositeToolHost;
-use crate::event_bridge::{session_tool_principal, workspace_snapshot_digest};
+use crate::event_bridge::session_tool_principal;
 use crate::preset::AgentPreset;
 use crate::runtime::actor_registry::{ActiveSpawnPolicy, SessionSlot};
 use crate::runtime::durable_inbox::{
@@ -42,6 +42,7 @@ use crate::runtime::HarnessRuntime;
 use crate::runtime_types::{HarnessEvent, SystemClock};
 use crate::session_ops::normalize_tenant_id;
 use crate::subagent_tools::{CoordinationTools, SubagentRunnerPort};
+use agistack_workspace_policy::workspace_snapshot_digest;
 
 pub(crate) struct TurnInput<'a> {
     pub session_id: &'a str,

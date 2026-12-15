@@ -6,7 +6,7 @@ macro_rules! vocabulary {
     ($name:ident { $($item:ident),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
         #[serde(rename_all = "snake_case")]
-        #[ts(export, export_to = "../../../apps/web/src/generated/")]
+        #[ts(export, export_to = "../../../packages/plugin-contracts/src/generated/")]
         pub enum $name { $($item),+ }
     }
 }
@@ -71,7 +71,10 @@ vocabulary!(AgentToolOutcome {
 /// An account-scoped observation. It does not authorize a tool call.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct AgentToolReviewRequest {
     pub session_id: String,
     pub review_id: String,
@@ -89,7 +92,10 @@ pub struct AgentToolReviewRequest {
 
 /// Safe to render in a receipt. Raw evidence stays in the scoped journal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct AgentToolReview {
     pub call_id: String,
     pub tracking_stopped: bool,
@@ -100,7 +106,10 @@ pub struct AgentToolReview {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct FailureInfo {
     pub code: String,
     pub domain: FailureDomain,
@@ -170,7 +179,10 @@ impl FailureInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct OperationReceipt {
     pub operation_id: String,
     pub status: OperationStatus,

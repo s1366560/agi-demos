@@ -16,12 +16,13 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::plugins::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID};
-use crate::plugins::model_handle::BoundModelHandle;
+use crate::adapters::VaultScopedSecretAdapter;
+use crate::plugins::migrate_legacy_provider_keys_to_plugin_secrets;
 use crate::plugins::ssrf_guard_tests::{
     boot_llm_router, call_plugin, cloud_superadmin, TestTempDir,
 };
-use crate::plugins::{migrate_legacy_provider_keys_to_plugin_secrets, VaultScopedSecretAdapter};
+use agistack_llm_router::{LlmRouterFactory, LLM_PLUGIN_ID};
+use agistack_llm_router_contracts::BoundModelHandle;
 
 #[tokio::test]
 async fn headless_bootstrap_preserves_custom_loopback_base_url_for_anthropic_and_ollama() {

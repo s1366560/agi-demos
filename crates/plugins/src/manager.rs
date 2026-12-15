@@ -14,11 +14,12 @@ use agistack_runtime::{
 use chrono::Utc;
 
 use crate::config::transaction::ProfileState;
-use crate::fiber_bridge::{InstalledPackageState, PluginFactory};
+use crate::fiber_bridge::InstalledPackageState;
 use crate::log_store::{InstalledVersionsLedger, PendingRestartItem, PluginLogStore};
 use crate::manifest::{CompatibilityReport, CompatibilityStore};
 use crate::market::PluginMarketService;
 use crate::task_queue::PluginTaskQueue;
+use agistack_runtime::PluginFactory;
 
 pub use crate::fiber_bridge::{
     InstalledPluginView, PluginConfigUpdateResult, PluginInspectResult, PluginInstallRequest,

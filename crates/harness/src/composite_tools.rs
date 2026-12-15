@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::event_contracts::{ptc_callback_topic, tool_invoke_topic};
 
-pub const RUN_CODE_TOOL: &str = "run_code";
+pub use agistack_ptc_wasm_contracts::RUN_CODE_TOOL;
 pub const SPILL_READ_TOOL: &str = "spill_read";
 pub const SPILL_GREP_TOOL: &str = "spill_grep";
 
@@ -155,29 +155,16 @@ impl CompositeToolHost {
         for def in &defs {
             risk_map.insert(def.name.clone(), self.risk_for(&def.name));
         }
+        if self.event_bus.is_some() {
+            // A name retained by an old profile cannot confer parallel execution
+            // on a replacement provider. Standalone hosts keep their own policy.
+            safe_list.retain(|name| risk_map.get(*name) == Some(&ToolRiskMetadata::read_only()));
+        }
         Ok(ToolStep::from_definitions(defs, &safe_list).with_risk_map(risk_map))
     }
 
     pub fn run_code_definition() -> ToolDefinition {
-        ToolDefinition::new(
-            RUN_CODE_TOOL,
-            "Execute an async JavaScript (ES2023) transformation program inside a zero-ambient-authority QuickJS-NG WASM sandbox with `tools.<name>(args)` access to permitted tools (including `spill_read` and `spill_grep`).",
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["source"],
-                "properties": {
-                    "program_id": { "type": "string", "minLength": 1 },
-                    "source": { "type": "string", "minLength": 1 },
-                    "input": {},
-                    "allowed_tools": {
-                        "type": "array",
-                        "items": { "type": "string" }
-                    },
-                    "max_tool_calls": { "type": "integer", "minimum": 1, "maximum": 64 }
-                }
-            }),
-        )
+        agistack_ptc_wasm_contracts::run_code_definition()
     }
 
     fn spill_tool_definitions(&self) -> Vec<ToolDefinition> {

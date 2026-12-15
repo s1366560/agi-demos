@@ -2,7 +2,10 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../apps/web/src/generated/")]
+#[ts(
+    export,
+    export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
+)]
 pub enum BotSteerStatus {
     Queued,
     Accepted,

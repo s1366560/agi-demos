@@ -30,6 +30,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+agistack-plugin-tools = { path = "../../plugins/agistack.plugin-tools/backend", features = ["in-host"] }
 toml = "0.9"
 tempfile = "3"
 agistack-adapters-mem = { path = "../adapters-mem" }

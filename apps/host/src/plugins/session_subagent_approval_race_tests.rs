@@ -26,11 +26,11 @@ use serde_json::{json, Value};
 use tokio::sync::Barrier;
 
 use super::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use super::llm_and_tools::LLM_PLUGIN_ID as LLM;
-use super::memory_observability::{MemoryGraphFactory, MEMORY_PLUGIN_ID};
 use super::plan_todo::{PlanTodoFactory, PLUGIN_ID as PLAN_TODO_PLUGIN_ID};
 use super::session_wire_fork_race_tests::{send_http, TestRig};
 use super::test_support::TestLlmCapabilityFactory;
+use agistack_llm_router::LLM_PLUGIN_ID as LLM;
+use agistack_memory_graph_plugin::{MemoryGraphFactory, MEMORY_PLUGIN_ID};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn finding2_subagent_spawn_vs_delete_and_reclaim_plus_in_turn_spawn_no_deadlock() {

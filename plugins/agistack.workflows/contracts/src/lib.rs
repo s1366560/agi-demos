@@ -1,0 +1,66 @@
+//! Public agistack.workflows contracts.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const TOPIC_WORKFLOWS_MOUNT_DIR: &str = "workflows.mount_dir";
+pub const TOPIC_WORKFLOWS_UNMOUNT_DIR: &str = "workflows.unmount_dir";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct WorkflowSummaryDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub step_count: usize,
+    #[cfg_attr(test, ts(type = "Array<Record<string, unknown>>"))]
+    pub steps: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct RegisterWorkflowRequest {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[cfg_attr(test, ts(type = "Array<Record<string, unknown>>"))]
+    pub steps: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct RunWorkflowRequest {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub session_id: Option<String>,
+}
+
+/// Step execution summary inlined into [`WorkflowRunDto`] (intentionally NOT exported
+/// as a standalone `.ts` file so `WorkflowStepOutcomeDto.ts` is never generated).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WorkflowStepOutcome {
+    pub step_id: String,
+    pub kind: String,
+    pub status: String,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct WorkflowRunDto {
+    pub run_id: String,
+    pub workflow_id: String,
+    pub session_id: String,
+    pub status: String,
+    #[cfg_attr(test, ts(inline))]
+    pub steps: Vec<WorkflowStepOutcome>,
+}
+
+#[cfg(feature = "services")]
+mod services;
+#[cfg(feature = "services")]
+pub use services::*;

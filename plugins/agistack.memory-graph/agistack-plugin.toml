@@ -1,0 +1,162 @@
+schema_version = "2.0"
+id = "agistack.memory-graph"
+name = "Memory & Knowledge Graph"
+version = "0.2.0"
+description = "Semantic memory repository, vector search, knowledge graph explorer, and session distillation."
+category = "memory"
+keywords = []
+listed_by_default = true
+provides = [
+    "capability:memory-graph",
+    "tool:memory_save",
+    "tool:memory_search",
+    "tool:graph_query",
+    "tool:graph_upsert",
+]
+projections = []
+
+[compatibility]
+platforms = ["*"]
+
+[runtime]
+kind = "native_module"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[[dependencies]]
+target = "capability:agent-runtime"
+optional = true
+
+[permissions]
+required = [
+    "event:intercept:tools.catalog",
+    "event:handle:tools.invoke.*",
+    "event:request:agent.command.authorize",
+    "event:request:agent.session.distill",
+    "route:register:/memories*",
+    "route:register:/graph*",
+    "route:register:/distill/*",
+    "ui:view",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.memory-graph:read"
+description = "Read memories and knowledge graph slices"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+    "viewer",
+]
+
+[[permissions.declares]]
+id = "agistack.memory-graph:write"
+description = "Create, distill, or delete memories"
+default_roles = [
+    "owner",
+    "admin",
+    "member",
+]
+
+[events]
+publishes = []
+subscribes = []
+
+[[events.handles]]
+topic = "tools.invoke.memory_save"
+description = "Execute memory_save"
+
+[[events.handles]]
+topic = "tools.invoke.memory_search"
+description = "Execute memory_search"
+
+[[events.handles]]
+topic = "tools.invoke.graph_query"
+description = "Execute graph_query"
+
+[[events.handles]]
+topic = "tools.invoke.graph_upsert"
+description = "Execute graph_upsert"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 25
+description = "Advertise memory_save, memory_search, graph_query, graph_upsert tools"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/memories"
+auth = "required"
+permission = "agistack.memory-graph:read"
+description = "List or search memories"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/memories"
+auth = "required"
+permission = "agistack.memory-graph:write"
+description = "Create a memory record"
+
+[[routes]]
+response_mode = "unary"
+method = "DELETE"
+path = "/memories/{id}"
+auth = "required"
+permission = "agistack.memory-graph:write"
+description = "Delete a memory record"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/graph"
+auth = "required"
+permission = "agistack.memory-graph:read"
+description = "Read knowledge graph nodes and edges"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/distill/{session_id}"
+auth = "required"
+permission = "agistack.memory-graph:write"
+description = "Distill a session transcript into memories and graph entities"
+
+[settings]
+scope = "tenant"
+secret_fields = []
+
+[settings.defaults]
+
+[settings.ui_schema]
+
+[ui]
+slots = []
+external_imports = []
+
+[[ui.views]]
+id = "memory"
+title = "Memory & Graph"
+description = "Semantic memory cards, search, and knowledge graph"
+icon = "brain"
+nav_group = "workspace"
+order = 50
+chrome = "standard"
+renderer = "client_module"
+
+[[ui.commands]]
+id = "open-memory"
+title = "Open Memory & Knowledge Graph"
+keywords = [
+    "memory",
+    "graph",
+    "knowledge",
+]
+view_id = "agistack.memory-graph:memory"
+
+[assets]

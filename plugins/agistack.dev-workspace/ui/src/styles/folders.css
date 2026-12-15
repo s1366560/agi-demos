@@ -1,0 +1,270 @@
+.ws-group-header .ws-branch-badge {
+  flex-shrink: 0;
+  max-width: 76px;
+}
+
+.ws-group-actions {
+  display: none;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.ws-group-header:hover .ws-group-actions,
+.ws-group-header:focus-within .ws-group-actions {
+  display: inline-flex;
+}
+
+.ws-group-actions .btn.icon-only {
+  width: 22px;
+  height: 22px;
+}
+
+.miller-crumbs-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.miller-edit-path-btn {
+  flex-shrink: 0;
+}
+
+.ws-folder-count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-pill-neutral);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.ws-collapsed-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding-right: 4px;
+}
+
+.ws-primary-pill {
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--text-primary);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  flex-shrink: 0;
+}
+
+/* Miller Directory Modal Multi-Folder Additions */
+
+.miller-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.miller-tabs-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-control);
+  border: 1px solid var(--border-hairline);
+}
+
+.miller-tabs-inline .miller-tab {
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+.miller-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.miller-col-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.miller-col-path {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.miller-col-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.miller-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 7px;
+}
+
+.miller-row-wrap.active {
+  background: var(--bg-active);
+}
+
+.miller-row-wrap .miller-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.miller-row-wrap.active .miller-row {
+  background: transparent;
+}
+
+.miller-file-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.miller-stage-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 4px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+}
+
+.miller-row-wrap:hover .miller-stage-btn,
+.miller-row-wrap:focus-within .miller-stage-btn,
+.miller-stage-btn.staged {
+  opacity: 1;
+}
+
+.miller-stage-btn:hover {
+  background: var(--bg-control-hover);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.miller-stage-btn.staged {
+  background: var(--success-soft);
+  border-color: var(--success-border);
+  color: var(--success-text);
+}
+
+.miller-mounted-pill {
+  padding: 1px 6px;
+  margin-right: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--success-soft);
+  border: 1px solid var(--success-border);
+  color: var(--success-text);
+  font-size: 10px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+/* Multi-Root Files Explorer & Terminal Selector */
+
+.file-tree-root-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: 4px;
+}
+
+.file-tree-root-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.file-tree-root-toggle {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  padding: 1px 2px;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.file-tree-root-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.file-tree-root-unlink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+}
+
+.file-tree-root-head:hover .file-tree-root-unlink,
+.file-tree-root-head:focus-within .file-tree-root-unlink {
+  opacity: 1;
+}
+
+.file-tree-root-unlink:hover {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.terminal-folder-select {
+  max-width: 136px;
+}

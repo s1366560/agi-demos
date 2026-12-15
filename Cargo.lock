@@ -101,6 +101,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-agent-runtime"
+version = "0.2.0"
+dependencies = [
+ "agistack-agent-runtime-contracts",
+ "agistack-contracts",
+ "agistack-core",
+ "agistack-dev-workspace-contracts",
+ "agistack-harness",
+ "agistack-llm-router-contracts",
+ "agistack-plugin-sdk",
+ "agistack-workspace-policy",
+ "async-trait",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "agistack-agent-runtime-contracts"
 version = "0.2.0"
 dependencies = [
@@ -159,6 +181,78 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-bot"
+version = "0.2.0"
+dependencies = [
+ "agistack-bot-contracts",
+ "agistack-bot-protocol",
+ "agistack-bot-runtime",
+ "agistack-contracts",
+ "agistack-core",
+ "agistack-plugin-sdk",
+ "agistack-tools-builtin",
+ "async-trait",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "agistack-bot-acp"
+version = "0.2.0"
+dependencies = [
+ "agistack-bot-bridge",
+ "agistack-core",
+ "agistack-harness",
+ "agistack-plugin-sdk",
+ "agistack-runtime",
+ "agistack-storage-sqlite",
+ "async-trait",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agistack-bot-agent-bridge"
+version = "0.2.0"
+dependencies = [
+ "agistack-bot-bridge",
+ "agistack-plugin-sdk",
+ "async-trait",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agistack-bot-bridge"
+version = "0.2.0"
+dependencies = [
+ "agistack-bot-protocol",
+ "agistack-plugin-sdk",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agistack-bot-contracts"
+version = "0.2.0"
+dependencies = [
+ "agistack-plugin-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "agistack-bot-protocol"
 version = "0.2.0"
 dependencies = [
@@ -207,14 +301,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-browser-plugin"
+version = "0.2.0"
+dependencies = [
+ "agistack-mcp",
+ "agistack-mcp-contracts",
+ "agistack-plugin-sdk",
+ "async-trait",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "agistack-contracts"
 version = "0.2.0"
 dependencies = [
  "agistack-core",
- "agistack-deliverables-contracts",
- "agistack-dev-workspace-contracts",
- "agistack-observability-contracts",
- "agistack-plan-todo-contracts",
  "serde",
  "serde_json",
  "ts-rs",
@@ -246,6 +348,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-cua-plugin"
+version = "0.2.0"
+dependencies = [
+ "agistack-mcp",
+ "agistack-mcp-contracts",
+ "agistack-plugin-sdk",
+ "async-trait",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "agistack-deliverables"
 version = "0.2.0"
 dependencies = [
@@ -273,10 +387,13 @@ dependencies = [
 name = "agistack-dev-workspace"
 version = "0.2.0"
 dependencies = [
+ "agistack-agent-runtime-contracts",
  "agistack-core",
  "agistack-deliverables-contracts",
  "agistack-dev-workspace-contracts",
  "agistack-plugin-sdk",
+ "agistack-workspace-policy",
+ "async-trait",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -290,7 +407,10 @@ dependencies = [
 name = "agistack-dev-workspace-contracts"
 version = "0.2.0"
 dependencies = [
+ "agistack-plugin-sdk",
+ "async-trait",
  "serde",
+ "serde_json",
  "ts-rs",
 ]
 
@@ -315,13 +435,20 @@ dependencies = [
  "agistack-core",
  "agistack-deliverables-contracts",
  "agistack-dev-workspace-contracts",
- "agistack-mcp",
+ "agistack-mcp-contracts",
+ "agistack-memory-graph-contracts",
  "agistack-observability-contracts",
+ "agistack-orchestration-contracts",
  "agistack-plan-todo",
  "agistack-plan-todo-contracts",
  "agistack-ptc-wasm",
+ "agistack-ptc-wasm-contracts",
  "agistack-runtime",
  "agistack-schedule",
+ "agistack-skills-rules-contracts",
+ "agistack-subagent-team-contracts",
+ "agistack-workflows-contracts",
+ "agistack-workspace-policy",
  "async-trait",
  "chrono",
  "futures",
@@ -342,35 +469,57 @@ dependencies = [
 name = "agistack-host"
 version = "0.2.0"
 dependencies = [
+ "agistack-agent-runtime",
  "agistack-agent-runtime-contracts",
  "agistack-api",
+ "agistack-bot",
+ "agistack-bot-acp",
+ "agistack-bot-agent-bridge",
+ "agistack-bot-bridge",
+ "agistack-bot-contracts",
  "agistack-bot-protocol",
- "agistack-bot-runtime",
+ "agistack-browser-plugin",
  "agistack-contracts",
  "agistack-core",
+ "agistack-cua-plugin",
  "agistack-deliverables",
  "agistack-deliverables-contracts",
  "agistack-dev-workspace",
  "agistack-dev-workspace-contracts",
  "agistack-harness",
  "agistack-llm",
- "agistack-lsp",
+ "agistack-llm-router",
+ "agistack-llm-router-contracts",
+ "agistack-lsp-plugin",
  "agistack-mcp",
+ "agistack-mcp-plugin",
+ "agistack-memory-graph-plugin",
  "agistack-net-guard",
  "agistack-observability",
+ "agistack-orchestration-contracts",
+ "agistack-orchestration-plugin",
  "agistack-plan-todo",
+ "agistack-plan-todo-contracts",
+ "agistack-plugin-tools",
  "agistack-plugins",
  "agistack-ptc-wasm",
+ "agistack-ptc-wasm-plugin",
  "agistack-runtime",
  "agistack-sandbox-docker",
  "agistack-sandbox-local",
  "agistack-schedule",
+ "agistack-skills-rules-plugin",
  "agistack-storage-graph",
  "agistack-storage-pg",
  "agistack-storage-s3",
  "agistack-storage-sqlite",
+ "agistack-subagent-team-plugin",
  "agistack-tools-builtin",
+ "agistack-tools-workspace",
  "agistack-vault-auth",
+ "agistack-workflows-contracts",
+ "agistack-workflows-plugin",
+ "agistack-workspace-policy",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -410,6 +559,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-llm-router"
+version = "0.2.0"
+dependencies = [
+ "agistack-bot-contracts",
+ "agistack-bot-protocol",
+ "agistack-core",
+ "agistack-harness",
+ "agistack-llm",
+ "agistack-llm-router-contracts",
+ "agistack-net-guard",
+ "agistack-plugin-sdk",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "agistack-llm-router-contracts"
+version = "0.2.0"
+dependencies = [
+ "agistack-core",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "agistack-lsp"
 version = "0.2.0"
 dependencies = [
@@ -421,6 +601,21 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "agistack-lsp-plugin"
+version = "0.2.0"
+dependencies = [
+ "agistack-agent-runtime-contracts",
+ "agistack-core",
+ "agistack-dev-workspace-contracts",
+ "agistack-lsp",
+ "agistack-plugin-sdk",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -437,6 +632,58 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "agistack-mcp-contracts"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
+name = "agistack-mcp-plugin"
+version = "0.2.0"
+dependencies = [
+ "agistack-agent-runtime-contracts",
+ "agistack-bot-contracts",
+ "agistack-core",
+ "agistack-mcp",
+ "agistack-mcp-contracts",
+ "agistack-plugin-sdk",
+ "agistack-workspace-policy",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "agistack-memory-graph-contracts"
+version = "0.2.0"
+dependencies = [
+ "agistack-core",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
+name = "agistack-memory-graph-plugin"
+version = "0.2.0"
+dependencies = [
+ "agistack-agent-runtime-contracts",
+ "agistack-core",
+ "agistack-memory-graph-contracts",
+ "agistack-plugin-sdk",
+ "agistack-storage-sqlite",
+ "agistack-tools-builtin",
+ "async-trait",
+ "chrono",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -472,6 +719,33 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
+]
+
+[[package]]
+name = "agistack-orchestration-contracts"
+version = "0.2.0"
+dependencies = [
+ "agistack-core",
+ "agistack-schedule",
+ "serde",
+ "ts-rs",
+]
+
+[[package]]
+name = "agistack-orchestration-plugin"
+version = "0.2.0"
+dependencies = [
+ "agistack-agent-runtime-contracts",
+ "agistack-core",
+ "agistack-orchestration-contracts",
+ "agistack-plugin-sdk",
+ "agistack-schedule",
+ "async-trait",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -533,12 +807,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-plugin-tools"
+version = "0.2.0"
+dependencies = [
+ "agistack-plugin-sdk",
+ "async-trait",
+ "serde_json",
+]
+
+[[package]]
 name = "agistack-plugins"
 version = "0.2.0"
 dependencies = [
  "agistack-adapters-mem",
  "agistack-core",
  "agistack-net-guard",
+ "agistack-plugin-tools",
  "agistack-ptc-wasm",
  "agistack-runtime",
  "async-trait",
@@ -579,6 +863,27 @@ dependencies = [
  "tokio",
  "wasmtime",
  "wat",
+]
+
+[[package]]
+name = "agistack-ptc-wasm-contracts"
+version = "0.2.0"
+dependencies = [
+ "agistack-core",
+ "serde_json",
+]
+
+[[package]]
+name = "agistack-ptc-wasm-plugin"
+version = "0.2.0"
+dependencies = [
+ "agistack-agent-runtime-contracts",
+ "agistack-core",
+ "agistack-plugin-sdk",
+ "agistack-ptc-wasm-contracts",
+ "async-trait",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -636,24 +941,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-skills-rules-contracts"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
+name = "agistack-skills-rules-plugin"
+version = "0.2.0"
+dependencies = [
+ "agistack-agent-runtime-contracts",
+ "agistack-core",
+ "agistack-dev-workspace-contracts",
+ "agistack-harness",
+ "agistack-plugin-sdk",
+ "agistack-skills-rules-contracts",
+ "agistack-workspace-policy",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "uuid",
+]
+
+[[package]]
 name = "agistack-snapshots"
 version = "0.2.0"
 dependencies = [
  "agistack-api",
  "agistack-core",
  "agistack-deliverables",
+ "agistack-deliverables-contracts",
  "agistack-dev-workspace",
  "agistack-harness",
  "agistack-llm",
+ "agistack-lsp-plugin",
  "agistack-mcp",
+ "agistack-mcp-plugin",
+ "agistack-orchestration-contracts",
+ "agistack-orchestration-plugin",
  "agistack-plan-todo",
+ "agistack-plan-todo-contracts",
+ "agistack-plugin-tools",
  "agistack-plugins",
  "agistack-ptc-wasm",
  "agistack-runtime",
  "agistack-schedule",
+ "agistack-skills-rules-plugin",
  "agistack-storage-sqlite",
  "agistack-tools-builtin",
  "agistack-vault-auth",
+ "agistack-workflows-contracts",
+ "agistack-workflows-plugin",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -747,6 +1089,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-subagent-team-contracts"
+version = "0.2.0"
+dependencies = [
+ "agistack-core",
+ "serde_json",
+]
+
+[[package]]
+name = "agistack-subagent-team-plugin"
+version = "0.2.0"
+dependencies = [
+ "agistack-agent-runtime-contracts",
+ "agistack-core",
+ "agistack-plugin-sdk",
+ "agistack-subagent-team-contracts",
+ "async-trait",
+ "serde_json",
+]
+
+[[package]]
 name = "agistack-tools-builtin"
 version = "0.2.0"
 dependencies = [
@@ -768,6 +1130,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-tools-workspace"
+version = "0.2.0"
+dependencies = [
+ "agistack-bot-contracts",
+ "agistack-bot-protocol",
+ "agistack-core",
+ "agistack-dev-workspace-contracts",
+ "agistack-harness",
+ "agistack-plugin-sdk",
+ "agistack-sandbox-docker",
+ "agistack-tools-builtin",
+ "agistack-workspace-policy",
+ "async-trait",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "agistack-vault-auth"
 version = "0.2.0"
 dependencies = [
@@ -784,6 +1170,45 @@ dependencies = [
  "thiserror 1.0.69",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "agistack-workflows-contracts"
+version = "0.2.0"
+dependencies = [
+ "agistack-core",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
+name = "agistack-workflows-plugin"
+version = "0.2.0"
+dependencies = [
+ "agistack-agent-runtime-contracts",
+ "agistack-core",
+ "agistack-dev-workspace-contracts",
+ "agistack-plugin-sdk",
+ "agistack-workflows-contracts",
+ "async-trait",
+ "chrono",
+ "futures",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agistack-workspace-policy"
+version = "0.2.0"
+dependencies = [
+ "agistack-core",
+ "agistack-plugin-sdk",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

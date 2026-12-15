@@ -69,6 +69,15 @@ it.each([
   await expect(buildFixture()).rejects.toThrow(/agistack.writer\/ui\/src\/entry.ts:1/);
 });
 
+it.each(['dependencies', 'peerDependencies', 'devDependencies'])(
+  'rejects a private plugin dependency in %s before an import is added', async field => {
+    file('plugins/agistack.writer/ui/package.json', JSON.stringify({
+      name: '@fixture/writer', [field]: { '@fixture/reader': 'workspace:*' },
+    }));
+    await expect(buildFixture()).rejects.toThrow(/forbidden plugin dependency "@fixture\/reader"/);
+  },
+);
+
 it('checks workspace package symlinks and joint tests', async () => {
   file('plugins/agistack.writer/tests/demo.test.ts', 'import "./linked/private";');
   symlinkSync(path.join(web, 'src'), path.join(repo, 'plugins/agistack.writer/tests/linked'), 'dir');

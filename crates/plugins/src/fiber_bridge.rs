@@ -1,5 +1,5 @@
 //! Plugin management requests and responses. Preserve the original public
-//! imports for the runtime factory and UI assembly types.
+//! imports for UI assembly types.
 use agistack_runtime::{
     DeclaredPermission, FiberState, PluginManifestV2, PluginRouteSpec, PluginRuntimeKind,
     PluginUiCommandSpec, PluginUiSlotSpec, PluginUiViewSpec, SettingsScope,
@@ -13,7 +13,6 @@ pub use crate::ui::{
     UiAssemblyCommand, UiAssemblySettingsSection, UiAssemblySlot, UiAssemblySnapshot,
     UiAssemblyView,
 };
-pub use agistack_runtime::PluginFactory;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstalledPluginView {

@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use agistack_api::state::HostWsRegistry;
 use agistack_api::{build_router, ApiState, WsTicketStore};
-use agistack_plugins::{PluginFactory, PluginManager};
+use agistack_plugins::PluginManager;
+use agistack_runtime::PluginFactory;
 use agistack_runtime::{
     route_handler, DeclaredPermission, EffectStack, HostKernel, PluginHttpResponse,
     PluginManifestV2, PluginRouteSpec, PluginRuntimeKind, PrincipalContext, RouteAuthMode,

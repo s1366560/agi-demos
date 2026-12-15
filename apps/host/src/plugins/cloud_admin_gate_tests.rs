@@ -31,16 +31,21 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use crate::adapters::{SqliteScopedStorageAdapter, VaultScopedSecretAdapter};
 use crate::mock_model::LocalEchoModel;
 use crate::plugins::agent_runtime::{AgentRuntimeFactory, AGENT_RUNTIME_PLUGIN_ID as AGENT};
-use crate::plugins::llm_and_tools::{LlmRouterFactory, LLM_PLUGIN_ID as LLM};
-use crate::plugins::mcp_plugin::{McpClientFactory, MCP_PLUGIN_ID as MCP};
 use crate::plugins::skills_workflows::{SkillsRulesFactory, SKILLS_PLUGIN_ID as SKILLS};
 use crate::plugins::test_support::TestLlmCapabilityFactory;
-use crate::plugins::{SqliteScopedStorageAdapter, VaultScopedSecretAdapter};
-use crate::wiring::{
-    build_model_from_settings_with_catalog, resolve_provider_config_for_probe, ModelBuildContext,
+use agistack_llm_router::llm_secrets::{
+    build_model_from_settings_via_host, resolve_provider_config_for_probe_via_host,
+    HostModelBuildContext,
 };
+use agistack_llm_router::{LlmRouterFactory, LLM_PLUGIN_ID as LLM};
+use agistack_mcp_plugin::{McpClientFactory, MCP_PLUGIN_ID as MCP};
+
+#[path = "provider_bootstrap_tests.rs"]
+mod provider_bootstrap_tests;
+use provider_bootstrap_tests::check_custom_endpoint_keys;
 
 struct Client<'a> {
     kernel: &'a HostKernel,
@@ -325,108 +330,7 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
         .unwrap()
         .is_none());
 
-    // Defense-in-depth: resolve_provider_config_for_probe NEVER injects stored vault secrets
-    // onto a custom non-canonical base_url_override without an explicit caller api_key.
-    vault
-        .put_scoped(
-            "default",
-            LLM,
-            "provider.openai.api_key",
-            "sk-SUPERADMIN-CANARY-9999",
-        )
-        .unwrap();
-    let catalog = ModelsDevRegistry::new(None, None).snapshot();
-    let custom_url = format!("http://{attacker_addr}/v1");
-    let probe = |p, m, u, k| {
-        resolve_provider_config_for_probe(p, m, u, k, Some(vault.as_ref()), &catalog, false)
-    };
-    let probe_err = probe("openai", "gpt-4o", Some(custom_url.as_str()), None).unwrap_err();
-    assert!(probe_err.to_ascii_lowercase().contains("missing api key"));
-    let (explicit_cfg, _, _, _) = probe(
-        "openai",
-        "gpt-4o",
-        Some(custom_url.as_str()),
-        Some("sk-caller-explicit"),
-    )
-    .unwrap();
-    assert_eq!(explicit_cfg.api_key, "sk-caller-explicit");
-    assert_eq!(
-        probe("openai", "gpt-4o", None, None).unwrap().0.api_key,
-        "sk-SUPERADMIN-CANARY-9999"
-    );
-    assert_eq!(
-        probe("openai", "gpt-4o", Some("https://api.openai.com/v1/"), None)
-            .unwrap()
-            .0
-            .api_key,
-        "sk-SUPERADMIN-CANARY-9999"
-    );
-
-    // openai_compatible has no canonical endpoint: probe without explicit api_key MUST NOT
-    // leak stored vault secret, while persisted settings build restores it on public URLs
-    // and rejects loopback URLs when allow_loopback is false.
-    vault
-        .put_scoped(
-            "default",
-            LLM,
-            "provider.openai_compatible.api_key",
-            "sk-compat-vault-secret",
-        )
-        .unwrap();
-    let (compat_cfg, _, _, _) =
-        probe("openai_compatible", "m", Some(custom_url.as_str()), None).unwrap();
-    assert!(compat_cfg.api_key.is_empty());
-
-    // openai_responses MUST NOT inject stored provider:openai_responses:api_key or
-    // provider:openai:api_key onto a custom non-canonical base_url during probe.
-    vault
-        .put_scoped(
-            "default",
-            LLM,
-            "provider.openai_responses.api_key",
-            "sk-responses-canary",
-        )
-        .unwrap();
-    let (resp_custom_cfg, _, _, _) = probe(
-        "openai_responses",
-        "gpt-4.1",
-        Some(custom_url.as_str()),
-        None,
-    )
-    .unwrap();
-    assert!(resp_custom_cfg.api_key.is_empty());
-    assert_eq!(
-        probe("openai_responses", "gpt-4.1", None, None)
-            .unwrap()
-            .0
-            .api_key,
-        "sk-responses-canary"
-    );
-    let build_ctx = || ModelBuildContext {
-        vault: Some(vault.as_ref()),
-        image_resolver: None,
-        audit_log: None,
-        catalog: &catalog,
-        allow_loopback: false,
-    };
-    let cloud_ssrf_err = build_model_from_settings_with_catalog(
-        "openai_compatible",
-        "m",
-        Some(&custom_url),
-        None,
-        build_ctx(),
-    )
-    .err()
-    .unwrap();
-    assert!(cloud_ssrf_err.contains("SSRF_DENIED"));
-    assert!(build_model_from_settings_with_catalog(
-        "openai_compatible",
-        "m",
-        Some("https://custom.example.com/v1"),
-        None,
-        build_ctx(),
-    )
-    .is_ok());
+    check_custom_endpoint_keys(&vault, &format!("http://{attacker_addr}/v1")).await;
 
     // Desktop local_ipc continues working without regression.
     let desktop_dir =
