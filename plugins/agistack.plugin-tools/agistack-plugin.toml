@@ -11,6 +11,8 @@ provides = [
     "tool:plugin_market",
     "tool:plugin_manager",
     "tool:runtime_inspect",
+    "tool:session_plugin",
+    "tool:plugin_recommend",
 ]
 routes = []
 projections = []
@@ -32,6 +34,8 @@ required = [
     "event:handle:tools.invoke.plugin_market",
     "event:handle:tools.invoke.plugin_manager",
     "event:handle:tools.invoke.runtime_inspect",
+    "event:handle:tools.invoke.session_plugin",
+    "event:handle:tools.invoke.plugin_recommend",
     "event:request:host.plugins.*",
 ]
 optional = []
@@ -52,6 +56,14 @@ description = "Invoke plugin_manager"
 [[events.handles]]
 topic = "tools.invoke.runtime_inspect"
 description = "Invoke runtime_inspect"
+
+[[events.handles]]
+topic = "tools.invoke.session_plugin"
+description = "Invoke session_plugin"
+
+[[events.handles]]
+topic = "tools.invoke.plugin_recommend"
+description = "Invoke plugin_recommend"
 
 [[events.intercepts]]
 topic = "tools.catalog"

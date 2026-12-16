@@ -44,6 +44,7 @@ pub fn host_admin_routes() -> Router<ApiState> {
         .route("/events/publish", post(publish_admin_event))
         .route("/routes", get(list_registered_routes))
         .route("/ui/assembly", get(get_ui_assembly))
+        .route("/ui/client-slots/reply", post(reply_client_slots))
 }
 
 fn require_perm(
@@ -473,4 +474,42 @@ async fn list_registered_routes(
 
 async fn get_ui_assembly(State(state): State<ApiState>) -> Json<UiAssemblyDto> {
     Json(state.plugin_manager.ui_assembly().await.into())
+}
+
+async fn reply_client_slots(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<crate::contracts_dynamic::ClientSlotsReplyRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if state
+        .plugin_manager
+        .profile_name()
+        .eq_ignore_ascii_case("cloud")
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "detail": "client_slots inspection is disabled on the cloud profile"
+            })),
+        ));
+    }
+    require_perm(&state, &principal, HOST_PERM_EVENTS_INSPECT)?;
+    let request_id = req.request_id.trim().to_string();
+    if request_id.is_empty() {
+        return Err(bad_req("request_id must not be empty".to_string()));
+    }
+    let snapshot: agistack_plugins::client_slots::ClientSlotsSnapshot = req.into();
+    state
+        .plugin_manager
+        .submit_client_slots_reply(&request_id, &principal.tenant_id, snapshot)
+        .map_err(|detail| {
+            let status = if detail.contains("denied") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(json!({ "error": detail })))
+        })?;
+    Ok(Json(json!({ "accepted": true, "request_id": request_id })))
 }

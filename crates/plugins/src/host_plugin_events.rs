@@ -18,6 +18,9 @@ pub use agistack_runtime::management::{
     TOPIC_HOST_PLUGINS_MANAGE, TOPIC_HOST_PLUGINS_MARKET, TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,
 };
 
+pub const TOPIC_HOST_PLUGINS_RECOMMEND: &str = "host.plugins.recommend";
+pub const TOPIC_HOST_PLUGIN_RECOMMENDED: &str = "host.plugin.recommended";
+
 impl PluginManager {
     /// Register Host-owned `host.plugins.{manage,market,runtime_inspect}` EventBus
     /// request/reply handlers using a weak back-reference to `self`.
@@ -84,7 +87,7 @@ impl PluginManager {
                             &env,
                             TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,
                         )?;
-                        handle_inspect_action(&mgr, &env.payload)
+                        handle_inspect_action(&mgr, &env)
                             .await
                             .map_err(RuntimeError::Other)
                     })
@@ -92,6 +95,55 @@ impl PluginManager {
                 effects,
             );
         }
+
+        {
+            let weak = Arc::downgrade(self);
+            let _ = self.kernel.events().handle(
+                "host",
+                crate::session_plugins::TOPIC_HOST_PLUGINS_SESSION_PLUGIN,
+                Arc::new(move |env| {
+                    let weak_inner = weak.clone();
+                    Box::pin(async move {
+                        let mgr = upgrade_manager(&weak_inner)?;
+                        authorize_host_plugin_caller(
+                            &mgr.profile_name,
+                            &env,
+                            crate::session_plugins::TOPIC_HOST_PLUGINS_SESSION_PLUGIN,
+                        )?;
+                        handle_session_plugin_action(&mgr, &env)
+                            .await
+                            .map_err(RuntimeError::Other)
+                    })
+                }),
+                effects,
+            );
+        }
+
+        {
+            let weak = Arc::downgrade(self);
+            let _ = self.kernel.events().handle(
+                "host",
+                TOPIC_HOST_PLUGINS_RECOMMEND,
+                Arc::new(move |env| {
+                    let weak_inner = weak.clone();
+                    Box::pin(async move {
+                        let mgr = upgrade_manager(&weak_inner)?;
+                        authorize_host_plugin_caller(
+                            &mgr.profile_name,
+                            &env,
+                            TOPIC_HOST_PLUGINS_RECOMMEND,
+                        )?;
+                        handle_recommend_action(&mgr, &env)
+                            .await
+                            .map_err(RuntimeError::Other)
+                    })
+                }),
+                effects,
+            );
+        }
+
+        self.session_plugins
+            .register_prompt_feedback_interceptor(&self.kernel, effects);
     }
 }
 
@@ -309,10 +361,11 @@ pub(crate) async fn handle_manager_action(
 
 pub(crate) async fn handle_inspect_action(
     manager: &Arc<PluginManager>,
-    args: &Value,
+    env: &EventEnvelope,
 ) -> Result<Value, String> {
     use agistack_runtime::ScopedWsPort;
 
+    let args = &env.payload;
     let scope = args
         .get("scope")
         .and_then(Value::as_str)
@@ -397,6 +450,18 @@ pub(crate) async fn handle_inspect_action(
         "diagnostics" => {
             serde_json::to_value(manager.diagnostics().await).map_err(|e| e.to_string())
         }
+        "client_slots" => {
+            let session_id = args
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| env.user_id.strip_prefix("session:"));
+            let timeout_ms = args.get("timeout_ms").and_then(Value::as_u64);
+            manager
+                .inspect_client_slots(&env.tenant_id, session_id, timeout_ms)
+                .await
+        }
         other => Err(format!("unsupported runtime_inspect scope '{other}'")),
     }
 }
@@ -406,4 +471,126 @@ fn required_str<'a>(args: &'a Value, field: &str) -> Result<&'a str, String> {
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| format!("missing required string field '{field}'"))
+}
+
+async fn handle_session_plugin_action(
+    manager: &Arc<PluginManager>,
+    env: &EventEnvelope,
+) -> Result<Value, String> {
+    if manager.profile_name().eq_ignore_ascii_case("cloud") {
+        return Err("session dynamic plugins are disabled on the cloud profile".to_string());
+    }
+    let args = &env.payload;
+    let action = required_str(args, "action")?;
+    let default_sid = env.user_id.strip_prefix("session:").unwrap_or("");
+    let session_id = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_sid);
+    if session_id.is_empty() {
+        return Err("missing required string field 'session_id'".to_string());
+    }
+
+    match action {
+        "propose" => {
+            let mut input: crate::session_plugins::ProposeSessionPluginInput =
+                serde_json::from_value(args.clone())
+                    .map_err(|e| format!("invalid session_plugin propose payload: {e}"))?;
+            if input.session_id.trim().is_empty() {
+                input.session_id = session_id.to_string();
+            }
+            let view = manager
+                .session_plugins()
+                .propose(manager.kernel(), &env.tenant_id, input)
+                .await?;
+            serde_json::to_value(view).map_err(|e| e.to_string())
+        }
+        "list" => {
+            let items = manager.session_plugins().list(&env.tenant_id, session_id);
+            Ok(json!({ "session_id": session_id, "plugins": items }))
+        }
+        "dispose" => {
+            let disposed = manager
+                .session_plugins()
+                .dispose_session(manager.kernel(), &env.tenant_id, session_id)
+                .await;
+            Ok(json!({ "session_id": session_id, "disposed_count": disposed }))
+        }
+        other => Err(format!("unsupported session_plugin action '{other}'")),
+    }
+}
+
+async fn handle_recommend_action(
+    manager: &Arc<PluginManager>,
+    env: &EventEnvelope,
+) -> Result<Value, String> {
+    let args = &env.payload;
+    let plugin_id = required_str(args, "plugin_id")?;
+    let reason = required_str(args, "reason")?;
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(plugin_id);
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "install" | "enable"))
+        .unwrap_or("enable");
+    let session_id = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| env.user_id.strip_prefix("session:"));
+    let version = args.get("version").and_then(Value::as_str);
+    let source = args.get("source").and_then(Value::as_str);
+    let permissions: Vec<String> = args
+        .get("permissions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let recommendation_id = uuid::Uuid::new_v4().to_string();
+    let installed = manager
+        .list_plugins()
+        .await
+        .into_iter()
+        .find(|p| p.id == plugin_id);
+    let payload = json!({
+        "recommendation_id": recommendation_id,
+        "session_id": session_id,
+        "tenant_id": env.tenant_id,
+        "plugin_id": plugin_id,
+        "title": title,
+        "reason": reason,
+        "action": action,
+        "version": version,
+        "source": source,
+        "permissions": permissions,
+        "already_installed": installed.is_some(),
+        "already_enabled": installed.as_ref().is_some_and(|p| p.enabled),
+        "requires_user_confirmation": true,
+    });
+
+    let mut principal = PrincipalContext::system();
+    principal.tenant_id = env.tenant_id.clone();
+    let _ = manager
+        .kernel()
+        .events()
+        .publish(EventEnvelope::new(
+            TOPIC_HOST_PLUGIN_RECOMMENDED,
+            "host",
+            &principal,
+            payload.clone(),
+        ))
+        .await;
+    Ok(payload)
 }

@@ -20,6 +20,7 @@ impl EventLayer {
 pub struct RequestSnapshot {
     bus: HostEventBus,
     tenant_id: String,
+    scope: ScopePath,
     layers: Vec<BTreeMap<String, (String, u64)>>,
 }
 
@@ -37,7 +38,7 @@ impl RequestSnapshot {
                 ))
             })?;
         self.bus
-            .request_bound(&ScopePath::Global, env, registration.1)
+            .request_bound(&self.scope, env, registration.1)
             .await
     }
 }
@@ -99,7 +100,16 @@ impl BoundRequest {
 impl HostEventBus {
     /// Preserve tenant shadowing and wildcard precedence across discovery and dispatch.
     pub fn request_snapshot(&self, principal: &PrincipalContext) -> RequestSnapshot {
-        let scope = ScopePath::for_tenant(&principal.tenant_id);
+        self.request_snapshot_in(&ScopePath::for_tenant(&principal.tenant_id), principal)
+    }
+
+    /// Preserve full scope-stack shadowing (Global -> Tenant -> Workspace -> Session)
+    /// across discovery and dispatch.
+    pub fn request_snapshot_in(
+        &self,
+        scope: &ScopePath,
+        principal: &PrincipalContext,
+    ) -> RequestSnapshot {
         let mut layers = Vec::new();
         if let (Ok(()), Ok(guard)) = (scope.validate(), self.inner.read()) {
             for layer in scope.ancestors().iter().filter_map(|s| guard.layers.get(s)) {
@@ -117,6 +127,7 @@ impl HostEventBus {
         RequestSnapshot {
             bus: self.clone(),
             tenant_id: principal.tenant_id.clone(),
+            scope: scope.clone(),
             layers,
         }
     }

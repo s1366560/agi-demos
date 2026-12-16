@@ -46,6 +46,19 @@ impl ScopePath {
         }
     }
 
+    pub fn for_session(tenant: &str, session_id: &str) -> Self {
+        if tenant == "*" || session_id.trim().is_empty() {
+            Self::for_tenant(tenant)
+        } else {
+            Self::Session {
+                tenant_id: tenant.into(),
+                workspace_id: "default".into(),
+                session_id: session_id.into(),
+                agent_id: None,
+            }
+        }
+    }
+
     pub fn tenant_id(&self) -> Option<&str> {
         match self {
             Self::Global => None,

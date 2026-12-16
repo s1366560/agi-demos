@@ -52,11 +52,41 @@ interface SlotBucket {
  * - React error-boundary abdication so a crashing plugin entry drops cleanly without
  *   bringing down the workbench shell.
  */
+export interface SlotRenderErrorSummary {
+  slot: string;
+  entry_id: string;
+  plugin_id: string;
+  rev: string | null;
+  session_id: string | null;
+  error_name: string;
+  message: string;
+  timestamp_ms: number;
+}
+
+export interface SlotInspectSnapshot {
+  session_id: string | null;
+  slots: Array<{
+    name: string;
+    mode: string;
+    entries: Array<{
+      id: string;
+      plugin_id: string;
+      rev: string | null;
+      scope: string;
+      order: number;
+      match_key: string | null;
+    }>;
+  }>;
+  errors: SlotRenderErrorSummary[];
+}
+
 export class SlotRegistry {
   private readonly buckets = new Map<string, SlotBucket>();
   private readonly globalListeners = new Set<() => void>();
   private readonly slotListeners = new Map<string, Set<() => void>>();
   private readonly slotVersions = new Map<string, number>();
+  private readonly lastErrors = new Map<string, SlotRenderErrorSummary>();
+  private readonly errorListeners = new Set<(err: SlotRenderErrorSummary) => void>();
   private version = 0;
 
   private readonly children = new Map<string, Set<Dispose>>();
@@ -109,6 +139,7 @@ export class SlotRegistry {
       ...bucket.entries.filter((e) => e.id !== contribution.id),
       cast,
     ].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+    this.lastErrors.delete(`${name}:${contribution.id}`);
     this.notifySlot(name);
 
     return () => {
@@ -117,10 +148,50 @@ export class SlotRegistry {
       const before = current.entries.length;
       current.entries = current.entries.filter((e) => e !== cast);
       if (current.entries.length !== before) {
+        this.lastErrors.delete(`${name}:${contribution.id}`);
         if (!current.entries.length) this.releaseChildren(name);
         this.notifySlot(name);
       }
     };
+  }
+
+  recordRenderError(summary: SlotRenderErrorSummary): void {
+    this.lastErrors.set(`${summary.slot}:${summary.entry_id}`, summary);
+    for (const listener of this.errorListeners) {
+      try {
+        listener(summary);
+      } catch {
+        // Isolate error listener failures
+      }
+    }
+  }
+
+  onRenderError(listener: (err: SlotRenderErrorSummary) => void): Dispose {
+    this.errorListeners.add(listener);
+    return () => {
+      this.errorListeners.delete(listener);
+    };
+  }
+
+  inspectSnapshot(sessionId: string | null): SlotInspectSnapshot {
+    const slots = Array.from(this.buckets.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, bucket]) => ({
+        name,
+        mode: bucket.mode,
+        entries: bucket.entries.map((e) => ({
+          id: e.id,
+          plugin_id: e.pluginId ?? 'host',
+          rev: e.rev ?? null,
+          scope: e.scope ?? 'root',
+          order: e.order ?? 100,
+          match_key: e.matchKey ?? null,
+        })),
+      }));
+    const errors = Array.from(this.lastErrors.values()).sort(
+      (a, b) => b.timestamp_ms - a.timestamp_ms,
+    );
+    return { session_id: sessionId, slots, errors };
   }
 
   getBucket(name: string): SlotBucket | undefined {
@@ -219,7 +290,7 @@ function RetryView({reset}: {reset:()=>void}) {
 
 interface SlotBoundaryProps {
   entryId: string;
-  onAbdicate: (entryId: string) => void;
+  onAbdicate: (entryId: string, error?: Error) => void;
   fallback?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -235,8 +306,8 @@ export class SlotEntryBoundary extends React.Component<SlotBoundaryProps, SlotBo
     return { crashed: true };
   }
 
-  componentDidCatch(_error: Error): void {
-    this.props.onAbdicate(this.props.entryId);
+  componentDidCatch(error: Error): void {
+    this.props.onAbdicate(this.props.entryId, error);
   }
 
   render(): React.ReactNode {
@@ -286,6 +357,24 @@ function IsolatedSlotEntry({ entry, name, inline, sessionId, onAbdicate, ...args
     for (const release of owned) release();
     owned.clear();
   }, [owned]);
+  const handleAbdicate = useCallback(
+    (entryId: string, error?: Error) => {
+      if (error) {
+        registry.recordRenderError({
+          slot: name,
+          entry_id: entry.id,
+          plugin_id: entry.pluginId ?? 'host',
+          rev: entry.rev ?? null,
+          session_id: sessionId,
+          error_name: error.name || 'Error',
+          message: error.message || String(error),
+          timestamp_ms: Date.now(),
+        });
+      }
+      onAbdicate(entryId);
+    },
+    [entry.id, entry.pluginId, entry.rev, name, onAbdicate, registry, sessionId],
+  );
   const context = useMemo<SlotContext>(() => ({
     scope: entry.scope ?? 'root',
     sessionId,
@@ -298,7 +387,7 @@ function IsolatedSlotEntry({ entry, name, inline, sessionId, onAbdicate, ...args
   }), [name, sessionId, registry, entry.scope, owned]);
   const Wrapper = inline ? 'span' : 'div';
   return (
-    <SlotEntryBoundary entryId={identity(entry)} onAbdicate={onAbdicate}>
+    <SlotEntryBoundary entryId={identity(entry)} onAbdicate={handleAbdicate}>
       <Suspense fallback={args.children ?? null}>
         <Wrapper data-slot={name} data-plugin={entry.pluginId ?? 'host'} style={{ display: 'contents' }}>
           <SlotRenderInvoker {...args} entry={entry} context={context} />
