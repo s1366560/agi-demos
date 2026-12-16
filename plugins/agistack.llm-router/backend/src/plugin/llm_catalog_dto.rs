@@ -13,7 +13,9 @@ use agistack_llm_router_contracts::{
 };
 use agistack_plugin_sdk::native::ScopedHostApi;
 
-use crate::plugin::llm_secrets::{list_configured_providers_via_host, EndpointKey};
+use crate::plugin::llm_secrets::{
+    list_configured_providers_via_host, list_vault_providers, EndpointKey,
+};
 
 pub const ACTIVE_BINDING_STORAGE_KEY: &str = "active_binding";
 
@@ -258,6 +260,11 @@ pub async fn build_status_dto_via_host(
         supports_tools: catalog_model.map(|m| m.tool_call).unwrap_or(intel),
         supports_reasoning: catalog_model.map(|m| m.reasoning).unwrap_or(false),
         configured_providers,
+        vault_providers: if can_configure {
+            Some(list_vault_providers(host, &catalog).await)
+        } else {
+            None
+        },
         catalog_source: sync.source,
         catalog_synced_at_ms: sync.synced_at_ms,
     }

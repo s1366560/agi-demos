@@ -172,6 +172,47 @@ async fn configure_reuses_credentials_only_at_their_saved_endpoint() {
                 assert_eq!(status, 200);
                 assert_eq!(anonymous["key_source"], "none");
             }
+            // A saved gateway key must remain removable even when its endpoint
+            // is not active. It does not configure a provider's default URL.
+            assert_eq!(configure("local", "", "").await.0, 200);
+            let (_, inactive) =
+                call_plugin_route(&kernel, "GET", "/status", BTreeMap::new(), None).await;
+            let saved = inactive["vault_providers"].as_array().unwrap();
+            for id in [provider, "openai_compatible", "openai_responses"] {
+                assert!(saved.iter().any(|p| p == id));
+            }
+            assert!(!inactive.to_string().contains(first));
+            assert!(!inactive.to_string().contains("endpoint-key"));
+            assert!(!inactive["configured_providers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("openai_compatible")));
+            let mut member = PrincipalContext::system();
+            member.auth_method = "jwt".into();
+            member.role = "member".into();
+            member.permissions.clear();
+            let (_, restricted) =
+                as_user(&kernel, "GET", "/status", BTreeMap::new(), None, member).await;
+            assert_eq!(restricted["can_configure"], false);
+            assert!(restricted.get("vault_providers").is_none());
+            assert_eq!(
+                call_plugin_route(
+                    &kernel,
+                    "DELETE",
+                    "/providers/openai_compatible/key",
+                    BTreeMap::new(),
+                    None
+                )
+                .await
+                .0,
+                200
+            );
+            let (_, after) =
+                call_plugin_route(&kernel, "GET", "/status", BTreeMap::new(), None).await;
+            assert!(!after["vault_providers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("openai_compatible")));
         }
         kernel.dispose().await;
     }

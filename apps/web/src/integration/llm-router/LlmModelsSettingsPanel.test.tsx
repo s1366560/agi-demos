@@ -577,6 +577,51 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
     await waitFor(() => expect(remove).toHaveBeenCalledOnce());
   });
 
+  it.each(['anthropic', 'openai_compatible'])(
+    'can remove a custom key for inactive %s without treating it as a default endpoint key', async id => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      const remove = vi.fn();
+      const sdk = createMockSdk(async (path, init) => {
+        if (path === '/status') return {
+          can_configure:true, configured_providers:[], vault_providers:remove.mock.calls.length ? [] : [id],
+        };
+        if (path === '/catalog') return {...sampleCatalog, llm_intelligence:true, active_provider:'openrouter'};
+        if (path === '/catalog/providers/anthropic') return anthropicDetail;
+        if (path === '/providers/' + id + '/key' && init?.method === 'DELETE') {
+          remove();
+          return {removed:true};
+        }
+        throw new Error('Unexpected route ' + path);
+      });
+      render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} onSave={vi.fn()} onRefreshAssembly={vi.fn()}/>);
+      const row = await screen.findByTestId('llm-provider-item-' + id);
+      expect(row).toHaveTextContent(id === 'anthropic' ? 'Anthropic' : 'Custom OpenAI-Compatible Gateway');
+      fireEvent.click(row);
+      expect(screen.getByTestId('llm-api-key-input')).not.toHaveAttribute('placeholder', 'Saved in Vault');
+      expect(screen.getByTestId('llm-save-use-btn')).toBeDisabled();
+      fireEvent.click(screen.getByTestId('llm-remove-key-btn'));
+      await waitFor(() => expect(row).not.toBeInTheDocument());
+      expect(remove).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not offer to delete an environment-only key for the active compatible gateway', async () => {
+    const sdk = createMockSdk(async path => {
+      if (path === '/status') return {
+        can_configure:true, configured_providers:['openai_compatible'], vault_providers:[],
+      };
+      if (path === '/catalog') return {
+        ...sampleCatalog, llm_intelligence:true, active_provider:'openai_compatible',
+        active_model:'active', active_base_url:'https://gateway.example.org/v1',
+      };
+      throw new Error('Unexpected route ' + path);
+    });
+    render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} onSave={vi.fn()} onRefreshAssembly={vi.fn()}/>);
+    fireEvent.click(await screen.findByTestId('llm-provider-item-openai_compatible'));
+    expect(screen.getByTestId('llm-api-key-input')).toHaveAttribute('placeholder', 'Configured for this endpoint');
+    expect(screen.queryByTestId('llm-remove-key-btn')).toBeNull();
+  });
+
   it('does not offer a stale model after a successful write and failed refresh, or replay the write', async () => {
     let reads = 0;
     let writes = 0;

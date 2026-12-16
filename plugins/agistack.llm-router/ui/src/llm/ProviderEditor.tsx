@@ -37,6 +37,7 @@ interface Props {
   sdk: PluginUiSdk;
   draft: Draft;
   configured: boolean;
+  hasVaultKey?: boolean;
   busy: boolean;
   update: (draft: Draft) => void;
   choose: (id: string) => void;
@@ -47,7 +48,7 @@ interface Props {
   revokeRead: () => void;
 }
 
-export function ProviderEditor({catalog, sdk, draft, configured, busy, update, choose, remove, save, network, revoke, revokeRead}: Props) {
+export function ProviderEditor({catalog, sdk, draft, configured, hasVaultKey, busy, update, choose, remove, save, network, revoke, revokeRead}: Props) {
   const { t } = useI18n();
   const list = useId();
   const key = useId();
@@ -61,9 +62,10 @@ export function ProviderEditor({catalog, sdk, draft, configured, busy, update, c
   const gateway = id === 'openai_compatible';
   const local = id === 'ollama';
   const custom = gateway || local;
-  // Compatible gateways may have an active vault entry without a catalog row.
-  const savedKey = provider?.key_source === 'vault' ||
-    (gateway && !provider && configured && catalog.active_provider === id && !!catalog.active_base_url);
+  // A gateway without a catalog row may be using an environment key while a
+  // different address for the same provider still has a credential in the vault.
+  const configuredGateway = gateway && !provider && configured && catalog.active_provider === id && !!catalog.active_base_url;
+  const canRemove = hasVaultKey ?? (provider?.key_source === 'vault' || configuredGateway);
   const requiredUrl = gateway || !!provider?.needs_base_url || !custom && !provider?.supported;
   const endpoint = (url: string) => (url.trim() || provider?.api || '').replace(/\/+$/, '');
   const address = endpoint(draft.url);
@@ -150,7 +152,8 @@ export function ProviderEditor({catalog, sdk, draft, configured, busy, update, c
       <div className="llm-key-input-row">
         <input id={key} type={reveal ? 'text' : 'password'} autoComplete="off" spellCheck={false}
           value={draft.key} disabled={busy} className="text-input" data-testid="llm-api-key-input"
-          placeholder={sameAddress && savedKey ? t('models.apiKeySavedBadge') :
+          placeholder={sameAddress && provider?.key_source === 'vault' ? t('models.apiKeySavedBadge') :
+            sameAddress && configuredGateway ? t('models.apiKeyConfiguredBadge') :
             sameAddress && provider?.key_source === 'env' ? t('models.apiKeyEnvBadge', {env:provider.env_var_matched ?? ''}) :
               needsKey ? t('models.apiKeyLabel') : t('models.optional')}
           onChange={e => edit({key:e.target.value, keyEndpoint:address})} />
@@ -177,7 +180,7 @@ export function ProviderEditor({catalog, sdk, draft, configured, busy, update, c
       <div className="llm-key-actions">
         <button type="button" className="btn ghost sm" data-testid="llm-network-open" onClick={network}>
           <ShieldCheck size={13}/>{t('models.tab.network')}</button>
-        {savedKey && <button type="button" disabled={busy || testing} className="btn ghost sm"
+        {canRemove && <button type="button" disabled={busy || testing} className="btn ghost sm"
           data-testid="llm-remove-key-btn" onClick={remove}><Trash2 size={13}/>{t('models.removeKey')}</button>}
       </div>
     </details>

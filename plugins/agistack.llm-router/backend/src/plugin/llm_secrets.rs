@@ -122,8 +122,38 @@ pub(super) struct EndpointKey {
     custom: Option<String>,
 }
 
-pub(super) fn custom_secret_key(provider: &str) -> String {
+fn custom_secret_key(provider: &str) -> String {
     format!("{}.endpoint", provider_secret_key(provider))
+}
+
+/// Only report slots that DELETE for this provider actually removes. For
+/// example, Responses can borrow OpenAI's key, but cannot delete that key.
+pub(super) fn provider_secret_slots(canonical: &str) -> impl Iterator<Item = String> {
+    [provider_secret_key(canonical), custom_secret_key(canonical)]
+        .into_iter()
+        .chain((canonical == "google").then(|| "provider.gemini.api_key".to_owned()))
+}
+
+pub(super) async fn list_vault_providers(
+    host: &dyn ProviderKeys,
+    catalog: &ModelsDevCatalog,
+) -> Vec<String> {
+    let mut ids = ordered_catalog_provider_ids(catalog);
+    for extra in ["openai_compatible", "openai_responses"] {
+        if !catalog.providers.contains_key(extra) {
+            ids.push(extra.to_owned());
+        }
+    }
+    let mut saved = Vec::new();
+    for id in ids {
+        for slot in provider_secret_slots(&id) {
+            if host.provider_key(&slot).await.is_some() {
+                saved.push(id);
+                break;
+            }
+        }
+    }
+    saved
 }
 
 impl EndpointKey {

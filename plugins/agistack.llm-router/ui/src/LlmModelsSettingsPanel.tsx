@@ -192,10 +192,14 @@ export function LlmModelsSettingsPanel(props:PluginSettingsViewProps) {
     }
   }
 
-  const configured = catalog?.providers.filter(p => p.active || p.configured && (p.needs_api_key || p.key_source !== 'none')) ?? [];
+  // Custom credentials remain manageable after switching away from their endpoint.
+  // The server separately reports which providers are currently usable.
+  const vault = canConfigure && status?.vault_providers ? new Set(status.vault_providers) : undefined;
+  const configured = catalog?.providers.filter(p => p.active || vault?.has(p.id) ||
+    p.configured && (p.needs_api_key || p.key_source !== 'none')) ?? [];
   const rows = configured.map(p => ({id:p.id,name:p.name,logo:p.logo_url,active:p.active}));
   if (catalog) {
-    for (const id of new Set([...(status?.configured_providers ?? []),catalog.active_provider])) {
+    for (const id of new Set([...(status?.configured_providers ?? []), ...(vault ?? []), catalog.active_provider])) {
       if (!id || id === 'auto' || id === 'local' || rows.some(p => p.id === id)) continue;
       const name = id === 'ollama' ? t('models.ollamaTitle') : id === 'openai_compatible' ? t('models.customGatewayTitle') : id;
       rows.push({id,name,logo:'',active:id === catalog.active_provider});
@@ -250,6 +254,7 @@ export function LlmModelsSettingsPanel(props:PluginSettingsViewProps) {
         {!canConfigure && <span className="llm-field-hint">{t('models.write.denied')}</span>}
         {draft && canConfigure && <ProviderEditor key={draft.id} sdk={sdk} draft={draft} catalog={catalog} revokeRead={revokeRead}
           configured={status?.configured_providers?.includes(draft.id) === true}
+          hasVaultKey={vault?.has(draft.id)}
           busy={blocked} choose={choose} update={next => {update(next);setNotice(undefined);}} revoke={revoke}
           save={payload => void write('configure',payload)} remove={() => void write('remove')}
           network={() => changeTab('network',draft.id)}/>}

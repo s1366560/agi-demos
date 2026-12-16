@@ -17,8 +17,8 @@ use serde_json::json;
 use crate::plugin::llm_catalog_dto::{LlmRouteDeps, ACTIVE_BINDING_STORAGE_KEY};
 use crate::plugin::llm_catalog_routes::require_cloud_superadmin;
 use crate::plugin::llm_secrets::{
-    build_model_from_settings_via_host, custom_secret_key, provider_secret_key,
-    resolve_provider_api_key_via_host, EndpointKey, HostModelBuildContext, LLM_SECRET_TENANT,
+    build_model_from_settings_via_host, provider_secret_slots, resolve_provider_api_key_via_host,
+    EndpointKey, HostModelBuildContext, LLM_SECRET_TENANT,
 };
 use agistack_llm_router_contracts::BoundModelHandle;
 
@@ -270,24 +270,10 @@ pub fn register_llm_config_routes(
                         return PluginHttpResponse::error(400, "missing provider_id path param");
                     };
                     let canonical = ModelsDevCatalog::canonical_provider_id(raw_id);
-                    for slot in [
-                        provider_secret_key(&canonical),
-                        custom_secret_key(&canonical),
-                    ] {
+                    for slot in provider_secret_slots(&canonical) {
                         if let Err(err) = h.secret_delete(LLM_SECRET_TENANT, &slot).await {
                             return map_runtime_error(
                                 "failed to remove provider API key from vault",
-                                err,
-                            );
-                        }
-                    }
-                    if canonical == "google" {
-                        if let Err(err) = h
-                            .secret_delete(LLM_SECRET_TENANT, "provider.gemini.api_key")
-                            .await
-                        {
-                            return map_runtime_error(
-                                "failed to remove legacy gemini API key from vault",
                                 err,
                             );
                         }
