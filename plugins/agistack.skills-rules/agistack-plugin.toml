@@ -1,10 +1,10 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.skills-rules"
 name = "Skills & Project Rules"
 version = "0.2.0"
 description = "Progressive-disclosure SKILL.md catalog and workspace project rules (AGENTS.md / .agistack/rules)."
 category = "knowledge"
-keywords = []
+keywords = ["skills", "rules", "agents-md", "knowledge"]
 listed_by_default = true
 provides = [
     "capability:skills",
@@ -15,10 +15,12 @@ provides = [
 projections = []
 
 [compatibility]
+host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []
 mcp_servers = []
@@ -42,8 +44,11 @@ required = [
     "event:subscribe:workspace.switched",
     "event:subscribe:workspace.reload",
     "event:request:agent.command.authorize",
-    "route:register:/skills*",
-    "route:register:/rules*",
+    "event:request:host.fs.catalog",
+    "storage:kv:self",
+    "route:register:/skills",
+    "route:register:/skills/{name}",
+    "route:register:/rules",
     "route:register:/reload",
     "event:request:workspace.snapshot",
     "event:subscribe:host.plugin.activated",

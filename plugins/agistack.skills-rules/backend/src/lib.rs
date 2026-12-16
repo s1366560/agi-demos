@@ -9,9 +9,16 @@ mod plugin;
 #[cfg(feature = "in-host")]
 pub use plugin::*;
 
+#[cfg(feature = "in-host")]
 mod project_rules;
+#[cfg(feature = "in-host")]
 mod skills;
+#[cfg(feature = "in-host")]
 pub use project_rules::{ProjectRuleEntry, ProjectRulesCatalog};
+#[cfg(feature = "in-host")]
 pub use skills::{
     SkillCatalog, SkillSummary, SkillTools, LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL,
 };
+
+#[cfg(all(target_arch = "wasm32", not(feature = "in-host")))]
+mod guest;

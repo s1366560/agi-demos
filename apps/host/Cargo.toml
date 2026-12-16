@@ -19,8 +19,6 @@ agistack-llm-router = { path = "../../plugins/agistack.llm-router/backend", feat
 agistack-agent-runtime = { path = "../../plugins/agistack.agent-runtime/backend", features = ["in-host"] }
 agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"] }
 agistack-memory-graph-contracts = { path = "../../plugins/agistack.memory-graph/contracts" }
-agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", features = ["in-host"] }
-agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", features = ["in-host"] }
 agistack-workspace-policy = { path = "../../crates/workspace-policy" }
 agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/contracts" }
 agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend", features = ["in-host"] }
@@ -77,7 +75,9 @@ agistack-observability = { path = "../../plugins/agistack.observability/backend"
 agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", features = ["in-host"] }
 agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", features = ["in-host"] }
 agistack-ptc-wasm-plugin = { path = "../../plugins/agistack.ptc-wasm/backend", features = ["in-host"] }
+agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", features = ["in-host"] }
 agistack-subagent-team-plugin = { path = "../../plugins/agistack.subagent-team/backend", features = ["in-host"] }
+agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", features = ["in-host"] }
 agistack-mcp = { path = "../../crates/mcp" }
 agistack-bot-bridge = { path = "../../crates/bot-bridge" }
 agistack-llm-router-contracts = { path = "../../plugins/agistack.llm-router/contracts", features = ["in-host"] }

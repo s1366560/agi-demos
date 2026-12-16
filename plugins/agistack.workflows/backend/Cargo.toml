@@ -5,27 +5,36 @@ edition = "2021"
 rust-version = "1.85"
 license = "MIT"
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [features]
 default = ["in-host"]
 in-host = [
+    "dep:agistack-core",
+    "dep:chrono",
+    "dep:futures",
+    "dep:uuid",
+    "agistack-workflows-contracts/services",
+    "agistack-agent-runtime-contracts/in-host",
     "agistack-dev-workspace-contracts/in-host",
     "agistack-plugin-sdk/in-host",
-    "dep:agistack-agent-runtime-contracts",
     "dep:agistack-dev-workspace-contracts",
 ]
 
 [dependencies]
-agistack-agent-runtime-contracts = { version = "0.2.0", path = "../../agistack.agent-runtime/contracts", optional = true }
-agistack-core = { version = "0.2.0", path = "../../../crates/core" }
+agistack-agent-runtime-contracts = { version = "0.2.0", path = "../../agistack.agent-runtime/contracts" }
+agistack-core = { version = "0.2.0", path = "../../../crates/core", optional = true }
 agistack-dev-workspace-contracts = { version = "0.2.0", path = "../../agistack.dev-workspace/contracts", optional = true }
 agistack-plugin-sdk = { version = "0.2.0", path = "../../../crates/plugin-sdk" }
-agistack-workflows-contracts = { version = "0.2.0", path = "../contracts", features = ["services"] }
+agistack-workflows-contracts = { version = "0.2.0", path = "../contracts" }
 async-trait = { version = "0.1" }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-futures = { version = "0.3" }
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
+futures = { version = "0.3", optional = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 serde_yaml = { version = "0.9" }
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }

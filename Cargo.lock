@@ -1203,6 +1203,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "futures",
+ "serde",
  "serde_json",
  "serde_yaml",
  "tokio",

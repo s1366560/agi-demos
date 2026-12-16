@@ -138,7 +138,7 @@ jobs:
             publish_release "$tag" "$pkg_file" "$pkg_ver"
           done
 
-          for pkg_id in agistack.browser agistack.cua agistack.deliverables agistack.lsp agistack.memory-graph agistack.observability agistack.orchestration agistack.plan-todo agistack.plugin-tools agistack.ptc-wasm agistack.subagent-team; do
+          for pkg_id in agistack.browser agistack.cua agistack.deliverables agistack.lsp agistack.memory-graph agistack.observability agistack.orchestration agistack.plan-todo agistack.plugin-tools agistack.ptc-wasm agistack.skills-rules agistack.subagent-team agistack.workflows; do
             dir="plugins/$pkg_id"
             pkg_ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$dir/agistack-plugin.toml" | head -n 1)"
             tag="${pkg_id}@${pkg_ver}"

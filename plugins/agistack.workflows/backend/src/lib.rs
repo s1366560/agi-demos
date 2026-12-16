@@ -9,9 +9,15 @@ mod plugin;
 #[cfg(feature = "in-host")]
 pub use plugin::*;
 
+#[cfg(feature = "in-host")]
 mod service;
+#[cfg(feature = "in-host")]
 pub use agistack_workflows_contracts::{
     WorkflowDefinition, WorkflowExecutorPort, WorkflowRunResult, WorkflowStep, WorkflowStepOutcome,
     WorkflowStore,
 };
+#[cfg(feature = "in-host")]
 pub use service::WorkflowService;
+
+#[cfg(all(target_arch = "wasm32", not(feature = "in-host")))]
+mod guest;

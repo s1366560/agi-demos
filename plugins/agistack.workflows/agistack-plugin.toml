@@ -1,19 +1,21 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.workflows"
 name = "Declarative Workflows"
 version = "0.2.0"
 description = "Discover, register, and run multi-step YAML workflows over the Host Event Bus."
 category = "automation"
-keywords = []
+keywords = ["workflows", "yaml", "automation", "pipeline"]
 listed_by_default = true
 provides = ["capability:workflows"]
 projections = []
 
 [compatibility]
+host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []
 mcp_servers = []
@@ -41,7 +43,10 @@ required = [
     "event:request:agent.command.authorize",
     "event:request:agent.command.send_message",
     "event:request:tools.invoke.run_code",
-    "route:register:/workflows*",
+    "event:request:host.fs.catalog",
+    "storage:kv:self",
+    "route:register:/workflows",
+    "route:register:/workflows/{id}/run",
     "event:request:workspace.snapshot",
     "event:subscribe:host.plugin.activated",
     "event:subscribe:host.plugin.deactivated",

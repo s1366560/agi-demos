@@ -29,7 +29,7 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
         let assembly = manager.ui_assembly().await;
         observations[profile.as_str()] = json!({
             "ptc_seam":events.has_handler("host.ptc.eval"),
-            "skills":events.has_handler("skills.mount_dir"),
+            "fs_catalog_seam":events.has_handler("host.fs.catalog"),
             "workspace":events.has_handler("workspace.snapshot"),
             "delegation":events.has_handler("bot.agent.v1"),
             "bot_view":assembly.views.iter().any(|v| v.full_view_id == "agistack.bot:workspace"),
@@ -37,24 +37,24 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
         // ACP shares the headless YAML, but not its persisted override.
         if profile == HostProfile::Headless {
             manager
-                .toggle_plugin("agistack.skills-rules", false, false)
+                .toggle_plugin("agistack.tools-workspace", false, false)
                 .await
                 .unwrap();
-            assert!(!events.has_handler("skills.mount_dir"));
+            assert!(!events.has_handler("tools.bot.root"));
         }
         kernel.dispose().await;
     }
     assert_eq!(
         observations,
         json!({
-            "cloud":{"ptc_seam":true,"skills":true,"workspace":false,"delegation":true,"bot_view":true},
-            "desktop":{"ptc_seam":true,"skills":true,"workspace":true,"delegation":true,"bot_view":true},
-            "headless":{"ptc_seam":true,"skills":true,"workspace":false,"delegation":false,"bot_view":false},
-            "acp":{"ptc_seam":true,"skills":true,"workspace":false,"delegation":false,"bot_view":false},
+            "cloud":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"delegation":true,"bot_view":true},
+            "desktop":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":true,"delegation":true,"bot_view":true},
+            "headless":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"delegation":false,"bot_view":false},
+            "acp":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"delegation":false,"bot_view":false},
         })
     );
     let reopened = boot_packaged_profile(HostProfile::Headless, &root).await;
-    assert!(!reopened.kernel().events().has_handler("skills.mount_dir"));
+    assert!(!reopened.kernel().events().has_handler("tools.bot.root"));
     reopened.kernel().dispose().await;
 }
 

@@ -14,6 +14,7 @@ mod bot_ports;
 pub mod deliverables;
 pub mod dev_workspace;
 mod dev_workspace_registry;
+mod fs_catalog_seam;
 #[cfg(test)]
 mod llm_catalog_routes_tests;
 mod memory_seam;
@@ -25,7 +26,9 @@ pub mod orchestration;
 pub mod plan_todo;
 mod provider_migration;
 mod ptc_seam;
+#[cfg(test)]
 pub mod skills_workflows;
+#[cfg(test)]
 pub mod workflows;
 mod workspace_sync;
 #[cfg(test)]
@@ -50,8 +53,6 @@ use crate::storage_wiring::TenantMemoryResolver;
 
 use self::agent_runtime::AgentRuntimeFactory;
 use self::dev_workspace::DevWorkspaceFactory;
-use self::skills_workflows::SkillsRulesFactory;
-use self::workflows::WorkflowsFactory;
 use agistack_llm_router::LlmRouterFactory;
 use agistack_mcp_plugin::McpClientFactory;
 use agistack_tools_workspace::WorkspaceToolsFactory;
@@ -92,11 +93,15 @@ pub struct PackagedPluginsInput {
 /// into `PluginManager`. Portable `wasm_module` and `mcp` plugins
 /// (`agistack.observability`, `agistack.plugin-tools`, `agistack.subagent-team`,
 /// `agistack.deliverables`, `agistack.plan-todo`, `agistack.ptc-wasm`,
-/// `agistack.memory-graph`, `agistack.orchestration`, `agistack.browser`,
-/// `agistack.cua`, `agistack.lsp`) are distributed and installed independently
-/// via the Plugin Market (`.agipkg`).
+/// `agistack.memory-graph`, `agistack.orchestration`, `agistack.skills-rules`,
+/// `agistack.workflows`, `agistack.browser`, `agistack.cua`, `agistack.lsp`)
+/// are distributed and installed independently via the Plugin Market (`.agipkg`).
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
-    let _ = (&input.runtime_profile, &input.schedule_persistence);
+    let _ = (
+        &input.runtime_profile,
+        &input.state_persistence,
+        &input.schedule_persistence,
+    );
     ptc_seam::register_host_ptc_seam(manager, input.ptc_runtime);
     memory_seam::register_host_memory_seam(
         manager,
@@ -106,6 +111,7 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         input.vectors,
         input.embedder,
     );
+    fs_catalog_seam::register_host_fs_catalog_seam(manager, input.workspace_root.clone());
 
     let (plugin, legacy, current) = bot::LEGACY_GRANT;
     manager.rename_legacy_grant(plugin, legacy, current);
@@ -134,11 +140,6 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         Arc::new(AgentRuntimeFactory::new(
             input.harness,
             input.default_permission_preset,
-        )),
-        Arc::new(SkillsRulesFactory::new(input.workspace_root.clone())),
-        Arc::new(WorkflowsFactory::new(
-            input.workspace_root.clone(),
-            Some(input.state_persistence),
         )),
         Arc::new(DevWorkspaceFactory::new(input.workspace_root.clone())),
         Arc::new(McpClientFactory::new(
