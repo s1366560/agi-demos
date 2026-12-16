@@ -125,12 +125,20 @@ export function applyHitlResolutionToTools(
   }
 }
 
+export interface CreateTimelineBuilderOptions {
+  startIdx?: number;
+  endIdx?: number;
+  seedCommittedMessageIds?: Iterable<string>;
+  cardByCallId?: Map<string, ToolCardDto>;
+}
+
 export function createTimelineBuilderState(
   events: readonly SessionEventDto[],
   snapshot?: SessionSnapshotDto,
+  options?: CreateTimelineBuilderOptions,
 ): TimelineBuilderState {
-  const cardByCallId = new Map<string, ToolCardDto>();
-  if (snapshot) {
+  const cardByCallId = options?.cardByCallId ?? new Map<string, ToolCardDto>();
+  if (!options?.cardByCallId && snapshot) {
     for (const card of snapshot.tool_cards) {
       cardByCallId.set(card.call_id, card);
     }
@@ -139,8 +147,10 @@ export function createTimelineBuilderState(
   // Track committed user_message ids & texts so LoopDriver's audit `inbox_spliced`
   // events (both pre-turn `next_turn` and mid-turn `next_step`) never duplicate durable messages.
   const userMessageTextsBySeq = new Map<number, string>();
-  const committedMessageIds = new Set<string>();
-  for (let i = 0; i < events.length; i += 1) {
+  const committedMessageIds = new Set<string>(options?.seedCommittedMessageIds);
+  const startIdx = Math.max(0, options?.startIdx ?? 0);
+  const endIdx = Math.min(events.length, options?.endIdx ?? events.length);
+  for (let i = startIdx; i < endIdx; i += 1) {
     const ev = events[i];
     if (ev.event_type === 'user_message') {
       const data = unwrapPayloadData(ev);
@@ -515,9 +525,10 @@ export function finalizeTimelineTurns(
   streaming: ActiveStreamState | undefined,
   snapshot: SessionSnapshotDto | undefined,
   hasOptimisticResolving: boolean,
+  startTurnIdx = 0,
 ): void {
   const { turns } = state;
-  for (let i = 0; i < turns.length; i += 1) {
+  for (let i = Math.max(0, startTurnIdx); i < turns.length; i += 1) {
     const turn = turns[i];
     const isLastTurn = i === turns.length - 1;
     const isPendingOnly =

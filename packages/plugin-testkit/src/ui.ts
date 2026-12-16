@@ -4,6 +4,7 @@ import type { PluginScope, PluginUiSdk } from '@agistack/plugin-ui-sdk';
 export function createTestUiSdk(pluginId: string, options: {
   scope?: Partial<PluginScope>;
   fetch?: (path: string, init?: RequestInit) => Promise<unknown>;
+  fetchWithHeaders?: (path: string, init?: RequestInit) => Promise<{ data: unknown; headers: Headers }>;
   commands?: PluginUiSdk['commands'];
   ui?: Partial<PluginUiSdk['ui']>;
 } = {}) {
@@ -24,6 +25,15 @@ export function createTestUiSdk(pluginId: string, options: {
       url: unavailable,
       fetch: async <T>(path: string, init?: RequestInit) =>
         options.fetch ? await options.fetch(path, init) as T : unavailable(),
+      fetchWithHeaders: async <T>(path: string, init?: RequestInit) => {
+        if (options.fetchWithHeaders) {
+          return (await options.fetchWithHeaders(path, init)) as { data: T; headers: Headers };
+        }
+        if (options.fetch) {
+          return { data: (await options.fetch(path, init)) as T, headers: new Headers() };
+        }
+        return unavailable();
+      },
       stream: unavailable,
     },
     commands: options.commands ?? { available: () => false, execute: unavailable },

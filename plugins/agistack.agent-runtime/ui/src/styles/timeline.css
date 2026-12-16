@@ -447,3 +447,29 @@
 .disclosure-indent-body {
   padding: 4px 0 6px 22px;
 }
+
+.timeline-history-loader {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 12px;
+}
+
+.timeline-load-older-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.timeline-history-spinner {
+  animation: agistack-spin 1s linear infinite;
+}
+
+@keyframes agistack-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}

@@ -1,4 +1,3 @@
-import '@testing-library/jest-dom/vitest';
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
@@ -11,18 +10,27 @@ function ScrollHarness({
   turnCount,
   contentSignal,
   isStreaming,
+  oldestEventSeq = null,
 }: {
   mounted: boolean;
   sessionId: string;
   turnCount: number;
   contentSignal: number;
   isStreaming: boolean;
+  oldestEventSeq?: number | null;
 }): React.JSX.Element {
-  const { scrollContainerRef, isFollowing, showScrollBottom, scrollToBottom } = useChatScroll({
+  const {
+    scrollContainerRef,
+    isFollowing,
+    showScrollBottom,
+    scrollToBottom,
+    preparePrependAnchor,
+  } = useChatScroll({
     sessionId,
     turnCount,
     contentSignal,
     isStreaming,
+    oldestEventSeq,
   });
 
   if (!mounted) {
@@ -31,6 +39,9 @@ function ScrollHarness({
 
   return (
     <div>
+      <button type="button" data-testid="prepare-prepend-btn" onClick={preparePrependAnchor}>
+        Prepare prepend
+      </button>
       <div
         ref={scrollContainerRef}
         data-testid="scroll-pane"
@@ -162,5 +173,60 @@ describe('useChatScroll', () => {
     const paneAReturn = screen.getByTestId('scroll-pane');
     expect(paneAReturn.scrollTop).toBe(320);
     expect(paneAReturn).toHaveAttribute('data-following', 'false');
+  });
+
+  it('preserves viewport scroll anchor when older paginated events prepend above the fold', () => {
+    const { rerender } = render(
+      <ScrollHarness
+        mounted={true}
+        sessionId="sess-prepend"
+        turnCount={5}
+        contentSignal={200_000_000}
+        isStreaming={false}
+        oldestEventSeq={200}
+      />,
+    );
+
+    const pane = screen.getByTestId('scroll-pane');
+    Object.defineProperty(pane, 'scrollHeight', { value: 1200, configurable: true });
+    Object.defineProperty(pane, 'clientHeight', { value: 500, configurable: true });
+    fireEvent.wheel(pane, { deltaY: -120 });
+    pane.scrollTop = 90;
+    fireEvent.scroll(pane);
+
+    // Explicitly prepare anchor (as TimelineHistoryLoader click does)
+    fireEvent.click(screen.getByTestId('prepare-prepend-btn'));
+    expect(pane).toHaveAttribute('data-following', 'false');
+
+    // Simulate prepended turns adding 750px above viewport
+    Object.defineProperty(pane, 'scrollHeight', { value: 1950, configurable: true });
+    rerender(
+      <ScrollHarness
+        mounted={true}
+        sessionId="sess-prepend"
+        turnCount={10}
+        contentSignal={200_000_000}
+        isStreaming={false}
+        oldestEventSeq={100}
+      />,
+    );
+
+    expect(pane.scrollTop).toBe(90 + 750);
+    expect(pane).toHaveAttribute('data-following', 'false');
+
+    // Second prepend without calling preparePrependAnchor directly also preserves anchor
+    Object.defineProperty(pane, 'scrollHeight', { value: 2450, configurable: true });
+    rerender(
+      <ScrollHarness
+        mounted={true}
+        sessionId="sess-prepend"
+        turnCount={14}
+        contentSignal={200_000_000}
+        isStreaming={false}
+        oldestEventSeq={0}
+      />,
+    );
+    expect(pane.scrollTop).toBe(90 + 750 + 500);
+    expect(pane).toHaveAttribute('data-following', 'false');
   });
 });

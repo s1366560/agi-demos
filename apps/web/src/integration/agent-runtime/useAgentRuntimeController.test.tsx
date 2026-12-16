@@ -78,6 +78,11 @@ function makeSdkAndHost() {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return (await res.json()) as T;
       },
+      fetchWithHeaders: async <T,>(p: string, init?: RequestInit) => {
+        const res = await fetch(`/api/v1/p/agistack.agent-runtime${p}`, init);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return { data: (await res.json()) as T, headers: res.headers };
+      },
     },
     assets: { url: (p) => `/api/v1/plugins/agistack.agent-runtime/assets/${p}` },
     events: {
@@ -189,7 +194,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
       if (url === '/api/v1/p/agistack.agent-runtime/sessions') {
         return jsonRes([{ session_id: 'sess-1', title: 'Initial' }]);
       }
-      if (url === '/api/v1/p/agistack.agent-runtime/sessions/sess-1/events') return jsonRes([]);
+      if (url.startsWith('/api/v1/p/agistack.agent-runtime/sessions/sess-1/events')) return jsonRes([]);
       if (url === '/api/v1/p/agistack.agent-runtime/sessions/sess-1') {
         return jsonRes(initialSnapshot);
       }
@@ -397,7 +402,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
       if (url === '/api/v1/p/agistack.agent-runtime/sessions') {
         return jsonRes([{ session_id: 'sess-1', title: 'Reconnect Test' }]);
       }
-      if (url === '/api/v1/p/agistack.agent-runtime/sessions/sess-1/events') {
+      if (url.startsWith('/api/v1/p/agistack.agent-runtime/sessions/sess-1/events')) {
         return jsonRes([
           { seq: 40, timestamp_ms: 1000, payload: { type: 'user_message', content: 'hi' } },
           { seq: 42, timestamp_ms: 1005, payload: { type: 'assistant_message', content: 'ok' } },
@@ -571,7 +576,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
       if (url.endsWith('/mode')) return jsonRes({ mode: 'execute' });
       if (url.endsWith('/plan')) return jsonRes(null);
       if (
-        url.endsWith('/events') ||
+        url.includes('/events') ||
         url.endsWith('/approvals') ||
         url.endsWith('/attachments') ||
         url.endsWith('/todos') ||
@@ -617,7 +622,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     });
     expect(requestedUrls.sort()).toEqual([
       '/api/v1/p/agistack.agent-runtime/sessions/sess-A',
-      '/api/v1/p/agistack.agent-runtime/sessions/sess-A/events',
+      '/api/v1/p/agistack.agent-runtime/sessions/sess-A/events?limit=200',
     ]);
 
     // Resolve delayed getSnapshot('sess-A') -> runs hydrateAuxState('sess-A') once (0 duplicate transition GETs)

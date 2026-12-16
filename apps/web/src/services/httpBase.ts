@@ -364,8 +364,7 @@ export function requestPluginStream(pluginId: string, path: string, body: unknow
   });
 }
 
-export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await request(url, init);
+async function parseResponseBody<T>(res: Response): Promise<T> {
   if (res.status === 204 || res.status === 205) {
     return undefined as T;
   }
@@ -380,20 +379,29 @@ export async function requestJson<T>(url: string, init?: RequestInit): Promise<T
   return (await res.json()) as T;
 }
 
+export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await request(url, init);
+  return parseResponseBody<T>(res);
+}
+
+export async function requestJsonWithHeaders<T>(
+  url: string,
+  init?: RequestInit,
+): Promise<{ data: T; headers: Headers }> {
+  const res = await request(url, init);
+  const data = await parseResponseBody<T>(res);
+  return { data, headers: res.headers };
+}
+
 export function requestWsTicket(): Promise<WsTicketResponse> {
   return requestJson<WsTicketResponse>(`${API_BASE}/ws/ticket`, {
     method: 'POST',
   });
 }
 
-export function pluginFetch<T>(
-  pluginId: string,
-  relativePath: string,
-  init?: RequestInit,
-): Promise<T> {
-  const url = pluginRouteUrl(pluginId, relativePath);
+function sanitizePluginInit(init?: RequestInit): RequestInit | undefined {
   if (!init?.headers) {
-    return requestJson<T>(url, init);
+    return init;
   }
   const rawHeaders = normalizeHeaders(init.headers);
   const sanitizedHeaders: Record<string, string> = {};
@@ -402,7 +410,25 @@ export function pluginFetch<T>(
       sanitizedHeaders[key] = value;
     }
   }
-  return requestJson<T>(url, { ...init, headers: sanitizedHeaders });
+  return { ...init, headers: sanitizedHeaders };
+}
+
+export function pluginFetch<T>(
+  pluginId: string,
+  relativePath: string,
+  init?: RequestInit,
+): Promise<T> {
+  const url = pluginRouteUrl(pluginId, relativePath);
+  return requestJson<T>(url, sanitizePluginInit(init));
+}
+
+export function pluginFetchWithHeaders<T>(
+  pluginId: string,
+  relativePath: string,
+  init?: RequestInit,
+): Promise<{ data: T; headers: Headers }> {
+  const url = pluginRouteUrl(pluginId, relativePath);
+  return requestJsonWithHeaders<T>(url, sanitizePluginInit(init));
 }
 
 export class AgiStackWsClient {

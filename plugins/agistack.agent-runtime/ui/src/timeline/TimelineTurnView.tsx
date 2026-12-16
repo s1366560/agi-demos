@@ -414,7 +414,7 @@ function ProcessGroupRow({
   );
 }
 
-export function TimelineTurnView({
+function TimelineTurnViewImpl({
   turn,
   toolReview,
   isLatestTurn,
@@ -766,3 +766,5 @@ export function TimelineTurnView({
     </section>
   );
 }
+
+export const TimelineTurnView = React.memo(TimelineTurnViewImpl);

@@ -3,8 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { lastContinuous, useAgentDelivery } from './useAgentDelivery';
 import { useShallow } from 'zustand/react/shallow';
 
-import { createAgentRuntimeClient } from './agentRuntimeClient';
+import { createAgentRuntimeClient, DEFAULT_EVENTS_PAGE_LIMIT } from './agentRuntimeClient';
 import { useSessionStore } from './sessionStore';
+import { useSessionEventsPagination } from './useSessionEventsPagination';
 
 import type { SessionSnapshotDto } from '@agistack/plugin-contracts/generated/SessionSnapshotDto';
 import type { UpdateSessionMetaRequest } from '@agistack/plugin-contracts/generated/UpdateSessionMetaRequest';
@@ -17,6 +18,7 @@ export interface AgentRuntimeActions {
   readonly retryRestore?: () => void;
   readonly handleNewSession: (workspaceRoot?: string) => Promise<void>;
   readonly selectAndHydrate: (sessionId: string) => Promise<void>;
+  readonly handleLoadOlderEvents: (sessionId?: string, onStart?: () => void) => Promise<void>;
   readonly handleRenameSession: (sessionId: string, title: string) => Promise<void>;
   readonly handleUpdateSessionMeta: (
     sessionId: string,
@@ -93,6 +95,8 @@ export function useAgentRuntimeController(
     clearApprovalResolving,
     setSessionAttachments,
     hydrateSession,
+    prependOlderEvents,
+    setLoadingOlderEvents,
   } = useSessionStore(
     useShallow((s) => ({
       wsConnected: s.wsConnected,
@@ -116,8 +120,24 @@ export function useAgentRuntimeController(
       clearApprovalResolving: s.clearApprovalResolving,
       setSessionAttachments: s.setSessionAttachments,
       hydrateSession: s.hydrateSession,
+      prependOlderEvents: s.prependOlderEvents,
+      setLoadingOlderEvents: s.setLoadingOlderEvents,
     })),
   );
+
+  const {
+    invalidateSessionPagination,
+    handleLoadOlderEvents,
+    beginSessionHydrate,
+    endSessionHydrate,
+  } = useSessionEventsPagination({
+    client,
+    hostRuntime,
+    translate: sdk.ui?.translate,
+    selectSeqRef,
+    prependOlderEvents,
+    setLoadingOlderEvents,
+  });
 
   // Report low-frequency runtime status to the pure Host shell.
   const {send, ingest: ingestWireFrame, owner} = useAgentDelivery(sdk, client, wsRef, activeSessionId, wsConnected);
@@ -193,6 +213,7 @@ export function useAgentRuntimeController(
   const selectAndHydrate = useCallback(
     async (sessionId: string) => {
       const seq = ++selectSeqRef.current;
+      const hydrateToken = beginSessionHydrate(sessionId);
       const cached = useSessionStore.getState().snapshotsBySession[sessionId];
       if (cached) {
         seedSnapshotTracking(sessionId, cached);
@@ -202,22 +223,35 @@ export function useAgentRuntimeController(
       const isStale = (): boolean =>
         seq !== selectSeqRef.current || useSessionStore.getState().activeSessionId !== sessionId;
       try {
-        const [events, snapshot] = await restoreStage('history', Promise.all([
-          client.getEvents(sessionId),
+        const [page, snapshot] = await restoreStage('history', Promise.all([
+          client.getEventsPage(sessionId, { limit: DEFAULT_EVENTS_PAGE_LIMIT }),
           client.getSnapshot(sessionId),
         ]));
         if (isStale()) return;
         seedSnapshotTracking(sessionId, snapshot);
-        hydrateSession(sessionId, events, snapshot);
+        hydrateSession(sessionId, page.events, snapshot, {
+          hasMore: page.hasMore,
+          oldestSeq: page.oldestSeq,
+        });
         setRestoreIssue(undefined);
       } catch {
         if (isStale()) return;
         setRestoreIssue('history');
+      } finally {
+        endSessionHydrate(sessionId, hydrateToken);
       }
       if (isStale()) return;
       await hydrateAuxState(sessionId);
     },
-    [client, hydrateAuxState, hydrateSession, seedSnapshotTracking, setActiveSession],
+    [
+      beginSessionHydrate,
+      client,
+      endSessionHydrate,
+      hydrateAuxState,
+      hydrateSession,
+      seedSnapshotTracking,
+      setActiveSession,
+    ],
   );
 
   // Targeted snapshot-transition hydration: 0 GETs for normal tools, targeted
@@ -462,6 +496,7 @@ export function useAgentRuntimeController(
     async (sessionId: string): Promise<void> => {
       try {
         await client.deleteSession(sessionId);
+        invalidateSessionPagination(sessionId);
         const remaining = sessions.filter((id) => id !== sessionId);
         removeSessionLocal(sessionId);
         if (activeSessionId === sessionId && remaining.length > 0) {
@@ -471,7 +506,15 @@ export function useAgentRuntimeController(
         hostRuntime.notify(`Delete failed: ${String(err)}`);
       }
     },
-    [activeSessionId, client, hostRuntime, removeSessionLocal, selectAndHydrate, sessions],
+    [
+      activeSessionId,
+      client,
+      hostRuntime,
+      invalidateSessionPagination,
+      removeSessionLocal,
+      selectAndHydrate,
+      sessions,
+    ],
   );
 
   const handleSendMessage = useCallback(
@@ -592,6 +635,7 @@ export function useAgentRuntimeController(
       },
       handleNewSession,
       selectAndHydrate,
+      handleLoadOlderEvents,
       handleRenameSession,
       handleUpdateSessionMeta,
       handleDeleteSession,
@@ -609,6 +653,7 @@ export function useAgentRuntimeController(
       handleChangePermissionPreset,
       handleDeleteSession,
       handleFork,
+      handleLoadOlderEvents,
       handleNewSession,
       handleRenameSession,
       handleResolveApproval,
