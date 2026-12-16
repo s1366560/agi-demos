@@ -9,11 +9,21 @@ import { chromium, _electron as electron } from 'playwright-core';
 import { startHost } from '../../../tests/e2e/lib/host_process.mjs';
 import { build } from 'vite';
 import { pluginPreset } from '@agistack/plugin-bundler';
+import { exerciseSettings } from './settings-client.mjs';
 import { createEphemeralDirs, randomSecret, REPO_ROOT } from '../../../tests/e2e/lib/env.mjs';
 import { installLocalPluginAndWait, installSignedPluginAndWait, startCloudWithSuperadmin } from '../../../tests/e2e/lib/scenario_helpers.mjs';
 
 const id = 'browser.demo';
 const webDist = path.join(REPO_ROOT, 'apps/web/dist');
+
+// The desktop seed and Cloud login must use the same isolated model as the UI.
+function localModelEnv() {
+  const env = { LLM_PROVIDER: 'local', LLM_MODEL: 'echo' };
+  for (const name of Object.keys(process.env)) {
+    if (name.endsWith('_API_KEY')) env[name] = null;
+  }
+  return env;
+}
 
 async function buildFixture(root) {
   const src = path.join(root, 'src');
@@ -40,6 +50,8 @@ async function buildFixture(root) {
   await writeFile(path.join(pkg, 'agistack-plugin.json'), JSON.stringify({
     schema_version: '2.1', id, version: '1.0.0', name: 'Browser fixture',
     runtime: { kind: 'declarative' }, assets: { ui_dir: 'ui' },
+    settings: { placement: 'plugin', category: 'fixture', defaults: {caption:'original'},
+      schema: {type:'object',properties:{caption:{type:'string',title:'Caption'}}} },
     permissions: { required: ['ui:client_module', 'ui:slot:header.actions'] },
     ui: { slots: [{ id: 'badge', title: 'Test', slot: 'header.actions', renderer: 'client_module',
       entry: 'ui/client.mjs', export_name: 'Badge', scope: 'root' }] },
@@ -50,6 +62,34 @@ async function buildFixture(root) {
 async function inspectDevelopmentPackage(page, pkg, profile) {
   await page.getByTestId('nav-host:plugins').click({ timeout: 12000 });
   const panel = page.getByTestId('plugins-panel');
+  await panel.getByTestId('details-agistack.plan-todo').click({timeout:5000});
+  assert.equal(await panel.getByTestId('edit-config-agistack.plan-todo').count(), 0);
+  await panel.getByTestId('details-' + id).click({timeout:5000});
+  await panel.getByTestId('edit-config-' + id).click({timeout:5000});
+  const form = page.getByTestId('schema-settings-' + id);
+  await form.getByLabel('Caption').fill('Configured');
+  const saved = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/plugins/' + id + '/config')
+    && res.request().method() === 'PUT', {timeout:5000});
+  await form.getByRole('button', {name:'Save Settings'}).click();
+  const response = await saved;
+  assert.equal(response.status(), 200);
+  const body = response.request().postDataJSON();
+  assert.ok(Number.isSafeInteger(body.expected_revision) && Number.isSafeInteger(body.expected_patch_revision));
+  if (profile === 'cloud') assert.equal((await response.json()).applied, false);
+  await form.getByRole('status').waitFor({timeout:5000});
+  await page.keyboard.press('Escape');
+  await panel.getByTestId('edit-config-' + id).click({timeout:5000});
+  await form.getByLabel('Caption').waitFor({timeout:5000});
+  assert.equal(await form.getByLabel('Caption').inputValue(), 'Configured');
+  await page.keyboard.press('Escape');
+  // Saving a plugin changes the profile version used by the next lifecycle operation.
+  const toggle = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/plugins/' + id + '/toggle')
+    && res.request().method() === 'POST', {timeout:5000});
+  await panel.getByTestId('toggle-plugin-' + id).click({timeout:5000});
+  const toggled = await toggle;
+  assert.equal(toggled.status(), 200);
+  assert.equal(toggled.request().postDataJSON().expected_patch_revision, body.expected_patch_revision + 1);
+  assert.equal((await toggled.json()).enabled, profile === 'cloud');
   await panel.getByText('Custom Install', { exact: true }).click();
   const spec = panel.getByLabel('Custom plugin spec or local path');
   const inspect = panel.getByRole('button', { name: 'Preflight Inspect' });
@@ -77,7 +117,7 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
   t.after(() => dirs.cleanup());
   const pkg = await buildFixture(dirs.rootDir);
   const { host, adminAuth, adminEmail, adminPassword, cleanup } = await startCloudWithSuperadmin(t, {
-    adminPassword: randomSecret(), hostOpts: { extraArgs: ['--web-dist', webDist] },
+    adminPassword: randomSecret(), hostOpts: { env: localModelEnv(), extraArgs: ['--web-dist', webDist] },
   });
   const task = await installSignedPluginAndWait(host, pkg, { auth: adminAuth });
   assert.equal(task.status, 'done', task.error);
@@ -133,6 +173,7 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
   assert.equal(await page.locator('head link[data-plugin="browser.demo"]').count(), 0);
   const status = await page.evaluate(async url => (await fetch(url, { cache: 'no-store' })).status, entry);
   assert.equal(status, 404);
+  await exerciseSettings(page);
   const { spec, inspect, preview } = await inspectDevelopmentPackage(page, pkg, 'cloud');
   await spec.fill(path.join(host.dataDir, 'profiles/cloud/installed', id));
   await inspect.click();
@@ -149,7 +190,9 @@ test('Electron restores workspace folders, checks install consent and renders th
   const secondary = path.join(await realpath(dirs.workspaceDir), 'secondary-project');
   await mkdir(secondary);
   const workspace = '/api/v1/p/agistack.dev-workspace/workspace';
-  const seed = await startHost({ profile: 'desktop', dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir });
+  const seed = await startHost({
+    profile: 'desktop', dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir, env: localModelEnv(),
+  });
   try {
     const current = await seed.json('GET', workspace);
     const snapshot = await seed.json('POST', workspace + '/folders', {
@@ -174,6 +217,7 @@ test('Electron restores workspace folders, checks install consent and renders th
       AGISTACK_DATA_DIR: dirs.dataDir,
       AGISTACK_HOST_BIN: process.env.AGISTACK_HOST_BIN || path.join(REPO_ROOT, 'target/debug/agistack-host'),
       AGISTACK_WEB_DIST: webDist,
+      LLM_PROVIDER: 'local', LLM_MODEL: 'echo',
       AGISTACK_MODELS_DEV_OFFLINE: '1',
     },
   });
@@ -184,6 +228,7 @@ test('Electron restores workspace folders, checks install consent and renders th
     assert.equal(await badge.textContent(), 'browser.demo:relative-import:true');
     await page.waitForFunction(() => getComputedStyle(document.querySelector('#browser-fixture')).letterSpacing === '3.125px');
     assert.ok(await page.evaluate(() => Boolean(window.agistackDesktop) && typeof window.require === 'undefined'));
+    await exerciseSettings(page, app);
     await inspectDevelopmentPackage(page, pkg, 'desktop');
     await page.getByTestId('nav-host:settings').click();
     await page.getByTestId('settings-cat-workspace').click();

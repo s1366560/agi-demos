@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
 import { PlanProvider, usePlan } from './provider';
@@ -30,4 +30,45 @@ it('subscribes only while active and drops stale plan responses on session switc
   expect(screen.queryByText(/Stale/)).toBeNull();
   unmount();
   expect(host.topics).toEqual([]);
+});
+
+it('does not infer execute mode when a mode read fails', async () => {
+  const host = createTestUiSdk('agistack.plan-todo', {
+    scope: { sessionId: 'one' },
+    fetch: async path => {
+      if (path.endsWith('/mode')) throw new Error('offline');
+      return { title: 'Pending' };
+    },
+  });
+  const { unmount } = render(<PlanProvider sdk={host.sdk}><Probe /></PlanProvider>);
+  expect(screen.getByText('unknown')).toBeTruthy();
+  await act(async () => host.emit('plan.updated', { session_id: 'one' }));
+  expect(screen.getByText('unknown Pending')).toBeTruthy();
+  unmount();
+});
+
+it('keeps a pending mode write authoritative over earlier reads and concurrent plan events', async () => {
+  let resolveGet!: (data: unknown) => void;
+  let resolvePut!: (data: unknown) => void;
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (init?.method === 'PUT') return new Promise(resolve => { resolvePut = resolve; });
+    if (path.endsWith('/mode')) return new Promise(resolve => { resolveGet = resolve; });
+    return { title: 'Plan refreshed' };
+  });
+  const host = createTestUiSdk('agistack.plan-todo', { scope: { sessionId: 'one' }, fetch });
+  function SwitchMode() {
+    const { changeMode } = usePlan();
+    return <button onClick={() => void changeMode('plan')}>Choose plan</button>;
+  }
+  const { unmount } = render(<PlanProvider sdk={host.sdk}><Probe /><SwitchMode /></PlanProvider>);
+  act(() => host.emit('plan.updated', { session_id: 'one' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Choose plan' }));
+  await act(async () => resolveGet({ mode: 'execute' }));
+  expect(screen.getByText('unknown Plan refreshed')).toBeTruthy();
+  await act(async () => host.emit('plan.updated', { session_id: 'one' }));
+  expect(fetch.mock.calls.filter(([p]) => p.endsWith('/plan'))).toHaveLength(2);
+  expect(fetch.mock.calls.filter(([p, init]) => p.endsWith('/mode') && !init)).toHaveLength(1);
+  await act(async () => resolvePut({ mode: 'plan' }));
+  expect(screen.getByText('plan Plan refreshed')).toBeTruthy();
+  unmount();
 });

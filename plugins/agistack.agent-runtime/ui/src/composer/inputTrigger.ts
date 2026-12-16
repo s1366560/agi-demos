@@ -19,14 +19,14 @@ export interface DetectedTrigger {
 
 export function detectDraftTrigger(draft: string): DetectedTrigger | null {
   const trimmedStart = draft.trimStart();
-  if (trimmedStart.startsWith('/') && !trimmedStart.includes(' ')) {
+  if (trimmedStart.startsWith('/') && !/\s/.test(trimmedStart)) {
     return {
       mode: 'slash',
       query: trimmedStart.slice(1).toLowerCase(),
       startIndex: draft.indexOf('/'),
     };
   }
-  const atMatch = draft.match(/(?:^|\s)@([\w./-]*)$/);
+  const atMatch = draft.match(/(?:^|\s)@([^\s@]*)$/);
   if (atMatch) {
     const token = atMatch[1] ?? '';
     const startIndex = draft.lastIndexOf('@');
@@ -58,7 +58,7 @@ export function buildCommandItems(opts: {
     executionMode === 'plan'
       ? {
           id: 'cmd:execute',
-          section: 'add',
+          section: 'commands',
           label: t('composer.cmd.execute'),
           description: t('composer.cmd.executeDesc'),
           shortcut: '/execute',
@@ -67,7 +67,7 @@ export function buildCommandItems(opts: {
         }
       : {
           id: 'cmd:plan',
-          section: 'add',
+          section: 'commands',
           label: t('composer.cmd.plan'),
           description: t('composer.cmd.planDesc'),
           shortcut: '/plan',

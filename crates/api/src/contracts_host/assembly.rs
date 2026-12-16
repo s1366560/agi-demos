@@ -1,0 +1,108 @@
+//! Assembly wire projection for the current authenticated principal.
+use agistack_plugins::{UiAssemblySettingsSection, UiAssemblySnapshot};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+
+use super::{
+    format_settings_scope, PluginUiViewDto, UiAssemblyCommandDto, UiAssemblySlotDto,
+    UiAssemblyViewDto,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct UiHostAccessDto {
+    pub can_inspect_plugins: bool,
+    pub can_manage_plugins: bool,
+    pub can_manage_grants: bool,
+    pub can_admin_tenants: bool,
+    pub can_create_tenants: bool,
+    pub can_manage_users: bool,
+    pub can_inspect_events: bool,
+    pub can_publish_events: bool,
+    pub can_inspect_routes: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct UiAssemblySettingsSectionDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub revision: Option<u64>,
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub description: String,
+    pub scope: String,
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "'settings' | 'plugin'")]
+    pub placement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub patch_fields: Option<Vec<String>>,
+    #[ts(type = "Record<string, unknown> | null")]
+    pub schema: Option<Value>,
+    #[ts(type = "Record<string, unknown>")]
+    pub ui_schema: Value,
+    pub secret_fields: Vec<String>,
+    #[ts(type = "Record<string, unknown>")]
+    pub value: Value,
+    pub settings_view: Option<PluginUiViewDto>,
+    pub settings_asset_url: Option<String>,
+}
+
+impl From<UiAssemblySettingsSection> for UiAssemblySettingsSectionDto {
+    fn from(s: UiAssemblySettingsSection) -> Self {
+        Self {
+            revision: Some(s.revision),
+            plugin_id: s.plugin_id,
+            plugin_name: s.plugin_name,
+            description: s.description,
+            scope: format_settings_scope(s.scope).to_string(),
+            category: s.category,
+            placement: s.placement,
+            patch_fields: s.patch_fields,
+            schema: s.schema,
+            ui_schema: s.ui_schema,
+            secret_fields: s.secret_fields,
+            value: s.value,
+            settings_view: s.settings_view.map(Into::into),
+            settings_asset_url: s.settings_asset_url,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct UiAssemblyDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host_access: Option<UiHostAccessDto>,
+    pub active_plugins: Vec<String>,
+    pub views: Vec<UiAssemblyViewDto>,
+    pub slots: Vec<UiAssemblySlotDto>,
+    pub commands: Vec<UiAssemblyCommandDto>,
+    pub settings_sections: Vec<UiAssemblySettingsSectionDto>,
+}
+
+impl From<UiAssemblySnapshot> for UiAssemblyDto {
+    fn from(s: UiAssemblySnapshot) -> Self {
+        Self {
+            host_access: None,
+            active_plugins: s.active_plugins,
+            views: s.views.into_iter().map(Into::into).collect(),
+            slots: s.slots.into_iter().map(Into::into).collect(),
+            commands: s.commands.into_iter().map(Into::into).collect(),
+            settings_sections: s.settings_sections.into_iter().map(Into::into).collect(),
+        }
+    }
+}

@@ -98,9 +98,9 @@ impl SettingsRegistry {
         };
 
         let next = Arc::new(value);
-        cell.value.store(Arc::clone(&next));
+        let previous = cell.value.swap(Arc::clone(&next));
         drop(guard);
-        cell.notify(&next);
+        cell.notify(&previous, &next);
         Ok(new_rev)
     }
 }

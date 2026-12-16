@@ -3,5 +3,6 @@ import type { UiAssemblyCommandDto } from "./UiAssemblyCommandDto";
 import type { UiAssemblySettingsSectionDto } from "./UiAssemblySettingsSectionDto";
 import type { UiAssemblySlotDto } from "./UiAssemblySlotDto";
 import type { UiAssemblyViewDto } from "./UiAssemblyViewDto";
+import type { UiHostAccessDto } from "./UiHostAccessDto";
 
-export type UiAssemblyDto = { active_plugins: Array<string>, views: Array<UiAssemblyViewDto>, slots: Array<UiAssemblySlotDto>, commands: Array<UiAssemblyCommandDto>, settings_sections: Array<UiAssemblySettingsSectionDto>, };
+export type UiAssemblyDto = { host_access?: UiHostAccessDto, active_plugins: Array<string>, views: Array<UiAssemblyViewDto>, slots: Array<UiAssemblySlotDto>, commands: Array<UiAssemblyCommandDto>, settings_sections: Array<UiAssemblySettingsSectionDto>, };

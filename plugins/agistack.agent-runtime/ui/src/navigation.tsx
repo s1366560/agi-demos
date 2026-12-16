@@ -4,10 +4,11 @@ import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { SessionSearchHitDto } from '@agistack/plugin-contracts/generated/SessionSearchHitDto';
 import { useAgentRuntime } from './AgentRuntimeContext';
 import { useSessionStore } from './sessionStore';
+import { SessionMenu } from './SessionMenu';
 import { SessionSidebarList } from './SessionSidebarList';
 
 export function useSessionNavigation(sdk: PluginUiSdk) {
-  const { handleNewSession, handleRenameSession, handleUpdateSessionMeta, handleDeleteSession, selectAndHydrate } = useAgentRuntime();
+  const { handleNewSession, selectAndHydrate } = useAgentRuntime();
   const source = useSessionStore(useShallow(s => ({
     sessions: s.sessions, sessionSummaries: s.sessionSummaries, activeSessionId: s.activeSessionId,
   })));
@@ -17,18 +18,21 @@ export function useSessionNavigation(sdk: PluginUiSdk) {
     return sdk.routes.fetch<SessionSearchHitDto[]>(`/sessions/search?${params}`);
   }, [sdk]);
   return {
-    ...snapshot, search, handleNewSession, handleRenameSession,
-    handleUpdateSessionMeta, handleDeleteSession, selectAndHydrate,
+    ...snapshot, search, handleNewSession, SessionMenu, selectAndHydrate,
   };
 }
 
 /** Session navigation stays usable without a workspace provider. */
-export function SessionNavigator({ sdk }: { sdk: PluginUiSdk }) {
-  const actions = useSessionNavigation(sdk);
+export function SessionNavigator({ sdk, actions, openChat }: {
+  sdk: PluginUiSdk;
+  actions: ReturnType<typeof useSessionNavigation>;
+  openChat: () => void;
+}) {
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SessionSearchHitDto[]>([]);
   const { search } = actions;
   useEffect(() => {
+    setHits([]);
     if (!query.trim()) return;
     let current = true;
     const delay = setTimeout(() => {
@@ -44,6 +48,6 @@ export function SessionNavigator({ sdk }: { sdk: PluginUiSdk }) {
     <input type="search" value={query} onChange={event => setQuery(event.target.value)}
       placeholder={sdk.ui.translate('shell.searchPlaceholder')} />
     <SessionSidebarList {...actions} searchQuery={query} searchHits={hits}
-      onSelect={actions.selectAndHydrate} onRename={actions.handleRenameSession} onDelete={actions.handleDeleteSession} />
+      onSelect={id => { void actions.selectAndHydrate(id); openChat(); }} />
   </>;
 }

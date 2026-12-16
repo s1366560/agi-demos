@@ -152,6 +152,7 @@ permission = "agistack.orchestration:read"
 description = "Read active goal for session"
 
 [settings]
+placement = "plugin"
 scope = "tenant"
 category = "extensions"
 secret_fields = []
@@ -169,6 +170,7 @@ type = "integer"
 poll_interval_secs = 1
 
 [settings.ui_schema]
+search_keywords = "调度 轮询 间隔 编排"
 
 [ui]
 slots = []

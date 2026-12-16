@@ -181,8 +181,8 @@ export function GeneralSettingsPane(): React.JSX.Element {
       <GeneralSettingsContributions />
 
       {/* Shortcuts & Vault Group */}
-      <section className="settings-group">
-        <h3 className="settings-group-title">{t('settings.group.shortcuts')}</h3>
+      <details className="settings-group">
+        <summary className="settings-group-title">{t('settings.group.shortcuts')}</summary>
         <div className="settings-card">
           <div className="settings-row">
             <span className="settings-row-label">{t('settings.shortcuts.rightSidebar')}</span>
@@ -207,7 +207,7 @@ export function GeneralSettingsPane(): React.JSX.Element {
             </span>
           </div>
         </div>
-      </section>
+      </details>
     </div>
   );
 }

@@ -179,15 +179,17 @@ describe('Stage 4 Local Developer Workbench', () => {
     expect(input).toHaveValue('');
 
     // 3. Session lineage popover
+    fireEvent.click(screen.getByRole('button', { name: 'Session actions' }));
+    expect(screen.getByRole('link', { name: 'Export JSONL' })).toHaveAttribute('href', expect.stringContaining('format=jsonl'));
     fireEvent.click(screen.getByRole('button', { name: 'Session lineage' }));
     await waitFor(() => expect(screen.getByText('sess-root')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'sess-root' }));
     expect(onSelectSession).toHaveBeenCalledWith('sess-root');
   });
 
-  it('McpSettingsPanel displays Project Rules, Rescan Workspace, and live LLM Test Connection', async () => {
+  it('McpSettingsPanel displays Project Rules, Rescan Workspace, without global plugin settings', async () => {
     let reloadCount = 0;
-    let probeCount = 0;
+
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -198,54 +200,9 @@ describe('Stage 4 Local Developer Workbench', () => {
         return jsonRes([{ name: 'AGENTS.md', path: '/workspace/AGENTS.md', byte_len: 4200 }]);
       }
       if (url === '/api/v1/p/agistack.workflows/workflows') return jsonRes([]);
-      if (url === '/api/v1/ui/assembly') {
-        return jsonRes({
-          active_plugins: ['llm'],
-          views: [],
-          slots: [],
-          commands: [],
-          settings_sections: [
-            {
-              plugin_id: 'llm',
-              plugin_name: 'LLM Provider',
-              description: 'Live model settings',
-              scope: 'tenant',
-              category: 'models',
-              schema: {
-                type: 'object',
-                properties: {
-                  provider: { type: 'string', enum: ['local', 'ollama', 'openai'] },
-                  base_url: { type: 'string' },
-                  model: { type: 'string' },
-                },
-              },
-              ui_schema: {},
-              secret_fields: [],
-              value: {
-                provider: 'ollama',
-                base_url: 'http://127.0.0.1:11434/v1',
-                model: 'llama3.2',
-              },
-              settings_view: null,
-              settings_asset_url: null,
-            },
-          ],
-        });
-      }
       if (url === '/api/v1/p/agistack.dev-workspace/workspace/reload' && method === 'POST') {
         reloadCount += 1;
         return jsonRes({ root: '/workspace', notified: 2 });
-      }
-      if (url === '/api/v1/p/agistack.llm-router/test' && method === 'POST') {
-        probeCount += 1;
-        return jsonRes({
-          ok: true,
-          provider: 'ollama',
-          model: 'llama3.2',
-          latency_ms: 14,
-          message: 'Connected (2 models discovered).',
-          available_models: ['llama3.2', 'qwen2.5-coder'],
-        });
       }
       return jsonRes({}, 404);
     }) as unknown as typeof fetch;
@@ -257,11 +214,7 @@ describe('Stage 4 Local Developer Workbench', () => {
     fireEvent.click(screen.getByRole('button', { name: /Rescan Workspace/i }));
     await waitFor(() => expect(reloadCount).toBe(1));
 
-    fireEvent.click(screen.getByRole('button', { name: /Test Connection/i }));
-    await waitFor(() => expect(probeCount).toBe(1));
-    await waitFor(() => expect(screen.getByTestId('llm-probe-result')).toBeInTheDocument());
-
-    fireEvent.click(screen.getByRole('button', { name: 'qwen2.5-coder' }));
-    expect(screen.getByLabelText('model')).toHaveValue('qwen2.5-coder');
+    expect(screen.queryByRole('button', { name: /Test Connection/i })).toBeNull();
+    expect(vi.mocked(globalThis.fetch).mock.calls.some(([url]) => String(url) === '/api/v1/ui/assembly')).toBe(false);
   });
 });

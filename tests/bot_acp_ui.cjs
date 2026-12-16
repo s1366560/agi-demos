@@ -99,15 +99,16 @@ async function exercise(page,kind,port,folder,electron) {
   await click(app,'Create Bot');
   await click(dialog,'Templates & advanced settings');
   await dialog.getByLabel('Bot name').fill('Proofreader');
-  await click(dialog,'Next');
+  await click(dialog,'Workspace & permissions');
   assert.equal(await dialog.getByRole('checkbox').count(),0);
   const picker = require('./bot_folder.cjs')(dialog,path.dirname(folder),electron);
   await picker.chooseFolder('limited');
   await dialog.getByRole('radio',{name:'Automatic',exact:true}).check();
   await shot('automatic');
-  await click(dialog,'Next');
+  await click(dialog,'Advanced');
   await dialog.getByLabel('Introduce this Bot after creation').uncheck();
   await click(dialog,'Create Bot');
+  await click(dialog,'Confirm and save');
   await dialog.waitFor({state:'hidden'});
   const created = (await api(page,'p/agistack.bot/snapshot')).bots[0];
   assert.equal(created.workspace,picker.stored('limited'));
@@ -125,6 +126,7 @@ async function exercise(page,kind,port,folder,electron) {
   await access.evaluate(el => el.scrollIntoView({block:'center'}));
   await shot('grants');
   await click(dialog,'Save');
+  await click(dialog,'Confirm and save');
   await dialog.waitFor({state:'hidden'});
   const grant = (await api(page,'p/agistack.bot/snapshot')).bots[0].acp_grants[0];
   assert.equal(grant.workspace,'changes');
@@ -137,6 +139,7 @@ async function exercise(page,kind,port,folder,electron) {
       await click(app,'Connections');
       await network.check();
       await click(dialog,'Save');
+      await click(dialog,'Confirm and save');
       await dialog.waitFor({state:'hidden'});
       const bot = (await api(page,'p/agistack.bot/snapshot')).bots[0];
       assert(bot.acp_grants[0].allow_network && !bot.allow_network);
@@ -193,6 +196,7 @@ async function exercise(page,kind,port,folder,electron) {
     await click(app,'Connections');
     await network.uncheck();
     await click(dialog,'Save');
+    await click(dialog,'Confirm and save');
     await dialog.waitFor({state:'hidden'});
   }
   fs.unlinkSync(added);

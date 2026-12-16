@@ -313,12 +313,10 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
         routes: Vec::new(),
         projections: Vec::new(),
         settings: PluginSettingsSpec {
-            scope: agistack_runtime::SettingsScope::Tenant,
-            category: None,
             schema: v1.config_schema,
             defaults: v1.default_config,
             secret_fields: v1.secret_fields,
-            ui_schema: json!({}),
+            ..Default::default()
         },
         ui: PluginUiSpec {
             views: Vec::new(),

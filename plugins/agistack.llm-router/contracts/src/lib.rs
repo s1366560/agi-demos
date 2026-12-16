@@ -177,6 +177,9 @@ pub struct ConfigureLlmProviderResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/generated/")]
 pub struct LlmRouterStatusDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub can_configure: Option<bool>,
     pub provider: String,
     pub provider_name: String,
     pub logo_url: Option<String>,
@@ -192,6 +195,11 @@ pub struct LlmRouterStatusDto {
     pub supports_tools: bool,
     pub supports_reasoning: bool,
     pub configured_providers: Vec<String>,
+    // Providers with removable credentials, including inactive custom endpoints.
+    // Only visible with configuration access. Does not imply model availability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vault_providers: Option<Vec<String>>,
     pub catalog_source: String,
     #[ts(type = "number | null")]
     pub catalog_synced_at_ms: Option<i64>,

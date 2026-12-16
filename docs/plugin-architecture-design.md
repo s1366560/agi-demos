@@ -15,6 +15,23 @@
 - **Phase 5 内置插件迁移**　21 个原生插件都在 [plugins/](../plugins/) 下维护清单和后端，14 个提供 Rust 契约包，其中 11 个导出业务 TypeScript 包。13 个插件提供独立 UI 包。Web 和 Desktop 共用这些入口。平台和插件类型各有唯一的导出位置，旧平台转发文件已移除。具体归属见[第 7.4 节](#74-内置插件的代码归属)。
 - **范围**　上述迁移覆盖现有插件。第 3.6 节的 `client_slots`、会话动态挂载和推荐卡片仍为目标设计。内置原生工厂随宿主编译，只有支持 Guest 目标的插件才可作为独立 Guest 加载。
 
+### 设置与插件详情
+
+Web 与 Electron 使用同一个[设置弹窗](../apps/web/src/host/SettingsModal.tsx)。通用页只挂载本地偏好和当前作用域的 `settings.section` 扩展。模型、智能体、工作区随插件注册。聊天里的模型和工具权限显示当前 Host 的值，点击进入对应设置。执行与计划模式、智能体预设继续按会话操作。预设目录只列出启用且可发现的项目，旧预设缺少 `discoverable` 时默认为可发现。
+
+`GET /api/v1/ui/assembly` 按身份返回 `host_access` 和 `settings_sections`。缺少插件检查权限时，专用面板只能通过自己的授权路由获取数据。每个插件通过清单决定入口。
+
+- `settings.placement = "settings"` 将常用项放入对应分类。其他插件可用 `"plugin"` 将表单放入详情。旧清单的 `models`、`agent-loop` 和 `workspace` 仍映射到常用分类，其余分类归入插件详情。
+- `settings.ui_schema` 可通过 `search_keywords` 补充搜索词。字段上可声明 `tab` 定位专用视图的子页，或用 `confirm_value` 要求通用表单在提交该值前确认。所有权限检查仍由服务端执行。
+- 顶层密钥字段可在 JSON Schema 中声明 `x-secret-scope` 指向同级非密钥字段。模型 API Key 关联 `provider` 和 `base_url`。通用配置按 Profile 隔离此类密钥，读取及保留旧值时会核对金库中的关联字段。关联字段不能通过 `patch_fields` 局部更新。修改关联字段或升级后遇到未绑定的旧密钥，需要重新填写或清空密钥。
+- [共享编辑器](../apps/web/src/host/UnifiedSettingsAssembler.tsx)按实例挂载专用视图、隔离 iframe 或 Schema 表单。停用插件只使用清单中的 Schema 预配置，不运行其插件代码。再次启用时由实例消费保存的配置。
+
+打开配置时，编辑器通过 `GET /api/v1/plugins/{id}/config?versioned=true` 读取脱敏值、配置版本和 Profile 版本。保存使用打开草稿时的两个版本。发生冲突或响应丢失后先读取最新值，用户可以丢弃草稿或合并本地修改并复核。插件授权也保留编辑开始时的 Profile 版本，后台轮询不会更新草稿的基准。
+
+模型配置将自定义端点地址和密钥一起存入插件的加密凭据金库。每个提供商可分别保存默认端点和一个自定义端点的密钥。同一自定义端点可以复用已保存的密钥，切换到不同地址不会自动带上它。升级后，如果旧密钥没有可验证的地址绑定，请在模型设置中为自定义端点重新填写一次。删除提供商密钥会移除该提供商的两类金库记录。
+
+模型路由的 `/status` 仅向有配置权限的用户返回 `vault_providers`。切换模型后仍可在提供商列表管理和删除自定义端点的凭据。此列表只包含提供商标识，不能用来判断默认端点或 Bot 模型是否可用。
+
 ### 当前补丁与管理接口
 
 `profile.patch.yaml` 的 v1 读取路径保留原文件，写操作在同一 Profile 的文件锁内检查修订号和原始字节，首次成功写入时转为 v2。启停的优先级由低到高为 Profile 默认值、按顺序应用的 Bundle、显式行。当前 Bundle 只接受启停值，避免把授权和凭据作为组合包默认值引入。下例中 `demo.reader` 的最终状态为停用。
@@ -35,6 +52,7 @@ rows:
 | 操作 | 请求约定 |
 | --- | --- |
 | 写配置、启停或授权 | 旧端点增加可选 `expected_patch_revision`。配置仍可用 `expected_revision` 保护单行。 |
+| `PATCH /{id}/config` | 提交 `changes`、`expected_revision` 和 `expected_patch_revision`。只允许当前启用的实例更新清单 `settings.patch_fields` 显式声明的非密钥标量。模型目录的 `catalog_url` 和 `auto_sync_catalog` 独立于当前模型绑定和凭据，自动同步开关用于下次启动。 |
 | `POST /batch/toggle` | 提交 `expected_patch_revision` 与 `changes: [{row_id, enabled}]`。显式列出相关依赖行，批次只递增一次版本。提交后再发启停通知，回滚时丢弃通知。 |
 | `POST /batch/patch` | 提交 `expected_patch_revision` 和非空的 `changes`。每行只出现一次，`op` 默认为 `patch`，也可为 `insert` 或 `remove`。显式指定 `granted_permissions` 另需权限管理授权。 |
 | `POST /rows` | 提交 `plugin_id`、`row_id` 与 `expected_patch_revision`。接受声明 `multi_instance = true` 的 Schema 2.1 原生工厂和已安装的磁盘包。新行初始停用，管理器生成隔离存储所用的 `instance_key`。 |

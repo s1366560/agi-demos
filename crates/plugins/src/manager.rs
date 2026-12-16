@@ -446,6 +446,7 @@ impl PluginManager {
                 ui_slots: manifest.ui.slots.clone(),
                 ui_commands: manifest.ui.commands.clone(),
                 settings_scope: manifest.settings.scope,
+                has_settings_view: manifest.ui.settings_view.is_some(),
                 config_schema: manifest.settings.schema.clone(),
                 ui_schema: manifest.settings.ui_schema.clone(),
                 secret_fields: manifest.settings.effective_secret_fields(),

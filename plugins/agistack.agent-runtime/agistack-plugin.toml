@@ -403,6 +403,7 @@ permission = "agistack.agent-runtime:read"
 description = "Download local attachment bytes"
 
 [settings]
+placement = "settings"
 scope = "tenant"
 category = "agent-loop"
 secret_fields = []
@@ -423,6 +424,7 @@ type = "string"
 preset = "full_access"
 
 [settings.ui_schema.preset]
+confirm_value = "full_access"
 help = "Controls live approval gating for mutating and elevated tools."
 label = "Tool Permission Preset"
 
@@ -449,5 +451,14 @@ keywords = [
     "sessions",
 ]
 view_id = "agistack.agent-runtime:chat"
+
+[ui.settings_view]
+id = "permissions-config"
+title = "Agent permissions"
+description = "Global tool permissions for the current runtime and future starts."
+icon = "shield"
+nav_group = "settings"
+order = 10
+renderer = "client_module"
 
 [assets]

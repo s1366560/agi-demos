@@ -108,16 +108,17 @@ async function exerciseDeepSeek(page, kind, workspace) {
   await launch.click();
   await click(app,'新建 Bot');
   await click(dialog,'模板与高级设置');
+  await click(dialog,'模型与上下文');
   const select = dialog.getByRole('combobox',{name:'Bot 模型'});
   const option = select.locator('option').filter({hasText:'deepseek/deepseek-flash'});
   await option.waitFor({state:'attached'});
   await select.selectOption(await option.getAttribute('value'));
+  await click(dialog,'基本信息');
   await click(dialog,'数据分析');
   const name = '转化率分析';
   await dialog.getByLabel('名称',{exact:true}).fill(name);
   await screenshot(page,kind,'deepseek-model');
-  await click(dialog,'下一步');
-  await click(dialog,'下一步');
+  await click(dialog,'高级');
   await dialog.getByLabel('创建后介绍职责和可用能力').uncheck();
   await click(dialog,'新建 Bot');
   await dialog.waitFor({state:'hidden'});
@@ -217,15 +218,16 @@ async function exercise(page, kind, model, workspace, shell) {
     if (selected) await shot('create');
     await click(dialog,'Apply suggestions');
     assert.equal(await dialog.getByLabel('Role',{exact:true}).inputValue(),'Analyst');
-    await click(dialog,'Next');
+    await click(dialog,'Workspace & permissions');
     await permissions.expectDefaults();
     if (selected) {
       await permissions.chooseFolder('review-alpha');
       await shot('permissions-ask');
     }
-    await click(dialog,'Next');
+    await click(dialog,'Advanced');
     assert(await dialog.getByLabel('Introduce this Bot after creation').isChecked());
     await click(dialog,'Create Bot');
+    if (selected) await click(dialog,'Confirm and save');
     await dialog.waitFor({state:'hidden'});
     await shown(app.locator('.bot-top'),name);
     await shown(transcript,'I can check conversion rates. Send visits and registrations to begin.');

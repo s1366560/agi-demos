@@ -15,7 +15,7 @@ describe('ChatWorkbench', () => {
     });
   });
 
-  it('renders HITL awaiting_human banner, usage metrics, and submits messages', () => {
+  it('renders HITL awaiting_human banner, usage metrics, and submits messages', async () => {
     const onSend = vi.fn();
     const onSteer = vi.fn();
     const onCancel = vi.fn();
@@ -84,18 +84,21 @@ describe('ChatWorkbench', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent(/call-deploy/);
     expect(screen.getByText('Deploy release build')).toBeInTheDocument();
-    expect(screen.getByText('cache_w 45')).toBeInTheDocument();
+    expect(screen.queryByText('Cache write')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    expect(screen.getByText('Cache write')).toBeInTheDocument();
+    expect(screen.getByText('45')).toBeInTheDocument();
 
     const input = screen.getByPlaceholderText(/Ask AGI Stack/i);
     fireEvent.change(input, { target: { value: 'Approved, proceed' } });
-    fireEvent.click(screen.getByRole('button', { name: /Send/i }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /Send/i })));
 
     expect(onSend).toHaveBeenCalledWith('Approved, proceed');
   });
 
-  it('renders interactive ApprovalCard actions and live permission switcher', () => {
+  it('renders interactive ApprovalCard actions and a link to global permission settings', () => {
     const onResolveApproval = vi.fn();
-    const onChangePermissionPreset = vi.fn();
+    const onOpenPermissionsSettings = vi.fn();
 
     const store = useSessionStore.getState();
     store.setActiveSession('sess-approve');
@@ -120,7 +123,7 @@ describe('ChatWorkbench', () => {
         onCancel={vi.fn()}
         onFork={vi.fn()}
         onResolveApproval={onResolveApproval}
-        onChangePermissionPreset={onChangePermissionPreset}
+        onOpenPermissionsSettings={onOpenPermissionsSettings}
       />,
     );
 
@@ -128,9 +131,9 @@ describe('ChatWorkbench', () => {
     fireEvent.click(screen.getByRole('button', { name: /Approve Once/i }));
     expect(onResolveApproval).toHaveBeenCalledWith('c-bash-42', 'approve_once', undefined);
 
-    const permSelect = screen.getByLabelText('Permission preset');
-    fireEvent.change(permSelect, { target: { value: 'read_only' } });
-    expect(onChangePermissionPreset).toHaveBeenCalledWith('read_only');
+    expect(screen.queryByLabelText('Permission preset')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Global tool permissions.*Workspace Write/ }));
+    expect(onOpenPermissionsSettings).toHaveBeenCalledOnce();
   });
 
   it('renders Execute/Plan switcher, Plan Review approval card, and Live Todo checklist', async () => {
@@ -192,7 +195,7 @@ describe('ChatWorkbench', () => {
     expect(onChangeExecutionMode).toHaveBeenCalledWith('execute');
   });
 
-  it('renders centered welcome starter prompts and collapsed sidebar toggle', () => {
+  it('renders centered welcome starter prompts and collapsed sidebar toggle', async () => {
     const onSend = vi.fn();
     const onToggleSidebar = vi.fn();
 
@@ -221,7 +224,7 @@ describe('ChatWorkbench', () => {
       'Inspect the current workspace Git diff and summarize the key changes.',
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Send/i }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /Send/i })));
     expect(onSend).toHaveBeenCalledWith(
       'Inspect the current workspace Git diff and summarize the key changes.',
     );
@@ -303,7 +306,7 @@ describe('ChatWorkbench', () => {
     expect(screen.getByRole('button', { name: /Stop/i })).toBeInTheDocument();
   });
 
-  it('keeps Stop and Steer active during tool execution, preserves per-session drafts, and respects IME composition', () => {
+  it('keeps Stop and Steer active during tool execution, preserves per-session drafts, and respects IME composition', async () => {
     const onSend = vi.fn();
     const onSteer = vi.fn();
     const onCancel = vi.fn();
@@ -363,7 +366,7 @@ describe('ChatWorkbench', () => {
     });
     const restoredInput = screen.getByPlaceholderText(/steer/i);
     expect(restoredInput).toHaveValue('Skip slow tests');
-    fireEvent.keyDown(restoredInput, { key: 'Enter' });
+    await act(async () => fireEvent.keyDown(restoredInput, { key: 'Enter' }));
     expect(onSteer).toHaveBeenCalledWith('Skip slow tests');
     expect(onSend).not.toHaveBeenCalled();
   });

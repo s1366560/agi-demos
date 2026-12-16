@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginsPanel } from '@/components/PluginsPanel';
+import { HttpError } from '@/services/httpBase';
 import { hostApiClient } from '@/services/hostApiClient';
 import { SlotHost, SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 
@@ -10,6 +11,8 @@ import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
 import type { PluginOverviewDto } from '@/generated/PluginOverviewDto';
 import type { PluginTaskDto } from '@/generated/PluginTaskDto';
+
+const admin = { can_manage_plugins: true, can_manage_grants: true, can_inspect_plugins: true };
 
 describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
   const sampleOverview: PluginOverviewDto = {
@@ -294,7 +297,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    vi.spyOn(hostApiClient, 'getPluginsOverview').mockResolvedValue(sampleOverview);
+    vi.spyOn(hostApiClient, 'getPluginsOverview').mockResolvedValue({ ...sampleOverview, patchRevision: 6 });
     vi.spyOn(hostApiClient, 'searchPluginMarket').mockResolvedValue(sampleMarket);
     vi.spyOn(hostApiClient, 'listMarketIndexes').mockResolvedValue([
       {
@@ -321,6 +324,29 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     vi.spyOn(hostApiClient, 'getPluginDiagnostics').mockResolvedValue(sampleDiag);
   });
 
+  it('refreshes dependencies without repeating a conflicted toggle', async () => {
+    const toggle = vi.spyOn(hostApiClient, 'togglePlugin').mockRejectedValue(new HttpError(409, ''));
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    render(<PluginsPanel access={admin} onAssemblyChanged={refresh} />);
+    const button = await screen.findByTestId('toggle-plugin-agistack.llm-router');
+    vi.mocked(hostApiClient.getPluginsOverview).mockResolvedValue({ ...sampleOverview, patchRevision: undefined });
+    fireEvent.click(button);
+    await screen.findByText(/Review the current dependencies/);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(toggle).toHaveBeenCalledOnce();
+    expect(button).toBeDisabled();
+  });
+
+  it('ignores outdated plugin inventory after changing tabs', async () => {
+    let resolve!: (value: Awaited<ReturnType<typeof hostApiClient.getPluginsOverview>>) => void;
+    vi.mocked(hostApiClient.getPluginsOverview).mockReturnValueOnce(new Promise(r => { resolve = r; }));
+    render(<PluginsPanel access={admin} />);
+    fireEvent.click(screen.getByText('Custom Install'));
+    fireEvent.click(await screen.findByText('Installed (2)'));
+    await act(async () => resolve({ ...sampleOverview, patchRevision: 5, plugins: [] }));
+    expect(screen.getByText('Installed (2)')).toBeInTheDocument();
+  });
+
   it('renders Market, syncs server UI slots into SlotRegistry, and handles incompatible risk prompt', async () => {
     const reg = new SlotRegistry();
     reg.defineSlot('settings.section', 'list');
@@ -344,10 +370,11 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     render(
       <SlotRegistryProvider registry={reg}>
         <SlotHost name="settings.section" props={{}} />
-        <PluginsPanel />
+        <PluginsPanel access={admin} />
       </SlotRegistryProvider>,
     );
 
+    fireEvent.click(await screen.findByRole('tab', { name: /Market/ }));
     await waitFor(() => {
       expect(screen.getByTestId('market-card-agistack-plugin-text-metrics')).toBeInTheDocument();
       expect(screen.getByTestId('plugin-slot-json-tools-card')).toBeInTheDocument();
@@ -390,7 +417,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
       .mockResolvedValueOnce(sampleInspection)
       .mockResolvedValueOnce({ ...sampleInspection, signer_key_id: 'trusted-42', trusted: true });
     const install = vi.spyOn(hostApiClient, 'installPlugin').mockResolvedValue(sampleOverview.tasks[0]!);
-    render(<PluginsPanel />);
+    render(<PluginsPanel access={admin} />);
     fireEvent.click(await screen.findByText('Custom Install'));
     const path = screen.getByLabelText('Custom plugin spec or local path');
     fireEvent.change(path, { target: { value: '/tmp/unsigned.agipkg' } });
@@ -422,7 +449,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
       ...sampleInspection, trusted: true, signer_key_id: 'known-key', package_sha256: null,
     });
     const install = vi.spyOn(hostApiClient, 'installPlugin');
-    render(<PluginsPanel />);
+    render(<PluginsPanel access={admin} />);
     fireEvent.click(await screen.findByText('Custom Install'));
     fireEvent.change(screen.getByLabelText('Custom plugin spec or local path'), {
       target: { value: '/tmp/signed.agipkg' },
@@ -439,7 +466,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
       .mockResolvedValueOnce({ ...sampleInspection, trusted: true, signer_key_id: null })
       .mockResolvedValueOnce({ ...sampleInspection, package_sha256: null, requires_publisher_trust: false });
     const install = vi.spyOn(hostApiClient, 'installPlugin').mockResolvedValue(sampleOverview.tasks[0]!);
-    render(<PluginsPanel />);
+    render(<PluginsPanel access={admin} />);
     fireEvent.click(await screen.findByText('Custom Install'));
     const path = screen.getByLabelText('Custom plugin spec or local path');
     fireEvent.change(path, { target: { value: '/tmp/unsigned.agipkg' } });
@@ -473,7 +500,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     });
     const inspectSpy = vi.spyOn(hostApiClient, 'inspectPlugin').mockResolvedValue(sampleInspection);
 
-    render(<PluginsPanel onAssemblyChanged={onAssemblyChanged} />);
+    render(<PluginsPanel access={admin} onAssemblyChanged={onAssemblyChanged} />);
     await waitFor(() => {
       expect(screen.getByText('Installed (2)')).toBeInTheDocument();
     });
@@ -486,16 +513,20 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     fireEvent.click(screen.getByText('All (2)'));
     const llmDisableBtn = screen.getByTestId('toggle-plugin-agistack.llm-router');
     expect(llmDisableBtn).not.toBeDisabled();
+    expect(screen.queryByTestId('cascade-disable-agistack.llm-router')).toBeNull();
+    fireEvent.click(screen.getByTestId('details-agistack.llm-router'));
     fireEvent.click(screen.getByTestId('cascade-disable-agistack.llm-router'));
     await waitFor(() => {
       expect(toggleSpy).toHaveBeenCalledWith('agistack.llm-router', {
         enabled: false,
         cascade: true,
+        expected_patch_revision: 6,
       });
       expect(onAssemblyChanged).toHaveBeenCalled();
     });
 
     // Inline capability grants editor
+    fireEvent.click(screen.getByTestId('details-agistack-plugin-json-tools'));
     fireEvent.click(screen.getByTestId('edit-perms-agistack-plugin-json-tools'));
     const permsEditor = screen.getByTestId('perms-editor-agistack-plugin-json-tools');
     const checkboxes = permsEditor.querySelectorAll('input[type="checkbox"]');
@@ -503,7 +534,7 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     fireEvent.click(screen.getByText('Save Permissions'));
     await waitFor(() => {
       expect(permsSpy).toHaveBeenCalledWith('agistack-plugin-json-tools', {
-        granted_permissions: ['tools.register'],
+        granted_permissions: ['tools.register'], expected_patch_revision: 6,
       });
     });
 
@@ -521,6 +552,46 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     // Diagnostics tab
     fireEvent.click(screen.getByText('Indexes, Logs & Diagnostics'));
     expect(screen.getByTestId('plugin-diagnostics-card')).toBeInTheDocument();
-    expect(screen.getByText(/Installed and hot-mounted/)).toBeInTheDocument();
+    expect(await screen.findByText(/Installed and hot-mounted/)).toBeInTheDocument();
+  });
+
+  it('opens a single instance and hides actions when management is revoked', async () => {
+    const onConfigure = vi.fn();
+    const p = { ...sampleOverview.plugins[0]!, enabled: false, config_revision: 4 };
+    vi.mocked(hostApiClient.getPluginsOverview).mockResolvedValue({ ...sampleOverview, patchRevision: 6, plugins: [p] });
+    const ui = (manage: boolean) => <PluginsPanel access={{ can_inspect_plugins: true, can_manage_plugins: manage }}
+      onConfigure={onConfigure} />;
+    const view = render(ui(true));
+    fireEvent.click(await screen.findByTestId('details-' + p.id));
+    fireEvent.click(screen.getByTestId('edit-config-' + p.id));
+    expect(onConfigure).toHaveBeenCalledWith(p);
+    view.rerender(ui(false));
+    expect(screen.queryByTestId('toggle-plugin-' + p.id)).toBeNull();
+    expect(screen.queryByTestId('edit-config-' + p.id)).toBeNull();
+    expect(screen.queryByText('Custom Install')).toBeNull();
+  });
+
+  it('keeps a conflicted grant draft without restoring permissions revoked elsewhere', async () => {
+    const plugin = sampleOverview.plugins[1]!;
+    const write = vi.spyOn(hostApiClient, 'updatePluginPermissions')
+      .mockRejectedValueOnce(new Error('conflict'))
+      .mockResolvedValue({plugin_id:plugin.id,granted_permissions:[],reloaded:true});
+    render(<PluginsPanel access={admin}/>);
+    fireEvent.click(await screen.findByTestId('details-' + plugin.id));
+    fireEvent.click(screen.getByTestId('edit-perms-' + plugin.id));
+    const editor = screen.getByTestId('perms-editor-' + plugin.id);
+    fireEvent.click(editor.querySelectorAll('input[type=checkbox]')[1]);
+    vi.mocked(hostApiClient.getPluginsOverview).mockResolvedValue({ ...sampleOverview, patchRevision: 9,
+      plugins: [{ ...plugin, permissions_granted: plugin.permissions_granted.slice(1) }] });
+    fireEvent.click(screen.getByText('Save Permissions'));
+    await screen.findByText('Merge my edits with latest');
+    expect(screen.getByText('Save Permissions').closest('button')).toBeDisabled();
+    expect(write).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('Merge my edits with latest'));
+    await screen.findByText(/Review the merged/);
+    fireEvent.click(screen.getByText('Save Permissions'));
+    await waitFor(() => expect(write).toHaveBeenLastCalledWith(plugin.id, {
+      granted_permissions:[], expected_patch_revision:9,
+    }));
   });
 });

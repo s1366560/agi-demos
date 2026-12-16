@@ -155,7 +155,7 @@ async function askAgent(page) {
   assert(response.ok());
   const { session_id } = await response.json();
   await page.waitForFunction(id =>
-    document.querySelector('.chat-workbench .session-title-chip')?.textContent.includes(id), session_id);
+    document.querySelector('.chat-workbench .session-title-chip')?.dataset.sessionId === id, session_id);
   await page.locator(editor).waitFor();
   await page.waitForFunction(() => /deepseek.*flash/i.test(
     document.querySelector('[data-testid="composer-model-selector"]')?.title || '',
@@ -238,6 +238,7 @@ async function exercise(page, api, profile, checkPid) {
   stage = 'reopen settings';
   await page.getByTestId('nav-host:settings').click();
   await page.getByTestId('settings-cat-models').click();
+  await page.getByTestId('llm-advanced').click();
   await page.getByTestId('llm-tab-network').click();
   await change(page, false);
   await page.getByTestId('settings-close-btn').click();

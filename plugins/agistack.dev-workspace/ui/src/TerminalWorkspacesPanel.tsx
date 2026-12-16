@@ -35,10 +35,28 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
   const [wtDir, setWtDir] = useState('');
 
   const [execdName, setExecdName] = useState('');
-  const [execdMode, setExecdMode] = useState<'local' | 'docker' | 'ssh'>('local');
   const [execdTarget, setExecdTarget] = useState('');
   const [execdWorkspace, setExecdWorkspace] = useState('.');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [selectedMode, setExecdMode] = useState('');
+  const [execdBusy, setExecdBusy] = useState(false);
+  const mountEpoch = useRef(0);
+  const [access, setAccess] = useState<{ owner: typeof mcp; modes: string[] }>();
+  const modes = access?.owner === mcp ? access.modes : [];
+  const execdMode = modes.includes(selectedMode) ? selectedMode : modes[0];
+  useEffect(() => {
+    const epoch = ++mountEpoch.current;
+    setExecdName('');
+    setExecdTarget('');
+    setExecdMode('');
+    setExecdWorkspace('.');
+    setExecdBusy(false);
+    if (!mcp) return;
+    void mcp.execdModes().then(modes => {
+      if (mountEpoch.current === epoch) setAccess({ owner: mcp, modes });
+    }).catch(() => { if (mountEpoch.current === epoch) setAccess(undefined); });
+    return () => { ++mountEpoch.current; };
+  }, [mcp]);
 
   const loadAll = useCallback(async () => {
     try {
@@ -153,7 +171,10 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
 
   const handleConnectExecd = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!execdName.trim() || !execdWorkspace.trim()) return;
+    if (!mcp || !execdMode || execdBusy || !execdName.trim() || !execdWorkspace.trim()) return;
+    if (execdMode !== 'local' && !execdTarget.trim()) return;
+    const epoch = mountEpoch.current;
+    setExecdBusy(true);
     try {
       const req: ConnectExecdRequest = {
         name: execdName.trim(),
@@ -163,15 +184,17 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
         binary_path: null,
         call_timeout_ms: 30000,
       };
-      if (!mcp) throw new Error('MCP plugin unavailable');
       const mounted = await mcp.mountExecd(req);
+      if (mountEpoch.current !== epoch) return;
       setStatusMsg(
-        `Mounted ${mounted.transport} execd workspace "${mounted.name}" (${mounted.tool_count} tools).`,
+        `Mounted ${execdMode} execd workspace "${mounted.name}" (${mounted.tool_count} tools).`,
       );
       setExecdName('');
       setExecdTarget('');
-    } catch (err) {
-      setStatusMsg(`execd mount failed: ${String(err)}`);
+    } catch {
+      if (mountEpoch.current === epoch) setStatusMsg('Mount unconfirmed. Check the MCP server list.');
+    } finally {
+      if (mountEpoch.current === epoch) setExecdBusy(false);
     }
   };
 
@@ -326,16 +349,15 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
           )}
         </section>
 
-        <section className="card">
+        {execdMode && <section className="card">
           <div className="card-title">
             <span className="card-title-left">
               <Plug size={15} />
-              Unified agistack-execd Workspace Mount
+              Mount an execd workspace
             </span>
           </div>
           <div className="card-subtitle">
-            Mount a Local, Docker container, or SSH workspace via `agistack-execd` stdio MCP for
-            byte-identical tool semantics across environments.
+            Manage connected workspaces in MCP Servers.
           </div>
           <form
             onSubmit={(e) => void handleConnectExecd(e)}
@@ -344,6 +366,7 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
             <div className="execd-form-grid">
               <input
                 aria-label="Mount name"
+                disabled={execdBusy}
                 className="text-input"
                 placeholder="Mount name (e.g. devbox)"
                 value={execdName}
@@ -352,18 +375,20 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
               />
               <select
                 aria-label="Execd transport mode"
+                disabled={execdBusy}
                 className="select-input"
                 value={execdMode}
-                onChange={(e) => setExecdMode(e.target.value as 'local' | 'docker' | 'ssh')}
+                onChange={(e) => { setExecdMode(e.target.value); setExecdTarget(''); }}
               >
-                <option value="local">Local</option>
-                <option value="docker">Docker (docker exec -i)</option>
-                <option value="ssh">SSH (ssh -T)</option>
+                {modes.map(mode => <option key={mode} value={mode}>
+                  {mode === 'local' ? 'Local' : mode === 'docker' ? 'Docker' : 'SSH'}
+                </option>)}
               </select>
             </div>
             {execdMode !== 'local' && (
               <input
                 aria-label="Execd target"
+                disabled={execdBusy}
                 className="text-input mono"
                 placeholder={execdMode === 'docker' ? 'Container ID or name' : 'user@host'}
                 value={execdTarget}
@@ -374,6 +399,7 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
             <div className="execd-submit-row">
               <input
                 aria-label="Execd workspace root"
+                disabled={execdBusy}
                 className="text-input mono"
                 style={{ flex: 1, minWidth: 0 }}
                 placeholder="Workspace path (e.g. /workspace)"
@@ -381,13 +407,13 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
                 onChange={(e) => setExecdWorkspace(e.target.value)}
                 required
               />
-              <button type="submit" className="btn primary">
+              <button type="submit" className="btn primary" disabled={execdBusy}>
                 <Plug size={13} />
                 Mount
               </button>
             </div>
           </form>
-        </section>
+        </section>}
       </div>
     </div>
   );

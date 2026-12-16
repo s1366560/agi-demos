@@ -107,6 +107,7 @@ export function createAgentRuntimeClient(sdk: PluginUiSdk): AgentRuntimeClient {
         title: r.title ?? null,
         parent_session_id: r.parent_session_id ?? null,
         agent_preset: r.agent_preset ?? null,
+        agent_preset_available: r.agent_preset_available,
         workspace_root: r.workspace_root ?? null,
         pinned: Boolean(r.pinned),
         archived: Boolean(r.archived),

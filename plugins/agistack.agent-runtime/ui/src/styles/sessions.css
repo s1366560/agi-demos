@@ -81,3 +81,74 @@
   background: var(--bg-hover);
   color: var(--text-primary);
 }
+
+.permission-controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.permission-warning {
+  padding: 12px;
+  color: var(--warning-text);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+}
+
+.session-row-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-action-panel {
+  position: fixed;
+  z-index: 75;
+  min-width: 168px;
+  max-width: min(300px, 94vw);
+  max-height: 80vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 3px;
+  padding: 6px;
+  background: var(--bg-elevated-card);
+  border: 1px solid var(--border-control);
+  border-radius: 12px;
+  color: var(--text-primary);
+  box-shadow: var(--shadow-popover);
+  font-size: 12.5px;
+}
+
+.session-action-panel > button,
+.session-action-panel > a {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: transparent;
+  text-decoration: none;
+  color: inherit;
+  border: none;
+  border-radius: 6px;
+  padding: 8px;
+  cursor: pointer;
+}
+
+.session-action-panel > .destructive {
+  color: var(--danger-text);
+}
+
+.session-action-panel > :is(button,a):hover {
+  background: var(--bg-hover);
+}
+
+.session-action-panel > p {
+  margin: 6px;
+}
+
+.session-action-panel .text-input {
+  margin-bottom: 6px;
+  width: 100%;
+}

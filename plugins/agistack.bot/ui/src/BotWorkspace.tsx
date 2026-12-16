@@ -9,7 +9,7 @@ import { ResizeHandle } from '@agistack/ui-primitives';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { BotSettings } from './FailureNotice';
 import { Conversation } from './Conversation';
-import { BotEditor, RoomEditor } from './Editors';
+import { BotEditor, RoomEditor, type BotSection } from './Editors';
 import { Inspector, type InspectorMode } from './Inspector';
 import { Avatar, Modal, useCopy } from './shared';
 import { useOutbox } from './useOutbox';
@@ -37,7 +37,7 @@ export default function BotWorkspace({ sdk, host, pickWorkspace }: WorkspaceProp
   const owner = sdk.auth.getPrincipal();
   return <FolderPicker.Provider value={pickWorkspace}>
     <BotSettings.Provider value={host.onOpenSettings}>
-      <Workspace key={JSON.stringify([owner?.tenant_id, owner?.user_id])} sdk={sdk} host={host} />
+      <Workspace key={JSON.stringify([sdk.pluginId, owner?.tenant_id, owner?.project_id, owner?.user_id])} sdk={sdk} host={host} />
     </BotSettings.Provider>
   </FolderPicker.Provider>;
 }
@@ -49,7 +49,6 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const { data, control } = client;
   const [selected, setSelected] = useState('');
   const [editor, edit] = useState<Editor>();
-  const [access, setAccess] = useState(false);
   // Suggestions belong to the current user and never grant a connection.
   const [suggestions, setSuggestions] = useState(() => new Map<string, string[]>());
   const [mode, setMode] = useState<InspectorMode>('activity');
@@ -62,7 +61,15 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const [jump, setJump] = useState<Location>();
   const [bookmarks] = useState<Bookmarks>(() => new Map());
   const opener = useRef<HTMLElement | undefined>(undefined);
-  const [editorStep, setEditorStep] = useState<number>();
+  const [section, setSection] = useState<BotSection>();
+  useEffect(() => {
+    if (client.offline === 'auth' || client.offline === 'permission') {
+      edit(undefined);
+      setSection(undefined);
+      setOnce(undefined);
+      setSuggestions(new Map());
+    }
+  }, [client.offline]);
   const [once, setOnce] = useState<{scope:string; root:string}>();
   const [narrow, setNarrow] = useState(() => window.innerWidth < 900);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -134,12 +141,12 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     if (narrow) setGuide(false);
   }
   function openContextSettings(owner: BotDefinition) {
-    setEditorStep(2);
+    setSection('model');
     edit(owner);
   }
   function openWorkspace() {
     if (!entry?.bot) return;
-    setEditorStep(1);
+    setSection('permissions');
     edit(entry.bot);
   }
   useEffect(() => {
@@ -151,12 +158,11 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   function select(next: string) {
     forward.current = undefined;
     edit(undefined);
-    setAccess(false);
     setSelected(next);
     opener.current = undefined;
     setExchange(undefined);
     setJump(undefined);
-    setEditorStep(undefined);
+    setSection(undefined);
     if (next !== key) setOnce(undefined);
     setDetail('');
     setMode('activity');
@@ -181,7 +187,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     edit({ id: '', name: '', host_id: hostId, members: hostId ? [hostId] : [], archived: false, version: 0 });
   }
   function openConnections() {
-    if (entry?.bot) { setAccess(true); edit(entry.bot); }
+    if (entry?.bot) { setSection('connections'); edit(entry.bot); }
   }
   const connections = copy('连接', 'Connections');
   const create = copy('新建 Bot', 'Create Bot');
@@ -341,21 +347,20 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       </Modal>
       : 'host_id' in editor
         ? <RoomEditor initial={editor} bots={data.bots} client={client} select={select} close={() => edit(undefined)} />
-        : <BotEditor initial={editor} bots={data.bots} client={client} access={access}
-          initialStep={editorStep}
+        : <BotEditor initial={editor} bots={data.bots} client={client} key={editor.id}
+          initialSection={section}
           select={next => {
-            if (editorStep !== 2 || next !== 'bot:' + editor.id) return select(next);
+            if (section !== 'model' || next !== 'bot:' + editor.id) return select(next);
             // A member's context window may be edited from a group conversation.
             // Do not switch into that Bot's private chat on save.
             edit(undefined);
-            setEditorStep(undefined);
+            setSection(undefined);
             client.setError('');
           }}
           onSelectOnce={key === 'bot:' + editor.id && canChooseOnce ? (root:string) => {
             setOnce({scope:key,root});
             edit(undefined);
-            setAccess(false);
-            setEditorStep(undefined);
+            setSection(undefined);
             requestAnimationFrame(() => input.current?.focus({preventScroll:true}));
           } : undefined}
           recommendations={suggestions.get(editor.id)}
@@ -365,6 +370,6 @@ function Workspace({ sdk, host }: WorkspaceProps) {
             else next.delete(id);
             return next;
           })}
-          close={() => { setAccess(false); setEditorStep(undefined); edit(undefined); }} />)}
+          close={() => { setSection(undefined); edit(undefined); }} />)}
   </div></ActionSessions>;
 }

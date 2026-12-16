@@ -1,3 +1,4 @@
+import type { Access } from './settings/catalog';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Pause, Play, Radio, RefreshCw, Route, Send } from 'lucide-react';
 
@@ -13,8 +14,8 @@ const MAX_LIVE_EVENTS = 100;
 /**
  * Pure Host Event Bus & Dynamic Route Inspector (Responsibilities #3 & #4).
  */
-export function HostEventRouteInspector(): React.JSX.Element {
-  const [subTab, setSubTab] = useState<'routes' | 'catalog' | 'log'>('routes');
+export function HostEventRouteInspector({ access }: { access: Access }): React.JSX.Element {
+  const [subTab, setSubTab] = useState<'routes' | 'catalog' | 'log'>(access.can_inspect_routes ? 'routes' : 'catalog');
   const [routes, setRoutes] = useState<RegisteredRouteDto[]>([]);
   const [catalog, setCatalog] = useState<EventCatalogDto[]>([]);
   const [log, setLog] = useState<EventAuditDto[]>([]);
@@ -29,9 +30,9 @@ export function HostEventRouteInspector(): React.JSX.Element {
     try {
       setError(null);
       const [r, c, l] = await Promise.all([
-        hostApiClient.listRegisteredRoutes().catch(() => [] as RegisteredRouteDto[]),
-        hostApiClient.listEventCatalog().catch(() => [] as EventCatalogDto[]),
-        hostApiClient.listEventAudit(100).catch(() => [] as EventAuditDto[]),
+        !access.can_inspect_routes ? [] : hostApiClient.listRegisteredRoutes().catch(() => [] as RegisteredRouteDto[]),
+        !access.can_inspect_events ? [] : hostApiClient.listEventCatalog().catch(() => [] as EventCatalogDto[]),
+        !access.can_inspect_events ? [] : hostApiClient.listEventAudit(100).catch(() => [] as EventAuditDto[]),
       ]);
       setRoutes(r);
       setCatalog(c);
@@ -39,18 +40,18 @@ export function HostEventRouteInspector(): React.JSX.Element {
     } catch (err) {
       setError(String(err));
     }
-  }, []);
+  }, [access]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
   useEffect(() => {
-    if (!liveEnabled) return;
+    if (!liveEnabled || !access.can_inspect_events) return;
     return subscribeHostEvents(['*'], (frame) => {
       setLiveEvents((prev) => [frame, ...prev].slice(0, MAX_LIVE_EVENTS));
     });
-  }, [liveEnabled]);
+  }, [liveEnabled, access]);
 
   const handlePublish = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
@@ -84,14 +85,14 @@ export function HostEventRouteInspector(): React.JSX.Element {
           Host Event Bus &amp; Dynamic Route Registry
         </span>
         <div style={{ display: 'flex', gap: 6 }}>
-          <button
+          {access.can_inspect_events && <button
             type="button"
             className="btn ghost sm"
             onClick={() => setLiveEnabled((v) => !v)}
           >
             {liveEnabled ? <Pause size={12} /> : <Play size={12} />}
             {liveEnabled ? 'Live SSE' : 'Paused'}
-          </button>
+          </button>}
           <button type="button" className="btn ghost sm" onClick={() => void loadAll()}>
             <RefreshCw size={12} />
             Refresh
@@ -100,34 +101,34 @@ export function HostEventRouteInspector(): React.JSX.Element {
       </div>
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        <button
+        {access.can_inspect_routes && <button
           type="button"
           className={`btn sm ${subTab === 'routes' ? 'primary' : 'ghost'}`}
           onClick={() => setSubTab('routes')}
         >
           <Route size={12} />
           Plugin Routes ({routes.length})
-        </button>
-        <button
+        </button>}
+        {access.can_inspect_events && <button
           type="button"
           className={`btn sm ${subTab === 'catalog' ? 'primary' : 'ghost'}`}
           onClick={() => setSubTab('catalog')}
         >
           Event Topic Catalog ({catalog.length})
-        </button>
-        <button
+        </button>}
+        {access.can_inspect_events && <button
           type="button"
           className={`btn sm ${subTab === 'log' ? 'primary' : 'ghost'}`}
           onClick={() => setSubTab('log')}
         >
           Event Audit Stream ({log.length + liveEvents.length})
-        </button>
+        </button>}
       </div>
 
       {error && <div className="pill err">{error}</div>}
       {notice && <div className="pill ok">{notice}</div>}
 
-      <form
+      {access.can_publish_events && <form
         className="card"
         onSubmit={(e) => void handlePublish(e)}
         style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}
@@ -151,7 +152,7 @@ export function HostEventRouteInspector(): React.JSX.Element {
           <Send size={12} />
           Publish Event
         </button>
-      </form>
+      </form>}
 
       {subTab === 'routes' && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -180,7 +181,7 @@ export function HostEventRouteInspector(): React.JSX.Element {
         </div>
       )}
 
-      {subTab === 'catalog' && (
+      {access.can_inspect_events && subTab === 'catalog' && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div className="card-title">Active Event Bus Topic Catalog</div>
           {catalog.map((c, idx) => (

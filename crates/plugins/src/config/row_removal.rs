@@ -5,13 +5,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use agistack_runtime::{collect_secret_field_names, is_valid_plugin_id};
+use agistack_runtime::is_valid_plugin_id;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::commit::RECOVERY_PENDING;
 use super::patch::{PluginPatchOverride, ProfilePatchFile};
-use super::settings::{config_secret_key, SecretVaultOp, CONFIG_SECRET_TENANT};
+use super::settings::{SecretVaultOp, CONFIG_SECRET_TENANT};
 use crate::manager::PluginManager;
 
 // Keep the original key and accept pending single-row removal records.
@@ -152,13 +152,10 @@ impl PluginManager {
             None => (self.resource_id(&row.row)?, &row.row),
         };
         let manifest = self.manifest_for(manifest_id).ok_or(RECOVERY_PENDING)?;
-        let fields = collect_secret_field_names(&manifest);
+        let fields = self.config_secret_keys(&manifest);
         if !is_valid_plugin_id(&row.row)
             || resource != row.resource
-            || !row
-                .values
-                .iter()
-                .all(|(key, _)| fields.iter().any(|field| config_secret_key(field) == *key))
+            || !row.values.iter().all(|(key, _)| fields.contains(key))
         {
             return Err(RECOVERY_PENDING.into());
         }

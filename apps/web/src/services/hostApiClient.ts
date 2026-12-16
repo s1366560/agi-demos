@@ -8,6 +8,7 @@ import {
   pluginRouteUrl,
   pluginWsUrl,
   requestJson,
+  requestJsonWithHeaders,
   requestWsTicket,
 } from '@/services/httpBase';
 
@@ -38,6 +39,7 @@ import type { MembershipDto } from '@/generated/MembershipDto';
 import type { MintApiKeyRequest } from '@/generated/MintApiKeyRequest';
 import type { MintApiKeyResponse } from '@/generated/MintApiKeyResponse';
 import type { PermissionCatalogDto } from '@/generated/PermissionCatalogDto';
+import type { PluginConfigPatchRequest } from '@/generated/PluginConfigPatchRequest';
 import type { PluginConfigUpdateRequest } from '@/generated/PluginConfigUpdateRequest';
 import type { PluginConfigUpdateResponse } from '@/generated/PluginConfigUpdateResponse';
 import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
@@ -60,6 +62,26 @@ import type { UpdatePluginPermissionsRequest } from '@/generated/UpdatePluginPer
 import type { UpdatePluginPermissionsResponse } from '@/generated/UpdatePluginPermissionsResponse';
 import type { UserDto } from '@/generated/UserDto';
 import type { WsTicketResponse } from '@/generated/WsTicketResponse';
+
+export type ConfigSnapshot = PluginConfigUpdateResponse & { patchRevision?: number };
+
+async function requestConfig(pluginId: string, init: RequestInit, expectedProfile?: number): Promise<ConfigSnapshot> {
+  const query = init.method ? '' : '?versioned=true';
+  const { data, headers } = await requestJsonWithHeaders<PluginConfigUpdateResponse>(
+    `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/config${query}`, init,
+  );
+  const patchRevision = readPatchRevision(headers);
+  if (expectedProfile != null && patchRevision !== expectedProfile + 1) throw new Error('Unconfirmed profile revision');
+  return { ...configSnapshot(pluginId, data), patchRevision };
+}
+
+function readPatchRevision(headers: Headers): number | undefined {
+  const header = headers?.get?.('x-agistack-patch-revision');
+  if (header == null) return undefined;
+  const patchRevision = Number(header);
+  if (!/^\d+$/.test(header) || !Number.isSafeInteger(patchRevision)) throw new Error('Invalid profile revision');
+  return patchRevision;
+}
 
 function configSnapshot(pluginId: string, value: PluginConfigUpdateResponse): PluginConfigUpdateResponse {
   if (value?.plugin_id !== pluginId || !Number.isSafeInteger(value.revision)
@@ -159,8 +181,12 @@ export const hostApiClient = {
   listRegisteredRoutes: (): Promise<RegisteredRouteDto[]> =>
     requestJson<RegisteredRouteDto[]>(`${API_BASE}/routes`),
 
-  getPluginsOverview: (): Promise<PluginOverviewDto> =>
-    requestJson<PluginOverviewDto>(`${API_BASE}/plugins`),
+  getPluginsOverview: async () => {
+    const { data, headers } = await requestJsonWithHeaders<PluginOverviewDto>(
+      `${API_BASE}/plugins`, { cache: 'no-store' },
+    );
+    return { ...data, patchRevision: readPatchRevision(headers) };
+  },
 
   inspectPlugin: (req: PluginInspectRequest): Promise<PluginInspectDto> =>
     requestJson<PluginInspectDto>(`${API_BASE}/plugins/inspect`, {
@@ -176,14 +202,14 @@ export const hostApiClient = {
 
   togglePlugin: (
     pluginId: string,
-    req: { enabled: boolean; cascade?: boolean },
+    req: Omit<PluginToggleRequest, 'cascade'> & { cascade?: boolean },
   ): Promise<PluginToggleResponse> =>
     requestJson<PluginToggleResponse>(
       `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/toggle`,
       {
         method: 'POST',
         body: JSON.stringify({
-          enabled: req.enabled,
+          ...req,
           cascade: req.cascade ?? false,
         } satisfies PluginToggleRequest),
       },
@@ -194,23 +220,14 @@ export const hostApiClient = {
       `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/config`,
     ),
 
-  getPluginConfigVersioned: (pluginId: string): Promise<PluginConfigUpdateResponse> =>
-    requestJson<PluginConfigUpdateResponse>(
-      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/config?versioned=true`,
-      { cache: 'no-store' },
-    ).then((value) => configSnapshot(pluginId, value)),
+  getPluginConfigVersioned: (pluginId: string, signal?: AbortSignal) =>
+    requestConfig(pluginId, { cache: 'no-store', signal }),
 
-  updatePluginConfig: (
-    pluginId: string,
-    req: PluginConfigUpdateRequest,
-  ): Promise<PluginConfigUpdateResponse> =>
-    requestJson<PluginConfigUpdateResponse>(
-      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/config`,
-      {
-        method: 'PUT',
-        body: JSON.stringify(req),
-      },
-    ).then((value) => configSnapshot(pluginId, value)),
+  updatePluginConfig: (pluginId: string, req: PluginConfigUpdateRequest) =>
+    requestConfig(pluginId, { method: 'PUT', body: JSON.stringify(req) }, req.expected_patch_revision),
+
+  patchPluginConfig: (pluginId: string, req: PluginConfigPatchRequest) =>
+    requestConfig(pluginId, { method: 'PATCH', body: JSON.stringify(req) }, req.expected_patch_revision),
 
   updatePluginPermissions: (
     pluginId: string,

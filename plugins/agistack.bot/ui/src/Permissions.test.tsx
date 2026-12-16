@@ -44,13 +44,13 @@ function edit(initial: BotDefinition, access = false, system?: {
   });
   function Form() {
     const client = useBotClient(sdk);
-    return <BotEditor client={client} bots={[initial]} initial={initial} select={vi.fn()} close={vi.fn()} access={access} />;
+    return <BotEditor client={client} bots={[initial]} initial={initial} select={vi.fn()} close={vi.fn()} initialSection={access ? 'connections' : 'permissions'} />;
   }
   render(<FolderPicker.Provider value={pickWorkspace}><Form /></FolderPicker.Provider>);
-  if (!access) fireEvent.click(screen.getByText('2. Permissions'));
   async function save() {
-    if (!access) fireEvent.click(screen.getByText('3. Review & save'));
     fireEvent.click(screen.getByRole('button', {name:'Save'}));
+    const confirm = screen.queryByRole('button', {name:'Confirm and save'});
+    if (confirm) fireEvent.click(confirm);
     await waitFor(() => expect(saved).toHaveLength(1));
     return saved[0];
   }
@@ -150,7 +150,7 @@ describe('Bot workspace permissions', () => {
     const { save } = edit({...automatic, approval_mode:undefined, tools:['read','write'], preapproved:['write']});
     expect(screen.getByText('Keep existing settings')).toBeVisible();
     expect(screen.getAllByRole('radio').every(el => !el.matches(':checked'))).toBe(true);
-    fireEvent.click(screen.getByText('1. Identity & model'));
+    fireEvent.click(screen.getByText('Basic info'));
     fireEvent.change(screen.getByLabelText('Bot name'), {target:{value:'Renamed'}});
     const saved = await save();
     expect(saved.approval_mode).toBeUndefined();

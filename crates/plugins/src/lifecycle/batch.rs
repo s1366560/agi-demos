@@ -3,7 +3,7 @@ mod plan;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use agistack_runtime::{collect_secret_field_names, validate_json_schema};
+use agistack_runtime::validate_json_schema;
 use serde_json::{json, Value};
 
 use self::plan::BatchPlan;
@@ -11,7 +11,7 @@ use super::permissions::validate_grants;
 use super::staged::StagedLifecycle;
 use crate::config::commit::{CONFLICT, RECOVERY_PENDING};
 use crate::config::patch::ProfilePatchFile;
-use crate::config::settings::{config_secret_key, SecretVaultOp};
+use crate::config::settings::SecretVaultOp;
 use crate::manager::{PluginManager, PluginRowChange};
 
 const INVALID_CONFIG: &str = "plugin_manager/invalid_config";
@@ -138,9 +138,10 @@ impl PluginManager {
                 grants.insert(id, requested.clone());
             }
             if plan.removed.contains(id) {
-                let deletes = collect_secret_field_names(manifest)
+                let deletes = self
+                    .config_secret_keys(manifest)
                     .into_iter()
-                    .map(|path| SecretVaultOp::Delete(config_secret_key(&path)))
+                    .map(SecretVaultOp::Delete)
                     .collect();
                 secrets.insert(id.clone(), deletes);
             }

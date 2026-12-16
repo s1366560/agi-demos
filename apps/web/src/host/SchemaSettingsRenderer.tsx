@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, RotateCcw, Save } from 'lucide-react';
 
 import { useSettingsDraft, type SaveSettings } from '@/host/useSettingsDraft';
+import type { PluginSettingsTarget } from '@/host/PluginUiSdk';
+import type { ConfigSnapshot } from '@/services/hostApiClient';
 import { useI18n } from '@/i18n/localeRuntime';
 
 interface JsonSchemaProperty {
@@ -12,6 +14,7 @@ interface JsonSchemaProperty {
   minimum?: number;
   maximum?: number;
   default?: unknown;
+  'x-secret-scope'?: string[];
 }
 
 interface UiFieldMeta {
@@ -19,6 +22,7 @@ interface UiFieldMeta {
   help?: string;
   widget?: string;
   placeholder?: string;
+  confirm_value?: string;
 }
 
 export interface SchemaSettingsRendererProps {
@@ -32,8 +36,12 @@ export interface SchemaSettingsRendererProps {
   value: Record<string, unknown>;
   revision?: number;
   onSave: SaveSettings;
+  onReload?: () => Promise<ConfigSnapshot>;
   extraActions?: React.ReactNode;
-  renderDraftActions?: (draft: Record<string, unknown>, setField: (name: string, value: unknown) => void) => React.ReactNode;
+  patchRevision?: number;
+  registerCloseGuard?: (guard: () => boolean) => () => void;
+  readOnly?: boolean;
+  focusTarget?: PluginSettingsTarget;
 }
 
 /**
@@ -54,22 +62,52 @@ export function SchemaSettingsRenderer({
   secretFields,
   value,
   revision,
-  onSave,
+  onSave, onReload,
   extraActions,
-  renderDraftActions,
+  registerCloseGuard, patchRevision, readOnly, focusTarget,
 }: SchemaSettingsRendererProps): React.JSX.Element {
   const { t } = useI18n();
+  const form = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    const focusField = focusTarget?.params?.field;
+    if (!focusField) return;
+    const controls = form.current?.querySelectorAll<HTMLElement>('[data-setting]');
+    Array.from(controls ?? []).find(el => el.dataset.setting === focusField)?.focus();
+  }, [focusTarget]);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const propsMap =
     schema && typeof schema.properties === 'object' && schema.properties !== null
       ? (schema.properties as Record<string, JsonSchemaProperty>)
       : null;
 
-  const { draft, setDraft, rawJson, setRawJson, saving, verify, error, notice, submit, reconcile } =
-    useSettingsDraft(pluginId, value, revision, !propsMap, onSave);
+  const { baseValue, draft, setDraft, rawJson, setRawJson, dirty, saving, verify, error, notice, submit, reconcile } =
+    useSettingsDraft(pluginId, value, revision, !propsMap, onSave, patchRevision, onReload);
+  useEffect(() => registerCloseGuard?.(() => !saving && (!dirty || window.confirm(t('settings.leave')))),
+    [registerCloseGuard, saving, dirty, t]);
+
+  // Remember only the non-secret context in which a replacement was entered.
+  // A conflict merge may change that context even without an input event.
+  const typedScopes = useRef(new Map<string, string>());
+  const secretScope = (key: string, config: Record<string, unknown>) => {
+    const fields = propsMap?.[key]?.['x-secret-scope'];
+    return Array.isArray(fields) ? JSON.stringify(fields.map(field => config[field])) : undefined;
+  };
+  const moved = Object.keys(propsMap ?? {}).find(key => {
+    if (!draft[key]) return false;
+    const destination = secretScope(key, draft);
+    if (!destination) return false;
+    return destination !== (draft[key] === '[REDACTED]' ? secretScope(key, baseValue) : typedScopes.current.get(key));
+  });
+  const movedLabel = moved && ((uiSchema[moved] as UiFieldMeta | undefined)?.label ?? propsMap?.[moved]?.title ?? moved);
 
   const handleSubmit = (e: React.FormEvent): void => {
     e.preventDefault();
+    if (readOnly || saving || verify || moved) return;
+    for (const key of Object.keys(propsMap ?? {})) {
+      const meta = uiSchema[key] as UiFieldMeta | undefined;
+      if (meta?.confirm_value && draft[key] === meta.confirm_value && draft[key] !== baseValue[key] &&
+          !window.confirm(t('settings.confirmField', { field: meta.label ?? key, value: meta.confirm_value }))) return;
+    }
     setRevealed({});
     void submit();
   };
@@ -106,7 +144,7 @@ export function SchemaSettingsRenderer({
   };
 
   return (
-    <form
+    <form ref={form}
       className="card"
       data-testid={`schema-settings-${pluginId}`}
       onSubmit={(e) => void handleSubmit(e)}
@@ -130,7 +168,7 @@ export function SchemaSettingsRenderer({
         <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{description}</div>
       )}
 
-      <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      <fieldset disabled={saving || readOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         {propsMap ? (
           <div
             style={{
@@ -159,7 +197,7 @@ export function SchemaSettingsRenderer({
                     </div>
                     <label className="toggle-switch toggle-switch-labeled">
                       <input
-                        aria-label={label}
+                        aria-label={label} data-setting={key}
                         type="checkbox"
                         checked={checked}
                         onChange={(e) =>
@@ -182,7 +220,7 @@ export function SchemaSettingsRenderer({
                   >
                     {renderFieldHeader(key, label, prop, current)}
                     <select
-                      aria-label={label}
+                      aria-label={label} data-setting={key}
                       className="select-input"
                       value={String(current ?? prop.enum[0] ?? '')}
                       onChange={(e) => setDraft((prev) => ({ ...prev, [key]: e.target.value }))}
@@ -208,7 +246,7 @@ export function SchemaSettingsRenderer({
                   >
                     {renderFieldHeader(key, label, prop, current)}
                     <input
-                      aria-label={label}
+                      aria-label={label} data-setting={key}
                       type="number"
                       className="text-input"
                       min={prop.minimum}
@@ -240,15 +278,22 @@ export function SchemaSettingsRenderer({
                   {renderFieldHeader(key, label, prop, current)}
                   <div style={{ display: 'flex', gap: 4 }}>
                     <input
-                      aria-label={label}
+                      aria-label={label} data-setting={key}
                       type={isSecret && !revealed[key] ? 'password' : 'text'}
+                      autoComplete={isSecret ? 'new-password' : 'off'}
+                      spellCheck={false}
                       className="text-input"
                       style={{ flex: 1 }}
                       placeholder={
                         isSecret ? 'Enter secret (stored encrypted)' : (uiMeta.placeholder ?? '')
                       }
                       value={String(current ?? '')}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, [key]: e.target.value }))}
+                      onChange={e => {
+                        const next = e.currentTarget.value;
+                        const destination = secretScope(key, draft);
+                        if (destination) typedScopes.current.set(key, destination);
+                        setDraft(prev => ({ ...prev, [key]: next }));
+                      }}
                     />
                     {isSecret && (
                       <button
@@ -281,6 +326,9 @@ export function SchemaSettingsRenderer({
         )}
 
       </fieldset>
+      {movedLabel && !verify && <div role="alert" className="pill warn" style={{ whiteSpace: 'normal' }}>
+        {t('settings.secretScope', { field: movedLabel })}
+      </div>}
       {error && <div role="alert" className="pill err" style={{ whiteSpace: 'normal' }}>{error}</div>}
       {notice && <div role="status" className="pill neutral" style={{ whiteSpace: 'normal' }}>{notice}</div>}
       {verify && (
@@ -295,12 +343,12 @@ export function SchemaSettingsRenderer({
       )}
 
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <button type="submit" className="btn primary sm" disabled={saving || verify}>
+        <button type="submit" className="btn primary sm" disabled={readOnly || !dirty || saving || verify || !!moved}>
           <Save size={12} />
           {saving ? t('common.saving') : t('settings.saveButton')}
         </button>
         {extraActions}
-        {renderDraftActions?.(draft, (name, next) => setDraft((prev) => ({ ...prev, [name]: next })))}
+
       </div>
     </form>
   );

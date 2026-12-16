@@ -112,11 +112,21 @@ async fn headless_bootstrap_preserves_custom_loopback_base_url_for_anthropic_and
         let dir = TestTempDir::new("agistack-hl-ant");
         let vault = Arc::new(ApplicationCredentialVault::open(dir.path()).unwrap());
         vault
-            .put("provider:anthropic:api_key", "sk-ant-hl")
+            .put("provider:anthropic:api_key", "unbound-key")
             .unwrap();
         migrate_legacy_provider_keys_to_plugin_secrets(Some(&vault));
         let registry = Arc::new(ModelsDevRegistry::builtin_only());
         let base_url = format!("http://{ant_addr}");
+        // The legacy provider key is for the public endpoint. Only this
+        // credential is bound to the configured loopback gateway.
+        vault
+            .put_scoped(
+                "default",
+                LLM_PLUGIN_ID,
+                "provider.anthropic.api_key.endpoint",
+                &json!([base_url, "sk-ant-hl"]).to_string(),
+            )
+            .unwrap();
         let kernel = HostKernel::new("headless");
         kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(vault)));
         let pm = PluginManager::new(

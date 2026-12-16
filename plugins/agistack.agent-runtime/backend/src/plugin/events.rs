@@ -1,6 +1,7 @@
 //! Authenticate plugin-private commands before dispatching to the same
 //! tenant-fenced handlers used by public Agent sessions.
 use super::*;
+use agistack_harness::PresetCatalog;
 use agistack_plugin_sdk::native::{EventRequestHandler, RuntimeError};
 
 pub(crate) const TARGETS: &str = "agent.command.targets";
@@ -59,6 +60,27 @@ pub(crate) fn checked(host: &ScopedHostApi, next: EventRequestHandler) -> EventR
     })
 }
 
+// The directory is a presentation surface. A previously granted, hidden
+// target is still resolvable by its exact ID when the bridge starts a turn.
+fn preset_targets(catalog: &PresetCatalog, resolve: Option<&str>) -> Vec<String> {
+    const DEFAULT: &str = "agent:default";
+    if let Some(target) = resolve {
+        let known = target == DEFAULT
+            || target
+                .strip_prefix("agent:")
+                .is_some_and(|id| catalog.get(id).is_some_and(|p| p.enabled && p.id == id));
+        return known.then(|| target.to_string()).into_iter().collect();
+    }
+    std::iter::once(DEFAULT.to_string())
+        .chain(
+            catalog
+                .discoverable()
+                .filter(|p| p.id != "default")
+                .map(|p| format!("agent:{}", p.id)),
+        )
+        .collect()
+}
+
 impl AgentRuntimePlugin {
     pub(crate) fn register_targets(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         self.register_live_input(host)?;
@@ -84,18 +106,52 @@ impl AgentRuntimePlugin {
         register(
             host,
             TARGETS,
-            Arc::new(move |_| {
+            Arc::new(move |env| {
                 let rt = Arc::clone(&harness);
                 Box::pin(async move {
-                    let mut targets = vec![String::from("agent:default")];
-                    for preset in rt.presets().list() {
-                        if preset.id != "default" {
-                            targets.push(format!("agent:{}", preset.id));
-                        }
-                    }
+                    let targets = preset_targets(rt.presets(), env.payload["resolve"].as_str());
                     Ok(json!({"targets":targets}))
                 })
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bot_directory_omits_hidden_presets_but_explicit_grants_still_resolve() {
+        let catalog = PresetCatalog::from_yaml_str(
+            r#"
+schema_version: 1
+presets:
+  - { id: public, name: public, display_name: Public, enabled: true }
+  - { id: private, name: internal, display_name: Internal, enabled: true, discoverable: false }
+  - { id: off, name: off, display_name: Disabled, enabled: false }
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            preset_targets(&catalog, None),
+            ["agent:default", "agent:public"]
+        );
+        assert_eq!(
+            preset_targets(&catalog, Some("agent:private")),
+            ["agent:private"]
+        );
+        assert_eq!(
+            preset_targets(&catalog, Some("agent:default")),
+            ["agent:default"]
+        );
+        for id in [
+            "agent:off",
+            "agent:internal",
+            "agent:missing",
+            "bot:private",
+        ] {
+            assert!(preset_targets(&catalog, Some(id)).is_empty());
+        }
     }
 }

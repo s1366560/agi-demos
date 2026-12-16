@@ -1,6 +1,6 @@
 import { render } from '@/integration/render';
 import { createPluginUiSdk } from '../../host/PluginUiSdk';
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { LlmModelsSettingsPanel } from '@agistack/llm-router-ui';
@@ -245,6 +245,7 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
     let source: 'builtin' | 'live' = 'builtin';
 
     const fetchMock = vi.fn(async (path: string, init?: RequestInit): Promise<unknown> => {
+      if (path === '/status') return { can_configure:true };
       if (path === '/catalog') {
         return {
           ...sampleCatalog,
@@ -282,7 +283,7 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
         return canonicalEntries;
       }
       if (path === '/test' && init?.method === 'POST') {
-        return { ok: true, connection_verified: false, message: 'Catalog only', latency_ms: 8 };
+        return { ok: true, connection_verified: false, available_models:['discovered'], message: 'Catalog only', latency_ms: 8 };
       }
       if (path === '/configure' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as { provider_id: string; api_key: string | null };
@@ -330,8 +331,9 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
     );
 
     // 1. Wait for catalog to render and select OpenRouter.
-    const openRouterBtn = await screen.findByTestId('llm-provider-item-openrouter');
-    fireEvent.click(openRouterBtn);
+    const providers = await screen.findByTestId('llm-provider-select');
+    fireEvent.change(providers, {target:{value:'openrouter'}});
+    expect(screen.queryByTestId('llm-tab-runtime')).toBeNull();
 
     await waitFor(() => {
       expect(screen.getByTestId('llm-model-row-anthropic/claude-sonnet-4.6')).toBeInTheDocument();
@@ -342,7 +344,12 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
     expect(catalogOnly).toHaveTextContent('Connection unverified');
     expect(catalogOnly).not.toHaveClass('ok');
 
-    // 2. Enter ONLY API key and click Save Key & Use Provider.
+    fireEvent.click(screen.getByRole('button',{name:'discovered'}));
+    const model = screen.getByTestId('llm-model-input');
+    expect(model).toHaveValue('discovered');
+    fireEvent.change(model, { target: { value: sampleCatalog.providers[1].default_model_id } });
+
+    // 2. Enter only an API key. The catalog supplies the default model.
     const keyInput = screen.getByTestId('llm-api-key-input');
     fireEvent.change(keyInput, { target: { value: 'sk-or-only-key-123' } });
     fireEvent.click(screen.getByTestId('llm-save-use-btn'));
@@ -354,9 +361,12 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
       expect(onRefreshAssembly).toHaveBeenCalledTimes(1);
     });
     // Input is cleared after saving for secret hygiene.
-    expect(screen.getByTestId('llm-api-key-input')).toHaveValue('');
+    expect(screen.queryByTestId('llm-api-key-input')).toBeNull();
+    expect(screen.getByTestId('llm-provider-item-openrouter')).toBeVisible();
 
     // 3. Sync models.dev catalog live.
+    fireEvent.click(screen.getByTestId('llm-advanced'));
+    fireEvent.click(screen.getByTestId('llm-tab-runtime'));
     fireEvent.click(screen.getByTestId('models-dev-sync-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('models-dev-source-badge')).toHaveTextContent(/Live/i);
@@ -368,6 +378,342 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
       expect(screen.getByTestId('llm-canonical-models-pane')).toBeInTheDocument();
       expect(screen.getByText('anthropic/claude-sonnet-4-6')).toBeInTheDocument();
     });
+  });
+
+  it('loads a single provider on demand, ignores stale detail and probe responses and protects a key draft', async () => {
+    let older!: (r: unknown) => void;
+    let probe!: (r: unknown) => void;
+    const mock = vi.fn(async (path:string) => {
+      if (path === '/status') return { can_configure:true };
+      if (path === '/catalog') return {...sampleCatalog, llm_intelligence:true, providers:[
+        {...sampleCatalog.providers[0], configured:true}, sampleCatalog.providers[1],
+      ]};
+      if (path === '/catalog/providers/anthropic') return new Promise(r => { older = r; });
+      if (path === '/catalog/providers/openrouter') return openRouterDetail;
+      if (path === '/test') return new Promise(r => { probe = r; });
+      throw new Error('Unexpected route');
+    });
+    const confirm = vi.spyOn(window,'confirm').mockReturnValue(false);
+    let guard!: () => boolean;
+    render(<LlmModelsSettingsPanel sdk={createMockSdk(mock)} section={llmSettingsSection}
+      onRefreshAssembly={vi.fn()} onSave={vi.fn()} registerCloseGuard={fn => {guard=fn; return () => {};}}/>);
+    const configured = await screen.findByTestId('llm-provider-item-anthropic');
+    expect(screen.queryByTestId('llm-provider-select')).toBeNull();
+    expect(mock.mock.calls.filter(([p]) => p.startsWith('/catalog/providers/'))).toHaveLength(0);
+    fireEvent.click(configured);
+    fireEvent.change(screen.getByTestId('llm-api-key-input'), {target:{value:'transient'}});
+    expect(guard()).toBe(false);
+    fireEvent.click(screen.getByTestId('llm-test-btn'));
+    const choose = () => fireEvent.change(screen.getByTestId('llm-provider-select'), {target:{value:'openrouter'}});
+    choose();
+    expect(screen.getByTestId('llm-api-key-input')).toHaveValue('transient');
+    confirm.mockReturnValue(true);
+    choose();
+    await screen.findByTestId('llm-model-row-anthropic/claude-sonnet-4.6');
+    await act(async () => {
+      older(anthropicDetail);
+      probe({ok:true, connection_verified:true, available_models:['superseded']});
+    });
+    expect(screen.getByTestId('llm-provider-select')).toHaveValue('openrouter');
+    expect(screen.getByTestId('llm-api-key-input')).toHaveValue('');
+    expect(screen.queryByText('superseded')).toBeNull();
+    expect(screen.queryByTestId('llm-model-row-claude-sonnet-4-6')).toBeNull();
+  });
+
+  it('patches catalog fields only, preserving edits on conflict and merging the latest untouched fields', async () => {
+    const onPatch = vi.fn().mockRejectedValueOnce({status:409}).mockResolvedValue(undefined);
+    const onReloadConfig = vi.fn().mockResolvedValue({catalog_url:'https://current.example', auto_sync_catalog:false,
+      provider:'changed', model:'new', api_key:'[REDACTED]'});
+    const onSave = vi.fn();
+    const sdk = createMockSdk(async path => {
+      if (path === '/status') return {can_configure:true};
+      if (path === '/catalog') return {...sampleCatalog,llm_intelligence:true};
+      throw new Error('Unexpected route ' + path);
+    });
+    render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} canManageConfig
+      onPatch={onPatch} onReloadConfig={onReloadConfig} onRefreshAssembly={vi.fn()} onSave={onSave} />);
+    fireEvent.click(await screen.findByTestId('llm-advanced'));
+    fireEvent.click(screen.getByTestId('llm-tab-runtime'));
+    const url = await screen.findByTestId('models-dev-url-input');
+    fireEvent.change(url,{target:{value:'https://pending.example'}});
+    const save = screen.getByTestId('llm-catalog-save');
+    fireEvent.click(save);
+    await screen.findByTestId('llm-catalog-merge');
+    expect(url).toHaveValue('https://pending.example');
+    expect(onPatch).toHaveBeenCalledTimes(1);
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByTestId('llm-catalog-merge'));
+    expect(screen.getByTestId('llm-auto-sync')).not.toBeChecked();
+    fireEvent.click(save);
+    await waitFor(() => expect(onPatch).toHaveBeenCalledTimes(2));
+    expect(onPatch.mock.calls).toEqual([[{catalog_url:'https://pending.example'}],[{catalog_url:'https://pending.example'}]]);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('preserves a pending catalog edit while switching the runtime and checks the newer profile before patching', async () => {
+    const onReloadConfig = vi.fn().mockResolvedValue({provider:'auto', model:'auto', catalog_url:'https://models.dev', auto_sync_catalog:true});
+    let finish!: () => void;
+    const onPatch = vi.fn(() => new Promise<void>(resolve => {finish=resolve;}));
+    const configure = vi.fn();
+    const sdk = createMockSdk(async (path,init) => {
+      if (path === '/status') return {can_configure:true};
+      if (path === '/catalog') return {...sampleCatalog,llm_intelligence:true};
+      if (path === '/configure') {
+        configure(JSON.parse(String(init?.body)));
+        return {ok:true, provider_id:'auto',model_id:'auto'};
+      }
+      throw new Error('Unexpected route ' + path);
+    });
+    render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} canManageConfig
+      onPatch={onPatch} onReloadConfig={onReloadConfig} onRefreshAssembly={vi.fn()} onSave={vi.fn()}/>);
+    fireEvent.click(await screen.findByTestId('llm-advanced'));
+    fireEvent.click(screen.getByTestId('llm-tab-runtime'));
+    const toggle = screen.getByTestId('llm-auto-sync');
+    fireEvent.click(toggle);
+    const activate = screen.getAllByRole('button',{name:'Activate'})[0];
+    fireEvent.click(activate);
+    const save = screen.getByTestId('llm-catalog-save');
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(toggle).not.toBeChecked();
+    expect(onReloadConfig).toHaveBeenCalledTimes(1);
+    expect(configure).toHaveBeenCalledWith({provider_id:'auto', model:null, api_key:null, base_url:null,activate:true});
+    fireEvent.click(save);
+    expect(onPatch).toHaveBeenCalledWith({auto_sync_catalog:false});
+    expect(activate).toBeDisabled();
+    expect(configure).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(activate).toBeEnabled();
+  });
+
+  it('keeps network diagnostics independently accessible when provider configuration is unavailable', async () => {
+    render(<LlmModelsSettingsPanel sdk={createMockSdk(async path => path === '/status' ? {can_configure:false} : sampleCatalog)}
+      section={llmSettingsSection} onRefreshAssembly={vi.fn()} onSave={vi.fn()} />);
+    await screen.findByTestId('llm-active-model');
+    expect(screen.queryByTestId('llm-provider-select')).toBeNull();
+    expect(screen.queryByTestId('llm-add-provider')).toBeNull();
+    fireEvent.click(screen.getByTestId('llm-advanced'));
+    expect(screen.getByTestId('llm-tab-network')).toBeEnabled();
+  });
+
+  it('drops the private draft and cached catalog when read access is revoked in model search', async () => {
+    const sdk = createMockSdk(async path => {
+      if (path === '/status') return {can_configure:true};
+      if (path === '/catalog') return sampleCatalog;
+      if (path === '/catalog/providers/anthropic') return anthropicDetail;
+      if (path.startsWith('/catalog/models')) throw {status:403};
+      throw new Error('Unexpected route ' + path);
+    });
+    render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} onSave={vi.fn()} onRefreshAssembly={vi.fn()}/>);
+    fireEvent.change(await screen.findByTestId('llm-api-key-input'),{target:{value:'ephemeral'}});
+    fireEvent.click(screen.getByTestId('llm-advanced'));
+    fireEvent.click(screen.getByTestId('llm-tab-models'));
+    await screen.findByText('Could not load models.');
+    expect(screen.queryByTestId('llm-active-model')).toBeNull();
+    fireEvent.click(screen.getByTestId('llm-tab-providers'));
+    fireEvent.click(screen.getByRole('button',{name:'Refresh'}));
+    expect(await screen.findByTestId('llm-api-key-input')).toHaveValue('');
+  });
+
+  it('requires a key for a different endpoint and does not forward a typed key there without consent', async () => {
+    const confirm = vi.spyOn(window,'confirm').mockReturnValue(false);
+    const sends = vi.fn();
+    const sdk = createMockSdk(async path => {
+      if (path === '/status') return {can_configure:true};
+      if (path === '/catalog') return {
+        ...sampleCatalog, llm_intelligence:true, active_provider:'anthropic', active_model:'active',
+        providers:[{...sampleCatalog.providers[0],active:true,configured:true,key_source:'vault'}],
+      };
+      if (path === '/catalog/providers/anthropic') return anthropicDetail;
+      if (path === '/configure' || path === '/test') {
+        sends(path);
+        return {ok:false};
+      }
+      throw new Error('Unexpected route ' + path);
+    });
+    render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} onSave={vi.fn()} onRefreshAssembly={vi.fn()}/>);
+    fireEvent.click(await screen.findByTestId('llm-provider-item-anthropic'));
+    const save = screen.getByTestId('llm-save-use-btn');
+    const url = screen.getByTestId('llm-base-url');
+    expect(save).toBeEnabled();
+    fireEvent.change(url,{target:{value:'https://first.example.org/v1'}});
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByTestId('llm-api-key-input'),{target:{value:'ephemeral'}});
+    expect(save).toBeEnabled();
+    fireEvent.change(url,{target:{value:'https://second.example.org/v1'}});
+    fireEvent.click(screen.getByTestId('llm-test-btn'));
+    fireEvent.click(save);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm.mock.calls[0][0]).toContain('https://second.example.org');
+    expect(confirm.mock.calls[0][0]).not.toContain('ephemeral');
+    expect(sends).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    fireEvent.click(save);
+    await waitFor(() => expect(sends).toHaveBeenCalledExactlyOnceWith('/configure'));
+  });
+
+  it('can revoke an active compatible gateway key even without a catalog entry', async () => {
+    const confirm = vi.spyOn(window,'confirm').mockReturnValue(false);
+    const remove = vi.fn();
+    const sdk = createMockSdk(async (path, init) => {
+      if (path === '/status') return {can_configure:true, configured_providers:['openai_compatible']};
+      if (path === '/catalog') return {
+        ...sampleCatalog, llm_intelligence:true, active_provider:'openai_compatible',
+        active_model:'active', active_base_url:'https://gateway.example.org/v1',
+      };
+      if (path === '/providers/openai_compatible/key' && init?.method === 'DELETE') {
+        remove();
+        return {removed:true};
+      }
+      throw new Error('Unexpected route ' + path);
+    });
+    render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} onSave={vi.fn()} onRefreshAssembly={vi.fn()}/>);
+    fireEvent.click(await screen.findByTestId('llm-provider-item-openai_compatible'));
+    const forget = screen.getByTestId('llm-remove-key-btn');
+    fireEvent.click(forget);
+    expect(confirm.mock.calls[0][0]).toContain('all saved keys');
+    expect(remove).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    fireEvent.click(forget);
+    await waitFor(() => expect(remove).toHaveBeenCalledOnce());
+  });
+
+  it.each(['anthropic', 'openai_compatible'])(
+    'can remove a custom key for inactive %s without treating it as a default endpoint key', async id => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      const remove = vi.fn();
+      const sdk = createMockSdk(async (path, init) => {
+        if (path === '/status') return {
+          can_configure:true, configured_providers:[], vault_providers:remove.mock.calls.length ? [] : [id],
+        };
+        if (path === '/catalog') return {...sampleCatalog, llm_intelligence:true, active_provider:'openrouter'};
+        if (path === '/catalog/providers/anthropic') return anthropicDetail;
+        if (path === '/providers/' + id + '/key' && init?.method === 'DELETE') {
+          remove();
+          return {removed:true};
+        }
+        throw new Error('Unexpected route ' + path);
+      });
+      render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} onSave={vi.fn()} onRefreshAssembly={vi.fn()}/>);
+      const row = await screen.findByTestId('llm-provider-item-' + id);
+      expect(row).toHaveTextContent(id === 'anthropic' ? 'Anthropic' : 'Custom OpenAI-Compatible Gateway');
+      fireEvent.click(row);
+      expect(screen.getByTestId('llm-api-key-input')).not.toHaveAttribute('placeholder', 'Saved in Vault');
+      expect(screen.getByTestId('llm-save-use-btn')).toBeDisabled();
+      fireEvent.click(screen.getByTestId('llm-remove-key-btn'));
+      await waitFor(() => expect(row).not.toBeInTheDocument());
+      expect(remove).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not offer to delete an environment-only key for the active compatible gateway', async () => {
+    const sdk = createMockSdk(async path => {
+      if (path === '/status') return {
+        can_configure:true, configured_providers:['openai_compatible'], vault_providers:[],
+      };
+      if (path === '/catalog') return {
+        ...sampleCatalog, llm_intelligence:true, active_provider:'openai_compatible',
+        active_model:'active', active_base_url:'https://gateway.example.org/v1',
+      };
+      throw new Error('Unexpected route ' + path);
+    });
+    render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} onSave={vi.fn()} onRefreshAssembly={vi.fn()}/>);
+    fireEvent.click(await screen.findByTestId('llm-provider-item-openai_compatible'));
+    expect(screen.getByTestId('llm-api-key-input')).toHaveAttribute('placeholder', 'Configured for this endpoint');
+    expect(screen.queryByTestId('llm-remove-key-btn')).toBeNull();
+  });
+
+  it('does not offer a stale model after a successful write and failed refresh, or replay the write', async () => {
+    let reads = 0;
+    let writes = 0;
+    const sdk = createMockSdk(async path => {
+      if (path === '/status') return {can_configure:true};
+      if (path === '/catalog') {
+        if (++reads === 1) return sampleCatalog;
+        if (reads === 2) throw new Error('offline');
+        return {...sampleCatalog, active_provider:'anthropic', active_model:'updated', llm_intelligence:true};
+      }
+      if (path === '/catalog/providers/anthropic') return anthropicDetail;
+      if (path === '/configure') {
+        writes++;
+        return {ok:true, provider_id:'anthropic', model_id:'updated'};
+      }
+      throw new Error('Unexpected route ' + path);
+    });
+    render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} onSave={vi.fn()} onRefreshAssembly={vi.fn()}/>);
+    fireEvent.change(await screen.findByTestId('llm-api-key-input'),{target:{value:'ephemeral'}});
+    fireEvent.click(screen.getByTestId('llm-save-use-btn'));
+    const retry = await screen.findByRole('button',{name:'Refresh'});
+    expect(screen.queryByTestId('llm-active-model')).toBeNull();
+    expect(screen.queryByTestId('llm-add-provider')).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByTestId('llm-active-model')).toHaveTextContent('updated');
+    expect(writes).toBe(1);
+    expect(reads).toBe(3);
+  });
+
+  it('uses the same editor for Ollama and compatible endpoints without accepting late or private probe errors', async () => {
+    const posts:unknown[] = [];
+    const sdk = createMockSdk(async (path,init) => {
+      if (path === '/status') return {can_configure:true};
+      if (path === '/catalog') return sampleCatalog;
+      if (path === '/catalog/providers/anthropic') return anthropicDetail;
+      if (path === '/test') {
+        posts.push(JSON.parse(String(init?.body)));
+        if (posts.length === 1) throw new Error('Private probe payload');
+        return {ok:true, connection_verified:true, available_models:['detected'], latency_ms:12};
+      }
+      throw new Error('Unexpected route');
+    });
+    render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} onSave={vi.fn()} onRefreshAssembly={vi.fn()}/>);
+    const select = await screen.findByTestId('llm-provider-select');
+    fireEvent.change(select,{target:{value:'ollama'}});
+    expect(screen.queryByTestId('llm-api-key-input')).toBeNull();
+    fireEvent.click(screen.getByTestId('llm-test-btn'));
+    expect(await screen.findByTestId('llm-test-result')).toHaveTextContent(/Connection failed/);
+    expect(screen.queryByText(/Private probe payload/)).toBeNull();
+    fireEvent.change(screen.getByTestId('llm-provider-select'),{target:{value:'openai_compatible'}});
+    const save = screen.getByTestId('llm-save-use-btn');
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByTestId('llm-base-url'),{target:{value:'https://example.org/v1'}});
+    fireEvent.click(screen.getByTestId('llm-test-btn'));
+    expect(await screen.findByTestId('llm-test-result')).toHaveTextContent(/Connection verified/);
+    fireEvent.click(screen.getByRole('button',{name:'detected'}));
+    expect(screen.getByTestId('llm-model-input')).toHaveValue('detected');
+    expect(save).toBeEnabled();
+    expect(posts).toEqual([
+      {provider:'ollama', model:'llama3.2', api_key:null, base_url:'http://127.0.0.1:11434/v1'},
+      {provider:'openai_compatible', model:null, api_key:null, base_url:'https://example.org/v1'},
+    ]);
+  });
+
+  it('reads back an ambiguous save, redacts errors and clears credentials after a revoked write', async () => {
+    let writes = 0;
+    let checks = 0;
+    const sdk = createMockSdk(async path => {
+      if (path === '/status') return {can_configure:true};
+      if (path === '/catalog') { checks++; return sampleCatalog; }
+      if (path === '/catalog/providers/anthropic') return anthropicDetail;
+      if (path === '/configure') {
+        writes++;
+        if (writes === 1) throw new Error('Private save payload');
+        throw {status:403};
+      }
+      throw new Error('Unexpected route');
+    });
+    render(<LlmModelsSettingsPanel sdk={sdk} section={llmSettingsSection} onSave={vi.fn()} onRefreshAssembly={vi.fn()}/>);
+    fireEvent.change(await screen.findByTestId('llm-api-key-input'),{target:{value:'transient'}});
+    const submit = screen.getByTestId('llm-save-use-btn');
+    fireEvent.click(submit);
+    const merge = await screen.findByRole('button',{name:'Review my changes'});
+    expect(checks).toBe(2);
+    expect(writes).toBe(1);
+    expect(submit).toBeDisabled();
+    expect(screen.queryByText(/Private save payload/)).toBeNull();
+    fireEvent.click(merge);
+    expect(screen.getByTestId('llm-api-key-input')).toHaveValue('transient');
+    fireEvent.click(submit);
+    await waitFor(() => expect(screen.queryByTestId('llm-api-key-input')).toBeNull());
+    expect(writes).toBe(2);
   });
 
   it('mounts registered agistack.llm-router:models-config settings_view inside SettingsModal', async () => {

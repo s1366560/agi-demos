@@ -191,6 +191,7 @@ permission = "agistack.dev-workspace:exec"
 description = "Stream interactive PTY terminal over WebSocket"
 
 [settings]
+placement = "settings"
 category = "workspace"
 schema = { type = "object", properties = {} }
 

@@ -75,8 +75,9 @@ async function login(page) {
 }
 async function session(page) {
   await page.locator(editor).waitFor();
-  await page.waitForFunction(()=>document.querySelector('.session-title-chip')?.textContent.includes('sess-'));
-  return page.locator('.session-title-chip').textContent();
+  const title = page.locator('.session-title-chip[data-session-id]');
+  await title.waitFor();
+  return title.getAttribute('data-session-id');
 }
 async function restored(page,text) {
   await page.waitForFunction(([selector,want])=>document.querySelector(selector)?.value===want,[editor,text]);

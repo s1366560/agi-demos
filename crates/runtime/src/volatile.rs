@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::effect::EffectStack;
 use crate::manifest::SettingsScope;
 
-type ChangeListener<T> = Arc<dyn Fn(&T) + Send + Sync>;
+type ChangeListener<T> = Arc<dyn Fn(&T, &T) + Send + Sync>;
 type ListenerList<T> = Arc<RwLock<Vec<(u64, ChangeListener<T>)>>>;
 type PreCommitValidator = Arc<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
 type ValidatorList = Arc<RwLock<Vec<(u64, PreCommitValidator)>>>;
@@ -47,23 +47,31 @@ impl<T: Send + Sync + 'static> Volatile<T> {
     /// Atomically swap the value and notify all active subscribers.
     pub fn set(&self, next: T) {
         let arc = Arc::new(next);
-        self.value.store(Arc::clone(&arc));
-        self.notify(&arc);
+        let previous = self.value.swap(Arc::clone(&arc));
+        self.notify(&previous, &arc);
     }
 
-    fn notify(&self, value: &T) {
+    fn notify(&self, previous: &T, value: &T) {
         let listeners: Vec<ChangeListener<T>> = self
             .listeners
             .read()
             .map(|g| g.iter().map(|(_, cb)| Arc::clone(cb)).collect())
             .unwrap_or_default();
         for cb in listeners {
-            cb(value);
+            cb(previous, value);
         }
     }
 
     /// Subscribe to live updates, attaching the disposer to `effects`.
     pub fn subscribe(&self, effects: &EffectStack, callback: impl Fn(&T) + Send + Sync + 'static) {
+        self.subscribe_change(effects, move |_, next| callback(next));
+    }
+
+    pub(crate) fn subscribe_change(
+        &self,
+        effects: &EffectStack,
+        callback: impl Fn(&T, &T) + Send + Sync + 'static,
+    ) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut guard) = self.listeners.write() {
             guard.push((id, Arc::new(callback)));
@@ -293,6 +301,16 @@ impl SettingsRegistry {
         effects: &EffectStack,
         validator: impl Fn(&Value) -> Result<(), String> + Send + Sync + 'static,
     ) -> Result<(), String> {
+        self.register_bound_validator(namespace, effects, None, validator)
+    }
+
+    pub(crate) fn register_bound_validator(
+        &self,
+        namespace: &str,
+        effects: &EffectStack,
+        owner: Option<&Arc<Volatile<Value>>>,
+        validator: impl Fn(&Value) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Result<(), String> {
         let (validators, id) = {
             let guard = self
                 .entries
@@ -301,12 +319,16 @@ impl SettingsRegistry {
             let entry = guard
                 .get(namespace)
                 .ok_or_else(|| format!("unknown settings namespace: {namespace}"))?;
+            if owner.is_some_and(|cell| !Arc::ptr_eq(&entry.cell, cell)) {
+                return Err("settings instance has been replaced".into());
+            }
             let id = entry.next_validator_id.fetch_add(1, Ordering::Relaxed);
             (Arc::clone(&entry.validators), id)
         };
-        if let Ok(mut list) = validators.write() {
-            list.push((id, Arc::new(validator)));
-        }
+        validators
+            .write()
+            .map_err(|_| "settings validators poisoned")?
+            .push((id, Arc::new(validator)));
         effects.push_sync(move || {
             if let Ok(mut list) = validators.write() {
                 list.retain(|(existing, _)| *existing != id);

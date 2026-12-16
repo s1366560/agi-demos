@@ -30,7 +30,6 @@ export interface AgentPorts {
   readonly todoCount: number;
   readonly changeMode?: ModeProps['onChangeExecutionMode'];
   readonly ModeToggle: ComponentType<ModeProps>;
-  readonly PlanChip: ComponentType<ModeProps>;
   readonly PlanReviewCard: ComponentType<{ onApprovePlan?: Approval }>;
   readonly TodoDock: ComponentType;
   readonly ModelSelector: ComponentType<{ onOpenModelsSettings?: () => void }>;

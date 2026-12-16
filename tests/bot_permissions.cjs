@@ -80,12 +80,12 @@ module.exports = function permissions(page, workspace, api, shot, reply, python,
   };
   const edit = async () => {
     await button(app, 'Bot settings').click();
-    await click('Next');
+    await click('Workspace & permissions');
   };
-  const save = async () => {
-    await click('Next');
+  const save = async (confirm = true) => {
     assert.equal(await dialog.getByText(/\b(glob|grep|bash|patch)\b/).count(),0);
-    await close('Save');
+    if (confirm) await click('Save');
+    await close(confirm ? 'Confirm and save' : 'Save');
   };
   const {chooseFolder, stored} = require('./bot_folder.cjs')(dialog, workspace, electron);
   const expectDefaults = async () => {
@@ -116,7 +116,8 @@ module.exports = function permissions(page, workspace, api, shot, reply, python,
     assert(!await dialog.getByLabel('Allow terminal network access').isChecked());
     assert(!await dialog.getByLabel(/Allow adding and refreshing public HTTPS links/).isChecked());
     await shot('connections');
-    await close('Save');
+    await click('Save');
+    await close('Confirm and save');
     const bot = await saved();
     assert.deepEqual(bot.targets.sort(), ['bot:'+(await saved('Reviewer')).id,
       'agent:default','acp:fixture','acp:host'].sort());
@@ -162,7 +163,8 @@ module.exports = function permissions(page, workspace, api, shot, reply, python,
     assert(!await setting.isChecked());
     await setting.check();
     await shot('mcp-access');
-    await close('Save');
+    await click('Save');
+    await close('Confirm and save');
     const authorized = await saved();
     assert.equal(authorized.approval_mode,'auto');
     assert(authorized.tools.includes(mcpName) && !authorized.preapproved.includes(mcpName));
@@ -176,7 +178,8 @@ module.exports = function permissions(page, workspace, api, shot, reply, python,
     await button(rail,'Connections').click();
     assert(await setting.isChecked());
     await setting.uncheck();
-    await close('Save');
+    await click('Save');
+    await close('Confirm and save');
     const revoked = await saved();
     assert(!revoked.tools.includes(mcpName));
     assert.deepEqual(revoked.preapproved.sort(),writes);
@@ -229,9 +232,9 @@ module.exports = function permissions(page, workspace, api, shot, reply, python,
     await button(app,'Bot settings').click();
     await click('Duplicate');
     await dialog.getByLabel('Bot name').fill('Copy');
-    await click('Next');
+    await click('Workspace & permissions');
     await expectDefaults();
-    await click('Next');
+    await click('Advanced');
     await dialog.getByLabel('Introduce this Bot after creation').uncheck();
     await close('Create Bot');
     await checkCreated('Copy', false);
@@ -278,11 +281,11 @@ module.exports = function permissions(page, workspace, api, shot, reply, python,
     await button(rail,'Legacy').click();
     await button(app,'Bot settings').click();
     await dialog.getByLabel('Bot name').fill('Renamed');
-    await click('Next');
+    await click('Workspace & permissions');
     await dialog.getByText('Keep existing settings',{exact:true}).first().waitFor();
     assert.equal(await dialog.getByRole('radio',{checked:true}).count(),0);
     await shot('permissions-legacy');
-    await save();
+    await save(false);
     const renamed = await saved('Renamed');
     assert.equal(renamed.approval_mode ?? null, null);
     assert.equal(renamed.workspace, partial.workspace);
@@ -292,13 +295,14 @@ module.exports = function permissions(page, workspace, api, shot, reply, python,
   const checkChinese = async () => {
     await button(rail, 'Reviewer').click();
     await button(app, 'Bot 设置').click();
-    await click('下一步');
+    await click('工作区与权限');
     assert(await radio('操作前询问').isChecked());
     await chooseFolder('review-beta',true);
     await radio('只读').check();
     assert(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await shot('permissions-zh');
-    await close('取消');
+    await click('取消');
+    await close('放弃更改');
     await button(rail, '连接').click();
     await dialog.getByLabel('acp:fixture',{exact:true}).waitFor();
     assert(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));

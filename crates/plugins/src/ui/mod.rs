@@ -46,6 +46,10 @@ pub struct UiAssemblySettingsSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_fields: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<Value>,
     pub ui_schema: Value,
     pub secret_fields: Vec<String>,

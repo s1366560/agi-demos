@@ -64,10 +64,21 @@ pub fn register_llm_routes(
         host.routes_register(
             "GET",
             "/status",
-            route_handler(move |_| {
+            route_handler(move |req| {
                 let d_c = d.clone();
                 let h = host_c.clone();
-                async move { PluginHttpResponse::ok_json(&build_status_dto_via_host(&d_c, &h).await) }
+                async move {
+                    let can_configure = require_cloud_superadmin(is_cloud, &req.principal)
+                        .is_none()
+                        && h.check_principal_permission(
+                            &req.principal,
+                            "agistack.llm-router:configure",
+                        )
+                        .is_ok();
+                    PluginHttpResponse::ok_json(
+                        &build_status_dto_via_host(&d_c, &h, can_configure).await,
+                    )
+                }
             }),
         )?;
     }
@@ -242,16 +253,8 @@ pub fn register_llm_routes(
                 async move {
                     let catalog = d_c.registry.snapshot();
                     let sync = d_c.registry.status();
-                    let (active_provider, active_model, intel) = d_c
-                        .active_meta
-                        .read()
-                        .map(|g| g.clone())
-                        .unwrap_or_else(|_| ("local".into(), "echo".into(), false));
-                    let active_base_url = d_c
-                        .active_base_url
-                        .read()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
+                    let (active_provider, active_model, intel, active_base_url) =
+                        d_c.active_selection();
 
                     let needle = req
                         .query_param("q")
@@ -270,6 +273,8 @@ pub fn register_llm_routes(
                             prov,
                             &sync.base_url,
                             &active_provider,
+                            &active_model,
+                            &active_base_url,
                             &catalog,
                             &h,
                         )
@@ -341,11 +346,8 @@ pub fn register_llm_routes(
                             format!("provider '{raw_id}' not found in models.dev catalog"),
                         );
                     };
-                    let active_provider = d_c
-                        .active_meta
-                        .read()
-                        .map(|g| g.0.clone())
-                        .unwrap_or_else(|_| "local".into());
+                    let (active_provider, active_model, _, active_base_url) =
+                        d_c.active_selection();
 
                     let needle = req
                         .query_param("q")
@@ -400,6 +402,8 @@ pub fn register_llm_routes(
                         provider,
                         &sync.base_url,
                         &active_provider,
+                        &active_model,
+                        &active_base_url,
                         &catalog,
                         &h,
                     )

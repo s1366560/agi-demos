@@ -94,7 +94,7 @@ function executing(snapshot: BotSnapshot | null) {
     !['waiting_approval','waiting_input','unknown'].includes(task.state));
 }
 
-function statusOf(e: unknown) {
+export function statusOf(e: unknown) {
   return e && typeof e === 'object' && 'status' in e && typeof e.status === 'number' ? e.status : 0;
 }
 
@@ -168,13 +168,14 @@ export function useBotClient(sdk: PluginUiSdk) {
             current.current = {...before, has_more:false};
             setData(current.current);
           }
-          return;
+          return current.current;
         }
         before = before ? combine(before, next) : next;
         current.current = before;
         setData(before);
         if (!next.has_more) break;
       }
+      return before;
     } catch (e) {
       if (abort.signal.aborted && abort.signal.reason !== 'timeout') return;
       const status = statusOf(e);

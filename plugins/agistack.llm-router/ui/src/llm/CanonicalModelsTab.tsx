@@ -1,40 +1,44 @@
-import React from 'react';
+import { useEffect, useState } from 'react';
 import { Search } from 'lucide-react';
 
 import { formatPrice, formatTokens } from './formatters';
 import { ProviderLogo } from './ProviderLogo';
+import { denied } from './access';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 
-import type { ConfigureLlmProviderRequest } from '@agistack/llm-router-contracts/generated/ConfigureLlmProviderRequest';
+import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { ModelsDevCanonicalModelDto } from '@agistack/llm-router-contracts/generated/ModelsDevCanonicalModelDto';
 
-export interface CanonicalModelsTabProps {
-  query: string;
-  onQueryChange: (q: string) => void;
-  capTools: boolean;
-  onToggleTools: () => void;
-  capVision: boolean;
-  onToggleVision: () => void;
-  capReasoning: boolean;
-  onToggleReasoning: () => void;
-  models: readonly ModelsDevCanonicalModelDto[];
-  onActivateConfigured: (req: ConfigureLlmProviderRequest) => Promise<void>;
-  onJumpToProvider: (providerId: string, modelId: string) => void;
-}
-
-export function CanonicalModelsTab({
-  query,
-  onQueryChange,
-  capTools,
-  onToggleTools,
-  capVision,
-  onToggleVision,
-  capReasoning,
-  onToggleReasoning,
-  models,
-  onActivateConfigured,
-  onJumpToProvider,
-}: CanonicalModelsTabProps): React.JSX.Element {
+export function CanonicalModelsTab({sdk, onJumpToProvider, revokeRead}: {
+  sdk: PluginUiSdk;
+  revokeRead: () => void;
+  onJumpToProvider?: (providerId:string, modelId:string) => void;
+}) {
+  const [query, onQueryChange] = useState('');
+  const [capTools, tools] = useState(false);
+  const [capVision, vision] = useState(false);
+  const [capReasoning, reasoning] = useState(false);
+  const [models, setModels] = useState<ModelsDevCanonicalModelDto[]>([]);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (query.trim()) params.set('q', query.trim());
+    if (capTools) params.set('tool_call', 'true');
+    if (capVision) params.set('vision', 'true');
+    if (capReasoning) params.set('reasoning', 'true');
+    params.set('limit','60');
+    const controller = new AbortController();
+    setFailed(false);
+    setModels([]);
+    sdk.routes.fetch<ModelsDevCanonicalModelDto[]>('/catalog/models?' + params, {signal:controller.signal})
+      .then(result => { if (!controller.signal.aborted) setModels(result); })
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        if (denied(error)) revokeRead();
+        else setFailed(true);
+      });
+    return () => controller.abort();
+  }, [sdk,query,capTools,capVision,capReasoning,revokeRead]);
   const { t } = useI18n();
 
   return (
@@ -55,21 +59,21 @@ export function CanonicalModelsTab({
           <button
             type="button"
             className={`llm-chip ${capTools ? 'active' : ''}`}
-            onClick={onToggleTools}
+            onClick={() => tools(v => !v)}
           >
             {t('models.cap.tools')}
           </button>
           <button
             type="button"
             className={`llm-chip ${capVision ? 'active' : ''}`}
-            onClick={onToggleVision}
+            onClick={() => vision(v => !v)}
           >
             {t('models.cap.vision')}
           </button>
           <button
             type="button"
             className={`llm-chip ${capReasoning ? 'active' : ''}`}
-            onClick={onToggleReasoning}
+            onClick={() => reasoning(v => !v)}
           >
             {t('models.cap.reasoning')}
           </button>
@@ -78,7 +82,7 @@ export function CanonicalModelsTab({
 
       <div className="llm-canonical-list">
         {models.length === 0 ? (
-          <div className="llm-empty-state">{t('models.emptyModels')}</div>
+          <div className="llm-empty-state">{t(failed ? 'models.loadFailed' : 'models.emptyModels')}</div>
         ) : (
           models.map((entry) => (
             <div key={entry.id} className="llm-canonical-card">
@@ -116,19 +120,8 @@ export function CanonicalModelsTab({
                       key={`${off.provider_id}:${off.model_id}`}
                       type="button"
                       className={`llm-offering-btn ${off.configured ? 'configured' : ''}`}
-                      onClick={() => {
-                        if (off.configured) {
-                          void onActivateConfigured({
-                            provider_id: off.provider_id,
-                            api_key: null,
-                            model: off.model_id,
-                            base_url: null,
-                            activate: true,
-                          });
-                        } else {
-                          onJumpToProvider(off.provider_id, off.model_id);
-                        }
-                      }}
+                      disabled={!onJumpToProvider}
+                      onClick={() => onJumpToProvider?.(off.provider_id, off.model_id)}
                     >
                       <ProviderLogo
                         src={off.provider_logo_url}

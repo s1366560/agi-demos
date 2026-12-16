@@ -20,17 +20,19 @@ describe('Composer unified + / @ inputTrigger engine', () => {
       query: 'crates/core/src',
       startIndex: 6,
     });
+    expect(detectDraftTrigger('/plan\n')).toBeNull();
+    expect(detectDraftTrigger('Read @目录/文档')?.query).toBe('目录/文档');
     expect(detectDraftTrigger('Plain message without triggers')).toBeNull();
   });
 
   it('builds ADD & COMMANDS sections switching between Plan and Execute modes', () => {
     const execItems = buildCommandItems({ executionMode: 'execute', t: (k) => k });
     expect(execItems.some((i) => i.section === 'add' && i.value === '__attach__')).toBe(true);
-    expect(execItems.some((i) => i.section === 'add' && i.value === '/plan')).toBe(true);
+    expect(execItems.some((i) => i.section === 'commands' && i.value === '/plan')).toBe(true);
     expect(execItems.some((i) => i.section === 'commands' && i.value === '/fork')).toBe(true);
 
     const planItems = buildCommandItems({ executionMode: 'plan', t: (k) => k });
-    expect(planItems.some((i) => i.section === 'add' && i.value === '/execute')).toBe(true);
+    expect(planItems.some((i) => i.section === 'commands' && i.value === '/execute')).toBe(true);
 
     const filtered = filterTriggerItems(execItems, 'fork');
     expect(filtered).toHaveLength(1);

@@ -1,12 +1,12 @@
 //! A settings save writes a Vault-only rollback record before changing secrets.
 //! Publication of the secret-free patch revision commits the corresponding
 //! values. Recovery runs under the same lock before remount, read or next save.
-use agistack_runtime::{collect_secret_field_names, PluginManifestV2};
+use agistack_runtime::PluginManifestV2;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::config::settings::{config_secret_key, SecretVaultOp, CONFIG_SECRET_TENANT};
+use crate::config::settings::{SecretVaultOp, CONFIG_SECRET_TENANT};
 use crate::config::transaction::PatchTransaction;
 use crate::manager::PluginManager;
 
@@ -71,7 +71,7 @@ impl PluginManager {
     }
 
     pub(crate) async fn recover_config(&self, manifest: &PluginManifestV2) -> Result<(), String> {
-        let fields = collect_secret_field_names(manifest);
+        let fields = self.config_secret_keys(manifest);
         if fields.is_empty() || self.kernel.secret_port().is_none() {
             return Ok(());
         }
@@ -89,7 +89,7 @@ impl PluginManager {
         let revision = self.config_revision(id)?;
         if revision == record.revision {
             for (key, old) in &record.values {
-                if !fields.iter().any(|field| config_secret_key(field) == *key) {
+                if !fields.contains(key) {
                     return Err(RECOVERY_PENDING.into());
                 }
                 self.write_secret(id, key, old.as_deref())

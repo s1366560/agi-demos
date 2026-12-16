@@ -59,9 +59,25 @@ pub struct CreateSessionResponse {
 )]
 pub struct SessionSummaryDto {
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tenant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub format_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub inherited_event_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_preset_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
     pub pinned: bool,
     pub archived: bool,
@@ -305,6 +321,10 @@ pub struct ResolveApprovalRequest {
 )]
 pub struct PermissionPresetDto {
     pub preset: String,
+    // Reported by GET only. Writes always authorize the authenticated principal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub can_change: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

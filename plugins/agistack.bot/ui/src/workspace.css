@@ -253,6 +253,35 @@
 .bot-modal :where(.text-area, .text-input, .select-input) { min-width: 0; }
 .bot-modal textarea { resize: vertical; }
 .bot-modal { box-shadow: var(--shadow-modal); }
+.bot-modal:has(.bot-editor) { width: min(822px, 94vw); height: min(690px, 94dvh); }
+.bot-editor {
+  display: grid; flex: 1; min-height: 0; border-top: 1px solid var(--border-subtle);
+  grid-template: minmax(0, 1fr) / 218px minmax(0, 1fr);
+}
+.bot-editor nav {
+  background: var(--bg-sidebar); border-right: 1px solid var(--border-subtle); padding: 12px;
+  display: grid; align-content: start; gap: 4px; overflow-y: auto;
+}
+.bot-editor nav button {
+  text-align: left; padding: 10px; border-radius: var(--radius-md); color: var(--text-secondary);
+}
+.bot-editor nav button:hover { background: var(--bg-hover); }
+.bot-editor nav button[aria-pressed=true] {
+  background: var(--bg-active); color: var(--text-primary); font-weight: 600;
+}
+.bot-modal .bot-identity { flex: none; }
+.bot-modal .bot-identity > label:first-of-type { flex: 1; }
+.bot-modal .bot-identity > label:nth-of-type(2):not(.bot-check) { flex: 0 1 95px; }
+.bot-modal > :is(.bot-alert, .bot-proposal) { margin: 8px 16px; max-height: 35dvh; overflow-y: auto; }
+@media (max-width: 720px) {
+  .bot-modal:has(.bot-editor) { width: 100vw; height: 100dvh; max-height: none; border-radius: 0; }
+  .bot-editor { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+  .bot-editor nav {
+    grid-template-columns: repeat(3, minmax(0, 1fr)); border: 0; padding: 6px;
+    max-height: 30dvh;
+  }
+  .bot-editor nav button { font-size: 12px; line-height: 1.3; padding: 6px; text-align: center; }
+}
 .bot-modal .bot-search { flex-direction: row; gap: 8px; }
 .bot-modal .bot-purpose { border-bottom: 1px solid var(--border-subtle); padding-bottom: 16px; gap: 10px; }
 .bot-modal .bot-purpose > .bot-row > p { flex: 1; min-width: 150px; }

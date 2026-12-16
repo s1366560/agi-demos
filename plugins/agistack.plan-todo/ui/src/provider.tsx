@@ -7,7 +7,7 @@ import type { ExecutionModeDto } from '@agistack/plan-todo-contracts/generated/E
 import type { TodoItemDto } from '@agistack/plan-todo-contracts/generated/TodoItemDto';
 
 type Snapshot = { mode: string; plan: PlanDocumentDto | null; todos: TodoItemDto[] };
-const initial: Snapshot = { mode: 'execute', plan: null, todos: [] };
+const initial: Snapshot = { mode: 'unknown', plan: null, todos: [] };
 const noRefresh = async () => {};
 const inactive = {
   refreshPlanAndMode: noRefresh, refreshTodos: noRefresh,
@@ -33,6 +33,8 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
     const active = () => sdk.scope.getSnapshot().sessionId;
     const path = (id: string) => '/sessions/' + encodeURIComponent(id);
     let planGeneration = 0;
+    let modeGeneration = 0;
+    const writes = new Map<string, symbol>();
     let todoGeneration = 0;
     function update(id: string, patch: Partial<Snapshot>) {
       if (id !== active()) return;
@@ -41,12 +43,21 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
     return {
       async refreshPlanAndMode(id) {
         const generation = ++planGeneration;
+        // A plan event can arrive before the mode PUT commits. Refresh the
+        // plan, but do not read or supersede that session's pending write.
+        const reading = modeGeneration;
+        const pending = writes.has(id);
         const [mode, plan] = await Promise.all([
-          sdk.routes.fetch<ExecutionModeDto>(path(id) + '/mode').catch(() => null),
+          pending ? null : sdk.routes.fetch<ExecutionModeDto>(path(id) + '/mode').catch(() => null),
           sdk.routes.fetch<PlanDocumentDto | null>(path(id) + '/plan').catch(() => undefined),
         ]);
         if (generation === planGeneration) {
-          update(id, { mode: mode?.mode ?? 'execute', plan: plan ?? null });
+          update(id, {
+            ...(!pending && reading === modeGeneration && {
+              mode: mode?.mode === 'plan' || mode?.mode === 'execute' ? mode.mode : 'unknown',
+            }),
+            ...(plan !== undefined && { plan }),
+          });
         }
       },
       async refreshTodos(id) {
@@ -56,14 +67,21 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
       },
       async changeMode(mode) {
         const id = active();
-        if (!id) return;
+        if (!id || writes.has(id)) return;
+        ++modeGeneration;
+        const writing = Symbol();
+        writes.set(id, writing);
         try {
           const result = await sdk.routes.fetch<ExecutionModeDto>(path(id) + '/mode', {
             method: 'PUT', body: JSON.stringify({ mode } satisfies ExecutionModeDto),
           });
-          update(id, { mode: result.mode });
+          if (writing === writes.get(id)) update(id, { mode: result.mode });
         } catch (err) {
+          if (writing !== writes.get(id) || id !== active()) return;
+          update(id, { mode: 'unknown' });
           sdk.ui.notify(`Mode change failed: ${String(err)}`);
+        } finally {
+          if (writing === writes.get(id)) writes.delete(id);
         }
       },
       async approve(approve, feedback) {
@@ -74,6 +92,11 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
             method: 'POST', body: JSON.stringify({ approve, feedback: feedback ?? null } satisfies ApprovePlanRequest),
           });
           if (active() !== id) return;
+          ++planGeneration;
+          if (approve) {
+            ++modeGeneration;
+            writes.delete(id);
+          }
           update(id, { plan: result.plan, ...(approve && { mode: 'execute' }) });
           resume.current?.(id);
         } catch (err) {

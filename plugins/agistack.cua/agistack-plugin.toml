@@ -46,6 +46,7 @@ auth = "required"
 description = "Inspect desktop CUA MCP sidecar status"
 
 [settings]
+placement = "plugin"
 scope = "tenant"
 category = "skills-mcp"
 secret_fields = []
@@ -66,6 +67,7 @@ helper_bin = ""
 sidecar_bin = ""
 
 [settings.ui_schema]
+search_keywords = "电脑操作 辅助程序"
 
 [ui]
 views = []

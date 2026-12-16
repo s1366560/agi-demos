@@ -81,28 +81,8 @@ describe('McpSettingsPanel', () => {
         deletedNames.push('docs');
         return jsonRes({ removed: true, name: 'docs' });
       }
-      if (url === '/api/v1/ui/assembly' && method === 'GET') {
-        return jsonRes({
-          active_plugins: ['agistack.mcp'],
-          views: [],
-          slots: [],
-          commands: [],
-          settings_sections: [
-            {
-              plugin_id: 'demo.flags',
-              plugin_name: 'Demo Flags',
-              description: 'Boolean toggle test',
-              scope: 'tenant',
-              category: 'extensions',
-              schema: { type: 'object', properties: { strict_mode: { type: 'boolean' } } },
-              ui_schema: {},
-              secret_fields: [],
-              value: { strict_mode: true },
-              settings_view: null,
-              settings_asset_url: null,
-            },
-          ],
-        });
+      if (url.endsWith('/agistack.mcp/capabilities')) {
+        return jsonRes({can_manage: true, transports: ['stdio', 'http', 'ws'], execd_modes: []});
       }
       if (url === '/api/v1/p/agistack.skills-rules/skills' && method === 'GET') {
         return jsonRes([
@@ -139,7 +119,8 @@ describe('McpSettingsPanel', () => {
 
     // Verify canonical pill toggle markup (.toggle-switch-labeled + .toggle-track + .toggle-thumb)
     const toggleLabels = container.querySelectorAll('label.toggle-switch.toggle-switch-labeled');
-    expect(toggleLabels.length).toBeGreaterThanOrEqual(2);
+    expect(toggleLabels).toHaveLength(1);
+    expect(vi.mocked(globalThis.fetch).mock.calls.some(([url]) => String(url) === '/api/v1/ui/assembly')).toBe(false);
     for (const label of Array.from(toggleLabels)) {
       expect(label.querySelector('.toggle-track .toggle-thumb')).not.toBeNull();
     }

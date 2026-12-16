@@ -1,8 +1,8 @@
-import { useEffect } from 'react';
+import { StrictMode, useEffect } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { clientPluginRegistry, type PluginSettingsViewProps } from '@/host/PluginUiSdk';
+import { clientPluginRegistry, type PluginSettingsViewProps, type PluginUiSdk } from '@/host/PluginUiSdk';
 import { SettingsModal } from '@/host/SettingsModal';
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
 
@@ -20,6 +20,24 @@ function example(plugin: string): UiAssemblySettingsSectionDto {
 
 describe('Settings plugin navigation', () => {
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it('keeps an embedded settings SDK live across StrictMode replay and retires it on close', async () => {
+    let mounted!: PluginUiSdk;
+    vi.spyOn(clientPluginRegistry, 'getSettingsView').mockReturnValue(({ sdk }) => {
+      mounted = sdk;
+      return null;
+    });
+    const principal = { user_id:'user', tenant_id:'tenant', role:'admin', email:'', auth_method:'jwt', permissions:[] };
+    const view = render(<StrictMode>
+      <SettingsModal open initialCategory="models" sections={[example('first')]} principal={principal}
+        onClose={vi.fn()} onNavigateView={vi.fn()} onNotify={vi.fn()} onRefreshAssembly={vi.fn()} />
+    </StrictMode>);
+    await Promise.resolve();
+    expect(mounted.auth.getPrincipal()).toBe(principal);
+    view.unmount();
+    await Promise.resolve();
+    expect(mounted.auth.getPrincipal()).toBeNull();
+  });
 
   it('isolates a settings target and guards draft dismissal from every entry point', () => {
     const onClose = vi.fn();
@@ -52,10 +70,9 @@ describe('Settings plugin navigation', () => {
         onRefreshAssembly={vi.fn()}
       />,
     );
-    const other = screen.getByRole('button', { name: 'second-start-' });
+    const other = screen.queryByRole('button', { name: 'second-start-' });
     const targetButton = screen.getByRole('button', { name: 'first-network-example' });
-    expect(other).toBeVisible();
-    expect(other.compareDocumentPosition(targetButton) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(other).toBeNull();
 
     fireEvent.click(targetButton);
     fireEvent.click(screen.getByTestId('settings-close-btn'));
@@ -63,9 +80,9 @@ describe('Settings plugin navigation', () => {
     fireEvent.keyDown(window, { key: ',', metaKey: true });
     fireEvent.click(screen.getByRole('presentation'));
     fireEvent.click(screen.getByTestId('settings-cat-general'));
-    const filter = screen.getByRole('textbox', { name: 'Filter plugin settings' });
+    const filter = screen.getByRole('searchbox');
     fireEvent.change(filter, { target: { value: 'second' } });
-    expect(filter).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: /second/ }));
     expect(guard).toHaveBeenCalledTimes(7);
     expect(targetButton).toBeVisible();
     expect(onClose).not.toHaveBeenCalled();

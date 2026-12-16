@@ -184,6 +184,9 @@ export interface PluginSettingsTarget {
 }
 
 export interface PluginSettingsViewProps {
+  canManageConfig?: boolean;
+  onPatch?: (changes: Record<string, unknown>) => Promise<void>;
+  onReloadConfig?: () => Promise<Record<string, unknown>>;
   initialTarget?: PluginSettingsTarget;
   onClose?: () => void;
   registerCloseGuard?: (guard: () => boolean) => () => void;

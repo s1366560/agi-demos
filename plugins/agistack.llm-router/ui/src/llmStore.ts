@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { denied } from './llm/access';
 
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { ConfigureLlmProviderResponse } from '@agistack/llm-router-contracts/generated/ConfigureLlmProviderResponse';
@@ -38,8 +39,11 @@ export const useLlmStore = create<LlmStoreState>((set, get) => ({
         if (inflightFetch === request) set({ status, loading: false, unavailable: false });
         return status;
       })
-      .catch(() => {
-        if (inflightFetch === request) set({ loading: false, unavailable: get().status === null });
+      .catch((error) => {
+        if (inflightFetch === request) {
+          const status = denied(error) ? null : get().status;
+          set({ loading: false, status, unavailable: status === null });
+        }
         return null;
       })
       .finally(() => {
@@ -49,13 +53,16 @@ export const useLlmStore = create<LlmStoreState>((set, get) => ({
     return request;
   },
 
-  applyConfigureResult: (res) =>
+  applyConfigureResult: (res) => {
+    inflightFetch = null;
     set((s) => {
       const prev = s.status;
       return {
         unavailable: false,
+        loading: false,
         revision: s.revision + 1,
         status: {
+          can_configure: prev?.can_configure,
           provider: res.provider_id,
           provider_name: res.provider_name,
           logo_url: prev && prev.provider === res.provider_id ? prev.logo_url : null,
@@ -75,9 +82,11 @@ export const useLlmStore = create<LlmStoreState>((set, get) => ({
           catalog_synced_at_ms: prev?.catalog_synced_at_ms ?? null,
         },
       };
-    }),
+    });
+  },
 
   notifyChanged: async (routes) => {
+    inflightFetch = null;
     set((s) => ({ revision: s.revision + 1 }));
     return get().fetchStatus(routes);
   },

@@ -7,6 +7,7 @@
 
 use agistack_runtime::{
     EventEnvelope, PrincipalContext, HOST_PERM_EVENTS_INSPECT, HOST_PERM_EVENTS_PUBLISH,
+    HOST_PERM_PERMISSIONS_MANAGE, HOST_PERM_PLUGINS_INSPECT, HOST_PERM_PLUGINS_MANAGE,
     HOST_PERM_ROUTES_INSPECT, HOST_PERM_TENANTS_ADMIN, HOST_PERM_USERS_MANAGE,
 };
 use agistack_vault_auth::{sign_session_token, AuthClaims, TenantRole};
@@ -22,7 +23,7 @@ use crate::contracts_host::{
     ApiKeySummaryDto, AssignMembershipRequest, AuthLoginRequest, AuthLoginResponse,
     CreateTenantRequest, CreateUserRequest, EventAuditDto, EventCatalogDto, MembershipDto,
     MintApiKeyRequest, MintApiKeyResponse, PermissionCatalogDto, PrincipalDto, PublishEventRequest,
-    RegisteredRouteDto, SecurityAuditDto, TenantDto, UiAssemblyDto, UserDto,
+    RegisteredRouteDto, SecurityAuditDto, TenantDto, UiAssemblyDto, UiHostAccessDto, UserDto,
 };
 use crate::state::ApiState;
 
@@ -472,8 +473,43 @@ async fn list_registered_routes(
     Ok(Json(items))
 }
 
-async fn get_ui_assembly(State(state): State<ApiState>) -> Json<UiAssemblyDto> {
-    Json(state.plugin_manager.ui_assembly().await.into())
+async fn get_ui_assembly(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> impl axum::response::IntoResponse {
+    let allowed = |permission| require_perm(&state, &principal, permission).is_ok();
+    let plugin_admin = |permission| {
+        crate::routes_plugins::require_plugin_admin(&state, &principal, permission).is_ok()
+    };
+    let actions = UiHostAccessDto {
+        can_inspect_plugins: plugin_admin(HOST_PERM_PLUGINS_INSPECT),
+        can_manage_plugins: plugin_admin(HOST_PERM_PLUGINS_MANAGE),
+        can_manage_grants: plugin_admin(HOST_PERM_PERMISSIONS_MANAGE),
+        can_admin_tenants: allowed(HOST_PERM_TENANTS_ADMIN),
+        can_create_tenants: principal.is_platform_superadmin() && allowed(HOST_PERM_TENANTS_ADMIN),
+        can_manage_users: allowed(HOST_PERM_USERS_MANAGE),
+        can_inspect_events: allowed(HOST_PERM_EVENTS_INSPECT),
+        can_publish_events: principal.is_platform_superadmin() && allowed(HOST_PERM_EVENTS_PUBLISH),
+        can_inspect_routes: allowed(HOST_PERM_ROUTES_INSPECT),
+    };
+    let mut dto = UiAssemblyDto::from(state.plugin_manager.ui_assembly().await);
+    if !actions.can_inspect_plugins {
+        // Custom panels can still use their own authorized read routes.
+        dto.settings_sections.retain_mut(|section| {
+            section.revision = None;
+            section.patch_fields = None;
+            section.schema = None;
+            section.ui_schema = json!({});
+            section.value = json!({});
+            section.secret_fields.clear();
+            section.settings_view.is_some()
+        });
+    }
+    dto.host_access = Some(actions);
+    (
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(dto),
+    )
 }
 
 async fn reply_client_slots(

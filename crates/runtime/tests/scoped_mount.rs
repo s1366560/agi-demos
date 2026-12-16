@@ -307,6 +307,49 @@ fn disposal_only_runs_prebound_requests_with_current_grants_and_original_provide
 }
 
 #[test]
+fn settings_edits_validate_compare_and_publish_only_committed_values() {
+    block_on(async {
+        let kernel = HostKernel::new("desktop");
+        let api = install(&kernel, "initial").await;
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&changes);
+        api.on_settings_update(move |old, new| {
+            observed
+                .lock()
+                .unwrap()
+                .push((old["value"].clone(), new["value"].clone()));
+        });
+        api.register_settings_validator(|value| {
+            if value["value"] == "invalid" {
+                Err("invalid".into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert!(api
+            .settings_edit(|v| v["value"] = json!("invalid"))
+            .is_err());
+        assert!(api
+            .settings_edit(|v| {
+                api.settings_update(json!({"value":"concurrent"})).unwrap();
+                v["value"] = json!("stale");
+            })
+            .is_err());
+        api.settings_edit(|v| v["value"] = json!("approved"))
+            .unwrap();
+        assert_eq!(
+            *changes.lock().unwrap(),
+            [
+                (json!("initial"), json!("concurrent")),
+                (json!("concurrent"), json!("approved")),
+            ]
+        );
+        kernel.dispose().await;
+    });
+}
+
+#[test]
 fn stale_handle_cannot_resolve_or_update_settings_after_replacement() {
     block_on(async {
         let kernel = HostKernel::new("desktop");
@@ -327,6 +370,12 @@ fn stale_handle_cannot_resolve_or_update_settings_after_replacement() {
         let lookup = SettingsLookupContext::default();
         assert_eq!(prior.settings_resolve(&lookup), Value::Null);
         assert!(prior.settings_update(json!({"value":"stale"})).is_err());
+        assert!(prior
+            .register_settings_validator(|_| Err("stale".into()))
+            .is_err());
+        assert!(prior
+            .settings_edit(|_| panic!("stale edit invoked"))
+            .is_err());
         assert_eq!(current.settings_resolve(&lookup)["value"], "current");
         assert_eq!(reader.get()["value"], "approved");
         kernel.dispose().await;

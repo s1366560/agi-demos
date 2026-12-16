@@ -20,11 +20,11 @@ use crate::contracts_host::{
 };
 use crate::contracts_plugins::{
     CompatibilityExemptionDto, MarketIndexConfigDto, MarketSearchResponseDto, MarketVersionDto,
-    PluginBatchToggleRequest, PluginConfigUpdateRequest, PluginConfigUpdateResponse,
-    PluginDiagnosticsDto, PluginInspectDto, PluginInspectRequest, PluginInstallRequestDto,
-    PluginLogEntryDto, PluginOverviewDto, PluginPatchRevision, PluginRowInsertRequest,
-    PluginRowRemoveQuery, PluginTaskDto, PluginToggleRequest, PluginToggleResponse,
-    SetExemptionRequest,
+    PluginBatchToggleRequest, PluginConfigPatchRequest, PluginConfigUpdateRequest,
+    PluginConfigUpdateResponse, PluginDiagnosticsDto, PluginInspectDto, PluginInspectRequest,
+    PluginInstallRequestDto, PluginLogEntryDto, PluginOverviewDto, PluginPatchRevision,
+    PluginRowInsertRequest, PluginRowRemoveQuery, PluginTaskDto, PluginToggleRequest,
+    PluginToggleResponse, SetExemptionRequest,
 };
 use crate::contracts_profile::PluginProfilePatchRequest;
 use crate::state::ApiState;
@@ -69,7 +69,9 @@ pub fn plugin_api_routes() -> Router<ApiState> {
         .route("/plugins/{id}/toggle", post(toggle_plugin))
         .route(
             "/plugins/{id}/config",
-            get(get_plugin_config).put(update_plugin_config),
+            get(get_plugin_config)
+                .put(update_plugin_config)
+                .patch(patch_plugin_config),
         )
         .route("/plugins/{id}/permissions", put(update_plugin_permissions))
         .route("/plugins/{id}/assets/{*path}", get(serve_plugin_asset))
@@ -108,7 +110,7 @@ fn require_superadmin(principal: &PrincipalContext) -> Result<(), (StatusCode, J
     }
 }
 
-fn require_plugin_admin(
+pub(crate) fn require_plugin_admin(
     state: &ApiState,
     principal: &PrincipalContext,
     perm: &str,
@@ -336,7 +338,7 @@ async fn update_plugin_config(
     Extension(principal): Extension<PrincipalContext>,
     Path(id): Path<String>,
     Json(req): Json<PluginConfigUpdateRequest>,
-) -> Result<Json<PluginConfigUpdateResponse>, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let res = state
         .plugin_manager
@@ -348,7 +350,36 @@ async fn update_plugin_config(
         )
         .await
         .map_err(config_error)?;
-    Ok(Json(res.into()))
+    Ok(config_updated(res.into(), req.expected_patch_revision))
+}
+
+async fn patch_plugin_config(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Path(id): Path<String>,
+    Json(req): Json<PluginConfigPatchRequest>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let result = state
+        .plugin_manager
+        .patch_plugin_config(
+            &id,
+            req.changes,
+            req.expected_revision,
+            req.expected_patch_revision,
+        )
+        .await
+        .map_err(config_error)?;
+    Ok(config_updated(result.into(), req.expected_patch_revision))
+}
+
+fn config_updated(result: PluginConfigUpdateResponse, previous: Option<u64>) -> Response {
+    // begin_patch commits exactly the successor of the expected profile revision.
+    // A second read could observe a later transaction.
+    match previous.and_then(|revision| revision.checked_add(1)) {
+        Some(revision) => patch_snapshot(revision, result),
+        None => Json(result).into_response(),
+    }
 }
 
 async fn update_plugin_permissions(

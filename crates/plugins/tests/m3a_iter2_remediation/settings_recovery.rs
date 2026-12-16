@@ -1,6 +1,62 @@
 use super::*;
 
 #[tokio::test]
+async fn replacement_manifest_cannot_reclassify_mounted_secrets_before_remount() {
+    const ID: &str = "ext.swapped";
+    struct Replacement;
+    impl PluginFactory for Replacement {
+        fn manifest(&self) -> PluginManifestV2 {
+            let mut manifest = RejectingValidatorFactory(ID).manifest();
+            manifest.settings.schema.as_mut().unwrap()["properties"]["fieldA"] =
+                json!({"type":"string"});
+            manifest.settings.patch_fields = Some(vec!["plainField".into(), "fieldA".into()]);
+            manifest
+        }
+        fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
+            unreachable!("the replacement has not been mounted")
+        }
+    }
+
+    let root = make_temp_dir("m3a-replacement");
+    let kernel = HostKernel::new("desktop");
+    kernel.attach_secret_port(Arc::new(InMemorySecretPort::default()));
+    let pm = PluginManager::new(
+        "desktop",
+        &root,
+        kernel.clone(),
+        Arc::new(WasmtimePtcRuntime::new()),
+    );
+    pm.register_native_plugin(Arc::new(RejectingValidatorFactory(ID)));
+    pm.bootstrap_all(&[ID.into()]).await;
+    let original = json!({"fieldA":"old", "fieldB":"", "plainField":"original"});
+    let saved = pm.update_plugin_config(ID, original.clone()).await.unwrap();
+    let profile = pm.patch_revision().unwrap();
+    pm.register_native_plugin(Arc::new(Replacement));
+
+    // Redacting the current cell using the new factory would return fieldA in clear.
+    for field in ["plainField", "fieldA"] {
+        let result = pm
+            .patch_plugin_config(
+                ID,
+                serde_json::Map::from_iter([(field.into(), json!("changed"))]),
+                saved.revision,
+                Some(profile),
+            )
+            .await;
+        assert_eq!(result.err().as_deref(), Some("CONFIG_CONFLICT"));
+    }
+    let result = pm.update_plugin_config(ID, original.clone()).await;
+    assert_eq!(result.err().as_deref(), Some("CONFIG_CONFLICT"));
+    assert_eq!(pm.patch_revision().unwrap(), profile);
+    assert_eq!(
+        kernel.context().settings().get_raw("plugin:ext.swapped"),
+        Some(original)
+    );
+    kernel.dispose().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn config_write_failure_preserves_last_live_value_and_vault() {
     let root = make_temp_dir("m3a-save-fault");
     let secrets = Arc::new(InMemorySecretPort::default());

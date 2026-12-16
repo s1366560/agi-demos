@@ -6,11 +6,11 @@ use std::sync::Arc;
 use agistack_contracts::{
     format_turn_end_reason, CreateSessionRequest, ForkSessionRequest, PendingApprovalDto,
     PermissionPresetDto, PresetSummaryDto, RenameSessionRequest, ResolveApprovalRequest,
-    SendMessageRequest, SendMessageResponse, SessionSnapshotDto, SteerRequest,
+    SendMessageRequest, SendMessageResponse, SessionSnapshotDto, SessionSummaryDto, SteerRequest,
     UpdateSessionMetaRequest,
 };
-use agistack_core::agent::session::SessionMetaUpdate;
-use agistack_harness::PermissionPreset;
+use agistack_core::agent::session::{SessionHeader, SessionMetaUpdate};
+use agistack_harness::{PermissionPreset, PresetCatalog};
 use agistack_plugin_sdk::native::{
     route_handler, PluginHttpResponse, RuntimeResult, ScopedHostApi,
 };
@@ -23,6 +23,30 @@ use super::auth::{
     validate_http_workspace_root_opt, validate_session_id,
 };
 use super::{parse_approval_decision, AgentRuntimePlugin};
+
+// Resolve only the recorded reference of an authorized session. The picker
+// directory intentionally omits enabled presets used for internal workflows.
+fn session_summary(header: SessionHeader, presets: &PresetCatalog) -> SessionSummaryDto {
+    let agent_preset_available = header
+        .agent_preset
+        .as_deref()
+        .map(|id| presets.get(id).is_some_and(|preset| preset.enabled));
+    SessionSummaryDto {
+        session_id: header.session_id,
+        tenant_id: Some(header.tenant_id),
+        format_version: Some(header.format_version),
+        inherited_event_count: Some(header.inherited_event_count),
+        title: header.title,
+        parent_session_id: header.parent_session_id,
+        agent_preset: header.agent_preset,
+        agent_preset_available,
+        workspace_root: header.workspace_root,
+        pinned: header.pinned,
+        archived: header.archived,
+        created_at_ms: header.created_at_ms,
+        updated_at_ms: header.updated_at_ms,
+    }
+}
 
 impl AgentRuntimePlugin {
     pub(super) fn register_http_routes(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
@@ -38,8 +62,7 @@ impl AgentRuntimePlugin {
                     async move {
                         let list: Vec<PresetSummaryDto> = rt
                             .presets()
-                            .list()
-                            .into_iter()
+                            .discoverable()
                             .map(|p| PresetSummaryDto {
                                 id: p.id.clone(),
                                 name: p.name.clone(),
@@ -60,12 +83,13 @@ impl AgentRuntimePlugin {
             host.routes_register(
                 "GET",
                 "/permissions",
-                route_handler(move |_| {
+                route_handler(move |req| {
                     let rt = Arc::clone(&h);
                     async move {
-                        PluginHttpResponse::ok_json(&json!({
-                            "preset": rt.permission_preset().as_str()
-                        }))
+                        PluginHttpResponse::ok_json(&PermissionPresetDto {
+                            preset: rt.permission_preset().as_str().to_string(),
+                            can_change: Some(req.principal.is_platform_superadmin()),
+                        })
                     }
                 }),
             )?;
@@ -97,6 +121,7 @@ impl AgentRuntimePlugin {
                         rt.set_permission_preset(parsed);
                         PluginHttpResponse::ok_json(&PermissionPresetDto {
                             preset: parsed.as_str().to_string(),
+                            can_change: None,
                         })
                     }
                 }),
@@ -112,19 +137,16 @@ impl AgentRuntimePlugin {
                     async move {
                         match rt.list_session_headers().await {
                             Ok(mut headers) => {
-                                headers.retain(|h| h.visibility.is_public());
-                                let scoped: Vec<_> = if req.principal.is_platform_superadmin() {
-                                    headers
-                                } else {
-                                    let caller_tenant =
-                                        normalize_tenant_id(&req.principal.tenant_id);
-                                    headers
-                                        .into_iter()
-                                        .filter(|hdr| {
-                                            normalize_tenant_id(&hdr.tenant_id) == caller_tenant
-                                        })
-                                        .collect()
-                                };
+                                let admin = req.principal.is_platform_superadmin();
+                                let caller = normalize_tenant_id(&req.principal.tenant_id);
+                                headers.retain(|h| {
+                                    h.visibility.is_public()
+                                        && (admin || normalize_tenant_id(&h.tenant_id) == caller)
+                                });
+                                let scoped: Vec<_> = headers
+                                    .into_iter()
+                                    .map(|h| session_summary(h, rt.presets()))
+                                    .collect();
                                 PluginHttpResponse::ok_json(&scoped)
                             }
                             Err(e) => PluginHttpResponse::error(500, e.to_string()),
@@ -696,5 +718,42 @@ impl AgentRuntimePlugin {
         }
         self.register_attachment_routes(host)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_list_resolves_hidden_presets_without_changing_stored_headers() {
+        let presets = PresetCatalog::from_yaml_str(
+            r#"
+schema_version: 1
+presets:
+  - { id: builtin:planner, name: planner, display_name: Planner, enabled: true, discoverable: false }
+  - { id: disabled, name: disabled, display_name: Disabled, enabled: false }
+"#,
+        )
+        .unwrap();
+        assert_eq!(presets.discoverable().count(), 0);
+        for (recorded, available) in [
+            (Some("builtin:planner"), Some(true)),
+            (Some("planner"), Some(true)),
+            (Some("disabled"), Some(false)),
+            (Some("missing"), Some(false)),
+            (None, None),
+        ] {
+            let header: SessionHeader = serde_json::from_value(json!({
+                "session_id":"s", "tenant_id":"tenant", "format_version":3, "agent_preset":recorded,
+                "created_at_ms":1, "updated_at_ms":2, "inherited_event_count":4
+            }))
+            .unwrap();
+            let mut expected = json!(header);
+            if let Some(value) = available {
+                expected["agent_preset_available"] = json!(value);
+            }
+            assert_eq!(json!(session_summary(header, &presets)), expected);
+        }
     }
 }

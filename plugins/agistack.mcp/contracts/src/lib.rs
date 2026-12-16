@@ -4,6 +4,15 @@ use serde::{Deserialize, Serialize};
 pub const TOPIC_MCP_CONNECT: &str = "mcp.server.connect";
 pub const TOPIC_MCP_DISCONNECT: &str = "mcp.server.disconnect";
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct McpCapabilitiesDto {
+    pub can_manage: bool,
+    pub transports: Vec<String>,
+    pub execd_modes: Vec<String>,
+}
+
 fn default_execd_name() -> String {
     "execd".to_string()
 }

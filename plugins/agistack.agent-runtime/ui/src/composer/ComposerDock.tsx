@@ -1,3 +1,4 @@
+import { SessionOptions, UsageSummary } from './SessionOptions';
 import { useAgentPorts } from '../ports';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -43,11 +44,14 @@ export interface ComposerDockProps {
   isStreaming: boolean;
   isWelcomeEmpty: boolean;
   executionMode: string;
-  permissionPreset: string;
+  permissionPreset: string | null;
+  unavailablePreset: boolean;
+  steer: boolean;
+  canSubmit: boolean;
   presets: readonly PresetSummaryDto[];
   selectedPresetId: string | null;
   onSelectPreset: (presetId: string | null) => void;
-  onChangePermissionPreset?: (preset: string) => void;
+  onOpenPermissionsSettings?: () => void;
   onChangeExecutionMode?: (mode: 'execute' | 'plan') => void;
   onOpenModelsSettings?: () => void;
   stagedAttachments: readonly AttachmentMetaDto[];
@@ -56,7 +60,7 @@ export interface ComposerDockProps {
   onAttachFiles: (files: FileList | null) => Promise<void>;
   onRemoveAttachment: (id: string) => void;
   snapshot?: SessionSnapshotDto;
-  onExecuteCommand: (cmd: string) => boolean;
+  slashCommands: ReadonlyMap<string, (() => void) | undefined>;
   onSubmit: () => void;
   onCancel: () => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -101,7 +105,10 @@ export function ComposerDock({
   presets,
   selectedPresetId,
   onSelectPreset,
-  onChangePermissionPreset,
+  onOpenPermissionsSettings,
+  unavailablePreset,
+  canSubmit,
+  steer,
   onChangeExecutionMode,
   onOpenModelsSettings,
   stagedAttachments,
@@ -110,23 +117,46 @@ export function ComposerDock({
   onAttachFiles,
   onRemoveAttachment,
   snapshot,
-  onExecuteCommand,
+  slashCommands,
   onSubmit,
   onCancel,
   textareaRef,
 }: ComposerDockProps): React.JSX.Element {
   const { t } = useI18n();
-  const { workspace, workspaceRevision: revision, listSkills, ModelSelector, PlanChip, TodoDock } = useAgentPorts();
+  const { workspace, workspaceRevision: revision, listSkills, ModelSelector, ModeToggle, TodoDock } = useAgentPorts();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [atFiles, setAtFiles] = useState<WorkspaceFileEntryDto[]>([]);
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
-  const [riskConfirmOpen, setRiskConfirmOpen] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const suggestions = useRef<HTMLDivElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
 
   const detected = useMemo(() => detectDraftTrigger(draft), [draft]);
-  const activeMode: TriggerMode = detected ? detected.mode : plusOpen ? 'plus' : null;
+  const activeMode: TriggerMode = plusOpen ? 'plus' : dismissed ||
+    (detected?.mode === 'at' && !workspace) ? null : detected?.mode ?? null;
+  const dismiss = () => {
+    setPlusOpen(false);
+    setDismissed(true);
+  };
+
+  useEffect(() => {
+    if (!activeMode) return;
+    const outside = (e: Event) => {
+      const target = e.target as Node;
+      if (addButton.current?.contains(target) || suggestions.current?.contains(target) ||
+          textareaRef.current?.contains(target)) return;
+      dismiss();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+    };
+  }, [activeMode, textareaRef]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -163,7 +193,7 @@ export function ComposerDock({
 
   useEffect(() => {
     setSkills([]);
-    if (activeMode !== 'slash' && activeMode !== 'plus') return;
+    if (activeMode !== 'slash') return;
     let cancelled = false;
     void listSkills(activeSessionId)
       .then((list) => {
@@ -180,7 +210,10 @@ export function ComposerDock({
   // Document-level drag & drop intake
   useEffect(() => {
     let depth = 0;
+    const isModalDrop = (e: DragEvent) => e.defaultPrevented ||
+      (e.target instanceof Element && e.target.closest('dialog[open], [aria-modal="true"]'));
     const onDragEnter = (e: DragEvent): void => {
+      if (isModalDrop(e)) return;
       if (e.dataTransfer?.types?.includes('Files')) {
         depth += 1;
         setDraggingFiles(true);
@@ -199,8 +232,9 @@ export function ComposerDock({
       depth = 0;
       setDraggingFiles(false);
       if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+        const blocked = isModalDrop(e);
         e.preventDefault();
-        void onAttachFiles(e.dataTransfer.files);
+        if (!blocked) void onAttachFiles(e.dataTransfer.files);
       }
     };
     window.addEventListener('dragenter', onDragEnter);
@@ -233,7 +267,11 @@ export function ComposerDock({
     }
     if (activeMode === 'plus' || activeMode === 'slash') {
       const base = buildCommandItems({ executionMode, t: (k) => t(k) })
-        .filter(item => onChangeExecutionMode || (item.icon !== 'plan' && item.icon !== 'execute'));
+        .filter(item => {
+          if (activeMode === 'plus') return item.section === 'add' &&
+            (item.icon === 'at' ? !!workspace : !!activeSessionId);
+          return item.section === 'commands' && !!slashCommands.get(item.value);
+        });
       const skillItems: TriggerItem[] =
         activeMode === 'slash'
           ? skills.map((s) => ({
@@ -245,34 +283,39 @@ export function ComposerDock({
               value: `/${s.name} `,
             }))
           : [];
-      const query = detected?.mode === 'slash' ? detected.query : '';
+      const query = activeMode === 'slash' && detected?.mode === 'slash' ? detected.query : '';
       return filterTriggerItems([...base, ...skillItems], query);
     }
     return [];
-  }, [activeMode, atFiles, detected, executionMode, onChangeExecutionMode, skills, t]);
+  }, [activeMode, activeSessionId, atFiles, detected, executionMode, slashCommands, skills, t, workspace]);
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [activeMode, popoverItems.length]);
+  }, [activeMode, detected?.query, popoverItems.length]);
+
+  useEffect(() => {
+    suggestions.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeIndex]);
 
   const applyItem = (item: TriggerItem, drill = false): void => {
     if (item.section === 'files') {
       if (drill && item.drillPath) {
-        onDraftChange(draft.replace(/@[\w./-]*$/, `@${item.drillPath}`));
+        onDraftChange(draft.replace(/@[^\s@]*$/, `@${item.drillPath}`));
       } else {
-        onDraftChange(draft.replace(/@[\w./-]*$/, `@${item.value} `));
+        onDraftChange(draft.replace(/@[^\s@]*$/, `@${item.value} `));
         setAtFiles([]);
       }
       textareaRef.current?.focus();
       return;
     }
     if (item.value === '__attach__') {
-      setPlusOpen(false);
+      dismiss();
       fileInputRef.current?.click();
       return;
     }
     if (item.value === '__mention__') {
       setPlusOpen(false);
+      setDismissed(false);
       const sep = draft && !draft.endsWith(' ') ? ' ' : '';
       onDraftChange(`${draft}${sep}@`);
       textareaRef.current?.focus();
@@ -285,18 +328,12 @@ export function ComposerDock({
       return;
     }
     setPlusOpen(false);
-    onExecuteCommand(item.value);
+    slashCommands.get(item.value)?.();
     textareaRef.current?.focus();
   };
 
-  const handlePermissionChange = (nextPreset: string): void => {
-    if (nextPreset === 'full_access' && permissionPreset !== 'full_access') {
-      setRiskConfirmOpen(true);
-      return;
-    }
-    onChangePermissionPreset?.(nextPreset);
-  };
-
+  const permissions = permissionPreset ? t('composer.perm.' + permissionPreset) : t('permissions.unknown');
+  const permissionLabel = t('permissions.global') + ' · ' + permissions;
 
   const groupedSections = useMemo(() => {
     const order: TriggerItem['section'][] = ['add', 'commands', 'skills', 'files', 'sessions'];
@@ -329,6 +366,7 @@ export function ComposerDock({
 
         {activeMode && flatIndexed.length > 0 && (
           <div
+            ref={suggestions}
             className="composer-popover"
             role="listbox"
             data-testid={
@@ -345,7 +383,7 @@ export function ComposerDock({
                   type="button"
                   className="miller-crumb-btn"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => onDraftChange(draft.replace(/@[\w./-]*$/, '@'))}
+                  onClick={() => onDraftChange(draft.replace(/@[^\s@]*$/, '@'))}
                 >
                   /
                 </button>
@@ -358,7 +396,7 @@ export function ComposerDock({
                         type="button"
                         className="miller-crumb-btn"
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => onDraftChange(draft.replace(/@[\w./-]*$/, `@${prefix}`))}
+                        onClick={() => onDraftChange(draft.replace(/@[^\s@]*$/, `@${prefix}`))}
                       >
                         {seg}
                       </button>
@@ -433,6 +471,7 @@ export function ComposerDock({
         )}
 
         <div className="composer-pill">
+          {unavailablePreset && <div role="alert" className="pill warn">{t('composer.missingPreset')}</div>}
           {uploadErr && <div className="pill err">{uploadErr}</div>}
 
           {stagedAttachments.length > 0 && (
@@ -465,7 +504,7 @@ export function ComposerDock({
             className="composer-textarea"
             rows={isWelcomeEmpty ? 2 : 1}
             placeholder={
-              isStreaming
+              steer
                 ? t('composer.placeholderSteer')
                 : executionMode === 'plan'
                   ? t('composer.placeholderPlan')
@@ -473,6 +512,7 @@ export function ComposerDock({
             }
             value={draft}
             onChange={(e) => {
+              setDismissed(false);
               onDraftChange(e.target.value);
               if (plusOpen) setPlusOpen(false);
             }}
@@ -485,6 +525,12 @@ export function ComposerDock({
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (activeMode && e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                dismiss();
+                return;
+              }
               if (activeMode && flatIndexed.length > 0) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
@@ -494,12 +540,6 @@ export function ComposerDock({
                 if (e.key === 'ArrowUp') {
                   e.preventDefault();
                   setActiveIndex((i) => (i - 1 + flatIndexed.length) % flatIndexed.length);
-                  return;
-                }
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setPlusOpen(false);
-                  setAtFiles([]);
                   return;
                 }
                 if (e.key === 'Tab') {
@@ -517,7 +557,7 @@ export function ComposerDock({
               }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                onSubmit();
+                if (canSubmit) onSubmit();
               }
             }}
           />
@@ -538,15 +578,17 @@ export function ComposerDock({
               />
               <button
                 type="button"
+                ref={addButton}
                 className="composer-plus-btn"
                 data-testid="composer-plus-btn"
                 aria-haspopup="listbox"
                 aria-expanded={plusOpen}
                 aria-label={t('composer.plusAria')}
                 title={t('composer.plusAria')}
-                disabled={uploading}
+                disabled={uploading || (!activeSessionId && !workspace)}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
+                  setDismissed(true);
                   setPlusOpen((v) => !v);
                   textareaRef.current?.focus();
                 }}
@@ -554,43 +596,23 @@ export function ComposerDock({
                 <Plus size={15} />
               </button>
 
-              <label className="perm-select-wrap" title="Live tool execution permission tier">
-                <Shield size={12} style={{ color: 'var(--success-text)', flexShrink: 0 }} />
-                <select
-                  aria-label="Permission preset"
-                  className="select-input perm-select"
-                  value={permissionPreset}
-                  onChange={(e) => handlePermissionChange(e.target.value)}
-                >
-                  <option value="read_only">{t('composer.perm.read_only')}</option>
-                  <option value="workspace_write">{t('composer.perm.workspace_write')}</option>
-                  <option value="full_access">{t('composer.perm.full_access')}</option>
-                </select>
-              </label>
-
-              <PlanChip onChangeExecutionMode={onChangeExecutionMode} />
-
+              <ModeToggle onChangeExecutionMode={onChangeExecutionMode} />
+              <ModelSelector onOpenModelsSettings={onOpenModelsSettings} />
+              <button type="button" className={`session-action-btn permission-link ${permissionPreset ?? ''}`}
+                aria-label={permissionLabel} title={permissionLabel}
+                disabled={!onOpenPermissionsSettings} onClick={onOpenPermissionsSettings}>
+                <Shield size={14} />
+                <span>{permissions}</span>
+              </button>
+              {activeSessionId && <SessionOptions presets={presets} selectedPresetId={selectedPresetId}
+                onSelectPreset={onSelectPreset} />}
+              <UsageSummary snapshot={snapshot} />
               <SlotHost name="composer.input.left" props={{ sessionId: activeSessionId }} />
               <SlotHost name="composer.toolbar" props={{ sessionId: activeSessionId }} />
             </div>
 
             <div className="composer-actions-right">
               <SlotHost name="composer.input.right" props={{ sessionId: activeSessionId }} />
-
-              {presets.length > 0 && (
-                <select
-                  aria-label="Agent preset"
-                  className="model-select"
-                  value={selectedPresetId ?? ''}
-                  onChange={(e) => onSelectPreset(e.target.value || null)}
-                >
-                  {presets.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.display_name} ({p.model})
-                    </option>
-                  ))}
-                </select>
-              )}
 
               {isStreaming && (
                 <button
@@ -606,10 +628,10 @@ export function ComposerDock({
               <button
                 type="button"
                 className="btn primary composer-send-btn"
-                disabled={(!draft.trim() && stagedAttachments.length === 0) || uploading}
+                disabled={!canSubmit}
                 onClick={onSubmit}
               >
-                {isStreaming ? (
+                {steer ? (
                   <>
                     <Zap size={13} />
                     {t('composer.steer')}
@@ -625,57 +647,7 @@ export function ComposerDock({
           </div>
         </div>
 
-        <div className="composer-subbar">
-          <ModelSelector onOpenModelsSettings={onOpenModelsSettings} />
-          {snapshot && (
-            <div className="composer-footer-meter">
-              <span>turn {snapshot.current_turn}</span>
-              <span>·</span>
-              <span>in {snapshot.total_usage.prompt_tokens}</span>
-              <span>·</span>
-              <span>out {snapshot.total_usage.completion_tokens}</span>
-              <span>·</span>
-              <span>cache_r {snapshot.total_usage.cached_tokens}</span>
-              <span>·</span>
-              <span>cache_w {snapshot.total_usage.cache_write_tokens}</span>
-            </div>
-          )}
-        </div>
       </footer>
-
-      {riskConfirmOpen && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('composer.perm.riskTitle')}
-          onClick={() => setRiskConfirmOpen(false)}
-        >
-          <div
-            className="card"
-            style={{ maxWidth: 420, background: 'var(--bg-elevated-card)', boxShadow: 'var(--shadow-modal)' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="card-title">{t('composer.perm.riskTitle')}</div>
-            <div className="card-subtitle">{t('composer.perm.riskBody')}</div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className="btn ghost" onClick={() => setRiskConfirmOpen(false)}>
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn danger"
-                onClick={() => {
-                  setRiskConfirmOpen(false);
-                  onChangePermissionPreset?.('full_access');
-                }}
-              >
-                {t('composer.perm.riskConfirm')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </SlotHost>
   );
 }

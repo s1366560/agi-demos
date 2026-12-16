@@ -110,6 +110,7 @@ auth = "required"
 description = "Inspect sandbox backend and available workspace tools"
 
 [settings]
+placement = "plugin"
 scope = "tenant"
 category = "workspace"
 secret_fields = []
@@ -157,6 +158,7 @@ sandbox_mode = "workspace_write"
 timeout_ms = 30000
 
 [settings.ui_schema]
+search_keywords = "沙箱 容器 镜像 网络 超时 工作区"
 
 [ui]
 views = []

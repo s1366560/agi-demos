@@ -148,7 +148,25 @@ async fn multi_tenant_http_eventbus_and_restart_isolation() {
     let (sess_a, att_id) = {
         let (kernel, _pm, harness, _sqlite) = boot_cloud_agent_stack(&dir, &db_path).await;
 
-        // 1. PUT /permissions requires platform superadmin.
+        // 1. A reported capability must match the independent write check.
+        for (principal, allowed) in [
+            (&tenant_a, false),
+            (&tenant_b_owner, false),
+            (&superadmin, true),
+        ] {
+            let (status, permissions) = call_route(
+                &kernel,
+                AGENT_RUNTIME_PLUGIN_ID,
+                "GET",
+                "/permissions",
+                BTreeMap::new(),
+                principal.clone(),
+                None,
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(permissions["can_change"], allowed);
+        }
         for p in [&tenant_a, &tenant_b_owner] {
             let (st, _) = call_route(
                 &kernel,
@@ -157,7 +175,7 @@ async fn multi_tenant_http_eventbus_and_restart_isolation() {
                 "/permissions",
                 BTreeMap::new(),
                 p.clone(),
-                Some(json!({ "preset": "read_only" })),
+                Some(json!({ "preset": "read_only", "can_change": true })),
             )
             .await;
             assert_eq!(st, 403);

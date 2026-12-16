@@ -105,6 +105,8 @@ impl DemoWsAndConfigPlugin {
             }
         }));
         m.settings.defaults = json!({ "label": "default", "webhook_secret": "" });
+        m.settings.placement = Some("plugin".into());
+        m.settings.patch_fields = Some(vec!["label".into()]);
         m
     }
 }
@@ -154,6 +156,28 @@ impl ZeroPrivilegePlugin for DemoWsAndConfigPlugin {
 
 struct DemoFactory;
 
+struct CustomPanel;
+
+#[async_trait]
+impl ZeroPrivilegePlugin for CustomPanel {
+    fn manifest(&self) -> PluginManifestV2 {
+        let mut m = DemoWsAndConfigPlugin::build_manifest();
+        m.id = "ext.m3a.panel".into();
+        m.ui.settings_view = Some(
+            serde_json::from_value(json!({
+                "id":"panel", "title":"Custom panel", "renderer":"client_module"
+            }))
+            .unwrap(),
+        );
+        m.settings.defaults["label"] = json!("admin-only");
+        m
+    }
+
+    async fn activate(&self, _: &ScopedHostApi) -> RuntimeResult<()> {
+        Ok(())
+    }
+}
+
 impl PluginFactory for DemoFactory {
     fn manifest(&self) -> PluginManifestV2 {
         DemoWsAndConfigPlugin::build_manifest()
@@ -170,6 +194,9 @@ async fn send_req(
     bearer: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    let expected = body
+        .as_ref()
+        .and_then(|v| v["expected_patch_revision"].as_u64());
     let mut b = Request::builder().method(method).uri(uri);
     if let Some(tok) = bearer {
         b = b.header("authorization", format!("Bearer {tok}"));
@@ -183,6 +210,14 @@ async fn send_req(
     };
     let resp = app.clone().oneshot(req).await.unwrap();
     let st = resp.status();
+    if st.is_success() {
+        if let Some(previous) = expected {
+            assert_eq!(
+                resp.headers()["x-agistack-patch-revision"],
+                (previous + 1).to_string()
+            );
+        }
+    }
     let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
         .await
         .unwrap();
@@ -327,7 +362,7 @@ async fn get_plugin_config_redacts_secrets_and_scoped_ws_bridges_axum_end_to_end
         "PUT",
         "/api/v1/plugins/ext.m3a.wsconfig/config",
         Some(&sa_tok),
-        Some(json!({ "config": { "label": "prod", "webhook_secret": "whsec_999" } })),
+        Some(json!({ "expected_patch_revision": pm.patch_revision().unwrap(), "config": { "label": "prod", "webhook_secret": "whsec_999" } })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{put_resp}");
@@ -388,6 +423,68 @@ async fn get_plugin_config_redacts_secrets_and_scoped_ws_bridges_axum_end_to_end
     .await;
     assert_eq!(st_403, StatusCode::FORBIDDEN);
 
+    let (_, member_ui) = send_req(&app, "GET", "/api/v1/ui/assembly", Some(&mem_tok), None).await;
+    assert_eq!(member_ui["host_access"]["can_manage_plugins"], false);
+    assert_eq!(member_ui["host_access"]["can_inspect_events"], true);
+    assert_eq!(member_ui["host_access"]["can_publish_events"], false);
+    assert_eq!(member_ui["settings_sections"], json!([]));
+    let (_, admin_ui) = send_req(&app, "GET", "/api/v1/ui/assembly", Some(&sa_tok), None).await;
+    assert_eq!(admin_ui["host_access"]["can_manage_plugins"], true);
+    assert_eq!(admin_ui["settings_sections"][0]["placement"], "plugin");
+    assert_eq!(
+        admin_ui["settings_sections"][0]["patch_fields"],
+        json!(["label"])
+    );
+    kernel
+        .mount_plugin(Arc::new(CustomPanel), None, None)
+        .await
+        .unwrap();
+    let (_, limited) = send_req(&app, "GET", "/api/v1/ui/assembly", Some(&mem_tok), None).await;
+    let section = &limited["settings_sections"][0];
+    assert_eq!(section["settings_view"]["id"], "panel");
+    assert_eq!(section["value"], json!({}));
+    assert_eq!(section["schema"], Value::Null);
+    assert_eq!(section["secret_fields"], json!([]));
+    assert!(section.get("revision").is_none() && section.get("patch_fields").is_none());
+    assert!(!limited.to_string().contains("admin-only"));
+    kernel.unload_plugin("ext.m3a.panel", false).await.unwrap();
+    let path = "/api/v1/plugins/ext.m3a.wsconfig/config";
+    let change = json!({"expected_revision": snapshot["revision"], "expected_patch_revision":pm.patch_revision().unwrap(), "changes":{"label":"updated"}});
+    assert_eq!(
+        send_req(&app, "PATCH", path, Some(&mem_tok), Some(change.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    for changes in [
+        json!({}),
+        json!({"webhook_secret":"new"}),
+        json!({"unknown":true}),
+        json!({"label":42}),
+    ] {
+        let req = json!({"expected_revision":snapshot["revision"],"changes":changes});
+        assert_eq!(
+            send_req(&app, "PATCH", path, Some(&sa_tok), Some(req))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let (st, result) = send_req(&app, "PATCH", path, Some(&sa_tok), Some(change.clone())).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        result["config"],
+        json!({"label":"updated","webhook_secret":"[REDACTED]"})
+    );
+    let (st, conflict) = send_req(&app, "PATCH", path, Some(&sa_tok), Some(change.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(conflict["failure"]["code"], "PATCH_REVISION_CONFLICT");
+    let mut stale = change;
+    stale["expected_patch_revision"] = json!(pm.patch_revision().unwrap());
+    let (st, conflict) = send_req(&app, "PATCH", path, Some(&sa_tok), Some(stale)).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(conflict["failure"]["code"], "CONFIG_CONFLICT");
+
     // 2. GET /api/v1/routes includes the WS route registered via ScopedWsPort!
     let (st_routes, routes) = send_req(&app, "GET", "/api/v1/routes", Some(&sa_tok), None).await;
     assert_eq!(st_routes, StatusCode::OK);
@@ -435,6 +532,19 @@ async fn get_plugin_config_redacts_secrets_and_scoped_ws_bridges_axum_end_to_end
     pm.toggle_plugin("ext.m3a.wsconfig", false, false)
         .await
         .unwrap();
+    let rev = pm.patch_revision().unwrap();
+    let req = json!({"expected_revision":result["revision"],"expected_patch_revision":rev,"changes":{"label":"inactive"}});
+    assert_eq!(
+        send_req(&app, "PATCH", path, Some(&sa_tok), Some(req))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let req = json!({"expected_revision":result["revision"],"expected_patch_revision":rev,"config":{"label":"inactive"}});
+    let (st, saved) = send_req(&app, "PUT", path, Some(&sa_tok), Some(req)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(saved["applied"], false);
+    assert_eq!(saved["config"]["webhook_secret"], "[REDACTED]");
     let (_, tkt2) = send_req(&app, "POST", "/api/v1/ws/ticket", Some(&sa_tok), None).await;
     let ticket2 = tkt2["ticket"].as_str().unwrap();
     let (after_st, _) = ws_handshake(

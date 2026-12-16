@@ -8,7 +8,7 @@ import { AgentRuntimeProvider } from '@agistack/agent-runtime-ui/provider';
 import { useAgentWorkspace } from '@agistack/dev-workspace-ui/runtime';
 import { useListSkills } from '@agistack/skills-rules-ui/provider';
 import { ActiveModelSelector } from '@agistack/llm-router-ui/provider';
-import { PlanReviewCard, ModeToggle, PlanChip, TodoDock, usePlan } from '@agistack/plan-todo-ui';
+import { PlanReviewCard, ModeToggle, TodoDock, usePlan } from '@agistack/plan-todo-ui';
 import { restoreStage } from '@/host/restoreStage';
 import { AgiStackWsClient } from '@/services/httpBase';
 import { useSessionExtensions } from './sessionExtensions';
@@ -23,7 +23,7 @@ export function AgentBindings({ children }: { children: ReactNode }) {
     createSocket, restoreStage, listSkills: useListSkills(),
     mode, pendingApproval: plan?.status === 'pending_approval', todoCount: todos.length,
     changeMode: sdk ? changeMode : undefined,
-    PlanReviewCard, ModeToggle, PlanChip, TodoDock, ModelSelector: ActiveModelSelector,
+    PlanReviewCard, ModeToggle, TodoDock, ModelSelector: ActiveModelSelector,
   };
   return <AgentPortsProvider value={ports}>{children}</AgentPortsProvider>;
 }

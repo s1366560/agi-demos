@@ -138,11 +138,11 @@
   flex-wrap: wrap;
 }
 
-/* 5. Centered 824px Two-Pane Settings Modal */
+/* 5. Centered Two-Pane Settings Modal */
 
 .settings-modal {
   width: 100%;
-  max-width: 824px;
+  max-width: 980px;
   height: min(760px, calc(100vh - 48px));
   background: var(--bg-elevated-card);
   border: 1px solid var(--border-strong);

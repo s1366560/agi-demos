@@ -199,6 +199,16 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
     let acme_admin = role_principal(&kernel, "acme", "admin");
     let superadmin = role_principal(&kernel, "default", "superadmin");
 
+    for (caller, allowed) in [
+        (&acme_owner, false),
+        (&acme_admin, false),
+        (&superadmin, true),
+    ] {
+        let (status, body) = llm.get("/status", caller).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["can_configure"], allowed);
+    }
+
     // Superadmin stores a sensitive OpenAI API key in the host vault.
     let (st, cfg) = llm
         .post(
@@ -434,6 +444,21 @@ async fn cloud_mcp_gates_admin_routes_execd_and_eventbus_while_preserving_stdio_
     let acme_admin = role_principal(&kernel, "acme", "admin");
     let superadmin = role_principal(&kernel, "default", "superadmin");
     let mcp_url = format!("http://{mcp_addr}/mcp");
+
+    for caller in [&acme_owner, &acme_admin] {
+        let (status, body) = mcp.get("/capabilities", caller).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            json!({"can_manage":false,"transports":[],"execd_modes":[]})
+        );
+    }
+    let (status, body) = mcp.get("/capabilities", &superadmin).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body,
+        json!({"can_manage":true,"transports":["http","ws"],"execd_modes":["docker","ssh"]})
+    );
 
     // Cloud superadmin passes the 403 admin gate, then hits net-guard SSRF denial on loopback (0 server hits).
     let (st, blocked) = mcp

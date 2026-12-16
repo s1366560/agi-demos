@@ -18,14 +18,22 @@ export function changedEndpoints(value: BotDefinition, catalog?: BotCapabilities
     catalog?.endpoints?.some(ep => ep.target === grant.target && changed(grant, ep))) ?? [];
 }
 
+// Explicit modes derive local tools when the definition is saved. Legacy
+// profiles must continue to use their exact stored subset.
+export function permits(value: BotDefinition, tool:'read'|'write'|'bash') {
+  if (!value.workspace) return false;
+  if (!value.approval_mode) return value.tools.includes(tool);
+  return tool === 'read' || value.approval_mode !== 'read_only';
+}
+
 // Folder and tool changes invalidate the corresponding snapshot permissions.
 // Network is a separate grant, independent of the terminal and of file access.
 export function updateAccess(prev: BotDefinition, change: Partial<BotDefinition>, catalog?: BotCapabilities): BotDefinition {
   const next = { ...prev, ...change };
   if (!change.targets && !change.tools && change.workspace === undefined && !change.approval_mode) return next;
   const grants = (next.acp_grants ?? []).filter(g => next.targets.includes(g.target)).map(grant => {
-    if (prev.workspace !== next.workspace || !next.workspace.trim() || !next.tools.includes('read') ||
-      (grant.workspace === 'changes' && (next.approval_mode === 'read_only' || !next.tools.includes('write')))) {
+    if (prev.workspace !== next.workspace || !permits(next,'read') ||
+      (grant.workspace === 'changes' && !permits(next,'write'))) {
       return { ...grant, workspace:'none' };
     }
     return grant;
@@ -37,7 +45,7 @@ export function updateAccess(prev: BotDefinition, change: Partial<BotDefinition>
   return { ...next, acp_grants: grants };
 }
 
-function workspaceName(access: string, copy: ReturnType<typeof useCopy>) {
+export function workspaceName(access: string, copy: ReturnType<typeof useCopy>) {
   if (access === 'changes') return copy('允许提出修改', 'Propose changes');
   if (access === 'read') return copy('只读副本', 'Read-only copy');
   return copy('空目录', 'Empty directory');
@@ -48,9 +56,10 @@ interface Props {
   catalog?: BotCapabilities;
   patch: (next: Partial<BotDefinition>) => void;
   target: string;
+  moved: boolean;
 }
 
-export function AcpAccess({ value, catalog, patch, target }: Props) {
+export function AcpAccess({ value, catalog, patch, target, moved }: Props) {
   const copy = useCopy();
   const ep = catalog?.endpoints?.find(e => e.target === target);
   const grant = value.acp_grants?.find(g => g.target === target);
@@ -74,9 +83,9 @@ export function AcpAccess({ value, catalog, patch, target }: Props) {
     'A trusted local process runs in its configured folder with the OS account’s permissions.')}</p>;
   if (ep.transport !== 'docker_stdio') return null;
   const current = grant ?? emptyGrant(ep);
-  const has = (tool: string) => value.tools.includes(tool) && catalog?.tools.includes(tool);
-  const read = !!value.workspace.trim() && has('read') && ['read', 'changes'].includes(ep.workspace);
-  const write = value.approval_mode !== 'read_only' && read && has('write') && ep.workspace === 'changes';
+  const has = (tool: 'read'|'write') => !moved && permits(value,tool) && catalog?.tools.includes(tool);
+  const read = has('read') && ['read', 'changes'].includes(ep.workspace);
+  const write = read && has('write') && ep.workspace === 'changes';
   return <div className="bot-proposal bot-stack">
     <div className="bot-row bot-wrap"><strong>Docker</strong><small>{target}</small></div>
     <label>{copy('项目访问权限', 'Workspace access')}

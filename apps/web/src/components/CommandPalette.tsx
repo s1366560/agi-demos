@@ -23,6 +23,7 @@ export function CommandPalette({
 }: CommandPaletteProps): React.JSX.Element | null {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const opener = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const filtered = useMemo(() => {
@@ -35,9 +36,11 @@ export function CommandPalette({
 
   useEffect(() => {
     if (open) {
+      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setQuery('');
       setSelectedIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 0);
+      const focus = setTimeout(() => inputRef.current?.focus(), 0);
+      return () => clearTimeout(focus);
     }
   }, [open]);
 
@@ -49,6 +52,7 @@ export function CommandPalette({
 
   const execute = (action: CommandAction | undefined): void => {
     if (!action) return;
+    opener.current?.focus({ preventScroll: true });
     onClose();
     action.run();
   };

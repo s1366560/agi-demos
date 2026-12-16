@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SettingsModal } from '@/host/SettingsModal';
 import { localeRuntime } from '@/i18n/localeRuntime';
 import { hostApiClient } from '@/services/hostApiClient';
+import { HttpError } from '@/services/httpBase';
 import { themeRuntime } from '@/theme/themeRuntime';
 
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
@@ -30,7 +31,7 @@ const sampleSections: UiAssemblySettingsSectionDto[] = [
   },
 ];
 
-describe('SettingsModal (824px Two-Pane)', () => {
+describe('SettingsModal', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
@@ -39,7 +40,49 @@ describe('SettingsModal (824px Two-Pane)', () => {
     localStorage.clear();
   });
 
+  it('pins a category selection across catalog reorder and never substitutes a missing instance', async () => {
+    const [first, second] = ['first', 'second'].map(plugin_id => ({ ...sampleSections[0], plugin_id }));
+    const read = vi.spyOn(hostApiClient, 'getPluginConfigVersioned').mockImplementation(async plugin_id =>
+      ({ plugin_id, config: { model: plugin_id }, revision: 2, patchRevision: 5 }));
+    const modal = (sections: UiAssemblySettingsSectionDto[], target?: string) =>
+      <SettingsModal open initialCategory="models" principal={null} sections={sections}
+        initialTarget={target ? { viewId: target, tab: '' } : undefined} access={{ can_manage_plugins: true }}
+        onNotify={vi.fn()} onRefreshAssembly={vi.fn()} onNavigateView={vi.fn()} onClose={vi.fn()} />;
+    const view = render(modal([first, second]));
+    fireEvent.change(await screen.findByDisplayValue('first'), { target: { value: 'draft' } });
+    view.rerender(modal([second, first]));
+    expect(screen.getByLabelText('Model')).toHaveValue('draft');
+    view.rerender(modal([second]));
+    expect(screen.queryByLabelText('Model')).toBeNull();
+    view.unmount();
+    render(modal([second], 'first:config'));
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it('drops the editor and its secrets immediately when a write is forbidden', async () => {
+    const section = { ...sampleSections[0], secret_fields: ['model'] };
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const close = vi.fn();
+    vi.spyOn(hostApiClient, 'getPluginConfigVersioned').mockResolvedValue({
+      plugin_id: section.plugin_id, config: {}, revision: 1, patchRevision: 7,
+    });
+    vi.spyOn(hostApiClient, 'updatePluginConfig').mockRejectedValue(new HttpError(403, ''));
+    render(<SettingsModal open initialCategory="models" principal={null} sections={[section]}
+      access={{ can_manage_plugins: true }} onNotify={vi.fn()} onRefreshAssembly={refresh}
+      onNavigateView={vi.fn()} onClose={close} />);
+    fireEvent.change(await screen.findByLabelText('Model'), { target: { value: 'temporary' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+    await screen.findByRole('alert');
+    expect(screen.queryByDisplayValue('temporary')).toBeNull();
+    expect(refresh).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId('settings-close-btn'));
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it('switches themes, switches language live to zh-CN, and resets overridden plugin defaults', async () => {
+    vi.spyOn(hostApiClient, 'getPluginConfigVersioned').mockResolvedValue({
+      plugin_id: sampleSections[0].plugin_id, config: sampleSections[0].value, revision: 1, patchRevision: 7,
+    });
     const updateSpy = vi.spyOn(hostApiClient, 'updatePluginConfig').mockResolvedValue({
       plugin_id: 'agistack.llm-router',
       config: { model: 'gpt-4o', streaming: true },
@@ -51,6 +94,7 @@ describe('SettingsModal (824px Two-Pane)', () => {
     render(
       <SettingsModal
         open
+        access={{ can_manage_plugins: true }}
         sections={sampleSections}
         principal={null}
         profile="desktop"
@@ -61,6 +105,9 @@ describe('SettingsModal (824px Two-Pane)', () => {
       />,
     );
 
+    expect(screen.queryByTestId('schema-settings-agistack.llm-router')).toBeNull();
+    expect(screen.queryByTestId('settings-cat-workspace')).toBeNull();
+    expect(screen.queryByTestId('settings-cat-inspector')).toBeNull();
     // 1. Appearance Light card live-switches document theme
     fireEvent.click(screen.getByTestId('theme-card-light'));
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
@@ -74,7 +121,7 @@ describe('SettingsModal (824px Two-Pane)', () => {
 
     // 3. Navigate to Models category and reset overridden field back to schema default
     fireEvent.click(screen.getByTestId('settings-cat-models'));
-    expect(screen.getByTestId('schema-settings-agistack.llm-router')).toBeInTheDocument();
+    expect(await screen.findByTestId('schema-settings-agistack.llm-router')).toBeInTheDocument();
     expect(screen.getByText('已覆盖')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /重置 Model/i }));
@@ -85,5 +132,78 @@ describe('SettingsModal (824px Two-Pane)', () => {
       expect(updateSpy).toHaveBeenCalledTimes(1);
       expect(onRefresh).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('uses distinct instance snapshots, keeps the guarded instance selected, and discards on revocation', async () => {
+    const sections = ['one', 'two'].map(plugin_id => ({ ...sampleSections[0], plugin_id, plugin_name: plugin_id }));
+    const read = vi.spyOn(hostApiClient, 'getPluginConfigVersioned').mockImplementation(async plugin_id =>
+      ({ plugin_id, config: { model: plugin_id }, revision: 2, patchRevision: 5 }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const modal = (manage: boolean, items = sections) => <SettingsModal open initialCategory="models"
+      principal={null} sections={items} access={{ can_manage_plugins: manage }} onNotify={vi.fn()}
+      onRefreshAssembly={vi.fn()} onNavigateView={vi.fn()} onClose={vi.fn()} />;
+    const view = render(modal(true));
+    await screen.findByTestId('schema-settings-one');
+    fireEvent.click(screen.getByRole('button', { name: 'two' }));
+    const input = await screen.findByLabelText('Model');
+    fireEvent.change(input, { target: { value: 'draft' } });
+    fireEvent.click(screen.getByTestId('settings-cat-models'));
+    expect(input).toHaveValue('draft');
+    fireEvent.click(screen.getByRole('button', { name: 'one' }));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText('Model')).toHaveValue('draft');
+    view.rerender(modal(false));
+    expect(screen.getByLabelText('Model')).toBeDisabled();
+    expect(screen.queryByDisplayValue('draft')).toBeNull();
+    view.rerender(modal(true, []));
+    expect(screen.queryByTestId('unified-settings-assembler')).toBeNull();
+    expect(read.mock.calls.map(([id]) => id)).toEqual(['one', 'two']);
+    expect(read.mock.calls.every(([, signal]) => signal?.aborted)).toBe(true);
+  });
+
+  it('preconfigures a disabled instance without executing a plugin or bypassing confirmation', async () => {
+    const item = { ...sampleSections[0], plugin_id: 'example.off', placement: 'plugin' as const,
+      ui_schema:{ model:{confirm_value:'privileged'} } };
+    const makeSdk = vi.fn();
+    vi.spyOn(hostApiClient,'getPluginConfigVersioned').mockResolvedValue({
+      plugin_id:item.plugin_id, revision:4, patchRevision:9, config:{ model:'ordinary' },
+    });
+    const update = vi.spyOn(hostApiClient,'updatePluginConfig').mockResolvedValue({
+      plugin_id:item.plugin_id, revision:5, patchRevision:10, config:{ model:'privileged' }, applied:false,
+    });
+    const confirm = vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    render(<SettingsModal open principal={null} sections={[]} access={{can_manage_plugins:true}}
+      initialTarget={{viewId:'example.off:config',tab:''}} inactiveSection={item} makeSdk={makeSdk}
+      onClose={vi.fn()} onNotify={vi.fn()} onRefreshAssembly={vi.fn()} onNavigateView={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText('Model'), {target:{value:'privileged'}});
+    const save = screen.getByRole('button',{name:'Save Settings'});
+    fireEvent.click(save);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    expect(await screen.findByRole('status')).toHaveTextContent('activated');
+    expect(makeSdk).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith(item.plugin_id, {
+      config:{model:'privileged'}, expected_revision:4, expected_patch_revision:9,
+    });
+  });
+
+  it('finds plugin fields across languages and focuses the matching setting', async () => {
+    const item = { ...sampleSections[0], plugin_id:'instance-2', category:'custom',
+      ui_schema: { streaming: {label:'Streaming', search_keywords:'流式传输'} } };
+    vi.spyOn(hostApiClient,'getPluginConfigVersioned').mockResolvedValue({
+      plugin_id:item.plugin_id, revision:1, patchRevision:2, config:item.value,
+    });
+    render(<SettingsModal open principal={null} sections={[item]} access={{can_manage_plugins:true}}
+      onClose={vi.fn()} onNotify={vi.fn()} onRefreshAssembly={vi.fn()} onNavigateView={vi.fn()} />);
+    fireEvent.change(screen.getByRole('searchbox'), {target:{value:'流式'}});
+    fireEvent.click(screen.getByRole('button',{name:/Streaming/}));
+    const field = await screen.findByLabelText('Streaming');
+    expect(field).toHaveFocus();
+    const search = screen.getByRole('searchbox');
+    search.focus();
+    fireEvent.change(search, {target:{value:'streaming'}});
+    fireEvent.click(screen.getByRole('button',{name:/Streaming/}));
+    expect(field).toHaveFocus();
   });
 });

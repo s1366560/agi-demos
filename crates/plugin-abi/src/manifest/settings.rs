@@ -6,6 +6,60 @@ use super::{PluginManifestV2, PluginSettingsSpec};
 use serde_json::Value;
 
 impl PluginSettingsSpec {
+    pub(super) fn validate_ui(&self) -> Result<(), String> {
+        if !matches!(
+            self.placement.as_deref(),
+            None | Some("settings" | "plugin")
+        ) {
+            return Err("invalid settings.placement".into());
+        }
+        let properties = self
+            .schema
+            .as_ref()
+            .and_then(|s| s.get("properties")?.as_object());
+        let secrets = self.effective_secret_fields();
+        let public_scalar = |field: &str| {
+            !field.is_empty()
+                && field.trim() == field
+                && !field.contains('.')
+                && !secrets
+                    .iter()
+                    .any(|path| path.split('.').next() == Some(field))
+                && matches!(
+                    properties.and_then(|props| props.get(field)?.get("type")?.as_str()),
+                    Some("boolean" | "string" | "integer" | "number")
+                )
+        };
+        let mut patch = BTreeSet::new();
+        for field in self.patch_fields.as_deref().unwrap_or_default() {
+            if !public_scalar(field) || !patch.insert(field.as_str()) {
+                return Err(
+                    "settings.patch_fields must name distinct non-secret scalar properties".into(),
+                );
+            }
+        }
+        for (name, property) in properties.into_iter().flatten() {
+            let Some(scope) = property.get("x-secret-scope") else {
+                continue;
+            };
+            let mut seen = BTreeSet::new();
+            if name.contains('.')
+                || !secrets.contains(name)
+                || !scope.as_array().is_some_and(|fields| {
+                    !fields.is_empty()
+                        && fields.iter().all(|field| {
+                            field.as_str().is_some_and(|key| {
+                                public_scalar(key) && !patch.contains(key) && seen.insert(key)
+                            })
+                        })
+                })
+            {
+                return Err("x-secret-scope must bind a top-level secret to distinct non-secret scalar properties outside patch_fields".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Collect every secret field name/dot-path from explicit `secret_fields`,
     /// JSON Schema markers (`"format": "password"`, `"secret": true`, `"writeOnly": true`),
     /// and `ui_schema` password widgets (`"widget": "password"`, `"ui:widget": "password"`).
