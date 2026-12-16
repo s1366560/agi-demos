@@ -14,8 +14,8 @@ agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/b
 agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", default-features = false }
 agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", default-features = false }
 agistack-plugin-tools = { path = "../../plugins/agistack.plugin-tools/backend", features = ["in-host"] }
-agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", default-features = false }
-agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", default-features = false }
+agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", features = ["in-host"] }
+agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", features = ["in-host"] }
 agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend" }
 agistack-api = { path = "../../crates/api" }
 agistack-core = { path = "../../crates/core" }

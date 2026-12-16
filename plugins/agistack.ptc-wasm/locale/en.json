@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "QuickJS-NG WASM PTC Runtime",
+    "description": "Zero-ambient-authority Wasmtime + QuickJS-NG engine powering run_code programmatic tool calling."
+  },
+  "ui": {}
+}

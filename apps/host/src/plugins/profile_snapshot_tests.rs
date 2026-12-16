@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use agistack_harness::event_contracts::{TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_PLAN_MODE_GET};
+use agistack_harness::event_contracts::TOPIC_AGENT_CMD_AUTHORIZE;
 use agistack_runtime::{EventEnvelope, HostKernel, PrincipalContext, RuntimeError};
 use serde_json::{json, Value};
 
@@ -26,18 +26,9 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
         let manager = boot_packaged_profile(profile, &root).await;
         let kernel = manager.kernel();
         let events = kernel.events();
-        let mode = events
-            .request(EventEnvelope::new(
-                TOPIC_PLAN_MODE_GET,
-                "host",
-                &PrincipalContext::system(),
-                json!({"session_id":"profile-check"}),
-            ))
-            .await
-            .unwrap();
         let assembly = manager.ui_assembly().await;
         observations[profile.as_str()] = json!({
-            "mode":mode["mode"],
+            "ptc_seam":events.has_handler("host.ptc.eval"),
             "skills":events.has_handler("skills.mount_dir"),
             "workspace":events.has_handler("workspace.snapshot"),
             "delegation":events.has_handler("bot.agent.v1"),
@@ -56,10 +47,10 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
     assert_eq!(
         observations,
         json!({
-            "cloud":{"mode":"execute","skills":true,"workspace":false,"delegation":true,"bot_view":true},
-            "desktop":{"mode":"execute","skills":true,"workspace":true,"delegation":true,"bot_view":true},
-            "headless":{"mode":"execute","skills":true,"workspace":false,"delegation":false,"bot_view":false},
-            "acp":{"mode":"execute","skills":true,"workspace":false,"delegation":false,"bot_view":false},
+            "cloud":{"ptc_seam":true,"skills":true,"workspace":false,"delegation":true,"bot_view":true},
+            "desktop":{"ptc_seam":true,"skills":true,"workspace":true,"delegation":true,"bot_view":true},
+            "headless":{"ptc_seam":true,"skills":true,"workspace":false,"delegation":false,"bot_view":false},
+            "acp":{"ptc_seam":true,"skills":true,"workspace":false,"delegation":false,"bot_view":false},
         })
     );
     let reopened = boot_packaged_profile(HostProfile::Headless, &root).await;

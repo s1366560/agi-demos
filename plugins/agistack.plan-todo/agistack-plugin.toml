@@ -1,13 +1,19 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.plan-todo"
 name = "Plan Mode & Todo Checklist"
 version = "0.2.0"
 description = "Structured execution planning, plan approval workflow, todo tracking, and Plan Mode tool policy."
 category = "workflow"
+keywords = ["plan", "todo", "checklist", "approval", "workflow"]
 provides = ["capability:plan-mode", "tool:submit_plan", "tool:todo_read", "tool:todo_write"]
 
+[compatibility]
+host_api = "^0.2.0"
+platforms = ["*"]
+
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 
 [[dependencies]]
 target = "capability:agent-runtime"
@@ -28,7 +34,11 @@ required = [
   "event:subscribe:agent.session.deleted",
   "event:request:agent.command.authorize",
   "event:request:agent.command.send_message",
-  "route:register:/sessions/*",
+  "storage:kv:self",
+  "route:register:/sessions/{id}/mode",
+  "route:register:/sessions/{id}/plan",
+  "route:register:/sessions/{id}/plan/approve",
+  "route:register:/sessions/{id}/todos",
 ]
 
 [[permissions.declares]]
@@ -129,6 +139,5 @@ auth = "required"
 permission = "agistack.plan-todo:read"
 description = "List todos for session"
 
-# Preserve the legacy config shape for existing profiles without exposing a UI.
 [settings.defaults]
 auto_enter_plan_mode = false

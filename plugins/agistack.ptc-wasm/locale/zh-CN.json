@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "QuickJS-NG WASM 编程工具调用运行时",
+    "description": "基于 Wasmtime + QuickJS-NG 零环境权限沙箱，为智能体提供 run_code 编程式工具调用能力。"
+  },
+  "ui": {}
+}

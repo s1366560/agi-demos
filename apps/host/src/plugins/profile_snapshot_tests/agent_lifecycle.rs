@@ -73,10 +73,6 @@ async fn acp_cannot_claim_plan_mode_while_its_provider_is_disabled() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let manager = boot_packaged_profile(HostProfile::Acp, &root).await;
-    manager
-        .toggle_plugin("agistack.plan-todo", false, false)
-        .await
-        .unwrap();
     let requests = [
         json!({"id":0,"method":"initialize"}),
         json!({"id":1,"method":"session/new","params":{"sessionId":"plain"}}),

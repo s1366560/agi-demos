@@ -20,12 +20,9 @@ agistack-agent-runtime = { path = "../../plugins/agistack.agent-runtime/backend"
 agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"] }
 agistack-memory-graph-plugin = { path = "../../plugins/agistack.memory-graph/backend", features = ["in-host"] }
 agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", features = ["in-host"] }
-agistack-ptc-wasm-plugin = { path = "../../plugins/agistack.ptc-wasm/backend", features = ["in-host"] }
 agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", features = ["in-host"] }
 agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", features = ["in-host"] }
 agistack-workspace-policy = { path = "../../crates/workspace-policy" }
-agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", features = ["in-host"] }
-agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", features = ["in-host"] }
 agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/contracts" }
 agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend", features = ["in-host"] }
 agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts", features = ["in-host"] }
@@ -75,7 +72,10 @@ rustix = { version = "1", features = ["fs"] }
 agistack-bot-protocol = { path = "../../crates/bot-protocol" }
 agistack-bot-contracts = { path = "../../plugins/agistack.bot/contracts", features = ["in-host"] }
 agistack-browser-plugin = { path = "../../plugins/agistack.browser/backend", features = ["in-host"] }
+agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", features = ["in-host"] }
 agistack-observability = { path = "../../plugins/agistack.observability/backend", features = ["in-host"] }
+agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", features = ["in-host"] }
+agistack-ptc-wasm-plugin = { path = "../../plugins/agistack.ptc-wasm/backend", features = ["in-host"] }
 agistack-subagent-team-plugin = { path = "../../plugins/agistack.subagent-team/backend", features = ["in-host"] }
 agistack-mcp = { path = "../../crates/mcp" }
 agistack-bot-bridge = { path = "../../crates/bot-bridge" }

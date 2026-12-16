@@ -3,9 +3,7 @@ profile: headless
 plugins:
   - agistack.llm-router
   - agistack.tools-workspace
-  - agistack.ptc-wasm
   - agistack.agent-runtime
-  - agistack.plan-todo
   - agistack.skills-rules
 host:
   bind: "none"

@@ -10,6 +10,7 @@ use agistack_bot as bot;
 pub mod bot_bridges;
 #[cfg(test)]
 mod bot_ports;
+#[cfg(test)]
 pub mod deliverables;
 pub mod dev_workspace;
 mod dev_workspace_registry;
@@ -18,8 +19,10 @@ mod llm_catalog_routes_tests;
 #[cfg(test)]
 pub mod optional_adapters;
 pub mod orchestration;
+#[cfg(test)]
 pub mod plan_todo;
 mod provider_migration;
+mod ptc_seam;
 pub mod skills_workflows;
 pub mod workflows;
 mod workspace_sync;
@@ -44,16 +47,13 @@ pub(crate) const DUPLEX_ENDPOINT_SOURCES: &[(&str, &str)] = &[bot_bridges::ACP_E
 use crate::storage_wiring::TenantMemoryResolver;
 
 use self::agent_runtime::AgentRuntimeFactory;
-use self::deliverables::DeliverablesFactory;
 use self::dev_workspace::DevWorkspaceFactory;
 use self::orchestration::OrchestrationFactory;
-use self::plan_todo::PlanTodoFactory;
 use self::skills_workflows::SkillsRulesFactory;
 use self::workflows::WorkflowsFactory;
 use agistack_llm_router::LlmRouterFactory;
 use agistack_mcp_plugin::McpClientFactory;
 use agistack_memory_graph_plugin::MemoryGraphFactory;
-use agistack_ptc_wasm_plugin::PtcWasmFactory;
 use agistack_tools_workspace::WorkspaceToolsFactory;
 
 // ---------------------------------------------------------------------------
@@ -91,10 +91,13 @@ pub struct PackagedPluginsInput {
 /// Register remaining packaged zero-privilege `native_module` plugin factories
 /// into `PluginManager`. Portable `wasm_module` and `mcp` plugins
 /// (`agistack.observability`, `agistack.plugin-tools`, `agistack.subagent-team`,
+/// `agistack.deliverables`, `agistack.plan-todo`, `agistack.ptc-wasm`,
 /// `agistack.browser`, `agistack.cua`, `agistack.lsp`) are distributed and
 /// installed independently via the Plugin Market (`.agipkg`).
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
     let _ = &input.runtime_profile;
+    ptc_seam::register_host_ptc_seam(manager, input.ptc_runtime);
+
     let mut memory_factory =
         MemoryGraphFactory::new(input.memories, input.graph, input.vectors, input.embedder);
     if let Some(resolver) = input.memory_resolver {
@@ -125,24 +128,16 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
             .with_enforce_docker(input.enforce_docker_sandbox)
             .with_docker_hardening(input.docker_hardening),
         ),
-        Arc::new(PtcWasmFactory::new(input.ptc_runtime)),
         Arc::new(AgentRuntimeFactory::new(
             input.harness,
             input.default_permission_preset,
         )),
-        Arc::new(PlanTodoFactory::new(Some(Arc::clone(
-            &input.state_persistence,
-        )))),
         Arc::new(OrchestrationFactory::new(
             Some(Arc::clone(&input.state_persistence)),
             Some(input.schedule_persistence),
         )),
         Arc::new(SkillsRulesFactory::new(input.workspace_root.clone())),
         Arc::new(WorkflowsFactory::new(
-            input.workspace_root.clone(),
-            Some(Arc::clone(&input.state_persistence)),
-        )),
-        Arc::new(DeliverablesFactory::new(
             input.workspace_root.clone(),
             Some(input.state_persistence),
         )),

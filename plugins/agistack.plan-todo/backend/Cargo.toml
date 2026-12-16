@@ -6,25 +6,29 @@ edition = "2021"
 rust-version = "1.85"
 license = "MIT"
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [features]
 default = []
 in-host = [
-    "dep:agistack-plugin-sdk",
+    "dep:agistack-core",
     "agistack-plugin-sdk/in-host",
-    "dep:agistack-agent-runtime-contracts",
     "agistack-agent-runtime-contracts/in-host",
+    "dep:chrono",
 ]
 
 [dependencies]
-agistack-agent-runtime-contracts = { path = "../../agistack.agent-runtime/contracts", version = "0.2.0", optional = true }
-agistack-core = { path = "../../../crates/core", version = "0.2.0" }
+agistack-agent-runtime-contracts = { path = "../../agistack.agent-runtime/contracts", version = "0.2.0" }
+agistack-core = { path = "../../../crates/core", version = "0.2.0", optional = true }
 agistack-plan-todo-contracts = { path = "../contracts", version = "0.2.0" }
-agistack-plugin-sdk = { path = "../../../crates/plugin-sdk", version = "0.2.0", optional = true }
+agistack-plugin-sdk = { path = "../../../crates/plugin-sdk", version = "0.2.0" }
 async-trait = "0.1"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
 agistack-runtime = { path = "../../../crates/runtime", version = "0.2.0" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tokio = { version = "1", features = ["rt", "macros"] }

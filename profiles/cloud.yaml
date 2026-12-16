@@ -3,13 +3,10 @@ profile: cloud
 plugins:
   - agistack.llm-router
   - agistack.tools-workspace
-  - agistack.ptc-wasm
   - agistack.agent-runtime
-  - agistack.plan-todo
   - agistack.orchestration
   - agistack.skills-rules
   - agistack.workflows
-  - agistack.deliverables
   - agistack.memory-graph
   - agistack.mcp
   - agistack.bot-agent-bridge
