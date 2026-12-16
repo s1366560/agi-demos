@@ -45,6 +45,22 @@ describe('useClientSlotsBridge & SlotRegistry.inspectSnapshot', () => {
     vi.clearAllMocks();
   });
 
+  it('ignores inspections for a named session when no session is open', () => {
+    let receive: ((frame: EventStreamFrameDto) => void) | undefined;
+    vi.mocked(subscribeHostEvents).mockImplementation((_topics, listener) => {
+      receive = listener;
+      return () => { receive = undefined; };
+    });
+    render(<BridgeHarness registry={new SlotRegistry()} sessionId={null} />);
+    expect(receive).toBeDefined();
+    receive?.({
+      seq: 1, event_id: 'ev-1', topic: 'host.ui.client_slots.request', source_plugin: 'host',
+      tenant_id: 'default', trace_id: 'tr-1', timestamp_ms: 1000,
+      payload: { request_id: 'req-other', session_id: 'sess-other' },
+    });
+    expect(hostApiClient.replyClientSlotsInspect).not.toHaveBeenCalled();
+  });
+
   it('captures SlotEntryBoundary crash summary and replies to host.ui.client_slots.request', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {

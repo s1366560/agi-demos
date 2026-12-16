@@ -13,6 +13,7 @@ import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
 
 vi.mock('@/services/hostApiClient', () => ({
   hostApiClient: {
+    listSessionPlugins: vi.fn().mockResolvedValue({ plugins: [] }),
     approveSessionPlugin: vi.fn().mockResolvedValue({ status: 'mounted' }),
     denySessionPlugin: vi.fn().mockResolvedValue({ status: 'denied' }),
     reportSessionPluginRenderError: vi.fn().mockResolvedValue({ recorded: true, session_id: 's1' }),
@@ -29,16 +30,16 @@ function Harness({
   onAssemblyChanged,
 }: {
   registry: SlotRegistry;
-  sessionId: string;
+  sessionId: string | null;
   onNotify: (msg: string) => void;
   onAssemblyChanged: () => Promise<void>;
 }) {
-  useSessionDynamicPlugins(true, sessionId, registry, onNotify, onAssemblyChanged);
+  useSessionDynamicPlugins(true, sessionId, registry, onNotify, onAssemblyChanged, false, 'default');
   return (
     <SlotRegistryProvider registry={registry}>
       <SlotSessionProvider value={sessionId}>
         <SlotHost name="conversation.composer" props={{ sessionId }}>
-          <div data-testid="composer-base">composer</div>
+          <textarea data-testid="composer-base" aria-label="Message" />
         </SlotHost>
         <SlotHost name="conversation.chat.turnTail" props={{ sessionId }} />
       </SlotSessionProvider>
@@ -46,9 +47,166 @@ function Harness({
   );
 }
 
+function renderSessions() {
+  const registry = new SlotRegistry();
+  registry.defineSlot('conversation.composer', 'chain');
+  registry.defineSlot('conversation.chat.turnTail', 'list');
+  const props = { registry, onNotify: vi.fn(), onAssemblyChanged: vi.fn().mockResolvedValue(undefined) };
+  let listener: ((frame: EventStreamFrameDto) => void) | undefined;
+  vi.mocked(subscribeHostEvents).mockImplementation((_topics, receive) => {
+    listener = receive;
+    return () => { listener = undefined; };
+  });
+  const { rerender } = render(<Harness {...props} sessionId="s1" />);
+  let seq = 0;
+  function emit(topic: string, payload: EventStreamFrameDto['payload']) {
+    act(() => {
+      if (!listener) throw new Error('No active host event subscription');
+      seq++;
+      listener({
+        seq, event_id: `e${seq}`, topic, source_plugin: 'host', tenant_id: 'default',
+        trace_id: `tr${seq}`, timestamp_ms: 1000 + seq, payload,
+      });
+    });
+  }
+  return {
+    select: (sessionId: string | null) => rerender(<Harness {...props} sessionId={sessionId} />),
+    mount: (sessionId: string, slot = 'conversation.composer') =>
+      emit('host.session_plugin.mounted', {
+        session_id: sessionId, plugin_id: 'acme.chart', rev: 'v1', title: 'Chart',
+        ui_slot: { slot, entry_id: 'chart-entry', html: `<p>${sessionId}</p>`, order: 10 },
+      }),
+    dispose: (sessionId: string) =>
+      emit('host.session_plugin.disposed', { session_id: sessionId, disposed_count: 1 }),
+    showCards: () => {
+      emit('host.session_plugin.proposed', {
+        session_id: 's1', plugin_id: 'acme.other', rev: 'v1', title: 'Other plugin',
+      });
+      emit('host.plugin.recommended', {
+        session_id: 's1', recommendation_id: 'rec-1', plugin_id: 'agistack.observability',
+        title: 'Observability', reason: 'Inspect telemetry', action: 'enable', permissions: [],
+      });
+    },
+  };
+}
+
 describe('useSessionDynamicPlugins (Section 3.6.2 & 3.6.3)', () => {
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('restores only active approvals and mounted panels for the current tenant and session on reload', async () => {
+    const panel = {
+      tenant_id: 'default', session_id: 's1', status: 'mounted', plugin_id: 'chart', rev: 'v1',
+      ui_slot: { slot: 'conversation.composer', entry_id: 'entry', html: 'restored panel' },
+    };
+    vi.mocked(hostApiClient.listSessionPlugins).mockResolvedValueOnce({
+      session_id: 's1',
+      plugins: [
+        panel, { ...panel, rev: 'v2', status: 'pending_approval' },
+        { ...panel, rev: 'old', status: 'superseded' },
+        { ...panel, rev: 'other', status: 'denied' },
+        { ...panel, plugin_id: 'foreign', tenant_id: 'another' },
+        { ...panel, plugin_id: 'unrelated', session_id: 's2' },
+      ],
+    });
+    const { select } = renderSessions();
+    expect(await screen.findByTestId('session-plugin-iframe')).toHaveAttribute('data-rev', 'v1');
+    expect(screen.getByTestId('session-plugin-approval-card')).toHaveAttribute('data-rev', 'v2');
+    expect(screen.getByRole('textbox')).toBeEnabled();
+    select('s2');
+    expect(screen.queryByTestId('session-plugin-iframe')).toBeNull();
+    expect(screen.queryByTestId('session-plugin-approval-card')).toBeNull();
+  });
+
+  it('does not reattach stale panels when disposal races with session recovery', async () => {
+    vi.mocked(hostApiClient.listSessionPlugins).mockResolvedValueOnce({
+      session_id: 's1',
+      plugins: [{
+        tenant_id: 'default', session_id: 's1', status: 'mounted', plugin_id: 'chart', rev: 'old',
+        ui_slot: { slot: 'conversation.composer', entry_id: 'entry', html: 'stale panel' },
+      }],
+    });
+    const { dispose } = renderSessions();
+    expect(hostApiClient.listSessionPlugins).toHaveBeenCalledWith('s1');
+    await act(async () => dispose('s1'));
+    expect(screen.queryByTestId('session-plugin-iframe')).toBeNull();
+  });
+
+  it('keeps the composer editable and downstream actions usable after mounting an earlier entry', () => {
+    const { mount, showCards } = renderSessions();
+    showCards();
+    mount('s1');
+    expect(screen.getByTestId('session-plugin-iframe')).toHaveAttribute('sandbox', 'allow-scripts');
+    const panel = screen.getByTestId('session-plugin-iframe');
+    expect(panel).toHaveAttribute('srcdoc', expect.stringContaining('name="color-scheme"'));
+    const input = screen.getByRole('textbox', { name: 'Message' });
+    fireEvent.change(input, { target: { value: 'Continue conversation' } });
+    expect(input).toHaveValue('Continue conversation');
+    fireEvent.click(screen.getByTestId('session-plugin-approve-btn'));
+    expect(hostApiClient.approveSessionPlugin).toHaveBeenCalledWith('s1', {
+      plugin_id: 'acme.other', rev: 'v1', reason: null,
+    });
+    fireEvent.click(screen.getByTestId('plugin-recommend-dismiss-btn'));
+    expect(screen.queryByTestId('plugin-recommendation-card')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled();
+  });
+
+  it.each(['conversation.composer', 'conversation.chat.turnTail'])(
+    'keeps identical plugin entries isolated across session changes and disposal in %s',
+    (slot) => {
+      const { mount, select, dispose } = renderSessions();
+      const frame = () => screen.getByTestId('session-plugin-iframe');
+      mount('s1', slot);
+      expect(frame()).toHaveAttribute('srcdoc', expect.stringContaining('<p>s1</p>'));
+      select('s2');
+      expect(screen.queryByTestId('session-plugin-iframe')).toBeNull();
+      mount('s2', slot);
+      expect(frame()).toHaveAttribute('srcdoc', expect.stringContaining('<p>s2</p>'));
+      select(null);
+      expect(screen.queryByTestId('session-plugin-iframe')).toBeNull();
+      expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled();
+      select('s1');
+      expect(frame()).toHaveAttribute('srcdoc', expect.stringContaining('<p>s1</p>'));
+      dispose('s2');
+      expect(frame()).toHaveAttribute('srcdoc', expect.stringContaining('<p>s1</p>'));
+      select('s2');
+      expect(screen.queryByTestId('session-plugin-iframe')).toBeNull();
+      select('s1');
+      expect(frame()).toHaveAttribute('srcdoc', expect.stringContaining('<p>s1</p>'));
+      dispose('s1');
+      expect(screen.queryByTestId('session-plugin-iframe')).toBeNull();
+    },
+  );
+
+  it('does not replace the active entry when the same plugin mounts in a background session', () => {
+    const { mount, select, dispose } = renderSessions();
+    mount('s1');
+    mount('s2');
+    expect(screen.getByTestId('session-plugin-iframe')).toHaveAttribute('srcdoc', expect.stringContaining('<p>s1</p>'));
+    dispose('s1');
+    expect(screen.queryByTestId('session-plugin-iframe')).toBeNull();
+    select('s2');
+    expect(screen.getByTestId('session-plugin-iframe')).toHaveAttribute('srcdoc', expect.stringContaining('<p>s2</p>'));
+  });
+
+  it('hides session actions in other and new conversations and removes them on disposal', () => {
+    const { showCards, select, dispose } = renderSessions();
+    const expectNoCards = () => {
+      expect(screen.queryByTestId('session-plugin-approval-card')).toBeNull();
+      expect(screen.queryByTestId('plugin-recommendation-card')).toBeNull();
+      expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled();
+    };
+    showCards();
+    select('s2');
+    expectNoCards();
+    select(null);
+    expectNoCards();
+    select('s1');
+    expect(screen.getByTestId('session-plugin-approval-card')).toBeVisible();
+    expect(screen.getByTestId('plugin-recommendation-card')).toBeVisible();
+    dispose('s1');
+    expectNoCards();
   });
 
   it('approves, mounts, revises, disposes session dynamic plugins and confirms recommendation ActionCards', async () => {

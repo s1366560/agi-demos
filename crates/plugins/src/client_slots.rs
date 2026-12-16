@@ -166,6 +166,13 @@ impl ClientSlotsBroker {
                 ));
             }
         }
+        if snapshot
+            .errors
+            .iter()
+            .any(|error| error.session_id.is_some() && error.session_id != snapshot.session_id)
+        {
+            return Err("session_id mismatch in client_slots render errors".into());
+        }
         let pending = guard
             .remove(request_id)
             .ok_or_else(|| format!("request '{request_id}' already completed"))?;
@@ -180,5 +187,47 @@ impl ClientSlotsBroker {
         if let Ok(mut guard) = self.pending.lock() {
             guard.remove(request_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_foreign_error_without_consuming_pending_inspection() {
+        let broker = ClientSlotsBroker::new();
+        let (tx, mut rx) = oneshot::channel();
+        broker.pending.lock().unwrap().insert(
+            "request".to_string(),
+            PendingInspect {
+                tenant_id: "default".to_string(),
+                expected_session_id: Some("a".to_string()),
+                tx,
+            },
+        );
+        let error = |session_id: Option<&str>| ClientSlotErrorSummary {
+            slot: "conversation.composer".into(),
+            entry_id: "entry".into(),
+            plugin_id: "demo".into(),
+            rev: None,
+            session_id: session_id.map(str::to_owned),
+            error_name: "Error".into(),
+            message: "render failed".into(),
+            timestamp_ms: 1,
+        };
+        let mut snapshot = ClientSlotsSnapshot {
+            session_id: Some("a".into()),
+            slots: vec![],
+            errors: vec![error(None), error(Some("a")), error(Some("b"))],
+        };
+        assert!(broker
+            .submit_reply("request", "default", snapshot.clone())
+            .is_err());
+        snapshot.errors.pop();
+        broker
+            .submit_reply("request", "default", snapshot.clone())
+            .unwrap();
+        assert_eq!(rx.try_recv().unwrap(), snapshot);
     }
 }

@@ -387,7 +387,16 @@ impl WasmPluginToolHost {
         let entry_path = package_dir.join(entry);
         let source_code = std::fs::read_to_string(&entry_path)
             .map_err(|e| format!("read plugin entry '{}': {e}", entry_path.display()))?;
+        Self::from_source(plugin_id, source_code, spec, ptc, config_cell)
+    }
 
+    pub(crate) fn from_source(
+        plugin_id: String,
+        source_code: String,
+        spec: &PluginRuntimeSpec,
+        ptc: Arc<dyn WasmJsExecutorPort>,
+        config_cell: impl Into<VolatileReader<Value>>,
+    ) -> Result<Self, String> {
         let mut definitions = BTreeMap::new();
         for tool in &spec.tools {
             let mut spec_copy = tool.clone();

@@ -120,6 +120,17 @@ impl HostKernel {
 }
 
 impl LifecycleBatch {
+    /// Remove the previous handlers in this draft only. The live stack stays
+    /// intact on rollback. Consuming the batch also ends access to this method.
+    pub fn retire_registrations(&self, effects: &EffectStack) -> RuntimeResult<()> {
+        if !self.branch.selected() || !self.branch.retire(effects) {
+            return Err(RuntimeError::Other(
+                "retirement requires the current lifecycle draft and an existing stack".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Existing notification-only callers can omit this. A transaction must
     /// run all registry mutations through the private view.
     pub fn view(&self) -> LifecycleView {

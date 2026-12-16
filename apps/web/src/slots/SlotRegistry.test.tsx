@@ -1,7 +1,7 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { SlotHost, SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
+import { SlotHost, SlotRegistry, SlotRegistryProvider, SlotSessionProvider } from '@/slots/SlotRegistry';
 
 describe('SlotRegistry algebra', () => {
   it('supports single, list, keyed, chain, and hoc composition modes', () => {
@@ -155,6 +155,62 @@ describe('SlotRegistry algebra', () => {
 });
 
 describe('slot ownership and revision isolation', () => {
+  it.each(['single', 'keyed'] as const)('selects only eligible %s entries before choosing a renderer', mode => {
+    const registry = new SlotRegistry();
+    registry.defineSlot('panel', mode);
+    registry.register('panel', {
+      id: 'widget', matchKey: '*', render: () => 'default panel',
+    });
+    registry.register('panel', {
+      id: 'widget', pluginId: 'demo', matchKey: 'item', scope: 'session', boundSessionId: 'a',
+      order: 10, render: () => 'panel A',
+    });
+    const view = (sessionId?: string | null) => (
+      <SlotRegistryProvider registry={registry}>
+        <SlotSessionProvider value="a">
+          <SlotHost name="panel" matchKey="item" props={{ sessionId }} />
+        </SlotSessionProvider>
+      </SlotRegistryProvider>
+    );
+    const { rerender } = render(view());
+    expect(screen.getByText('panel A')).toBeInTheDocument();
+    rerender(view('b'));
+    expect(screen.getByText('default panel')).toBeInTheDocument();
+    rerender(view(null));
+    expect(screen.getByText('default panel')).toBeInTheDocument();
+  });
+
+  it('isolates equal entry IDs, failures and inspection by plugin and session', () => {
+    const registry = new SlotRegistry();
+    registry.defineSlot('panel', 'list');
+    const register = (boundSessionId: string, pluginId: string) => registry.register('panel', {
+      id: 'widget', pluginId, scope: 'session', boundSessionId, rev: '1',
+      render: () => <span>{boundSessionId}-{pluginId}</span>,
+    });
+    const removeA = register('a', 'chart');
+    register('a', 'table');
+    register('b', 'chart');
+    for (const session_id of ['a', 'b']) {
+      registry.recordRenderError({
+        slot: 'panel', entry_id: 'widget', plugin_id: 'chart', rev: '1', session_id,
+        error_name: 'Error', message: session_id, timestamp_ms: 1,
+      });
+    }
+    render(<SlotRegistryProvider registry={registry}>
+      <SlotHost name="panel" props={{ sessionId: 'a' }} />
+    </SlotRegistryProvider>);
+    expect(screen.getByText('a-chart')).toBeInTheDocument();
+    expect(screen.getByText('a-table')).toBeInTheDocument();
+    expect(screen.queryByText('b-chart')).toBeNull();
+    expect(registry.inspectSnapshot('a').errors.map(error => error.message)).toEqual(['a']);
+    expect(registry.inspectSnapshot(null).errors).toEqual([]);
+    expect(registry.inspectSnapshot(null).slots[0].entries).toEqual([]);
+    act(removeA);
+    expect(registry.inspectSnapshot('a').errors).toEqual([]);
+    expect(registry.inspectSnapshot('b').errors.map(error => error.message)).toEqual(['b']);
+    expect(registry.inspectSnapshot('b').slots[0].entries).toMatchObject([{ id: 'widget', plugin_id: 'chart' }]);
+  });
+
   it('retires nested declarations and stale disposers cannot detach replacements', () => {
     const registry = new SlotRegistry();
     const owner = registry.defineSlot('parent', 'single');

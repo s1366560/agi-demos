@@ -8,8 +8,13 @@
 use std::sync::Arc;
 
 use agistack_api::{build_router, ApiState};
+use agistack_core::agent::session::ToolCallSpec;
+use agistack_core::agent::tool_pipeline::{ToolExecutionPipeline, ToolStep};
 use agistack_core::ports::ToolHost;
-use agistack_harness::event_bridge::EventBusToolHost;
+use agistack_harness::event_bridge::{
+    collect_event_bus_prompt_sections, session_tool_principal, EventBusToolHost, EventBusToolPolicy,
+};
+use agistack_harness::runtime::prompt_assembler::RUNTIME_REMINDER_PRODUCER;
 use agistack_plugin_tools::PluginToolsFactory;
 use agistack_plugins::client_slots::TOPIC_HOST_UI_CLIENT_SLOTS_REQUEST;
 use agistack_plugins::host_plugin_events::TOPIC_HOST_PLUGIN_RECOMMENDED;
@@ -220,7 +225,7 @@ async fn c2_session_dynamic_plugin_approval_wasm_isolation_error_feedback_revisi
                     "plugin_id": "acme.calc",
                     "rev": "v1",
                     "title": "Calc v1",
-                    "backend_js": "function handleTool(name, args) { return { rev: 'v1', val: (args.x || 0) + 1 }; }",
+                    "backend_js": "function handleTool(name, args) { return { rev: 'v1', val: (args.x || 0) + 1, role: input.principal.role }; }",
                     "tools": [tool_spec],
                     "ui_slot": {
                         "slot": "conversation.chat.turnTail",
@@ -337,6 +342,20 @@ async fn c2_session_dynamic_plugin_approval_wasm_isolation_error_feedback_revisi
         out_v1["output"].as_str().unwrap().contains("42"),
         "expected v1 output 42, got {out_v1}"
     );
+    let agent = EventBusToolHost::discover(
+        "sess-a",
+        bus.clone(),
+        session_tool_principal("default", "sess-a"),
+    )
+    .await;
+    let result = agent
+        .call_with_context("call-v1", "dyn_calc", r#"{"x":23}"#)
+        .await
+        .expect("call v1 through the agent's discovered tool host");
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.output_json).unwrap(),
+        json!({ "rev": "v1", "val": 24, "role": "member" })
+    );
 
     // 4. Render error reported -> injected into next turn's prompt.assemble and drained
     let (err_status, _) = post_json(
@@ -424,6 +443,7 @@ async fn c2_session_dynamic_plugin_approval_wasm_isolation_error_feedback_revisi
     )
     .await;
     assert_eq!(v2_status, StatusCode::OK);
+    assert!(agent.call("dyn_calc", r#"{"x":1}"#).await.is_err());
 
     let out_v2 = bus
         .request_in(
@@ -461,6 +481,195 @@ async fn c2_session_dynamic_plugin_approval_wasm_isolation_error_feedback_revisi
             .any(|d| d.name == "dyn_calc"),
         "session dynamic tool must vanish immediately after session deletion"
     );
+}
+
+#[tokio::test]
+async fn c2_cross_session_rejection_is_a_known_denial_before_tool_dispatch() {
+    let (_dir, mgr, _app) = setup_env("desktop").await;
+    let bus = mgr.kernel().events().clone();
+    let host =
+        EventBusToolHost::discover("a", bus.clone(), session_tool_principal("default", "a")).await;
+    let step = ToolStep::from_definitions(host.discovered_definitions(), &[]);
+    let mut pipeline = ToolExecutionPipeline::default();
+    pipeline.add_pre_policy(Arc::new(EventBusToolPolicy::new(bus.clone())));
+    for (tool, args) in [
+        (
+            "session_plugin",
+            json!({"action":"dispose","session_id":"b"}),
+        ),
+        (
+            "plugin_recommend",
+            json!({"plugin_id":"demo","reason":"test","session_id":"b"}),
+        ),
+        (
+            "runtime_inspect",
+            json!({"scope":"client_slots","session_id":"b"}),
+        ),
+    ] {
+        let call = ToolCallSpec {
+            call_id: format!("cross-{tool}"),
+            name: tool.into(),
+            raw_arguments: args.to_string(),
+        };
+        let out = pipeline
+            .execute_call("a", &call, &step, &host, None, None)
+            .await;
+        let error = out.error.expect("the policy must reject the call");
+        assert_eq!(error.code, "SESSION_SCOPE_DENIED");
+        assert!(!error.outcome_unknown());
+        assert!(!bus
+            .recent_events(Some("default"), 64)
+            .iter()
+            .any(|event| event.topic == format!("tools.invoke.{tool}")));
+    }
+}
+
+async fn propose_ui(mgr: &PluginManager, rev: &str) {
+    let agent = EventBusToolHost::discover(
+        "sess-a",
+        mgr.kernel().events().clone(),
+        session_tool_principal("default", "sess-a"),
+    )
+    .await;
+    let proposal = json!({
+        "action": "propose", "session_id": "sess-a", "plugin_id": "acme.chart",
+        "rev": rev, "title": "Chart",
+        "ui_slot": {"slot": "conversation.chat.turnTail", "entry_id": "chart", "html": "<p>Chart</p>"}
+    });
+    agent
+        .call("session_plugin", &proposal.to_string())
+        .await
+        .unwrap();
+}
+
+async fn approve_ui(app: &axum::Router, rev: &str) {
+    let (status, _) = post_json(
+        app,
+        "/api/v1/ui/session-plugins/sess-a/approve",
+        json!({"plugin_id": "acme.chart", "rev": rev}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+fn render_error() -> Value {
+    json!({"error": {
+        "slot": "conversation.chat.turnTail", "entry_id": "chart",
+        "plugin_id": "acme.chart", "rev": "v1", "session_id": "sess-a",
+        "error_name": "TypeError", "message": "chart data missing", "timestamp_ms": 123
+    }})
+}
+
+const ERROR_URL: &str = "/api/v1/ui/session-plugins/sess-a/render-error";
+
+#[tokio::test]
+async fn c2_render_feedback_reaches_only_the_owning_runtime_reminder_once() {
+    let (_dir, mgr, app) = setup_env("desktop").await;
+    propose_ui(&mgr, "v1").await;
+    approve_ui(&app, "v1").await;
+    assert_eq!(
+        post_json(&app, ERROR_URL, render_error()).await.0,
+        StatusCode::OK
+    );
+
+    let bus = mgr.kernel().events();
+    let owner = session_tool_principal("default", "sess-a");
+    for (sid, principal, phase) in [
+        (
+            "sess-a",
+            session_tool_principal("other", "sess-a"),
+            RUNTIME_REMINDER_PRODUCER,
+        ),
+        (
+            "sess-b",
+            session_tool_principal("default", "sess-b"),
+            RUNTIME_REMINDER_PRODUCER,
+        ),
+        (
+            "sess-a",
+            session_tool_principal("default", "sess-b"),
+            RUNTIME_REMINDER_PRODUCER,
+        ),
+        ("sess-a", owner.clone(), "static"),
+        ("sess-a", owner.clone(), "workspace"),
+    ] {
+        let sections = collect_event_bus_prompt_sections(bus, sid, &principal, phase, 2, 1).await;
+        assert!(sections.is_empty());
+    }
+    let failed = bus
+        .run_intercept(
+            EventEnvelope::new(
+                "prompt.assemble",
+                "agistack.agent-runtime",
+                &owner,
+                json!({"session_id": "sess-a", "phase": RUNTIME_REMINDER_PRODUCER, "sections": []}),
+            ),
+            Arc::new(|_| {
+                Box::pin(async {
+                    Err(agistack_runtime::RuntimeError::Other(
+                        "assembly failed".into(),
+                    ))
+                })
+            }),
+        )
+        .await;
+    assert!(failed.is_err());
+    let sections =
+        collect_event_bus_prompt_sections(bus, "sess-a", &owner, RUNTIME_REMINDER_PRODUCER, 2, 1)
+            .await;
+    assert_eq!(sections.len(), 1);
+    assert!(sections[0].contains("chart data missing"));
+    assert!(sections[0].contains("plugin=acme.chart rev=v1"));
+    let next =
+        collect_event_bus_prompt_sections(bus, "sess-a", &owner, RUNTIME_REMINDER_PRODUCER, 2, 2)
+            .await;
+    assert!(next.is_empty());
+}
+
+#[tokio::test]
+async fn c2_render_feedback_requires_a_matching_live_mount() {
+    let (_dir, mgr, app) = setup_env("desktop").await;
+    propose_ui(&mgr, "v1").await;
+    assert_eq!(
+        post_json(&app, ERROR_URL, render_error()).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    approve_ui(&app, "v1").await;
+    for (key, wrong) in [
+        ("session_id", json!("sess-b")),
+        ("plugin_id", json!("acme.other")),
+        ("rev", json!("v2")),
+        ("rev", Value::Null),
+        ("slot", json!("conversation.composer")),
+        ("entry_id", json!("other")),
+    ] {
+        let mut report = render_error();
+        report["error"][key] = wrong;
+        assert_eq!(
+            post_json(&app, ERROR_URL, report).await.0,
+            StatusCode::BAD_REQUEST,
+            "{key}"
+        );
+    }
+    propose_ui(&mgr, "v2").await;
+    approve_ui(&app, "v2").await;
+    assert_eq!(
+        post_json(&app, ERROR_URL, render_error()).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let manager = mgr.session_plugins();
+    assert!(manager.drain_prompt_feedback("default", "sess-a").is_none());
+    assert_eq!(
+        manager
+            .dispose_session(mgr.kernel(), "default", "sess-a")
+            .await,
+        2
+    );
+    assert_eq!(
+        post_json(&app, ERROR_URL, render_error()).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(manager.drain_prompt_feedback("default", "sess-a").is_none());
 }
 
 #[tokio::test]

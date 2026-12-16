@@ -326,6 +326,11 @@ export const hostApiClient = {
       body: JSON.stringify(req),
     }),
 
+  listSessionPlugins: (sessionId: string) =>
+    requestJson<{ session_id: string; plugins: Record<string, unknown>[] }>(
+      `${API_BASE}/ui/session-plugins/${encodeURIComponent(sessionId)}`,
+    ),
+
   approveSessionPlugin: (
     sessionId: string,
     req: import('@/generated/SessionPluginDecisionRequest').SessionPluginDecisionRequest,

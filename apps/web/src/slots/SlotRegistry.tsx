@@ -27,6 +27,8 @@ export interface SlotContribution<P = Record<string, unknown>> {
   pluginId?: string;
   rev?: string;
   scope?: SlotScope;
+  /** A dynamic contribution belongs to one session, unlike a reusable session-scoped module. */
+  boundSessionId?: string;
   order?: number;
   matchKey?: string;
   render: (
@@ -41,6 +43,16 @@ interface SlotBucket {
   owner?: symbol;
   mode: SlotMode;
   entries: SlotContribution<unknown>[];
+}
+
+function matchesSession(entry: SlotContribution<unknown>, sessionId: string | null): boolean {
+  return (entry.scope !== 'session' || !!sessionId)
+    && (entry.boundSessionId === undefined || entry.boundSessionId === sessionId);
+}
+
+function sameRegistration(a: SlotContribution<unknown>, b: SlotContribution<unknown>): boolean {
+  return a.id === b.id && a.boundSessionId === b.boundSessionId
+    && (a.boundSessionId === undefined || a.pluginId === b.pluginId);
 }
 
 /**
@@ -102,6 +114,7 @@ export class SlotRegistry {
     this.notifySlot(name);
     return () => {
       if (this.buckets.get(name)?.owner !== owner) return;
+      for (const entry of bucket.entries) this.clearErrors(name, entry);
       this.buckets.delete(name);
       this.releaseChildren(name);
       this.notifySlot(name);
@@ -135,11 +148,12 @@ export class SlotRegistry {
       this.buckets.set(name, bucket);
     }
     const cast = { ...contribution } as SlotContribution<unknown>;
+    const previous = bucket.entries.find(entry => sameRegistration(entry, cast));
+    if (previous) this.clearErrors(name, previous);
     bucket.entries = [
-      ...bucket.entries.filter((e) => e.id !== contribution.id),
+      ...bucket.entries.filter(entry => entry !== previous),
       cast,
     ].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
-    this.lastErrors.delete(`${name}:${contribution.id}`);
     this.notifySlot(name);
 
     return () => {
@@ -148,15 +162,25 @@ export class SlotRegistry {
       const before = current.entries.length;
       current.entries = current.entries.filter((e) => e !== cast);
       if (current.entries.length !== before) {
-        this.lastErrors.delete(`${name}:${contribution.id}`);
+        this.clearErrors(name, cast);
         if (!current.entries.length) this.releaseChildren(name);
         this.notifySlot(name);
       }
     };
   }
 
+  private clearErrors(name: string, entry: SlotContribution<unknown>): void {
+    for (const [key, error] of this.lastErrors) {
+      if (error.slot === name && error.entry_id === entry.id
+        && error.plugin_id === (entry.pluginId ?? 'host') && matchesSession(entry, error.session_id)) {
+        this.lastErrors.delete(key);
+      }
+    }
+  }
+
   recordRenderError(summary: SlotRenderErrorSummary): void {
-    this.lastErrors.set(`${summary.slot}:${summary.entry_id}`, summary);
+    const key = JSON.stringify([summary.slot, summary.entry_id, summary.plugin_id, summary.session_id]);
+    this.lastErrors.set(key, summary);
     for (const listener of this.errorListeners) {
       try {
         listener(summary);
@@ -179,7 +203,7 @@ export class SlotRegistry {
       .map(([name, bucket]) => ({
         name,
         mode: bucket.mode,
-        entries: bucket.entries.map((e) => ({
+        entries: bucket.entries.filter(e => matchesSession(e, sessionId)).map((e) => ({
           id: e.id,
           plugin_id: e.pluginId ?? 'host',
           rev: e.rev ?? null,
@@ -188,9 +212,9 @@ export class SlotRegistry {
           match_key: e.matchKey ?? null,
         })),
       }));
-    const errors = Array.from(this.lastErrors.values()).sort(
-      (a, b) => b.timestamp_ms - a.timestamp_ms,
-    );
+    const errors = Array.from(this.lastErrors.values())
+      .filter(error => error.session_id === null || error.session_id === sessionId)
+      .sort((a, b) => b.timestamp_ms - a.timestamp_ms);
     return { session_id: sessionId, slots, errors };
   }
 
@@ -324,7 +348,7 @@ const SlotSession = createContext<string | null>(null);
 export const SlotSessionProvider = SlotSession.Provider;
 
 function identity(entry: SlotContribution<unknown>) {
-  return `${entry.id}@${entry.rev ?? ''}`;
+  return JSON.stringify([entry.boundSessionId, entry.pluginId, entry.id, entry.rev]);
 }
 
 interface Invocation {
@@ -437,7 +461,7 @@ export function SlotHost<P>({
     });
   }, [name]);
   const entries = bucket?.entries.filter(e =>
-    !abdicated.includes(identity(e)) && (e.scope !== 'session' || !!sessionId)) ?? [];
+    matchesSession(e, sessionId) && (!abdicated.length || !abdicated.includes(identity(e)))) ?? [];
   const base = children ?? fallback;
   if (!bucket || !entries.length) return base;
   function mount(entry: SlotContribution<unknown>, current: unknown, content: React.ReactNode,

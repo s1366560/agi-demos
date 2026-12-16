@@ -22,7 +22,7 @@ export function useClientSlotsBridge(
 
   const handleFrame = useCallback(
     (frame: EventStreamFrameDto) => {
-      if (!enabled || frame.topic !== 'host.ui.client_slots.request') return;
+      if (!enabled || frame.source_plugin !== 'host' || frame.topic !== 'host.ui.client_slots.request') return;
       const requestId =
         typeof frame.payload?.request_id === 'string' ? frame.payload.request_id.trim() : '';
       if (!requestId) return;
@@ -31,7 +31,7 @@ export function useClientSlotsBridge(
           ? frame.payload.session_id.trim()
           : null;
       const currentSession = activeSessionRef.current;
-      if (requestedSession && currentSession && requestedSession !== currentSession) {
+      if (requestedSession && requestedSession !== currentSession) {
         return;
       }
       const snapshot = slotRegistry.inspectSnapshot(requestedSession ?? currentSession);

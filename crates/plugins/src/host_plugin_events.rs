@@ -142,6 +142,32 @@ impl PluginManager {
             );
         }
 
+        // A scope denial is known to precede any tool effects. Reject it in the
+        // policy phase so recovery never mistakes it for an interrupted write.
+        // The handlers still enforce the same check for direct bus requests.
+        self.kernel.events().intercept(
+            "tools.pipeline",
+            20,
+            Arc::new(|mut env, next| {
+                Box::pin(async move {
+                    let args = &env.payload["arguments"];
+                    let scoped = match env.payload["tool"].as_str() {
+                        Some("session_plugin" | "plugin_recommend") => true,
+                        Some("runtime_inspect") => args["scope"] == "client_slots",
+                        _ => false,
+                    };
+                    if scoped && env.caller_auth_method == "session_tool" {
+                        if let Err(reason) = target_session(&env, args) {
+                            env.payload["denied_code"] = json!("SESSION_SCOPE_DENIED");
+                            env.payload["denied_reason"] = Value::String(reason);
+                            return Ok(env.payload);
+                        }
+                    }
+                    next(env).await
+                })
+            }),
+            effects,
+        );
         self.session_plugins
             .register_prompt_feedback_interceptor(&self.kernel, effects);
     }
@@ -451,12 +477,7 @@ pub(crate) async fn handle_inspect_action(
             serde_json::to_value(manager.diagnostics().await).map_err(|e| e.to_string())
         }
         "client_slots" => {
-            let session_id = args
-                .get("session_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| env.user_id.strip_prefix("session:"));
+            let session_id = target_session(env, args)?;
             let timeout_ms = args.get("timeout_ms").and_then(Value::as_u64);
             manager
                 .inspect_client_slots(&env.tenant_id, session_id, timeout_ms)
@@ -473,6 +494,28 @@ fn required_str<'a>(args: &'a Value, field: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing required string field '{field}'"))
 }
 
+/// A session tool's target comes from the caller authenticated by plugin-tools.
+/// Host administrators may explicitly select a session or inspect the active client.
+fn target_session<'a>(env: &'a EventEnvelope, args: &'a Value) -> Result<Option<&'a str>, String> {
+    let requested = match args.get("session_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) => Some(id.trim()).filter(|id| !id.is_empty()),
+        Some(_) => return Err("session_id must be a string".into()),
+    };
+    if env.caller_superadmin {
+        return Ok(requested);
+    }
+    let caller = env
+        .user_id
+        .strip_prefix("session:")
+        .filter(|id| !id.is_empty() && id.trim() == *id)
+        .ok_or_else(|| "missing caller session_id".to_string())?;
+    if requested.is_some_and(|id| id != caller) {
+        return Err("session_id mismatch with calling session".into());
+    }
+    Ok(Some(caller))
+}
+
 async fn handle_session_plugin_action(
     manager: &Arc<PluginManager>,
     env: &EventEnvelope,
@@ -482,25 +525,15 @@ async fn handle_session_plugin_action(
     }
     let args = &env.payload;
     let action = required_str(args, "action")?;
-    let default_sid = env.user_id.strip_prefix("session:").unwrap_or("");
-    let session_id = args
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default_sid);
-    if session_id.is_empty() {
-        return Err("missing required string field 'session_id'".to_string());
-    }
+    let session_id = target_session(env, args)?
+        .ok_or_else(|| "missing required string field 'session_id'".to_string())?;
 
     match action {
         "propose" => {
-            let mut input: crate::session_plugins::ProposeSessionPluginInput =
-                serde_json::from_value(args.clone())
-                    .map_err(|e| format!("invalid session_plugin propose payload: {e}"))?;
-            if input.session_id.trim().is_empty() {
-                input.session_id = session_id.to_string();
-            }
+            let mut proposal = args.clone();
+            proposal["session_id"] = Value::String(session_id.to_string());
+            let input = serde_json::from_value(proposal)
+                .map_err(|e| format!("invalid session_plugin propose payload: {e}"))?;
             let view = manager
                 .session_plugins()
                 .propose(manager.kernel(), &env.tenant_id, input)
@@ -539,12 +572,7 @@ async fn handle_recommend_action(
         .and_then(Value::as_str)
         .filter(|s| matches!(*s, "install" | "enable"))
         .unwrap_or("enable");
-    let session_id = args
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| env.user_id.strip_prefix("session:"));
+    let session_id = target_session(env, args)?;
     let version = args.get("version").and_then(Value::as_str);
     let source = args.get("source").and_then(Value::as_str);
     let permissions: Vec<String> = args
@@ -593,4 +621,107 @@ async fn handle_recommend_action(
         ))
         .await;
     Ok(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_plugin_tools::PluginToolsFactory;
+    use agistack_ptc_wasm::WasmtimePtcRuntime;
+    use agistack_runtime::HostKernel;
+
+    async fn setup() -> (tempfile::TempDir, Arc<PluginManager>, PrincipalContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = PluginManager::new(
+            "desktop",
+            dir.path(),
+            HostKernel::new("desktop"),
+            Arc::new(WasmtimePtcRuntime::new()),
+        );
+        manager.register_native_plugin(Arc::new(PluginToolsFactory::new()));
+        manager
+            .toggle_plugin("agistack.plugin-tools", true, false)
+            .await
+            .unwrap();
+        let mut caller = PrincipalContext::anonymous("default");
+        caller.role = "member".into();
+        caller.user_id = "session:a".into();
+        caller.auth_method = "session_tool".into();
+        (dir, manager, caller)
+    }
+
+    async fn invoke(
+        manager: &PluginManager,
+        caller: &PrincipalContext,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, RuntimeError> {
+        let response = manager
+            .kernel()
+            .events()
+            .request(EventEnvelope::new(
+                format!("tools.invoke.{tool}"),
+                "agistack.agent-runtime",
+                caller,
+                json!({ "arguments": arguments }),
+            ))
+            .await?;
+        Ok(serde_json::from_str(response["output"].as_str().unwrap()).unwrap())
+    }
+
+    fn proposal() -> Value {
+        json!({
+            "action": "propose", "plugin_id": "demo", "rev": "v1", "title": "Demo",
+            "ui_slot": { "slot": "conversation.chat.turnTail", "entry_id": "item", "html": "hello" }
+        })
+    }
+
+    #[tokio::test]
+    async fn session_tool_proposal_defaults_to_caller_and_admin_can_target_another_session() {
+        let (_dir, manager, caller) = setup().await;
+        let a = invoke(&manager, &caller, "session_plugin", proposal())
+            .await
+            .unwrap();
+        assert_eq!(a["session_id"], "a");
+        let mut other = proposal();
+        other["session_id"] = json!("b");
+        let admin = PrincipalContext::local_desktop();
+        let b = invoke(&manager, &admin, "session_plugin", other)
+            .await
+            .unwrap();
+        assert_eq!(b["session_id"], "b");
+        let disposed = invoke(
+            &manager,
+            &caller,
+            "session_plugin",
+            json!({"action": "dispose", "session_id":"a"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(disposed["disposed_count"], 1);
+        assert_eq!(manager.session_plugins().list("default", "b").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn session_tool_cannot_redirect_actions_to_another_session() {
+        let (_dir, manager, caller) = setup().await;
+        for (tool, mut args) in [
+            ("session_plugin", proposal()),
+            ("session_plugin", json!({"action": "list"})),
+            ("session_plugin", json!({"action": "dispose"})),
+            (
+                "plugin_recommend",
+                json!({"plugin_id": "demo", "reason": "test"}),
+            ),
+            (
+                "runtime_inspect",
+                json!({"scope": "client_slots", "timeout_ms": 50}),
+            ),
+        ] {
+            args["session_id"] = json!("b");
+            let err = invoke(&manager, &caller, tool, args).await.unwrap_err();
+            assert!(err.to_string().contains("session_id mismatch"), "{err}");
+        }
+        assert!(manager.session_plugins().list("default", "b").is_empty());
+    }
 }

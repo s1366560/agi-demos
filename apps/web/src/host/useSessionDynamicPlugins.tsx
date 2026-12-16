@@ -41,6 +41,16 @@ interface PluginRecommendation {
   permissions: string[];
 }
 
+type Registration = { sessionId: string | null; dispose: () => void };
+type MountedRegistration = Registration & { rev: string; slot: string; entryId: string };
+
+// Bare fragments have no color scheme, so Chromium paints an opaque white
+// canvas in dark workspaces. Complete documents control their own appearance.
+function panelDocument({ slot, html }: SessionUiSlotPayload): string {
+  if (slot !== 'conversation.composer' || /^\s*<(?:!doctype|html|head|meta)\b/i.test(html)) return html;
+  return '<meta name="color-scheme" content="light dark">' + html;
+}
+
 /**
  * Bridges Section 3.6.2 (session-scoped dual-plane dynamic plugins with
  * `conversation.composer` approval, render-error feedback, and session disposal)
@@ -54,10 +64,12 @@ export function useSessionDynamicPlugins(
   onNotify: (message: string) => void,
   onAssemblyChanged: () => Promise<void>,
   managedExternally = false,
+  restoreTenantId?: string,
 ): (frame: EventStreamFrameDto) => void {
   const activeSessionRef = useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
   const frameHandlerRef = useRef<((frame: EventStreamFrameDto) => void) | null>(null);
+  const restoreRef = useRef<((sid: string, tenant: string) => () => void) | null>(null);
 
   useEffect(() => {
     if (!enabled) {
@@ -65,50 +77,42 @@ export function useSessionDynamicPlugins(
       return;
     }
 
-    const approvalDisposers = new Map<string, () => void>();
-    const mountedDisposers = new Map<string, { sessionId: string; pluginId: string; dispose: () => void }>();
-    const recDisposers = new Map<string, () => void>();
+    const approvalDisposers = new Map<string, Registration>();
+    const mountedDisposers = new Map<string, MountedRegistration>();
+    const recDisposers = new Map<string, Registration>();
 
-    const disposeSessionEntries = (sessionId: string) => {
-      for (const [key, dispose] of Array.from(approvalDisposers.entries())) {
-        if (key.startsWith(`${sessionId}:`)) {
-          dispose();
-          approvalDisposers.delete(key);
-        }
-      }
-      for (const [key, rec] of Array.from(mountedDisposers.entries())) {
-        if (rec.sessionId === sessionId) {
-          rec.dispose();
-          mountedDisposers.delete(key);
+    const disposeSessionEntries = (sessionId?: string) => {
+      for (const entries of [approvalDisposers, mountedDisposers, recDisposers]) {
+        for (const [key, entry] of entries) {
+          if (sessionId === undefined || entry.sessionId === sessionId) {
+            entry.dispose();
+            entries.delete(key);
+          }
         }
       }
     };
 
     const unsubError = slotRegistry.onRenderError((err) => {
-      const sid = err.session_id ?? activeSessionRef.current;
-      if (!sid) return;
-      const isDynamic = Array.from(mountedDisposers.values()).some(
-        (m) => m.sessionId === sid && m.pluginId === err.plugin_id,
-      );
-      if (!isDynamic) return;
+      const sid = err.session_id;
+      if (!sid || sid !== activeSessionRef.current) return;
+      const mounted = mountedDisposers.get(`${sid}:${err.plugin_id}`);
+      if (!mounted || mounted.rev !== err.rev || mounted.slot !== err.slot || mounted.entryId !== err.entry_id) return;
       void hostApiClient.reportSessionPluginRenderError(sid, { error: err }).catch(() => {});
     });
 
-    const handleFrame = (frame: EventStreamFrameDto) => {
-      const payload = frame.payload ?? {};
-      if (frame.topic === 'host.session_plugin.proposed') {
+    const apply = (topic: string, payload: EventStreamFrameDto['payload']) => {
+        if (topic === 'host.session_plugin.proposed') {
           const item = payload as unknown as ProposedSessionPlugin;
           if (!item.plugin_id || !item.rev || !item.session_id) return;
           const key = `${item.session_id}:${item.plugin_id}@${item.rev}`;
-          approvalDisposers.get(key)?.();
+          if (approvalDisposers.has(key)) return;
           const dispose = slotRegistry.register('conversation.composer', {
             id: `session-plugin-approval:${key}`,
             pluginId: 'host',
             scope: 'session',
+            boundSessionId: item.session_id,
             order: 20,
             render: (props, next, children) => {
-              const sid = (props as { sessionId?: string | null })?.sessionId;
-              if (sid && sid !== item.session_id) return next ? next(props) : children;
               return (
                 <>
                   <div
@@ -162,16 +166,18 @@ export function useSessionDynamicPlugins(
               );
             },
           });
-          approvalDisposers.set(key, dispose);
-        } else if (frame.topic === 'host.session_plugin.mounted') {
+          approvalDisposers.set(key, { sessionId: item.session_id, dispose });
+        } else if (topic === 'host.session_plugin.mounted') {
           const item = payload as unknown as ProposedSessionPlugin;
           if (!item.plugin_id || !item.rev || !item.session_id) return;
           const approvalKey = `${item.session_id}:${item.plugin_id}@${item.rev}`;
-          approvalDisposers.get(approvalKey)?.();
+          approvalDisposers.get(approvalKey)?.dispose();
           approvalDisposers.delete(approvalKey);
 
           const mountKey = `${item.session_id}:${item.plugin_id}`;
+          if (mountedDisposers.get(mountKey)?.rev === item.rev) return;
           mountedDisposers.get(mountKey)?.dispose();
+          mountedDisposers.delete(mountKey);
           if (item.ui_slot?.slot && item.ui_slot?.entry_id) {
             const uiSlot = item.ui_slot;
             const dispose = slotRegistry.register(uiSlot.slot, {
@@ -179,47 +185,51 @@ export function useSessionDynamicPlugins(
               pluginId: item.plugin_id,
               rev: item.rev,
               scope: 'session',
+              boundSessionId: item.session_id,
               order: uiSlot.order ?? 100,
               matchKey: uiSlot.match_key ?? undefined,
-              render: () => (
-                <iframe
-                  title={`${item.plugin_id}@${item.rev}`}
-                  sandbox="allow-scripts"
-                  srcDoc={uiSlot.html}
-                  data-testid="session-plugin-iframe"
-                  data-plugin-id={item.plugin_id}
-                  data-rev={item.rev}
-                />
+              render: (props, next, children) => (
+                <>
+                  <iframe
+                    title={`${item.plugin_id}@${item.rev}`}
+                    sandbox="allow-scripts"
+                    srcDoc={panelDocument(uiSlot)}
+                    className="session-plugin-frame"
+                    data-testid="session-plugin-iframe"
+                    data-plugin-id={item.plugin_id}
+                    data-rev={item.rev}
+                  />
+                  {next ? next(props) : slotRegistry.getBucket(uiSlot.slot)?.mode === 'hoc' && children}
+                </>
               ),
             });
             mountedDisposers.set(mountKey, {
               sessionId: item.session_id,
-              pluginId: item.plugin_id,
+              rev: item.rev,
+              entryId: uiSlot.entry_id,
+              slot: uiSlot.slot,
               dispose,
             });
           }
-        } else if (frame.topic === 'host.session_plugin.denied') {
+        } else if (topic === 'host.session_plugin.denied') {
           const item = payload as unknown as ProposedSessionPlugin;
           const approvalKey = `${item.session_id}:${item.plugin_id}@${item.rev}`;
-          approvalDisposers.get(approvalKey)?.();
+          approvalDisposers.get(approvalKey)?.dispose();
           approvalDisposers.delete(approvalKey);
-        } else if (frame.topic === 'host.session_plugin.disposed') {
+        } else if (topic === 'host.session_plugin.disposed') {
           const sid = typeof payload.session_id === 'string' ? payload.session_id : '';
           if (sid) disposeSessionEntries(sid);
-        } else if (frame.topic === 'host.plugin.recommended') {
+        } else if (topic === 'host.plugin.recommended') {
           const rec = payload as unknown as PluginRecommendation;
           if (!rec.recommendation_id || !rec.plugin_id) return;
-          recDisposers.get(rec.recommendation_id)?.();
+          recDisposers.get(rec.recommendation_id)?.dispose();
           const dispose = slotRegistry.register('conversation.composer', {
             id: `plugin-recommendation:${rec.recommendation_id}`,
             pluginId: 'host',
             scope: 'session_maybe',
+            boundSessionId: rec.session_id ?? undefined,
             order: 25,
             render: (props, next, children) => {
-              const sid = (props as { sessionId?: string | null })?.sessionId;
-              if (rec.session_id && sid && sid !== rec.session_id) {
-                return next ? next(props) : children;
-              }
               return (
                 <>
                   <div
@@ -249,7 +259,7 @@ export function useSessionDynamicPlugins(
                               : hostApiClient.togglePlugin(rec.plugin_id, { enabled: true });
                           void run
                             .then(() => {
-                              recDisposers.get(rec.recommendation_id)?.();
+                              recDisposers.get(rec.recommendation_id)?.dispose();
                               recDisposers.delete(rec.recommendation_id);
                               return onAssemblyChanged();
                             })
@@ -263,7 +273,7 @@ export function useSessionDynamicPlugins(
                         className="btn ghost sm"
                         data-testid="plugin-recommend-dismiss-btn"
                         onClick={() => {
-                          recDisposers.get(rec.recommendation_id)?.();
+                          recDisposers.get(rec.recommendation_id)?.dispose();
                           recDisposers.delete(rec.recommendation_id);
                         }}
                       >
@@ -276,10 +286,47 @@ export function useSessionDynamicPlugins(
               );
             },
           });
-          recDisposers.set(rec.recommendation_id, dispose);
+          recDisposers.set(rec.recommendation_id, { sessionId: rec.session_id, dispose });
         }
     };
 
+    // A window reload loses its local registrations. Live events received while
+    // reading the host snapshot take precedence over the corresponding rows.
+    let restoring: { sid: string; changed: Set<string> } | undefined;
+    restoreRef.current = (sid, tenant) => {
+      const request = { sid, changed: new Set<string>() };
+      restoring = request;
+      void hostApiClient.listSessionPlugins(sid).then(snapshot => {
+        if (restoring !== request || snapshot.session_id !== sid) return;
+        for (const row of snapshot.plugins) {
+          if (row.session_id !== sid || row.tenant_id !== tenant) continue;
+          if (row.status === 'mounted' && !request.changed.has(String(row.plugin_id))) {
+            apply('host.session_plugin.mounted', row);
+          } else if (row.status === 'pending_approval' && !request.changed.has(`${row.plugin_id}@${row.rev}`)) {
+            apply('host.session_plugin.proposed', row);
+          }
+        }
+      }).catch(err => {
+        if (restoring === request) onNotify(String(err));
+      }).finally(() => {
+        if (restoring === request) restoring = undefined;
+      });
+      return () => { if (restoring === request) restoring = undefined; };
+    };
+
+    const handleFrame = (frame: EventStreamFrameDto) => {
+      if (frame.source_plugin !== 'host') return;
+      const { topic, payload } = frame;
+      if (payload.tenant_id && payload.tenant_id !== frame.tenant_id) return;
+      if (restoring && restoring.sid === payload.session_id) {
+        if (topic === 'host.session_plugin.disposed') restoring = undefined;
+        else if (topic === 'host.session_plugin.mounted' || topic === 'host.session_plugin.denied') {
+          restoring.changed.add(`${payload.plugin_id}@${payload.rev}`);
+          if (topic === 'host.session_plugin.mounted') restoring.changed.add(String(payload.plugin_id));
+        }
+      }
+      apply(topic, payload);
+    };
     frameHandlerRef.current = handleFrame;
     const unsubEvents = managedExternally
       ? undefined
@@ -287,13 +334,19 @@ export function useSessionDynamicPlugins(
 
     return () => {
       frameHandlerRef.current = null;
+      restoreRef.current = null;
+      restoring = undefined;
       unsubError();
       unsubEvents?.();
-      for (const dispose of approvalDisposers.values()) dispose();
-      for (const entry of mountedDisposers.values()) entry.dispose();
-      for (const dispose of recDisposers.values()) dispose();
+      disposeSessionEntries();
     };
   }, [enabled, managedExternally, onAssemblyChanged, onNotify, slotRegistry]);
+
+  useEffect(() => {
+    if (enabled && activeSessionId && restoreTenantId) {
+      return restoreRef.current?.(activeSessionId, restoreTenantId);
+    }
+  }, [activeSessionId, restoreTenantId, enabled, managedExternally, onAssemblyChanged, onNotify, slotRegistry]);
 
   return useCallback((frame: EventStreamFrameDto) => {
     frameHandlerRef.current?.(frame);
