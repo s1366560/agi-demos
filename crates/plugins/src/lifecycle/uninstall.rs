@@ -1,0 +1,212 @@
+//! Uninstall execution, local plugin source resolution, and RAII staging cleanup.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use crate::agipkg;
+use crate::manager::PluginManager;
+use crate::manifest::load_package_manifest;
+use crate::task_queue::{TaskCompletion, TaskContext};
+
+impl PluginManager {
+    pub(super) async fn execute_uninstall_task(
+        &self,
+        ctx: TaskContext,
+        plugin_id: &str,
+    ) -> Result<TaskCompletion, String> {
+        ctx.report(
+            25,
+            "unmounting",
+            Some(format!("Unloading plugin '{plugin_id}'")),
+        );
+        ctx.check_cancelled()?;
+
+        let serial = self.lock_profile().await?;
+        let mut tx = self.begin_patch(None)?;
+        if self.has_instances(plugin_id) {
+            return Err("plugin_manager/row_conflict".into());
+        }
+        tx.next.remove_plugin(plugin_id);
+        let manifest = self
+            .packages
+            .read()
+            .ok()
+            .and_then(|packages| packages.get(plugin_id).map(|pkg| pkg.manifest.clone()))
+            .ok_or_else(|| format!("plugin '{plugin_id}' is not installed"))?;
+        self.recover_config(&manifest).await?;
+
+        let change = self.stage_lifecycle(std::iter::once(plugin_id))?;
+        let (notify, result) = change
+            .view()
+            .run(async {
+                if self.runtime().plugin_registry().is_active(plugin_id) {
+                    self.kernel
+                        .unload_plugin(plugin_id, false)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                ctx.report(60, "removing", Some("Removing package directory".into()));
+                let target_dir = self.installed_dir.join(plugin_id);
+                let backup = self
+                    .profile_dir
+                    .join(format!("uninstall-{}", uuid::Uuid::new_v4()));
+                let staged = target_dir.exists();
+                if staged {
+                    if let Err(error) = std::fs::rename(&target_dir, &backup) {
+                        change.rollback().await;
+                        return Err(format!("stage uninstall: {error}"));
+                    }
+                }
+                if let Err(error) = self.publish_patch(tx) {
+                    if staged {
+                        std::fs::rename(&backup, &target_dir)
+                            .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
+                    }
+                    change.rollback().await;
+                    return Err(error);
+                }
+                let _backup = TempDirCleanup::new(backup);
+                self.kernel.permissions().revoke_plugin_grants(plugin_id);
+                self.purge_config_secrets(plugin_id, &manifest).await;
+
+                if let Ok(mut guard) = self.packages.write() {
+                    guard.remove(plugin_id);
+                }
+                if let Ok(mut ledger) = self.ledger.write() {
+                    ledger.packages.remove(plugin_id);
+                    let _ = ledger.save(&self.ledger_path);
+                }
+                if let Ok(mut pr) = self.pending_restarts.write() {
+                    pr.retain(|item| item.plugin_id != plugin_id);
+                }
+
+                self.logs.record(
+                    "info",
+                    "uninstall",
+                    Some(plugin_id),
+                    Some(ctx.task_id()),
+                    format!("Uninstalled plugin '{plugin_id}'"),
+                    json!({}),
+                );
+
+                Ok::<_, String>((
+                    change.commit(),
+                    TaskCompletion {
+                        summary_line: Some(format!("Uninstalled '{plugin_id}'")),
+                        needs_restart: false,
+                        needs_reload: true,
+                    },
+                ))
+            })
+            .await?;
+        drop(serial);
+        notify.await;
+        Ok(result)
+    }
+}
+
+const MAX_LOCAL_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
+
+pub(crate) enum LocalPluginSource {
+    Directory(PathBuf),
+    Archive(PathBuf),
+}
+
+fn is_supported_local_archive_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".agipkg")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".zip")
+}
+
+pub(crate) fn resolve_local_source(spec: &str) -> Result<Option<LocalPluginSource>, String> {
+    let stripped = spec
+        .strip_prefix("file://localhost")
+        .or_else(|| spec.strip_prefix("file://"))
+        .or_else(|| spec.strip_prefix("file:"));
+    let candidate = PathBuf::from(stripped.unwrap_or(spec));
+    let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
+        return Ok(None);
+    };
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing to install local plugin from symlink '{}'",
+            candidate.display()
+        ));
+    }
+    if meta.is_dir() {
+        return Ok(Some(LocalPluginSource::Directory(candidate)));
+    }
+    if meta.is_file() && is_supported_local_archive_name(&candidate) {
+        return Ok(Some(LocalPluginSource::Archive(candidate)));
+    }
+    // Non-archive local files (e.g. file:///etc/passwd) are never opened or read.
+    Ok(None)
+}
+
+/// Reject symlinks, limit legacy archives to 16 MiB and portable packages to 64 MiB.
+pub(crate) fn read_local_archive_bounded(path: &Path) -> Result<Vec<u8>, String> {
+    if agipkg::is_package(&path.to_string_lossy()) {
+        agipkg::read_archive(path)
+    } else {
+        agipkg::read_file(path, MAX_LOCAL_ARCHIVE_BYTES)
+    }
+}
+
+pub(super) fn guess_plugin_id_from_spec(spec: &str) -> String {
+    if let Ok(Some(src)) = resolve_local_source(spec) {
+        match src {
+            LocalPluginSource::Directory(p) => {
+                if let Ok(m) = load_package_manifest(&p) {
+                    return m.id;
+                }
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    return name.to_string();
+                }
+            }
+            LocalPluginSource::Archive(p) => {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    let lower = name.to_ascii_lowercase();
+                    let stripped = if lower.ends_with(".tar.gz") || lower.ends_with(".agipkg") {
+                        &name[..name.len() - 7]
+                    } else if lower.ends_with(".tgz") || lower.ends_with(".zip") {
+                        &name[..name.len() - 4]
+                    } else {
+                        name
+                    };
+                    if !stripped.is_empty() {
+                        return stripped.to_string();
+                    }
+                }
+            }
+        }
+    }
+    spec.to_string()
+}
+
+/// RAII cleanup guard ensuring temporary staging, backup, and inspect directories
+/// are always removed on early `?` returns, cancellations, or unwinds.
+pub(crate) struct TempDirCleanup(Option<PathBuf>);
+
+impl TempDirCleanup {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    pub(crate) fn cleanup_now(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+impl Drop for TempDirCleanup {
+    fn drop(&mut self) {
+        self.cleanup_now();
+    }
+}

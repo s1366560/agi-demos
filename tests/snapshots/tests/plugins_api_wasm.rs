@@ -77,6 +77,7 @@ async fn open_desktop(root: &std::path::Path) -> (Arc<PluginManager>, axum::Rout
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
     );
+    pm.replace_indexes(vec![]).unwrap();
     pm.bootstrap_installed_plugins().await;
     let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
     let state =

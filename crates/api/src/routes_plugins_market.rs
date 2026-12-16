@@ -1,0 +1,206 @@
+//! Plugin marketplace, updates, and trusted publisher HTTP handlers.
+
+use agistack_plugins::MarketSearchQuery;
+use agistack_runtime::{PrincipalContext, HOST_PERM_PLUGINS_INSPECT, HOST_PERM_PLUGINS_MANAGE};
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::StatusCode;
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::contracts_plugins::{
+    AddTrustedPublisherRequest, MarketIndexConfigDto, MarketIndexRefreshRequest,
+    MarketIndexRefreshResultDto, MarketSearchResponseDto, MarketVersionDto,
+    PluginBatchUpdateRequest, PluginTaskDto, PluginUpdateCandidateDto, PluginUpdateRequestDto,
+    TrustedPublisherDto,
+};
+use crate::routes_plugins::{bad_request, require_plugin_admin};
+use crate::state::ApiState;
+
+pub(super) async fn update_plugin(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Path(id): Path<String>,
+    body: Option<Json<PluginUpdateRequestDto>>,
+) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let req = body.map(|Json(d)| d.into()).unwrap_or_default();
+    let task = state
+        .plugin_manager
+        .enqueue_update_with_request(&id, req)
+        .map_err(bad_request)?;
+    Ok(Json(task.into()))
+}
+
+#[derive(Deserialize)]
+pub(super) struct UpdateCheckQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+pub(super) async fn check_plugin_updates(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Query(query): Query<UpdateCheckQuery>,
+) -> Result<Json<Vec<PluginUpdateCandidateDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    let updates = state.plugin_manager.check_updates(query.refresh).await;
+    Ok(Json(updates.into_iter().map(Into::into).collect()))
+}
+
+pub(super) async fn apply_plugin_updates(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    body: Option<Json<PluginBatchUpdateRequest>>,
+) -> Result<Json<Vec<PluginTaskDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let ids = body.and_then(|Json(req)| req.plugin_ids);
+    let tasks = state
+        .plugin_manager
+        .enqueue_batch_update(ids)
+        .await
+        .map_err(bad_request)?;
+    Ok(Json(tasks.into_iter().map(Into::into).collect()))
+}
+
+pub(super) async fn list_trusted_publishers(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<Vec<TrustedPublisherDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    let list = state
+        .plugin_manager
+        .list_trusted_publishers()
+        .map_err(bad_request)?;
+    Ok(Json(list.into_iter().map(Into::into).collect()))
+}
+
+pub(super) async fn add_trusted_publisher(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<AddTrustedPublisherRequest>,
+) -> Result<Json<TrustedPublisherDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let entry = state
+        .plugin_manager
+        .add_trusted_publisher(&req.public_key_ed25519, req.label)
+        .map_err(bad_request)?;
+    Ok(Json(entry.into()))
+}
+
+pub(super) async fn remove_trusted_publisher(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Path(key_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let removed = state
+        .plugin_manager
+        .remove_trusted_publisher(&key_id)
+        .map_err(bad_request)?;
+    Ok(Json(json!({ "key_id": key_id, "removed": removed })))
+}
+
+pub(super) async fn list_market_indexes(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<Vec<MarketIndexConfigDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    Ok(Json(
+        state
+            .plugin_manager
+            .list_indexes()
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+    ))
+}
+
+pub(super) async fn replace_market_indexes(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(next): Json<Vec<MarketIndexConfigDto>>,
+) -> Result<Json<Vec<MarketIndexConfigDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let parsed: Result<Vec<_>, _> = next.into_iter().map(TryInto::try_into).collect();
+    let saved = state
+        .plugin_manager
+        .replace_indexes(parsed.map_err(bad_request)?)
+        .map_err(bad_request)?;
+    Ok(Json(saved.into_iter().map(Into::into).collect()))
+}
+
+pub(super) async fn refresh_market_indexes(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    body: Option<Json<MarketIndexRefreshRequest>>,
+) -> Result<Json<Vec<MarketIndexRefreshResultDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let index_id = body.and_then(|Json(req)| req.index_id);
+    let results = state
+        .plugin_manager
+        .refresh_indexes(index_id.as_deref())
+        .await;
+    Ok(Json(results.into_iter().map(Into::into).collect()))
+}
+
+#[derive(Deserialize)]
+pub(super) struct MarketSearchParams {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    index_id: Option<String>,
+    #[serde(default)]
+    sort: Option<String>,
+    #[serde(default)]
+    installed_only: Option<bool>,
+    #[serde(default)]
+    updates_only: Option<bool>,
+    #[serde(default)]
+    refresh: Option<bool>,
+    #[serde(default)]
+    page: Option<usize>,
+    #[serde(default)]
+    page_size: Option<usize>,
+}
+
+pub(super) async fn search_market(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Query(p): Query<MarketSearchParams>,
+) -> Result<Json<MarketSearchResponseDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    let query = MarketSearchQuery {
+        query: p.q,
+        category: p.category,
+        kind: p.kind,
+        index_id: p.index_id,
+        sort: p.sort,
+        installed_only: p.installed_only.unwrap_or(false),
+        updates_only: p.updates_only.unwrap_or(false),
+        force_refresh: p.refresh.unwrap_or(false),
+        page: p.page.unwrap_or(1),
+        page_size: p.page_size.unwrap_or(24),
+    };
+    Ok(Json(
+        state.plugin_manager.search_market(&query).await.into(),
+    ))
+}
+
+pub(super) async fn list_market_versions(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<MarketVersionDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    let versions = state
+        .plugin_manager
+        .market_versions(&id)
+        .await
+        .map_err(bad_request)?;
+    Ok(Json(versions.into_iter().map(Into::into).collect()))
+}

@@ -364,6 +364,7 @@ async fn scenario_2_external_wasm_plugin_routes_csp_assets_ui_assembly_and_unins
     let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
     let ptc = Arc::new(WasmtimePtcRuntime::new());
     let pm = PluginManager::new("test", tmp.path(), kernel.clone(), ptc);
+    pm.replace_indexes(vec![]).unwrap();
     let app = build_router(
         ApiState::new("test", kernel.clone(), Arc::clone(&pm), identity),
         None,

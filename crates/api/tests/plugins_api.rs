@@ -205,6 +205,7 @@ async fn cloud_superadmin_plugin_rbac_and_desktop_local_ipc_regression() {
     let dir = std::env::temp_dir().join(format!("agistack-sa-api-{}", uuid::Uuid::new_v4()));
     let kernel = HostKernel::new("cloud");
     let pm = PluginManager::new("cloud", &dir, kernel.clone(), Arc::new(NoopWasmJsExecutor));
+    pm.replace_indexes(vec![]).unwrap();
     let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
     assert!(identity
         .bootstrap_superadmin_if_empty("root@cloud.test", "Root", "Str0ngRootPass!", "default")
@@ -515,7 +516,12 @@ async fn cloud_superadmin_plugin_rbac_and_desktop_local_ipc_regression() {
         .wait_for(install_task["id"].as_str().unwrap(), 90_000)
         .await
         .unwrap();
-    assert_eq!(format!("{:?}", done.status).to_lowercase(), "done");
+    assert_eq!(
+        format!("{:?}", done.status).to_lowercase(),
+        "done",
+        "install task failed: {:?}",
+        done.error
+    );
 
     // 4. Authenticated Cloud viewer can still read UI assembly and sandboxed static UI assets.
     let (status, _, _) = send_req(

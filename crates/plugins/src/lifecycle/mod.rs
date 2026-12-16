@@ -16,6 +16,7 @@ mod instances;
 mod permissions;
 mod staged;
 mod toggle;
+mod uninstall;
 
 /// Time out the activation callback *inside* the runtime's mount boundary.
 /// Cancelling the entire mount would skip the Fiber's effect-stack cleanup.
