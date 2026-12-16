@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "MCP Client Manager",
+    "description": "Concurrent multiplexed stdio, Streamable HTTP, and WebSocket MCP server client."
+  },
+  "ui": {}
+}

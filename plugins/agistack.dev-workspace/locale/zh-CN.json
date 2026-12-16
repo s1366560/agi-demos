@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "开发者工作区与终端",
+    "description": "多目录工作区切换、文件浏览器、Git Worktree 与交互式 PTY 终端。"
+  },
+  "ui": {}
+}

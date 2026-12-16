@@ -66,8 +66,8 @@ fn cloud_profile_yaml_excludes_dev_workspace_and_includes_mcp() {
 
     assert!(!cloud.plugins.iter().any(|p| p == DEV_WORKSPACE_PLUGIN_ID));
     assert!(!cloud.plugins.iter().any(|p| p == "agistack.plugin-tools"));
-    assert!(cloud.plugins.iter().any(|p| p == MCP_PLUGIN_ID));
-    assert!(desktop.plugins.iter().any(|p| p == DEV_WORKSPACE_PLUGIN_ID));
+    assert!(!cloud.plugins.iter().any(|p| p == MCP_PLUGIN_ID));
+    assert!(!desktop.plugins.iter().any(|p| p == DEV_WORKSPACE_PLUGIN_ID));
     assert!(!headless
         .plugins
         .iter()

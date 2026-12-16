@@ -216,6 +216,9 @@ mod tests {
         }
 
         let kernel = HostKernel::new("test");
+        kernel.events().set_emit_spawner(|f| {
+            tokio::spawn(f);
+        });
         let storage = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
         let harness = agistack_harness::HarnessRuntime::new(
             agistack_harness::HarnessConfig::default(),
@@ -258,6 +261,7 @@ mod tests {
         })
         .await;
         assert_eq!(add_res.status, 200);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
         let changes_match = kernel
             .routes()

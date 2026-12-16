@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "MCP 客户端管理器",
+    "description": "支持 stdio、Streamable HTTP 与 WebSocket 的多路复用 MCP 服务器客户端。"
+  },
+  "ui": {}
+}

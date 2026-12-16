@@ -84,7 +84,7 @@ test: test-rust test-web test-quickjs
 wasm:
 	cargo build -p agistack-observability --features in-host
 	cargo build -p agistack-core -p agistack-runtime -p agistack-plugin-abi --target wasm32-unknown-unknown
-	cargo build -p agistack-plugin-sdk -p agistack-observability -p agistack-plugin-tools -p agistack-subagent-team-plugin -p agistack-deliverables -p agistack-plan-todo -p agistack-ptc-wasm-plugin -p agistack-memory-graph-plugin -p agistack-orchestration-plugin -p agistack-skills-rules-plugin -p agistack-workflows-plugin -p agistack-bot-agent-bridge -p agistack-bot -p agistack-bot-acp -p agistack-tools-workspace --no-default-features --target wasm32-unknown-unknown
+	cargo build -p agistack-plugin-sdk -p agistack-observability -p agistack-plugin-tools -p agistack-subagent-team-plugin -p agistack-deliverables -p agistack-plan-todo -p agistack-ptc-wasm-plugin -p agistack-memory-graph-plugin -p agistack-orchestration-plugin -p agistack-skills-rules-plugin -p agistack-workflows-plugin -p agistack-bot-agent-bridge -p agistack-bot -p agistack-bot-acp -p agistack-tools-workspace -p agistack-mcp-plugin -p agistack-dev-workspace --no-default-features --target wasm32-unknown-unknown
 	node --test plugins/agistack.observability/tests/guest.mjs
 	AGISTACK_TEST_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/debug/agistack_observability.wasm" cargo test -p agistack-plugins --test wasm_module_guest -- --ignored
 

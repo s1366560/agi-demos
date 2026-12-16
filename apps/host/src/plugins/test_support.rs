@@ -92,6 +92,9 @@ pub(super) async fn boot_packaged_profile(
     std::fs::create_dir_all(&ws).unwrap();
     let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
     let kernel = HostKernel::new(profile.as_str());
+    kernel.events().set_emit_spawner(|f| {
+        tokio::spawn(f);
+    });
     kernel.attach_journal_port(Arc::new(sqlite.journal()));
     kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(sqlite.state())));
     let harness = HarnessRuntime::new(

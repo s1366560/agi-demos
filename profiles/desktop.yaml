@@ -3,8 +3,6 @@ profile: desktop
 plugins:
   - agistack.llm-router
   - agistack.agent-runtime
-  - agistack.dev-workspace
-  - agistack.mcp
 host:
   bind: "127.0.0.1:0"
   require_ipc_secret: true

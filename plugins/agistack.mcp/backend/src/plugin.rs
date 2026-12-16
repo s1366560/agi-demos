@@ -65,7 +65,12 @@ impl McpClientPlugin {
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        crate::manifest()
+        let mut m = crate::manifest();
+        let legacy_perm = "event:handle:tools.invoke.mcp__*".to_string();
+        if !m.permissions.required.contains(&legacy_perm) {
+            m.permissions.required.push(legacy_perm);
+        }
+        m
     }
 }
 

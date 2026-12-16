@@ -1,27 +1,42 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.dev-workspace"
 name = "Developer Workspace & Terminals"
 version = "0.2.0"
 description = "Multi-folder workspace switcher, file browser, Git worktrees, and live PTY terminals."
 category = "developer-tools"
+keywords = ["workspace", "terminal", "pty", "worktree", "files"]
 provides = ["capability:dev-workspace", "capability:terminals"]
 
+[compatibility]
+host_api = "^0.2.0"
+platforms = ["*"]
+
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 
 [permissions]
 required = [
   "event:handle:workspace.snapshot",
   "event:publish:workspace.switched",
   "event:publish:workspace.reload",
-  "route:register:/workspace*",
   "event:request:agent.command.authorize",
-  "route:register:/files*",
-  "route:register:/fs/*",
-  "route:register:/worktrees*",
-  "route:register:/terminals*",
+  "event:request:host.dev_workspace.op",
+  "route:register:/workspace",
+  "route:register:/workspace/switch",
+  "route:register:/workspace/folders",
+  "route:register:/workspace/recent",
+  "route:register:/workspace/reload",
+  "route:register:/files",
+  "route:register:/files/content",
+  "route:register:/fs/list",
+  "route:register:/fs/mkdir",
+  "route:register:/worktrees",
+  "route:register:/terminals",
+  "route:register:/terminals/{id}",
   "storage:kv:self",
   "ui:view",
+  "ui:client_module",
   "event:handle:workspace.changes",
   "event:handle:workspace.revert"
 ]
@@ -58,10 +73,12 @@ description = "Revert a reviewed file in the active workspace"
 
 [[events.publishes]]
 topic = "workspace.switched"
+mode = "serial"
 description = "Emitted when active workspace root or mounted folders change"
 
 [[events.publishes]]
 topic = "workspace.reload"
+mode = "serial"
 description = "Emitted to trigger reload of workspace skills/rules/workflows"
 
 [[routes]]
@@ -204,6 +221,7 @@ nav_group = "workspace"
 order = 30
 chrome = "standard"
 renderer = "client_module"
+entry = "ui/client.mjs"
 
 [ui.settings_view]
 id = "workspace-folders"
@@ -214,9 +232,13 @@ nav_group = "settings"
 order = 30
 chrome = "standard"
 renderer = "client_module"
+entry = "ui/client.mjs"
 
 [[ui.commands]]
 id = "open-terminal"
 title = "Open Terminal & Workspaces"
 keywords = ["terminal", "shell", "worktree", "workspace"]
 view_id = "agistack.dev-workspace:terminal"
+
+[assets]
+ui_dir = "ui"

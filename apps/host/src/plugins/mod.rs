@@ -11,11 +11,14 @@ pub mod bot_bridges;
 mod bot_ports;
 #[cfg(test)]
 pub mod deliverables;
+#[cfg(test)]
 pub mod dev_workspace;
 mod dev_workspace_registry;
+mod dev_workspace_seam;
 mod fs_catalog_seam;
 #[cfg(test)]
 mod llm_catalog_routes_tests;
+mod mcp_seam;
 mod memory_seam;
 #[cfg(test)]
 pub mod optional_adapters;
@@ -52,9 +55,7 @@ pub(crate) const DUPLEX_ENDPOINT_SOURCES: &[(&str, &str)] = &[bot_bridges::ACP_E
 use crate::storage_wiring::TenantMemoryResolver;
 
 use self::agent_runtime::AgentRuntimeFactory;
-use self::dev_workspace::DevWorkspaceFactory;
 use agistack_llm_router::LlmRouterFactory;
-use agistack_mcp_plugin::McpClientFactory;
 
 // ---------------------------------------------------------------------------
 // Packaged Plugin Registration (ZERO privileged handles!)
@@ -94,12 +95,13 @@ pub struct PackagedPluginsInput {
 /// `agistack.deliverables`, `agistack.plan-todo`, `agistack.ptc-wasm`,
 /// `agistack.memory-graph`, `agistack.orchestration`, `agistack.skills-rules`,
 /// `agistack.workflows`, `agistack.bot`, `agistack.bot-agent-bridge`,
-/// `agistack.bot-acp`, `agistack.tools-workspace`, `agistack.browser`,
-/// `agistack.cua`, `agistack.lsp`) are distributed and installed independently
-/// via the Plugin Market (`.agipkg`).
+/// `agistack.bot-acp`, `agistack.tools-workspace`, `agistack.mcp`,
+/// `agistack.dev-workspace`, `agistack.browser`, `agistack.cua`,
+/// `agistack.lsp`) are distributed and installed independently via the Plugin
+/// Market (`.agipkg`).
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
+    let is_cloud = input.runtime_profile == "cloud";
     let _ = (
-        &input.runtime_profile,
         &input.state_persistence,
         &input.schedule_persistence,
         &input.default_timeout_ms,
@@ -124,6 +126,8 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         input.default_allow_network,
         input.default_docker_image,
     );
+    mcp_seam::register_host_mcp_seam(manager, input.data_dir.join("mcp_servers.json"), is_cloud);
+    dev_workspace_seam::register_host_dev_workspace_seam(manager, input.workspace_root.clone());
 
     let factories: Vec<Arc<dyn PluginFactory>> = vec![
         Arc::new(LlmRouterFactory::new(
@@ -136,10 +140,6 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         Arc::new(AgentRuntimeFactory::new(
             input.harness,
             input.default_permission_preset,
-        )),
-        Arc::new(DevWorkspaceFactory::new(input.workspace_root.clone())),
-        Arc::new(McpClientFactory::new(
-            input.data_dir.join("mcp_servers.json"),
         )),
     ];
 

@@ -13,31 +13,46 @@ pub mod workspace_sync;
 pub use desktop::{DevWorkspaceFactory, DevWorkspacePlugin};
 #[cfg(feature = "in-host")]
 pub use ports::{DesktopPort, TerminalPort};
+#[cfg(feature = "in-host")]
 mod registry;
+#[cfg(feature = "in-host")]
 pub use registry::{validated_folders, WorkspaceFolderPort, WorkspaceRegistryState};
 #[cfg(feature = "in-host")]
 mod routes;
 #[cfg(feature = "in-host")]
 pub use routes::{checked_roots, WorkspaceRoutes};
+#[cfg(feature = "in-host")]
 mod version;
+#[cfg(feature = "in-host")]
 pub use agistack_dev_workspace_contracts::ReviewResponse;
+#[cfg(feature = "in-host")]
 use agistack_dev_workspace_contracts::{RevertFileRequest, WorkspaceSnapshot};
+#[cfg(feature = "in-host")]
 use version::{safe_path, version};
-#[cfg(test)]
+#[cfg(all(test, feature = "in-host"))]
 mod tests;
 
+#[cfg(all(target_arch = "wasm32", not(feature = "in-host")))]
+mod guest;
+
+#[cfg(feature = "in-host")]
 use agistack_core::ports::{CoreError, CoreResult};
+#[cfg(feature = "in-host")]
 pub use agistack_dev_workspace_contracts::WorkspaceChangeDto as WorkspaceChangeEntry;
+#[cfg(feature = "in-host")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "in-host")]
 use std::process::Command;
 
 /// Bound once to a trusted mount snapshot. No paths from a review request
 /// become mounts, and a symlink replacement invalidates the whole binding.
+#[cfg(feature = "in-host")]
 #[derive(Clone)]
 pub struct WorkspaceChangesService {
     snapshot: WorkspaceSnapshot,
 }
 
+#[cfg(feature = "in-host")]
 impl WorkspaceChangesService {
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         Self::with_roots(vec![workspace_root.into()])
@@ -280,6 +295,7 @@ impl WorkspaceChangesService {
     }
 }
 
+#[cfg(feature = "in-host")]
 fn hardened_git(ws: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.args(agistack_core::HARDENED_GIT_ARGS)
@@ -288,6 +304,7 @@ fn hardened_git(ws: &Path) -> Command {
     cmd
 }
 
+#[cfg(feature = "in-host")]
 fn read_untracked_diff(path: &Path, rel: &str) -> String {
     let Ok(text) = std::fs::read_to_string(path) else {
         return format!("--- /dev/null\n+++ b/{rel}\n(binary or unreadable file)");
@@ -301,6 +318,7 @@ fn read_untracked_diff(path: &Path, rel: &str) -> String {
     out
 }
 
+#[cfg(feature = "in-host")]
 fn count_diff_lines(diff: &str) -> (usize, usize) {
     let mut added = 0usize;
     let mut removed = 0usize;
@@ -314,6 +332,7 @@ fn count_diff_lines(diff: &str) -> (usize, usize) {
     (added, removed)
 }
 
+#[cfg(feature = "in-host")]
 fn truncate_diff(diff: &str, max_bytes: usize) -> String {
     if diff.len() <= max_bytes {
         return diff.to_string();

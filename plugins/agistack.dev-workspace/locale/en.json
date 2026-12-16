@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Developer Workspace & Terminals",
+    "description": "Multi-folder workspace switcher, file browser, Git worktrees, and live PTY terminals."
+  },
+  "ui": {}
+}

@@ -27,6 +27,13 @@ async fn default_and_pinned_workspace_grants_survive_profile_upgrades() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let fresh = boot_packaged_profile(HostProfile::Desktop, &root).await;
+    fresh.register_native_plugin(std::sync::Arc::new(
+        super::super::dev_workspace::DevWorkspaceFactory::new(root.join("workspace")),
+    ));
+    fresh
+        .toggle_plugin(DEV_WORKSPACE_PLUGIN_ID, true, false)
+        .await
+        .unwrap();
     let mut old = BTreeMap::new();
     let (rows, _) = fresh.list_plugins_versioned().await.unwrap();
     for id in affected {
@@ -71,6 +78,13 @@ async fn default_and_pinned_workspace_grants_survive_profile_upgrades() {
         .unwrap();
 
         let upgraded = boot_packaged_profile(HostProfile::Desktop, &dir).await;
+        upgraded.register_native_plugin(std::sync::Arc::new(
+            super::super::dev_workspace::DevWorkspaceFactory::new(dir.join("workspace")),
+        ));
+        upgraded
+            .toggle_plugin(DEV_WORKSPACE_PLUGIN_ID, true, false)
+            .await
+            .unwrap();
         let (rows, revision) = upgraded.list_plugins_versioned().await.unwrap();
         for id in affected {
             let row = rows.iter().find(|r| r.id == id).unwrap();

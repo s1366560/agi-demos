@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 agistack-llm-router = { path = "../../plugins/agistack.llm-router/backend", features = ["in-host"] }
 agistack-agent-runtime = { path = "../../plugins/agistack.agent-runtime/backend", features = ["in-host"] }
-agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"] }
+agistack-mcp = { path = "../../crates/mcp" }
 agistack-memory-graph-contracts = { path = "../../plugins/agistack.memory-graph/contracts" }
 agistack-workspace-policy = { path = "../../crates/workspace-policy" }
 agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/contracts" }
@@ -69,6 +69,7 @@ agistack-bot-protocol = { path = "../../crates/bot-protocol" }
 agistack-bot-contracts = { path = "../../plugins/agistack.bot/contracts", features = ["in-host"] }
 agistack-browser-plugin = { path = "../../plugins/agistack.browser/backend", features = ["in-host"] }
 agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", features = ["in-host"] }
+agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"] }
 agistack-memory-graph-plugin = { path = "../../plugins/agistack.memory-graph/backend", features = ["in-host"] }
 agistack-observability = { path = "../../plugins/agistack.observability/backend", features = ["in-host"] }
 agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", features = ["in-host"] }
@@ -77,7 +78,6 @@ agistack-ptc-wasm-plugin = { path = "../../plugins/agistack.ptc-wasm/backend", f
 agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", features = ["in-host"] }
 agistack-subagent-team-plugin = { path = "../../plugins/agistack.subagent-team/backend", features = ["in-host"] }
 agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", features = ["in-host"] }
-agistack-mcp = { path = "../../crates/mcp" }
 agistack-bot-bridge = { path = "../../crates/bot-bridge" }
 agistack-llm-router-contracts = { path = "../../plugins/agistack.llm-router/contracts", features = ["in-host"] }
 agistack-tools-workspace = { path = "../../plugins/agistack.tools-workspace/backend", features = ["test-support"] }

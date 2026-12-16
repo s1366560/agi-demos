@@ -26,13 +26,12 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
         let manager = boot_packaged_profile(profile, &root).await;
         let kernel = manager.kernel();
         let events = kernel.events();
-        let assembly = manager.ui_assembly().await;
         observations[profile.as_str()] = json!({
             "ptc_seam":events.has_handler("host.ptc.eval"),
             "fs_catalog_seam":events.has_handler("host.fs.catalog"),
             "sandbox_seam":events.has_handler("host.sandbox.tool_exec"),
-            "workspace":events.has_handler("workspace.snapshot"),
-            "mcp_view":assembly.views.iter().any(|v| v.full_view_id == "agistack.mcp:mcp"),
+            "mcp_seam":events.has_handler("host.mcp.op"),
+            "dev_workspace_seam":events.has_handler("host.dev_workspace.op"),
         });
         // ACP shares the headless YAML, but not its persisted override.
         if profile == HostProfile::Headless {
@@ -47,10 +46,10 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
     assert_eq!(
         observations,
         json!({
-            "cloud":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"workspace":false,"mcp_view":true},
-            "desktop":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"workspace":true,"mcp_view":true},
-            "headless":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"workspace":false,"mcp_view":false},
-            "acp":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"workspace":false,"mcp_view":false},
+            "cloud":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true},
+            "desktop":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true},
+            "headless":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true},
+            "acp":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true},
         })
     );
     let reopened = boot_packaged_profile(HostProfile::Headless, &root).await;
@@ -69,6 +68,13 @@ async fn snapshot_desktop_switch_survives_restart_and_rejects_stale_write() {
     std::fs::create_dir(&next).unwrap();
     let switched = {
         let manager = boot_packaged_profile(HostProfile::Desktop, &root).await;
+        manager.register_native_plugin(std::sync::Arc::new(
+            super::dev_workspace::DevWorkspaceFactory::new(root.join("workspace")),
+        ));
+        manager
+            .toggle_plugin(DEV_WORKSPACE_PLUGIN_ID, true, false)
+            .await
+            .unwrap();
         let kernel = manager.kernel();
         let (status, prior) =
             call_plugin_json(kernel, DEV_WORKSPACE_PLUGIN_ID, "GET", "/workspace", None).await;
@@ -90,6 +96,13 @@ async fn snapshot_desktop_switch_survives_restart_and_rejects_stale_write() {
     };
 
     let reopened = boot_packaged_profile(HostProfile::Desktop, &root).await;
+    reopened.register_native_plugin(std::sync::Arc::new(
+        super::dev_workspace::DevWorkspaceFactory::new(root.join("workspace")),
+    ));
+    reopened
+        .toggle_plugin(DEV_WORKSPACE_PLUGIN_ID, true, false)
+        .await
+        .unwrap();
     let kernel = reopened.kernel();
     let (stale, _) = call_plugin_json(
         kernel,

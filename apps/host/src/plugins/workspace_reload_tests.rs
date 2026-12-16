@@ -29,6 +29,9 @@ async fn scope_regression_reload_honors_removed_mount() {
     let b = a.join("extra");
     std::fs::create_dir(&b).unwrap();
     let k = HostKernel::new("desktop");
+    k.events().set_emit_spawner(|f| {
+        tokio::spawn(f);
+    });
     let factory = legacy_workspace(&k, &a, &b).await;
     k.mount_plugin(factory.build(), None, None).await.unwrap();
     let (status, prior) = call_plugin_json(
@@ -143,6 +146,9 @@ async fn workspace_snapshot_reconciles_both_boot_orders_and_provider_loss() {
         std::fs::create_dir(&a).unwrap();
         std::fs::create_dir(&b).unwrap();
         let k = HostKernel::new("desktop");
+        k.events().set_emit_spawner(|f| {
+            tokio::spawn(f);
+        });
         let workspace = legacy_workspace(&k, &a, &b).await;
         let tools = || {
             Arc::new(WorkspaceToolsPlugin::from_config(
@@ -191,6 +197,7 @@ async fn workspace_snapshot_reconciles_both_boot_orders_and_provider_loss() {
                 json!({"roots":[a,b],"revision":1}),
             ))
             .await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(grants.workspace_roots(), vec![b.clone()]);
         // If a mount disappears between notification and snapshot, the
         // invalidation payload cannot grant it. Recover only by asking the
@@ -205,6 +212,7 @@ async fn workspace_snapshot_reconciles_both_boot_orders_and_provider_loss() {
                 json!({"roots":[a],"revision":updated["revision"].as_u64().unwrap()+1}),
             ))
             .await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(grants.workspace_roots().is_empty());
         std::fs::rename(&hidden, &b).unwrap();
         k.events()
@@ -215,6 +223,7 @@ async fn workspace_snapshot_reconciles_both_boot_orders_and_provider_loss() {
                 json!({"roots":[a],"revision":updated["revision"]}),
             ))
             .await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(grants.workspace_roots().is_empty());
         let (status, _) = call_plugin_json(
             &k,
@@ -225,6 +234,7 @@ async fn workspace_snapshot_reconciles_both_boot_orders_and_provider_loss() {
         )
         .await;
         assert_eq!(status, 200);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(grants.workspace_roots(), vec![b.clone()]);
         k.unload_plugin(TOOLS_PLUGIN_ID, false).await.unwrap();
         let fresh = tools();
