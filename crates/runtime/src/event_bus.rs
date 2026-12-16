@@ -153,21 +153,13 @@ impl EventEnvelope {
                 } else {
                     self.caller_role.clone()
                 };
-            let auth_method = if self.caller_auth_method == "session_tool"
-                && self.source_plugin == "agistack.agent-runtime"
-                && self.user_id.starts_with("session:")
-            {
-                "session_tool".to_string()
-            } else {
-                "event_bus".to_string()
-            };
             PrincipalContext {
                 tenant_id: self.tenant_id.clone(),
                 user_id: self.user_id.clone(),
                 email: String::new(),
                 role: safe_role,
                 permissions,
-                auth_method,
+                auth_method: "event_bus".to_string(),
             }
         }
     }

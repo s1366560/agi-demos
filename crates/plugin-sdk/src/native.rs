@@ -229,11 +229,20 @@ impl<P: AgiStackPlugin + Send + Sync> GuestCallbacks for NativeMount<P> {
 
     async fn event(&self, _: GuestEventKind, env: EventEnvelope) -> RuntimeResult<Value> {
         let topic = env.topic.clone();
+        let pid = self.scoped.plugin_id().to_owned();
+        let mut principal = env.to_principal();
+        if pid == "agistack.plugin-tools"
+            && !env.caller_superadmin
+            && env.source_plugin == "agistack.agent-runtime"
+            && env.caller_auth_method == "session_tool"
+            && env.user_id.starts_with("session:")
+        {
+            principal.auth_method = "session_tool".to_string();
+        }
         let api = GuestHostApi {
             scoped: self.scoped.clone(),
-            principal: Some(env.to_principal()),
+            principal: Some(principal),
         };
-        let pid = self.scoped.plugin_id().to_owned();
         self.plugin
             .handle_event(env.into(), &api)
             .await

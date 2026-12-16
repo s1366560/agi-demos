@@ -246,7 +246,16 @@ impl GuestCallbacks for Mount {
         _: GuestEventKind,
         env: agistack_runtime::EventEnvelope,
     ) -> RuntimeResult<Value> {
-        self.invoke(env.to_principal(), 3, &abi::EventEnvelope::from(env))
+        let mut principal = env.to_principal();
+        if self.host.plugin_id() == "agistack.plugin-tools"
+            && !env.caller_superadmin
+            && env.source_plugin == "agistack.agent-runtime"
+            && env.caller_auth_method == "session_tool"
+            && env.user_id.starts_with("session:")
+        {
+            principal.auth_method = "session_tool".to_string();
+        }
+        self.invoke(principal, 3, &abi::EventEnvelope::from(env))
             .await
             .map_err(|_| RuntimeError::Other("wasm guest event failed".into()))
     }
