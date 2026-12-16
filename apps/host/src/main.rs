@@ -61,10 +61,6 @@ use crate::wiring::{
     build_local_embedder, load_runtime_profile, SqliteAttachmentAdapter, SqliteAuditAdapter,
     SqliteScheduleAdapter, SqliteStateAdapter,
 };
-use agistack_llm_router::{
-    bootstrap::{select_initial_model, InitialModelSelection},
-    llm_allow_loopback_for_profile,
-};
 
 const BUILTIN_PRESETS_YAML: &str = include_str!("../../../profiles/presets/builtins.yaml");
 
@@ -221,21 +217,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None,
     ));
     let boot_catalog = models_registry.snapshot();
-    let llm_allow_loopback = llm_allow_loopback_for_profile(cli.profile.as_str());
-    let InitialModelSelection {
-        provider: provider_name,
-        model: model_name,
-        base_url: initial_base_url,
-        port: model_port,
-        enable_llm_intel,
-    } = select_initial_model(
-        legacy.get("llm"),
-        &crate::adapters::BootProviderKeys(vault.as_deref()),
-        Some(Arc::clone(&image_resolver)),
-        &boot_catalog,
-        llm_allow_loopback,
-    )
-    .await;
+    let llm_allow_loopback = !cli.profile.as_str().eq_ignore_ascii_case("cloud");
+    let _ = &vault;
+    let llm_legacy = legacy.get("llm");
+    let provider_name = llm_legacy
+        .and_then(|v| v.get("provider"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("local")
+        .to_string();
+    let model_name = llm_legacy
+        .and_then(|v| v.get("model"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("echo")
+        .to_string();
+    let initial_base_url = llm_legacy
+        .and_then(|v| v.get("base_url"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let model_port: Arc<dyn agistack_core::agent::loop_driver::SurfaceModelPort> =
+        Arc::new(agistack_llm::echo::LocalEchoModel);
+    let enable_llm_intel = false;
 
     let initial_perm_preset = legacy
         .get("permissions")

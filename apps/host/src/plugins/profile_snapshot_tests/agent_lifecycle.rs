@@ -1,5 +1,5 @@
 //! Check that the ACP and startup paths obey real package lifecycle decisions.
-use super::{boot_packaged_profile, HostProfile};
+use super::{boot_packaged_profile_with_agent, HostProfile};
 use agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID;
 use agistack_core::agent::session::{ContentBlock, InboxTarget, MessageSource, QueuedInput};
 use agistack_harness::{acp_bus::run_acp_io_via_kernel, DurableInboxEntry, DurableInboxPort};
@@ -11,7 +11,7 @@ use tokio::io::AsyncReadExt;
 async fn pending_steers_wait_for_the_first_agent_activation() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let initial = boot_packaged_profile(HostProfile::Headless, &root).await;
+    let initial = boot_packaged_profile_with_agent(HostProfile::Headless, &root).await;
     initial
         .toggle_plugin(AGENT_RUNTIME_PLUGIN_ID, false, true)
         .await
@@ -40,7 +40,7 @@ async fn pending_steers_wait_for_the_first_agent_activation() {
     };
     inbox.put(&pending("before-boot")).await.unwrap();
 
-    let manager = boot_packaged_profile(HostProfile::Headless, &root).await;
+    let manager = boot_packaged_profile_with_agent(HostProfile::Headless, &root).await;
     assert!(!manager
         .kernel()
         .context()
@@ -72,7 +72,7 @@ async fn pending_steers_wait_for_the_first_agent_activation() {
 async fn acp_cannot_claim_plan_mode_while_its_provider_is_disabled() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let manager = boot_packaged_profile(HostProfile::Acp, &root).await;
+    let manager = boot_packaged_profile_with_agent(HostProfile::Acp, &root).await;
     let requests = [
         json!({"id":0,"method":"initialize"}),
         json!({"id":1,"method":"session/new","params":{"sessionId":"plain"}}),

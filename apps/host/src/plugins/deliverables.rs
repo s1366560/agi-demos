@@ -114,7 +114,7 @@ mod tests {
     use super::DELIVERABLES_PLUGIN_ID;
     use crate::cli::HostProfile;
     use crate::plugins::{
-        cloud_hardening_tests::call_plugin_json, test_support::boot_packaged_profile,
+        cloud_hardening_tests::call_plugin_json, test_support::boot_packaged_profile_with_agent,
     };
     use serde_json::json;
     use std::{fs, process::Command};
@@ -122,7 +122,7 @@ mod tests {
     #[tokio::test]
     async fn cloud_fixed_review_rejects_unmounted_folders_and_stale_content() {
         let dir = tempfile::tempdir().unwrap();
-        let pm = boot_packaged_profile(HostProfile::Cloud, dir.path()).await;
+        let pm = boot_packaged_profile_with_agent(HostProfile::Cloud, dir.path()).await;
         let root = dir.path().join("workspace");
         pm.register_native_plugin(std::sync::Arc::new(super::DeliverablesFactory::new(
             root.clone(),

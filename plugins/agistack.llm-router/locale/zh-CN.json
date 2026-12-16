@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "模型提供商与 Models.dev 目录",
+    "description": "仅需 API Key 即可配置任意 models.dev 提供商，支持 Ollama、自定义网关与 Agent-First AutoBroker。"
+  },
+  "ui": {}
+}

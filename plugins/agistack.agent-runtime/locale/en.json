@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Agent Loop & Sessions",
+    "description": "Event-sourced SessionLog, AgentLoopDriver, CompactionSeam, HITL approvals, and attachments."
+  },
+  "ui": {}
+}

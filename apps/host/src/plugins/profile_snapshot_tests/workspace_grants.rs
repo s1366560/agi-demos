@@ -1,6 +1,8 @@
 //! Legacy grant rows can be pinned even when the UI originally showed only
 //! default permissions. Missing grants never imply permission to subscribe.
-use super::{boot_packaged_profile, call_plugin_json, HostProfile, DEV_WORKSPACE_PLUGIN_ID};
+use super::{
+    boot_packaged_profile_with_agent, call_plugin_json, HostProfile, DEV_WORKSPACE_PLUGIN_ID,
+};
 use agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID;
 use agistack_plugins::PluginManager;
 use serde_json::{json, Value};
@@ -26,7 +28,7 @@ async fn default_and_pinned_workspace_grants_survive_profile_upgrades() {
     let affected = [AGENT_RUNTIME_PLUGIN_ID];
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let fresh = boot_packaged_profile(HostProfile::Desktop, &root).await;
+    let fresh = boot_packaged_profile_with_agent(HostProfile::Desktop, &root).await;
     fresh.register_native_plugin(std::sync::Arc::new(
         super::super::dev_workspace::DevWorkspaceFactory::new(root.join("workspace")),
     ));
@@ -77,7 +79,7 @@ async fn default_and_pinned_workspace_grants_survive_profile_upgrades() {
         )
         .unwrap();
 
-        let upgraded = boot_packaged_profile(HostProfile::Desktop, &dir).await;
+        let upgraded = boot_packaged_profile_with_agent(HostProfile::Desktop, &dir).await;
         upgraded.register_native_plugin(std::sync::Arc::new(
             super::super::dev_workspace::DevWorkspaceFactory::new(dir.join("workspace")),
         ));

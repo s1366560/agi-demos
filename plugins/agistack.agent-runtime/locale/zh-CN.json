@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "智能体循环与会话",
+    "description": "事件溯源 SessionLog、AgentLoopDriver、上下文压缩、人机协同审批与附件管理。"
+  },
+  "ui": {}
+}

@@ -11,13 +11,10 @@ name = "agistack-host"
 path = "src/main.rs"
 
 [dependencies]
-agistack-llm-router = { path = "../../plugins/agistack.llm-router/backend", features = ["in-host"] }
-agistack-agent-runtime = { path = "../../plugins/agistack.agent-runtime/backend", features = ["in-host"] }
 agistack-mcp = { path = "../../crates/mcp" }
 agistack-memory-graph-contracts = { path = "../../plugins/agistack.memory-graph/contracts" }
 agistack-workspace-policy = { path = "../../crates/workspace-policy" }
 agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/contracts" }
-agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend", features = ["in-host"] }
 agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts", features = ["in-host"] }
 agistack-agent-runtime-contracts = { path = "../../plugins/agistack.agent-runtime/contracts", features = ["in-host"] }
 sha2.workspace = true
@@ -62,6 +59,7 @@ uuid.workspace = true
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+agistack-agent-runtime = { path = "../../plugins/agistack.agent-runtime/backend", features = ["in-host"] }
 agistack-bot = { path = "../../plugins/agistack.bot/backend", features = ["in-host"] }
 agistack-bot-acp = { path = "../../plugins/agistack.bot-acp/backend", features = ["in-host"] }
 agistack-bot-agent-bridge = { path = "../../plugins/agistack.bot-agent-bridge/backend", features = ["in-host"] }
@@ -69,6 +67,8 @@ agistack-bot-protocol = { path = "../../crates/bot-protocol" }
 agistack-bot-contracts = { path = "../../plugins/agistack.bot/contracts", features = ["in-host"] }
 agistack-browser-plugin = { path = "../../plugins/agistack.browser/backend", features = ["in-host"] }
 agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", features = ["in-host"] }
+agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend", features = ["in-host"] }
+agistack-llm-router = { path = "../../plugins/agistack.llm-router/backend", features = ["in-host"] }
 agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"] }
 agistack-memory-graph-plugin = { path = "../../plugins/agistack.memory-graph/backend", features = ["in-host"] }
 agistack-observability = { path = "../../plugins/agistack.observability/backend", features = ["in-host"] }

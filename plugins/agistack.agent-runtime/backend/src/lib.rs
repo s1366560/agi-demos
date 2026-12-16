@@ -13,6 +13,9 @@ pub use plugin::{
     AgentRuntimePlugin, RECENT_WIRE_SESSIONS_CAP,
 };
 
+#[cfg(all(target_arch = "wasm32", not(feature = "in-host")))]
+mod guest;
+
 #[test]
 fn manifest_is_readable_before_host_assembly() {
     let manifest = manifest();

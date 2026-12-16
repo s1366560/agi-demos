@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::cloud_hardening_tests::call_plugin_json;
 use super::dev_workspace::DEV_WORKSPACE_PLUGIN_ID;
-use super::test_support::boot_packaged_profile;
+use super::test_support::{boot_packaged_profile, boot_packaged_profile_with_agent};
 use crate::cli::HostProfile;
 
 #[tokio::test]
@@ -32,32 +32,20 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
             "sandbox_seam":events.has_handler("host.sandbox.tool_exec"),
             "mcp_seam":events.has_handler("host.mcp.op"),
             "dev_workspace_seam":events.has_handler("host.dev_workspace.op"),
+            "llm_seam":events.has_handler("host.llm.op"),
+            "agent_seam":events.has_handler("host.agent.op"),
         });
-        // ACP shares the headless YAML, but not its persisted override.
-        if profile == HostProfile::Headless {
-            manager
-                .toggle_plugin("agistack.agent-runtime", false, false)
-                .await
-                .unwrap();
-            assert!(!events.has_handler("agent.command.authorize"));
-        }
         kernel.dispose().await;
     }
     assert_eq!(
         observations,
         json!({
-            "cloud":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true},
-            "desktop":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true},
-            "headless":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true},
-            "acp":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true},
+            "cloud":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true,"llm_seam":true,"agent_seam":true},
+            "desktop":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true,"llm_seam":true,"agent_seam":true},
+            "headless":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true,"llm_seam":true,"agent_seam":true},
+            "acp":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true,"llm_seam":true,"agent_seam":true},
         })
     );
-    let reopened = boot_packaged_profile(HostProfile::Headless, &root).await;
-    assert!(!reopened
-        .kernel()
-        .events()
-        .has_handler("agent.command.authorize"));
-    reopened.kernel().dispose().await;
 }
 
 #[tokio::test]
@@ -167,7 +155,7 @@ async fn snapshot_cloud_delegation_replays_only_for_the_originating_tenant() {
         ..alice.clone()
     };
     let answer = {
-        let manager = boot_packaged_profile(HostProfile::Cloud, &root).await;
+        let manager = boot_packaged_profile_with_agent(HostProfile::Cloud, &root).await;
         manager.register_native_plugin(std::sync::Arc::new(agistack_bot_agent_bridge::AgentBridge));
         manager
             .toggle_plugin("agistack.bot-agent-bridge", true, false)
@@ -205,7 +193,7 @@ async fn snapshot_cloud_delegation_replays_only_for_the_originating_tenant() {
         kernel.dispose().await;
         answer
     };
-    let reopened = boot_packaged_profile(HostProfile::Cloud, &root).await;
+    let reopened = boot_packaged_profile_with_agent(HostProfile::Cloud, &root).await;
     reopened.register_native_plugin(std::sync::Arc::new(agistack_bot_agent_bridge::AgentBridge));
     reopened
         .toggle_plugin("agistack.bot-agent-bridge", true, false)

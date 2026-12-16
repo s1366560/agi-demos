@@ -1,19 +1,21 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.agent-runtime"
 name = "Agent Loop & Sessions"
 version = "0.2.0"
 description = "Event-sourced SessionLog, AgentLoopDriver, CompactionSeam, HITL approvals, and attachments."
 category = "runtime"
-keywords = []
+keywords = ["agent", "sessions", "chat", "loop", "approvals"]
 listed_by_default = true
 provides = ["capability:agent-runtime"]
 projections = []
 
 [compatibility]
+host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []
 mcp_servers = []
@@ -38,19 +40,55 @@ required = [
     "event:publish:wire.stream_frame",
     "event:publish:wire.projection",
     "event:publish:agent.session.deleted",
-    "event:handle:agent.*",
+    "event:handle:agent.command.plugin_event",
+    "event:handle:agent.command.targets",
+    "event:handle:agent.command.open_private",
+    "event:handle:agent.command.steer_private",
+    "event:handle:agent.command.authorize",
+    "event:handle:agent.command.snapshot",
+    "event:handle:agent.command.send_message",
+    "event:handle:agent.command.steer",
+    "event:handle:agent.command.cancel",
+    "event:handle:agent.command.resolve_approval",
+    "event:handle:agent.command.approvals.list",
+    "event:handle:agent.subagent.spawn",
+    "event:handle:agent.subagent.list",
+    "event:handle:agent.subagent.wait",
+    "event:handle:agent.subagent.cancel",
+    "event:handle:agent.audit.record",
+    "event:handle:agent.audit.list",
+    "event:handle:agent.telemetry.summary",
+    "event:handle:agent.session.events",
+    "event:handle:agent.session.distill",
     "event:subscribe:llm.model.rebound",
     "event:subscribe:sandbox.config.updated",
     "event:subscribe:workspace.switched",
     "event:subscribe:workspace.reload",
+    "event:request:host.agent.op",
     "llm:use",
+    "route:register:/operations/{id}",
+    "route:register:/operations/{id}/review",
     "route:register:/presets",
     "route:register:/permissions",
-    "route:register:/sessions*",
-    "route:register:/operations/*",
+    "route:register:/sessions",
+    "route:register:/sessions/search",
+    "route:register:/sessions/{id}",
+    "route:register:/sessions/{id}/title",
+    "route:register:/sessions/{id}/meta",
+    "route:register:/sessions/{id}/events",
+    "route:register:/sessions/{id}/lineage",
+    "route:register:/sessions/{id}/export",
+    "route:register:/sessions/{id}/messages",
+    "route:register:/sessions/{id}/steer",
+    "route:register:/sessions/{id}/cancel",
+    "route:register:/sessions/{id}/fork",
+    "route:register:/sessions/{id}/approvals",
+    "route:register:/sessions/{id}/approvals/{call_id}",
+    "route:register:/sessions/{id}/attachments",
+    "route:register:/attachments/{id}",
     "storage:journal:self",
-    "route:register:/attachments/*",
     "ui:view",
+    "ui:client_module",
     "event:request:workspace.snapshot",
     "event:subscribe:host.plugin.activated",
     "event:subscribe:host.plugin.deactivated",
@@ -88,21 +126,25 @@ intercepts = []
 
 [[events.publishes]]
 client_visible = false
+mode = "serial"
 topic = "wire.session_event"
 description = "Canonical session_event wire frame"
 
 [[events.publishes]]
 client_visible = false
+mode = "serial"
 topic = "wire.stream_frame"
 description = "Canonical stream_frame wire frame"
 
 [[events.publishes]]
 client_visible = false
+mode = "serial"
 topic = "wire.projection"
 description = "Canonical projection wire frame"
 
 [[events.publishes]]
 client_visible = false
+mode = "serial"
 topic = "agent.session.deleted"
 description = "Emitted when a session is permanently deleted"
 
@@ -441,6 +483,7 @@ nav_group = "workspace"
 order = 10
 chrome = "fullscreen"
 renderer = "client_module"
+entry = "ui/client.mjs"
 
 [[ui.commands]]
 id = "open-chat"
@@ -460,5 +503,7 @@ icon = "shield"
 nav_group = "settings"
 order = 10
 renderer = "client_module"
+entry = "ui/client.mjs"
 
 [assets]
+ui_dir = "ui"

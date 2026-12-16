@@ -5,6 +5,8 @@ mod sqlite;
 mod vault;
 
 pub use sqlite::{load_legacy_settings_map, SqliteScopedStorageAdapter};
-pub use vault::{BootProviderKeys, VaultScopedSecretAdapter};
+#[cfg(test)]
+pub use vault::BootProviderKeys;
+pub use vault::VaultScopedSecretAdapter;
 
 pub use sandbox_adapter::{HostSandboxConfig, HostScopedSandboxAdapter};

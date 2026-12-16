@@ -1,9 +1,22 @@
 use agistack_llm::ModelsDevCatalog;
-use agistack_llm_router::{
-    llm_secrets::{provider_secret_key, LLM_SECRET_TENANT},
-    LLM_PLUGIN_ID,
-};
 use agistack_vault_auth::ApplicationCredentialVault;
+
+const LLM_PLUGIN_ID: &str = "agistack.llm-router";
+const LLM_SECRET_TENANT: &str = "default";
+
+fn provider_secret_key(canonical: &str) -> String {
+    let sanitized: String = canonical
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("provider.{sanitized}.api_key")
+}
 
 /// Idempotent, crash-safe Host boot migration moving legacy unscoped `provider:<id>:api_key`
 /// records into `agistack.llm-router`'s isolated `(default, agistack.llm-router, provider.<sanitized_canonical>.api_key)`

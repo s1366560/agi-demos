@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "LLM Providers & Models.dev Catalog",
+    "description": "Configure any models.dev provider with just an API key, plus Ollama, custom gateways, and Agent-First AutoBroker."
+  },
+  "ui": {}
+}

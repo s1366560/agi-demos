@@ -1,20 +1,22 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.llm-router"
 name = "LLM Providers & Models.dev Catalog"
 version = "0.2.0"
 description = "Configure any models.dev provider with just an API key, plus Ollama, custom gateways, and Agent-First AutoBroker."
 category = "models"
-keywords = []
+keywords = ["llm", "models", "providers", "openai", "anthropic", "gemini"]
 listed_by_default = true
 dependencies = []
 provides = ["capability:llm"]
 projections = []
 
 [compatibility]
+host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []
 mcp_servers = []
@@ -24,6 +26,7 @@ mcp_servers = []
 [permissions]
 required = [
     "event:publish:llm.model.rebound",
+    "event:request:host.llm.op",
     "llm:bind",
     "llm:use",
     "route:register:/status",
@@ -40,6 +43,8 @@ required = [
     "route:register:/network-policy/check",
     "event:handle:llm.bot.generate",
     "event:handle:llm.bot.models",
+    "ui:view",
+    "ui:client_module",
 ]
 optional = []
 
@@ -80,6 +85,7 @@ intercepts = []
 
 [[events.publishes]]
 client_visible = false
+mode = "serial"
 topic = "llm.model.rebound"
 description = "Published whenever active LLM provider/model is hot-reloaded"
 
@@ -261,5 +267,7 @@ nav_group = "settings"
 order = 10
 chrome = "standard"
 renderer = "client_module"
+entry = "ui/client.mjs"
 
 [assets]
+ui_dir = "ui"

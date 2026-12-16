@@ -124,7 +124,9 @@ pub(crate) fn register_host_fs_catalog_seam(
     manager: &Arc<PluginManager>,
     default_workspace_root: PathBuf,
 ) {
-    let default_root = super::dev_workspace_registry::canonicalize_or_keep(&default_workspace_root);
+    let default_root = default_workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| default_workspace_root.clone());
     let effects = manager.kernel().context().effects();
 
     let _ = manager.kernel().events().handle(

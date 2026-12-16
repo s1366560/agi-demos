@@ -22,7 +22,9 @@ pub(crate) fn register_host_sandbox_seam(
     default_allow_network: bool,
     default_docker_image: String,
 ) {
-    let canonical_root = super::dev_workspace_registry::canonicalize_or_keep(&workspace_root);
+    let canonical_root = workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| workspace_root.clone());
     let host = BuiltinToolsHost::new(&canonical_root, "default");
     host.set_sandbox_mode(default_sandbox_mode);
     host.set_allow_network(default_allow_network);

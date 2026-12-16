@@ -56,8 +56,10 @@ impl ScopedSecretPort for VaultScopedSecretAdapter {
 
 /// Boot-only provider reader, restricted to the legacy router namespace.
 /// The runtime obtains its own revocable ScopedHostApi during activation.
+#[cfg(test)]
 pub struct BootProviderKeys<'a>(pub Option<&'a ApplicationCredentialVault>);
 
+#[cfg(test)]
 #[async_trait]
 impl agistack_llm_router::llm_secrets::ProviderKeys for BootProviderKeys<'_> {
     async fn provider_key(&self, key: &str) -> Option<String> {

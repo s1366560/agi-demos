@@ -5,7 +5,9 @@
 //! shipping -- NONE have `protected: true`, NONE bypass `ScopedHostApi`, and ANY
 //! can be disabled, unloaded, or replaced by a third-party plugin.
 
+#[cfg(test)]
 pub mod agent_runtime;
+mod agent_seam;
 pub mod bot_bridges;
 #[cfg(test)]
 mod bot_ports;
@@ -13,11 +15,13 @@ mod bot_ports;
 pub mod deliverables;
 #[cfg(test)]
 pub mod dev_workspace;
+#[cfg(test)]
 mod dev_workspace_registry;
 mod dev_workspace_seam;
 mod fs_catalog_seam;
 #[cfg(test)]
 mod llm_catalog_routes_tests;
+mod llm_seam;
 mod mcp_seam;
 mod memory_seam;
 #[cfg(test)]
@@ -33,6 +37,7 @@ mod sandbox_seam;
 pub mod skills_workflows;
 #[cfg(test)]
 pub mod workflows;
+#[cfg(test)]
 mod workspace_sync;
 #[cfg(test)]
 mod workspace_tools_tests;
@@ -47,18 +52,14 @@ use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
 use agistack_orchestration_contracts::SchedulePersistencePort;
 use agistack_plugins::PluginManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
-use agistack_runtime::PluginFactory;
 use agistack_sandbox_docker::DockerHardeningPolicy;
 
 pub use self::provider_migration::migrate_legacy_provider_keys_to_plugin_secrets;
 pub(crate) const DUPLEX_ENDPOINT_SOURCES: &[(&str, &str)] = &[bot_bridges::ACP_ENDPOINT_SOURCE];
 use crate::storage_wiring::TenantMemoryResolver;
 
-use self::agent_runtime::AgentRuntimeFactory;
-use agistack_llm_router::LlmRouterFactory;
-
 // ---------------------------------------------------------------------------
-// Packaged Plugin Registration (ZERO privileged handles!)
+// Host Capability Seams (ZERO statically packaged plugins!)
 // ---------------------------------------------------------------------------
 
 pub struct PackagedPluginsInput {
@@ -89,21 +90,18 @@ pub struct PackagedPluginsInput {
     pub docker_hardening: DockerHardeningPolicy,
 }
 
-/// Register remaining packaged zero-privilege `native_module` plugin factories
-/// into `PluginManager`. Portable `wasm_module` and `mcp` plugins
-/// (`agistack.observability`, `agistack.plugin-tools`, `agistack.subagent-team`,
-/// `agistack.deliverables`, `agistack.plan-todo`, `agistack.ptc-wasm`,
-/// `agistack.memory-graph`, `agistack.orchestration`, `agistack.skills-rules`,
-/// `agistack.workflows`, `agistack.bot`, `agistack.bot-agent-bridge`,
-/// `agistack.bot-acp`, `agistack.tools-workspace`, `agistack.mcp`,
-/// `agistack.dev-workspace`, `agistack.browser`, `agistack.cua`,
-/// `agistack.lsp`) are distributed and installed independently via the Plugin
-/// Market (`.agipkg`).
+/// Register thin Host capability seams on `PluginManager`'s `HostEventBus`.
+///
+/// All 21 first-party `agistack.*` plugins are independently packaged, signed,
+/// and distributed via the Plugin Market (`.agipkg` — `wasm_module` or `mcp`
+/// bundles), leaving zero statically packaged plugins in `agistack-host`.
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
     let is_cloud = input.runtime_profile == "cloud";
     let _ = (
+        &input.image_resolver,
         &input.state_persistence,
         &input.schedule_persistence,
+        &input.default_permission_preset,
         &input.default_timeout_ms,
         &input.enforce_docker_sandbox,
         &input.docker_hardening,
@@ -127,23 +125,17 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         input.default_docker_image,
     );
     mcp_seam::register_host_mcp_seam(manager, input.data_dir.join("mcp_servers.json"), is_cloud);
-    dev_workspace_seam::register_host_dev_workspace_seam(manager, input.workspace_root.clone());
+    dev_workspace_seam::register_host_dev_workspace_seam(manager, input.workspace_root);
+    llm_seam::register_host_llm_seam(
+        manager,
+        input.models_registry,
+        input.default_provider,
+        input.default_model,
+        input.default_base_url,
+    );
+    agent_seam::register_host_agent_seam(manager, input.harness);
 
-    let factories: Vec<Arc<dyn PluginFactory>> = vec![
-        Arc::new(LlmRouterFactory::new(
-            input.models_registry,
-            input.image_resolver,
-            input.default_provider,
-            input.default_model,
-            input.default_base_url,
-        )),
-        Arc::new(AgentRuntimeFactory::new(
-            input.harness,
-            input.default_permission_preset,
-        )),
-    ];
-
-    for factory in factories.into_iter().chain(bot_bridges::factories()) {
+    for factory in bot_bridges::factories() {
         manager.register_native_plugin(factory);
     }
 }

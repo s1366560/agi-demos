@@ -74,6 +74,23 @@ pub(super) async fn boot_packaged_profile(
     profile: crate::cli::HostProfile,
     dir: &std::path::Path,
 ) -> Arc<agistack_plugins::PluginManager> {
+    boot_packaged_profile_inner(profile, dir, false).await
+}
+
+/// Boot the real profile with `AgentRuntimeFactory` registered for legacy
+/// in-host agent lifecycle and delegation tests.
+pub(super) async fn boot_packaged_profile_with_agent(
+    profile: crate::cli::HostProfile,
+    dir: &std::path::Path,
+) -> Arc<agistack_plugins::PluginManager> {
+    boot_packaged_profile_inner(profile, dir, true).await
+}
+
+async fn boot_packaged_profile_inner(
+    profile: crate::cli::HostProfile,
+    dir: &std::path::Path,
+    with_agent: bool,
+) -> Arc<agistack_plugins::PluginManager> {
     use crate::cli::HostProfile;
     use agistack_core::SandboxMode;
     use agistack_harness::{HarnessConfig, HarnessRuntime};
@@ -116,7 +133,7 @@ pub(super) async fn boot_packaged_profile(
             runtime_profile: profile.as_str().to_string(),
             workspace_root: ws,
             data_dir: dir.to_path_buf(),
-            harness,
+            harness: Arc::clone(&harness),
             models_registry: Arc::new(ModelsDevRegistry::new(None, None)),
             ptc_runtime: ptc,
             memories: Arc::new(sqlite.memories()),
@@ -146,15 +163,24 @@ pub(super) async fn boot_packaged_profile(
         },
     );
 
-    let llm = pm.get_plugin_config(LLM_PLUGIN_ID).await.unwrap();
-    if llm["auto_sync_catalog"] != false {
-        let mut config = llm;
-        config["auto_sync_catalog"] = serde_json::json!(false);
-        pm.update_plugin_config(LLM_PLUGIN_ID, config)
-            .await
-            .unwrap();
+    if let Ok(mut config) = pm.get_plugin_config(LLM_PLUGIN_ID).await {
+        if config["auto_sync_catalog"] != false {
+            config["auto_sync_catalog"] = serde_json::json!(false);
+            pm.update_plugin_config(LLM_PLUGIN_ID, config)
+                .await
+                .unwrap();
+        }
     }
-    let cfg = load_runtime_profile(profile).unwrap();
-    pm.bootstrap_all(&cfg.plugins).await;
+    let mut cfg_plugins = load_runtime_profile(profile).unwrap().plugins;
+    if with_agent {
+        pm.register_native_plugin(Arc::new(
+            crate::plugins::agent_runtime::AgentRuntimeFactory::new(
+                harness,
+                "full_access".to_string(),
+            ),
+        ));
+        cfg_plugins.push("agistack.agent-runtime".to_string());
+    }
+    pm.bootstrap_all(&cfg_plugins).await;
     pm
 }
