@@ -10,7 +10,7 @@ publish = false
 [dev-dependencies]
 agistack-lsp-plugin = { path = "../../plugins/agistack.lsp/backend", default-features = false }
 agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", default-features = false }
-agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", default-features = false }
+agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", features = ["in-host"] }
 agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", default-features = false }
 agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", default-features = false }
 agistack-plugin-tools = { path = "../../plugins/agistack.plugin-tools/backend", features = ["in-host"] }

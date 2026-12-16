@@ -17,7 +17,41 @@ use agistack_storage_pg::{
 use agistack_storage_s3::{SpillReservation, SpillReservationLedger, SpillReservationOutcome};
 use async_trait::async_trait;
 
-pub use agistack_memory_graph_plugin::{StaticTenantMemoryResolver, TenantMemoryResolver};
+/// Per-request dynamic resolver for [`MemoryRepository`] and [`VectorIndexPort`].
+pub trait TenantMemoryResolver: Send + Sync {
+    fn memories_for_tenant(&self, tenant_id: &str) -> Arc<dyn MemoryRepository>;
+    fn vectors_for_tenant(&self, tenant_id: &str) -> Option<Arc<dyn VectorIndexPort>>;
+    fn superadmin_memories(&self) -> Arc<dyn MemoryRepository>;
+}
+
+/// Static single-backend resolver for SQLite / Desktop / Headless / test deployments.
+pub struct StaticTenantMemoryResolver {
+    memories: Arc<dyn MemoryRepository>,
+    vectors: Option<Arc<dyn VectorIndexPort>>,
+}
+
+impl StaticTenantMemoryResolver {
+    pub fn new(
+        memories: Arc<dyn MemoryRepository>,
+        vectors: Option<Arc<dyn VectorIndexPort>>,
+    ) -> Self {
+        Self { memories, vectors }
+    }
+}
+
+impl TenantMemoryResolver for StaticTenantMemoryResolver {
+    fn memories_for_tenant(&self, _tenant_id: &str) -> Arc<dyn MemoryRepository> {
+        Arc::clone(&self.memories)
+    }
+
+    fn vectors_for_tenant(&self, _tenant_id: &str) -> Option<Arc<dyn VectorIndexPort>> {
+        self.vectors.clone()
+    }
+
+    fn superadmin_memories(&self) -> Arc<dyn MemoryRepository> {
+        Arc::clone(&self.memories)
+    }
+}
 
 /// Dynamic multi-tenant PostgreSQL resolver wiring each tenant to its own isolated
 /// `PgMemoryStore` (`MemoryRepository` + `VectorIndexPort`).

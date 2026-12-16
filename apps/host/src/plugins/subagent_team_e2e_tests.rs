@@ -546,6 +546,9 @@ async fn plan_todo_event_bus_handlers_enforce_tenant_isolation_and_bridge_acp() 
 
     let model: Arc<dyn SurfaceModelPort> = Arc::new(DummyModel(AtomicUsize::new(0)));
     let kernel = HostKernel::new("desktop");
+    kernel.events().set_emit_spawner(|future| {
+        tokio::spawn(future);
+    });
     let harness = HarnessRuntime::new(
         HarnessConfig {
             use_llm_compaction_summarizer: false,

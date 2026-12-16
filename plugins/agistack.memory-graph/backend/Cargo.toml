@@ -5,21 +5,24 @@ edition = "2021"
 rust-version = "1.85"
 license = "MIT"
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [features]
 default = ["in-host"]
 in-host = [
+    "dep:agistack-core",
     "agistack-plugin-sdk/in-host",
-    "dep:agistack-agent-runtime-contracts",
-    "dep:agistack-memory-graph-contracts",
+    "agistack-agent-runtime-contracts/in-host",
     "dep:agistack-tools-builtin",
     "dep:chrono",
     "dep:uuid",
 ]
 
 [dependencies]
-agistack-agent-runtime-contracts = { version = "0.2.0", path = "../../agistack.agent-runtime/contracts", optional = true }
-agistack-core = { version = "0.2.0", path = "../../../crates/core" }
-agistack-memory-graph-contracts = { version = "0.2.0", path = "../contracts", optional = true }
+agistack-agent-runtime-contracts = { version = "0.2.0", path = "../../agistack.agent-runtime/contracts" }
+agistack-core = { version = "0.2.0", path = "../../../crates/core", optional = true }
+agistack-memory-graph-contracts = { version = "0.2.0", path = "../contracts" }
 agistack-plugin-sdk = { version = "0.2.0", path = "../../../crates/plugin-sdk" }
 agistack-tools-builtin = { version = "0.2.0", path = "../../../crates/tools-builtin", optional = true }
 async-trait = { version = "0.1" }

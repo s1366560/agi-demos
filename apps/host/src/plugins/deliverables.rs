@@ -124,6 +124,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pm = boot_packaged_profile(HostProfile::Cloud, dir.path()).await;
         let root = dir.path().join("workspace");
+        pm.register_native_plugin(std::sync::Arc::new(super::DeliverablesFactory::new(
+            root.clone(),
+            None,
+        )));
+        pm.toggle_plugin(DELIVERABLES_PLUGIN_ID, true, false)
+            .await
+            .unwrap();
         assert!(Command::new("git")
             .args(["init", "-q"])
             .current_dir(&root)

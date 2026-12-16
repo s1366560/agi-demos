@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Memory & Knowledge Graph",
+    "description": "Semantic memory repository, vector search, knowledge graph explorer, and session distillation."
+  },
+  "ui": {}
+}

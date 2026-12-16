@@ -1,10 +1,10 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.memory-graph"
 name = "Memory & Knowledge Graph"
 version = "0.2.0"
 description = "Semantic memory repository, vector search, knowledge graph explorer, and session distillation."
 category = "memory"
-keywords = []
+keywords = ["memory", "graph", "knowledge", "vector"]
 listed_by_default = true
 provides = [
     "capability:memory-graph",
@@ -16,10 +16,12 @@ provides = [
 projections = []
 
 [compatibility]
+host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []
 mcp_servers = []
@@ -33,13 +35,19 @@ optional = true
 [permissions]
 required = [
     "event:intercept:tools.catalog",
-    "event:handle:tools.invoke.*",
+    "event:handle:tools.invoke.memory_save",
+    "event:handle:tools.invoke.memory_search",
+    "event:handle:tools.invoke.graph_query",
+    "event:handle:tools.invoke.graph_upsert",
+    "event:request:host.memory.op",
     "event:request:agent.command.authorize",
     "event:request:agent.session.distill",
-    "route:register:/memories*",
-    "route:register:/graph*",
-    "route:register:/distill/*",
+    "route:register:/memories",
+    "route:register:/memories/{id}",
+    "route:register:/graph",
+    "route:register:/distill/{session_id}",
     "ui:view",
+    "ui:client_module",
 ]
 optional = []
 
@@ -148,6 +156,7 @@ nav_group = "workspace"
 order = 50
 chrome = "standard"
 renderer = "client_module"
+entry = "ui/client.mjs"
 
 [[ui.commands]]
 id = "open-memory"
@@ -160,3 +169,4 @@ keywords = [
 view_id = "agistack.memory-graph:memory"
 
 [assets]
+ui_dir = "ui"

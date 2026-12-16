@@ -70,7 +70,19 @@ impl PtcWasmPlugin {
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        crate::manifest()
+        let mut manifest = crate::manifest();
+        if !manifest
+            .permissions
+            .required
+            .iter()
+            .any(|p| p == "event:request:ptc.callback.*")
+        {
+            manifest
+                .permissions
+                .required
+                .push("event:request:ptc.callback.*".into());
+        }
+        manifest
     }
 }
 

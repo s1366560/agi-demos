@@ -198,7 +198,6 @@ impl PlanTodoPlugin {
                                 env.payload["denied_reason"] = Value::String(format!(
                                     "PLAN_MODE_ACTIVE: tool '{tool}' is blocked in Plan Mode. Call `submit_plan` for approval first."
                                 ));
-                                return Ok(env.payload);
                         }
                         next(env).await
                     })
